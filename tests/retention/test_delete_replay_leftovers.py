@@ -75,6 +75,33 @@ def test_a_delete_keeps_and_names_replay_capsules_bundles_and_proposals(
     assert _job_ids() == set()
 
 
+@pytest.mark.parametrize(
+    ("staged", "manifest", "named"),
+    [
+        ("run-capsule", f"run_id: {RUN}\n", True),  # a single-run export
+        (f"run-capsule/{RUN}", f"run_id: {RUN}\n", True),  # a cart export
+        ("run-capsule/other", None, True),  # the copy had not reached the manifest
+        ("run-capsule", "run_id: other\n", False),
+        ("run-capsule/other", "run_id: other\n", False),
+    ],
+)
+def test_a_delete_names_a_staged_export_that_may_hold_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, staged: str, manifest: str | None, named: bool
+) -> None:
+    capsules = _seed(tmp_path, monkeypatch)
+    copy = tmp_path / "home" / "evidence" / ".export-staging" / "01X" / "tmpa" / "bundle" / staged
+    copy.mkdir(parents=True)
+    (copy / "trace.jsonl").write_text("")
+    if manifest is not None:
+        (copy / "capsule.yaml").write_text(manifest)
+
+    res = _delete(tmp_path, capsules, "dashboard")
+
+    assert res.status_code == 200, res.text
+    assert ("evidence-export-staging" in res.json().get("not_erased", [])) is named
+    assert (copy / "trace.jsonl").exists()
+
+
 @pytest.mark.parametrize("route", _ROUTES)
 def test_a_held_run_keeps_its_replay_jobs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str

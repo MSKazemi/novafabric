@@ -4,8 +4,8 @@ A capsule's run is indexed in three local SQLite files: the registry database
 (runs cache, content search, lineage graph), the metadata store and the query
 row cache; also in the local knowledge graph and its ingest tracker, if present.
 The server's replay jobs of the capsule go from the jobs database, with the report
-files a job wrote. Replay capsules, other replay output, Evidence Bundles and seal
-proposals are kept and named: some are signed.
+files a job wrote. Replay capsules, other replay output, Evidence Bundles, the copy an
+export has staged and seal proposals are kept and named: some are signed.
 A ``DELETE`` alone leaves the deleted bytes on free pages, in old
 full-text index segments and in the write-ahead log, so a sweep that purged
 anything also scrubs those files (:func:`scrub`).
@@ -52,6 +52,7 @@ from novafabric._paths import (
     spool_dir,
 )
 from novafabric._sqlite_util import connect_sqlite
+from novafabric._staging import EXPORT_STAGING
 from novafabric.jobs.store import default_jobs_db_path, remove_replay_jobs
 from novafabric.kg.capsule_ingest import manifest_run_id, recorded_run_id
 from novafabric.kg.isolated import IsolatedKG, KGBusyError
@@ -578,19 +579,57 @@ def _in_evidence_bundle(run_ids: set[str]) -> bool:
 
     A run's own bundle is named after it; a cart's names its runs inside.
     """
-    prefixes = tuple(f"run-capsule/{i}/" for i in run_ids)
     for folder in {evidence_dir(), nova_home() / "evidence"}:
         if any(os.path.lexists(folder / f"{i}.zip") for i in run_ids):
             return True
-        for cart in folder.glob("cart-*.zip"):
-            try:
-                if not cart.is_file():
-                    continue
-                with zipfile.ZipFile(cart) as bundle:
-                    if any(n.startswith(prefixes) for n in bundle.namelist()):
-                        return True
-            except (OSError, zipfile.BadZipFile):
-                return True  # it cannot be read: it may hold the run
+        if any(_cart_holds(cart, run_ids) for cart in folder.glob("cart-*.zip")):
+            return True
+    return False
+
+
+def _cart_holds(cart: Path, run_ids: set[str]) -> bool:
+    """Whether a cart bundle holds one of *run_ids*, or cannot be read and may."""
+    prefixes = tuple(f"run-capsule/{i}/" for i in run_ids)
+    try:
+        if not cart.is_file():
+            return False
+        with zipfile.ZipFile(cart) as bundle:
+            return any(n.startswith(prefixes) for n in bundle.namelist())
+    except (OSError, zipfile.BadZipFile):
+        return True
+
+
+def _in_export_staging(run_ids: set[str]) -> bool:
+    """Whether the staging folder of an evidence directory may hold one of *run_ids*.
+
+    A running export works there, and a killed one leaves its copy there until the next
+    export. A copy that does not say which run it is counts: it may be this one.
+    """
+    for folder in {evidence_dir(), nova_home() / "evidence"}:
+        area = folder / EXPORT_STAGING
+        try:
+            if not os.path.lexists(area):
+                continue
+            if area.is_symlink() or any(
+                _staged_run(work, run_ids) for work in area.iterdir() if work.is_dir()
+            ):
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _staged_run(work: Path, run_ids: set[str]) -> bool:
+    """Whether the staging directory *work* of one export may hold one of *run_ids*."""
+    if any(_cart_holds(cart, run_ids) for cart in work.glob("cart-*.zip")):
+        return True
+    for root in work.glob("*/bundle/run-capsule"):
+        # One capsule, or a directory for each run of a set.
+        copies = [root] if (root / "capsule.yaml").exists() else list(root.iterdir())
+        for copy in copies:
+            run_id = recorded_run_id(copy) if copy.is_dir() else None
+            if run_id is None or run_id in run_ids or copy.name in run_ids:
+                return True
     return False
 
 
@@ -603,6 +642,8 @@ def _kept_records(run_ids: Iterable[str], known: RunIdDirs) -> list[str]:
         left.append("replay-outputs")
     if _in_evidence_bundle(ids):
         left.append("evidence-bundles")
+    if _in_export_staging(ids):
+        left.append("evidence-export-staging")
     bases = (base, *seal_fallback_data_dirs(base))
     if any(os.path.lexists(b / "promote" / i) for b in bases for i in ids):
         left.append("seal-proposals")
