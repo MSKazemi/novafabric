@@ -80,6 +80,25 @@ The capsule's own `run_id` identifies this one execution attempt.
 | | The outcome when the worker process dies: a directory without `capsule.yaml` is left |
 | | Arguments and return values (not recorded by this adapter) |
 
+## Actor restarts and reused workers
+
+When an actor process dies and Ray starts it again (`max_restarts`), or a worker runs one call
+after another:
+
+- The call that was running when the process died leaves a directory without `capsule.yaml`.
+  NovaFabric reports it as an incomplete capsule, never as finished; `aggregate_ray_attempts`
+  rejects it as `incomplete_capture`.
+- The restarted actor is a new process, so it holds no context from the old one. If Ray runs the
+  call again (`max_task_retries`), the new capsule has the same `logical_id` only when you passed
+  `nova_context`.
+- `actor_id` stays the same across a restart and `worker_id` changes. No field says that a restart
+  happened.
+- A call gets its context only from its own `nova_context`, not from an earlier or overlapping
+  call in the same worker.
+
+Live tests for these cases exist but have not been run against Ray yet, so they are not part of
+the tested list at the top of this page.
+
 ## Grouping attempts (experimental)
 
 `aggregate_ray_attempts` reads capsule directories you collected and groups them by `logical_id`.
@@ -93,9 +112,9 @@ from novafabric.evidence.ray_attempts import aggregate_ray_attempts
 context = new_invocation()  # keep the ids you send: they are the expected set
 ray.get(score.remote("a", nova_context=context))
 
-report = aggregate_ray_attempts(
-    Path("capsules").iterdir(), expected_logical_ids=[context.logical_id]
-)
+# Directories only: a process that died also leaves a hidden lock file next to its capsule.
+capsules = [d for d in Path("capsules").iterdir() if d.is_dir()]
+report = aggregate_ray_attempts(capsules, expected_logical_ids=[context.logical_id])
 print(report.completeness)
 ```
 
