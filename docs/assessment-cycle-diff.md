@@ -1,7 +1,7 @@
 # Comparing two assessment cycles
 
-**Status: experimental.** Python API only (`novafabric.evidence.assessment_cycle`); there is
-no CLI command. It runs offline.
+**Status: experimental.** Signing a cycle is Python only (`novafabric.evidence.assessment_cycle`).
+Comparing two is in Python and in the CLI, as `nova diff --cycles`. Both run offline.
 
 If you assess an agent system every quarter or year, you can sign what you declare about
 each period and compare two periods, with their Evidence Bundles verified first.
@@ -9,11 +9,55 @@ each period and compare two periods, with their Evidence Bundles verified first.
 NovaFabric does not test your system for a certification body, issue certificates or submit
 anything. The result is an internal comparison, not an audit result.
 
+## Sign a cycle
+
 ```python
-from novafabric.evidence.assessment_cycle import CycleManifest, diff_cycles, sign_cycle
+import json
+from pathlib import Path
+
+from novafabric.evidence.assessment_cycle import CycleManifest, sign_cycle
 from novafabric.evidence.signing import LocalSigner
 
 signed_q2 = sign_cycle(CycleManifest.model_validate(q2_data), LocalSigner(key_path))
+Path("q2.json").write_text(json.dumps(signed_q2))
+```
+
+## Compare two cycles from the command line
+
+Put the Evidence Bundles of each cycle in a directory of their own, and give the public key you
+already trust:
+
+```bash
+nova diff --cycles q1.json q2.json \
+  --previous-bundles q1-bundles/ --current-bundles q2-bundles/ \
+  --public-key signer.pub.pem
+```
+
+For two synthetic quarters, where the second adds a tool, revokes a permission and has a new
+failure, it prints:
+
+```text
+Assessment cycles 2026-Q1 -> 2026-Q2 (demo-support-agent)
+Standard: DEMO-STD/1.0/r1 -> DEMO-STD/1.0/r1
+Internal comparison of signer-declared inventories. Not an audit result or a certification.
+Changes: 4
+  agents planner: permission_removed (refund)
+  tools send_email: added
+  evaluations case-1: new_failure (pass -> fail)
+  remediations rem-1: added
+Gaps: 0
+Unknown or not comparable: 0
+```
+
+If a cycle file or a bundle does not verify, the command prints one `error:` line on stderr,
+nothing on stdout, and exits `2`. Options and exit codes:
+[CLI reference](cli-reference.md#nova-diff---cycles-experimental).
+
+## Compare two cycles from Python
+
+```python
+from novafabric.evidence.assessment_cycle import diff_cycles
+
 diff = diff_cycles(
     signed_q1, [q1_bundle], signed_q2, [q2_bundle],
     trusted_cycle_signers=[cycle_public_pem],

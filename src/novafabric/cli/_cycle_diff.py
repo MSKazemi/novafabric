@@ -1,0 +1,111 @@
+"""``nova diff --cycles``: compare two signed assessment cycles (experimental).
+
+The comparison and every check are
+:func:`novafabric.evidence.assessment_cycle.diff_cycles`. This module only finds the
+files and prints the result. Whatever cannot be read or verified ends the command
+before anything is written to stdout, so a script never sees part of a comparison.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import typer
+
+from novafabric._oneline import visible
+from novafabric.cli._output import emit_json
+
+#: A signed cycle file: the largest payload the library accepts, plus its signatures.
+_MAX_CYCLE_FILE_BYTES = 17 * 1024 * 1024
+#: A PEM public key is well under 1 KiB; this only stops a wrong path from filling memory.
+_MAX_KEY_BYTES = 64 * 1024
+
+
+def _read(path: Path, limit: int, what: str) -> bytes:
+    # is_file() first: opening a FIFO would wait for a writer for ever.
+    if not path.is_file():
+        raise ValueError(f"{what} {path}: not a regular file")
+    with path.open("rb") as handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{what} {path}: larger than {limit} bytes")
+    return data
+
+
+def _envelope(path: Path) -> dict[str, Any]:
+    try:
+        document = json.loads(_read(path, _MAX_CYCLE_FILE_BYTES, "cycle file"))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise ValueError(f"cycle file {path}: not valid JSON") from exc
+    if not isinstance(document, dict):
+        raise ValueError(f"cycle file {path}: not a signed cycle (not a JSON object)")
+    return document
+
+
+def _bundle_files(paths: Sequence[Path]) -> list[Path]:
+    """Each path, with a directory replaced by the ``*.zip`` files directly in it."""
+    found: list[Path] = []
+    for path in paths:
+        if path.is_dir():
+            inside = sorted(p for p in path.iterdir() if p.suffix == ".zip")
+            if not inside:
+                raise ValueError(f"bundle directory {path}: no .zip file in it")
+            found += inside
+        else:
+            found.append(path)
+    for path in found:
+        if not path.is_file():
+            raise ValueError(f"bundle {path}: not a regular file")
+    return found
+
+
+def run_cycle_diff(
+    previous: Path,
+    current: Path,
+    *,
+    previous_bundles: Sequence[Path],
+    current_bundles: Sequence[Path],
+    public_keys: Sequence[Path],
+    bundle_keys: Sequence[Path],
+    as_json: bool,
+    gate: bool,
+) -> int:
+    """Verify and compare two cycles, print the result and return the exit code.
+
+    0: compared. 1: *gate* and a change or a gap is listed. 2: nothing was compared, or
+    *gate* and nothing is listed but something is unknown or not comparable.
+    """
+    from novafabric.evidence.assessment_cycle import diff_cycles  # noqa: PLC0415
+
+    try:
+        cycle_pems = [_read(p, _MAX_KEY_BYTES, "public key") for p in public_keys]
+        bundle_pems = [_read(p, _MAX_KEY_BYTES, "bundle key") for p in bundle_keys]
+        diff = diff_cycles(
+            _envelope(previous),
+            _bundle_files(previous_bundles),
+            _envelope(current),
+            _bundle_files(current_bundles),
+            trusted_cycle_signers=cycle_pems,
+            trusted_bundle_signers=bundle_pems or cycle_pems,
+        )
+    except (OSError, ValueError) as exc:  # AssessmentCycleError is a ValueError
+        typer.echo(f"error: cycles not compared: {visible(exc)}", err=True)
+        return 2
+
+    if as_json:
+        document = {**diff.model_dump(mode="json"), "equivalent": diff.equivalent}
+        emit_json(json.dumps(document))
+    else:
+        # Names in a manifest are the signer's text, so a control character in one is
+        # printed as its escape. Split at "\n" only, which no name can hold: a name may
+        # hold U+0085 or U+2028, where splitlines() would let it start a line of its own.
+        for line in diff.render_text().rstrip("\n").split("\n"):
+            typer.echo(visible(line))
+    if not gate:
+        return 0
+    if diff.changes or diff.gaps:
+        return 1
+    return 2 if diff.uncertainties else 0

@@ -2131,7 +2131,7 @@ $ echo $?
 
 Options:
 - `--output-format {text,json,github-annotation}` — output format (default: `text`). Applies to capsule and `name@version` asset diffs alike. Tab-completion available via `nova --install-completion`.
-- `--json` — exactly `--output-format json`, in every mode (capsule, `name@version`, `--media`, `--significance`). Combined with an explicit `--output-format text` or `github-annotation` it is a usage error (exit `2`). `--media` and `--significance` take `text` or `json` only; `--output-format github-annotation` with either is a usage error.
+- `--json` — exactly `--output-format json`, in every mode (capsule, `name@version`, `--media`, `--significance`, `--cycles`). Combined with an explicit `--output-format text` or `github-annotation` it is a usage error (exit `2`). `--media` and `--significance` take `text` or `json` only; `--output-format github-annotation` with either is a usage error.
 - `--assert-no-regressions` — exit 1 if the comparison finds any difference (a changed, added or removed entry in any section); the CI gate. See the exit codes below
 - `--group-by variant` — **experimental** ([ADR-0116](./decisions.md)). Group the two capsules by their **recorded** A/B-variant attribution — the `(experiment_id, variant_id)` of the optional `variant` block — and label the diff as cross-arm (different groups) or within-arm (same group). A capsule without a `variant` block groups under `(no variant)`. Read-only over recorded facts: this never assigns variants and never mutates a capsule. Capsule paths only; `text`/`json` output only (`json` wraps the report in `{variant_groups, cross_arm, diff}`).
 - `--group-by environment` — **experimental** ([ADR-0126](./decisions.md) P2). Group the two capsules by their **recorded** `deployment_environment` (the typed top-level field set by `nova capture --environment` / `NOVAFABRIC_ENVIRONMENT`) and label the diff cross-environment or within-environment. A capsule with no value — or one violating the `^[A-Za-z0-9._:-]{1,64}$` rule — groups under `(no environment)`; nothing is inferred. `json` wraps the report in `{environment_groups, cross_environment, diff}`. Same restrictions as `--group-by variant`.
@@ -9437,6 +9437,40 @@ Exit codes: `0` (rendered, whatever the classifications — it reports, it does 
 `2` (missing capsule, a `model-calls.jsonl` that is present but cannot be read — a symlink,
 FIFO, directory or a file the process may not read; it is never followed — or `--perceptual`
 with no decoder available). An absent `model-calls.jsonl` is a capsule with no media parts.
+
+### nova diff --cycles (experimental)
+
+> **Experimental.** Compares two signed [assessment cycles](assessment-cycle-diff.md), for example
+> two quarters before a yearly renewal. It verifies both cycle files and every Evidence Bundle they
+> list first. It is an internal comparison, not an audit result or a certification.
+
+```bash
+nova diff --cycles q1.json q2.json \
+  --previous-bundles q1-bundles/ --current-bundles q2-bundles/ \
+  --public-key signer.pub.pem [--json]
+```
+
+The first argument is the earlier cycle. Options:
+- `--previous-bundles PATH`, `--current-bundles PATH` — an Evidence Bundle of the earlier or later
+  cycle, or a directory whose `.zip` files (not those in subdirectories) are its bundles. Required,
+  repeatable. Give every bundle the cycle lists and no other.
+- `--public-key PEM` — a public key allowed to sign a cycle file. Required, repeatable.
+- `--bundle-key PEM` — a public key allowed to sign a bundle. Repeatable; without it the
+  `--public-key` keys are used.
+- `--json` (or `--output-format json`) — the comparison as JSON, with `equivalent`: `true` only when
+  there is no change, no gap and nothing unknown.
+- `--assert-no-regressions` — set the exit code from the result, as below.
+
+These options without `--cycles`, or `--cycles` with `--media`, `--significance`, `--group-by`,
+`--environment`, `--graph-shape`, `--assert-same-shape` or `github-annotation`, are a usage error.
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| `0` | The cycles were compared. With `--assert-no-regressions`: they are equivalent |
+| `1` | `--assert-no-regressions` only: a change or a gap is listed |
+| `2` | Nothing was compared: a file cannot be read, a signature, signer or bundle does not verify, a bundle is missing or not listed, the systems differ, the order is wrong, or a usage error. One `error:` line is on stderr and nothing on stdout. Or, with `--assert-no-regressions`, no change or gap is listed but something is unknown or not comparable |
 
 ### nova diff --significance (experimental)
 
