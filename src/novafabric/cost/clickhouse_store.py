@@ -16,10 +16,14 @@ from __future__ import annotations
 
 import logging
 import os
+import stat
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._safe_path import is_reserved_store_name
 from novafabric.cost.pricing_catalog import (
     load_merged_catalog,
@@ -115,7 +119,20 @@ FROM nova.cost_events
 GROUP BY tenant_id, model_id, toDate(recorded_at);
 """
 
-_DDL_STATEMENTS = [_DDL_DATABASE, _DDL_COST_EVENTS, _DDL_COST_MV]
+# Runs whose model calls could not be read, so a report can say its sums may
+# leave them out. The latest row per run wins; a later good read writes unread=0.
+_DDL_UNREAD_RUNS = """\
+CREATE TABLE IF NOT EXISTS nova.cost_unread_runs (
+    tenant_id    String,
+    run_id       String,
+    unread       UInt8,
+    last_written DateTime,
+    seen_at      DateTime64(6) DEFAULT now64(6)
+) ENGINE = ReplacingMergeTree(seen_at)
+ORDER BY (tenant_id, run_id);
+"""
+
+_DDL_STATEMENTS = [_DDL_DATABASE, _DDL_COST_EVENTS, _DDL_COST_MV, _DDL_UNREAD_RUNS]
 
 # Incremental migrations: columns added after the initial schema.
 # Each entry is idempotent — ADD COLUMN IF NOT EXISTS is safe to re-run.
@@ -187,9 +204,14 @@ def ingest_capsule(run_id: str, capsule_dir: Path, tenant_id: str = "default") -
         return 0
     # ADR-0305: one cost event per logical call; transport records are skipped.
     # Required: an unreadable file is a failed run, never a run with no calls.
-    events = read_logical_model_calls(mcalls_path, required=True)
+    try:
+        events = read_logical_model_calls(mcalls_path, required=True)
+    except (CapsuleEntryError, OSError):
+        _mark_unread(run_id, mcalls_path, tenant_id)
+        raise
 
     client = _get_client()
+    _clear_unread(client, run_id, tenant_id)
 
     # Check which model_call_ids are already in ClickHouse for this run
     # _get_client() has just run the CREATE ... IF NOT EXISTS DDL, so the table exists. A
@@ -273,6 +295,71 @@ def ingest_capsule(run_id: str, capsule_dir: Path, tenant_id: str = "default") -
     )
     log.info("cost: ingested %d model-call rows for run %s", len(rows), run_id)
     return len(rows)
+
+
+def _mark_unread(run_id: str, mcalls_path: Path, tenant_id: str) -> None:
+    """Record that *run_id*'s model calls were not read. Best effort: never raises."""
+    try:
+        try:
+            found = mcalls_path.lstat()
+        except OSError:
+            found = None
+        # A regular file is dated by its last write, so an old one leaves the
+        # report window. A link or special file has no date to trust.
+        written = (
+            found.st_mtime
+            if found is not None and stat.S_ISREG(found.st_mode)
+            else time.time()
+        )
+        _get_client().insert(
+            "nova.cost_unread_runs",
+            [(tenant_id, run_id, 1, datetime.fromtimestamp(written, tz=timezone.utc))],
+            column_names=["tenant_id", "run_id", "unread", "last_written"],
+        )
+    except Exception as exc:  # noqa: BLE001 — the read failure is what gets raised
+        log.warning("cost: could not record unread run %s: %s", run_id, exc)
+
+
+def _clear_unread(client: Any, run_id: str, tenant_id: str) -> None:
+    """Withdraw an earlier unread mark; writes nothing for a run that has none."""
+    try:
+        client.command(
+            """
+            INSERT INTO nova.cost_unread_runs (tenant_id, run_id, unread, last_written)
+            SELECT tenant_id, run_id, 0, last_written
+            FROM nova.cost_unread_runs FINAL
+            WHERE tenant_id = {tenant_id:String} AND run_id = {run_id:String}
+              AND unread = 1
+            """,
+            parameters={"tenant_id": tenant_id, "run_id": run_id},
+        )
+    except Exception as exc:  # noqa: BLE001 — a stale mark only over-states the gap
+        log.warning("cost: could not clear unread mark of run %s: %s", run_id, exc)
+
+
+def _unread_run_count(
+    client: Any, tenant_id: str, days: int, run_id: str | None = None
+) -> int | None:
+    """Runs of the window whose model calls were not read; ``None`` if unknown."""
+    run_filter = " AND run_id = {run_id:String}" if run_id else ""
+    sql = f"""
+        SELECT count()
+        FROM nova.cost_unread_runs FINAL
+        WHERE tenant_id = {{tenant_id:String}}
+          AND unread = 1
+          AND toDate(last_written) >= today() - toIntervalDay(toInt32({{days:Int32}}))
+          {run_filter}
+    """
+    params: dict[str, Any] = {"tenant_id": tenant_id, "days": days}
+    if run_id:
+        params["run_id"] = run_id
+    try:
+        # command() returns the single value of a one-cell result.
+        count = client.command(sql, parameters=params)
+    except Exception as exc:  # noqa: BLE001 — the report still stands, unchecked
+        log.warning("cost: unread runs could not be counted: %s", exc)
+        return None
+    return count if isinstance(count, int) else None
 
 
 def ingest_all_capsules(
@@ -400,9 +487,13 @@ def cost_report(
     if coverage_checked and unpriced_calls and not priced_calls:
         cost_usd = None
 
+    unread = _unread_run_count(client, tenant_id, days, run_id)
+
     return {
         "ok": True,
         "backend": "clickhouse",
+        # Runs whose calls could not be read; ``None`` if that was not checked.
+        "unreadable_runs": unread,
         "pricing_coverage_checked": coverage_checked,
         "priced_calls": priced_calls,
         "unpriced_calls": unpriced_calls,
@@ -425,15 +516,27 @@ def cost_report(
                 if len(totals_row) > 6
                 else {}
             ),
+            **(
+                {"unreadable_runs": unread, "tokens_are_lower_bound": True}
+                if unread
+                else {}
+            ),
         },
         "by_model": by_model,
     }
 
 
+class CostReportRows(list[dict[str, Any]]):
+    """Report rows, plus the runs that may be missing from their sums."""
+
+    #: Runs whose model calls could not be read; ``None`` if that was not checked.
+    unreadable_runs: int | None = None
+
+
 def query_cost_report(
     tenant_id: str = "default",
     since_days: int = 30,
-) -> list[dict[str, Any]]:
+) -> CostReportRows:
     """Query the AggregatingMergeTree MV for cost breakdown by model and date.
 
     Queries ``nova.cost_by_model_mv`` using ``sumMerge`` / ``countMerge``
@@ -481,7 +584,8 @@ def query_cost_report(
 
     # Nothing to qualify in an empty report.
     gaps = _report_gaps(client, tenant_id, since_days) if result.result_rows else {}
-    rows = []
+    rows = CostReportRows()
+    rows.unreadable_runs = _unread_run_count(client, tenant_id, since_days)
     for row in result.result_rows:
         gap = None if gaps is None else gaps.get((row[0], str(row[1])), (0, 0))
         rows.append(

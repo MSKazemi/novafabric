@@ -13245,9 +13245,10 @@ stored earlier read as reported.
 
 **Unreadable `model-calls.jsonl` (works today).** A run whose file is present but is a link,
 is not a regular file or cannot be read is not ingested: `nova serve` logs a warning with the
-run id and tries again at the next ingest. `nova cost report` reads only `nova.cost_events`,
-so its sums do not include that run and do not say so. A run with no `model-calls.jsonl` made
-no model call.
+run id, marks the run in `nova.cost_unread_runs` and tries again at the next ingest. `nova
+cost report` warns on stderr with the number of marked runs in the window; its table, JSON and
+CSV are unchanged, and a run ingested before its file became unreadable is counted too. A run
+with no `model-calls.jsonl` made
 
 **Token usage-type accounting (ADR-0132 — works today).** `nova capture`
 automatically records the full provider-reported token usage breakdown on each

@@ -55,6 +55,15 @@ def _format_csv(rows: list[dict[str, Any]]) -> str:
 def _report_notes(rows: list[dict[str, Any]]) -> list[str]:
     """What the report's sums leave out."""
     notes = []
+    # Said even for an empty report: the only run may be the one not read.
+    unreadable = getattr(rows, "unreadable_runs", 0)
+    if unreadable is None:
+        notes.append("could not check for runs whose model calls were not read")
+    elif unreadable:
+        notes.append(
+            f"the model-calls.jsonl of {unreadable} run(s) could not be read, "
+            "so the sums may leave their calls out"
+        )
     if any("unpriced_calls" in r and r["unpriced_calls"] is None for r in rows):
         notes.append("could not check for unpriced calls; totals may be partial")
     for key, what in (

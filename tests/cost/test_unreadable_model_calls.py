@@ -143,7 +143,9 @@ def test_ingest_fails_an_unreadable_run_and_takes_one_without_calls(tmp_path: Pa
             clickhouse_store.ingest_capsule("bad", bad)
         assert clickhouse_store.ingest_capsule("quiet", quiet) == 0
         assert clickhouse_store.ingest_all_capsules(base) == {"bad": -1, "quiet": 0}
-    client.insert.assert_not_called()
+    # No cost row is written; the unreadable run alone is marked.
+    assert {c.args[0] for c in client.insert.call_args_list} == {"nova.cost_unread_runs"}
+    assert {c.args[1][0][1] for c in client.insert.call_args_list} == {"bad"}
 
 
 @pytest.mark.parametrize(("stream", "unreadable"), [("link", 1), ("none", 0), ("ok", 0)])
@@ -162,3 +164,39 @@ def test_session_show_says_a_turn_could_not_be_read(
     assert ("could not be read" in result.output) is bool(unreadable)
     result = CliRunner().invoke(app, [*args, "--json"])
     assert json.loads(result.output)["stats"]["cost_unreadable_members"] == unreadable
+
+
+def _ch_client(unread: int) -> MagicMock:
+    """A ClickHouse client with no cost rows and *unread* marked runs."""
+    client = MagicMock()
+    client.query.return_value.result_rows = []
+    client.command.return_value = unread
+    return client
+
+
+@pytest.mark.parametrize(("unread", "warned"), [(2, True), (0, False)])
+def test_cli_report_says_runs_were_not_read(
+    monkeypatch: pytest.MonkeyPatch, unread: int, warned: bool
+) -> None:
+    monkeypatch.setenv("NOVA_CLICKHOUSE_URL", "http://127.0.0.1:1/nova")
+    with patch.object(clickhouse_store, "_get_client", return_value=_ch_client(unread)):
+        result = CliRunner().invoke(app, ["cost", "report", "--format", "json"])
+    assert result.exit_code == 0, result.output
+    assert ("2 run(s) could not be read" in result.output) is warned
+
+
+@pytest.mark.parametrize("unread", [1, 0])
+def test_clickhouse_endpoint_states_no_total_over_unread_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unread: int
+) -> None:
+    client = MagicMock()
+    client.query.return_value.result_rows = []
+    client.command.return_value = unread
+    server = create_app(token=_TOKEN, capsule_dir=tmp_path, static_mounted_by_caller=True)
+    monkeypatch.setenv("NOVA_CLICKHOUSE_URL", "http://127.0.0.1:1/nova")
+    with patch.object(clickhouse_store, "_get_client", return_value=client):
+        with TestClient(server) as http:
+            body = http.get("/api/cost/report", headers=_HEADERS).json()
+    assert body["aggregate"]["computable"] is not bool(unread)
+    assert (body["totals"]["cost_usd"] is None) is bool(unread)
+    assert body["totals"].get("unreadable_runs", 0) == unread
