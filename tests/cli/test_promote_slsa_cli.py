@@ -76,6 +76,29 @@ def test_slsa_provenance_emitted_and_signed(
     priv.public_key().verify(base64.b64decode(envelope["signatures"][0]["sig"]), pae)
 
 
+def test_subject_digest_of_an_archived_asset_is_that_of_the_stored_bytes(
+    promote_env: Path, fixtures_dir: Path
+) -> None:
+    """Archiving works when the spec is not UTF-8 text, and nothing else may be signed for it."""
+    _register_model(fixtures_dir)
+    from novafabric.registry.store import get_connection
+
+    with get_connection() as connection:
+        connection.execute("UPDATE assets SET spec_json = CAST(? AS TEXT)", (b"{\xff",))
+    connection.close()
+    out = promote_env / "prov.slsa.json"
+    result = runner.invoke(
+        app,
+        [
+            "promote", "direct", "fraud-model@1.0.0", "--to", "archived",
+            "--slsa-provenance", "--slsa-out", str(out), "--identity", "tester",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    statement = json.loads(base64.b64decode(json.loads(out.read_text())["payload"]))
+    assert statement["subject"][0]["digest"]["sha256"] == hashlib.sha256(b"{\xff").hexdigest()
+
+
 def test_subject_digest_matches_spec_json(promote_env: Path, fixtures_dir: Path) -> None:
     _register_model(fixtures_dir)
     out = promote_env / "prov.slsa.json"

@@ -448,8 +448,8 @@ is not JSON, JSON of the wrong type, or a word where a time belongs. A route tha
 answers **422** with a fixed text and an error reference, for example
 `a stored webhook cannot be read (details in the server log, error ref 3f9c2a7d1e04)`. The answer never
 repeats what is stored. The server log has the cause under the same reference and, except for the
-promotion policy, the durations of `GET /api/analytics/summary` and a run whose row is not UTF-8 text, the id of
-the record. One damaged
+promotion policy, the durations of `GET /api/analytics/summary`, and a run or an asset in a list whose row is not
+UTF-8 text, the id of the record. One damaged
 record refuses the whole list, so a list never leaves a record out without saying so. The run-history CSV
 checks every run that its filters match before it starts, so it is refused as a whole and not cut off.
 The routes are:
@@ -458,10 +458,12 @@ The routes are:
 |---|---|---|
 | `nova serve` | a run in the runs index | `/api/runs`, `/api/runs/search`, `/api/runs/{run_id}` (when only the index still has the run), `/api/reports/run-history`, `/api/analytics/summary` |
 | `nova serve` | an asset spec | `/api/assets/{name}/diff` |
+| `nova serve` | an asset whose row is not UTF-8 text | `/api/assets`, `/api/assets/{asset_id}`, `/api/assets/{name}/{version}`, `/api/assets/{name}/diff`. The list does not read specs. `latest` refuses only when the newest registration is damaged; for another damaged version `latest_note` says that the label is not known |
 | `nova serve` | an erasure request | `/api/compliance/erasure/status` |
 | `nova serve` | an entity review item | `/api/kg/entity-queue` |
 | both | the promotion policy | `/api/seal/policy`, `/v0/seal/policy` |
 | `nova server` | a run in the runs index | `/v0/capsules` |
+| `nova server` | an asset whose row is not UTF-8 text | `/v0/assets` (it does not read specs), `/v0/assets/{asset_id}` |
 | `nova server` | an API key | `/v0/api-keys` |
 | `nova server` | a webhook | `/v0/webhooks`, `/v0/webhooks/{hook_id}`, `/v0/webhooks/{hook_id}/deliveries` |
 | `nova server` | a replay job | `/v0/replays/{replay_id}`, `/v0/replays/{replay_id}/events` |
@@ -472,10 +474,10 @@ These writes read a stored record first. When it cannot be read they answer 422 
 | Server | Record | Routes |
 |---|---|---|
 | `nova serve` | the status of an asset | `POST /api/assets/{asset_id}/promote`, `POST /api/assets/{name}/{version}/promote`, `POST /api/assets/{name}/rollback`, `DELETE /api/assets/{name}/{version}` |
-| `nova serve` | an asset spec | `POST /api/assets/{asset_id}/eval`, `POST /api/assets/{name}/{version}/eval`, both `promote` routes (also with `force`), and `rollback` to a version that was never in production. `DELETE` does remove such an asset |
+| `nova serve` | an asset spec | `POST /api/assets/{asset_id}/eval`, `POST /api/assets/{name}/{version}/eval`, both `promote` routes (also with `force`), and `rollback` to such a version, or without `to_version` when it would come to one that is not UTF-8 text. Archiving with `promote`, and `DELETE`, do work for such an asset |
 | `nova serve` | the creation time of a data subject's key | `POST /api/compliance/pii/erase`: the retention window cannot be checked, so the key is kept. The server log does not name the subject |
 | `nova serve` | a legal-hold ledger that is not UTF-8 text | `POST /api/holds/{hold_id}/release`, when no other ledger has the hold. The ledger stays an active hold, and holds in other registries can be released |
-| `nova server` | the status or the spec of an asset | `PUT /v0/assets/{asset_id}/promote` |
+| `nova server` | the status or the spec of an asset | `PUT /v0/assets/{asset_id}/promote`. With `to_status: archived` only the status |
 | `nova server` | the event filter of a webhook | `PATCH /v0/webhooks/{hook_id}` without `event_types` |
 
 A line of the issued-token file that cannot be read, for example because of one byte that is not UTF-8
@@ -484,6 +486,8 @@ or a lone surrogate (`"\ud800"`), authenticates nothing. The other tokens keep w
 
 A damaged record does not block the actions that take access away:
 
+- An asset whose spec cannot be read can be archived, out of production too, and a rollback can withdraw it. Its status
+  must be readable.
 - `DELETE /v0/api-keys/{key_id}` revokes any key, the damaged one too. `POST /v0/api-keys/{key_id}/rotate`
   works for the other keys; the damaged one answers 422 and nothing is written, because its successor would
   copy the damage. Revoke it and create a new key.

@@ -69,7 +69,11 @@ from novafabric._lines import split_lines
 from novafabric._safe_path import is_safe_path_segment
 from novafabric._skipped_lines import count_skipped_lines
 from novafabric._sqlite_util import read_database
-from novafabric._stored_record import StoredRecordError, reading_stored_record, stored_json
+from novafabric._stored_record import (
+    StoredRecordError,
+    reading_stored_text,
+    stored_json,
+)
 from novafabric._time_bounds import lower_bound, upper_bound
 from novafabric.capsule._manifest_write import (
     SEALED_DIRECTORY_REFUSAL,
@@ -868,12 +872,6 @@ class ErasureRequestBody(BaseModel):
 class MCPScanRequest(BaseModel):
     manifest: dict[str, Any]
     threshold: str = "HIGH"
-
-
-def _stored_spec(asset: dict[str, Any]) -> dict[str, Any]:
-    """The spec of a registry row. Raises ``StoredRecordError`` when it is not a JSON object."""
-    with reading_stored_record("a stored asset spec", f"{asset['name']}@{asset['version']}"):
-        return stored_json(asset.get("spec_json") or "{}", dict)
 
 
 def _extract_score(raw: object) -> float | None:
@@ -3600,7 +3598,9 @@ def create_app(
             body[key] = shown_record(body[key], full=full_paths(request))
         return body
 
-    @app.get("/api/assets", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/assets", dependencies=[Depends(verify_token)], responses=documented_refusals(422)
+    )
     async def list_assets_endpoint(
         type: str | None = Query(default=None, alias="type"),
         status_filter: str | None = Query(default=None, alias="status"),
@@ -3628,7 +3628,11 @@ def create_app(
             "assets": [_strip_spec(r) for r in page],
         }
 
-    @app.get("/api/assets/{asset_id}", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/assets/{asset_id}",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def get_asset_by_id_endpoint(
         asset_id: str,
         eval_limit: int = Query(default=50, ge=1, le=500),
@@ -3644,7 +3648,8 @@ def create_app(
         conn = get_connection(db_path)
         init_schema(conn)
         try:
-            row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
+            with reading_stored_text("a stored asset", asset_id):
+                row = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail=f"Asset '{asset_id}' not found.")
             asset = dict(row)
@@ -3691,7 +3696,11 @@ def create_app(
             if not is_safe_path_segment(val):
                 raise HTTPException(status_code=400, detail=f"invalid {param}")
 
-        from novafabric.registry.service import AssetNotFoundError, latest_selector_note
+        from novafabric.registry.service import (
+            AssetNotFoundError,
+            asset_spec,
+            latest_selector_note,
+        )
         from novafabric.registry.service import get_asset as _get_asset
         from novafabric.registry.spec_diff import spec_field_diff
 
@@ -3705,9 +3714,7 @@ def create_app(
         except AssetNotFoundError as e:
             raise HTTPException(status_code=404, detail=str(e))
 
-        added, removed, changed = spec_field_diff(
-            _stored_spec(asset_from), _stored_spec(asset_to)
-        )
+        added, removed, changed = spec_field_diff(asset_spec(asset_from), asset_spec(asset_to))
         result: dict[str, Any] = {
             "name": name,
             "from_version": from_version,
@@ -3826,7 +3833,11 @@ def create_app(
             "supported": True,
         }
 
-    @app.get("/api/assets/{name}/{version}", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/assets/{name}/{version}",
+        dependencies=[Depends(verify_token)],
+        responses=documented_refusals(422),
+    )
     async def get_asset_endpoint(
         name: str,
         version: str,

@@ -6,6 +6,7 @@ can find it, and never repeats what the record holds.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
 from pathlib import Path
@@ -182,7 +183,8 @@ def test_an_asset_whose_spec_cannot_be_read_is_not_promoted_but_can_be_removed(
 @pytest.mark.parametrize(
     "command",
     [["eval", "agent", "damaged-asset@1.0.0"], ["inspect", "damaged-asset@1.0.0"], ["list"],
-     ["diff", "damaged-asset@1.0.0", "damaged-asset@2.0.0"]],
+     ["diff", "damaged-asset@1.0.0", "damaged-asset@2.0.0"],
+     ["asset", "diff", "damaged-asset@2.0.0", "damaged-asset@1.0.0"]],
 )
 @pytest.mark.parametrize("column", ["status", "spec_json"])
 def test_reading_an_asset_that_is_not_text_never_shows_what_is_stored(
@@ -195,10 +197,154 @@ def test_reading_an_asset_that_is_not_text_never_shows_what_is_stored(
     if command == ["list"] and result.exit_code == 0:  # it does not read every column
         assert _STORED not in result.output
         return
-    assert result.exit_code == 1, result.output
+    # Both diffs keep 1 for "the specs differ".
+    assert result.exit_code == (2 if "diff" in command else 1), result.output
     assert isinstance(result.exception, SystemExit), repr(result.exception)
     assert re.search(r"^error: a stored .* cannot be read \(.+\)$", result.stderr, re.M)
     assert _STORED not in result.output
+
+
+@pytest.mark.parametrize("command", [["diff"], ["asset", "diff"]])
+@pytest.mark.parametrize("stored", ["[]", "{" + _STORED, "[" * 100_000])
+def test_a_spec_that_is_no_json_object_is_not_compared(
+    registry: Path, command: list[str], stored: str
+) -> None:
+    _set(registry, "spec_json", stored, "1.0.0")
+
+    result = runner.invoke(app, [*command, "damaged-asset@1.0.0", "damaged-asset@2.0.0"])
+
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert (
+        "error: a stored asset spec cannot be read (the record is 'damaged-asset@1.0.0')\n"
+        in result.stderr
+    )
+    assert _STORED not in result.output
+
+
+@pytest.mark.parametrize("stored", [_STORED.encode(), b"[]", _STORED.encode() + b"\xff"])
+@pytest.mark.parametrize("status", ["development", "staging", "production"])
+def test_an_asset_whose_spec_cannot_be_read_can_be_archived(
+    registry: Path, stored: bytes, status: str
+) -> None:
+    """Archiving approves nothing, and is the only step out of production."""
+    _set(registry, "status", status, "1.0.0")
+    _set(registry, "spec_json", stored, "1.0.0")
+
+    result = runner.invoke(
+        app, ["promote", "direct", "damaged-asset@1.0.0", "--to", "archived"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _STORED not in result.output
+    assert _rows(registry)[0] == (b"1.0.0", b"archived", stored)
+    with sqlite3.connect(registry) as conn:
+        entry = conn.execute(
+            "SELECT version, from_status, to_status, spec_sha256 FROM asset_status_history "
+            "ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    conn.close()
+    assert entry == ("1.0.0", status, "archived", hashlib.sha256(stored).hexdigest())
+
+
+@pytest.mark.parametrize("stored", [_STORED.encode(), b"production\xff"])
+def test_an_asset_whose_status_cannot_be_read_is_not_archived(
+    registry: Path, stored: bytes
+) -> None:
+    _set(registry, "status", stored, "1.0.0")
+    before = _rows(registry)
+
+    result = runner.invoke(
+        app, ["promote", "direct", "damaged-asset@1.0.0", "--to", "archived"]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "error: a stored asset cannot be read (the record is" in result.stderr
+    assert _rows(registry) == before
+
+
+@pytest.fixture
+def released(registry: Path, tmp_path: Path) -> Path:
+    """1.0.0, 2.0.0 and 3.0.0 were in production in that order; 3.0.0 is, and 4.0.0 never was."""
+    from novafabric.registry.service import promote_asset
+    from novafabric.spec.models import AssetStatus
+
+    for version in ("3.0.0", "4.0.0"):
+        spec = tmp_path / f"{version}.yaml"
+        spec.write_text(_SPEC.format(version=version))
+        assert runner.invoke(app, ["register", str(spec)]).exit_code == 0
+    _set(registry, "status", "development", "2.0.0")
+    for version in ("1.0.0", "2.0.0", "3.0.0"):
+        promote_asset("damaged-asset", version, AssetStatus.production, "ops", db_path=registry)
+    for version in ("1.0.0", "2.0.0"):
+        _set(registry, "status", "archived", version)
+    return registry
+
+
+def _statuses(db: Path) -> list[bytes]:
+    return [status for _, status, _ in _rows(db)]
+
+
+@pytest.mark.parametrize("damaged", ["1.0.0", "3.0.0", "4.0.0"])
+def test_a_damaged_version_does_not_block_a_rollback_to_a_healthy_one(
+    released: Path, damaged: str
+) -> None:
+    """An old one, the one that is withdrawn, and one that was never in production."""
+    _set(released, "spec_json", _STORED.encode() + b"\xff", damaged)
+
+    result = runner.invoke(app, ["rollback", "damaged-asset", "--to", "2.0.0"])
+
+    assert result.exit_code == 0, result.output
+    assert _STORED not in result.output
+    assert _statuses(released) == [b"archived", b"production", b"archived", b"development"]
+
+
+def test_a_rollback_withdraws_the_newest_of_two_in_production_when_it_is_the_damaged_one(
+    released: Path,
+) -> None:
+    """Promoting does not archive the version before, so there can be two."""
+    _set(released, "status", "production", "2.0.0")
+    _set(released, "spec_json", b"\xff", "3.0.0")
+
+    result = runner.invoke(app, ["rollback", "damaged-asset", "--to", "1.0.0"])
+
+    assert result.exit_code == 0, result.output
+    assert _statuses(released) == [b"production", b"production", b"archived", b"development"]
+
+
+@pytest.mark.parametrize("extra", [[], ["--to", "2.0.0"]])
+def test_a_rollback_never_restores_or_silently_passes_over_a_damaged_version(
+    released: Path, extra: list[str]
+) -> None:
+    from novafabric.registry.service import rollback_asset
+
+    # A rollback and its undo: the history now says how both versions left production.
+    rollback_asset("damaged-asset", "2.0.0", "ops", db_path=released)
+    rollback_asset("damaged-asset", "3.0.0", "ops", db_path=released)
+    _set(released, "spec_json", b"\xff", "2.0.0")
+    before = _rows(released)
+
+    result = runner.invoke(app, ["rollback", "damaged-asset", *extra])
+
+    assert result.exit_code == 1, result.output
+    assert (
+        "error: a stored asset cannot be read (the record is 'damaged-asset@2.0.0')\n"
+        in result.stderr
+    )
+    assert _rows(released) == before
+
+
+def test_a_damaged_older_version_does_not_hide_the_newest_one(registry: Path) -> None:
+    from novafabric.registry.service import latest_selector_note
+
+    _set(registry, "spec_json", _STORED.encode() + b"\xff", "1.0.0")
+
+    result = runner.invoke(app, ["inspect", "damaged-asset@latest"])
+
+    assert result.exit_code == 0, result.output
+    note = latest_selector_note("damaged-asset", "latest", "2.0.0", db_path=registry)
+    assert note is not None and "the 'latest' label is not known" in note
+    assert _STORED not in note + result.output
 
 
 def test_a_hold_reason_that_is_not_text_is_refused(

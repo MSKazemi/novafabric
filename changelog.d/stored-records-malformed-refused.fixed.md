@@ -34,8 +34,14 @@ section: Fixed
   unregistering an asset with such a status answered 500, or ended in a traceback in the CLI; it is now refused with the
   same text as any other damaged status, and nothing is changed.
 - **An asset whose stored spec cannot be read is no longer promoted** (works today), not with `--force` either: nobody can
-  say what such a promotion approves. `nova unregister` still removes it, now also when the spec is not UTF-8 text.
-  Commands that read an asset with such text print one line; the traceback before repeated the stored text.
+  say what such a promotion approves. It can still be archived, and `nova unregister` still removes it, now also when
+  the spec is not UTF-8 text. Commands that read an asset with such text print one line; the traceback before repeated
+  the stored text. `nova diff` and `nova asset diff` exit 2 for it, because 1 means that the specs differ.
+- **An asset row that is not UTF-8 text no longer breaks what does not need it** (works today). One damaged version made
+  every rollback of the asset fail, and `latest` too. A rollback to a healthy version now works, also when the version it
+  withdraws is the damaged one. Reading the damaged asset itself, or a list with it, was a 500 on
+  `/api/assets`, `/api/assets/{asset_id}`, `/api/assets/{name}/{version}`, `/v0/assets` and `/v0/assets/{asset_id}`, and is
+  now a 422 that both API contracts list.
 - **A legal-hold reason with a lone surrogate is refused** (works today). `POST /api/holds` answered 500 but stored the
   hold, and from then on `GET /api/holds` was a 500 for everybody. A reason that is stored already is listed with the
   character escaped. A run whose stored path holds a NUL no longer cuts off the run-history CSV, and a token record
