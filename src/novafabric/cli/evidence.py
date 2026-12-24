@@ -173,6 +173,21 @@ def evidence_completeness_cmd(
             "(experimental; not signed, so not with --key).",
         ),
     ] = False,
+    mlflow_run: Annotated[
+        Optional[str],
+        typer.Option(
+            "--mlflow-run",
+            help="With --coverage: also compare the capsule with this MLflow run "
+            "(experimental; reads --mlflow-uri, needs the mlflow package).",
+        ),
+    ] = None,
+    mlflow_uri: Annotated[
+        Optional[str],
+        typer.Option(
+            "--mlflow-uri",
+            help="Tracking server of --mlflow-run. MLFLOW_TRACKING_URI is not read.",
+        ),
+    ] = None,
 ) -> None:
     """Compute (and optionally attest) the capsule completeness assertion.
 
@@ -186,7 +201,11 @@ def evidence_completeness_cmd(
     Examples:
       nova evidence completeness 01HX...
       nova evidence completeness path/to/capsule --key ed25519.pem -o completeness.intoto.json
+      nova evidence completeness 01HX... --coverage --mlflow-run ID --mlflow-uri URI
     """
+    if (mlflow_run is None) != (mlflow_uri is None) or (mlflow_run and not coverage):
+        console.print("[red]✗[/red] --mlflow-run needs --mlflow-uri and --coverage.")
+        raise typer.Exit(code=2)
     if coverage and key is not None:
         console.print("[red]✗[/red] --coverage is not signed; drop --key.")
         raise typer.Exit(code=2)
@@ -198,6 +217,19 @@ def evidence_completeness_cmd(
     if coverage:
         report = compute_coverage(capsule_dir, run_id=capsule_dir.name)
         payload = report.model_dump_json(indent=2)
+        if mlflow_run is not None:
+            from novafabric.interop.mlflow_compare import compare_run  # noqa: PLC0415
+            from novafabric.interop.mlflow_link import MlflowLinkError  # noqa: PLC0415
+
+            try:
+                compared = compare_run(capsule_dir, mlflow_run, tracking_uri=mlflow_uri)
+            except MlflowLinkError as exc:
+                console.print(f"[red]✗[/red] Not compared with MLflow: {safe(exc)}")
+                raise typer.Exit(code=2) from exc
+            # Only when asked for, so the plain report keeps its shape.
+            document = report.model_dump(mode="json")
+            document["mlflow"] = compared.model_dump(mode="json")
+            payload = json.dumps(document, indent=2)
         if output:
             _write_output(output, payload + "\n")
             console.print(f"Wrote coverage report to {safe(output)}")

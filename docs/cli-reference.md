@@ -4976,12 +4976,51 @@ an import cannot show however many spans arrived: calls the agent did not export
 its process, its machine and environment (`env.lock` describes the importing
 machine), files and network connections. It is empty for every other capture mode,
 which means nothing is stated, not that nothing was missed. The report is not signed
-(`--coverage` with `--key` exits 2), and it does not query MLflow or any other
-platform.
+(`--coverage` with `--key` exits 2), and it queries no other platform unless you
+add `--mlflow-run`.
+
+**Comparison with an MLflow run** (`--coverage --mlflow-run ID --mlflow-uri URI`, experimental;
+tested with stand-in clients, not against a running MLflow). Adds an `mlflow` object to the report,
+with one entry per item:
+
+```bash
+nova evidence completeness <capsule> --coverage \
+  --mlflow-run <mlflow-run-id> --mlflow-uri http://127.0.0.1:5000
+```
+
+| `item` | Capsule | MLflow |
+|---|---|---|
+| `capsule_run_id`, `capsule_digest` | its own | the tags `link_run` or `publish_run` wrote |
+| `outcome` | `status` | run status; only success against no success |
+| `git_commit` | `git.commit_sha` | tag `mlflow.source.git.commit` |
+| `model_calls` | logical model calls | `LLM`, `CHAT_MODEL` and `EMBEDDING` spans; one directly inside another counts once |
+| `tool_calls` | tool call records | `TOOL` spans |
+
+| `state` | Meaning |
+|---|---|
+| `same`, `different` | Both sides hold a value |
+| `missing` | The sides in `sides` were read and hold nothing. It does not show that nothing happened |
+| `not_readable` | The sides in `sides` could not be read in full; `reason` says why, for example `unauthorized`, `trace_spans_unavailable`, or `records_lost` in the capsule |
+| `not_comparable` | Both were read, but do not mean the same thing; see `reason` |
+
+`mlflow_run` says whether the run was `found`, `deleted`, `not_found` or why it was not read. Spans
+without a type are counted in `mlflow_untyped_spans` only. The exit code is 0 whatever the
+states are, and 2 when nothing could be compared: a missing option, a bad run id, no `mlflow`
+package, or a capsule whose seal does not verify. Limits:
+
+- You state that the run and the capsule describe one execution. Tags can be edited by anyone who
+  can write to the run.
+- Equal counts do not show that the same calls were recorded, nor that either side is complete.
+- It only reads. To count spans, MLflow sends them, with any prompts in them, to this process; only
+  counts are kept. The limit is 1000 traces.
+- `MLFLOW_TRACKING_URI` is not read. The address is reported without its credentials, but a password
+  on the command line can be seen by other users: let the `mlflow` client read
+  `MLFLOW_TRACKING_USERNAME` and `MLFLOW_TRACKING_PASSWORD` instead.
 
 Options:
 - `--key PATH` — unencrypted PEM-encoded ed25519 private key; when given, output is a DSSE-signed in-toto envelope (predicate types `novafabric.io/{completeness,criterion-binding,reperformance}/v0`). `attest-replay` always requires it. A passphrase-protected key is refused with exit 1 and a "passphrase-protected" message, as is every other command's `--key`; there is no passphrase option.
 - `--coverage` — `completeness` only, experimental: print the coverage report above instead of the assertion.
+- `--mlflow-run ID`, `--mlflow-uri URI` — `completeness --coverage` only, experimental: also compare the capsule with this MLflow run (above). Needs the `mlflow` package.
 - `--profile ID|PATH` — audit profile (`eu-ai-act-high-risk`, `gdpr`, `iso42001`, `nist-ai-rmf`, `scientific-reproducibility`, `soc2-type2`, or a YAML path).
 - `--mode {mocked,forensic,semantic,exact}` — replay mode for `attest-replay` (default `mocked`); the verdict is recorded separately from the mode: `semantic-match` or `mismatch` when a `mocked` replay's fidelity check compared the replay with the recording, `not-compared` when nothing was compared (`exact`, `forensic`, `semantic`, `intervention`, or a `mocked` replay whose comparison did not complete); records signed earlier may carry `exact`. Exit 2 on `mismatch`. `--mode exact` re-executes nothing: it records whether the recorded run meets the exact-replay preconditions (`exact_eligible`) and compares no output. An ineligible or unassessed run is refused with exit 1 and nothing is signed (`NotAttestableError`). In `mocked` mode a capsule whose seal does not verify is not replayed, and nothing is signed (ADR-0332, experimental).
 - `--certify` — (experimental, ADR-0094 B) after the re-performance attestation, also emit a DSSE-signed determinism certificate (`ReplayAttestation`, predicate `novafabric.io/replay-attestation/v0`) to `replay-attestation-<capsule>.intoto.json`. `determinism_class` is `BIT_EXACT`, `BOUNDED_EQUIVALENT` or `NON_DETERMINISTIC` (no determinism guarantee established; not a finding that the run is nondeterministic). This command measures no digest pair or metric against the original run, so the certificate it signs is `NON_DETERMINISTIC` with the reasons recorded. `BIT_EXACT` needs a `comparison` block that the signer re-derives from the original capsule and the replay capsule of a re-executing replay, and refuses if they do not produce it. The comparison covers the exit code, the output streams and the recorded model-call, tool-call and file-effect files (exact bytes) of two capsules whose seals verify, and needs recorded output on at least one side; it covers only what the capsules record. A `match` of `exact` or `semantic-match` is signed only with its comparison. `BOUNDED_EQUIVALENT` is not issued because no replay mode measures a metric the signer can re-derive. Certificates signed earlier verify as before. The pins (`model-calls.jsonl` `gen_ai.*` + `env.lock`) are recorded for every certificate; a missing seed/model digest/temperature on **any** logical model call (the seed, `sha256:` digest and temperature are reported only when every call carries the same one; calls pinned to different digests, seeds or temperatures count as unpinned) also precludes `BIT_EXACT`. The reported top_p is the first logical call's, and a `NaN` or infinite temperature or top_p is left out rather than signed. When a ledger checkpoint exists (or `--anchor` is given) the certificate back-links via `ledger_ref`; on a sealed capsule, an existing checkpoint is cited only if the seal covers it.
