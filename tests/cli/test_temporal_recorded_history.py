@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import shutil
 import stat
 import sys
@@ -149,6 +150,18 @@ def test_the_recorder_works_only_in_a_folder_nobody_else_can_write_to(
     for folder, why in ((link, "link"), (shared, "another user"), (full, "not empty")):
         with pytest.raises(recorder.RecordError, match=why):
             recorder.work_folder(folder)
+    # Who can write to a parent can put another folder in this one's place.
+    (tmp_path / "way").symlink_to(shared)
+    for parent in (shared, tmp_path / "way"):
+        with pytest.raises(recorder.RecordError, match="another user"):
+            recorder.work_folder(parent / "work")
+    shared.chmod(0o1777)  # sticky, as /tmp is: only the owner can move it
+    assert recorder.work_folder(shared / "work") == (shared / "work").resolve()
+    previous = os.umask(0o002)
+    try:
+        assert recorder.work_folder(tmp_path / "new" / "work").is_dir()
+    finally:
+        os.umask(previous)
     monkeypatch.setattr(recorder.os, "geteuid", lambda: mine.stat().st_uid + 1)
     with pytest.raises(recorder.RecordError, match="another user"):
         recorder.work_folder(mine)

@@ -26,9 +26,10 @@ the recording, copy `history.json` and `MANIFEST.json` from its `recorded` folde
 `tests/fixtures/temporal/recorded/`, unchanged: the manifest holds the digest of the history.
 
 `--work FOLDER` names another new or empty folder. It must be yours and not writable by others,
-because the script runs the programs it unpacks there. Keep it outside your home folder: a failure's
-stack trace holds file paths, and the script refuses a history that names the machine or the home
-folder.
+because the script runs the programs it unpacks there. The same holds for its parent folders, which may
+also belong to root; a sticky one, such as `/tmp`, may be writable by all. Keep it outside your home
+folder: a failure's stack trace holds file paths, and the script refuses a history that names the machine
+or the home folder.
 
 ## What it starts and what it leaves
 
