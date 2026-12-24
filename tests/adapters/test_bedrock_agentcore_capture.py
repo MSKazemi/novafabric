@@ -180,6 +180,60 @@ def test_a_failed_invoke_call_is_captured_as_a_failure(tmp_path: Path) -> None:
     assert manifest["status"] == "failure"
 
 
+# ── a failureTrace in a stream that ends normally ───────────────────────────
+
+
+def _failure_event(collaborator: str | None = None) -> dict[str, Any]:
+    event = _trace_event("failureTrace", {"failureReason": "the lambda timed out"})
+    if collaborator:
+        event["trace"]["collaboratorName"] = collaborator
+    return event
+
+
+_ANSWER = {"chunk": {"bytes": b"Sorry."}}
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        [_failure_event()],
+        [_failure_event(), _ANSWER],
+        [_failure_event("billing")],
+        [_ANSWER, _failure_event("billing")],
+    ],
+)
+def test_a_failure_trace_is_a_failed_run(
+    tmp_path: Path, events: list[dict[str, Any]]
+) -> None:
+    assert list(_invoke(tmp_path, iter(events))["completion"]) == events
+    _, manifest = _capsule(tmp_path)
+    assert (manifest["status"], manifest["exit_code"]) == ("failure", 1)
+    assert manifest["error"]["type"] == "BedrockAgentFailureTrace"
+    assert "lambda" not in manifest["error"]["message"]
+
+
+def test_a_collaborator_failure_the_supervisor_answers_is_a_success(tmp_path: Path) -> None:
+    list(_invoke(tmp_path, iter([_failure_event("billing"), _ANSWER]))["completion"])
+    _, manifest = _capsule(tmp_path)
+    assert manifest["status"] == "success"
+    assert "error" not in manifest
+
+
+def test_an_abandoned_stream_that_already_failed_is_a_failure(tmp_path: Path) -> None:
+    completion = _invoke(tmp_path, iter([_failure_event(), _ANSWER]))["completion"]
+    next(completion)
+    completion.close()
+    _, manifest = _capsule(tmp_path)
+    assert manifest["status"] == "failure"
+
+
+def test_under_replay_a_failure_trace_is_reported_as_a_failure(
+    tmp_path: Path, replay_events: MagicMock
+) -> None:
+    list(_invoke(tmp_path, iter([_failure_event()]))["completion"])
+    assert _run_ends(replay_events) == [(1, "failure")]
+
+
 # ── a capture failure never costs the caller the agent's answer ──────────────
 
 
