@@ -25,7 +25,6 @@ ADR-0026 for the full scope and anti-patterns.
 """
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Annotated
 
@@ -33,6 +32,7 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._path_arg import require_local_path
+from novafabric.cli._proxy_capsule import parse_span_id, proxy_writer, resolve_proxy_capsule
 from novafabric.proxy._url import redacted_url, upstream_url_error
 from novafabric.proxy.api_proxy import ApiProxy
 from novafabric.serve.allowed_hosts import AllowedHostError, resolve_allowed_hosts
@@ -149,21 +149,20 @@ def api_proxy_cmd(
     if (problem := upstream_url_error(upstream_url)) is not None:
         raise typer.BadParameter(f"--upstream-url {problem}", param_hint="'--upstream-url'")
 
-    # Capsule resolution (cli/_proxy_capsule.py): --capsule-dir, else the active
-    # capsule of an enclosing capture, else a fresh capsule under the store root
-    # NOVAFABRIC_CAPSULE_DIR names, else under $PWD/.novafabric/runs/ — a fresh
-    # one is announced.
-    from novafabric.cli._proxy_capsule import proxy_writer, resolve_proxy_capsule
-
-    cap_dir, auto_allocated = resolve_proxy_capsule(capsule_dir)
-
+    # Every argument is checked before the capsule is created, as in nova mcp-proxy.
     host, port = _parse_listen(listen)
     try:
         # Not resolve_allowed_hosts(None): that reads nova serve's environment.
         allowed = resolve_allowed_hosts(allowed_host) if allowed_host else frozenset()
     except AllowedHostError as exc:
         raise typer.BadParameter(str(exc), param_hint="'--allowed-host'") from exc
-    resolved_span = span_id or os.environ.get("NOVAFABRIC_SPAN_ID") or ("0" * 16)
+    resolved_span = parse_span_id(span_id)
+
+    # Capsule resolution (cli/_proxy_capsule.py): --capsule-dir, else the active
+    # capsule of an enclosing capture, else a fresh capsule under the store root
+    # NOVAFABRIC_CAPSULE_DIR names, else under $PWD/.novafabric/runs/ — a fresh
+    # one is announced.
+    cap_dir, auto_allocated = resolve_proxy_capsule(capsule_dir)
 
     # CapsuleWriter.open() handles mkdir + touch idempotently.
     try:
@@ -192,4 +191,10 @@ def api_proxy_cmd(
         upstream_timeout_s=upstream_timeout,
         allowed_hosts=allowed,
     )
-    raise typer.Exit(code=proxy.run())
+    try:
+        code = proxy.run()
+    except OSError as exc:
+        # The port is taken, needs privileges, or the host does not resolve.
+        typer.echo(f"Error: cannot listen on {host}:{port}: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    raise typer.Exit(code=code)
