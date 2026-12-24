@@ -362,6 +362,24 @@ _SEVERITY_ENUM_BASE: dict[str, int] = {
 }
 _SEVERITY_ENUM_PREFIX = "SEVERITY_NUMBER_"
 
+#: The Airflow task identity on a span of Airflow's common.ai provider (1.3.0,
+#: ``observability.html``), and the name an Airflow correlation receipt has for it. Only
+#: what a receipt also stores in clear text: not the task instance's id.
+_AIRFLOW_NAMES = {
+    "airflow.dag_id": "dag_id",
+    "airflow.dag_run.run_id": "dag_run_id",
+    "airflow.task_id": "task_id",
+}
+#: The numbers of that identity, with the smallest value a receipt accepts.
+_AIRFLOW_NUMBERS = {
+    "airflow.task_instance.map_index": ("map_index", -1),
+    "airflow.task_instance.try_number": ("try_number", 0),
+}
+#: The width of Airflow's identifier columns, and the bound of a receipt.
+_MAX_AIRFLOW_ID_CHARS = 250
+#: Where a call record keeps the identity. The sender stated it; nothing checked it.
+AIRFLOW_EXTENSION_KEY = "io.novafabric.airflow"
+
 _KNOWN_KEYS = _MODEL_KEYS | _CONTENT_KEYS | _TOOL_KEYS | _AGENT_KEYS | _MARKER_KEYS
 
 _MODEL_OPERATIONS = frozenset({"chat", "text_completion", "generate_content", "embeddings"})
@@ -1151,6 +1169,27 @@ def _carry(
     result.unmapped_keys.append(key)
 
 
+def _airflow_identity(attrs: dict[str, Any], names: NameScan) -> dict[str, str | int]:
+    """The Airflow task identity *attrs* states, by attribute key.
+
+    A run id is free text of whoever triggered the run, so each name is searched for
+    secrets first. A value a receipt would refuse is left out, never cut: part of an
+    identifier could match another one.
+    """
+    found: dict[str, str | int] = {}
+    for key in _AIRFLOW_NAMES.keys() & attrs.keys():
+        value = attrs[key]
+        if isinstance(value, str) and 0 < len(value) <= _MAX_AIRFLOW_ID_CHARS:
+            safe = names.redact(value)
+            if safe and len(safe) <= _MAX_AIRFLOW_ID_CHARS:
+                found[key] = safe
+    for key in _AIRFLOW_NUMBERS.keys() & attrs.keys():
+        value = attrs[key]
+        if type(value) is int and value >= _AIRFLOW_NUMBERS[key][1]:
+            found[key] = value
+    return found
+
+
 def _split_unknown(
     attrs: dict[str, Any],
     result: GenAIIngestResult,
@@ -1576,6 +1615,8 @@ def _map_spans(
                 for k, v in attrs.items()
                 if k not in (SEVERITY_NUMBER_ATTR, SEVERITY_TEXT_ATTR)
             }
+        airflow = _airflow_identity(attrs, names)
+        attrs = {k: v for k, v in attrs.items() if k not in airflow}
         tool_name = attrs.get("gen_ai.tool.name")
         tool_name = str(tool_name) if tool_name else span["name"]
         check.call(kind, attrs, tool_name)
@@ -1621,6 +1662,11 @@ def _map_spans(
             if not _FIELD_TYPES[key](event[key]):
                 _carry(key, event.pop(key), unmapped, gate, result)
         _keep_finish_reasons(event, unmapped, gate, result)
+        if airflow:
+            fields = _AIRFLOW_NAMES | {k: name for k, (name, _) in _AIRFLOW_NUMBERS.items()}
+            event.setdefault("extensions", {})[AIRFLOW_EXTENSION_KEY] = {
+                fields[key]: airflow[key] for key in sorted(airflow)
+            }
         if unmapped:
             event["otlp.unmapped"] = unmapped
         gate.attach(event)

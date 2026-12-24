@@ -431,7 +431,7 @@ the checked target's name are recorded.
 - Trace ids, span ids, parent links, resource and scope attributes.
 - OpenInference's flattened messages (`llm.input_messages.0.message.content` and the like).
 - Values of other attributes outside `gen_ai.*`/`novafabric.*`, except the Langfuse prompt
-  name and version of a model span. Their keys appear in
+  name and version of a model span and the Airflow task identity (below). Their keys appear in
   `result.dropped_keys` in Python (which also lists some keys whose values were mapped,
   such as `llm.model_name`); the HTTP response and the capsule do not list them.
 - Some `gen_ai.*`/`novafabric.*` attributes, with no entry in any list: on tool spans the
@@ -477,6 +477,13 @@ says something about the importing step, not about the agent.
 - `started_at` and `finished_at` of each call, the manifest's `created_at` and
   `finished_at`, error status messages (at `forensic`/`air_gapped` only), severity levels,
   and `metadata.otlp.agent_name`
+- the Airflow task identity of a model or tool span (experimental), in the call's
+  `extensions["io.novafabric.airflow"]`: `dag_id`, `dag_run_id`, `task_id`, `map_index` and
+  `try_number`, the names an Airflow correlation receipt uses. They come from the `airflow.*`
+  attributes that Airflow's common.ai provider 1.3.0 documents, and are kept in clear text after a
+  search for secrets. A value that is empty, too long or of another type is dropped, and so are the
+  task instance's own id and the identity on an agent span. Tested with spans made by hand, not with
+  an export from Airflow
 
 **Derived by NovaFabric from the export** (only as good as the input): `duration_ms`, each
 call's and the run's `status` (see the table below), `metadata.otlp.status_reasons`,
