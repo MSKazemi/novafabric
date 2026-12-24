@@ -10689,7 +10689,7 @@ def create_app(
             conn.close()
             checks.append({
                 "name": "registry_db", "ok": True,
-                "detail": f"{row_count} assets",
+                "detail": f"{row_count} asset{'' if row_count == 1 else 's'}",
                 "db_path": shown_path(db_path or _nf_paths.registry_db_path(), full=full),
             })
         except Exception as exc:  # noqa: BLE001
@@ -10700,7 +10700,10 @@ def create_app(
             from novafabric.lineage._store import LineageStore
             ls = LineageStore(db_path=db_path)
             edge_count = ls._conn.execute("SELECT COUNT(*) FROM lineage_edges").fetchone()[0]
-            checks.append({"name": "lineage_store", "ok": True, "detail": f"{edge_count} edges"})
+            checks.append({
+                "name": "lineage_store", "ok": True,
+                "detail": f"{edge_count} edge{'' if edge_count == 1 else 's'}",
+            })
         except Exception as exc:  # noqa: BLE001
             detail = client_error_text(exc, where="the lineage store check")
             checks.append({"name": "lineage_store", "ok": False, "detail": detail})

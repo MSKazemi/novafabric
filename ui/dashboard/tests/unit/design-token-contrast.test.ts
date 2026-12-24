@@ -323,6 +323,17 @@ describe('the lineage canvas', () => {
     // One outline rule per thing that takes focus there: nodes, zoom buttons, edges.
     expect(GLOBAL_CSS.match(/\.react-flow [^{]*:focus-visible[^{]*\{[^}]*var\(--color-focus-canvas\)/g)).toHaveLength(3);
   });
+
+  it('draws every edge type at 3:1 or more, in both themes', () => {
+    const drawn = parseRules(GLOBAL_CSS).filter((r) => r.selector === '.react-flow.react-flow__edges');
+    expect(drawn).toHaveLength(1);
+    const dark = themeVars('dark', 'green');
+    for (const e of EDGES) {
+      const value = drawn[0].decls[`--color-edge-${e}`];
+      expect(value, `${e}: the dark theme's colour`).toBe(dark[`--color-edge-${e}`]);
+      expect(contrast(parseColour(value, {}), LINEAGE_CANVAS), e).toBeGreaterThanOrEqual(NON_TEXT);
+    }
+  });
 });
 
 describe.each(['dark', 'light'] as const)('%s theme', (theme) => {
