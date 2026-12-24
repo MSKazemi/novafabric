@@ -911,7 +911,7 @@ to the `/v0/` API, capsules, assets, lineage, or evidence.
 | `GET` | `/scim/v2/Users/{id}` | Read one user. |
 | `GET` | `/scim/v2/Users?filter=…` | List; `eq` filter on `userName`/`externalId`/`active`; `startIndex`/`count` paging, at most 200 per page. |
 | `PATCH` | `/scim/v2/Users/{id}` | Partial update — `active: false` **de-provisions** (Okta and Entra ID PATCH dialects accepted). |
-| `PUT` | `/scim/v2/Users/{id}` | Full-replace update (**experimental**), as an Okta custom app sends every change: `active: false` **de-provisions** as in a `PATCH`. Without `active` the user stays active or inactive; without `externalId`, `displayName` or `emails` that value is cleared. Names of attributes are read as in a create. The `userName` cannot change: another one is a 400 (letter case does not count), but with `active: false` the user is de-provisioned and keeps the stored name. |
+| `PUT` | `/scim/v2/Users/{id}` | Full-replace update (**experimental**), as an Okta custom app sends every change: `active: false` **de-provisions** as in a `PATCH`. Without `active` the user stays active or inactive; without `externalId`, `displayName` or `emails` that value is cleared. Names of attributes are read as in a create. The `userName` cannot change: another one is a 400 (letter case does not count), so the updates of a user who was renamed at the IdP are refused, but with `active: false` the user is de-provisioned and keeps the stored name. |
 | `DELETE` | `/scim/v2/Users/{id}` | Hard delete (discouraged; prefer deactivate — it preserves the trail). Leaves a tombstone that keeps the `userName` blocked. |
 | `POST` | `/scim/v2/Groups` | Provision a group (group→role mapping applied via `nova server scim-map-group`). A group has at most 100,000 members: a create or change over that is a 413. |
 | `GET` | `/scim/v2/Groups/{id}` | Read one group. |
@@ -929,6 +929,7 @@ refused with a `400`.
 
 ### De-provisioning semantics
 
+- `active` may also be the text `"False"` or `"True"`, in any letter case.
 - `active: false` (or `DELETE`) revokes **all** of the subject's
   `role_assignments` rows immediately — the same table `nova server
   assign-role` writes; the `userName` is the auth subject.

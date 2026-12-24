@@ -221,10 +221,33 @@ def test_put_reads_the_full_name_of_active(client: TestClient, db: Path) -> None
     assert scim_store.is_deprovisioned(ALICE, db_path=db)
 
 
+@pytest.mark.parametrize("text", ["False", "false"])
+def test_put_deactivates_when_active_is_text(client: TestClient, db: Path, text: str) -> None:
+    """Entra ID sends "True" and "False" in a PATCH, where they are read already."""
+    user = _create(client)
+    rbac_store.assign_role(ALICE, "writer", "test", db_path=db)
+
+    answer = _put(client, user, userName="renamed@example.com", active=text)
+
+    assert (answer.status_code, answer.json()["active"]) == (200, False), answer.text
+    assert rbac_store.get_roles(ALICE, db_path=db) == []
+    assert _put(client, user, active="True").json()["active"] is True
+
+
+@pytest.mark.parametrize(("text", "active"), [("False", False), ("True", True)])
+def test_create_reads_active_as_text(
+    client: TestClient, db: Path, text: str, active: bool
+) -> None:
+    user = _create(client, active=text)
+
+    assert client.get(f"/scim/v2/Users/{user}").json()["active"] is active
+    assert scim_store.is_deprovisioned(ALICE, db_path=db) is not active
+
+
 @pytest.mark.parametrize("attributes", [
     {"active": True, "Active": False}, {"isActive": False}, {"active ": False},
     {"active": True, f"{USER_URN}:active": False}, {USER_URN: {"active": False}},
-    {"active": "False"}, {"active": None}, {"schemas": []}, {"userName": ""}, {"emails": "x"},
+    {"active": "no"}, {"active": ""}, {"active": 0}, {"active": None}, {"schemas": []}, {"userName": ""}, {"emails": "x"},
 ], ids=str)
 def test_put_refuses_what_it_cannot_read(
     client: TestClient, db: Path, attributes: dict[str, Any]

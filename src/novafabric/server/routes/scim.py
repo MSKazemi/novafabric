@@ -347,9 +347,7 @@ def _parse_user_payload(payload: Any, *, absent_active: bool | None = True) -> d
     user_name = payload.get("userName")
     if not isinstance(user_name, str) or not user_name:
         raise _ScimError(400, "userName is required", "invalidValue")
-    active = payload.get("active", absent_active)
-    if "active" in payload and not isinstance(active, bool):
-        raise _ScimError(400, "active must be a boolean", "invalidValue")
+    active = _coerce_active(payload["active"]) if "active" in payload else absent_active
 
     external_id = payload.get("externalId")
     if external_id is not None and not isinstance(external_id, str):
@@ -679,7 +677,7 @@ async def get_user(user_id: str, _actor: _Actor, db_path: DbPath) -> JSONRespons
 
 
 def _coerce_active(value: Any) -> bool:
-    """Coerce a PATCH `active` value to bool (Entra ID sends "True"/"False")."""
+    """An `active` value as a bool: Entra ID sends the text "True" or "False" in a PATCH."""
     if isinstance(value, bool):
         return value
     if isinstance(value, str) and value.lower() in ("true", "false"):
