@@ -16,13 +16,22 @@ lost a slash (``postgres:/…``) are refused, never opened as a file.
 A DSN is shown to people only through :func:`redact_location`, which drops the
 password; NovaSeal does not write an accepted DSN to disk.
 
-``user:password@host`` with no scheme is also a legal file name, so it cannot be
-refused as surely wrong: it is opened as a file, and a message that names the file
-uses :func:`shown_location`, which drops the password.
+``user:password@host[:port][/db]`` with no scheme is refused too
+(:func:`refuse_address_without_scheme`): opened as a file it created one named
+with the password. The shape is a value whose first path component holds a ``:``
+and that has an ``@`` further on. It is also a legal file name, so:
+
+- ``./name:x@y.db`` or an absolute path says it is a file, and is opened as one;
+- an existing file of exactly that name is still opened read-only (verification,
+  export, backup); ``MerkleLog`` writes nothing to it.
+
+A message that names such a file uses :func:`shown_location`, which drops the
+password.
 """
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from urllib.parse import unquote
@@ -33,6 +42,7 @@ __all__ = [
     "is_postgres_dsn",
     "normalize_location",
     "redact_location",
+    "refuse_address_without_scheme",
     "shown_location",
 ]
 
@@ -122,13 +132,30 @@ def shown_location(location: str | Path) -> str:
     return redact_location(text) if _SCHEMELESS_USERINFO.match(text) else text
 
 
+def refuse_address_without_scheme(location: str | Path) -> None:
+    """Refuse *location* when it reads as ``user:password@host`` with no scheme.
+
+    Raises:
+        MerkleLocationError: it does; the message shows the password as ``***``.
+    """
+    text = str(location)
+    if _SCHEMELESS_USERINFO.match(text):
+        raise MerkleLocationError(
+            f"merkle_db {redact_location(text)!r} looks like a database address without "
+            "a scheme, so no file of that name is created or written: use "
+            "postgresql://user:password@host/dbname, or prefix a file name with ./ "
+            "(an existing file of that name can still be read)"
+        )
+
+
 def normalize_location(location: str | Path) -> str | Path:
     """Return a DSN as a libpq ``str``, a file location as an expanded ``Path``.
 
     Raises :class:`MerkleLocationError` (the message never carries a password)
     for an empty value, a non-Postgres or unsupported-driver URL, a libpq
-    keyword/value string, a DSN that lost a ``/`` (``postgres:/…``), or a value
-    with ``://`` further in, such as a DSN wrapped in quotes.
+    keyword/value string, a DSN that lost a ``/`` (``postgres:/…``), a value
+    with ``://`` further in, such as a DSN wrapped in quotes, or a
+    ``user:password@host`` with no scheme that names no existing file.
     """
     if isinstance(location, Path):
         return location.expanduser()
@@ -161,4 +188,13 @@ def normalize_location(location: str | Path) -> str | Path:
             "postgresql+psycopg:// (check for quotes around it); it is not opened as a "
             "file and is not shown here"
         )
-    return Path(text).expanduser()
+    path = Path(text).expanduser()
+    if _SCHEMELESS_USERINFO.match(text):
+        if not os.path.isfile(path):
+            refuse_address_without_scheme(text)
+        return path  # an existing file: it is read; MerkleLog refuses to write it
+    if _SCHEMELESS_USERINFO.match(str(path)):
+        # "./name:x@y": Path drops the "./" that says it is a file, and the string
+        # form is read again (resolve_merkle_db_uri), so keep it explicit.
+        return Path.cwd() / path
+    return path
