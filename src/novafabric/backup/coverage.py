@@ -89,6 +89,8 @@ COPY_COMPONENTS: tuple[tuple[str, str, bool], ...] = (
 
 #: Legal holds, WORM locks and retention policies (``_paths.legal_holds_root``).
 REGISTRIES_DIR = "registries"
+#: Coverage row of the legal holds in pre-unification places, which no set takes along.
+LEGACY_HOLDS = "legacy-holds"
 _SQLITE_SIDECARS = (".db-wal", ".db-shm", ".db-journal")
 
 #: Components whose plain-copy members name data subjects (restored 0600).
@@ -157,7 +159,7 @@ ALL_COMPONENTS: tuple[str, ...] = (
     "audit-log",
     "keys",
     *(name for name, _ in NOT_INCLUDED),
-    "legacy-holds",
+    LEGACY_HOLDS,
 )
 
 
@@ -620,7 +622,7 @@ def _report_legacy_holds(home: Path) -> CollectedComponent:
         CoverageError: the working directory is gone, so nobody can say whether
             holds lie there. The hold readers refuse then too.
     """
-    name = "legacy-holds"
+    name = LEGACY_HOLDS
     canonical = (home / REGISTRIES_DIR).resolve()
     found: list[str] = []
     unreachable: list[str] = []

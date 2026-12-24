@@ -657,6 +657,8 @@ own copy); signing keys unless `--include-keys`; and legal holds kept in the leg
 lock or retention policy is in them. `nova restore` prints a warning on stderr for such a set and goes
 on. A capsule on hold in the old home is then on hold only if the target home's `registries/` has
 that hold. Copy `registries/` and `sessions/` from the old home before you delete anything.
+`nova restore` also warns when the set's coverage table says that legal holds in a legacy location were
+left out, or could not be looked for (`legacy-holds: skipped`), and names the location.
 
 **Also not in a set, and named only when present (works today):** `sessions/`,
 `evidence/` (other than the erasure receipts), `replays/`, `dashboards/`,
