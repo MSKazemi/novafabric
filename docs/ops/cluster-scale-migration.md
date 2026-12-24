@@ -153,7 +153,9 @@ also on `--dry-run`); `2` a connection or driver error, a missing source
 database, or no target DSN. `nova db migrate-to-postgres` exits `1` when a
 Postgres table ends with fewer rows than its SQLite source or Postgres refuses
 a row, and `2` on a
-missing source, a missing `psycopg` or a connection or schema-bootstrap error.
+missing source, a missing `psycopg`, a connection or schema-bootstrap error, a connection lost
+part-way (run it again), or existing tables whose ids are text instead of `uuid`, which it names and
+leaves as they are.
 
 Now hand the database to `nova_rt` and point the server at it. The server alters
 the tenant tables when it first uses the MetadataStore, so the role must own them.

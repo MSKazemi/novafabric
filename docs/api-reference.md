@@ -849,7 +849,7 @@ one is answered **413**, naming the file and the limit, and no report is built f
 Two routes answer and say what they left out: `POST /api/topology/seed` names in `errors` a run whose
 `capsule.yaml` is over the manifest limit (its status is then unknown), and
 `POST /api/runs/{run_id}/replay/dry-run` gives `dry_run_report_omitted` in place of a report text over
-the byte limit. The `nova` command line has no such limit.
+the byte limit, or of one that is not UTF-8. The `nova` command line has no such limit.
 
 **Lineage routes** *(works today)*. `POST /api/kg/{detect,attack-path,blast-radius}` and
 `GET /api/lineage/{run_id}/emit-openlineage` load one run's `lineage.jsonl` whole. On a shared

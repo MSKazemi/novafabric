@@ -10708,6 +10708,12 @@ pages, missing key columns) also exits `2`; the tables before it stay migrated.
 
 A row that Postgres already holds is skipped, so the command is safe to re-run after a partial failure. A run without a start time gets the time of the migration, and a start time without a UTC offset is read as UTC. The source SQLite file is never modified.
 
+A connection lost part way exits `2`: run the command again. A table in Postgres whose ids are not of
+type `uuid` also exits `2`. An earlier version of this command created such tables, with text ids, and the
+server cannot use them. The command names them and stops before it copies or changes anything. It never
+drops them: use an empty database as `--target` or, if they hold nothing you still need, drop them
+yourself and run it again.
+
 Requires `pip install novafabric[server]` (psycopg3).
 
 #### nova db upgrade

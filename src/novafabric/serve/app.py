@@ -5857,6 +5857,9 @@ def create_app(
             report["dry_run_report_omitted"] = whole_file_detail(
                 "bytes", most or 0, report_path.name
             )
+        except UnicodeDecodeError:
+            report_text = None
+            report["dry_run_report_omitted"] = f"{report_path.name} is not UTF-8 text"
         except (OSError, CapsuleEntryError):
             report_text = None
         if report_text is not None:
