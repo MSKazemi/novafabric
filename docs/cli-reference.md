@@ -15326,7 +15326,7 @@ nova kg alias list CANONICAL [--alias-db PATH] [--output json|text]
 |---|---|---|---|
 | `CANONICAL` | _(required)_ | — | Canonical entity name to look up |
 | `--alias-db` | `.nova/kg/alias.db` | `NOVA_KG_ALIAS_DB` | SQLite path for the alias table |
-| `--output`, `-o` | `text` | — | Output format: `text` (Rich table) or `json` |
+| `--output`, `-o` | `text` | — | Output format: `text` (Rich table) or `json`; any other value exits `2` |
 
 ```bash
 nova kg alias list gpt-4o
@@ -15337,7 +15337,13 @@ nova kg alias list gpt-4o
 
 ### nova kg alias register
 
-Manually register an alias → canonical mapping in the Tier-2 alias table.
+Manually register an alias → canonical mapping in the Tier-2 alias table. If the alias already had
+another canonical name for that type, the mapping is replaced, and the output names the old one with
+its source and date. The source is `manual` for this command and `registered_by` for the API; this
+command does not record a person (works today).
+
+The table is a record you look up. `nova kg ingest`, `nova kg build` and the dashboard's ingest do not
+read it, so the names in the graph stay as the capsule events give them.
 
 ```
 nova kg alias register ALIAS CANONICAL [--type model|agent|tool|endpoint|mcp_server]
@@ -15346,7 +15352,7 @@ nova kg alias register ALIAS CANONICAL [--type model|agent|tool|endpoint|mcp_ser
 
 | Argument / Flag | Default | Description |
 |---|---|---|
-| `ALIAS` | _(required)_ | Alias form seen in capsule event payloads |
+| `ALIAS` | _(required)_ | The other name, for example the form seen in capsule event payloads |
 | `CANONICAL` | _(required)_ | Canonical entity name to map to |
 | `--type`, `-t` | `model` | Entity type: `model`, `agent`, `tool`, `endpoint`, or `mcp_server`; any other value exits `2` |
 | `--confidence`, `-c` | `1.0` | Confidence score (0.0–1.0); a value outside it exits `2` |

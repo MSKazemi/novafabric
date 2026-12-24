@@ -2247,7 +2247,8 @@ added to one edge — and 4 relationship tables.  To add a new node type:
 2. Add a `merge_<type>()` method on `KGStore` and the corresponding upsert logic.
 3. Register the type in `EntityNormaliser.normalise()` dispatch (`kg/entity_normaliser.py`).
 4. Add extraction logic in `KGIngestionPipeline.ingest_event()` (`kg/pipeline.py`), resolving
-   each raw name through `_resolve_entity()`.
+   each raw name through `_resolve_entity()`. It looks in the alias table only when the pipeline
+   was built with an `alias_resolver`; no `nova` command or server route does that today.
 5. Include the new type in `get_node_counts()` / `get_topology_graph()` in `kg/store.py`.
 6. Add the type to `KGTopology` in `ui/dashboard/src/components/dashboard/tabs/kg/shared.ts` and
    update `TopologyLayerPanel` in `ui/dashboard/src/components/dashboard/tabs/kg/TopologyLayerPanel.tsx`
@@ -2262,7 +2263,8 @@ adding other auto-detection heuristics.
 ### `nova kg alias register --type mcp_server`
 
 The alias table accepts `mcp_server` as an entity type (alongside `model`, `agent`,
-`tool`, `endpoint`).  Register a display-name alias for a raw MCP server prefix:
+`tool`, `endpoint`).  This records a display name for a raw MCP server prefix; ingest does
+not apply it, so the graph keeps the raw name:
 
 ```bash
 nova kg alias register "filesystem" "nova-mcp-filesystem" --type mcp_server
