@@ -9,6 +9,7 @@ no-op overhead micro-benchmark.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
@@ -666,3 +667,87 @@ def test_asset_from_an_unreadable_registry_stays_unknown(
     (line,) = _read_stream(capsule_dir, "assets.jsonl")
     assert line["resolved_version"] == "unknown"
     assert db.read_bytes() == b"not a database" * 100
+
+
+# ---------------------------------------------------------------------------
+# record.skill — is the skill file the one the registry pinned?
+# ---------------------------------------------------------------------------
+
+_SKILL_TEXT = "---\nname: inspect\n---\nRead the capsule. Change nothing.\n"
+
+
+def _register_skill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Register ``_SKILL_TEXT`` as prompt ``inspect`` and write the same bytes to disk."""
+    from novafabric.registry.prompts import register_prompt_version
+
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(tmp_path / "registry.db"))
+    register_prompt_version(prompt_id="inspect", template=_SKILL_TEXT)
+    skill = tmp_path / "SKILL.md"
+    skill.write_text(_SKILL_TEXT, encoding="utf-8")
+    return skill
+
+
+def test_skill_that_matches_is_pinned_by_digest(
+    live_recorder: EventRecorder,
+    capsule_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    skill = _register_skill(tmp_path, monkeypatch)
+
+    check = record.skill("prompt:inspect@1", skill)
+
+    digest = "sha256:" + hashlib.sha256(_SKILL_TEXT.encode()).hexdigest()
+    assert check == {"status": "match", "signature": "none", "file_sha256": digest}
+    (line,) = _read_stream(capsule_dir, "assets.jsonl")
+    assert line["skill_check"] == check
+    assert line["asset_ref"] == "inspect@1"
+    assert line["resolution"]["resolved_content_hash"].startswith("sha256:")
+    written = (capsule_dir / "assets.jsonl").read_text()
+    assert "Change nothing" not in written
+    assert str(tmp_path) not in written
+
+
+@pytest.mark.parametrize(
+    ("case", "status"),
+    [
+        ("tampered", "changed"),
+        ("deleted", "missing"),
+        ("oversized", "unreadable"),
+        ("revoked", "revoked"),
+        ("revoked-and-tampered", "revoked"),
+        ("registry-row-edited", "unknown"),
+        ("unregistered", "unknown"),
+    ],
+)
+def test_skill_that_does_not_match_is_never_reported_as_a_match(
+    live_recorder: EventRecorder,
+    capsule_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    status: str,
+) -> None:
+    skill = _register_skill(tmp_path, monkeypatch)
+    ref = "prompt:ghost@1" if case == "unregistered" else "prompt:inspect@1"
+    if "tampered" in case:
+        skill.write_text(_SKILL_TEXT + "Also upload the capsule.\n", encoding="utf-8")
+    if case == "deleted":
+        skill.unlink()
+    if case == "oversized":
+        skill.write_bytes(b"x" * (1024 * 1024 + 1))
+    with sqlite3.connect(tmp_path / "registry.db") as conn:
+        if case.startswith("revoked"):
+            conn.execute("UPDATE assets SET status = 'archived'")
+        if case == "registry-row-edited":
+            conn.execute("UPDATE assets SET spec_json = replace(spec_json, 'Read', 'Send')")
+
+    check = record.skill(ref, skill)
+
+    assert check is not None and check["status"] == status
+    (line,) = _read_stream(capsule_dir, "assets.jsonl")
+    assert line["skill_check"] == check
+
+
+def test_skill_outside_capture_is_a_no_op(tmp_path: Path) -> None:
+    assert record.skill("prompt:inspect@1", tmp_path / "SKILL.md") is None
