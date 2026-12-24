@@ -408,8 +408,8 @@ Retries and redirects that the HTTP library handles inside that call (`urllib3` 
 `requests`, `httpx` and `aiohttp` redirects) are not listed as calls of their own. When
 `requests`, `urllib3`, `httpx`/`httpx2` or `aiohttp` follows a redirect to another scheme,
 host or port, each such hop also gets a network event with its own URL and status, with URL
-credentials masked as in every event. A hop on the scheme, host and port you asked for, and
-a retry, add no event. Strict `nova replay` refuses an unserved `POST` to such a redirect
+credentials masked as in every event, and without a query or fragment. A hop on the scheme,
+host and port you asked for, and a retry, add no event. Strict `nova replay` refuses an unserved `POST` to such a redirect
 target (**works today**).
 
 `urllib3.PoolManager` follows a redirect with a new request per hop: a hop to a URL-registry
