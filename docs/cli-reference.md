@@ -12378,7 +12378,7 @@ all three are API Activity (6003):
 
 | `event_type` | Written when | OCSF activity |
 |---|---|---|
-| `capsule.rewrite` | files of a stored capsule are changed in place: `nova redact`, `nova migrate-schema`, `nova doctor --recover`, and [the writers of `capsule.yaml`](#commands-that-rewrite-capsuleyaml) | Update (3) |
+| `capsule.rewrite` | files of a stored capsule are changed in place: `nova redact`, `nova migrate-schema`, `nova doctor --recover`, and [the writers of `capsule.yaml`](#commands-that-rewrite-capsuleyaml). The details name the capsule's `run_id` when its manifest does | Update (3) |
 | `seal.ratchet.rotate` | a [signing-key ratchet](#nova-seal-ratchet-experimental-v0500-adr-0089) moves to its next epoch | Update (3) |
 | `run.index_delete_refused` | a delete is refused by a hold, a WORM lock, a seal or the retention window | Other (99) |
 
@@ -16778,6 +16778,14 @@ seal verifies against its content, because the seal is what shows the content as
 unsealed or edited capsule therefore binds as `requires-foundation`. Before this release the field
 was always `true`, and the block said NovaSeal had signed the record whether or not it had.
 
+The custody events are the audit entries filed under the capsule's `run_id`, and those filed under a
+folder name that name this `run_id` in their details. `nova redact` and the other commands that rewrite
+a capsule, and the policy decision of `nova evidence bundle`, record it since this release. An entry
+filed under the folder name that names no run, as earlier releases wrote them, cannot be attributed:
+two runs can have had the same folder name. It is not bound but listed in `unattributed_events`, and
+a note on stderr gives the number (works today). The field is absent when there are none. A capsule
+none of whose entries can be attributed binds as `requires-foundation`.
+
 ```bash
 nova evidence bind-custody 01HX... --custodian alice@corp --provenance oidc --key ed25519.pem -o custody.json
 ```
@@ -16799,7 +16807,13 @@ Re-witness the five-point FRE-902(14) gate for a custody block and exit `3` unle
 | signature | the carried signature verifies under `--pubkey` (the key the block names is never trusted) |
 | hash | `--capsule`'s Merkle root equals `hash_at_acquisition`, **and** its capture-time NovaSeal seal verifies (the root alone shows only that nothing changed since binding) |
 | timestamp | the checker's own `--timestamp-ok` (verify the RFC 3161 token with `nova verify --tsa-ca-bundle`) |
-| custody | the local hash-chained audit log holds exactly the block's custody events for that run, and its chain verifies |
+| custody | the local hash-chained audit log holds exactly the block's custody events for that run and exactly its `unattributed_events`, and its chain verifies |
+
+**Limit of blocks bound by releases up to 0.122.0.** Those releases bound every audit entry filed
+under the folder name. Such a block still passes when it holds exactly those entries, but one of them
+can record a rewrite of another run whose folder had the same name. The check prints a note when it
+accepts a block that way; bind the capsule again to get a block without this limit. An entry of an
+earlier release filed under a name equal to the `run_id` is taken to be about that run.
 
 A point the checker was not given the material for fails, so a block alone is never
 self-authenticating; each failing point is printed with its reason. Releases up to v0.107.0 re-ran

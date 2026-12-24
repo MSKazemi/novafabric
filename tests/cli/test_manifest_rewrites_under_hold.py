@@ -201,6 +201,7 @@ def test_a_write_leaves_one_audit_entry(
         "command": command,
         "capsule_dir": str(capsule.parent),
         "completed": True,
+        "run_id": capsule.name,
         "replaced_manifest_sha256": replaced,
         "seal_overridden": False,
     }

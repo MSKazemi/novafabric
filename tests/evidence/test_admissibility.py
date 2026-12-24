@@ -411,3 +411,184 @@ def test_the_checker_refuses_the_hash_point_for_an_unsealed_capsule(tmp_path, mo
     checked = _check(out, cap, pub)
     assert checked.exit_code == 3
     assert "seal" in checked.output
+
+
+# --- which run an audit entry is about --------------------------------------------------
+
+
+def _renamed(tmp_path, monkeypatch):  # type: ignore[no-untyped-def]
+    """A sealed capsule of ``_RUN_ID`` in a folder ``my-run``, and a key pair."""
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    cap = tmp_path / "store" / "my-run"
+    cap.mkdir(parents=True)
+    _sealed(cap, tmp_path)
+    priv, pub = generate_keypair(tmp_path / "key")
+    return cap, LocalSigner(priv), pub, AuditLog(tmp_path / "audit.jsonl")
+
+
+def _custody_block(cap, signer, **kwargs):  # type: ignore[no-untyped-def]
+    from novafabric.audit import resolve_audit_log_path
+
+    return admissibility_block(
+        cap, audit_log_path=resolve_audit_log_path(), signer=signer, timestamp_ok=True,
+        custodian=Custodian(identity="a", provenance="oidc"), **kwargs,
+    )
+
+
+def _recheck(block, cap, pub):  # type: ignore[no-untyped-def]
+    from novafabric.audit import resolve_audit_log_path
+    from novafabric.evidence.admissibility import reverify_admissibility
+
+    return reverify_admissibility(
+        block, capsule_dir=cap, trusted_public_pem=pub.read_bytes(),
+        audit_log_path=resolve_audit_log_path(), timestamp_ok=True,
+    )
+
+
+def _as_bound_by_0_122(block, log, folder):  # type: ignore[no-untyped-def]
+    """Up to 0.122.0 the events were every entry under the folder name."""
+    coc = block["chain_of_custody"]
+    coc.pop("unattributed_events", None)
+    coc["custody_events"] = [
+        {
+            "event": e.event_type.value, "actor": e.actor, "at": e.timestamp.isoformat(),
+            "audit_entry_id": e.entry_id, "prev_hash": e.prev_hash, "entry_hash": e.entry_hash,
+        }
+        for e in log.query(folder)
+    ]
+    return block
+
+
+def _rewrite(capsule):  # type: ignore[no-untyped-def]
+    from novafabric.audit._rewrite import recorded_rewrite
+
+    with recorded_rewrite(capsule, command="nova redact", actor="op"):
+        pass
+
+
+def test_a_rewrite_entry_names_the_run(tmp_path, monkeypatch):
+    cap, _, _, log = _renamed(tmp_path, monkeypatch)
+    _rewrite(cap)
+    (entry,) = log.query("my-run")
+    assert entry.details["run_id"] == _RUN_ID
+
+
+def test_a_new_block_binds_the_run_under_both_names(tmp_path, monkeypatch):
+    cap, signer, pub, log = _renamed(tmp_path, monkeypatch)
+    log.append(AuditEventType.POLICY_ALLOW, "op", _RUN_ID, {})
+    _rewrite(cap)
+    block = _custody_block(cap, signer)
+    assert len(block["chain_of_custody"]["custody_events"]) == 2
+    assert "unattributed_events" not in block["chain_of_custody"]
+    result = _recheck(block, cap, pub)
+    assert (result.status, result.notes) == ("self-authenticating", [])
+
+
+def test_an_event_of_another_run_with_that_folder_name_is_not_bound(tmp_path, monkeypatch):
+    cap, signer, pub, log = _renamed(tmp_path, monkeypatch)
+    other = tmp_path / "elsewhere" / "my-run"
+    other.mkdir(parents=True)
+    (other / "capsule.yaml").write_text("run_id: 01HXAY7M5JZ8R7K4P9DPBYK2ZZ\n")
+    _rewrite(other)
+    _rewrite(cap)
+    block = _custody_block(cap, signer)
+    foreign, own = log.query("my-run")
+    coc = block["chain_of_custody"]
+    assert [e["entry_hash"] for e in coc["custody_events"]] == [own.entry_hash]
+    assert "unattributed_events" not in coc
+    assert _recheck(block, cap, pub).status == "self-authenticating"
+
+    # A new block that takes the other run's event is not an old block: it is refused
+    # unless it holds exactly what an old one held.
+    log.append(AuditEventType.POLICY_ALLOW, "op", _RUN_ID, {})
+    both = _custody_block(cap, signer)
+    taken = _as_bound_by_0_122(_custody_block(cap, signer), log, "my-run")
+    both["chain_of_custody"]["custody_events"] += taken["chain_of_custody"]["custody_events"][:1]
+    assert foreign.entry_hash == both["chain_of_custody"]["custody_events"][-1]["entry_hash"]
+    assert not _recheck(both, cap, pub).points["custody"]
+
+
+def test_an_entry_that_names_no_run_is_listed_not_bound(tmp_path, monkeypatch):
+    cap, signer, pub, log = _renamed(tmp_path, monkeypatch)
+    log.append(AuditEventType.CAPSULE_REWRITE, "op", "my-run", {"command": "nova redact"})
+    _rewrite(cap)
+    block = _custody_block(cap, signer)
+    coc = block["chain_of_custody"]
+    assert (len(coc["custody_events"]), len(coc["unattributed_events"])) == (1, 1)
+    result = _recheck(block, cap, pub)
+    assert result.status == "self-authenticating"
+    assert "unattributed" in result.notes[0]
+
+    # Not listing it is refused.
+    del coc["unattributed_events"]
+    result = _recheck(block, cap, pub)
+    assert not result.points["custody"]
+    assert any("name no run" in r for r in result.reasons)
+
+
+def test_a_block_bound_by_folder_name_still_passes_with_a_note(tmp_path, monkeypatch):
+    cap, signer, pub, log = _renamed(tmp_path, monkeypatch)
+    for step in ("one", "two"):
+        log.append(AuditEventType.CAPSULE_REWRITE, "op", "my-run", {"command": step})
+    old = _as_bound_by_0_122(_custody_block(cap, signer), log, "my-run")
+    result = _recheck(old, cap, pub)
+    assert result.status == "self-authenticating"
+    assert "bound by folder name" in result.notes[0]
+
+    events = old["chain_of_custody"]["custody_events"]
+    old["chain_of_custody"]["custody_events"] = events[1:]
+    assert not _recheck(old, cap, pub).points["custody"]
+
+
+def test_a_block_with_an_event_removed_or_added_fails(tmp_path, monkeypatch):
+    cap, signer, pub, log = _renamed(tmp_path, monkeypatch)
+    # Two under the run id: without one of them the rest is not the folder-only set of an
+    # earlier release, which is accepted on purpose (see the test above).
+    log.append(AuditEventType.POLICY_ALLOW, "op", _RUN_ID, {})
+    log.append(AuditEventType.POLICY_ALLOW, "op", _RUN_ID, {})
+    _rewrite(cap)
+    log.append(AuditEventType.POLICY_ALLOW, "op", "some-other-run", {})
+    block = _custody_block(cap, signer)
+    events = block["chain_of_custody"]["custody_events"]
+    foreign = _as_bound_by_0_122(_custody_block(cap, signer), log, "some-other-run")
+    for changed in (
+        events[:2], events[1:], events[::2], [], events + foreign["chain_of_custody"]["custody_events"]
+    ):
+        block["chain_of_custody"]["custody_events"] = changed
+        assert not _recheck(block, cap, pub).points["custody"]
+
+
+def test_a_block_with_unattributed_events_matches_the_schema(tmp_path, monkeypatch):
+    import json
+
+    from jsonschema import Draft202012Validator
+
+    cap, signer, _, log = _renamed(tmp_path, monkeypatch)
+    log.append(AuditEventType.CAPSULE_REWRITE, "op", "my-run", {})
+    coc = _custody_block(cap, signer)["chain_of_custody"]
+    assert coc["unattributed_events"]
+    assert coc["integrity_continuous"] is False  # nothing attributed: no witnessed custody
+    root = Path(__file__).resolve().parents[2]
+    for folder in ("schemas", "src/novafabric/schemas"):
+        schema = json.loads((root / folder / "evidence-bundle.schema.json").read_text())
+        Draft202012Validator(schema["$defs"]["ChainOfCustody"]).validate(coc)
+
+
+def test_the_commands_say_what_is_unattributed(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from novafabric.cli.evidence import evidence_app
+
+    cap, _, pub, log = _renamed(tmp_path, monkeypatch)
+    log.append(AuditEventType.CAPSULE_REWRITE, "op", "my-run", {})
+    _rewrite(cap)
+    out = tmp_path / "custody.json"
+    bound = CliRunner().invoke(evidence_app, [
+        "bind-custody", str(cap), "--custodian", "a", "--provenance", "oidc",
+        "--key", str(tmp_path / "key" / "ed25519.pem"), "-o", str(out),
+    ])
+    assert bound.exit_code == 0, bound.output
+    assert "1 audit entry(ies) under the folder name my-run name no run" in bound.stderr
+    checked = _check(out, cap, pub)
+    assert checked.exit_code == 0, checked.output
+    assert "unattributed" in checked.output

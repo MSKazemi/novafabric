@@ -98,6 +98,7 @@ def test_a_record_leaves_one_audit_entry_and_a_repeat_none(capsule: Path) -> Non
         "command": "record_registered_model",
         "capsule_dir": str(capsule.parent),
         "completed": True,
+        "run_id": RUN,
         "replaced_manifest_sha256": replaced,
         "seal_overridden": False,
     }
