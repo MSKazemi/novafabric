@@ -129,9 +129,9 @@ dropping the schema would drop the extension, which the dump may not recreate. R
 such a set into a new, empty database instead. `public` gets back its owner, grants
 and comment.
 
-**From the Compose stack (works today, walked by hand on the source-tree stack; no workflow
-runs it).** From the repository root, with the stack running. The DSN, the home and the
-capsule store are set in the container:
+**From the Compose stack (works today; `scripts/compose_nova_smoke.py` runs the backup, and a
+restore into a second PostgreSQL, in CI).** From the repository root, with the stack
+running. The DSN, the home and the capsule store are set in the container:
 
 ```bash
 C="docker compose -f deploy/docker/docker-compose.yml"
