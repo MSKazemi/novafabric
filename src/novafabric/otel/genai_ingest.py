@@ -794,6 +794,9 @@ class GenAIIngestResult:
     producers: list[str] = field(default_factory=list)
     #: ``tested``, ``untested`` or ``unidentified``, see :func:`_producers`.
     producer_support: str | None = None
+    #: keyed digest of the request the spans came in, set by the server that received
+    #: it (:func:`novafabric.serve.otlp_resend.request_digest`).
+    request_digest: str | None = None
 
     @property
     def genai_spans(self) -> int:
@@ -1843,6 +1846,8 @@ def write_ingest_capsule_finalized(
         "otlp.spans_skipped": str(result.skipped_spans + result.unclassified_spans),
         "otlp.spans_repeated": str(result.spans_repeated),
     }
+    if result.request_digest is not None:
+        metadata["otlp.request_digest"] = result.request_digest
     if result.trace_count > 1:
         metadata["otlp.trace_count"] = str(result.trace_count)
     if result.producer_support is not None:

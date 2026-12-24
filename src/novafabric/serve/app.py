@@ -4588,6 +4588,22 @@ def create_app(
 
     # ---------- OTLP GenAI ingest (NF-034, ADR-0098; experimental) ----------
 
+    #: Running attempts; the event loop itself keeps only weak references to tasks.
+    otlp_attempts: set[asyncio.Task[dict[str, Any]]] = set()
+
+    def _otlp_capsule_entry(
+        capsule_id: str, manifest: dict[str, Any], result: Any, sealed: bool
+    ) -> dict[str, Any]:
+        reasons = (manifest.get("metadata") or {}).get("otlp.status_reasons")
+        return {
+            "capsule_id": capsule_id,
+            "status": manifest.get("status"),
+            "status_reasons": str(reasons).split(",") if reasons else [],
+            "model_call_count": len(result.model_calls),
+            "tool_call_count": len(result.tool_calls),
+            "sealed": sealed,
+        }
+
     @app.post("/api/otlp/v1/traces")
     async def otlp_ingest_traces(
         request: Request, actor_fp: str = Depends(verify_token)
@@ -4619,6 +4635,11 @@ def create_app(
         a capsule that was not written. Its spans are counted in
         ``partialSuccess.rejectedSpans``. The request is a 500 if none was written.
 
+        The same request sent again with the same credential writes no second capsule
+        (experimental): the answer names the ones it already made, and
+        ``received_again`` says how often it came before. A capsule deleted since is
+        not written again; its entry is ``{"capsule_id": null, "deleted": true}``.
+
         By default, OTLP ingest keeps span structure and keyed digests and
         withholds message content (``content: "digest"``; the withheld fields are
         listed in ``content_fields_withheld``). The server's
@@ -4627,6 +4648,7 @@ def create_app(
         capsule appends one ``otlp.ingest.content_stored`` dashboard audit record
         (counts and ids, never content); a default ingest appends none.
         """
+        from novafabric.capsule._manifest_write import is_sealed  # noqa: PLC0415
         from novafabric.capture._ulid import new_ulid  # noqa: PLC0415
         from novafabric.otel import genai_ingest  # noqa: PLC0415
         from novafabric.otel.genai_ingest import (  # noqa: PLC0415
@@ -4638,6 +4660,7 @@ def create_app(
             ingest_otlp_protobuf_by_trace,
             split_traces_enabled,
         )
+        from novafabric.serve import otlp_resend  # noqa: PLC0415
         from novafabric.serve.body_limits import read_otlp_body  # noqa: PLC0415
         from novafabric.serve.otlp_content_audit import record_content_stored  # noqa: PLC0415
 
@@ -4678,100 +4701,161 @@ def create_app(
                 "note": "no OTel GenAI spans in payload; no capsule written",
             }
 
-        capsules: list[dict[str, Any]] = []
-        written: list[genai_ingest.GenAIIngestResult] = []
-        finalization_errors: list[str] = []
-        first_failure: Exception | None = None
-        for result in writable:
-            # Scan + digest + optional seal (a TSA round trip) off the event loop.
-            # The id is chosen here so a write that raises is still audited by
-            # capsule id.
-            run_id = new_ulid()
-            try:
-                cdir, finalized = await asyncio.to_thread(
-                    genai_ingest.write_ingest_capsule_finalized,
-                    result,
-                    capsule_dir,
-                    run_id=run_id,
-                )
-            except Exception as exc:  # noqa: BLE001 — the other traces still get written
+        async def store(attempt: otlp_resend.Attempt | None) -> dict[str, Any]:
+            capsules: list[dict[str, Any]] = []
+            # Stored by this request or by an earlier copy of it.
+            stored: list[genai_ingest.GenAIIngestResult] = []
+            rejected: list[genai_ingest.GenAIIngestResult] = []
+            finalization_errors: list[str] = []
+            first_failure: Exception | None = None
+            again = 0
+            for number, result in enumerate(writable):
+                if attempt is not None and attempt.received_before:
+                    state = await asyncio.to_thread(
+                        otlp_resend.slot_state, attempt, number, capsule_dir
+                    )
+                    earlier = attempt.slots[number].capsule_id
+                    if state == "deleted":
+                        again += 1
+                        logger.warning(
+                            "OTLP trace ingest: a request was received again; its capsule %s "
+                            "has been deleted and is not written again",
+                            earlier,
+                        )
+                        capsules.append({"capsule_id": None, "deleted": True})
+                        continue
+                    if state == "kept":
+                        again += 1
+                        logger.warning(
+                            "OTLP trace ingest: a request was received again (%d times before); "
+                            "capsule %s is kept and no second one is written",
+                            attempt.received_before,
+                            earlier,
+                        )
+                        cdir = capsule_dir / earlier
+                        await asyncio.to_thread(otlp_resend.count_in_capsule, cdir)
+                        manifest = (
+                            await asyncio.to_thread(otlp_resend.stored_manifest, cdir) or {}
+                        )
+                        stored.append(result)
+                        capsules.append(
+                            _otlp_capsule_entry(cdir.name, manifest, result, is_sealed(cdir))
+                        )
+                        error = (manifest.get("metadata") or {}).get("finalization_error")
+                        if error:
+                            finalization_errors.append(str(error))
+                        continue
+                # Scan + digest + optional seal (a TSA round trip) off the event loop.
+                # The id is chosen here so a write that raises is still audited by
+                # capsule id.
+                run_id = attempt.slots[number].capsule_id if attempt else new_ulid()
+                result.request_digest = attempt.digest if attempt else None
+                try:
+                    cdir, finalized = await asyncio.to_thread(
+                        genai_ingest.write_ingest_capsule_finalized,
+                        result,
+                        capsule_dir,
+                        run_id=run_id,
+                    )
+                except Exception as exc:  # noqa: BLE001 — the other traces still get written
+                    record_content_stored(
+                        result, capsule_id=run_id, actor_token_fp=actor_fp, write_error=exc
+                    )
+                    logger.warning(
+                        "OTLP trace ingest: capsule %s was not written: %s",
+                        run_id,
+                        type(exc).__name__,
+                    )
+                    first_failure = first_failure or exc
+                    rejected.append(result)
+                    # No id: the response never names a capsule that was not written.
+                    # The log and audit records above keep it for the operator.
+                    capsules.append({"capsule_id": None, "write_error": "capsule write failed"})
+                    continue
                 record_content_stored(
-                    result, capsule_id=run_id, actor_token_fp=actor_fp, write_error=exc
+                    result, capsule_id=cdir.name, actor_token_fp=actor_fp, finalized=finalized
                 )
-                logger.warning(
-                    "OTLP trace ingest: capsule %s was not written: %s",
-                    run_id,
-                    type(exc).__name__,
+                if attempt is not None:
+                    await asyncio.to_thread(otlp_resend.finish, attempt, number, cdir)
+                stored.append(result)
+                if "duplicate_span_id" in result.status_reasons:
+                    logger.warning(
+                        "OTLP trace ingest: capsule %s holds different spans with one span id; "
+                        "all are kept, so its call and token totals may be too high",
+                        cdir.name,
+                    )
+                capsules.append(
+                    _otlp_capsule_entry(cdir.name, finalized.manifest, result, finalized.sealed)
                 )
-                first_failure = first_failure or exc
-                # No id: the response never names a capsule that was not written.
-                # The log and audit records above keep it for the operator.
-                capsules.append({"capsule_id": None, "write_error": "capsule write failed"})
-                continue
-            record_content_stored(
-                result, capsule_id=cdir.name, actor_token_fp=actor_fp, finalized=finalized
-            )
-            written.append(result)
-            metadata = finalized.manifest.get("metadata") or {}
-            reasons = metadata.get("otlp.status_reasons")
-            if "duplicate_span_id" in result.status_reasons:
-                logger.warning(
-                    "OTLP trace ingest: capsule %s holds different spans with one span id; "
-                    "all are kept, so its call and token totals may be too high",
-                    cdir.name,
-                )
-            capsules.append({
-                "capsule_id": cdir.name,
-                "status": finalized.manifest.get("status"),
-                "status_reasons": str(reasons).split(",") if reasons else [],
-                "model_call_count": len(result.model_calls),
-                "tool_call_count": len(result.tool_calls),
-                "sealed": finalized.sealed,
-            })
-            if finalized.unsealed_reason is not None:
-                from novafabric.capture.secrets import (  # noqa: PLC0415
-                    redact_secrets_in_text,
-                )
+                if finalized.unsealed_reason is not None:
+                    from novafabric.capture.secrets import (  # noqa: PLC0415
+                        redact_secrets_in_text,
+                    )
 
-                # The same redacted reason metadata.finalization_error records.
-                finalization_errors.append(
-                    redact_secrets_in_text(finalized.unsealed_reason)
-                )
-        if first_failure is not None and not written:
-            # Nothing on disk to duplicate, so the exporter may retry.
-            raise first_failure
+                    # The same redacted reason metadata.finalization_error records.
+                    finalization_errors.append(
+                        redact_secrets_in_text(finalized.unsealed_reason)
+                    )
+            if first_failure is not None and not stored:
+                # An error, so the exporter sends it again and the missing ones are written.
+                raise first_failure
 
-        response: dict[str, Any] = {
-            "capsule_id": next(c["capsule_id"] for c in capsules if c["capsule_id"]),
-            "capsules": capsules,
-            "spans_ingested": sum(r.genai_spans for r in written),
-            "spans_skipped": skipped,
-            "model_call_count": sum(len(r.model_calls) for r in written),
-            "tool_call_count": sum(len(r.tool_calls) for r in written),
-            "capture_level": CAPTURE_LEVEL,
-            "unmapped_attribute_keys": sorted(
-                {key for r in written for key in r.unmapped_keys}
-            ),
-            "content": written[0].content_mode,
-            "content_fields_withheld": sorted(
-                {key for r in written for key in r.withheld_keys}
-            ),
-            "sealed": all(entry.get("sealed", False) for entry in capsules),
-        }
-        if finalization_errors:
-            response["finalization_error"] = finalization_errors[0]
-        if len(written) < len(writable):
-            # The OTLP field a standard exporter reads: without it a 200 says every
-            # span was accepted. Still a 200, so the written traces are not resent.
-            response["partialSuccess"] = {
-                "rejectedSpans": sum(r.genai_spans for r in writable)
-                - response["spans_ingested"],
-                "errorMessage": (
-                    f"{len(writable) - len(written)} of {len(writable)} "
-                    "capsules could not be written"
+            response: dict[str, Any] = {
+                "capsule_id": next((c["capsule_id"] for c in capsules if c["capsule_id"]), None),
+                "capsules": capsules,
+                "spans_ingested": sum(r.genai_spans for r in stored),
+                "spans_skipped": skipped,
+                "model_call_count": sum(len(r.model_calls) for r in stored),
+                "tool_call_count": sum(len(r.tool_calls) for r in stored),
+                "capture_level": CAPTURE_LEVEL,
+                "unmapped_attribute_keys": sorted(
+                    {key for r in stored for key in r.unmapped_keys}
                 ),
+                "content": writable[0].content_mode,
+                "content_fields_withheld": sorted(
+                    {key for r in stored for key in r.withheld_keys}
+                ),
+                "sealed": all(entry.get("sealed", False) for entry in capsules),
             }
-        return response
+            if again and attempt is not None:
+                response["received_again"] = attempt.received_before
+            if finalization_errors:
+                response["finalization_error"] = finalization_errors[0]
+            if rejected:
+                # The OTLP field a standard exporter reads: without it a 200 says every
+                # span was accepted. Still a 200, so the written traces are not resent.
+                response["partialSuccess"] = {
+                    "rejectedSpans": sum(r.genai_spans for r in rejected),
+                    "errorMessage": (
+                        f"{len(rejected)} of {len(writable)} capsules could not be written"
+                    ),
+                }
+            return response
+
+        digest = await asyncio.to_thread(
+            otlp_resend.request_digest,
+            body,
+            media_type=content_type,
+            # The whole credential: the fingerprint in actor_fp is cut to 32 bits.
+            credential=extract_bearer(request.headers.get("authorization")) or actor_fp,
+            capsule_dir=capsule_dir,
+            split=split,
+        )
+
+        async def store_once() -> dict[str, Any]:
+            if digest is None:
+                return await store(None)
+            async with otlp_resend.exclusive(digest):
+                return await store(
+                    await asyncio.to_thread(otlp_resend.begin, digest, len(writable))
+                )
+
+        # A sender that hangs up must not stop a write half-way and let its retry start
+        # a second one beside it: the attempt runs on, and the retry waits for it.
+        task = asyncio.create_task(store_once())
+        otlp_attempts.add(task)
+        task.add_done_callback(otlp_attempts.discard)
+        return await asyncio.shield(task)
 
     # POST /api/otlp/v1/logs — span-less log records go to the sidecar store,
     # never into a capsule (ADR-0293, experimental).
