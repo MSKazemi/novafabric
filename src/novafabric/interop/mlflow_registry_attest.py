@@ -48,7 +48,7 @@ from novafabric.interop.mlflow_link import (
 from novafabric.interop.mlflow_registry import RegistryClient, read_registered_model
 from novafabric.interop.mlflow_sync import _FINAL_STATUSES
 
-PREDICATE_TYPE = "https://novafabric.io/mlflow-model-version/v0"
+PREDICATE_TYPE = "https://novafabric.ai/mlflow-model-version/v0"
 LIMITATIONS: tuple[str, ...] = (
     "Does not show that the run loaded or called this model; the signer chose the pairing.",
     "Weights were not fetched or hashed, so the model content is not identified.",
