@@ -280,6 +280,14 @@ updates:
         update-types:
           - "version-update:semver-major"
           - "version-update:semver-minor"
+  # Ray image of the KubeRay example (examples/kuberay-rayjob, experimental). A new Ray
+  # release also needs `rayVersion` in rayjob.yaml; tests/test_example_kuberay_rayjob.py
+  # fails until both agree.
+  - package-ecosystem: "docker"
+    directory: "/examples/kuberay-rayjob"
+    schedule:
+      interval: "weekly"
+      day: "monday"
   # OpenTofu/Terraform provider constraints of the experimental IaC examples
   # (deploy/iac/, #238). No lock file is committed there, so Dependabot proposes
   # constraint bumps; the iac-validate workflow re-validates every such PR.
