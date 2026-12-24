@@ -199,6 +199,7 @@ def tail_cmd(
         float,
         typer.Option(
             "--poll-interval",
+            max=86_400,
             help="Seconds to wait between polls when the log is idle.",
         ),
     ] = 1.0,

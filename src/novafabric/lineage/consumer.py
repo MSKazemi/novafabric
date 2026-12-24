@@ -81,6 +81,31 @@ _MIN_ACK_WAIT_S = 60.0
 _FETCH_ERROR_BACKOFF_S = 1.0
 
 
+#: Longest duplicate window accepted, in seconds: JetStream counts it in int64 ns.
+_MAX_DUPLICATE_WINDOW_S = 9_000_000_000.0
+
+
+def _duplicate_window_from_env() -> float:
+    """``NOVA_NATS_DUPLICATE_WINDOW_S`` in seconds, 120 when unset.
+
+    Raises:
+        ValueError: it is not a number above 0 that JetStream can hold. As with
+            ``NOVA_NATS_MAX_DELIVER``, a typo is refused, not replaced.
+    """
+    raw = os.environ.get("NOVA_NATS_DUPLICATE_WINDOW_S", "").strip()
+    if not raw:
+        return 120.0
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 0.0
+    if not 0 < value <= _MAX_DUPLICATE_WINDOW_S:
+        raise ValueError(
+            f"NOVA_NATS_DUPLICATE_WINDOW_S={raw!r} is not a number of seconds above 0"
+        )
+    return value
+
+
 class EdgeDataError(ValueError):
     """The rows cannot be built from these edges, so no retry will ever write them."""
 
@@ -125,9 +150,7 @@ class LineageConsumer:
         # exposed here so an operator can widen it once real HPC reconnect
         # latency is benchmarked — that benchmark itself remains open pending
         # real cluster hardware, this only makes the window configurable.
-        self.duplicate_window_s = duplicate_window_s or float(
-            os.getenv("NOVA_NATS_DUPLICATE_WINDOW_S", "120")
-        )
+        self.duplicate_window_s = duplicate_window_s or _duplicate_window_from_env()
         logger.info(
             "LineageConsumer configured: nats=%s kuzu=%s dedup_cache_size=%d "
             "duplicate_window_s=%.0f",

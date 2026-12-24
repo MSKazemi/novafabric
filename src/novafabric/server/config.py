@@ -12,6 +12,7 @@ import difflib
 import ipaddress
 import logging
 import os
+import ssl
 import types
 import typing
 from collections.abc import Mapping
@@ -25,6 +26,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from novafabric import _bounded_yaml
 from novafabric._safe_path import require_path_segment
+from novafabric._token_env import read_token_env
 from novafabric.server.saml import SamlConfig
 
 logger = logging.getLogger(__name__)
@@ -142,7 +144,7 @@ class ScimConfig(BaseModel):
 class RateLimitClassConfig(BaseModel):
     """One limit class: sustained ``rate`` (tokens/second) + ``burst`` capacity."""
 
-    rate: float = Field(gt=0)
+    rate: float = Field(gt=0, allow_inf_nan=False)
     burst: int = Field(ge=1)
 
 
@@ -249,7 +251,7 @@ class UsageConfig(BaseModel):
 
     metering_enabled: bool = True
     #: ``api_requests`` accumulator flush interval (never a per-request write).
-    flush_interval_s: float = Field(default=60.0, gt=0)
+    flush_interval_s: float = Field(default=60.0, gt=0, allow_inf_nan=False)
     #: LRU bound on the accumulator map (ADR-0179 bucket-map discipline).
     accumulator_max_entries: int = Field(default=10_000, ge=1)
     #: Monthly rollup retention (chargeback rows).
@@ -306,7 +308,7 @@ class IngestConfig(BaseModel):
     zip_max_uncompressed_bytes: int = Field(default=2_147_483_648, ge=0)  # 2 GiB
     #: Max compression ratio (uncompressed/compressed), per member (past the
     #: 1 MiB floor) and for the archive total. 0 = disabled.
-    zip_max_ratio: float = Field(default=100.0, ge=0)
+    zip_max_ratio: float = Field(default=100.0, ge=0, allow_inf_nan=False)
     #: B15: how many capsules one worker may unpack at once. Unpacking is
     #: blocking CPU+disk work; before this existed it ran inline on the event
     #: loop, so a worker served exactly one upload at a time and a fleet
@@ -377,7 +379,7 @@ class WebhooksConfig(BaseModel):
     enabled: bool = False
     queue_max: int = Field(default=1000, ge=1)
     max_attempts: int = Field(default=5, ge=1, le=10)
-    timeout_s: float = Field(default=5.0, gt=0)
+    timeout_s: float = Field(default=5.0, gt=0, allow_inf_nan=False)
     delivery_retention_days: int = Field(default=30, ge=1)
     delivery_retention_rows: int = Field(default=10_000, ge=1)
     allow_insecure_url: bool = False
@@ -566,8 +568,8 @@ class TlsConfig(BaseModel):
     ADR-0029 documented ``tls.enabled`` / ``tls.cert_path`` / ``tls.key_path``
     without an implementation; this block makes them real. ``enabled: true``
     requires both paths; :func:`check_tls_config` (run at launch, not at model
-    construction) verifies the files exist and the private key is owner-only
-    (not group/world readable) — the same posture as ``offline_key_path``.
+    construction) verifies the files can be loaded as a pair and the private key is
+    owner-only (not group/world readable) — the same posture as ``offline_key_path``.
     mTLS client-certificate verification is a later ADR-0241 slice.
     """
 
@@ -588,14 +590,61 @@ def check_tls_config(tls: TlsConfig) -> None:
     cert = Path(tls.cert_path)
     key = Path(tls.key_path)
     for name, path in (("tls.cert_path", cert), ("tls.key_path", key)):
-        if not path.is_file():
-            raise TlsConfigError(f"{name} does not exist: {path}")
+        _require_readable_file(name, path)
     mode = key.stat().st_mode & 0o077
     if mode != 0:
         raise TlsConfigError(
             f"tls.key_path {key} is group/world-accessible "
             f"(mode {oct(key.stat().st_mode & 0o777)}); chmod 600 it"
         )
+    _require_loadable_pair(cert, key)
+
+
+def _require_readable_file(name: str, path: Path) -> None:
+    try:
+        if not path.is_file():
+            raise TlsConfigError(f"{name} does not exist: {path}")
+        with path.open("rb") as handle:
+            handle.read(1)
+    except OSError as exc:
+        reason = exc.strerror or type(exc).__name__
+        raise TlsConfigError(f"{name} {path} is not readable ({reason})") from None
+
+
+def _require_loadable_pair(cert: Path, key: Path) -> None:
+    """Load the pair as uvicorn will, so what it cannot load is refused before a start.
+
+    The messages name the file and OpenSSL's reason, never what the file holds.
+    """
+
+    def no_password() -> str:
+        # Without this OpenSSL asks for the passphrase on the terminal.
+        raise TlsConfigError(
+            f"tls.key_path {key} is encrypted; the server cannot ask for its "
+            "passphrase, so give it an unencrypted key with mode 600"
+        )
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    try:
+        context.load_cert_chain(cert, key, password=no_password)
+    except ssl.SSLError as exc:
+        if exc.reason == "KEY_VALUES_MISMATCH":
+            raise TlsConfigError(
+                f"tls.key_path {key} is not the private key of the certificate {cert}"
+            ) from None
+        reason = exc.reason or "not PEM"
+        if b"-----BEGIN CERTIFICATE-----" not in cert.read_bytes():
+            problem = f"tls.cert_path {cert} is not a PEM certificate"
+        elif b"PRIVATE KEY-----" not in key.read_bytes():
+            problem = f"tls.key_path {key} is not a PEM private key"
+        else:
+            problem = f"tls.cert_path {cert} and tls.key_path {key} cannot be loaded"
+        raise TlsConfigError(f"{problem} ({reason})") from None
+    except OSError as exc:
+        reason = exc.strerror or type(exc).__name__
+        raise TlsConfigError(
+            f"tls.cert_path {cert} and tls.key_path {key} cannot be loaded ({reason})"
+        ) from None
 
 
 class ServerConfig(BaseModel):
@@ -809,7 +858,7 @@ class ServerConfig(BaseModel):
             self.webhooks.allow_insecure_url = _env_bool(
                 "NOVAFABRIC_SERVER_WEBHOOKS_ALLOW_INSECURE_URL", val
             )
-        if val := os.environ.get("NOVAFABRIC_SCIM_TOKEN"):
+        if val := read_token_env("NOVAFABRIC_SCIM_TOKEN"):
             self.scim_token = val
         for field in ("backend", "bucket", "prefix", "endpoint_url"):
             if val := os.environ.get(f"NOVAFABRIC_SERVER_CAPSULE_STORE_{field.upper()}"):
@@ -832,7 +881,7 @@ class ServerConfig(BaseModel):
             self.i_accept_shared_capsule_store = _env_bool(
                 "NOVAFABRIC_SERVER_I_ACCEPT_SHARED_CAPSULE_STORE", val
             )
-        if val := os.environ.get("NOVAFABRIC_SERVER_TOKEN"):
+        if val := read_token_env("NOVAFABRIC_SERVER_TOKEN"):
             self.local_token = val
         if val := os.environ.get("NOVAFABRIC_SERVER_DEMO_DEVICE_GRANT"):
             self.demo_device_grant = _env_bool("NOVAFABRIC_SERVER_DEMO_DEVICE_GRANT", val)

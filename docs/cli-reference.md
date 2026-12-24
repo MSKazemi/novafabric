@@ -1105,7 +1105,7 @@ nova collector rebuild --target ./rebuilt --stream NOVA_EVIDENCE \
 ```
 
 Options:
-- `--target DIR` — directory to materialize per-run JSONL partitions into (required)
+- `--target DIR` — directory to materialize per-run JSONL partitions into (required; not empty, and writable)
 - `--nats-url URL` — broker (default: `$NOVA_NATS_URL` or `nats://localhost:4222`)
 - `--stream NAME` — JetStream stream (default: `$NOVA_NATS_STREAM` or `NOVA_EVIDENCE`, the stream `novafabric-spool-forwarder` publishes to)
 - `--subject FILTER` — subject filter (default: `$NOVA_NATS_SUBJECT` or `nova.evidence.>`)
@@ -1115,6 +1115,11 @@ Exit codes: 0 — rebuilt, order preserved · 1 — broker unreachable / drain e
 or `--target` already holds `*.jsonl` partitions · 2 — rebuilt but a per-run `seq`
 order violation was detected, or a usage error (such as a `--target` inside a sealed
 capsule, where nothing is written).
+
+A stream or subject NATS does not accept (empty, a space, a `.` in a stream name, an empty part or a `>` before the
+end of a subject), from the option or the variable, and a `--target` or `--report` that cannot be written exit `2`
+before the broker is contacted. A blank variable counts as unset. When no event matches the subject, a warning says so
+and the exit code stays `0` (works today).
 
 The replay ends when a fetch waits 5 s with no new message. Any other fetch error
 (connection closed, JetStream API error) is a drain error: exit 1, nothing written.
@@ -2372,7 +2377,7 @@ Options:
   call should have returned (see below). Only with `--intervene`, and not both.
 - `--search-root-cause` — **experimental (ADR-0101 §NF-018)**: search for the earliest
   step whose correction flips the outcome (see below).
-- `--max-interventions N` — bound on how many causal-root candidates
+- `--max-interventions N` — (at least 1) bound on how many causal-root candidates
   `--search-root-cause` will test (default: `8`, hard ceiling: `50`). Only with
   `--search-root-cause`.
 - `--replay-dir PATH` — base directory for the intervention replay output
@@ -3299,7 +3304,7 @@ Options:
 - `--run ID` / `--baseline-run ID` — the run to fingerprint and the one to compare it against (`--emit fingerprint`, which is keyed by run id rather than by the window)
 - `--commutable NAME` / `--idempotent NAME` — repeatable; passed through to the C3 canonicalizer
 - `--kind KIND` — provenance kind to compare; repeatable (`--emit root-cause`)
-- `--depth N` — lineage walk depth, default `5`; recorded in the document because a walk too shallow to reach the change looks exactly like no change (`--emit root-cause`)
+- `--depth N` — lineage walk depth, `1` to `1000`, default `5`; recorded in the document because a walk too shallow to reach the change looks exactly like no change (`--emit root-cause`)
 - `--lineage-db PATH` — lineage store to read; the default store when omitted (`--emit root-cause`).
   A named store must exist.
 - `--baseline-id ID` — optional pinned-baseline id to record
@@ -3731,6 +3736,8 @@ nova lineage provenance <ref> [--depth N] [--kind run|asset|artifact] [--edge-ty
 Show what the given node depends on (forward traversal).
 
 Options:
+- `--depth N` — hops to walk, `1` to `1000`, default `5`; the same range holds for `blast-radius`, `root-cause` and
+  `export-graph`.
 - `--edge-type TYPES` — walk only edges of these types (comma-separated). A node is listed only if a path of
   those edge types reaches it, so `spawned,delegated_to` follows a spawn and then a delegation. Valid values
   are every edge type the lineage store holds: the edges `nova capture` writes — `consumed` (run → asset),
@@ -3919,8 +3926,8 @@ Requires the `scale` extra (nats-py) and the `scale-kg` extra (kuzu):
 - `--nats-url` — defaults to `$NOVA_NATS_URL`
 - `--kuzu-path` — defaults to `$NOVA_KUZU_PATH` or `.nova/kg/lineage.kuzu`; missing parent directories are created
 - `--subject` — NATS subject pattern (default `novafabric.lineage.>`). When no stream carries it, the command creates the stream `novafabric-lineage`
-- `--batch-size` — max messages pulled per NATS fetch (default 500)
-- `--fetch-timeout` — seconds per NATS fetch (default 1.0)
+- `--batch-size` — max messages pulled per NATS fetch (default 500, `1` to `100000`)
+- `--fetch-timeout` — seconds per NATS fetch (default 1.0, at most `86400`)
 - `--flush-batch-size` — edges accumulated before a KuzuDB COPY flush (default
   2,000 — measured by the maintainers (benchmark not published): the 10K-edges/second
   write-throughput gate passes at this batch size and above, and falls short
@@ -7762,7 +7769,7 @@ Options:
   the high-cardinality blow-up the DSL's cardinality cap exists to prevent.
 - `--key PATH` — PEM ed25519 signing key (default: the NovaFabric keyring key,
   created if absent).
-- `--worm` / `--worm-retention-days N` — write members **and** manifest under WORM
+- `--worm` / `--worm-retention-days N` (`1` to `36500`) — write members **and** manifest under WORM
   retention (S3 Object Lock COMPLIANCE via the existing ADR-0031 adapter; local
   dirs get best-effort read-only files); intent recorded in the manifest. An S3 write
   is reported as locked only after the lock is read back: the bucket needs versioning and
@@ -8077,7 +8084,7 @@ List registered assets. Optional filters by asset type (`model`, `agent`, `promp
 lifecycle status (`development`, `staging`, `production`, `archived`).
 
 - `--stale` — only show assets with no promotion, consumption, or eval activity in the last N days.
-- `--stale-days N` — inactivity threshold (default: 30). Filters can be combined with `--status`/`--type`.
+- `--stale-days N` — inactivity threshold (default: 30; `0` to `36500`). Filters can be combined with `--status`/`--type`.
 
 ### nova inspect \<name[@version]\>
 
@@ -9306,7 +9313,7 @@ nova diff --media --perceptual runs/run-01/ runs/run-02/ --json
 Options:
 - `--media` — compare media parts instead of the usual capsule fields
 - `--perceptual` — additionally compare `changed` pairs by pHash (**opt-in**; exact remains the default)
-- `--hamming N` — near-duplicate distance for `--perceptual`, default `10` of 64 bits
+- `--hamming N` — near-duplicate distance for `--perceptual`, `0` to `64`, default `10` of 64 bits
 - `--json` (or `--output-format json`) — emit the media diff as JSON
 
 ⚠ **`changed` needs an identity that content cannot supply.** Content hashes alone give only
@@ -10092,10 +10099,13 @@ Options:
 - `--asset <ref>` — asset to check (e.g. `my-agent@v1` or `my-agent`).
 - `--require-asset-status <statuses>` — comma-separated statuses; exits non-zero before spawning the subprocess if the asset's status is not in the allowed set. Nothing is written to disk.
 - `--warn-if-asset-status <statuses>` — emits a structured warning but does not block.
-- `--require-registered` — blocks if the named asset is absent from the registry (default: warn only).
+- `--require-registered` — blocks if the named asset is absent from the registry. Without it an unregistered asset is
+  a warning that names the asset and says that `--require-asset-status` was not enforced; the capture continues.
 
 `--require-asset-status` and `--require-registered` need `--asset`. Without it, or with an empty
-status list, the command exits `2` and runs nothing.
+status list, the command exits `2` and runs nothing. A registry that cannot be read (damaged, a directory, no
+permission) also exits `2` and writes nothing; with `--warn-if-asset-status` alone it is a warning and the capture
+continues (works today).
 
 ---
 
@@ -10891,7 +10901,7 @@ Options:
 - `--workers, -w INTEGER` — uvicorn worker processes for horizontal scaling (default `1`, **experimental**, v0.98.0). Values `>1` require `--backend postgres` — multiple processes cannot safely share a SQLite file — and launch the app through an import-string factory (`server/factory.py`) so each worker reconstructs its config from the config file and environment
 - `--log-format TEXT` — `text` (default) or `json` (**experimental**, v0.98.0). JSON emits one object per log record including the request-correlation id. Env: `NOVAFABRIC_SERVER_LOG_FORMAT`; the CLI exports it so `--workers` processes inherit the format
 - **Step-up fresh-auth for destructive actions (ADR-0246, experimental, default off).** With `step_up: {enabled: true, max_age_seconds: 300}` (or env `NOVAFABRIC_SERVER_STEP_UP_ENABLED=1`), role grant/revoke (workspace memberships included), API key create and rotate, service-account creation and capsule delete/bulk-delete additionally require the caller's OIDC authentication to be fresh (`auth_time`/`iat` within the window) — a stolen-but-valid session is no longer enough to destroy evidence; stale auth gets 401 `step_up_required`. Credentials without a freshness signal (API keys, local token) are exempt in this slice. Role grant/revoke now also writes the hash-chained audit log (`role.assign`/`role.revoke`), not only the dashboard log
-- **Listener TLS (ADR-0241, experimental).** Set the `tls:` block in the config file (`enabled`, `cert_path`, `key_path`) or env `NOVA_TLS_ENABLED=1` + `NOVA_TLS_CERT_PATH` + `NOVA_TLS_KEY_PATH` to serve HTTPS natively (works with `--workers`). Fail-closed at launch: missing material or a group/world-readable key refuses to start. The reverse-proxy posture remains supported; native TLS exists for deployments (HPC nodes, VMs) that have no proxy
+- **Listener TLS (ADR-0241, experimental).** Set the `tls:` block in the config file (`enabled`, `cert_path`, `key_path`) or env `NOVA_TLS_ENABLED=1` + `NOVA_TLS_CERT_PATH` + `NOVA_TLS_KEY_PATH` to serve HTTPS natively (works with `--workers`). Fail-closed at launch: missing or unreadable material, files that are not PEM, a key that does not belong to the certificate, an encrypted key or a group/world-readable key refuses to start (exit 2, before the token file is written). The reverse-proxy posture remains supported; native TLS exists for deployments (HPC nodes, VMs) that have no proxy
 
 **Request correlation (v0.98.0, experimental).** Every request carries an id — taken from an inbound
 `X-Request-ID` header (sanitised: safe characters, max 128, otherwise regenerated to block log
@@ -11243,7 +11253,7 @@ Arguments:
 - `KEY_ID` (required) — the public key identifier to rotate
 
 Options:
-- `--overlap-seconds INT` — overlap window in seconds during which BOTH keys
+- `--overlap-seconds INT` — overlap window in seconds (0 or more) during which BOTH keys
   verify (default: `NOVA_API_KEY_ROTATE_OVERLAP_S`, or `86400` = 24h)
 - `--rotated-by TEXT` — actor recorded in the audit log (default: `cli`)
 - `--db-path PATH` — SQLite database path (overrides default)
@@ -11546,7 +11556,7 @@ Options:
 - `--restore-keys` — restore `key_material` members from a set created with `--include-keys` (ADR-0216 D4); default off — the opt-in is required on both sides
 - `--dsn TEXT` — target Postgres DSN when restoring a pg-dump set (default: `NOVA_DSN` or `NOVAFABRIC_POSTGRES_DSN`). Never logged
 - `--backend TEXT` — object-store backend when restoring a manifest-only set (env: `NOVA_OCS_BACKEND`)
-- `--sample INT` — manifest-only sets: spot-check this many capsule payload hashes against the live bucket (default: `0`)
+- `--sample INT` — manifest-only sets: spot-check this many capsule payload hashes against the live bucket (default: `0`; a negative number exits 2)
 - `--signer-key VALUE` — **experimental** (ADR-0331). Pin the set's signer, as for `nova backup verify --signer-key` (PEM public key or certificate file, or a `sha256:` SPKI fingerprint). A set not signed with that key fails the first step, verify-set, and nothing is written
 
 Exit codes: `0` (restore + verification chain passed), `1` (any failed step, including a signer that does not match `--signer-key`), `2` (manifest-only set: the listed bucket is unreachable; or the `--signer-key` value is unusable, checked before the set is read).
@@ -11741,7 +11751,7 @@ Options:
 - `--format TEXT` — output format: `jsonl`, `ocsf`, or `cef`. Default: `jsonl`
 - `--follow / --no-follow`, `-f` — keep running and render new entries as they arrive. Default: off (single bounded pass)
 - `--from-start` — replay the existing log first, then follow
-- `--poll-interval FLOAT` — seconds between polls when the log is idle. Default: `1.0`
+- `--poll-interval FLOAT` — seconds between polls when the log is idle, at most `86400`. Default: `1.0`
 - `--out PATH` — write to a rotating file instead of stdout
 - `--max-bytes INT` — rotate `--out` at this size. Default: `10485760` (10 MiB)
 - `--backup-count INT` — rotated generations to keep. Default: `5`
@@ -11828,7 +11838,7 @@ failed).
 | *(OIDC)* | — | There are **no OIDC environment variables**: configure `oidc.issuer_url` and `oidc.audience` in the server YAML (`--config`). |
 | `NOVA_OIDC_ISSUER`, `NOVA_OIDC_CLIENT_ID` | — | **Not OIDC configuration.** Read only to set the display-only `server_mode` field of `GET /v0/admin/roles` / `GET /api/admin/roles`. They neither enable OIDC nor (since L15) relax the last-admin guard. |
 | `NOVAFABRIC_OFFLINE_KEY_PATH` | server: unset; `issue-token`: `$NOVAFABRIC_HOME/keys/offline-key.pem` | The offline-token keypair, named by either file: the private key (`issue-token`, service accounts) or its `.pub` (enough for the server to verify). A `.pub` path signs with its private sibling. **The server accepts offline tokens only when this is set** — unset, every offline token is rejected. Environment only (ignored in `server.yaml`). |
-| `NOVA_ADMIN_TOKEN` | — | Bearer token with admin role, used by `nova server flush-jwks-cache` |
+| `NOVA_ADMIN_TOKEN` | — | Bearer token with admin role, used by `nova server flush-jwks-cache`. A token variable that is not UTF-8, or (for a token `nova` sends) not printable ASCII, exits 2; the value is never shown |
 | `NOVAFABRIC_CLUSTER_ID` | — | Cluster identifier for collector and HPC hub binaries |
 | `NOVAFABRIC_HUB_ADDRESS` | — | NATS hub address (e.g. `tls://hub:7422`, the leaf node listener of the shipped hub config) for HPC hub binary |
 | `NOVASEAL_KMS_ENDPOINT` | — | NovaSeal KMS endpoint URL for collector batch signing |
@@ -12902,7 +12912,7 @@ make serve-topology-only
 |---|---|---|
 | `--topology` | off | Enable topology endpoints + SPA. Automatically implies `--tv5`. Requires `--experimental`. |
 | `--topology-louvain-resolution FLOAT` | `1.0` (env `NOVA_TOPOLOGY_LOUVAIN_RESOLUTION`) | Louvain clustering resolution for the topology view: lower merges into fewer, larger clusters; higher splits further. |
-| `--tls-cert PATH` / `--tls-key PATH` | off | Serve HTTPS natively (ADR-0241, **experimental**). Both required together; the key must be `chmod 600` — unusable material refuses to start. Env: `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`. |
+| `--tls-cert PATH` / `--tls-key PATH` | off | Serve HTTPS natively (ADR-0241, **experimental**). Both required together; the key must be `chmod 600` — material that is missing, unreadable, not PEM, encrypted or not a pair refuses to start. Env: `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`. |
 
 **Topology endpoints added when `--topology` is set:**
 
@@ -12946,8 +12956,8 @@ nova serve --experimental --tv5 --port 8080
 | Variable | Default | Purpose |
 |---|---|---|
 | `TV5_SNAPSHOT_DIR` | `$NOVAFABRIC_HOME/tv5_snapshots` | Directory for fine and coarse snapshot tiers. Refused (exit 2) inside a sealed capsule. |
-| `TV5_MAX_FINE_SNAPSHOTS` | `288` | Maximum number of fine-tier snapshots to retain. |
-| `TV5_MAX_COARSE_SNAPSHOTS` | `168` | Maximum number of coarse-tier snapshots to retain. |
+| `TV5_MAX_FINE_SNAPSHOTS` | `288` | Maximum number of fine-tier snapshots to retain. Anything but a whole number of 1 or more is replaced by the default, with a warning. |
+| `TV5_MAX_COARSE_SNAPSHOTS` | `168` | Maximum number of coarse-tier snapshots to retain. Same rule. |
 
 **Notes:**
 
@@ -15644,7 +15654,7 @@ nova ledger anchor ./my-capsule --key ~/.config/novafabric/keyring/ed25519.pem
 Options:
 - `--key PATH` (required) — PEM Ed25519 private key that DSSE-signs the checkpoint
 - `--node-id TEXT` — signing node identity recorded in the checkpoint (default: `local`)
-- `--epoch INT` — ratchet epoch of the signing key (default: `0`); `nova ledger verify --observed-epoch` rejects a checkpoint below the epoch you last saw
+- `--epoch INT` — ratchet epoch of the signing key (0 or more, default: `0`); `nova ledger verify --observed-epoch` rejects a checkpoint below the epoch you last saw
 - `--agent-id TEXT` / `--principal TEXT` — optional agent identity and principal (OIDC/RBAC subject) bound into the checkpoint
 - `--root-pubkey PEM` — **experimental**. A public key you hold outside the capsule, against which the `attestations.jsonl` lines are checked. A key-rotation line signed by the current key hands over to the incoming key, a later line from the retired key is refused, and `--key` must be the current key. Without the option the `--key` is the root, and a retired key is not refused (a warning on stderr says so when the capsule rotates away from `--key`). A file that cannot be read or holds no Ed25519 public key exits `1`.
 - `--rotate-from PEM` — **experimental**. The private key that is current now: rotate this capsule to `--key`. Needs `--root-pubkey`. See [Ledger key rotation](#ledger-key-rotation).

@@ -25,7 +25,7 @@ import asyncio
 import hashlib
 import json
 import os
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import IO
 
@@ -43,6 +43,51 @@ from novafabric.evidence_fabric._nats_names import (
 
 class RebuildError(Exception):
     """Raised when the buffer cannot be drained or the target is invalid."""
+
+
+class RebuildInputError(RebuildError):
+    """The stream or subject is not one NATS accepts; the broker was not contacted."""
+
+
+def _stream_problem(stream: str) -> str | None:
+    """Why *stream* cannot name a JetStream stream, or None."""
+    if not stream:
+        return "is empty"
+    if any(char in ".*>/\\" or char.isspace() or not char.isprintable() for char in stream):
+        return "holds a space or one of . * > / \\"
+    return None
+
+
+def _subject_problem(subject: str) -> str | None:
+    """Why *subject* is not a NATS subject filter, or None."""
+    if not subject:
+        return "is empty"
+    if any(char.isspace() or not char.isprintable() for char in subject):
+        return "holds a space or a control character"
+    tokens = subject.split(".")
+    if "" in tokens:
+        return "has an empty part between dots"
+    if ">" in tokens[:-1]:
+        return "has > before the last part"
+    return None
+
+
+def _setting(
+    explicit: str | None,
+    option: str,
+    variable: str,
+    default: str,
+    problem_of: Callable[[str], str | None],
+) -> str:
+    """*explicit*, else *variable*, else *default*, checked with *problem_of*."""
+    if explicit is not None:
+        value, source = explicit, option
+    else:
+        value, source = os.environ.get(variable, "").strip() or default, variable
+    problem = problem_of(value)
+    if problem is not None:
+        raise RebuildInputError(f"{source} {value!r} {problem}; nothing was read or written")
+    return value
 
 
 class RunDigest(BaseModel):
@@ -221,11 +266,11 @@ class OffsetReplayRebuilder:
         self._nats_url = nats_url or os.environ.get(
             "NOVA_NATS_URL", "nats://localhost:4222"
         )
-        self._stream = stream or os.environ.get(
-            "NOVA_NATS_STREAM", DEFAULT_EVIDENCE_STREAM
+        self._stream = _setting(
+            stream, "stream", "NOVA_NATS_STREAM", DEFAULT_EVIDENCE_STREAM, _stream_problem
         )
-        self._subject = subject or os.environ.get(
-            "NOVA_NATS_SUBJECT", DEFAULT_EVIDENCE_SUBJECT
+        self._subject = _setting(
+            subject, "subject", "NOVA_NATS_SUBJECT", DEFAULT_EVIDENCE_SUBJECT, _subject_problem
         )
         self._batch_size = batch_size
         self._idle_timeout_s = idle_timeout_s
@@ -276,6 +321,12 @@ class OffsetReplayRebuilder:
                     stream_not_found_message(
                         self._stream, getattr(exc, "description", None)
                     )
+                ) from exc
+            except (NatsError, ValueError) as exc:
+                raise RebuildError(
+                    f"the replay of subject {self._subject!r} on stream "
+                    f"{self._stream!r} could not start: {type(exc).__name__}: {exc}; "
+                    "nothing was written"
                 ) from exc
             try:
                 while True:

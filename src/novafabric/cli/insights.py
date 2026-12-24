@@ -30,7 +30,7 @@ class InsightsOutputFormat(str, Enum):
 
 def insights_cmd(
     top: Annotated[
-        int, typer.Option("--top", help="How many hub nodes to include.")
+        int, typer.Option("--top", min=0, help="How many hub nodes to include.")
     ] = 10,
     output: Annotated[
         InsightsOutputFormat,

@@ -531,7 +531,9 @@ def collect(
     ] = None,
     depth: Annotated[
         int,
-        typer.Option("--depth", help="Lineage walk depth (--emit root-cause)."),
+        typer.Option(
+            "--depth", min=1, max=1000, help="Lineage walk depth (--emit root-cause)."
+        ),
     ] = 5,
     lineage_db: Annotated[
         Path | None,

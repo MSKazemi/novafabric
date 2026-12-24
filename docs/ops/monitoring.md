@@ -276,7 +276,9 @@ Alert-specific guarantees on top of the ADR-0137 fail-safe rules:
   cannot render or send one event gets an `error` entry with `attempts: 0` and
   never stops delivery to the other endpoints. Line breaks in an email header
   (from a subject such as a drift metric name) are replaced by spaces, and
-  `NOVA_ALERTS_DEDUP_MAX_ENTRIES` below 1 counts as 1.
+  `NOVA_ALERTS_DEDUP_MAX_ENTRIES` below 1 counts as 1. A `NOVA_ALERTS_DEDUP_WINDOW_S`
+  that is negative or not a finite number is replaced by 300, with a warning; `0`
+  turns the window off.
 
 ### Notification adapters (Slack / PagerDuty / email)
 
