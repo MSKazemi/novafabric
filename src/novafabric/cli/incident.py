@@ -241,10 +241,9 @@ def incident_export_cmd(
             payload = build_nis2_report_from_incident(incident).model_dump()
         path = output or Path(f"incident-{incident.id}-{format_.value}.json")
         if output is None:  # a named --output is checked for every command
-            from novafabric.cli._sealed_output import refuse_sealed_output, warn_uncovered_output  # noqa: PLC0415
+            from novafabric.cli._sealed_output import check_chosen_output  # noqa: PLC0415
 
-            refuse_sealed_output(path, flag="--output")
-            warn_uncovered_output([path])
+            check_chosen_output(path)
         try:
             path.write_text(json.dumps(payload, indent=2, default=str) + "\n")
         except OSError as exc:

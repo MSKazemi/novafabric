@@ -13018,7 +13018,11 @@ writes nothing:
   `energy attest` when `energy-receipts.jsonl` is there: exit `2`. Name a path outside the capsule
   with `--output` (in place of `aibom generate`, use `export-aibom --output`);
 - an output option (`--output`, `-o`, `--out`, `--report`, …) of any command that names an existing
-  file of the capsule: exit `2`;
+  file of the capsule, and a file the command names itself when the option is left out: exit `2`.
+  That covers `eval card sign` without `--out`, `incident export` and `promote direct
+  --slsa-provenance` run from inside the capsule (the asset is not promoted), and `pricing add`;
+- `nova export-evidence --dsse` or `--pq-key` when the `.dsse.json` or `.mldsa.json` file beside
+  `--output` is already in the capsule: exit `2`, and no bundle;
 - `nova eval import-inspect` when the capsule already has a dataset facet of that name: exit `2`;
 - `nova ledger anchor` and `nova evidence attest-replay --anchor` when the capsule already has a
   ledger, whose checkpoint they would replace: exit `1`. A first anchor is written.

@@ -233,6 +233,130 @@ def test_a_batch_says_which_capsule_is_held_and_writes_the_missing_ones(capsule:
     assert (other / "aibom.json").is_file()
 
 
+# --- a file the command names itself -------------------------------------------------------
+
+Writer = Callable[[Path], tuple[list[str], str]]
+
+
+def _card(capsule: Path) -> tuple[list[str], str]:
+    card = str(capsule / "card.json")
+    new = ["eval", "card", "new", "--card-id", "c", "--name", "n", "--source", "human"]
+    code, output = _run(capsule, *new, "--out", card)
+    assert code == 0, output
+    return ["eval", "card", "sign", card], "card.json"
+
+
+def _incident(capsule: Path) -> tuple[list[str], str]:
+    code, output = _run(
+        capsule, "incident", "open", "--title", "t", "--classification", "other",
+        "--severity", "high", "--occurred-at", "2026-12-01T00:00:00+00:00",
+    )  # fmt: skip
+    assert code == 0, output
+    number = output.split("Opened incident ")[1].split()[0]
+    return ["incident", "export", number, "--format", "dora"], f"incident-{number}-dora.json"
+
+
+def _pricing(capsule: Path) -> tuple[list[str], str]:
+    args = ["pricing", "add", "m", "--catalog", str(capsule / "pricing.yaml"), "--input"]
+    code, output = _run(capsule, *args, "1")
+    assert code == 0, output
+    return [*args, "2"], "pricing.yaml"
+
+
+def _project_pricing(capsule: Path) -> tuple[list[str], str]:
+    args = ["pricing", "add", "m", "--input"]
+    code, output = _run(capsule, *args, "1")
+    assert code == 0, output
+    return [*args, "2"], ".novafabric/pricing.yaml"
+
+
+def _slsa(capsule: Path) -> tuple[list[str], str]:
+    spec = Path(__file__).resolve().parents[1] / "fixtures" / "valid_model.yaml"
+    code, output = _run(capsule, "register", str(spec))
+    assert code == 0, output
+    asset = "fraud-model@1.0.0"
+    args = ["promote", "direct", asset, "--to", "staging", "--slsa-provenance"]
+    return [*args, "--identity", "tester"], "fraud-model-1.0.0.slsa.json"
+
+
+CHOSEN = [_card, _incident, _pricing, _project_pricing, _slsa]
+
+
+@pytest.fixture
+def inside(capsule: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The capsule, with the command run from inside it."""
+    monkeypatch.setenv("HOME", str(tmp_path))  # the keyring
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(tmp_path / "reg.db"))
+    monkeypatch.chdir(capsule)
+    return capsule
+
+
+@pytest.mark.parametrize("writer", CHOSEN)
+def test_a_file_the_command_names_itself_is_not_replaced_under_a_hold(
+    inside: Path, writer: Writer
+) -> None:
+    args, name = writer(inside)
+    if not (inside / name).exists():
+        (inside / name).write_bytes(OLD)
+    before = _snapshot(inside)
+    _hold(inside)
+    code, output = _run(inside, *args)
+    assert code == 2, output
+    assert "legal hold" in output and "Nothing was written" in output
+    assert _snapshot(inside) == before
+
+
+@pytest.mark.parametrize("writer", CHOSEN)
+def test_a_file_the_command_names_itself_is_replaced_without_a_hold(
+    inside: Path, writer: Writer
+) -> None:
+    args, name = writer(inside)
+    if not (inside / name).exists():
+        (inside / name).write_bytes(OLD)
+    old = (inside / name).read_bytes()
+    code, output = _run(inside, *args)
+    assert code == 0, output
+    assert (inside / name).read_bytes() != old
+
+
+def test_a_refused_provenance_file_leaves_the_asset_where_it_was(inside: Path) -> None:
+    from novafabric.registry.service import get_asset
+
+    args, name = _slsa(inside)
+    (inside / name).write_bytes(OLD)
+    before = get_asset("fraud-model", "1.0.0")
+    _hold(inside)
+    code, output = _run(inside, *args)
+    assert code == 2, output
+    assert before is not None and get_asset("fraud-model", "1.0.0") == before
+
+
+@pytest.mark.parametrize("name", ["b.zip.dsse.json", "b.zip.mldsa.json"])
+def test_a_file_beside_the_bundle_is_not_replaced_under_a_hold(capsule: Path, name: str) -> None:
+    (capsule / name).write_bytes(OLD)
+    before = _snapshot(capsule)
+    _hold(capsule)
+    option = ["--dsse"] if "dsse" in name else ["--pq-key", "k.pem"]
+    bundle = str(capsule / "b.zip")
+    code, output = _run(
+        capsule, "export-evidence", "@", "--key", "k.pem", "--output", bundle, *option
+    )
+    assert code == 2, output
+    assert "legal hold" in output and name in output
+    assert _snapshot(capsule) == before
+
+
+def test_a_file_beside_the_bundle_that_is_not_written_refuses_nothing(capsule: Path) -> None:
+    (capsule / "b.zip.dsse.json").write_bytes(OLD)
+    _hold(capsule)
+    bundle = capsule / "b.zip"
+    code, output = _run(
+        capsule, "export-evidence", "@", "--key", "k.pem", "--output", str(bundle)
+    )
+    assert code == 0, output
+    assert bundle.is_file() and (capsule / "b.zip.dsse.json").read_bytes() == OLD
+
+
 # --- imported scores and comments ----------------------------------------------------------
 
 

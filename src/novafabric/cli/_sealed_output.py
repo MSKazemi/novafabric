@@ -131,7 +131,11 @@ def _refuse_held_output(value: Any, *, flag: str) -> None:
         except (OSError, ValueError):  # not a usable name: the command says so
             continue
         # As spelled too: holds beside a linked store are found from the link.
-        reason = held_output_reason(real, stores=stores_as_spelled(spelled))
+        reason = held_output_reason(
+            real,
+            stores=stores_as_spelled(spelled),
+            instead=f"Give {flag} a path outside the capsule.",
+        )
         if reason is not None:
             raise typer.BadParameter(reason, param_hint=f"'{flag}'")
 
@@ -255,6 +259,17 @@ def refuse_default_output(capsule_dir: Path, name: str) -> None:
         raise typer.BadParameter(reason, param_hint="'--output'")
 
 
+def refuse_chosen_output(path: Path, *, flag: str = "--output") -> None:
+    """Refuse a file the command named itself where the same file given as *flag* would be.
+
+    Raises:
+        typer.BadParameter: the seal covers the file, or a hold keeps it; nothing may
+            be written.
+    """
+    refuse_sealed_output(path, flag=flag)
+    _refuse_held_output(path, flag=flag)
+
+
 def check_chosen_output(path: Path, *, flag: str = "--output") -> None:
     """Check a file the command named itself, as a named output is checked.
 
@@ -264,8 +279,7 @@ def check_chosen_output(path: Path, *, flag: str = "--output") -> None:
         typer.BadParameter: the seal covers the file, or a hold keeps it; nothing may
             be written.
     """
-    refuse_sealed_output(path, flag=flag)
-    _refuse_held_output(path, flag=flag)
+    refuse_chosen_output(path, flag=flag)
     warn_uncovered_output([path])
 
 
