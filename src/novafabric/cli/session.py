@@ -29,6 +29,7 @@ from rich.table import Table
 
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
+from novafabric.cli._path_arg import require_directory
 from novafabric.session import (
     SessionError,
     SessionReplayMode,
@@ -216,6 +217,7 @@ def list_cmd(
     stale, or corrupt index falls back to a directory scan of the sessions
     root (same output), with a hint on stderr to run `nova session reindex`.
     """
+    require_directory(session_dir, "--session-dir")
     err = Console(stderr=True)
     if rebuild_index_first:
         try:
@@ -392,6 +394,7 @@ def import_cmd(
     <sessions-root>/<session_id>/capsules/, where `nova session show` and
     `nova session replay` find them. Never overwrites an existing session.
     """
+    require_directory(session_dir, "--session-dir")
     try:
         result = import_session_bundle(bundle, root=session_dir)
     except SessionError as exc:

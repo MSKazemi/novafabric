@@ -19,6 +19,7 @@ import typer
 
 from novafabric._oneline import printable
 from novafabric._paths import default_capsule_dir, registry_db_path
+from novafabric.cli._path_arg import require_sqlite_database
 from novafabric.query.content_index import (
     SNIPPET_MARKERS,
     ContentIndexUnavailableError,
@@ -150,6 +151,7 @@ def search_cmd(
     """Search the redacted text of local run capsules (experimental, ADR-0204)."""
     from novafabric.registry.store import get_connection, init_schema  # noqa: PLC0415
 
+    require_sqlite_database(db_path)
     conn = get_connection(db_path or registry_db_path())
     try:
         init_schema(conn)

@@ -12950,6 +12950,7 @@ capsules `nova capture` writes: `$NOVAFABRIC_CAPSULE_DIR`, else `$NOVAFABRIC_HOM
 `--data-dir` / `-d ROOT` reads `ROOT/capsules/` instead. (Earlier versions defaulted to
 `~/novafabric-data`, a directory capture never writes, so a default audit scanned no
 capsules.)
+A `--data-dir` that is not an existing directory is refused with exit `2` (works today).
 
 **Available profiles:** `nist-ai-rmf`, `eu-ai-act-high-risk`, `gdpr`, `soc2-type2`, `iso42001`, `scientific-reproducibility`.
 
