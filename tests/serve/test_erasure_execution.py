@@ -565,3 +565,35 @@ def test_a_completed_queue_erasure_logs_the_destroyed_keys_fingerprint(
     assert event["details"]["dek_fingerprint"] == dek_fingerprint(key.dek_hex)
     assert key.dek_hex not in audit_log_path.read_text()
     assert SUBJECT not in audit_log_path.read_text()
+
+
+@pytest.mark.parametrize("route", ["erasure/request", "pii/erase"])
+@pytest.mark.parametrize("months", ["0", "6"])
+def test_a_key_destruction_names_the_stores_it_leaves(
+    client: TestClient,
+    nova_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    months: str,
+) -> None:
+    """Named only when the key was destroyed: a deferred request erased nothing."""
+    monkeypatch.setenv("NOVA_AI_ACT_RETENTION_MONTHS", months)
+    monkeypatch.setenv("NOVA_JANUSGRAPH_URL", "ws://graph.invalid:8182/gremlin")
+    _seed_dek(nova_home)
+    body: dict[str, object] = {"subject_id": SUBJECT}
+    if route == "erasure/request":
+        body["confirmed"] = True
+    else:
+        body["retention_months"] = int(months)
+
+    res = client.post(
+        f"/api/compliance/{route}",
+        json=body,
+        headers={**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"},
+    )
+
+    assert res.status_code == 200, res.text
+    if months == "0":
+        assert "janusgraph-lineage" in res.json()["not_erased"]
+    else:
+        assert "not_erased" not in res.json()

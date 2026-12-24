@@ -84,6 +84,29 @@ describe('PiiErasePanel', () => {
   });
 });
 
+describe('partial erasure', () => {
+  const erase = () => {
+    render(<PiiErasePanel runIds={[]} />);
+    fireEvent.change(screen.getByPlaceholderText('data subject identifier'), { target: { value: 'subj-1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Erase DEK…' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Erase DEK' }));
+  };
+
+  it('names the stores that still hold data', async () => {
+    piiErase.mockResolvedValue({ ok: true, erased: true, receipt: {}, not_erased: ['kuzudb-lineage'] });
+    erase();
+    expect((await screen.findByRole('alert')).textContent).toContain('kuzudb-lineage');
+    expect(screen.queryByText('Erased immediately')).toBeNull();
+  });
+
+  it('says nothing extra when every store was cleared', async () => {
+    piiErase.mockResolvedValue({ ok: true, erased: true, receipt: {} });
+    erase();
+    expect(await screen.findByText('Erased immediately')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
 describe('legal-hold release', () => {
   it('asks before releasing, naming the hold', async () => {
     releaseHold.mockResolvedValue({ ok: true });

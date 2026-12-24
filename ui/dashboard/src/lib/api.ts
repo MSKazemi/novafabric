@@ -2307,7 +2307,7 @@ export const api = {
     // active legal hold kept the DEK, GDPR Art.17(3)(e)) is a 409 `legal_hold_active` of the same
     // shape, so postJson throws ServeApiError (shown by GdprErasurePanel). A resolved value is therefore ok:true; `erased` is true
     // only for COMPLETED (a DEFERRED retention-window request erases nothing yet).
-    postJson<{ ok: true; erased: boolean; cap003_enabled: boolean; crypto_shred_available?: boolean; reattached: boolean; request: { request_id: string; subject_sha256: string; state: string; reason: string; requested_at: string; executed_at: string | null; capsule_ids: string[]; receipt: Record<string, unknown> | null; receipt_sha256: string | null; error_class: string | null; error_detail: string | null } }>(
+    postJson<{ ok: true; erased: boolean; not_erased?: string[]; cap003_enabled: boolean; crypto_shred_available?: boolean; reattached: boolean; request: { request_id: string; subject_sha256: string; state: string; reason: string; requested_at: string; executed_at: string | null; capsule_ids: string[]; receipt: Record<string, unknown> | null; receipt_sha256: string | null; error_class: string | null; error_detail: string | null } }>(
       '/api/compliance/erasure/request', { subject_id, reason, confirmed }
     ),
   erasureStatus: (subject_id?: string) =>
@@ -2572,7 +2572,7 @@ export const api = {
 
   // ---------- v0.27.0: capsule delete ----------
   deleteRun: (run_id: string, force = false) =>
-    deleteRequest<{ ok: boolean; run_id: string; note: string }>(
+    deleteRequest<{ ok: boolean; run_id: string; note: string; not_erased?: string[] }>(
       `/api/runs/${encodeURIComponent(run_id)}`,
       force ? { force: 'true' } : {},
     ),
@@ -2724,7 +2724,7 @@ export const api = {
   piiErase: (subject_id: string, capsule_ids: string[] = [], retention_months = 6) =>
     postJson<{
       ok: boolean; subject_id: string; erased: boolean;
-      receipt: object; note: string; error?: string;
+      receipt: object; note: string; error?: string; not_erased?: string[];
     }>('/api/compliance/pii/erase', { subject_id, capsule_ids, retention_months }),
 
   // ---------- HIPAA Safe Harbor proof (nova export-hipaa-proof) ----------
