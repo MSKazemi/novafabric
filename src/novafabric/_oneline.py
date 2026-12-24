@@ -198,14 +198,28 @@ def spell_hidden(text: str, *, as_json: bool = False) -> str:
     return "".join(out) + text[end:]
 
 
-#: A blank that a reader may miss or that moves the text after it: one beside another, one
-#: at an end, and any other than the ordinary space. Last, the letters and symbols that print
-#: as a blank: ``spell_hidden`` keeps some of them in text of their own script, but there one
-#: visible character would let a long run of them through.
-_UNCLEAR_BLANK = re.compile(
-    r"(?<!\S)\s|\s(?!\S)|[^\S ]"
-    "|[\u115f\u1160\u2800\u3164\uffa0\U00013441\U00013442\U00016fe4\U0001d159]"
+#: Any blank but the ordinary space, and the letters and symbols that print as a blank:
+#: ``spell_hidden`` keeps some of these in text of their own script, but there one visible
+#: character would let a long run of them through.
+_OTHER_BLANK = (
+    r"[^\S ]|[\u115f\u1160\u2800\u3164\uffa0\U00013441\U00013442\U00016fe4\U0001d159]"
 )
+_BLANK_LOOKING = re.compile(_OTHER_BLANK)
+#: A blank that a reader may miss or that moves the text after it: also a space beside
+#: another blank, or at an end.
+_UNCLEAR_BLANK = re.compile(r"(?<!\S)\s|\s(?!\S)|" + _OTHER_BLANK)
+
+
+def visible_text(value: Any) -> str:
+    """``str(value)``, never cut, with all that a reader cannot see spelled as its escape.
+
+    :func:`visible`, and the characters that show nothing or a blank. Ordinary spaces stay,
+    so the caller has to keep a wrapped line from starting with a part of the value.
+    """
+    return _BLANK_LOOKING.sub(
+        lambda m: m[0].encode("unicode_escape").decode("ascii"),
+        visible(spell_hidden(str(value))),
+    )
 
 
 def question_text(value: Any) -> str:
