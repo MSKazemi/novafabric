@@ -36,7 +36,7 @@ import json
 import sys
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -109,7 +109,8 @@ def _following(trail: HopTrail | None) -> Iterator[None]:
     try:
         yield
     finally:
-        _hop_trail.reset(token)
+        with suppress(ValueError):  # closed from another context
+            _hop_trail.reset(token)
 
 
 def _new_trail(url: str) -> HopTrail:

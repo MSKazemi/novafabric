@@ -27,7 +27,7 @@ import hashlib
 import json
 import zlib
 from collections.abc import Collection, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
@@ -64,7 +64,8 @@ def unserved_sdk_call(surface: str) -> Iterator[None]:
     try:
         yield
     finally:
-        _unserved_surface.reset(token)
+        with suppress(ValueError):  # closed from another context
+            _unserved_surface.reset(token)
 
 
 #: Format version of both extensions.
