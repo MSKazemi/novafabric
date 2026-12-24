@@ -19,6 +19,7 @@ import json
 import os
 import pwd
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -217,6 +218,40 @@ def test_the_command_cannot_change_the_server_s_data_or_its_metadata(
     after = registry.stat()
     assert (after.st_mode, after.st_mtime_ns) == (before.st_mode, before.st_mtime_ns)
     assert registry.read_text() == "keep"
+
+
+#: Dials a listener of the server's host, then one it starts itself.
+_CONNECT = """
+import socket
+try:
+    socket.create_connection(("127.0.0.1", {port}), timeout=5).close()
+    print("host connected")
+except OSError:
+    print("host stopped")
+with socket.create_server(("127.0.0.1", 0)) as own:
+    socket.create_connection(own.getsockname(), timeout=5).close()
+    print("own connected")
+"""
+
+
+@needs_bwrap
+def test_the_command_cannot_connect_to_the_server_s_host(tmp_path: Path) -> None:
+    """The sandbox has its own loopback: it reaches its own listeners, not the host's."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(5)
+        address = listener.getsockname()
+        # The listener does answer a caller outside the sandbox.
+        with socket.create_connection(address, timeout=5):
+            listener.accept()[0].close()
+        _set_command(tmp_path, _CONNECT.format(port=address[1]))
+
+        replay_id, store = _admin_mocked(tmp_path)
+
+        listener.settimeout(0.5)
+        with pytest.raises(TimeoutError):
+            listener.accept()
+    report = _report(store, replay_id)
+    assert _printed(tmp_path, report) == ["host stopped", "own connected"]
 
 
 def test_without_bubblewrap_the_server_refuses_even_where_landlock_works(
