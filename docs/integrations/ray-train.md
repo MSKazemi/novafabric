@@ -1,8 +1,10 @@
 # Ray Train workers (experimental)
 
 An opt-in decorator that writes one Run Capsule for each execution of a training loop on one Ray
-Train worker. Ray is not a NovaFabric dependency; install it yourself. The adapter has been tested
-against a stand-in for `ray.train` only, **not yet on a real Ray installation**.
+Train worker. Ray is not a NovaFabric dependency; install it yourself. Most tests use a stand-in for
+`ray.train`. Four ran on 2026-12-24 on a real Ray 2.61.0, with two workers on one Linux machine: a
+complete run, a worker that raises, a worker that is killed, and a restart from a checkpoint. No
+multi-node cluster was tried.
 
 ```python
 from novafabric.adapters.ray_train import capture_train_worker, record_checkpoint
