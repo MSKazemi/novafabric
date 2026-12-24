@@ -215,6 +215,26 @@ hook epilog 7 $ALICE NOVAFABRIC_SPOOL_FORWARDER=stuck
 has "survivor" "$(log_of 7)" "is still running, state S (sleeping): SIGKILL did not end it"
 rm /opt/nf/timeout
 
+# The default base, on a node that still has the one of up to v0.123.0. No spool there is
+# touched; the prolog says so when it makes the new base, the epilog about its own job.
+NEW=/var/spool/novafabric-jobs OLD=/tmp/novafabric BASE=
+mkdir -m 0755 $OLD $OLD/21; echo e > $OLD/21/00000000000000000000.jsonl
+has "old base, epilog, no new base" "$(hook epilog 21 $ALICE)" "$OLD/21; it was not drained, and is kept"
+has "old base, first prolog" "$(hook prolog 22 $ALICE)" "earlier jobs stay in $OLD"
+ok "default base" "$(meta $NEW) $(meta $NEW/22)" "0 711 $ALICE 700"
+ok "old base, later prolog" "$(hook prolog 23 $ALICE)" ""
+has "old base, epilog" "$(hook epilog 21 $ALICE)" "$OLD/21; it was not drained, and is kept"
+ok "old base, job with a new spool" "$(hook epilog 23 $ALICE)" ""
+ok "old base, job without any" "$(hook epilog 24 $ALICE)" ""
+ok "the old spool" "$(cat $OLD/21/*) $(meta $OLD/21)" "e 0 755"
+BASE=$OLD
+hook prolog 25 $ALICE
+ok "a base that is set is kept" "$(meta $OLD/25)" "$ALICE 700"
+rm -r $OLD $NEW; as $BOB mkdir -p $OLD/21; BASE=
+ok "a user's directory of that name, epilog" "$(hook epilog 21 $ALICE)" ""
+ok "a user's directory of that name, prolog" "$(hook prolog 22 $ALICE)" ""
+rm -r $OLD $NEW
+
 BASE=/tmp/nf-base
 hook prolog 8 $ALICE
 ok "under /tmp" "$(meta $BASE) $(meta $BASE/8)" "0 711 $ALICE 700"

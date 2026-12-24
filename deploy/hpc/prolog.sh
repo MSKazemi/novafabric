@@ -13,7 +13,8 @@
 # the job's directory: its user can put a link or a FIFO there.
 #
 # Environment variables (all optional, with defaults):
-#   NOVAFABRIC_SPOOL_BASE       Base directory for per-job spools (default: /tmp/novafabric)
+#   NOVAFABRIC_SPOOL_BASE       Base directory for per-job spools (default:
+#                               /var/spool/novafabric-jobs; up to v0.123.0 /tmp/novafabric)
 #   NOVAFABRIC_HPC_STORAGE      Set to "lustre" to use Lustre-based spool path
 #   LUSTRE_SPOOL_PATH           Lustre mount point for spool (required if NOVAFABRIC_HPC_STORAGE=lustre)
 #   NOVAFABRIC_HUB_ADDRESS      The NATS hub's leaf node listener (default: localhost:7422)
@@ -47,7 +48,7 @@ SELF=$(id -u)
 if [ "${NOVAFABRIC_HPC_STORAGE}" = "lustre" ] && [ -n "${LUSTRE_SPOOL_PATH}" ]; then
     BASE="${LUSTRE_SPOOL_PATH%/}/${SLURM_CLUSTER_NAME:-cluster}/${SLURMD_NODENAME:-node}"
 else
-    BASE="${NOVAFABRIC_SPOOL_BASE:-/tmp/novafabric}"
+    BASE="${NOVAFABRIC_SPOOL_BASE:-/var/spool/novafabric-jobs}"
     BASE="${BASE%/}"
 fi
 
@@ -124,6 +125,14 @@ look() {
         *) FOUND="it did not answer within 5 s" ;;
     esac
 }
+
+# True when root's /tmp/novafabric, the default base up to v0.123.0, is still there and is no
+# longer the base. Anything else of that name may be a user's. A subshell: it changes nothing.
+old_base() (
+    [ "${BASE}" != /tmp/novafabric ] && cd /tmp 2>/dev/null || exit 1
+    look ./novafabric
+    [ "${FOUND} ${OWNER}" = "directory ${SELF}" ]
+)
 # --- end of the common part ---
 
 JOB_UID="${SLURM_JOB_UID}"
@@ -155,6 +164,10 @@ make_dir() {
 if [ ! -d "${BASE}" ]; then
     # Users pass through the base to their own directory; they cannot list it.
     make_dir "${BASE}" 0711 || no_spool "${BASE} is not used: ${WHY}"
+    if old_base; then  # said once, when the new base is made
+        echo "[prolog] spools are now in ${BASE}; those of earlier jobs stay in /tmp/novafabric, and" \
+            "no epilog drains them (deploy/hpc/README.md, \"Moving an existing install out of /tmp\")" >&2
+    fi
 fi
 enter "${BASE}" || no_spool "${BASE} is not used: ${WHY}"
 if [ -n "${CLOSED}" ] && [ "${JOB_UID}" != "${SELF}" ]; then

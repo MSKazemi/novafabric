@@ -32,7 +32,8 @@
 #                                    take, connect included (default: 50). Stopping
 #                                    the leaf takes up to 5 s more. The name is
 #                                    historical: nothing is flushed.
-#   NOVAFABRIC_SPOOL_BASE            Base directory for per-job spools (default: /tmp/novafabric).
+#   NOVAFABRIC_SPOOL_BASE            Base directory for per-job spools (default:
+#                                    /var/spool/novafabric-jobs; up to v0.123.0 /tmp/novafabric).
 #                                    Keep it local to the node: the path below it holds no
 #                                    node name.
 #   NOVAFABRIC_HPC_STORAGE           Set to "lustre" to use Lustre-based spool path
@@ -77,7 +78,7 @@ SELF=$(id -u)
 if [ "${NOVAFABRIC_HPC_STORAGE}" = "lustre" ] && [ -n "${LUSTRE_SPOOL_PATH}" ]; then
     BASE="${LUSTRE_SPOOL_PATH%/}/${SLURM_CLUSTER_NAME:-cluster}/${SLURMD_NODENAME:-node}"
 else
-    BASE="${NOVAFABRIC_SPOOL_BASE:-/tmp/novafabric}"
+    BASE="${NOVAFABRIC_SPOOL_BASE:-/var/spool/novafabric-jobs}"
     BASE="${BASE%/}"
 fi
 
@@ -154,6 +155,14 @@ look() {
         *) FOUND="it did not answer within 5 s" ;;
     esac
 }
+
+# True when root's /tmp/novafabric, the default base up to v0.123.0, is still there and is no
+# longer the base. Anything else of that name may be a user's. A subshell: it changes nothing.
+old_base() (
+    [ "${BASE}" != /tmp/novafabric ] && cd /tmp 2>/dev/null || exit 1
+    look ./novafabric
+    [ "${FOUND} ${OWNER}" = "directory ${SELF}" ]
+)
 # --- end of the common part ---
 
 JOB_UID="${SLURM_JOB_UID}"
@@ -164,7 +173,18 @@ if ! is_number "${SLURM_JOB_ID}" || ! is_number "${JOB_UID}"; then
     echo "[epilog] SLURM_JOB_ID or SLURM_JOB_UID is not a number; nothing done" >&2
     exit 0
 fi
-[ -d "${BASE}" ] || exit 0  # the prolog made no spool on this node
+# The job may have started before the base was moved out of /tmp.
+name_old_spool() {
+    if old_base && (cd /tmp/novafabric && look "./${SLURM_JOB_ID}" && [ "${FOUND}" != nothing ]) 2>/dev/null; then
+        echo "[epilog] job ${SLURM_JOB_ID} has a spool in the old base, /tmp/novafabric/${SLURM_JOB_ID};" \
+            "it was not drained, and is kept (deploy/hpc/README.md, \"Moving an existing install out of /tmp\")" >&2
+    fi
+}
+
+if [ ! -d "${BASE}" ]; then  # the prolog made no spool on this node
+    name_old_spool
+    exit 0
+fi
 if ! enter "${BASE}"; then
     echo "[epilog] ${BASE} is not used: ${WHY}; the spool of job ${SLURM_JOB_ID} was not drained" >&2
     exit 0
@@ -248,8 +268,8 @@ if [ "${JOB_UID}" != "${SELF}" ]; then
     AS_USER="--run-as ${JOB_UID}:${IDS:-65534} --max-drain-bytes ${DRAIN_MAX_BYTES}"
 fi
 
-if [ -z "${LOG_OK}" ]; then
-    :  # no spool
+if [ -z "${LOG_OK}" ]; then  # no spool
+    name_old_spool
 elif [ "${FOUND}" != directory ]; then
     log "spool ${SPOOL_DIR} is not used: ${FOUND}; not drained, kept"
 elif [ "${OWNER}" != "${JOB_UID}" ]; then

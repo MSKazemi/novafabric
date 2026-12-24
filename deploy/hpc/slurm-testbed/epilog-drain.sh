@@ -19,7 +19,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 P=/shared/epilog-proof
-BASE=/var/spool/novafabric-jobs
+BASE=/var/spool/novafabric-jobs  # the default of prolog.sh and epilog.sh
 
 compose() { docker compose -f "$HERE/docker-compose.yml" --profile epilog "$@"; }
 log() { printf '[slurm-testbed epilog] %s\n' "$*" >&2; }
@@ -60,8 +60,8 @@ exec $P/epilog.sh
 WRAPPER
 ctl sh -c "chmod 0755 $P/*.sh $P/novafabric-spool-forwarder"
 on c1 install -m 0755 "$P/novafabric-spool-forwarder" /usr/local/bin/
-# Not below /tmp, where any user can take the name first (../README.md, section 3).
-on c1 sh -c "mkdir -p /etc/novafabric && echo NOVAFABRIC_SPOOL_BASE=$BASE > /etc/novafabric/env"
+# Empty: the scripts' own default base is used ($BASE).
+on c1 sh -c "mkdir -p /etc/novafabric && : > /etc/novafabric/env"
 # What a job runs. It writes its events as two segments and waits for `release`.
 ctl sh -c "cat > $P/job.py" <<'PY'
 import json, os, struct, sys, time

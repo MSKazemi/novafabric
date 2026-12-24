@@ -10,8 +10,10 @@ section: Fixed
   drained. A spool base that others can write to is no longer used, and the epilog can take up to 121 s (was 105 s)
   with the defaults: keep that below `EpilogTimeout`. The epilog sends at most 256 MiB of events per job and node
   (`NOVAFABRIC_EPILOG_DRAIN_MAX_BYTES`; the new forwarder flag is `--max-drain-bytes`); the rest stays in the spool.
-  The Ansible playbook now sets the base to `/var/spool/novafabric-jobs`, not `/tmp/novafabric`: before you run it on
-  an existing install, read "Moving an existing install out of `/tmp`" in `deploy/hpc/README.md`.
+  **The default spool base is now `/var/spool/novafabric-jobs`, not `/tmp/novafabric`**, in the scripts and in the
+  Ansible playbook: any user could take the old name first. A base you set yourself is kept. Otherwise job scripts
+  that name the old path must change, and spools left in `/tmp/novafabric` are kept but not drained: before you
+  upgrade, read "Moving an existing install out of `/tmp`" in `deploy/hpc/README.md`.
 - **The spool forwarder no longer trusts the files in a spool (experimental).** It followed links, waited on a FIFO,
   and read a segment or `checkpoint.json` of any size into memory. It now opens regular files only, and reads at most
   16 MiB of events at a time; a larger segment is sent in parts. A link in place of a segment, the checkpoint or the
