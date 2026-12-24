@@ -349,6 +349,7 @@ def _ensure_recorder(writer: "CapsuleWriter") -> None:
                 capsule_dir=_cap_dir,
                 run_id=_cap_dir.name,
                 capsule_id=_cap_dir.name,
+                content_policy=getattr(writer, "content_policy", None),
             )
             set_current_recorder(_rec)
             _recorder_set_by_install = _rec
@@ -378,7 +379,8 @@ def _bind_scope(capture: _lifecycle.LiveCapture, *, own_recorder: bool) -> bool:
         if own_recorder:
             cap_dir = capture.writer.capsule_dir
             capture.recorder = EventRecorder(
-                capsule_dir=cap_dir, run_id=cap_dir.name, capsule_id=cap_dir.name
+                capsule_dir=cap_dir, run_id=cap_dir.name, capsule_id=cap_dir.name,
+                content_policy=getattr(capture.writer, "content_policy", None),
             )
             capture.owns_recorder = True
         else:

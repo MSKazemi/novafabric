@@ -183,22 +183,23 @@ def _undeclared_check(replay: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def test_a_replay_of_an_undeclared_function_says_so(undeclared: Env) -> None:
-    """Without the flag the function still runs live, and the result says so. The check
-    is advisory: the verdict and exit codes are what they were."""
+    """Without the flag the function still runs live, and the result says so: by name,
+    with what to do, and never ``faithful``."""
     undeclared.capture()
 
     result, replay, _ = undeclared.replay("--require-faithful")
 
     (check,) = _undeclared_check(replay)
-    assert check["equal"] is None  # whether it ran cannot be observed, so never "equal"
-    assert check["advisory"] is True
+    assert check["equal"] is None  # nothing was seen to differ
+    assert "advisory" not in check
     assert check["replayed"] == ["get_weather"]
-    assert "it ran live" in check["note"]
-    assert "warning: a served model reply asks for 'get_weather'" in " ".join(
-        result.output.split()
-    )
-    assert replay["fidelity"]["verdict"] == "faithful", replay["fidelity"]
-    assert result.exit_code == 0, result.output
+    said = " ".join(result.output.split())
+    assert "[LIVE] tool call (undeclared: get_weather)" in said
+    assert "'get_weather' ran live" in said
+    assert "record it with record.tool" in said
+    assert replay["fidelity"]["verdict"] == "not_compared", replay["fidelity"]
+    assert replay["status"] == "success"  # the replay itself is not refused
+    assert result.exit_code == 4, result.output
 
 
 def test_a_refused_function_is_not_reported_as_having_run(undeclared: Env) -> None:

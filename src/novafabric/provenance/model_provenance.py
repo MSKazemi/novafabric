@@ -108,6 +108,9 @@ MAX_REF_LENGTH = 2048
 #: distilled is five hops); the cap is a safety rail, not a modelling statement.
 MAX_CHAIN_HOPS = 10_000
 
+#: Upper bound on registry references in one facet: a run uses a handful of models.
+MAX_REGISTERED_MODELS = 100
+
 #: The seven training stages fixed by ADR-0152 D2 / spec requirement 6. Closed on
 #: purpose: an unrecognised stage is a hop whose *meaning* no later verifier can
 #: reconstruct, which is worse than a rejected write at capture time.
@@ -466,6 +469,40 @@ class WeightFingerprint(BaseModel):
         return _validate_digest(v, field="bound_root")
 
 
+class RegisteredModelRef(BaseModel):
+    """A model-registry version the run is declared to have used.
+
+    A pointer into a mutable registry, stated by the caller. It does not show that the
+    model was loaded or executed, and it says nothing about the weights: a registry
+    entry is not a digest. Only :class:`WeightFingerprint` pins those.
+    """
+
+    model_config = ConfigDict(extra="allow", protected_namespaces=(), frozen=True)
+
+    registry: str
+    name: str = Field(min_length=1, max_length=256)
+    #: Always present: an alias alone does not say which version it named.
+    version: str = Field(min_length=1, max_length=64)
+    #: The alias asked for, if any. It resolved to ``version`` at ``resolved_at``.
+    alias: str | None = None
+    #: When the registry gave this answer (UTC, RFC 3339).
+    resolved_at: str
+    #: The registry without credentials. ``None``: not known.
+    registry_source: str | None = None
+    #: The workspace of that registry, if one other than its default was asked.
+    registry_workspace: str | None = None
+    #: When the registry says the version was made. A version made again under the same
+    #: number has another time.
+    version_created_at: str | None = None
+    #: The run that produced the version (not this run), as the registry states it.
+    source_run_id: str | None = None
+    logged_model_id: str | None = None
+    #: The registry's own state of the version, e.g. ``READY``. Not an approval.
+    registry_status: str | None = None
+    #: Who says that this run used the version.
+    basis: Literal["declared_by_caller"] = "declared_by_caller"
+
+
 class FingerprintCheck(BaseModel):
     """The outcome of comparing a replay's model identity against the pin (NF-206).
 
@@ -570,6 +607,9 @@ class ModelProvenanceFacet(BaseModel):
     #: during a run legitimately does not have it yet.
     bound_root: str | None = None
     verified: VerificationFlags | None = None
+    #: Registry versions this run is declared to have used, in recording order.
+    #: ``None``, not ``[]``, when none was recorded, as for ``checkpoint_chain``.
+    registered_models: list[RegisteredModelRef] | None = None
 
     @field_validator("checkpoint_chain_head", mode="before")
     @classmethod
@@ -611,6 +651,7 @@ class ModelProvenanceFacet(BaseModel):
             # answers more than `model_id` alone ever did.
             or self.checkpoint_chain
             or self.weight_fingerprint
+            or self.registered_models
         )
 
 
@@ -1007,6 +1048,48 @@ def attach_facet(
     facets[FACET_NAME] = facet.model_dump(exclude_none=True)
     out["facets"] = facets
     return out
+
+
+def add_registered_model(
+    capsule: dict[str, Any], ref: RegisteredModelRef
+) -> dict[str, Any] | None:
+    """A copy of *capsule* whose facet also names *ref*, or None when it already does.
+
+    The rest of an existing facet is kept as it is. A new facet takes its ``model_id``
+    from the reference.
+
+    Raises:
+        ModelProvenanceError: the facet is not a mapping, or it is full.
+        pydantic.ValidationError: the existing facet is malformed.
+    """
+    raw = capsule.get("facets")
+    facets = {} if raw is None else raw
+    if not isinstance(facets, dict) or not isinstance(facets.get(FACET_NAME, {}), dict):
+        raise ModelProvenanceError("the capsule's facets are not a mapping")
+    existing = facet_from_capsule(capsule)
+    recorded = (existing.registered_models if existing else None) or []
+
+    def key(item: RegisteredModelRef) -> tuple[str | None, ...]:
+        # Not the time of the answer, nor the state of the version: both change by themselves.
+        return (
+            item.registry, item.registry_source, item.registry_workspace, item.name,
+            item.version, item.alias, item.version_created_at, item.source_run_id,
+            item.logged_model_id,
+        )
+
+    if any(key(item) == key(ref) for item in recorded):
+        return None
+    if len(recorded) >= MAX_REGISTERED_MODELS:
+        raise ModelProvenanceError(f"more than {MAX_REGISTERED_MODELS} registered models")
+    block = dict(
+        facets.get(FACET_NAME)
+        or {"schema_version": SCHEMA_VERSION, "model_id": f"models:/{ref.name}/{ref.version}"}
+    )
+    block["registered_models"] = [
+        *(block.get("registered_models") or []),
+        ref.model_dump(exclude_none=True),
+    ]
+    return {**capsule, "facets": {**facets, FACET_NAME: block}}
 
 
 # ── Verification ──────────────────────────────────────────────────────────

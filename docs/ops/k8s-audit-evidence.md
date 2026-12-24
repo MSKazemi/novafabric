@@ -63,4 +63,8 @@ are not copied. User and object names can be sensitive; handle the statement acc
 
 `PASS` cannot detect whole lines removed from the log before it was ingested.
 
+For a workload started through Run:ai, see the
+[comparison with the Run:ai records](../integrations/runai.md#compared-with-the-kubernetes-audit-log).
+No check compares the two statements.
+
 Limits: audit log 64 MiB and 50,000 lines (1 MiB each), trace 16 MiB. Split larger exports.

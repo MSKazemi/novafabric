@@ -46,7 +46,7 @@ export default function CaptureTab() {
       {/* Layer C deferred banner */}
       <div className="rounded-lg border border-[color-mix(in_oklab,var(--color-status-pending)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_8%,transparent)] p-5">
         <div className="flex items-start gap-3">
-          <span className="shrink-0 mt-0.5 px-2 py-0.5 rounded text-[10px] uppercase tracking-wider font-medium bg-[color-mix(in_oklab,var(--color-status-pending)_20%,transparent)] text-[var(--color-status-pending)]">
+          <span className="shrink-0 mt-0.5 px-2 py-0.5 rounded text-[10px] uppercase tracking-wider font-medium bg-[color-mix(in_oklab,var(--color-status-pending)_12%,transparent)] text-[var(--color-status-pending)]">
             Layer C — deferred
           </span>
           <div>

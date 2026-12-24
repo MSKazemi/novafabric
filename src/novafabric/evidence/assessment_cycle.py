@@ -182,6 +182,17 @@ class _Verified:
     signed_run_ids: frozenset[str]
 
 
+def _check_keys(pems: Sequence[bytes], label: str) -> None:
+    """Refuse a trust list with an unusable key, even when another key would verify."""
+    for number, pem in enumerate(pems, 1):
+        try:
+            verify_with_pem(pem, b"", b"")  # raises for a key that cannot verify anything
+        except (ValueError, TypeError) as exc:
+            raise AssessmentCycleError(
+                f"trusted {label} signer {number} is not an Ed25519 public key in PEM format"
+            ) from exc
+
+
 def _open_envelope(
     envelope: Mapping[str, Any], trusted_cycle_signers: Sequence[bytes], label: str
 ) -> CycleManifest:
@@ -385,6 +396,10 @@ def _compare(old: _Verified, new: _Verified) -> CycleDiff:
     if b.period_end <= a.period_end:
         raise AssessmentCycleError("the current cycle does not end after the previous one")
     report = _Report()
+    if a.cycle_id == b.cycle_id:
+        # An ID names one cycle. Used twice, either it was not updated or these are two
+        # versions of the same cycle; the files alone cannot tell which.
+        report.unknown("cycle", b.cycle_id, "same_cycle_id_in_both")
     if b.period_start < a.period_end:
         report.unknown("cycle", b.cycle_id, "periods_overlap")
     for digest in sorted(set(a.bundles) & set(b.bundles)):
@@ -458,11 +473,14 @@ def diff_cycles(
         trusted_bundle_signers: PEM public keys allowed to sign a bundle.
 
     Raises:
-        AssessmentCycleError: a trust list is empty, either side does not verify,
-            or the cycles are of different systems or out of order.
+        AssessmentCycleError: a trust list is empty or holds something that is not an
+            Ed25519 public key, either side does not verify, or the cycles are of
+            different systems or out of order.
     """
     if not trusted_cycle_signers or not trusted_bundle_signers:
         raise AssessmentCycleError("both trust lists need at least one public key")
+    _check_keys(trusted_cycle_signers, "cycle")
+    _check_keys(trusted_bundle_signers, "bundle")
     old = _verify_cycle(
         previous, previous_bundles, trusted_cycle_signers, trusted_bundle_signers, "previous"
     )

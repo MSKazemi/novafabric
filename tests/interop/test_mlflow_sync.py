@@ -195,6 +195,25 @@ def test_values_that_are_not_identifiers_are_left_out(tmp_path: Path) -> None:
     }
 
 
+def test_attempts_of_a_requeued_job_are_told_apart(tmp_path: Path) -> None:
+    tags = []
+    for name, extra in (("first", {}), ("second", {"restart_count": 1})):
+        capsule = _capsule(tmp_path, name, host={"slurm": {"job_id": "4242", **extra}})
+        tags.append(publish_run(capsule, experiment_id=EXPERIMENT).tags)
+    assert [t["novafabric.slurm.job_id"] for t in tags] == ["4242", "4242"]
+    # No tag, not "0": the capsule of the first attempt does not say how often it restarted.
+    assert [t.get("novafabric.slurm.restart_count") for t in tags] == [None, "1"]
+
+
+@pytest.mark.parametrize("value", [True, -1, 1.0, "1", 10**9, None])
+def test_a_restart_count_that_is_not_a_small_whole_number_is_left_out(
+    tmp_path: Path, value: Any
+) -> None:
+    capsule = _capsule(tmp_path, host={"slurm": {"job_id": "4242", "restart_count": value}})
+    tags = publish_run(capsule, experiment_id=EXPERIMENT).tags
+    assert "novafabric.slurm.restart_count" not in tags
+
+
 def test_dry_run_is_the_default_and_writes_nothing(capsule: Path) -> None:
     client = FakeClient()
     receipt = publish_run(capsule, experiment_id=EXPERIMENT, client=client)

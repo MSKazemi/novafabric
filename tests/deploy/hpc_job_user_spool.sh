@@ -82,7 +82,7 @@ has "reused id" "$(hook prolog 1 $BOB)" "kept as $BASE/1.kept."
 ok "reused id" "$(meta $BASE/1) $(ls $BASE/1 | wc -l)" "$BOB 700 0"
 ok "the first user's event" "$(cat $BASE/1.kept.*/00000000000000000000.jsonl) $(meta $BASE/1.kept.*)" "e $ALICE 700"
 
-# What the prolog up to v0.123.0 made: owned by root, with its own files inside.
+# What the prolog up to v0.122.0 made: owned by root, with its own files inside.
 chmod 755 $BASE
 mkdir -m 755 $BASE/3 $BASE/4; echo e > $BASE/3/novafabric-job.conf
 hook epilog 3 $ALICE
@@ -217,7 +217,7 @@ hook epilog 7 $ALICE NOVAFABRIC_SPOOL_FORWARDER=stuck
 has "survivor" "$(log_of 7)" "is still running, state S (sleeping): SIGKILL did not end it"
 rm /opt/nf/timeout
 
-# The default base, on a node that still has the one of up to v0.123.0. No spool there is
+# The default base, on a node that still has the one of up to v0.122.0. No spool there is
 # touched; the prolog says so when it makes the new base, the epilog about its own job.
 NEW=/var/spool/novafabric-jobs OLD=/tmp/novafabric BASE=
 mkdir -m 0755 $OLD $OLD/21; echo e > $OLD/21/00000000000000000000.jsonl

@@ -73,6 +73,8 @@ fi
 NOVAFABRIC_HOME="$(mktemp -d)"
 trap 'rm -rf "$NOVAFABRIC_HOME"' EXIT
 cp "$out/seal/novaseal.yaml" "$NOVAFABRIC_HOME/"
+# novaseal.yaml names the seal log by its absolute path, on the shared volume.
+export NOVAFABRIC_SEAL_DB_PATH="$NOVAFABRIC_HOME/novaseal-merkle.db"
 export NOVAFABRIC_HOME NOVAFABRIC_SUGGEST=0 MLFLOW_TRACKING_URI=http://slurmctld:5000
 code=0
 /shared/venv/bin/nova capture --output-dir "$out/runs" --environment test -- \

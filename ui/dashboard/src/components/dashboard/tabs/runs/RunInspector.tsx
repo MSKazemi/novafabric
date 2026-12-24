@@ -37,6 +37,7 @@ import type { DetailView, ReplayResult, RunAction } from './types';
 import InvestigationLinks from '../../InvestigationLinks';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../../lib/investigationContext';
 import type { DiffPair } from '../../../../lib/diffUrlState';
+import { useBeforeHistoryMove } from '../../../../lib/useUrlState';
 import SkippedLineageNote from './SkippedLineageNote';
 import SealInvalidBadge from './SealInvalidBadge';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
@@ -137,17 +138,13 @@ export default function RunInspector({
   const traceRef = useRef<HTMLDivElement>(null);
   const runId = capsule?.run_id;
   useEffect(() => { askedMore.current = false; }, [selected?.run_id]);
-  useEffect(() => {
-    const onPop = () => {
-      const q = new URLSearchParams(window.location.search);
-      const key = q.get('event') ?? '';
-      if (!capsule || q.get('run') !== runId || key === '' || key === selectedEventKey) return;
-      if (!traceRef.current?.contains(document.activeElement)) return;
-      if (traceSelection(capsule, key).notDrawn === null) setArrival('trace');
-    };
-    window.addEventListener('popstate', onPop, true);
-    return () => window.removeEventListener('popstate', onPop, true);
-  }, [capsule, runId, selectedEventKey]);
+  useBeforeHistoryMove(() => {
+    const q = new URLSearchParams(window.location.search);
+    const key = q.get('event') ?? '';
+    if (!capsule || q.get('run') !== runId || key === '' || key === selectedEventKey) return;
+    if (!traceRef.current?.contains(document.activeElement)) return;
+    if (traceSelection(capsule, key).notDrawn === null) setArrival('trace');
+  });
   return (
     <section
       id={RUN_DETAIL_ID}
@@ -545,7 +542,7 @@ function ValidateDistributedBlock({
           <span className="mr-2">{result.ok ? '✓' : '✗'}</span>
           {result.message}
           {result.status && result.status !== 'unknown' && (
-            <span className="ml-2 text-2xs opacity-70">[{result.status}]</span>
+            <span className="ml-2 text-2xs">[{result.status}]</span>
           )}
         </div>
       )}

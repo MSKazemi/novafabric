@@ -109,7 +109,7 @@ from novafabric.evidence.ray_attempts import aggregate_ray_attempts
 context = new_invocation()  # keep the ids you send: they are the expected set
 ray.get(score.remote("a", nova_context=context))
 
-# Directories only: a process that died also leaves a hidden lock file next to its capsule.
+# Pass directories only. Keep the hidden lock file beside the directory of a process that died.
 capsules = [d for d in Path("capsules").iterdir() if d.is_dir()]
 report = aggregate_ray_attempts(capsules, expected_logical_ids=[context.logical_id])
 print(report.completeness)
@@ -123,9 +123,11 @@ print(report.completeness)
   set. `complete`: nothing is known to be absent and every expected operation has a usable capsule.
 - `missing_parent_run_ids` lists each parent that a capsule names and that has no usable capsule in
   the set. A parent can be another kind of capsule, such as the driver's: pass its directory too.
-- An attempt that did not finish is listed in `rejected` next to the attempt that succeeded. Its
-  directory does not say which operation it belonged to. If it was never collected and no child
-  names it, nothing shows that it existed.
+- An attempt that did not finish is listed in `rejected` next to the attempt that succeeded, with
+  the `logical_id` and `parent_run_id` it recorded when it started. They are in the hidden
+  `.<run_id>.capture.lock` file beside its directory: **collect that file too**. Without it, or
+  for an attempt of an older version, `logical_id` is `None`: not known. If the attempt was never
+  collected and no child names it, nothing shows that it existed.
 - A retried task that makes nested calls with `child_invocation()` makes new ones on each attempt,
   so each attempt's children are separate operations.
 - A capsule whose capture records `metadata.finalization_error` is rejected as

@@ -16,10 +16,11 @@ import UnusableCapsulesNotice from '../../ui/UnusableCapsulesNotice';
 // Charts are plain SVG on the dashboard tokens; series colors are
 // palette-validated (dataviz six-checks, dark surface #0a0a0c):
 //   bars  completed #3987e5 / failed #d94f4f   (CVD ΔE 22.7)
-//   lines p50 #3987e5 / p95 #c98500            (CVD ΔE 27.4)
+//   lines p50 #3987e5 / p95 #c98500            (CVD ΔE 27.4, before the mix below)
 const C_PRIMARY = '#3987e5';
 const C_FAILED = '#d94f4f';
-const C_P95 = '#c98500';
+// Mixed toward the text colour: the plain amber is 2.77:1 on the light page, a line needs 3:1.
+const C_P95 = 'color-mix(in srgb, #c98500 80%, var(--color-text))';
 
 const RANGE_DAYS = [7, 30, 90] as const;
 type RangeDays = (typeof RANGE_DAYS)[number];

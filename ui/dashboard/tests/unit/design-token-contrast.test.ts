@@ -19,6 +19,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { agentTextColor, buildAgentColors } from '@/lib/traceUtils';
 
 const STYLES = join(__dirname, '../../src/styles');
 const TOKENS_CSS = readFileSync(join(STYLES, 'tokens.css'), 'utf8');
@@ -29,6 +30,10 @@ const NON_TEXT = 3; // WCAG 2.x SC 1.4.11, UI components and graphical objects
 
 /** The strongest status-colour background mix any component uses under status text. */
 const STRONGEST_BADGE_MIX = 20;
+
+/** The strongest accent mix under accent text (hovered buttons), and under a selected row. */
+const STRONGEST_ACCENT_MIX = 20;
+const STRONGEST_ROW_MIX = 14;
 
 const SURFACES = ['bg', 'bg-raised', 'bg-sunken'] as const;
 const ACCENTS = ['green', 'violet', 'cyan', 'amber', 'rose'] as const;
@@ -68,6 +73,15 @@ const PAIRINGS: Pairing[] = [
     { role: 'muted text', fg: 'text-muted', bg: s, min: TEXT },
     { role: 'faint text (labels, captions, placeholders)', fg: 'text-faint', bg: s, min: TEXT },
     { role: 'link / accent text', fg: 'accent', bg: s, min: TEXT },
+    {
+      role: `accent text on the strongest accent mix (${STRONGEST_ACCENT_MIX}%)`,
+      fg: 'accent', bg: tint('accent', STRONGEST_ACCENT_MIX), over: s, min: TEXT,
+    },
+    // Faint text turns muted there: QUIET_TEXT_ON_TINT in src/lib/quietText.ts.
+    {
+      role: `quiet text in a selected row (${STRONGEST_ROW_MIX}% accent)`,
+      fg: 'text-muted', bg: tint('accent', STRONGEST_ROW_MIX), over: s, min: TEXT,
+    },
     { role: 'focus ring (2px outline) and focused-field border', fg: 'accent', bg: s, min: NON_TEXT },
     // A form field's resting border is the boundary that identifies it (SC 1.4.11).
     // `s` covers the field fill (bg-sunken) and the surfaces a field sits on (bg, bg-raised).
@@ -212,6 +226,13 @@ function parseColour(value: string, vars: Record<string, string>, depth = 0): Rg
     const [r, g, b, a] = parseColour(m[1], vars, depth + 1);
     return [r, g, b, a * (Number(m[2]) / 100)];
   }
+  // Two opaque colours mixed in sRGB: a plain average of the channels.
+  m = /^color-mix\(in srgb,\s*(.+?)\s+(\d+(?:\.\d+)?)%,\s*(.+)\)$/.exec(v);
+  if (m) {
+    const [a, b] = [parseColour(m[1], vars, depth + 1), parseColour(m[3], vars, depth + 1)];
+    const p = Number(m[2]) / 100;
+    return [0, 1, 2].map((i) => a[i] * p + b[i] * (1 - p)).concat(1) as Rgba;
+  }
   throw new Error(`unsupported colour value in the contrast test: ${v}`);
 }
 
@@ -297,6 +318,56 @@ describe.each(['dark', 'light'] as const)('%s theme', (theme) => {
         .filter(({ p, r }) => r < p.min)
         .map(({ p, r }) => `${p.role}: ${p.fg} on ${p.bg}${p.over ? ` over ${p.over}` : ''} = ${r.toFixed(2)}:1 < ${p.min}:1`);
       expect(failures).toEqual([]);
+    });
+
+    const surfaces = SURFACES.map((s) => parseColour(`var(--color-${s})`, vars));
+
+    it('keeps every agent name readable, on the page, on its own tint and in a selected row', () => {
+      const palette = [...buildAgentColors([...'abcdefghij']).values(), '#6b7280']; // and the no-agent grey
+      expect(new Set(palette).size).toBe(11);
+      const row = parseColour(tint('accent', STRONGEST_ROW_MIX), vars);
+      const failures = palette.flatMap((c) => {
+        const fg = parseColour(agentTextColor(c), vars);
+        const [r, g, b] = parseColour(c, vars);
+        const own: Rgba = [r, g, b, 0x25 / 255]; // the strongest tint the trace views put under it
+        return surfaces
+          .flatMap((s) => [s, over(own, s), over(row, s)])
+          .map((bg) => contrast(fg, bg))
+          .filter((x) => x < TEXT)
+          .map((x) => `${c}: ${x.toFixed(2)}`);
+      });
+      expect(failures).toEqual([]);
+    });
+
+    it('keeps a status badge readable inside a box tinted with a status colour', () => {
+      const layer = (st: string, pct: number, under: Rgba) => over(parseColour(tint(`status-${st}`, pct), vars), under);
+      const failures = surfaces.flatMap((s) =>
+        STATUSES.flatMap((st) => {
+          const fg = parseColour(`var(--color-status-${st})`, vars);
+          // [box, badge]: the capture notice and the Sigstore result; the rows of a replay comparison.
+          const notice = layer(st, 12, layer(st, 8, s));
+          const rows = STATUSES.map((box) => layer(st, 15, layer(box, 5, s)));
+          return [notice, ...rows]
+            .map((bg) => contrast(fg, bg))
+            .filter((x) => x < TEXT)
+            .map((x) => `${st}: ${x.toFixed(2)}`);
+        }),
+      );
+      expect(failures).toEqual([]);
+    });
+
+    it('draws the trace bars (at 75% opacity) and the p95 line at 3:1 or more', () => {
+      const p95 = /const C_P95 = '([^']+)'/.exec(
+        readFileSync(join(STYLES, '../components/dashboard/tabs/AnalyticsTab.tsx'), 'utf8'),
+      )![1];
+      const bars = ['edge-attested-by', 'edge-contains', 'status-success', 'status-failure', 'text-faint'];
+      for (const s of surfaces) {
+        expect(contrast(parseColour(p95, vars), s), 'p95 line').toBeGreaterThanOrEqual(NON_TEXT);
+        for (const b of bars) {
+          const [r, g, bl] = parseColour(`var(--color-${b})`, vars);
+          expect(contrast(over([r, g, bl, 0.75], s), s), b).toBeGreaterThanOrEqual(NON_TEXT);
+        }
+      }
     });
   });
 });

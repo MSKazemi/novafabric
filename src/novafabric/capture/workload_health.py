@@ -61,6 +61,7 @@ import logging
 import os
 import time
 from collections import deque
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -72,6 +73,7 @@ from novafabric._capsule_fs import (
     open_capsule_file_for_write,
     read_capsule_file,
 )
+from novafabric.capture._locks import CaptureBusy, CaptureLock
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import EventRecorder, get_process_recorder
 from novafabric.capture.streams import CAPSULE_STREAMS
@@ -171,11 +173,18 @@ def _write_handoff(capsule_dir: Path, name: str, drops: dict[str, int]) -> None:
         handle.write(payload.encode("utf-8"))
 
 
-#: Names of the proxy's files that count nothing.
+#: Names of the proxy's files. The next two count nothing; any other is a call it held.
+_PROXY_FILE: Final[str] = f"{WORKLOAD_HEALTH_PREFIX}proxy-"
 _PROXY_MARKER: Final[str] = f"{WORKLOAD_HEALTH_PREFIX}proxy-running-"
 _ANSWER_MARKER: Final[str] = f"{WORKLOAD_HEALTH_PREFIX}proxy-answer-"
-#: Answers whose token nobody used that are kept: a client without hooks uses none.
-_MAX_UNUSED_ANSWERS: Final[int] = 256
+#: How long an answer's token is kept for a client that has not used it; one without hooks
+#: never does. A client may read a long stream, or be busy, before it looks at the token.
+_UNUSED_ANSWER_KEPT_S: Final[float] = 3600.0
+#: The most unused tokens kept (one small file each). Dropping one earlier than its time
+#: makes a missing call uncertain: :data:`_ANSWERS_FORGOTTEN`.
+_MAX_UNUSED_ANSWERS: Final[int] = 10_000
+#: Key in the proxy's own file: how many tokens it dropped over that limit.
+_ANSWERS_FORGOTTEN: Final[str] = "answers_forgotten"
 
 
 def _answer_marker(token: str) -> str:
@@ -216,8 +225,12 @@ class ProxyAccounts:
         #: While this file exists the capture runs. Its finalisation removes it, and the
         #: capsule takes no more files after that.
         self._running = capsule_dir / f"{_PROXY_MARKER}{self._id}{_SUFFIX}"
-        #: The last answers vouched for, oldest first.
-        self._answers: deque[Path] = deque()
+        #: When each answer was vouched for, oldest first, and its file.
+        self._answers: deque[tuple[float, Path]] = deque()
+        self._answers_lock = CaptureLock()
+        #: Look which answers are still unused when there are more than this.
+        self._look_at = _MAX_UNUSED_ANSWERS
+        self._forgotten = 0
         try:
             _write_handoff(capsule_dir, self._running.name, {})
         except Exception as exc:  # noqa: BLE001 -- hold() then finds no marker
@@ -245,18 +258,53 @@ class ProxyAccounts:
         if not os.path.isfile(self._running):
             return None
         token = new_ulid()
+        proof = self._capsule_dir / _answer_marker(token)
         try:
-            _write_handoff(self._capsule_dir, _answer_marker(token), {})
-            self._answers.append(self._capsule_dir / _answer_marker(token))
-            if len(self._answers) > _MAX_UNUSED_ANSWERS:
-                self._answers.popleft().unlink(missing_ok=True)
+            _write_handoff(self._capsule_dir, proof.name, {})
+            with self._answers_lock as held:
+                if not held:
+                    raise CaptureBusy("proxy answers")
+                self._drop_old_answers(proof)
         except Exception as exc:  # noqa: BLE001 -- the answer goes out either way
+            with suppress(OSError):
+                proof.unlink(missing_ok=True)
             _log.warning(
                 "capture_proxy_answer_not_vouched",
                 extra={"capsule": str(self._capsule_dir), "error_type": type(exc).__name__},
             )
             return None
         return token
+
+    def _drop_old_answers(self, newest: Path) -> None:
+        answers, now = self._answers, time.monotonic()
+        answers.append((now, newest))
+        while now - answers[0][0] > _UNUSED_ANSWER_KEPT_S:
+            answers.popleft()[1].unlink(missing_ok=True)
+        if len(answers) <= self._look_at:
+            return
+        unused = [answer for answer in answers if answer[1].exists()]
+        over = max(0, len(unused) - _MAX_UNUSED_ANSWERS)
+        self._answers = deque(unused[over:])
+        self._look_at = len(self._answers) + _MAX_UNUSED_ANSWERS // 10
+        if over:
+            # Said first: a call must not read as missing because its token went.
+            self._forgotten += over
+            self._say_forgotten()
+            for _, path in unused[:over]:
+                path.unlink(missing_ok=True)
+
+    def _say_forgotten(self) -> None:
+        """Write the number into the proxy's own file. It must be there: making it again
+        would open a capsule that was finalised in the meantime."""
+        payload = {
+            "pid": os.getpid(), "dropped_events": {}, _ANSWERS_FORGOTTEN: self._forgotten,
+        }
+        fd = os.open(self._running, os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            # Longer than what was there, so one write replaces it.
+            os.write(fd, (json.dumps(payload) + "\n").encode())
+        finally:
+            os.close(fd)
 
 
 def now_ms() -> int:
@@ -319,8 +367,11 @@ def _handoff_names(capsule_dir: Path) -> list[str]:
                     names.append(entry.name)
     except OSError:
         return []
-    names.sort(key=lambda name: (_counts_nothing(name), name))
-    if len(names) > MAX_HANDOFF_FILES:
+    # What a proxy says about its answers first, the answers themselves last.
+    names.sort(key=lambda name: (
+        name.startswith(_ANSWER_MARKER), not name.startswith(_PROXY_MARKER), name
+    ))
+    if sum(not _counts_nothing(name) for name in names) > MAX_HANDOFF_FILES:
         _log.warning(
             "capture_workload_health_truncated",
             extra={"capsule": str(capsule_dir), "files": len(names), "read": MAX_HANDOFF_FILES},
@@ -328,19 +379,23 @@ def _handoff_names(capsule_dir: Path) -> list[str]:
     return names
 
 
-def _read_one(capsule_dir: Path, name: str) -> dict[str, int]:
+def _read_one(capsule_dir: Path, name: str) -> tuple[dict[str, int], int]:
+    """The counts in one hand-off file, and the tokens a proxy says it forgot."""
     try:
         raw = read_capsule_file(
             capsule_dir, name, max_bytes=MAX_HANDOFF_BYTES,
             operation="the capture-health merge",
         )
-        return _validated_counts(raw)
+        counts = _validated_counts(raw)
+        forgotten = json.loads(raw).get(_ANSWERS_FORGOTTEN, 0)
+        valid = type(forgotten) is int and 0 <= forgotten <= MAX_COUNT
+        return counts, forgotten if valid else 0
     except (OSError, CapsuleEntryError, InvalidWorkloadHealthError) as exc:
         _log.warning(
             "capture_workload_health_ignored",
             extra={"capsule": str(capsule_dir), "file": name, "reason": str(exc)[:200]},
         )
-        return {}
+        return {}, 0
 
 
 def merge_workload_drops(capsule_dir: Path, recorder: EventRecorder) -> dict[str, int]:
@@ -351,22 +406,31 @@ def merge_workload_drops(capsule_dir: Path, recorder: EventRecorder) -> dict[str
     none is left in the capsule. Never raises.
     """
     merged: dict[str, int] = {}
+    uncertain = lost_for_certain = 0
     try:
         names = _handoff_names(capsule_dir)
         for index, name in enumerate(names):
             # The names that count nothing are last, so they take no other file's place.
             if index < MAX_HANDOFF_FILES:
-                counts = _read_one(capsule_dir, name)
+                counts, forgotten = _read_one(capsule_dir, name)
+                uncertain += forgotten
             else:
                 counts = {} if _counts_nothing(name) else {_MODEL_CALLS: 1}
             for stream, n in counts.items():
                 merged[stream] = min(MAX_COUNT, merged.get(stream, 0) + n)
+            if name.startswith(_PROXY_FILE):  # the proxy knows that it wrote no record
+                lost_for_certain += counts.get(_MODEL_CALLS, 0)
             try:
                 os.unlink(capsule_dir / name)  # removes a link itself, never its target
             except OSError:
                 pass
         if merged:
-            recorder.merge_drops(merged, source=WORKLOAD_SOURCE)
+            # Each forgotten token stands for at most one call its client could not take back.
+            uncertain = min(uncertain, max(0, merged.get(_MODEL_CALLS, 0) - lost_for_certain))
+            recorder.merge_drops(
+                merged, source=WORKLOAD_SOURCE,
+                uncertain={_MODEL_CALLS: uncertain} if uncertain else None,
+            )
     except Exception as exc:  # noqa: BLE001 -- capture health is fail-open
         _log.warning(
             "capture_workload_health_merge_failed",

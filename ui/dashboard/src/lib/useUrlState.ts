@@ -8,7 +8,7 @@
  * each one is a history entry; the default `replaceState` suits high-frequency
  * changes (keyboard selection, typing) that would otherwise flood history.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 /** Internal URL writes do not produce browser popstate events. Notify mounted
  * useUrlState consumers when a cross-component navigation changes the query. */
@@ -72,6 +72,28 @@ export function endUrlBrowse(): void {
   if (series !== undefined) window.history.replaceState(rest, '', window.location.href);
 }
 
+/** Callbacks of `useBeforeHistoryMove`, and the last Back or Forward they were told of. */
+const beforeMove = new Set<() => void>();
+let toldOf: Event | null = null;
+
+/**
+ * Runs `callback` on Back and Forward while the page still shows the entry that is
+ * being left: before the first `useUrlState` follows the URL.
+ *
+ * `useUrlState` calls it, because the order of listeners cannot be relied on. On
+ * `window` itself Chromium calls them in the order they were added, capture or not,
+ * and React draws the new state between two of them.
+ */
+export function useBeforeHistoryMove(callback: () => void): void {
+  const latest = useRef(callback);
+  latest.current = callback;
+  useEffect(() => {
+    const run = () => latest.current();
+    beforeMove.add(run);
+    return () => { beforeMove.delete(run); };
+  }, []);
+}
+
 export interface UrlStateOptions {
   /** Record the change as a new history entry (Back undoes it). */
   push?: boolean;
@@ -103,7 +125,13 @@ export function useUrlState(
 
   // Reflect external history navigation (back/forward) into local state.
   useEffect(() => {
-    function onPop() { setValue(readParam(key) ?? defaultValue); }
+    function onPop(e: Event) {
+      if (e.type === 'popstate' && e !== toldOf) {
+        toldOf = e;
+        beforeMove.forEach(run => run());
+      }
+      setValue(readParam(key) ?? defaultValue);
+    }
     window.addEventListener('popstate', onPop);
     window.addEventListener(URL_STATE_CHANGED, onPop);
     return () => {

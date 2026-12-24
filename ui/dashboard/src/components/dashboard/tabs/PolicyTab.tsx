@@ -415,7 +415,7 @@ export default function PolicyTab() {
         <div className="rounded border border-[var(--color-status-pending)] bg-[var(--color-pending-tint)] p-4 space-y-1">
           <p className="text-xs font-semibold text-[var(--color-status-pending)] uppercase tracking-wider">OPA not installed</p>
           <p className="text-xs text-[var(--color-text-muted)]">{decision.reason}</p>
-          <p className="text-xs text-[var(--color-text-faint)] font-mono mt-1">
+          <p className="text-xs text-[var(--color-text-muted)] font-mono mt-1">
             Install: <a
               href="https://www.openpolicyagent.org/docs/latest/#running-opa"
               target="_blank"

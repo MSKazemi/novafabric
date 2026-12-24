@@ -70,7 +70,7 @@
         group: root
 
     # prolog.sh and epilog.sh source this file, so the values are shell-quoted.
-    # No secrets go in it. The spool base was /tmp/novafabric up to v0.123.0: before you run
+    # No secrets go in it. The spool base was /tmp/novafabric up to v0.122.0: before you run
     # this on such a node, see "Moving an existing install out of /tmp" in ../README.md.
     - name: Write environment variable configuration to /etc/novafabric/env
       ansible.builtin.copy:

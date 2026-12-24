@@ -24,6 +24,8 @@ import { matchingRows, rowForKey, rowOfKey, stepMatch, withKept } from './rowFin
 
 /** Height of the box, and what is assumed where nothing can be measured (a hidden tab, jsdom). */
 const BOX_PX = 600;
+/** Never taller than the page's view, so that a row in view in the box can be in view on the page. */
+const BOX_HEIGHT = `min(${BOX_PX}px, 80vh)`;
 
 export interface WindowedRowsProps {
   /** Spoken name of the list. */
@@ -95,6 +97,10 @@ export default function WindowedRows({
     measureElement: (el, entry, instance) => measureElement(el, entry, instance) || rowHeight,
   });
 
+  // The list scrolls inside its box, and the box can itself be partly outside the
+  // page's view. The whole box, not the row: rows still move as they are measured.
+  const showBox = () => boxRef.current?.scrollIntoView?.({ block: 'nearest' });
+
   // Bring a new selection into view once. Not on a click (the row is in view
   // already), and not when rows above it are collapsed or expanded later.
   const shownKey = useRef('');
@@ -118,6 +124,7 @@ export default function WindowedRows({
     (row.querySelector<HTMLElement>('button') ?? row).focus();
     // Rows drawn for the first time can push it out again as they are measured.
     virtualizer.scrollToIndex(index, { align: 'auto' });
+    showBox();
   });
 
   const rowOf = (target: EventTarget): number => {
@@ -149,6 +156,7 @@ export default function WindowedRows({
     setFound({ row, rows: textOf });
     setActiveRow(row);
     virtualizer.scrollToIndex(row, { align: 'center' });
+    showBox();
   }
 
   function onQuery(next: string) {
@@ -197,7 +205,7 @@ export default function WindowedRows({
         ref={boxRef}
         data-testid="trace-window"
         className="rounded border border-[var(--color-border)] overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable] mt-1"
-        style={{ maxHeight: BOX_PX }}
+        style={{ maxHeight: BOX_HEIGHT }}
       >
         <div
           role="list"

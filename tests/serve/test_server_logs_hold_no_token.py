@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import pytest
+
 from ._live_serve import isolated_env
 
 pytest.importorskip("fastapi")

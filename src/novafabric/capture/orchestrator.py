@@ -561,6 +561,7 @@ class CaptureOrchestrator:
             capsule_dir=capsule_dir,
             run_id=run_id,
             capsule_id=run_id,
+            content_policy=writer.content_policy,
         )
         install_process_recorder(_event_recorder)
 

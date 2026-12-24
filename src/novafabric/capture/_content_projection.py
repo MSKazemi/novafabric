@@ -19,15 +19,21 @@ What a projected record keeps
 * the envelope and call metadata the schema requires, when each value is a
   number, a boolean, null or a short string: ids, timing, status, provider and
   model names, operation name, token counts, sampling parameters, finish
-  reasons, the response id, and the endpoint without query, fragment or
-  user info;
+  reasons, the response id;
+* of the endpoint, the scheme, host and port, and the words of a known API route
+  (:data:`ROUTE_WORDS`); any other path segment becomes :data:`WITHHELD_TEXT`, and
+  query, fragment and user info are left out;
+* the token counts under the names NovaFabric defines, and under ``extra`` those
+  whose name is a plain ``snake_case`` word;
 * ``gen_ai.request.messages`` and ``gen_ai.response.choices`` as empty arrays;
-* ``error.type``, with ``error.message`` replaced by :data:`WITHHELD_TEXT`;
+* ``error.type`` when it is an identifier, as the name of an exception class or a
+  provider's error code is, with ``error.message`` replaced by :data:`WITHHELD_TEXT`;
 * the structural extensions in :data:`STRUCTURAL_EXTENSIONS`, when short;
 * the :data:`CONTENT_EXT` block: per message its role and character count, per
   choice its index, finish reason and character count, per tool-call request
   its id and name, each with a keyed commitment when the run has a key, the
-  names of every other field that was withheld, and (with a key) one
+  names of every other field that was withheld (a name NovaFabric does not
+  define reads :data:`OTHER_NAME`), and (with a key) one
   ``withheld_digest`` committing to the values of all those other fields, so
   two records that differ only there do not compare equal.
 
@@ -67,13 +73,17 @@ Pure functions over the record: no IO, no logging.
 
 from __future__ import annotations
 
+import ipaddress
 import json
+import re
 from collections.abc import Callable, Collection, Mapping
+from datetime import date
 from typing import Any, Final
 from urllib.parse import urlsplit, urlunsplit
 
 from novafabric.capture._content_policy import ContentRetention, RunContentPolicy
 from novafabric.capture._jsonable import json_default
+from novafabric.capture._record_names import OTHER_NAME, extension_name, field_name
 from novafabric.capture._tool_codec import CONTENT_EXT
 
 __all__ = [
@@ -85,8 +95,11 @@ __all__ = [
     "MAX_NAME_CHARS",
     "MAX_SUMMARY_ITEMS",
     "MESSAGE_DOMAIN",
+    "NOT_RECORDED_TEXT",
+    "OTHER_NAME",
     "PROJECTION_VERSION",
     "REASON_PROJECTION_FAILED",
+    "ROUTE_WORDS",
     "STREAM_DOMAIN",
     "STRUCTURAL_EXTENSIONS",
     "TOOL_ARGUMENTS_DOMAIN",
@@ -95,6 +108,7 @@ __all__ = [
     "ContentProjectionError",
     "apply_content_policy",
     "apply_stream_content_policy",
+    "project_entry",
 ]
 
 #: Version of the block, its commitment domains and its canonical encoding.
@@ -106,11 +120,13 @@ CHOICE_DOMAIN: Final[str] = "native.model_call.choice.v1"
 TOOL_ARGUMENTS_DOMAIN: Final[str] = "native.model_call.tool_call.arguments.v1"
 #: Commitment over every other withheld field: a mapping of field name to its value.
 WITHHELD_DOMAIN: Final[str] = "native.model_call.withheld.v1"
-#: A content field of an adapter's own stream, committed as ``{"field", "value"}``.
+#: A withheld field of an adapter's stream or of an event, committed as ``{"field", "value"}``.
 STREAM_DOMAIN: Final[str] = "native.adapter_stream.content.v1"
 
 #: Value written in place of a required text field whose content is withheld.
 WITHHELD_TEXT: Final[str] = "(withheld)"
+#: What a run without a content policy writes for an error message below ``forensic``.
+NOT_RECORDED_TEXT: Final[str] = "(not recorded at this capture level)"
 REASON_PROJECTION_FAILED: Final[str] = "projection failed"
 
 #: Longest model name, id or URL kept; a longer one is withheld.
@@ -188,6 +204,29 @@ STRUCTURAL_EXTENSIONS: Final[frozenset[str]] = frozenset({
 })
 
 
+#: The words of model, tool and file API routes. A path can hold anything a program puts in
+#: it, so a segment is kept only when it is one of these, or a version such as ``v1beta``.
+ROUTE_WORDS: Final[frozenset[str]] = frozenset({
+    "anthropic", "api", "apply", "async-invoke", "audio", "batches", "chat", "completions",
+    "converse", "converse-stream", "count-tokens", "count_tokens", "deployments",
+    "detokenize", "edits", "embed", "embeddings", "endpoints", "engines", "files",
+    "generate", "generations", "guardrail", "guardrail-checks", "images", "inference",
+    "input_tokens", "invocations", "invoke", "invoke-with-response-stream", "locations",
+    "mcp", "messages", "model", "models", "moderations", "openai", "predict", "projects",
+    "ps", "publishers", "rerank", "responses", "serving-endpoints", "show", "speech", "sse",
+    "tags", "tokenize", "tools", "transcriptions", "translations", "version",
+    # Google's methods, written after a colon.
+    "batchembedcontents", "counttokens", "embedcontent", "generatecontent", "rawpredict",
+    "streamgeneratecontent", "streamrawpredict",
+})
+_VERSION_SEGMENT: Final = re.compile(r"v\d{1,2}((alpha|beta)\d{0,2})?", re.ASCII)
+_IDENTIFIER: Final = re.compile(r"[A-Za-z_][\w.\-]*", re.ASCII)
+#: A letter may be of any alphabet: an internationalised name is recorded as it was written.
+_HOST_NAME: Final = re.compile(r"[\w-]+(\.[\w-]+)*\.?")
+_JSON_POINTER: Final = re.compile(r"(/[\w$.~-]+)+", re.ASCII)
+_USAGE_KEY: Final = re.compile(r"[a-z][a-z0-9_]*")
+
+
 class ContentProjectionError(Exception):
     """A record could not be projected, not even to a skeleton. The message is fixed."""
 
@@ -218,16 +257,29 @@ def _structural(value: Any) -> bool:
     return False
 
 
-def _numeric_tree(value: Any, depth: int = 0) -> bool:
-    """A mapping (at most 3 deep, 64 keys each) whose leaves are numbers, booleans or null."""
-    if _is_scalar(value):
-        return True
-    if isinstance(value, dict) and depth < 3 and len(value) <= _MAX_LIST_ITEMS:
-        return all(
-            isinstance(k, str) and len(k) <= MAX_LABEL_CHARS and _numeric_tree(v, depth + 1)
-            for k, v in value.items()
-        )
-    return False
+def _error_type(value: Any) -> str | None:
+    """An exception's class name or a provider's error code; ``None`` for any other text."""
+    label = _label(value)
+    return label if label is not None and _IDENTIFIER.fullmatch(label) else None
+
+
+def _usage(value: Mapping[str, Any]) -> dict[str, Any]:
+    """The counts of a ``nova.usage`` block, under the names its schema defines."""
+    from novafabric.cost.usage_types import NAMED_USAGE_FIELDS
+
+    def counts(source: Any, known: Callable[[str], Any]) -> dict[str, Any]:
+        items = list(source.items())[:_MAX_LIST_ITEMS] if isinstance(source, dict) else []
+        return {
+            k: v for k, v in items
+            if _label(k) is not None and known(k)
+            and isinstance(v, (int, float)) and not isinstance(v, bool)
+        }
+
+    kept = counts(value, NAMED_USAGE_FIELDS.__contains__)
+    extra = counts(value.get("extra"), _USAGE_KEY.fullmatch)
+    if extra or value.get("extra") == {}:
+        kept["extra"] = extra
+    return kept
 
 
 def _chars(value: Any) -> int:
@@ -247,17 +299,71 @@ def _chars(value: Any) -> int:
     return total
 
 
+def _route_segment(segment: str) -> str:
+    """A segment of a URL path when it is a word of an API route. In ``name:method`` each
+    part is judged by itself."""
+    return ":".join(
+        part if not part or part.lower() in ROUTE_WORDS or _VERSION_SEGMENT.fullmatch(part)
+        else WITHHELD_TEXT
+        for part in segment.split(":")
+    )
+
+
+def _is_address(text: str) -> bool:
+    address, separator, zone = text.partition("%")
+    try:
+        ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    return not separator or _HOST_NAME.fullmatch(zone) is not None
+
+
+def _host(value: Any) -> str | None:
+    """The host name or address in *value*, without user info and port; ``None`` when there
+    is none, or when it is not shaped like one (a URL parser accepts any text there)."""
+    if not isinstance(value, str) or len(value) > MAX_NAME_CHARS:
+        return None
+    if _HOST_NAME.fullmatch(value) or _is_address(value):
+        return value
+    authority = re.split(r"[/?#]", value, maxsplit=1)[0].rpartition("@")[2]
+    if authority.count(":") > 1 and not authority.startswith("["):
+        return None  # an address with a bad zone, which the parser would cut at a colon
+    try:
+        host = urlsplit(f"//{value}").hostname or ""
+    except ValueError:
+        return None
+    return host if _HOST_NAME.fullmatch(host) or _is_address(host) else None
+
+
+def _without_parameters(value: str) -> str:
+    """*value*, a reference or a name, without its query and with any user info replaced. A
+    fragment stays when it is a JSON pointer."""
+    base, _, fragment = value.partition("#")
+    scheme, separator, rest = base.partition("?")[0].rpartition("://")
+    head, slash, tail = rest.partition("/")
+    if "@" in head[1:]:  # not the "@scope" of a package name
+        head = f"{WITHHELD_TEXT}@{head.rpartition('@')[2]}"
+    pointer = f"#{fragment}" if _JSON_POINTER.fullmatch(fragment) else ""
+    return f"{scheme}{separator}{head}{slash}{tail}{pointer}"
+
+
 def _endpoint(value: Any) -> str | None:
-    """Scheme, host, port and path of a URL; ``None`` when there is no scheme and
-    host (free text is content, not an endpoint) or the result is not short."""
+    """Scheme, host, port and route (:data:`ROUTE_WORDS`) of a URL; ``None`` when there is
+    no scheme and host (free text is content, not an endpoint) or the result is not short."""
     if not isinstance(value, str):
         return None
-    parts = urlsplit(value)
-    host = parts.hostname or ""
-    if not parts.scheme or not host:
+    try:
+        parts = urlsplit(value)
+        host, port = parts.hostname or "", parts.port
+    except ValueError:
         return None
-    netloc = f"{host}:{parts.port}" if parts.port is not None else host
-    kept = urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+    if not parts.scheme or _host(host) is None:
+        return None
+    if ":" in host:  # IPv6 literal
+        host = f"[{host}]"
+    netloc = f"{host}:{port}" if port is not None else host
+    path = "/".join(_route_segment(segment) for segment in parts.path.split("/"))
+    kept = urlunsplit((parts.scheme, netloc, path, "", ""))
     return kept if len(kept) <= MAX_NAME_CHARS else None
 
 
@@ -368,6 +474,13 @@ def _bounded_names(names: list[str]) -> list[str]:
     return [name[:MAX_NAME_CHARS] for name in names[:MAX_WITHHELD_NAMES]]
 
 
+def _name_withheld(block: dict[str, Any], names: list[str]) -> None:
+    """``withheld``, and how many there were when the list is cut."""
+    block["withheld"] = _bounded_names(names)
+    if len(names) > MAX_WITHHELD_NAMES:
+        block["withheld_total"] = len(names)
+
+
 def _minimized(
     record: Mapping[str, Any], block: dict[str, Any],
     commit: Callable[[Any, str], str] | None,
@@ -377,8 +490,10 @@ def _minimized(
     #: Name -> original value of everything withheld outside messages and choices.
     values: dict[str, Any] = {}
 
-    def withhold(name: str, value: Any, *, committed: bool = True) -> None:
-        withheld.append(name)
+    def withhold(
+        name: str, value: Any, *, committed: bool = True, listed: str | None = None
+    ) -> None:
+        withheld.append(name if listed is None else listed)
         if committed:
             values[name] = value
 
@@ -405,21 +520,23 @@ def _minimized(
             continue
         if key in _OPTIONAL_STRUCTURAL and _structural(value):
             out[key] = value
-        elif key == "nova.usage" and _numeric_tree(value):
-            out[key] = value
+        elif key == "nova.usage" and isinstance(value, dict):
+            out[key] = _usage(value)
+            if out[key] != value:
+                withhold("nova.usage", value)
         elif key == "endpoint" and _endpoint(value) is not None:
             out[key] = _endpoint(value)
             if out[key] != value:
-                withhold("endpoint.query", value)
+                withhold("endpoint", value)
         elif key == "error" and isinstance(value, dict):
             out[key] = {
-                "type": _label(value.get("type")) or "Error",
+                "type": _error_type(value.get("type")) or "Error",
                 "message": WITHHELD_TEXT,
                 "traceback_ref": None,
             }
             withhold("error.message", value)
         elif key != "extensions":
-            withhold(key, value, committed=key not in DELIVERY_FIELDS)
+            withhold(key, value, committed=key not in DELIVERY_FIELDS, listed=field_name(key))
     extensions: dict[str, Any] = {}
     raw_extensions = record.get("extensions")
     if isinstance(raw_extensions, dict):
@@ -427,12 +544,13 @@ def _minimized(
             if name in STRUCTURAL_EXTENSIONS and _structural(value):
                 extensions[name] = value
             else:
-                withhold(f"extensions.{name}", value, committed=name not in DELIVERY_EXTENSIONS)
+                withhold(
+                    f"extensions.{name}", value, committed=name not in DELIVERY_EXTENSIONS,
+                    listed=extension_name(name),
+                )
     elif raw_extensions is not None:
         withhold("extensions", raw_extensions)
-    block["withheld"] = _bounded_names(withheld)
-    if len(withheld) > MAX_WITHHELD_NAMES:
-        block["withheld_total"] = len(withheld)
+    _name_withheld(block, withheld)
     if commit is not None:
         block["withheld_digest"] = commit(values, WITHHELD_DOMAIN)
     extensions[CONTENT_EXT] = block
@@ -528,26 +646,38 @@ def apply_stream_content_policy(
 
     *content* names the fields of *entry* that hold content. Withheld, they are absent
     and named in the block's ``withheld``, each with a ``<field>_digest`` when the run has
-    a key. Any other field is kept as the adapter wrote it, unless it is a long string.
+    a key. Any other field is kept when it is a number, a boolean, null, a time, a short
+    string or a short list of those, and withheld like content otherwise.
     """
     if policy.is_legacy:
         return entry, None
-    long = {k for k, v in entry.items() if isinstance(v, str) and len(v) > MAX_NAME_CHARS}
-    fields = [name for name in entry if name in content or name in long]
-    kept = {name: value for name, value in entry.items() if name not in fields}
+    values = {
+        name: value for name, value in entry.items()
+        if name in content or not (_structural(value) or isinstance(value, date))
+    }
+    kept = {name: value for name, value in entry.items() if name not in values}
+    return project_entry(entry, kept, values, policy)
+
+
+def project_entry(
+    entry: dict[str, Any], kept: dict[str, Any], values: Mapping[str, Any],
+    policy: RunContentPolicy,
+) -> tuple[dict[str, Any], str | None]:
+    """*kept* with the block that names the withheld *values* and commits to each, or
+    *entry* itself with their digests when *policy* stores content."""
     block: dict[str, Any] = {
         "version": PROJECTION_VERSION,
         "retention": policy.retention.value,
         "content_stored": False,
         "alg": "hmac-sha256",
         "key_id": None,
-        "withheld": _bounded_names(fields),
     }
+    _name_withheld(block, list(values))
     try:
         commit = _committer(policy)
         digests = {} if commit is None else {
-            f"{name}_digest": commit({"field": name, "value": entry[name]}, STREAM_DOMAIN)
-            for name in fields
+            f"{name}_digest": commit({"field": name, "value": value}, STREAM_DOMAIN)
+            for name, value in values.items()
         }
     except Exception:  # noqa: BLE001 -- fail closed: nothing of the entry's content is kept
         block["omitted"] = REASON_PROJECTION_FAILED
@@ -559,6 +689,7 @@ def apply_stream_content_policy(
     block.update(digests, key_id=policy.key_id)
     if policy.retention is ContentRetention.FULL:
         del block["withheld"]
+        block.pop("withheld_total", None)
         block["content_stored"] = True
         return _with_block(entry, block), None
     return _with_block(kept, block), None

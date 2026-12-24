@@ -497,7 +497,7 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
             {result.ok && result.events.length > 0 && (
               <button
                 onClick={copyJson}
-                className="text-[10px] font-mono px-2 py-px rounded border border-current opacity-70 hover:opacity-100 transition-opacity"
+                className="text-[10px] font-mono px-2 py-px rounded border border-current hover:underline"
               >
                 {copied ? 'copied!' : 'copy JSON'}
               </button>
@@ -730,7 +730,7 @@ export default function LineageTab({
             <select
               value={limit}
               onChange={(e) => setLimit(Number(e.target.value))}
-              className={`${FIELD_EDGE} bg-[var(--color-surface)] rounded px-1 py-0.5 text-xs text-[var(--color-text)] cursor-pointer`}
+              className={`${FIELD_EDGE} bg-[var(--color-bg-sunken)] rounded px-1 py-0.5 text-xs text-[var(--color-text)] cursor-pointer`}
             >
               {LIMIT_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>{o.label}</option>

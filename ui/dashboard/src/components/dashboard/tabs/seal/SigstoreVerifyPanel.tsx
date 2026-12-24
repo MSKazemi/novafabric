@@ -149,8 +149,8 @@ export default function SigstoreVerifyPanel({ runIds }: { runIds: string[] }) {
               className={clsx(
                 'text-xs font-mono font-bold px-2 py-0.5 rounded',
                 result.valid
-                  ? 'bg-[color-mix(in_oklab,var(--color-status-success)_20%,transparent)] text-[var(--color-status-success)]'
-                  : 'bg-[color-mix(in_oklab,var(--color-status-failure)_20%,transparent)] text-[var(--color-status-failure)]',
+                  ? 'bg-[color-mix(in_oklab,var(--color-status-success)_12%,transparent)] text-[var(--color-status-success)]'
+                  : 'bg-[color-mix(in_oklab,var(--color-status-failure)_12%,transparent)] text-[var(--color-status-failure)]',
               )}
             >
               {result.valid ? 'VALID' : 'INVALID'}

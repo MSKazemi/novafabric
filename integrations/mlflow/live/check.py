@@ -20,6 +20,7 @@ import os
 import secrets
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -285,6 +286,7 @@ class Live:
         self.workers: list[Nova] = []
         self.capsules: dict[str, Path] = {}
         self.sealed: dict[str, dict[str, str]] = {}
+        self.unsealed = Path()
         self.experiment = ""
         self.secrets: list[str] = []
         door = _serve(ClosedDoor)
@@ -560,6 +562,100 @@ def _(live: Live) -> None:
     expect(run["info"]["status"], "FINISHED", "the same run, now closed")
 
 
+@check("registry", "a model version is named by number, and drift in the registry is seen")
+def _(live: Live) -> None:
+    name, runs, to = "nova-live-credit", [live.new_run(), live.new_run()], {}
+    to["registry_uri"] = live.relay.url
+
+    def model(run_id: str) -> str:
+        made = live.api("POST", "2.0/mlflow/model-versions/create", {
+            "name": name, "source": f"runs:/{run_id}/model", "run_id": run_id})
+        return str(made["model_version"]["version"])
+
+    def champion(version: str) -> None:
+        live.api("POST", "2.0/mlflow/registered-models/alias",
+                 {"name": name, "alias": "champion", "version": version})
+
+    def state(ref: dict[str, Any]) -> tuple[str, str, str | None]:
+        now = live.nova("check_model", ref, live.relay.url)
+        return now["version_state"], now["alias_state"], now["alias_version"]
+
+    live.api("POST", "2.0/mlflow/registered-models/create", {"name": name})
+    expect([model(run_id) for run_id in runs], ["1", "2"], "the versions made")
+    champion("1")
+    alias = live.nova("read_model", name, alias="champion", **to)
+    number = live.nova("read_model", name, version="2", **to)
+    expect((alias["version"], alias["source_run_id"], alias["alias"]), ("1", runs[0], "champion"),
+           "the model behind an alias")
+    expect((number["version"], number["source_run_id"], number["registry_source"]),
+           ("2", runs[1], live.relay.url), "a model by number")
+    for wrong in ({"version": "3"}, {"alias": "nobody"}, {"version": "champion"}):
+        expect(live.nova.ask("read_model", name, **wrong, **to).get("raised"), "MlflowLinkError",
+               f"asking for {wrong}")
+
+    sealed = live.capsules["ok"]
+    expect(live.nova.ask("record_model", sealed, number).get("raised"), "MlflowLinkError",
+           "recording in a sealed capsule")
+    plain = live.unsealed
+    before = _digests(plain)
+    # The capture ended before the alias was read, so the alias may have moved in between.
+    expect(live.nova.ask("record_model", plain, alias).get("raised"), "MlflowLinkError",
+           "recording an alias read after the run")
+    expect(_digests(plain), before, "the files after a refusal")
+    expect(live.nova("record_model", plain, number)["added"], True, "recording a version")
+    expect(live.nova("record_model", plain, number)["added"], False, "recording it again")
+    after = _digests(plain)
+    expect([f for f in after if after[f] != before.get(f)], ["capsule.yaml"], "the changed files")
+    if runs[1] not in (plain / "capsule.yaml").read_text(encoding="utf-8"):
+        raise AssertionError("the capsule does not name the model's source run")
+
+    said = live.nova("attest_model", sealed, name, "2", live.relay.url, live.work / "attest-keys")
+    expect((said["model"], said["registry"]["sourceRunId"], said["sealStatus"]),
+           ({"name": name, "version": "2"}, runs[1], "valid"), "the signed statement")
+
+    expect(state(alias), ("same", "same", "1"), "nothing changed")
+    champion("2")
+    expect(state(alias), ("same", "moved", "2"), "a moved alias")
+    live.api("DELETE", "2.0/mlflow/model-versions/delete", {"name": name, "version": "1"})
+    expect(state(alias), ("not_found", "moved", "2"), "a deleted version")
+    live.api("DELETE", "2.0/mlflow/registered-models/delete", {"name": name})
+    live.api("POST", "2.0/mlflow/registered-models/create", {"name": name})
+    expect(model(runs[1]), "1", "the first version of the model made again")
+    expect(state(alias), ("changed", "unreadable", None), "the same name and number, another model")
+    again = live.nova("read_model", name, version="1", **to)
+    live.api("DELETE", "2.0/mlflow/registered-models/delete", {"name": name})
+    live.api("POST", "2.0/mlflow/registered-models/create", {"name": name})
+    expect(model(runs[1]), "1", "the model made again from the same run")
+    expect(state(again), ("changed", "not_used", None), "the same run, but made again")
+
+
+@check("compare", "a run's calls are counted in every experiment, and a lost span gives no count")
+def _(live: Live) -> None:
+    capsule, run_id = live.capsules["ok"], live.new_run()
+    other = live.api("POST", "2.0/mlflow/experiments/create", {"name": "nova-live-other"})
+    done = subprocess.run(
+        [live.python, str(HERE / "traces.py"), run_id, live.experiment, other["experiment_id"]],
+        env={**live.env, "MLFLOW_TRACKING_URI": live.url}, cwd=live.work,
+        capture_output=True, text=True, check=False, timeout=180)
+    if done.returncode:
+        raise RuntimeError(f"traces.py failed: {done.stderr[-2000:]}")
+
+    def item(name: str) -> tuple[Any, ...]:
+        said = live.nova("compare", capsule, run_id, tracking_uri=live.relay.url)
+        expect(said["mlflow_run"], "found", "the run")
+        found = {i["item"]: i for i in said["items"]}[name]
+        return found["state"], found["reason"], found["capsule"], found["mlflow"]
+
+    expect(item("outcome")[0], "same", "the outcome")
+    expect(item("tool_calls"), ("same", None, 1, 1), "one tool call on both sides")
+    # One model call was traced in the run's own experiment and one in another.
+    expect(item("model_calls"), ("different", None, 1, 2), "the model calls")
+    with sqlite3.connect(live.work / "mlflow" / "mlflow.db", timeout=30) as store:
+        store.execute("DELETE FROM spans WHERE experiment_id = ?", (other["experiment_id"],))
+    expect(item("model_calls"), ("not_readable", "trace_spans_unavailable", 1, None),
+           "the model calls after MLflow lost a span")
+
+
 # -- checks: traces ----------------------------------------------------------------
 
 
@@ -634,7 +730,7 @@ def _(live: Live) -> None:
 # -- checks: feedback and scores -----------------------------------------------------
 
 
-@check("feedback", "human feedback becomes scores, once, and a deleted one is withdrawn")
+@check("feedback", "feedback becomes scores, once; an edit or a deletion there is a new record")
 def _(live: Live) -> None:
     capsule, trace_id = live.capsules["ok"], live.trace_id("ok")
     who = REVIEW["reviewer"]
@@ -643,8 +739,9 @@ def _(live: Live) -> None:
     text = live.assess(trace_id, "tone", REVIEW["text"], "HUMAN", who)
     judge = live.assess(trace_id, "helpful", False, "LLM_JUDGE", "a-judge")
 
-    def read() -> dict[str, str]:
-        items = live.nova("feedback", capsule, trace_id, tracking_uri=live.relay.url)["items"]
+    def read(**more: object) -> dict[str, str]:
+        items = live.nova("feedback", capsule, trace_id, tracking_uri=live.relay.url,
+                          **more)["items"]
         return {item["assessment_id"]: item["status"] for item in items}
 
     expect(read(), {good: "imported", text: "imported", judge: "skipped_not_human"}, "import")
@@ -661,8 +758,20 @@ def _(live: Live) -> None:
     expect(read()[correction], "imported", "a correction")
     last = live.scores("ok")[-1]
     expect((last["value"], last["supersedes"]), (False, lines[0]["score_id"]), "the correction")
-    live.api("DELETE", f"3.0/mlflow/traces/{trace_id}/assessments/{text}")
+    path = f"3.0/mlflow/traces/{trace_id}/assessments/{text}"
+    live.api("PATCH", path, {"assessment": {
+        "assessment_id": text, "trace_id": trace_id,
+        "feedback": {"value": REVIEW["text"] + "-EDITED"}}, "update_mask": "feedback"})
+    expect(read()[text], "revised", "a value edited in MLflow")
+    expect(read()[text], "already_imported", "the edited value again")
+    last = live.scores("ok")[-1]
+    expect(last["supersedes"], lines[1]["score_id"], "what the edited value replaces")
+    expect(REVIEW["text"] in json.dumps(last), False, "the edited text is in the capsule")
+    live.api("DELETE", path)
     expect(read()[text], "withdrawn", "a deleted feedback")
+    expect(read(sources=["human", "judge"])[judge], "imported", "a model judge, asked for")
+    last = live.scores("ok")[-1]
+    expect((last["source"], last["evaluator_id"]), ("judge", "mlflow:judge:a-judge"), "its score")
 
 
 @check("scores", "scores of an MLflow evaluation are receipted, unverified, and drift is seen")
@@ -887,8 +996,12 @@ def _(live: Live) -> None:
 def prepare(live: Live) -> None:
     for name in ("home", "nova-home", "receipts", "capsules", "imported", "mlflow"):
         (live.work / name).mkdir()
-    _run([live.nova_command, "seal", "init"], env=live.env)
     model_url = _serve(ModelStandIn)
+    # Made before there is a key to seal with, and changed by a check, so kept apart.
+    live.capture("unsealed", "ok", None, model_url)
+    live.unsealed = live.capsules.pop("unsealed")
+    del live.sealed["unsealed"]
+    _run([live.nova_command, "seal", "init"], env=live.env)
     # No MLflow is running yet. "forensic" also keeps the tool's arguments and result.
     runs = [("ok", "ok", None), ("full", "fail", "forensic"), ("offline", "ok", None),
             ("lost", "ok", None), ("late", "ok", None)]

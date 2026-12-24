@@ -12,14 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Import MLflow human feedback on one trace as capsule scores (experimental).
+"""Import the feedback on one MLflow trace as capsule scores (experimental).
 
-:func:`import_feedback` reads the trace's assessments and submits each human
-feedback through :mod:`novafabric.eval.score_submission`. Nothing is sent to
-MLflow beyond that read.
+:func:`import_feedback` reads the trace's assessments and submits each feedback of
+the wanted sources, by default humans only, through
+:mod:`novafabric.eval.score_submission`. Nothing is sent to MLflow beyond that read.
+Who made it is what MLflow says; any writer to the server can claim to be a human.
 
-A feedback that was imported before and is now deleted or invalid in MLflow gets a
-withdrawal record; one that is valid again is recorded anew. No line is changed.
+MLflow changes an assessment in place, under the same id. A feedback imported before
+whose value or role changed gets a record that supersedes the last one. One that is now
+deleted, invalid or no longer a score gets a withdrawal record; one that is valid again
+is recorded anew. No line is changed.
 
 A reviewer's identity and role, a text value and the rationale are content: by default only
 keyed digests of them are kept, and at a payload capture level the text, with
@@ -37,6 +40,7 @@ import hashlib
 import json
 import logging
 import math
+from collections.abc import Collection
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -68,6 +72,11 @@ SCHEMA_VERSION: Literal["0.1.0"] = "0.1.0"
 _MAX_NAME_CHARS = 128
 _MAX_TEXT_CHARS = 4000
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_SOURCES = {
+    "HUMAN": ScoreSource.HUMAN,
+    "LLM_JUDGE": ScoreSource.JUDGE,
+    "CODE": ScoreSource.CODE,
+}
 
 ItemStatus = Literal[
     "imported",
@@ -81,7 +90,10 @@ ItemStatus = Literal[
     "skipped_no_id",
     "withdrawn",
     "reinstated",
+    "revised",
 ]
+FeedbackSource = Literal["human", "judge", "code"]
+_HUMAN_ONLY: tuple[FeedbackSource, ...] = ("human",)
 
 
 class TraceClient(Protocol):
@@ -154,31 +166,80 @@ def _latest(log: list[Score], score_id: str) -> Score | None:
     return found
 
 
-def _is_human_feedback(assessment: Any) -> bool:
+def _last_of(log: list[Score], request: _ImportedScore) -> Score:
+    """The last value recorded for the assessment that *request* was made from."""
+    own = (request.external_ref, request.score_id)
+    mine = (s for s in log if own[0] == s.external_ref or own[1] == s.score_id)
+    return [s for s in mine if not s.withdrawn][-1]
+
+
+def _claimed_by(assessment: Any) -> ScoreSource | None:
+    """Who made this feedback, as MLflow states it; None when it is not feedback."""
+    if getattr(assessment, "feedback", None) is None:
+        return None
     source = getattr(assessment, "source", None)
-    return (
-        getattr(assessment, "feedback", None) is not None
-        and str(getattr(source, "source_type", "")) == "HUMAN"
-    )
+    return _SOURCES.get(str(getattr(source, "source_type", "")))
+
+
+def _same(old: object, new: object) -> bool | None:
+    """Whether two recorded values are equal; None when that cannot be known.
+
+    Digests made with different keys, or a digest and a text, say nothing about each other.
+    """
+    if old == new:
+        return True
+    if isinstance(old, str) and isinstance(new, str):
+        kinds = [v.rpartition(":")[0] if v.startswith("hmac-sha256:") else "" for v in (old, new)]
+        if kinds[0] != kinds[1]:
+            return None
+    return False
+
+
+def _is_a_score(feedback: Any) -> bool:
+    """A boolean, a finite number or a text; not an error, a list or nothing."""
+    raw = feedback.value
+    if feedback.error is not None:
+        return False
+    if isinstance(raw, (bool, str)):
+        return True
+    try:
+        return isinstance(raw, (int, float)) and math.isfinite(float(raw))
+    except OverflowError:
+        return False
 
 
 def _score_value(
-    policy: ResultContent, raw: Any
-) -> tuple[bool | float | str, ScoreValueType] | ItemStatus:
+    policy: ResultContent, raw: bool | float | str
+) -> tuple[bool | float | str, ScoreValueType] | None:
+    """The value to record; None when no digest of a text can be made."""
     if isinstance(raw, bool):
         return raw, ScoreValueType.BOOLEAN
-    if isinstance(raw, (int, float)):
-        try:
-            number = float(raw)
-        except OverflowError:
-            return "skipped_unsupported_value"
-        if not math.isfinite(number):
-            return "skipped_unsupported_value"
-        return number, ScoreValueType.NUMERIC
     if isinstance(raw, str):
         text = _content(policy, raw, "value")
-        return "digest_unavailable" if text is None else (text, ScoreValueType.CATEGORICAL)
-    return "skipped_unsupported_value"
+        return None if text is None else (text, ScoreValueType.CATEGORICAL)
+    return float(raw), ScoreValueType.NUMERIC
+
+
+def _time(milliseconds: int | None) -> str | None:
+    if milliseconds is None:
+        return None
+    return datetime.fromtimestamp(milliseconds / 1000, timezone.utc).isoformat()
+
+
+def _compare(old: Score, new: _ImportedScore) -> ItemStatus:
+    """``already_imported``, ``revised`` or ``conflict`` for one assessment read again.
+
+    A correction must keep the metric name, and MLflow never changes who made an
+    assessment, so a difference there is not a revision.
+    """
+    prefix = f"mlflow:{new.source.value}:"
+    who = _same(old.evaluator_id.removeprefix(prefix), new.evaluator_id.removeprefix(prefix))
+    if old.name != new.name or who is False:
+        return "conflict"
+    found = [_same(old.value, new.value), _same(old.reviewer_role, new.reviewer_role)]
+    if old.value_type is not new.value_type or False in found:
+        return "revised"
+    return "conflict" if None in (who, *found) else "already_imported"
 
 
 def import_feedback(
@@ -189,21 +250,28 @@ def import_feedback(
     client: TraceClient | None = None,
     db_path: Path | None = None,
     role_key: str = "reviewer_role",
+    sources: Collection[FeedbackSource] = _HUMAN_ONLY,
 ) -> FeedbackImportReceipt:
-    """Append the trace's human feedback to the capsule's scores; see the module docstring.
+    """Append the trace's feedback to the capsule's scores; see the module docstring.
 
     Importing again adds nothing. A value or role that changed under the same
-    assessment id is a ``conflict``; an MLflow override supersedes the score it
+    assessment id is ``revised``, or a ``conflict`` when it cannot be compared
+    with what was recorded; an MLflow override supersedes the score it
     overrides. MLflow has no reviewer role field: it is read from the
     assessment's metadata entry *role_key*, when there is one.
 
+    *sources* selects whose feedback is imported. What was imported before is
+    withdrawn when it is gone from MLflow, whatever *sources* says now.
+
     Raises:
-        MlflowLinkError: bad trace id, no destination, ``mlflow`` not installed
-            or an unreadable trace.
+        MlflowLinkError: bad trace id, unknown source, no destination, ``mlflow``
+            not installed or an unreadable trace.
         ScoreSubmissionError: the capsule cannot take a score.
     """
     if not _ID_RE.fullmatch(mlflow_trace_id):
         raise MlflowLinkError(f"not an MLflow trace id: {mlflow_trace_id[:64]!r}")
+    if isinstance(sources, str) or not set(sources) <= {s.value for s in _SOURCES.values()}:
+        raise MlflowLinkError("sources is a collection of 'human', 'judge' and 'code'")
     if client is None:
         if tracking_uri is None:
             raise MlflowLinkError("import_feedback needs a client or a tracking_uri")
@@ -222,9 +290,16 @@ def import_feedback(
     policy = resolve_result_content()
     _capsule_identity(Path(capsule_dir))  # refuses a missing or broken capsule early
     subject = annotation_subject_digest(capsule_dir)
-    # An overridden original is still imported when a human override will supersede it.
-    overridden = {a.overrides for a in assessments if _is_human_feedback(a)}
-    recorded: dict[str, str] = {}  # assessment id -> score id
+
+    def wanted(assessment: Any) -> bool:
+        claimed_by = _claimed_by(assessment)
+        return claimed_by is not None and claimed_by.value in sources
+
+    def id_for(assessment_id: str) -> str:
+        return _stable_id("mlflow", subject, mlflow_trace_id, assessment_id)
+
+    # An overridden original is still imported when a wanted override will supersede it.
+    overridden = {a.overrides: a.assessment_id for a in assessments if wanted(a) and a.overrides}
     try:
         log = capsule_scores(capsule_dir)
     except (ValueError, OSError) as exc:
@@ -245,92 +320,99 @@ def import_feedback(
         log.append(result.score)
         return "imported", result.score
 
-    def copy_of(score: Score, *, supersedes: str, withdraw: bool) -> _ImportedScore:
-        """A new record repeating *score* that withdraws or reinstates it."""
-        fields = score.model_dump(exclude={"score_id", "supersedes", "withdrawn", "created_at"})
-        kind = "mlflow-withdrawn" if withdraw else "mlflow-reinstated"
-        return _ImportedScore(
-            **fields,
-            score_id=_stable_id(kind, supersedes),
-            supersedes=supersedes,
-            withdrawn=True if withdraw else None,
-            created_at=None if withdraw else score.created_at,
-        )
-
-    def one(assessment: Any) -> FeedbackItem:
-        raw_id = getattr(assessment, "assessment_id", None)
-        if not isinstance(raw_id, str) or not _ID_RE.fullmatch(raw_id):
-            return FeedbackItem(status="skipped_no_id")
-
-        def skipped(status: ItemStatus) -> FeedbackItem:
-            return FeedbackItem(status=status, assessment_id=raw_id)
-
-        if not _is_human_feedback(assessment):
-            return skipped("skipped_not_human")
-        if assessment.valid is False and raw_id not in overridden:
-            return skipped("skipped_overridden")
-        if assessment.feedback.error is not None:
-            return skipped("skipped_unsupported_value")
+    def request_for(assessment: Any, raw_id: str) -> _ImportedScore | ItemStatus:
+        """What to record for this feedback, as a first record."""
+        source = _claimed_by(assessment)
+        assert source is not None
+        if not _is_a_score(assessment.feedback):
+            return "skipped_unsupported_value"
         value = _score_value(policy, assessment.feedback.value)
-        if isinstance(value, str):
-            return skipped(value)
-        reviewer = _content(policy, str(assessment.source.source_id or "unknown"), "identity")
-        if reviewer is None:
-            return skipped("digest_unavailable")
-        role = (getattr(assessment, "metadata", None) or {}).get(role_key)
-        if role:
+        claimant = str(assessment.source.source_id or "unknown")
+        reviewer: str | None
+        if source is ScoreSource.HUMAN:
+            reviewer = _content(policy, claimant, "identity")
+        else:  # a program's name; "default" is what MLflow fills in for none
+            known = claimant.strip() not in ("", "default")
+            reviewer = redact_secrets_in_text(claimant)[:_MAX_NAME_CHARS] if known else "unknown"
+        role = (getattr(assessment, "metadata", None) or {}).get(role_key) or None
+        if role is not None:
             role = _content(policy, str(role), "role")
             if role is None:
-                return skipped("digest_unavailable")
+                return "digest_unavailable"
+        if value is None or reviewer is None:
+            return "digest_unavailable"
         name = redact_secrets_in_text(str(assessment.name or "feedback"))[:_MAX_NAME_CHARS]
-        card = json.dumps(["mlflow", "HUMAN", name]).encode()
-        score_id = _stable_id("mlflow", subject, mlflow_trace_id, raw_id)
-        prior = next((s for s in log if s.score_id == score_id), None)
-        overrides = recorded.get(assessment.overrides or "")
-        if prior is not None:
-            supersedes = prior.supersedes  # the same body as when it was recorded
-        else:
-            latest = None if overrides is None else _latest(log, overrides)
-            supersedes = None if latest is None else latest.score_id
-        created = assessment.create_time_ms
-        request = _ImportedScore(
+        card = json.dumps(["mlflow", str(assessment.source.source_type), name]).encode()
+        return _ImportedScore(
             name=name,
             value=value[0],
             value_type=value[1],
-            source=ScoreSource.HUMAN,
-            evaluator_id=f"mlflow:human:{reviewer}",
+            source=source,
+            evaluator_id=f"mlflow:{source.value}:{reviewer}",
             subject=subject,
             subject_kind="capsule",
             eval_card_digest=f"sha256:{hashlib.sha256(card).hexdigest()}",
-            score_id=score_id,
-            supersedes=supersedes,
-            reviewer_role=role or None,
+            score_id=id_for(raw_id),
+            reviewer_role=role,
             external_ref=f"{prefix}{raw_id}",
-            created_at=None
-            if created is None
-            else datetime.fromtimestamp(created / 1000, timezone.utc).isoformat(),
+            created_at=_time(assessment.create_time_ms),
         )
-        status, stored = append(request)
-        if stored is None:
-            return skipped(status)
-        recorded[raw_id] = score_id
+
+    def item_for(status: ItemStatus, assessment: Any, score_id: str | None) -> FeedbackItem:
         text = assessment.rationale
-        kept = _content(policy, text, "rationale") if text else None
+        kept = _content(policy, text, "rationale") if text and score_id else None
         return FeedbackItem(
             status=status,
-            assessment_id=raw_id,
+            assessment_id=assessment.assessment_id,
             score_id=score_id,
             rationale=kept if policy.keep else None,
             rationale_digest=None if policy.keep else kept,
         )
 
-    items = [one(a) for a in assessments]
+    items: list[FeedbackItem] = []
+    again: list[tuple[int, Any, _ImportedScore]] = []  # recorded before and valid now
+    for assessment in assessments:
+        raw_id = getattr(assessment, "assessment_id", None)
+        if not isinstance(raw_id, str) or not _ID_RE.fullmatch(raw_id):
+            items.append(FeedbackItem(status="skipped_no_id"))
+            continue
+        ids = {s.score_id for s in log}
+        invalid = assessment.valid is False
+        request: _ImportedScore | ItemStatus
+        if not wanted(assessment):
+            request = "skipped_not_human"
+        elif invalid and raw_id not in overridden:
+            request = "skipped_overridden"
+        elif invalid and id_for(raw_id) not in ids and id_for(str(overridden[raw_id])) in ids:
+            # Its override is already a score of its own; both would count.
+            request = "skipped_overridden"
+        else:
+            request = request_for(assessment, raw_id)
+        if isinstance(request, str):
+            items.append(FeedbackItem(status=request, assessment_id=raw_id))
+            continue
+        assert request.score_id is not None
+        if request.score_id in ids:
+            if not invalid:  # settled below, after the withdrawals
+                again.append((len(items), assessment, request))
+            same = _compare(_last_of(log, request), request) == "already_imported"
+            status: ItemStatus = "already_imported" if same else "conflict"
+            items.append(item_for(status, assessment, request.score_id if same else None))
+            continue
+        if assessment.overrides:
+            latest = _latest(log, id_for(str(assessment.overrides)))
+            # A correction keeps the name; under another name the original is withdrawn.
+            if latest is not None and latest.name == request.name:
+                request = request.model_copy(update={"supersedes": latest.score_id})
+        status, stored = append(request)
+        items.append(item_for(status, assessment, None if stored is None else stored.score_id))
 
-    # What MLflow still stands by: deleted and invalidated feedback is not in it.
+    # What MLflow still stands by, whatever *sources* selects now. Deleted and invalidated
+    # feedback is not in it, nor is one that was edited into something that is no score.
     live = {
         f"{prefix}{getattr(a, 'assessment_id', None)}"
         for a in assessments
-        if _is_human_feedback(a) and a.valid is not False
+        if _claimed_by(a) is not None and a.valid is not False and _is_a_score(a.feedback)
     }
     superseded = {s.supersedes for s in log}
     for score in list(log):
@@ -339,7 +421,13 @@ def import_feedback(
             continue
         if score.withdrawn or score.score_id in superseded:
             continue
-        status, stored = append(copy_of(score, supersedes=score.score_id, withdraw=True))
+        fields = score.model_dump(exclude={"score_id", "supersedes", "created_at"})
+        withdrawal = _ImportedScore(
+            **{**fields, "withdrawn": True},
+            score_id=_stable_id("mlflow-withdrawn", score.score_id),
+            supersedes=score.score_id,
+        )
+        status, stored = append(withdrawal)
         items.append(
             FeedbackItem(
                 status="withdrawn" if stored is not None else status,
@@ -348,22 +436,33 @@ def import_feedback(
             )
         )
 
-    # Valid again after a withdrawal (an override was deleted): record it anew.
-    for index, item in enumerate(items):
-        if item.status != "already_imported" or f"{prefix}{item.assessment_id}" not in live:
-            continue
-        assert item.score_id is not None
-        original = next(s for s in log if s.score_id == item.score_id)
-        latest = _latest(log, item.score_id)
-        if latest is None or not latest.withdrawn:
-            continue
-        status, stored = append(copy_of(original, supersedes=latest.score_id, withdraw=False))
-        items[index] = item.model_copy(
-            update={
-                "status": "reinstated" if stored is not None else status,
-                "score_id": item.score_id if stored is None else stored.score_id,
+    for index, assessment, request in again:
+        last = _last_of(log, request)
+        latest = _latest(log, last.score_id)
+        assert latest is not None
+        if latest.withdrawn:
+            # Valid again (an override was deleted, or the value is a score again).
+            outcome: ItemStatus = "reinstated" if latest.name == request.name else "conflict"
+        else:
+            outcome = _compare(last, request)
+            if outcome == "revised" and latest.score_id != last.score_id:
+                outcome = "conflict"  # somebody corrected the score here; theirs stays
+        stored_id: str | None = last.score_id
+        if outcome in ("reinstated", "revised"):
+            # The id depends on what is replaced only, so two imports cannot both replace it.
+            update: dict[str, object] = {
+                "score_id": _stable_id(f"mlflow-{outcome}", latest.score_id),
+                "supersedes": latest.score_id,
             }
-        )
+            if outcome == "revised":
+                update["created_at"] = _time(getattr(assessment, "last_update_time_ms", None))
+            status, stored = append(request.model_copy(update=update))
+            if status != "imported":
+                outcome = status
+            stored_id = None if stored is None else stored.score_id
+        elif outcome == "conflict":
+            stored_id = None
+        items[index] = item_for(outcome, assessment, stored_id)
 
     return FeedbackImportReceipt(
         mlflow_trace_id=mlflow_trace_id, subject=subject, items=tuple(items)

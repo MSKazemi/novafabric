@@ -78,6 +78,8 @@ _QUIET: Final = {
     # Creating a run reports usage to the MLflow project's own server.
     "MLFLOW_DISABLE_TELEMETRY": "true",
 }
+#: Set to "false" while a caller must hear from the address it named, or not at all.
+_REDIRECTS: Final = "MLFLOW_ALLOW_HTTP_REDIRECTS"
 _quiet_lock = threading.Lock()
 _quiet_before: list[dict[str, str | None]] = []
 
@@ -161,6 +163,10 @@ def _tags(run_id: str, digest: str, manifest: dict[str, Any]) -> dict[str, str]:
             value = slurm.get(key)
             if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 20:
                 tags[f"novafabric.slurm.{key}"] = value
+        # Tells the attempts of a requeued job apart; they share the job id.
+        restarts = slurm.get("restart_count")
+        if type(restarts) is int and 0 <= restarts < 10**9:
+            tags["novafabric.slurm.restart_count"] = str(restarts)
     return tags
 
 
@@ -170,15 +176,17 @@ def _log_failure(event: str, exc: Exception) -> None:
 
 
 @contextmanager
-def _quiet_mlflow() -> Iterator[None]:
+def _quiet_mlflow(*, redirects: bool = True) -> Iterator[None]:
     """Hold :data:`_QUIET` for one call and put the caller's settings back.
+
+    With ``redirects=False`` MLflow also follows no redirect, to any address.
 
     MLflow takes these from the environment only, so the whole process has them
     meanwhile. Of calls that overlap in threads, the first saves and the last restores.
     """
     with _quiet_lock:
-        _quiet_before.append({key: os.environ.get(key) for key in _QUIET})
-        os.environ.update(_QUIET)
+        _quiet_before.append({key: os.environ.get(key) for key in (*_QUIET, _REDIRECTS)})
+        os.environ.update(_QUIET if redirects else {**_QUIET, _REDIRECTS: "false"})
     try:
         yield
     finally:

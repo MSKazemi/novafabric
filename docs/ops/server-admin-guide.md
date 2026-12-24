@@ -612,7 +612,9 @@ run, by default 100,000 records, 60 MB of record files, 2,400,000 values, 100 le
 The `nova` commands on the server's machine (`nova query`, `nova view list`, `nova hold list`,
 `nova server usage export`) have none of the fixed limits. Listing the runs folder is not limited: it
 costs one directory read and one file status per run. For a time window, a shared server also reads
-each manifest once, to see when the run started (12 s of CPU for 50,000 runs, after each start).
+each manifest once, to see when the run started, and keeps the dates in the query index file. The
+first such request on a large store is slow (about 1.4 ms of CPU per run on a loaded laptop); a restart
+does not repeat it.
 
 ## 7. Backup and restore
 

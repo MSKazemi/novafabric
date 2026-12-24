@@ -734,7 +734,8 @@ successful copy through a status message.
 
 Each row's command comes from one table of checks that `nova verify` re-checks; a check the
 CLI does not re-check would read *No CLI equivalent* rather than borrow a generic command
-(today every listed check has one; capture completeness uses `nova validate`). When the capture stopped part way, the list also offers
+(today every listed check has one; capture completeness uses `nova validate`, and is not
+*Passed* when a line of the record is not valid JSON or the server could not check). When the capture stopped part way, the list also offers
 `nova validate <capsule_dir>`, the command that re-checks completeness, with a copy button;
 the summary and the JSON export carry it too.
 
@@ -2165,9 +2166,8 @@ keep working either way.
 - With the operating-system **reduce motion** setting on, CSS transitions and animations collapse
   to ~0 ms and the Lineage graph's zoom-to-fit jumps instead of panning.
 - Text tokens measured against the page, raised and sunken backgrounds (WCAG contrast formula):
-  dark theme ≥ 5.5:1 for the faintest text, light theme ≥ 5.7:1. The light-mode **cyan** accent
-  was darkened to `#0d7490` (4.47:1 → 4.84:1 on the sunken background). Tinted status badges
-  are now measured too; see the token table below.
+  dark theme ≥ 5.5:1 for the faintest text, light theme ≥ 5.7:1. Tinted status badges
+  and accent chips are measured too; see the token table below.
 
 ### Colour tokens and measured contrast *(works today)*
 
@@ -2189,12 +2189,14 @@ sit on: status tints over all three backgrounds, the accent and faint tints over
 | `--color-text-muted` | secondary text | 8.00 | 7.89 |
 | `--color-text-faint` | labels, captions, placeholders | 5.53 | 5.78 |
 | `--color-text-faint` on `--color-faint-tint` | faint chip | 4.79 | 5.41 |
-| `--color-accent` | links and accent text | 9.16 | 4.84 |
-| `--color-accent` | focus ring and focused-field border (needs 3:1) | 9.16 | 4.84 |
-| `--color-accent` on `--color-accent-tint` | accent badge | 7.78 | 4.67 |
-| `--color-accent-fg` on `--color-accent` / `-hover` | button label | 9.61 | 5.36 |
+| `--color-accent` | links and accent text | 9.16 | 6.12 |
+| `--color-accent` | focus ring and focused-field border (needs 3:1) | 9.16 | 6.12 |
+| `--color-accent` on `--color-accent-tint` | accent badge | 7.78 | 5.85 |
+| `--color-accent` on a 20 % accent mix | hovered accent button (all three backgrounds) | 6.25 | 4.55 |
+| `--color-text-muted` on a 14 % accent mix | quiet text in a selected row (all three backgrounds) | 5.73 | 6.27 |
+| `--color-accent-fg` on `--color-accent` / `-hover` | button label | 9.61 | 6.79 |
 | `--color-on-status` on a solid status fill | danger-button and hovered destructive-action label | 10.24 | 6.87 |
-| `--color-text` on `--color-accent-tint-strong` | highlighted text | 9.59 | 13.58 |
+| `--color-text` on `--color-accent-tint-strong` | highlighted text | 9.59 | 13.49 |
 | `--color-status-success` | success text / on its tint / on a 20 % badge mix | 14.70 / 11.79 / 8.73 | 6.21 / 5.37 / 4.61 |
 | `--color-status-failure` | failure text / on its tint / on a 20 % badge mix | 9.76 / 8.24 / 6.56 | 6.45 / 5.48 / 4.62 |
 | `--color-status-pending` | pending text / on its tint / on a 20 % badge mix | 14.30 / 11.50 / 8.56 | 6.20 / 5.38 / 4.62 |
@@ -2204,7 +2206,29 @@ sit on: status tints over all three backgrounds, the accent and faint tints over
 | `--color-border` | panel, card, table and divider edges (decorative, **not gated**) | 1.15–1.24 | 1.28–1.42 |
 | `--color-border-strong` | dividers, hover outlines (**not gated**) | 1.32–1.43 | 1.86–2.06 |
 
-20 % is the strongest status-colour background any component puts under status text. To meet
+Accent text sits on tints of its own colour, up to 20 % on a hovered button. In the light theme
+that was below 4.5:1 for four of the five accents, so they were darkened in HSL lightness only: green
+`#2f6a14` → `#2e6714` (4.44 → 4.60:1 on the 20 % mix), cyan `#0d7490` → `#0b637b` (3.69 → 4.55:1),
+amber `#8a5a00` → `#7e5200` (4.05 → 4.57:1), rose `#b02060` → `#a71e5b` (4.24 → 4.55:1). Violet needed no
+change. In the dark theme, faint text on a selected row's accent tint was 3.95–4.43:1; inside such a row it now
+takes the muted colour (`QUIET_TEXT_ON_TINT` in `ui/dashboard/src/lib/quietText.ts`).
+
+Agent names in the trace views have one palette for both themes. As text it was as low as 3.40:1 in
+the dark theme and 1.63:1 in the light one; names and initials now mix that colour toward the body
+text (at least 6.32:1 and 4.69:1), while dots and borders keep it. The waterfall's model and tool bars
+use `--color-edge-attested-by` and `--color-edge-contains` (at least 3:1 at the 75 % opacity they are
+drawn with), and the p95 line on the Analytics tab is mixed the same way. The same test measures all three.
+
+The live topology viewer has its own fixed colours. The selected view button, the pause button and the
+labels of mid-size clusters in the treemap were white on `#3b82f6` (3.68:1) and are now on `#2563eb` (5.17:1);
+the error text, the time under the slider and the *LIVE* button when paused were 3.31–4.04:1 and are now at
+least 6.18:1. A test in the viewer's package
+(`test/topology/hardcoded-colours.test.ts`) counts its hard-coded colours per file so that they cannot
+grow; none measures their contrast yet.
+
+20 % is the strongest status-colour background the test allows under status text on a plain
+background. A badge inside a box that is itself tinted uses less, because the two tints add up: 12 % in an
+8 % box (the notice on the Capture tab, the Sigstore result) and 15 % in a 5 % row (replay comparison). To meet
 4.5:1 on those badges, three light-theme status colours were darkened in HSL lightness only (same
 hue and saturation): success `#1f7a2c` → `#1a6825` (on a 20 % badge over the sunken background
 3.73 → 4.61:1), failure `#b6262c` → `#a82329` (4.15 → 4.62:1), pending `#7a5900` → `#755500`
@@ -2216,7 +2240,8 @@ it is now declared as the pending amber. The Admin confirm dialog's danger butto
 fill, 1.93:1 on the dark theme's red; they and the hovered **place hold** button now use
 `--color-on-status` (dark text in the dark theme, white in the light theme), and the Admin and
 Tokens accent buttons use `--color-accent-fg` instead of white
-(1.28–2.06:1 on the dark accents before).
+(1.28–2.06:1 on the dark accents before). The Admin confirm dialog has since become the
+dashboard's shared one, whose danger button is outlined instead of filled.
 
 Form fields have their own edge token. A field's resting border is the boundary that identifies
 the control, so SC 1.4.11 applies to it; it used `--color-border` (1.15–1.42:1) until it got
@@ -2246,6 +2271,10 @@ browser, and fails when a component hardcodes a value the tokens define:
   sidebar's inline brand mark, the two `theme-color` meta tags, and the chart-export background
   fallback. Every other hex literal (chart and graph palettes that no token covers) is counted per
   file and may not grow. The tables only get shorter: a file that is migrated must lower its entry.
+- **Other hard-coded colours.** Classes of Tailwind's own palette (`bg-teal-500`, `bg-black/40`), colour
+  functions such as `rgb()` and `hsl()`, and short hex are counted per file in the same way.
+- **Undeclared tokens.** A `var(--color-…)` that `tokens.css` does not declare fails the test: it
+  paints nothing, as the background of the Lineage tab's *Show* list did.
 - **Type floor.** `--text-2xs` (10 px) is the smallest size. A `text-[Npx]` class or an SVG/style
   `fontSize` below it is counted per file and may not grow; use `text-2xs`.
 
@@ -2255,7 +2284,7 @@ token defines, `#10b981`, on a 15 % tint of itself; it now uses `--color-status-
 9 px text is `text-2xs`. The badge still says `cached` or `no cache` in words.
 
 **Not done (planned).** The guard does not yet cover spacing or radius tokens, `text-[10px]`
-written instead of `text-2xs` (852 places), 11 px text (no token), or the 97 existing sub-10 px
+written instead of `text-2xs` (902 places), 11 px text (no token), or the 92 existing sub-10 px
 classes and 12 SVG font sizes listed in the test's baseline; those migrations change layout and
 need the visual baselines on a browser VM first. Component states, density, a component gallery
 and the screenshot matrix of the issue are **planned**.
@@ -2271,8 +2300,9 @@ and the screenshot matrix of the issue are **planned**.
   `tests/unit/copy-button-announce.test.tsx` the copy-button announcements;
   `tests/unit/design-token-contrast.test.ts` computes the contrast of every colour-token pairing
   listed in its table,
-  and `tests/unit/design-token-adoption.test.ts` fails when a component hardcodes a colour or a
-  font size below the type floor that the tokens define (see *Token adoption guard*).
+  and `tests/unit/design-token-adoption.test.ts` fails when a component hardcodes a colour,
+  uses an undeclared colour token or sets a font size below the type floor that the tokens define
+  (see *Token adoption guard*).
 - **Playwright + axe** (`npm run test:a11y` in `ui/dashboard/`): `tests/e2e/a11y.spec.ts` covers
   the showcase pages; `tests/e2e/dashboard-a11y.spec.ts` covers the authenticated `/dashboard`
   route against fixture data (seven views, palette, keyboard reference, skip link, shortcut
@@ -2312,6 +2342,18 @@ and the screenshot matrix of the issue are **planned**.
   focus, announcements, sideways overflow and axe (serious/critical) checked in each. One more test
   checks reduced motion. `tests/live/connection-outage.spec.ts` stops and restarts a real `nova serve`
   under an open page.
+- **Evidence for a review, in one run** *(experimental, not in CI; not run in a browser yet)*:
+  `npm run build:dashboard`, then `npm run test:audit` in `ui/dashboard/`. It starts a real
+  `nova serve` on made-up data in a temporary home and opens the connect screen, all 30 sidebar
+  views, a run, its trace, a diff and the topology viewer at 1440, 1024, 768 and 390 px in the dark
+  and the light theme. For each it keeps a picture, what axe finds with no rule turned off, and the
+  errors of the page. It then compares run counts, one asset, one incident and the command list
+  between the dashboard, the API and the CLI, and runs the speed measurement (`npm run test:perf`).
+  The result is `test-results/audit/index.md`, with the commit, the date, what could not be recorded
+  and what is not covered. It records findings and has no pass mark: it exits non-zero when something
+  could not be recorded, not when axe finds something. Git ignores the folder. A page that shows the
+  session token is not photographed. Not covered: other browsers, what opens on a click, server
+  mode, and a person's review.
 - **Manual screen-reader walkthrough (NVDA / VoiceOver): not done yet.**
 
 ### Known gaps

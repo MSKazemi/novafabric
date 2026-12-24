@@ -130,9 +130,10 @@ test('a link to a call far down opens the Waterfall on it', async ({ page }) => 
   const link = page.url();
   await page.goto('about:blank');
   await page.goto(link);
-  const current = box(page).locator('[aria-current="true"]');
+  // `has` looks inside the row, so its locator must not start at the box around the rows.
+  const current = page.locator('[aria-current="true"]');
   await expect(rows(page).filter({ has: current })).toHaveAttribute('aria-posinset', String(CALLS + 1));
-  await expectInBox(page, current);
+  await expectInBox(page, box(page).locator(current));
 });
 
 test('the ruler lines up with the bars beside the scroll bar', async ({ page }) => {
@@ -220,9 +221,9 @@ test.describe('a run read in parts', () => {
 
   test('a link to a call in a later part reads on, opens on it and shows it', async ({ page }) => {
     const reads = await open(page, true, `model:mc-${models - 1}`);
-    const current = box(page).locator('[aria-current="true"]');
+    const current = page.locator('[aria-current="true"]');
     await expect(rows(page).filter({ has: current })).toHaveCount(1);
-    await expectInBox(page, current);
+    await expectInBox(page, box(page).locator(current));
     await expect(page.getByTestId('trace-not-drawn')).toHaveCount(0);
     expect(reads.offsets).toEqual([0, FIRST]);
   });

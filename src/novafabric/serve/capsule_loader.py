@@ -19,7 +19,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
@@ -34,6 +34,9 @@ from novafabric._time_bounds import stored_time
 from novafabric.capsule._manifest_write import is_sealed
 from novafabric.capsule._unseal import has_kept_seal
 from novafabric.capture.record_roles import split_model_calls
+
+if TYPE_CHECKING:
+    from novafabric.query.cache import RunDateStore
 
 _log = logging.getLogger(__name__)
 _OPERATION = "the dashboard"
@@ -122,7 +125,8 @@ def load_capsule_manifest(
     Raises:
         FileNotFoundError: missing, or not a regular file (a link is never followed).
         yaml.YAMLError: not valid YAML; :class:`ManifestFormatError` when it is not
-            UTF-8, nests too deeply, or is valid YAML but not a mapping.
+            UTF-8, nests too deeply, holds an impossible date or number, or is valid
+            YAML but not a mapping.
     """
     try:
         if read is None:
@@ -145,6 +149,12 @@ def load_capsule_manifest(
     except RecursionError:
         raise ManifestFormatError(
             f"capsule.yaml in {capsule_dir} nests too deeply to parse"
+        ) from None
+    except yaml.YAMLError:
+        raise
+    except ValueError as exc:
+        raise ManifestFormatError(
+            f"capsule.yaml in {capsule_dir} holds an impossible value: {exc}"
         ) from None
     if manifest is None:
         return {}
@@ -455,23 +465,46 @@ class TooManyCapsulesError(Exception):
         self.limit = limit
 
 
-def fallback_capsules_since(dirs: list[Path], filename: str, since: float) -> list[Path]:
+def fallback_capsules_since(
+    dirs: list[Path], filename: str, since: float, dates: RunDateStore
+) -> list[Path]:
     """The capsules of *dirs* to read for a total over records made after *since*.
 
     At most ``MAX_FALLBACK_CAPSULES`` of them: all of *dirs* when that few, else
-    those whose *filename* was last written at or after *since* (a file written
-    earlier holds no later record).
+    those that :func:`ended_before` does not leave out.
 
     Raises:
-        TooManyCapsulesError: more than the limit were written since then. Reading
-            some of them would give a smaller total, so none is chosen.
+        TooManyCapsulesError: more than the limit are left. Reading some of them
+            would give a smaller total, so none is chosen.
     """
     if len(dirs) <= MAX_FALLBACK_CAPSULES:
         return dirs
-    recent = [d for d in dirs if _written_at(d / filename) >= since]
+    over = ended_before(dirs, filename, since, dates)
+    recent = [d for d in dirs if d not in over]
     if len(recent) > MAX_FALLBACK_CAPSULES:
         raise TooManyCapsulesError(len(recent), MAX_FALLBACK_CAPSULES)
     return recent
+
+
+def ended_before(
+    dirs: list[Path], filename: str, since: float, dates: RunDateStore
+) -> set[Path]:
+    """Those of *dirs*, all in one directory, that hold no record made after *since*.
+
+    The manifest has to say that the run ended before: a copy or a restore can give
+    *filename* any date. A file written later than that may still hold a later record.
+    """
+    old = [d for d in dirs if _written_at(d / filename) < since]
+    if not old:
+        return set()
+    found = dates.of(old[0].parent, [d.name for d in old])
+    return {
+        d
+        for d in old
+        if (run := found.get(d.name)) is not None
+        and run.finished is not None
+        and max(run.created, run.finished) < since
+    }
 
 
 def _written_at(path: Path) -> float:
