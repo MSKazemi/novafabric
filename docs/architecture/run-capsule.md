@@ -158,7 +158,8 @@ line, since v0.124.0 (v0.122.0 and earlier pass it).
   a strict stream that is present but unreadable. A line that is valid JSON but not a
   valid record is not caught by this check. In any
   other capsule-root `*.jsonl` stream it is an advisory warning
-  (`<stream>: N line(s) are not valid JSON (first at line M)`, exit 0).
+  (`<stream>: N line(s) are not valid JSON (first at line M)`, exit 0) that names the lines
+  and says that the record of the run is not complete.
   The capsule's other append-only streams are appended to the same way, and opened
   without following links: `assets.jsonl` (also written by the registry's
   asset-consumption record), `scores.jsonl`, `comments.jsonl`, `attestations.jsonl`,

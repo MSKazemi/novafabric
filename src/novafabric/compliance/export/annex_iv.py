@@ -26,8 +26,9 @@ from typing import Any
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import is_capsule_regular_file, read_capsule_text
+from novafabric._capsule_incomplete import record_incomplete_reason
 
-from ._seal_guard import ReportSeal, capture_incomplete_reason, report_view
+from ._seal_guard import ReportSeal, report_view
 from .models import (
     COMPLETENESS_COMPLETE,
     COMPLETENESS_MISSING,
@@ -221,7 +222,7 @@ class AnnexIVExporter:
         elements: list[AnnexIVElement] = []
         generated_at = datetime.now(timezone.utc).isoformat()
         capsule_ref = _capsule_ref(capsule_dir, generated_at)
-        incomplete = capture_incomplete_reason(capsule_dir)
+        incomplete = record_incomplete_reason(capsule_dir)
 
         for spec in self._mapping:
             elem_id = spec["element_id"]

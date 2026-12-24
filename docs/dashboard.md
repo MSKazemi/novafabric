@@ -732,7 +732,8 @@ successful copy through a status message.
 
 Each row's command comes from one table of checks that `nova verify` re-checks; a check the
 CLI does not re-check would read *No CLI equivalent* rather than borrow a generic command
-(today every listed check has one; capture completeness uses `nova validate`). When the capture stopped part way, the list also offers
+(today every listed check has one; capture completeness uses `nova validate`, and is not
+*Passed* when a line of the record is not valid JSON or the server could not check). When the capture stopped part way, the list also offers
 `nova validate <capsule_dir>`, the command that re-checks completeness, with a copy button;
 the summary and the JSON export carry it too.
 
