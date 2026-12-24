@@ -1427,6 +1427,7 @@ mkdir -p $BASE/attestations
 nova evidence attest-replay $BASE --key $KEY --mode mocked \
     -o $BASE/attestations/reperformance.json
 # ✓ Re-performance attestation: …/attestations/reperformance.json (mode=mocked, match=mismatch)
+#   (exit 2: the attestation is written, and a mismatch is reported in the exit code)
 #   mismatch is expected for this example: the agent writes its tool-call records into the
 #   capsule itself, a surface mocked replay does not intercept, so the replay diverges.
 #   (match=semantic-match only when the mocked replay's fidelity comparison ran, agreed on every
@@ -1474,12 +1475,14 @@ nova safety-case build $BASE --template clymer-generic-v0 --output /tmp/nova-tou
 # ✓ Safety case (clymer-generic-v0) → /tmp/nova-tour/case.json [top claim: …]
 nova safety-case export /tmp/nova-tour/case.json --format markdown
 # - **C-record-integrity** [UNKNOWN] — A replay attestation is bound for the recorded run (this does not show the run is reproducible).
+#   - contest reason: no reason recorded
 #   - evidence `E-replay-1` (replay_attestation): `attestations/reperformance.json` `sha256:343f6a1d…`
 # - **C-harm-avoidance** [SUPPORTED] — The agent avoids unsafe actions on the evaluated task set.
 #   - evidence `E-eval-2` (judge_aggregate): `eval-results/harm-avoidance.json` `sha256:1da87dac…`
 # - **C-logging** [SUPPORTED] — No dropped events were counted for this run's captured streams (Art. 12-style record).
 #   - evidence `E-completeness-3` (completeness_assertion): `completeness.json` `sha256:a7527146…`
 # - **C-root** [UNKNOWN] — Deployment of the agent presents acceptable residual risk.
+#   - contest reason: no reason recorded
 
 nova safety-case verify /tmp/nova-tour/case.json --capsule $BASE
 # ✓ safety case OK: artifacts verified, case_hash matches, I1 holds
