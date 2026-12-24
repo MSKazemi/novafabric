@@ -174,7 +174,10 @@ def test_a_store_lost_in_one_tenant_is_not_asked_for_the_next(
     writer = ManifestChainWriter(store)
     writer.append("zeta", "run-9", capsule_uri="capsules/zeta/x", capsule_sha256="0" * 64)
     listing = ObjectStoreListing.model_construct(
-        tenants=[SimpleNamespace(tenant="acme"), SimpleNamespace(tenant="zeta")]
+        tenants=[
+            SimpleNamespace(tenant="acme", runs=["run-1", "run-2", "run-3"]),
+            SimpleNamespace(tenant="zeta", runs=["run-9"]),
+        ]
     )
     asked: list[str] = []
     monkeypatch.setattr(store, "get_object", _lost(asked))
@@ -184,8 +187,83 @@ def test_a_store_lost_in_one_tenant_is_not_asked_for_the_next(
             store, "iter_objects", lambda p: _lost(asked)(p) if "zeta" in p else real(p)
         )
     step = _rebuild_metadata(store, listing, tmp_path)
-    assert not step.ok and "3 run(s) not rebuilt" in step.detail
+    assert not step.ok
+    assert "3 run(s) not rebuilt, nor 1 run(s) of 1 later tenant(s)" in step.detail
     assert len(asked) == 2 and not any("zeta" in key for key in asked)
+
+
+def _answers(code: str, status: int) -> Exception:
+    errors = pytest.importorskip("botocore.exceptions")
+    return errors.ClientError(
+        {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": status}}, "GetObject"
+    )
+
+
+@pytest.mark.parametrize(("code", "status"), [("SlowDown", 503), ("ExpiredToken", 400)])
+def test_the_checks_stop_asking_a_store_that_only_answers_with_errors(
+    archive: Path, store: InMemoryWormAdapter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    code: str, status: int,
+) -> None:
+    monkeypatch.setattr(
+        store, "get_object", lambda _key: (_ for _ in ()).throw(_answers(code, status))
+    )
+    steps = _steps(_restore(archive, store, tmp_path))
+    assert "3 chain(s) not checked" in steps["verify-chains"].detail
+    assert "the object store failed" in steps["verify-capsule-sample"].detail
+
+
+def test_a_good_read_between_two_unanswered_ones_keeps_the_checks_going(
+    archive: Path, store: InMemoryWormAdapter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = store.get_object
+
+    def get_object(key: str) -> bytes:
+        return real(key) if "/run-2/" in key or "capsules/" in key else _lost([])(key)
+
+    monkeypatch.setattr(store, "get_object", get_object)
+    steps = _steps(_restore(archive, store, tmp_path))
+    for name in ("verify-chains", "verify-capsule-sample"):
+        assert "acme/run-1" in steps[name].detail and "acme/run-3" in steps[name].detail
+        assert "the object store failed" not in steps[name].detail
+
+
+def test_the_spot_check_keeps_a_wrong_hash_when_the_store_is_lost_after_it(
+    archive: Path, store: InMemoryWormAdapter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, payloads = store.get_object, []
+
+    def get_object(key: str) -> bytes:
+        if payloads:
+            return _lost([])(key)
+        if key.startswith("capsules/"):
+            payloads.append(key)
+            return b"other content"
+        return real(key)
+
+    monkeypatch.setattr(store, "get_object", get_object)
+    step = _steps(_restore(archive, store, tmp_path))["verify-capsule-sample"]
+    assert not step.ok and step.detail.startswith("the object store failed")
+    assert f"{payloads[0]}: SHA-256 mismatch" in step.detail
+
+
+def test_the_spot_check_tries_no_more_runs_than_were_asked_for(
+    store: InMemoryWormAdapter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that the store refuses counts, or a sample of one would go through all runs."""
+    from novafabric.backup.object_store_manifest import ObjectStoreListing
+    from novafabric.backup.restore_manifest import _sample_capsules
+
+    runs = [SimpleNamespace(run_id=f"run-{n}") for n in (1, 2, 3)]
+    listing = ObjectStoreListing.model_construct(tenants=[SimpleNamespace(tenant="acme", runs=runs)])
+    asked: list[str] = []
+
+    def get_object(key: str) -> bytes:
+        asked.append(key)
+        raise _answers("AccessDenied", 403)
+
+    monkeypatch.setattr(store, "get_object", get_object)
+    assert not _sample_capsules(store, listing, 1).ok
+    assert len(asked) == 1
 
 
 def test_a_listing_that_fails_keeps_the_warnings_of_the_tenant_before(

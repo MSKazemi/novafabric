@@ -786,8 +786,10 @@ chain and rebuilds the metadata DB from the chain (ADR-0175 path) into
 `nova-metadata-rebuild.db`; `--force` moves an older file of that name aside
 with the other data. It exits **2** when the bucket is unreachable at the first
 check, before anything is written. When the store is lost later (two runs in a
-row get no answer; one damaged object fails only its own run), the steps that
-need it fail, the others run, and it exits **1**. Note there is no global point-in-time
+row get no answer, or the login is refused; a damaged object fails only its own
+run, also next to another one), the steps that
+need it fail, the others run, and it exits **1**. The chain check and `--sample` also
+stop after two server errors (5xx) in a row; the rebuild tries every run. Note there is no global point-in-time
 cut across runs — each chain is individually consistent (append-only makes
 this safe).
 

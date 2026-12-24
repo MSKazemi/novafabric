@@ -346,3 +346,49 @@ def test_one_object_that_cannot_be_read_does_not_stop_the_rebuild(
     monkeypatch.setattr(adapter, "get_object", get_object)
     report = rebuild_metadata_db(adapter, prefix="acme")
     assert (report.capsules_found, report.failures) == (3, 2)
+
+
+@pytest.mark.parametrize("fault", ["refused", "failing", "checksum", "cut-short", "incomplete"])
+def test_damaged_neighbours_do_not_stop_the_rebuild(
+    fault: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store sent these objects or refused them, so it is there and the later runs are read."""
+    errors = pytest.importorskip("botocore.exceptions")
+    failing = {"Error": {"Code": "InternalError"}, "ResponseMetadata": {"HTTPStatusCode": 500}}
+    error = {
+        "refused": errors.ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject"),
+        "failing": errors.ClientError(failing, "GetObject"),
+        "checksum": errors.FlexibleChecksumError(error_msg="Expected checksum a, not b"),
+        "cut-short": errors.ResponseStreamingError(error="IncompleteRead"),
+        "incomplete": errors.IncompleteReadError(actual_bytes=1, expected_bytes=2),
+    }[fault]
+    adapter = InMemoryWormAdapter()
+    _populate_chain(adapter, "acme", n_runs=6, capsules_per_run=1)
+    real = adapter.get_object
+
+    def get_object(key: str) -> bytes:
+        if any(run in key for run in ("run-0001", "run-0002", "run-0003")):
+            raise error
+        return real(key)
+
+    monkeypatch.setattr(adapter, "get_object", get_object)
+    report = rebuild_metadata_db(adapter, prefix="acme")
+    assert (report.capsules_found, report.failures, report.store_lost) == (3, 3, False)
+
+
+@pytest.mark.parametrize("code", ["ExpiredToken", "InvalidAccessKeyId", "RequestTimeTooSkewed"])
+def test_a_login_that_the_store_no_longer_accepts_stops_the_rebuild(
+    code: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    errors = pytest.importorskip("botocore.exceptions")
+    adapter = InMemoryWormAdapter()
+    _populate_chain(adapter, "acme", n_runs=5, capsules_per_run=1)
+    asked: list[str] = []
+
+    def get_object(key: str) -> bytes:
+        asked.append(key)
+        raise errors.ClientError({"Error": {"Code": code}}, "GetObject")
+
+    monkeypatch.setattr(adapter, "get_object", get_object)
+    report = rebuild_metadata_db(adapter, prefix="acme")
+    assert len(asked) == 2 and report.store_lost and report.failures == 5
