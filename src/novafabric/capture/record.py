@@ -55,9 +55,9 @@ from dataclasses import dataclass
 from typing import Any, Protocol, TypeVar, overload
 
 from novafabric.capture._content_policy import withholds_content
-from novafabric.capture._content_projection import WITHHELD_TEXT
+from novafabric.capture._content_projection import NOT_RECORDED_TEXT, WITHHELD_TEXT
 from novafabric.capture._tool_codec import MUTATION_CLASSES
-from novafabric.capture.event_recorder import get_current_recorder
+from novafabric.capture.event_recorder import get_current_recorder, get_current_writer
 from novafabric.capture.run_settings import run_settings
 from novafabric.capture.secrets import cut_after_redaction
 from novafabric.policies.capture_level import PAYLOAD_LEVELS
@@ -120,7 +120,7 @@ def _error_message(message: str, writer: Any = None) -> str:
     """
     if withholds_content(writer):
         return WITHHELD_TEXT
-    return message if _payloads_enabled(writer) else "(not recorded at this capture level)"
+    return message if _payloads_enabled(writer) else NOT_RECORDED_TEXT
 
 
 def file_event(
@@ -362,10 +362,11 @@ def _retrieval_error(exc: BaseException) -> str:
 
     The exception type always; its message only when payloads are enabled
     (``forensic``/``air_gapped``), as :func:`tool` does: a retriever's message
-    may quote the query. Below that level the type alone is recorded.
+    may quote the query. Below that level, and in a run whose content policy withholds
+    content, the type alone is recorded.
     """
     kind = type(exc).__name__
-    if not _payloads_enabled():
+    if not _payloads_enabled() or withholds_content(get_current_writer()):
         return kind
     try:
         message = str(exc)
