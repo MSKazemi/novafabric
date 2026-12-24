@@ -349,8 +349,10 @@ That is why the project says *secret-scanned*, never
   letter (rule `named-secret-value`, pack 0.14.0, works today). A shorter one, one of only letters or
   only digits, and one under a quoted JSON key are kept;
 - credentials of a provider that has no rule;
-- text whose own punctuation is percent-encoded, such as `%26token%3D…`. A key with a known prefix is found there
-  (from pack 0.14.1 also an AWS, GitHub, Slack, Google, GitLab or Stripe key right after an escape, `%2FAKIA…`);
+- most text whose own punctuation is percent-encoded, such as `Bearer%20…` or `password%3A%20…`. From pack 0.15.0
+  (works today) a credential parameter and a password in an encoded URL are found (`?next=%2Fcb%26token%3D…`), and a
+  key with a known prefix is too (from pack 0.14.1 also an AWS, GitHub, Slack, Google, GitLab or Stripe key right
+  after an escape, `%2FAKIA…`);
 - an AWS secret access key with no key name next to it (a bare 40-character value
   looks like any other identifier);
 - a pre-prefix Pinecone key, which is indistinguishable from a UUID;

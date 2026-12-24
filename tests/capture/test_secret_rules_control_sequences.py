@@ -384,6 +384,8 @@ _SAMPLES = {
     "bearer-token": ("Authorization: Bearer ", "Zx9" + ALNUM40[:28]),
     "url-access-token": ("https://h/cb?access_token=", ALNUM40[:28]),
     "url-credential": ("https://h/cb?api-key=", ALNUM40[:28]),
+    "encoded-url-credential": ("https%3A%2F%2Fh%2Fcb%3Fapi-key%3D", ALNUM40[:28]),
+    "encoded-url-password": ("redis%3A%2F%2Fu%3A", ALNUM40[:30]),
     "named-secret-value": ("api_key=", ALNUM40[:28]),
 }
 
@@ -404,6 +406,7 @@ def test_every_rule_through_every_sequence() -> None:
     failures = []
     for rule_id, (context, value) in _SAMPLES.items():
         tail = "@h/0" if rule_id in ("url-password", "url-token-userinfo") else ""
+        tail = "%40h" if rule_id == "encoded-url-password" else tail
         for sequence in _SEQUENCES:
             # A shape-only key is not joined across a cursor movement.
             parted = rule_id in _SHAPE_ONLY and sequence == "\x1b[5C"

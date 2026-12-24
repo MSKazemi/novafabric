@@ -79,6 +79,7 @@ KNOWN = {
 _NOT_AFTER_A_NAME = {
     "private-key", "bearer-token", "url-access-token", "url-credential", "url-password",
     "url-token-userinfo", "aws-secret-access-key", "named-secret-value",
+    "encoded-url-credential", "encoded-url-password",
 }
 
 
@@ -182,7 +183,9 @@ def _old(records: list[Any]) -> list[Any]:
 def test_the_rules_of_an_older_pack() -> None:
     assert set(_RULE_SINCE) <= {str(r["id"]) for r in _RULES}
     assert rules_newer_than(PACK_VERSION) == frozenset()
-    assert rules_newer_than(OLD) == {"named-secret-value"}
+    encoded = {"encoded-url-credential", "encoded-url-password"}
+    assert rules_newer_than("0.14.1") == encoded
+    assert rules_newer_than(OLD) == {"named-secret-value"} | encoded
     assert "github-token" in rules_newer_than("0.6.0")
     for unknown in (None, "", "latest", "0.13", 13, "0.13.2-rc1", "9" * 5000 + ".0.0"):
         assert rules_newer_than(unknown) == frozenset()
@@ -230,8 +233,22 @@ def test_a_digest_taken_before_a_rule_read_more_is_not_called_other_arguments() 
     assert other.reason == "the tool was recorded, but not with these arguments"
 
 
+def test_an_encoded_credential_in_an_older_capsule_is_compared_in_full() -> None:
+    """Pack 0.15.0 only adds rules, so those of 0.14.1 are repeated exactly."""
+    arguments = {"url": "/go?next=%2Fcb%3Ftoken%3D" + PASSWORD}
+    record = _digest_only(arguments, "0.14.1")
+    assert record["extensions"][codec.ARGUMENTS_DIGEST_EXT] == normalized_arg_hash(arguments)
+    pack = recorded_pack({"packs": [{"version": "0.14.1"}]})
+    assert pack == "0.14.1"
+    matcher = ToolCallMatcher(mark_recorded_pack([record], pack))
+    assert matcher.match(None, "sh", {"url": arguments["url"] + "x"}).record is None
+    assert matcher.match(None, "sh", arguments).record is not None
+    now = _digest_only(arguments, PACK_VERSION)
+    assert now["extensions"][codec.ARGUMENTS_DIGEST_EXT] != normalized_arg_hash(arguments)
+
+
 def test_masked_output_of_a_pack_that_read_less_is_not_called_different() -> None:
-    """The ids of the rules are equal in 0.14.0 and 0.14.1, so their hash is too."""
+    """The ids of the rules can be equal in two packs that read differently (0.14.0, 0.14.1)."""
     def equal(recorded: str, one: str, other: str) -> bool | None:
         proofs = [
             {"packs": [{"version": version, "rules_hash": "sha256:a"}]}

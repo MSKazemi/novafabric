@@ -123,9 +123,9 @@ _ANCHORS = (
     r"nvfk_|nvwh_|sk-|hf_|r8_|[ps]k-lf-|ls__|wcs_|qdrant_|pc(?:key|sk)_"
     r"|A3T|AKIA|ASIA|ABIA|ACCA|gh[pousr]_|github_pat_|-----BEGIN |eyJ|xox|AIza|glpat|[sr]k_live"
     r"|(?i:secret[_-]?access[_-]?key|aws[_-]?secret[_-]?key|authorization|bearer|access_token)"
-    r"|(?i:key|token|secret|password|sig|signature|code|x-amz-credential)="
+    r"|(?i:key|token|secret|password|sig|signature|code|x-amz-credential)(?:=|%(?:25)*3[dD])"
     r"|(?i:pass(?:word|wd|phrase)|secret|token|key)[ \t]{0,4}[:=]"
-    r"|://[^\s/?#\"<>\\]*[:@]"
+    r"|://[^\s/?#\"<>\\]*[:@]|%(?:25)*3[aA](?:%(?:25)*2[fF]|/){2}"
     r"|[A-Za-z0-9]{32}"
 )
 _NEEDS_THE_PACK = re.compile(_SEQUENCE_STARTERS + "|" + _ANCHORS)
@@ -168,6 +168,8 @@ _POSITIVES = {
     "bearer-token": ("Auth" + "orization: Bearer Zx9Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5U"),
     "url-access-token": ("http" + "s://h/cb?access_token=Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5U"),
     "url-credential": ("http" + "s://h/cb?api-key=Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5U"),
+    "encoded-url-credential": ("http" + "s%3A%2F%2Fh%2Fcb%3Fapi-key%3DZq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5U"),
+    "encoded-url-password": ("redi" + "s%3A%2F%2Fu%3AZq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5Ui%40h%2F0"),
     "named-secret-value": ("client_" + "secret: Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5U"),
 }
 

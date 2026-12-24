@@ -84,7 +84,10 @@ PACK_NAME = "gitleaks-core-v0"
 # 0.14.1: no new rule; the provider-key rules that go by a prefix (AWS key ids, GitHub, JWT,
 #        Slack, Google, GitLab, Stripe) read a key right after a percent escape (`%2FAKIA…`,
 #        encoded up to three times) or a `\xNN` escape.
-PACK_VERSION = "0.14.1"
+# 0.15.0: `encoded-url-credential` and `encoded-url-password`, the same two things in a URL
+#        whose own punctuation is percent-encoded, up to three times (`?next=%2Fcb%26token%3D…`,
+#        `postgresql%3A%2F%2Fuser%3A…%40host`).
+PACK_VERSION = "0.15.0"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -351,6 +354,53 @@ _URL_CREDENTIAL = (
     r"([^&#\s\"'\\<>\[\]{}$*][^&#\s\"'\\<>]{7,})"
 )
 
+# A credential parameter and a password in a URL that is itself a value, so its punctuation is
+# percent-encoded: `?next=%2Fcb%26token%3Dx`. How often it is encoded (group 1: nothing,
+# `25` or `2525`) decides where a value ends: at a character that ends a plain one, encoded
+# as often as the URL, or once, for the text around it. What is encoded more often belongs
+# to the value. A whole text can be encoded too, and its spaces and quotes must end a value
+# as they do in the plain text, or prose about `?token=` is masked.
+_ENCODED_INDEX = r"(?:%(?:25){0,2}5[bB][0-9]*+%(?:25){0,2}5[dD])*+"
+_ENCODED_EQUALS = r"(?:=|%(?:25){0,2}3[dD])"
+_ENCODED_SPACE = "0[9a-dA-D]|20"
+# A character of a value, encoded or not. One outside ASCII is several escapes.
+_ENCODED_CHAR = (
+    rf"(?>(?!%(?:LEVEL)?(?:{_ENCODED_SPACE}|2[2367]|3[cCeE]|5[cC]))"
+    r"(?:%(?:LEVEL)?[0-9a-fA-F]{2}(?:%(?:LEVEL)?[89abAB][0-9a-fA-F])*+|[^&#\s\"'\\<>]))"
+)
+_ENCODED_NAMES = "|".join(re.escape(n) for n in RECORDED_CREDENTIAL_PARAMS if n != "code")
+_ENCODED_NESTED = (
+    r"[A-Za-z0-9_.\-]{1,64}+(?:%LEVEL(?:5[bB])(?!NAMES%)[A-Za-z0-9_.\-]{0,64}+%LEVEL(?:5[dD])){0,8}+"
+    r"%LEVEL(?:5[bB])(?i:NAMES)%LEVEL(?:5[dD])"
+).replace("NAMES", _NESTED_NAMES)
+_ENCODED_URL_CREDENTIAL = (
+    r"(?=[%?&#=\\])(?:%((?:25){0,2})(?:3[fF]|26|23)"
+    rf"(?:(?i:{_ENCODED_NAMES}|code(?={_ENCODED_INDEX}{_ENCODED_EQUALS}"
+    + _ENCODED_CHAR.replace("LEVEL", r"\1") + rf"{{{CODE_MIN_CHARS}}}))"
+    "|" + _ENCODED_NESTED.replace("LEVEL", r"\1") + rf"){_ENCODED_INDEX}{_ENCODED_EQUALS}"
+    # The first parameter of an encoded body (`=user%5Bpassword%5D%3Dx`), or a name of
+    # which only the `=` is encoded (`?token%3Dx`). Group 3 is how often.
+    r"|(?:[?&#]|\\u0026|(=))(?:amp;)?(?=[A-Za-z0-9_.\-]{1,64}+%((?:25){0,2})(?:3[dD]|5[bB]))"
+    "(?:" + _ENCODED_NESTED.replace("LEVEL", r"\3") + rf"|(?(2)(?!)|(?i:{_ENCODED_NAMES})))"
+    rf"{_ENCODED_INDEX}%\3(?:3[dD]))"
+    # Not a placeholder: `{`, `}`, `[`, `]`, `$`, `*`, `<` or `>`.
+    r"(?![\[\]{}$*]|%(?:(?(1)\1|\3))?(?:7[bBdD]|5[bBdD]|24|2[aA]|3[cCeE]))"
+    "(" + _ENCODED_CHAR.replace("LEVEL", r"(?(1)\1|\3)") + "{8,}+)"
+)
+# The password, up to the last `@` before the path, as `url-password` reads a plain web URL.
+_ENCODED_URL_PASSWORD = (
+    # A scheme before it, not another escape (`%7D%3A%2F%2F`).
+    # The literal comes first: the search goes by it, and is twice as fast.
+    r"%(?=(?:25){0,2}3[aA])(?<=[A-Za-z0-9+.\-]%)(?<!%[0-9a-fA-F]{2}%)(?<!%25[0-9a-fA-F]{2}%)"
+    r"(?<!%2525[0-9a-fA-F]{2}%)((?:25){0,2})3[aA](?:%\1(?:2[fF])|/){2}"
+    rf"(?:(?!%\1(?:{_ENCODED_SPACE}|2[23fF]|3[acefACEF]|40|5[bcBC]))[^\s\"<>\\&#/?:@\[]"
+    r"|\[REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\])*+%\1(?:3[aA])"
+    r"(?!(?:\[REDACTED|%\1(?:5[bB])REDACTED|(?:\*|%\1(?:2[aA]))+%\1(?:40)))"
+    rf"((?:(?!%\1(?:{_ENCODED_SPACE}|2[23fF]|3[cefCEF]|5[cC]))[^\s\"<>\\&#/?])+)"
+    # `docker://name:tag@sha256:<hex>` is a reference.
+    r"(?=%\1(?:40)(?!sha\d{3}%))"
+)
+
 
 # The `url-password` rule reads most URLs further than web ones: the password in a
 # database, cache or broker URL may hold `/`, `?` or `#` unescaped (base64 does). In a web
@@ -560,6 +610,8 @@ _RULES: list[dict[str, Any]] = [
      "pattern": re.compile(_URL_ACCESS_TOKEN)},
     {"id": "url-credential", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_URL_CREDENTIAL)},
+    {"id": "encoded-url-credential", "severity": "high", "secret_group": 4,
+     "pattern": re.compile(_ENCODED_URL_CREDENTIAL)},
     # False-positive guard (pack 0.5.0, ADR-0261): a bare 40-character token that
     # is entirely lowercase hex is a SHA-1 -- a git commit id, a blob digest --
     # not a Cohere key. `git rev-parse HEAD` is an ordinary coding-agent tool
@@ -638,6 +690,8 @@ _RULES: list[dict[str, Any]] = [
          r"(?=[A-Za-z_\-]{0,511}[0-9])(?=[0-9_\-]{0,511}[A-Za-z])"
          r"([A-Za-z0-9_\-]{20,512})(?=@)"
      )},
+    {"id": "encoded-url-password", "severity": "high", "secret_group": 2,
+     "pattern": re.compile(_ENCODED_URL_PASSWORD)},
     # Last: it reads a name only, so any rule that knows the value names it better.
     {"id": "named-secret-value", "severity": "medium",
      "secret_group": 1, "yields": True,
@@ -663,6 +717,7 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
     "url-credential": (0, 12, 0),
     "together-prefixed-key": (0, 13, 0),
     "named-secret-value": (0, 14, 0),
+    **dict.fromkeys(("encoded-url-credential", "encoded-url-password"), (0, 15, 0)),
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.
@@ -797,7 +852,7 @@ def _sha256(data: bytes) -> str:
 #: kept in the proof or in a ``hash`` replacement, would let a reader try candidates.
 _GUESSABLE_RULES = frozenset(
     {"url-password", "url-token-userinfo", "url-credential", "secret-flag-value",
-     "named-secret-value"}
+     "named-secret-value", "encoded-url-credential", "encoded-url-password"}
 )
 
 
