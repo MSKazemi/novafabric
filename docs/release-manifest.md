@@ -259,11 +259,10 @@ published and has not changed since. Steps 1 and 2 check those attestations for 
 
 > **Status: experimental.** From v0.116.0, `publish-chart.yml` signs the chart's OCI digest keyless
 > with cosign and attests its build provenance, as `release-image.yml` does for the image, and
-> `verify-release.yml` checks both. **v0.116.0 is the first tag to run these steps, and no check of its chart signature is recorded yet.** It is not yet
-> shown that cosign and GitHub accept an OCI Helm chart as they accept an image, or that the
-> identity below is the exact string a release carries. Until a tag run has shown both, treat the
-> commands below as the intended check, not as a recorded result. The check in `verify-release.yml`
-> is covered by offline tests of its decisions only.
+> `verify-release.yml` checks both. Recorded result: on 2026-12-23 the daily check
+> ([run 51353780775](https://github.com/MSKazemi/novafabric/actions/runs/51353780775)) verified the
+> published v0.121.0 chart, its cosign signature against the exact identity below and its
+> attestation against the tag and commit.
 
 The signature and the attestation are made for the digest `helm pull` prints (the chart's
 OCI digest, the same one the manifest records in `charts`), after the workflow has checked that

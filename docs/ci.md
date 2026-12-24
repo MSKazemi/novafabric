@@ -42,12 +42,12 @@ still report-only).
   ([MAINTAINERS](../MAINTAINERS.md)) and GitHub does not let an author approve their own pull request,
   so requiring one approval today would block the maintainer's own changes. Changing this needs an
   [RFC](governance/rfc-process.md).
-- **A release is blocked by six workflows (experimental: no tag run has executed this yet).**
+- **A release is blocked by the checks of eight workflows (experimental).**
   Every tag-triggered workflow (`release.yml`, `publish-pypi.yml`, `release-image.yml`,
   `publish-chart.yml`) first calls `require-green-ci.yml`. That job requires `ci.yml`,
-  `collector-ci.yml`, `pip-audit.yml`, `npm-audit.yml`, `license-policy.yml` and
-  `metadata_store_security_gate.yml` to have passed on the tagged commit, in a run on `main`
-  started before the tag and at most 24 hours old
+  `collector-ci.yml`, `pip-audit.yml`, `npm-audit.yml`, `license-policy.yml`,
+  `metadata_store_security_gate.yml`, `release-image.yml` (scan-only) and `helm-kind.yml`
+  to have passed on the tagged commit, in a run on `main` started before the tag and at most 24 hours old
   ([release process](release-process.md#what-the-release-gate-requires-experimental)). The GitHub
   Release, image and chart workflows then also wait for `publish-pypi.yml` to have run the wheel
   it built for the tag. A
@@ -107,7 +107,7 @@ request's merge commit changes on top of its base. A manifest or lockfile is `py
 files cannot be listed, the job fails. A green pull-request run that did not audit says nothing
 about advisories: the daily run covers `main`, and the waiver files still expire on their dates.
 
-`npm-audit-ok` needs the four `npm-audit` jobs, runs even when one failed, and fails unless the
+`npm-audit-ok` needs the five `npm-audit` jobs, runs even when one failed, and fails unless the
 matrix concluded `success`.
 
 ## Emergency override of the main ruleset
