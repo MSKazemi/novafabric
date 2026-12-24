@@ -33,17 +33,21 @@ __all__ = [
 _LIBPQ_SCHEMES = ("postgres://", "postgresql://")
 _SQLALCHEMY_PSYCOPG = "postgresql+psycopg://"
 _URL_LIKE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]+:/")
-# The password runs to the LAST "@" of the authority, so one containing "@" is
-# redacted whole (review trust-evidence-16). Spaces or quotes before the scheme
-# are passed over: a value pasted with them holds the same password.
-_USERINFO_PASSWORD = re.compile(r"^([\s\"']*[A-Za-z][A-Za-z0-9+.\-]+:/+[^/:@]*):[^/?#]*@")
+# The password runs to the LAST "@" of the whole string, so one containing "@",
+# "/", "?" or "#" is redacted whole (review trust-evidence-16). A URL with a port
+# and an "@" further on loses more than its password: too much, never too little.
+# Spaces or quotes before the scheme are passed over: a value pasted with them
+# holds the same password.
+_USERINFO_PASSWORD = re.compile(
+    r"^([\s\"']*[A-Za-z][A-Za-z0-9+.\-]+:/+[^/:@]*):.*@", re.DOTALL
+)
 # ``?password=…`` in a URL and ``password=…`` in a keyword string.
 _PASSWORD_ASSIGNMENT = re.compile(
     r"((?i:password|passwd|pwd)\s*=\s*)(?:'(?:\\.|[^'\\])*+'?|[^\s&\"']+)"
 )
-# What a plain file path does not hold: ``:/`` of a URL, ``user:…@``, a password
+# What a plain file path does not hold: ``:/`` of a URL, "@", a password
 # assignment. A false "not plain" only means a path is not repeated to the reader.
-_MAY_HOLD_A_CREDENTIAL = re.compile(r":/|:.*@|(?i:password|passwd|pwd)\s*=", re.DOTALL)
+_MAY_HOLD_A_CREDENTIAL = re.compile(r":/|@|(?i:password|passwd|pwd)\s*=")
 # A libpq keyword/value DSN ("host=db user=nova password=x"): a first token
 # "key=" with no path separator before the "=".
 _LIBPQ_KEYWORD = re.compile(r"^[A-Za-z_]+\s*=")

@@ -11,6 +11,7 @@ import pytest
 
 from novafabric.trust.novaseal.log_location import (
     MerkleLocationError,
+    is_plain_path,
     normalize_location,
     redact_location,
 )
@@ -72,3 +73,21 @@ def test_a_quoted_dsn_is_refused_never_a_file(quote: str) -> None:
     with pytest.raises(MerkleLocationError) as exc:
         normalize_location(f"{quote}postgresql://u:{_PASSWORD}@h/db{quote}")
     assert _PASSWORD not in str(exc.value)
+
+
+@pytest.mark.parametrize("delimiter", ["/", "?", "#"])
+@pytest.mark.parametrize("scheme", ["postgresql", "postgres", "mysql"])
+def test_a_password_with_a_url_delimiter_is_redacted(scheme: str, delimiter: str) -> None:
+    url = f"{scheme}://nova:{_PASSWORD}{delimiter}tail@db:5432/x"
+    assert redact_location(url) == f"{scheme}://nova:***@db:5432/x"
+
+
+@pytest.mark.parametrize("location", ["user@db.internal", f"//u:{_PASSWORD}/x@h/db", "a@b.db"])
+def test_anything_with_an_at_sign_is_not_a_plain_path(location: str) -> None:
+    assert not is_plain_path(location)
+
+
+def test_a_port_is_not_taken_for_a_password() -> None:
+    assert redact_location("postgresql://db:5432/x?sslmode=require") == (
+        "postgresql://db:5432/x?sslmode=require"
+    )

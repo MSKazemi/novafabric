@@ -28,11 +28,14 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+import yaml
+
+from novafabric import _bounded_yaml
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric._paths import metadata_db_path, nova_home, registry_db_path, spool_dir
 from novafabric._sqlite_util import connect_sqlite
-from novafabric.kg.capsule_ingest import capsule_identity
+from novafabric.kg.capsule_ingest import manifest_run_id, recorded_run_id
 from novafabric.kg.isolated import IsolatedKG, KGBusyError
 from novafabric.lineage._store import remove_run_lineage
 from novafabric.metadata_store.sqlite import remove_run_rows
@@ -46,8 +49,10 @@ log = logging.getLogger(__name__)
 _GRAPH_BUSY_ATTEMPTS = 10
 _GRAPH_BUSY_PAUSE_S = 0.5
 
-#: A run id that any YAML spelling without a backslash shows literally.
+#: A run id that any YAML spelling without a backslash shows literally ...
 _LITERAL_RUN_ID = re.compile(r"[A-Za-z0-9._:-]+")
+#: ... unless it can be ``str()`` of a number, date or boolean (``1_000`` is "1000").
+_MAY_BE_A_SCALAR = re.compile(r"[-+]?[0-9][0-9.:+-]*(e[-+]?[0-9]+)?|True|False|-?inf|nan")
 
 
 @dataclass(frozen=True)
@@ -58,7 +63,7 @@ class GraphEntry:
     capsule_path: Path
     #: The key of an event-only capsule, and of this directory in the ingest tracker.
     resolved: str
-    #: The manifest ``run_id``; the directory name when the manifest gives none.
+    #: ``str()`` of the manifest ``run_id``; the directory name when there is none.
     run_id: str
 
 
@@ -70,11 +75,10 @@ def graph_entry(capsule_path: Path) -> GraphEntry:
     """
     resolved = str(capsule_path.resolve())
     try:
-        identity = capsule_identity(capsule_path)
+        run_id = recorded_run_id(capsule_path)
     except YamlLimitError:  # ingest refuses such a manifest too
-        identity = resolved
-    run_id = capsule_path.name if identity == resolved else identity
-    return GraphEntry(capsule_path, resolved, run_id)
+        run_id = None
+    return GraphEntry(capsule_path, resolved, run_id or capsule_path.name)
 
 
 def _spool_holds_events(directory: Path) -> bool:
@@ -180,37 +184,107 @@ def not_erased(*, metadata_rows_removed: int = 0) -> list[str]:
     return left + _copy_stores()
 
 
-def _run_ids_kept_by_other_capsules(entries: Sequence[GraphEntry]) -> set[str]:
-    """Run ids of *entries* that a capsule staying in the same store also has.
+def _ids_shown(path: Path, text: str, wanted: frozenset[str]) -> set[str]:
+    """The run ids the capsule at *path*, with the manifest *text*, may have."""
+    try:
+        manifest = _bounded_yaml.safe_load(text)
+    except (YamlLimitError, ValueError, RecursionError, yaml.YAMLError):
+        manifest = None
+    if isinstance(manifest, dict):
+        return {manifest_run_id(manifest) or path.name}
+    # Damaged: keep the data. Its directory name, and any wanted id it still shows.
+    return {path.name} | {i for i in wanted if i in text or "\\" in text}
+
+
+class RunIdDirs:
+    """Which capsules of the entries' stores have their run ids, read once for a batch.
+
+    Every manifest of a store is read, so a batch of purges shares one of these.
+    A directory that has gone since no longer counts; a capsule added since is
+    not seen. A manifest that exists but cannot be read may hold any run id, so
+    all of them count as kept while it is there.
 
     Raises ``OSError`` when a store cannot be listed, so nothing is removed on a
     guess.
     """
-    wanted = {e.run_id for e in entries}
-    leaving = {e.resolved for e in entries}
-    # Lets most manifests be skipped unparsed.
-    literal = all(_LITERAL_RUN_ID.fullmatch(run_id) for run_id in wanted)
-    kept: set[str] = set()
-    for store in {e.capsule_path.parent for e in entries}:
-        with os.scandir(store) as children:
-            for child in children:
-                path = Path(child.path)
-                if not child.is_dir() or str(path.resolve()) in leaving:
-                    continue
-                text = read_capsule_member_or_none(
-                    path / "capsule.yaml", operation="capsule delete"
-                )
-                if text is None:
-                    continue
-                if literal and "\\" not in text and not any(i in text for i in wanted):
-                    continue
-                try:
-                    identity = capsule_identity(path)
-                except YamlLimitError:
-                    continue
-                if identity in wanted:
-                    kept.add(identity)
-    return kept
+
+    def __init__(self, entries: Sequence[GraphEntry]) -> None:
+        self._stores = frozenset(e.capsule_path.parent for e in entries)
+        self._wanted = frozenset(e.run_id for e in entries) | frozenset(
+            e.capsule_path.name for e in entries
+        )
+        self._dirs: dict[str, set[str]] = {}  # run id -> resolved capsule directories
+        self._unreadable: set[str] = set()
+        # Lets most manifests be skipped unparsed.
+        literal = all(
+            _LITERAL_RUN_ID.fullmatch(i) and not _MAY_BE_A_SCALAR.fullmatch(i)
+            for i in self._wanted
+        )
+        for store in self._stores:
+            with os.scandir(store) as children:
+                for child in children:
+                    if child.is_dir():
+                        self._read(Path(child.path), literal)
+
+    def _read(self, path: Path, literal: bool) -> None:
+        manifest = path / "capsule.yaml"
+        text = read_capsule_member_or_none(manifest, operation="capsule delete")
+        if text is None:
+            try:
+                os.lstat(manifest)
+            except (FileNotFoundError, NotADirectoryError):
+                return  # not a capsule
+            except OSError:
+                pass
+            log.warning(
+                "capsule %s: manifest cannot be read, so purges keep the rows of "
+                "the run ids they would remove",
+                path.name,
+            )
+            self._unreadable.add(str(path.resolve()))
+            return
+        if (
+            literal
+            and path.name not in self._wanted
+            and "\\" not in text
+            and not any(i in text for i in self._wanted)
+        ):
+            return
+        for run_id in _ids_shown(path, text, self._wanted):
+            self._dirs.setdefault(run_id, set()).add(str(path.resolve()))
+
+    def covers(self, entries: Sequence[GraphEntry]) -> bool:
+        """Whether this was read for every store and run id of *entries*."""
+        return all(
+            e.capsule_path.parent in self._stores and e.run_id in self._wanted
+            for e in entries
+        )
+
+    def kept(self, entries: Sequence[GraphEntry]) -> set[str]:
+        """Run ids of *entries* that a capsule staying in the store also has."""
+        leaving = {e.resolved for e in entries}
+
+        def _stays(dirs: set[str]) -> bool:
+            return any(d not in leaving and os.path.isdir(d) for d in dirs)
+
+        wanted = {e.run_id for e in entries}
+        if _stays(self._unreadable):
+            return wanted
+        return {i for i in wanted if _stays(self._dirs.get(i, set()))}
+
+
+def _read_for(entries: Sequence[GraphEntry], known: RunIdDirs | None) -> RunIdDirs:
+    """*known* when it was read for *entries*, else a fresh read."""
+    return known if known is not None and known.covers(entries) else RunIdDirs(entries)
+
+
+def run_id_stays(capsule_path: Path, run_id: str, known: RunIdDirs | None = None) -> bool:
+    """Whether a capsule other than the one at *capsule_path* has *run_id* in its store.
+
+    *capsule_path* need not exist any more: a delete has moved it aside.
+    """
+    entry = GraphEntry(capsule_path, str(capsule_path.resolve()), run_id)
+    return run_id in _read_for([entry], known).kept([entry])
 
 
 def _forget_keys(kg_path: Path, keys: list[str]) -> None:
@@ -244,16 +318,18 @@ def _by_graph(entries: Sequence[GraphEntry]) -> dict[Path, list[GraphEntry]]:
     return graphs
 
 
-def forget_in_knowledge_graph(entries: Sequence[GraphEntry]) -> None:
+def forget_in_knowledge_graph(
+    entries: Sequence[GraphEntry], known: RunIdDirs | None = None
+) -> None:
     """Remove the capsules' runs from the knowledge graph.
 
     Each graph takes one worker call, however many *entries* there are. A run id
     that another capsule in the same store also has stays in the graph. Raises
-    when an existing graph cannot be written.
+    when an existing graph cannot be written. *known* saves reading the manifests.
     """
     for kg_path, mine in _by_graph(entries).items():
         if kg_path.exists():
-            kept = _run_ids_kept_by_other_capsules(mine)
+            kept = _read_for(mine, known).kept(mine)
             keys = {e.resolved for e in mine} | ({e.run_id for e in mine} - kept)
             _forget_keys(kg_path, sorted(keys))
 
@@ -298,6 +374,7 @@ def drop_derived_rows(
     *,
     graph: GraphEntry,
     in_graph: bool = True,
+    known: RunIdDirs | None = None,
 ) -> None:
     """Remove the run's rows from every local derived store that exists.
 
@@ -305,15 +382,17 @@ def drop_derived_rows(
     *graph* is :func:`graph_entry` of the capsule, read before it was moved: the
     rows are found by its manifest ``run_id``, and by *run_id* and the directory
     name, which some indexers use. *in_graph* is False when the caller has already
-    removed it from the knowledge graph.
+    removed it from the knowledge graph. *known* is the batch's :class:`RunIdDirs`.
 
     Lineage and metadata rows of an id that another capsule in the same store has
     stay. So does its runs-cache and content-search entry, unless it shows the
     purged capsule: the next index scan then lists the one that stays.
 
-    Raises on any failure, so the caller keeps the capsule and can retry. Nothing
-    is committed until every store has taken its delete, so a store that refuses
-    leaves the rows in the others too.
+    Raises on any failure, so the caller keeps the capsule and can retry. The
+    graph is purged first, before any database is write-locked, because that call
+    can wait many seconds. No SQLite delete is committed until every database has
+    taken its own, so one that refuses leaves the rows in the others too; the
+    graph has lost the run by then, and ingest adds the kept capsule again.
     """
     paths = (registry_path or registry_db_path(), metadata_db_path(), cache_db_path())
     opened: dict[Path, sqlite3.Connection] = {}  # one per file, or we block ourselves
@@ -335,9 +414,12 @@ def drop_derived_rows(
         if registry is not None or metadata is not None:
             ids = sorted({run_id, graph.run_id, graph.capsule_path.name})
             # Before the first delete: an unlistable store removes nothing.
-            kept = _run_ids_kept_by_other_capsules(
-                [replace(graph, run_id=i) for i in ids]
-            )
+            entries = [replace(graph, run_id=i) for i in ids]
+            known = _read_for(entries, known)
+            kept = known.kept(entries)
+        if in_graph:
+            forget_in_knowledge_graph([graph], known)
+            set_ingest_tracked([graph], False)
         if registry is not None:
             ensure_runs_cache(registry)
             for i in ids:
@@ -351,9 +433,6 @@ def drop_derived_rows(
                     remove_run_rows(metadata, i)
         if cache is not None:
             forget_capsule(cache, capsule_path)
-        if in_graph:
-            forget_in_knowledge_graph([graph])
-            set_ingest_tracked([graph], False)
         for conn in opened.values():
             conn.commit()
     finally:

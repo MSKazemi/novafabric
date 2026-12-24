@@ -1,15 +1,30 @@
 """A purge finds the derived rows by the manifest run_id, and keeps a run still stored."""
 from __future__ import annotations
 
+import os
 import sqlite3
+import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from novafabric.lineage._store import LineageStore
 from novafabric.lineage._types import LineageEdge, node_from_edge_dict
+from novafabric.metadata_store.sqlite import SQLiteMetadataStore
 from novafabric.registry.runs_cache import ensure_runs_cache
+from novafabric.retention import derived
+from novafabric.retention.actions import SweepExecutor
 from novafabric.retention.derived import drop_derived_rows, graph_entry
+from novafabric.retention.models import (
+    Decision,
+    ItemKind,
+    PlannedDecision,
+    RetentionAction,
+    SweepItem,
+    SweepOutcome,
+)
+from novafabric.server import capsule_delete
 
 
 @pytest.fixture
@@ -124,3 +139,144 @@ def test_a_graph_already_purged_still_clears_by_the_manifest_run_id(home: Path) 
     drop_derived_rows(renamed.name, renamed, graph=graph_entry(renamed), in_graph=False)
 
     assert _runs(home) == ([], [], [])
+
+
+def test_the_graph_is_purged_before_the_registry_is_locked(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The graph call can retry for seconds: no SQLite write lock is held meanwhile."""
+    capsule = _capsule(home, "run-gone", "run-gone")
+    _seed(home, "run-gone", capsule)
+    probed: list[str] = []
+
+    def write_the_registry(*_args: object) -> None:
+        other = sqlite3.connect(home / "registry.db", timeout=0)
+        other.execute("BEGIN IMMEDIATE")  # raises while a delete is uncommitted
+        other.rollback()
+        other.close()
+        probed.append("ok")
+
+    monkeypatch.setattr(derived, "forget_in_knowledge_graph", write_the_registry)
+
+    _purge(capsule)
+
+    assert probed == ["ok"]
+    assert _runs(home) == ([], [], [])
+
+
+@pytest.mark.parametrize("written", ["777", "1_000"])
+def test_a_run_id_that_is_not_a_string_is_purged(home: Path, written: str) -> None:
+    stored = str(int(written))
+    renamed = _capsule(home, "renamed-int", written)
+    _seed(home, stored, renamed)
+
+    _purge(renamed)
+
+    assert _runs(home) == ([], [], [])
+
+
+def test_a_copy_that_writes_the_number_another_way_keeps_the_run(home: Path) -> None:
+    original = _capsule(home, "renamed-int", "1000")
+    _capsule(home, "copy-dir", "1_000")
+    _seed(home, "1000", original)
+
+    _purge(original)
+
+    assert _runs(home) == (["1000"], [], ["1000"])
+
+
+@pytest.mark.parametrize("damaged", ["run_id: [run-kept\n", "- run-kept\n", ""])
+def test_a_damaged_manifest_keeps_the_rows_of_its_directory(home: Path, damaged: str) -> None:
+    kept = _capsule(home, "run-kept", "run-kept")
+    (kept / "capsule.yaml").write_text(damaged)
+    misnamed = _capsule(home, "other-dir", "run-kept")
+    _seed(home, "run-kept", kept)
+
+    _purge(misnamed)
+
+    assert _runs(home) == (["run-kept"], ["run-kept"], ["run-kept"])
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs an unreadable file"
+)
+def test_a_manifest_that_cannot_be_read_keeps_the_rows(home: Path) -> None:
+    original = _capsule(home, "dir-a", "run-shared")
+    unreadable = _capsule(home, "dir-b", "run-shared")
+    _seed(home, "run-shared", unreadable)
+    (unreadable / "capsule.yaml").chmod(0)
+    try:
+        _purge(original)
+    finally:
+        (unreadable / "capsule.yaml").chmod(0o600)
+
+    assert _runs(home) == (["run-shared"], ["run-shared"], ["run-shared"])
+
+
+@pytest.mark.parametrize("copies", [0, 1])
+def test_tenant_metadata_rows_stay_while_another_capsule_has_the_run(
+    home: Path, copies: int
+) -> None:
+    run_id, tenant = str(uuid.uuid4()), uuid.uuid4()
+    _capsule(home, run_id, run_id)
+    if copies:
+        _capsule(home, "copy-dir", run_id)
+    store = SQLiteMetadataStore(home / "metadata.db")
+    store.bootstrap()
+    with sqlite3.connect(home / "metadata.db") as conn:
+        columns = conn.execute("PRAGMA table_info(runs)").fetchall()
+        values = {name: "x" for _, name, _, required, _, _ in columns if required}
+        values |= {"run_id": run_id, "tenant_id": str(tenant)}
+        marks = ",".join("?" * len(values))
+        conn.execute(f"INSERT INTO runs ({','.join(values)}) VALUES ({marks})", list(values.values()))
+    conn.close()
+
+    outcome = capsule_delete.execute_delete(
+        home / "capsules", run_id, None, store=store, tenant_id=tenant, reap=False
+    )
+
+    conn = sqlite3.connect(home / "metadata.db")
+    left = conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+    conn.close()
+    assert (left, outcome.metadata_rows_removed) == (copies, 1 - copies)
+
+
+def test_a_sweep_reads_the_other_manifests_once(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("run-one", "run-two"):
+        _seed(home, name, _capsule(home, name, name))
+    bystander = _capsule(home, "bystander", "bystander")
+    reads: list[Path] = []
+    real = derived.read_capsule_member_or_none
+
+    def counting(path: Path, **kwargs: object) -> str | None:
+        reads.append(path)
+        return real(path, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(derived, "read_capsule_member_or_none", counting)
+    now = datetime.now(tz=timezone.utc)
+    plan = [
+        PlannedDecision(
+            item=SweepItem(
+                item_id=name,
+                item_kind=ItemKind.CAPSULE,
+                created_at=now - timedelta(days=400),
+                path=home / "capsules" / name,
+            ),
+            binding_id="b",
+            matched_binding_ids=["b"],
+            action=RetentionAction.PURGE,
+            due_at=now - timedelta(days=1),
+            decision=Decision.DUE,
+            reason="due",
+        )
+        for name in ("run-one", "run-two")
+    ]
+
+    records = SweepExecutor(registry="r", principal="p", audit_log=None).execute(
+        plan, dry_run=False
+    )
+
+    assert [r.outcome for r in records] == [SweepOutcome.APPLIED] * 2
+    assert reads.count(bystander / "capsule.yaml") == 1

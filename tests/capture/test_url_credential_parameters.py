@@ -20,6 +20,7 @@ _NAMES = [
     "key", "api_key", "apikey", "api-key", "token", "sig", "signature", "x-goog-api-key",
     "x-amz-signature", "subscription-key", "auth_token", "client_secret", "password",
     "x-api-key", "access_key", "code", "API-Key",
+    "refresh_token", "id_token", "secret", "X-Goog-Signature",
 ]
 
 
@@ -98,3 +99,17 @@ def test_a_chosen_password_is_hashed_with_the_process_key() -> None:
     from novafabric.capture.secrets import _match_digest
 
     assert _match_digest("url-credential", _VALUE) != hashlib.sha256(_VALUE.encode()).hexdigest()
+
+
+@pytest.mark.parametrize("name", ["sig", "refresh_token", "access_token", "code"])
+def test_an_html_escaped_separator_is_read_too(name: str) -> None:
+    """A URL copied out of an HTML page or an XML error separates with ``&amp;``."""
+    value = _VALUE * 2
+    url = f"https://h.example/v1?a=1&amp;{name}={value}&amp;b=2"
+    # What the recorded URL keeps, finalize scans (``access_token`` has its own rule).
+    recorded = redact_secrets_in_text(_url_for_record(url))
+    assert value not in recorded
+    assert recorded.endswith("&amp;b=2")
+    masked = redact_secrets_in_text(f"<Error>/v1?a=1&amp;{name}={value}&amp;b=2</Error>")
+    assert value not in masked
+    assert masked.startswith("<Error>/v1?a=1&amp;") and masked.endswith("&amp;b=2</Error>")
