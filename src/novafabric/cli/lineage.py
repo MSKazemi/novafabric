@@ -659,6 +659,7 @@ def emit_openlineage_cmd(
 
     from http.client import HTTPException  # noqa: PLC0415 — a malformed URL or answer
 
+    from novafabric._oneline import PATH_LIMIT, one_line  # noqa: PLC0415
     from novafabric.lineage._ol_transport import emit_to
 
     effective_facets = with_facets or otel_correlation
@@ -683,7 +684,8 @@ def emit_openlineage_cmd(
             emit_to(events, target)
         except (OSError, ValueError, HTTPException) as exc:  # URLError is an OSError
             # Say what reached the target, not a traceback (review cli-b-16).
-            reason = str(exc)
+            # A server chooses its status line, so its text stays on one line.
+            reason = one_line(str(exc).strip(), PATH_LIMIT)
             if shown != target:
                 from novafabric.lineage._ol_transport import _http_failure_reason
 

@@ -28,6 +28,8 @@ The ``SigningBackend`` Protocol itself is unchanged.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable  # noqa: UP035
 
@@ -239,6 +241,28 @@ class MockKmsBackend:
 # AWS KMS backend
 # ---------------------------------------------------------------------------
 
+class KmsRequestError(RuntimeError):
+    """A KMS request failed, and the client's own text could show a password."""
+
+
+@contextmanager
+def _kms_errors(backend: AwsKmsSigningBackend | AwsKmsWrappingBackend) -> Iterator[None]:
+    """Replace an error whose text can quote a secret in the endpoint URL; pass on any other."""
+    try:
+        yield
+    except ImportError:
+        raise
+    except Exception as exc:
+        from novafabric.storage._s3_errors import aws_failure_text  # noqa: PLC0415
+
+        # The client knows an endpoint that comes from the AWS config file.
+        endpoint = getattr(getattr(backend._client, "meta", None), "endpoint_url", None)
+        text = aws_failure_text(exc, "KMS", endpoint if isinstance(endpoint, str) else None)
+        if text == str(exc):
+            raise
+        raise KmsRequestError(f"AWS KMS: {text}") from None
+
+
 class AwsKmsSigningBackend:
     """Signs with an AWS KMS asymmetric key (ECDSA_SHA_256).
 
@@ -280,13 +304,13 @@ class AwsKmsSigningBackend:
 
     def sign_digest(self, digest: bytes) -> bytes:
         """Sign *digest* via AWS KMS; return DER-encoded ECDSA signature."""
-        client = self._get_client()
-        resp = client.sign(
-            KeyId=self._key_id,
-            Message=digest,
-            MessageType="DIGEST",
-            SigningAlgorithm="ECDSA_SHA_256",
-        )
+        with _kms_errors(self):
+            resp = self._get_client().sign(
+                KeyId=self._key_id,
+                Message=digest,
+                MessageType="DIGEST",
+                SigningAlgorithm="ECDSA_SHA_256",
+            )
         return bytes(resp["Signature"])
 
     def get_cert_der(self) -> bytes:
@@ -452,12 +476,14 @@ class AwsKmsWrappingBackend:
 
     def wrap_key(self, plaintext_key: bytes) -> bytes:
         """Wrap *plaintext_key* via KMS ``Encrypt``; return the opaque ciphertext blob."""
-        resp = self._get_client().encrypt(KeyId=self._key_id, Plaintext=plaintext_key)
+        with _kms_errors(self):
+            resp = self._get_client().encrypt(KeyId=self._key_id, Plaintext=plaintext_key)
         return bytes(resp["CiphertextBlob"])
 
     def unwrap_key(self, wrapped_key: bytes) -> bytes:
         """Unwrap *wrapped_key* via KMS ``Decrypt``; return the plaintext key."""
-        resp = self._get_client().decrypt(KeyId=self._key_id, CiphertextBlob=wrapped_key)
+        with _kms_errors(self):
+            resp = self._get_client().decrypt(KeyId=self._key_id, CiphertextBlob=wrapped_key)
         return bytes(resp["Plaintext"])
 
     def kek_ref(self) -> str:
