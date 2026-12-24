@@ -6255,6 +6255,11 @@ purpose, legal basis or data-subject category, and this command takes only the c
 name and contact, so its entry is always `partial`: complete the rest in your register.
 `personal_data_categories` is also listed as missing when the capsule has no readable
 redaction manifest; an empty list then says nothing about personal data.
+`third_country_transfers` is always an empty list from this command and from
+`POST /api/compliance/export/ropa`: neither takes transfer details, a capsule does not establish
+where data was sent, stored or processed, and the field is not listed in `missing_fields`. The
+empty list is **not** a statement that no third-country transfer took place; fill it in from your
+own records (see [data residency](ops/data-residency.md#what-verifiable-eu-data-location-evidence-would-need)).
 
 **Seal check.** A capsule with no `.seal` exports as before, without the `dsse_envelope_signing`
 security measure. A valid `.seal` adds that measure; it means the bytes the seal names are

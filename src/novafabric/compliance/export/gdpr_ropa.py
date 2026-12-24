@@ -101,8 +101,12 @@ class GDPRRoPAExporter:
 
     Fields directly derivable from the capsule are populated automatically.
     Fields requiring operator configuration (controller name, DPO contact,
-    third-country transfer details) are populated from *operator_config* or
-    left as stubs with an explicit ``missing_fields`` marker.
+    purposes, legal basis, data-subject categories) are populated from
+    *operator_config* or left as stubs with an explicit ``missing_fields`` marker.
+
+    ``third_country_transfers`` comes from *operator_config* only and has no such
+    marker: an empty list means none were supplied, not that none happened. A
+    capsule does not establish where data was sent, stored or processed.
     """
 
     def __init__(self, operator_config: dict[str, Any] | None = None) -> None:
