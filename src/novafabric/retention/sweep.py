@@ -55,7 +55,7 @@ from novafabric.retention.models import (
     SweepOptions,
 )
 from novafabric.retention.windows import compute_due_at
-from novafabric.retention.worm_state import worm_hold
+from novafabric.retention.worm_state import names_another_run, worm_hold
 from novafabric.storage._retention import _read_policy_text
 
 log = logging.getLogger(__name__)
@@ -277,7 +277,7 @@ def _identity_error(data: Mapping[str, object], item_dir: Path) -> str | None:
     without a ``run_id`` is no mismatch, but any active WORM lock holds it.
     """
     raw = data.get("run_id")
-    if raw is None or str(raw) == item_dir.name:
+    if not names_another_run(raw, item_dir.name):
         return None
     shown = str(raw)[:120]
     return f"{IDENTITY_MISMATCH}: manifest run_id {shown!r} is not the directory {item_dir.name!r}"
