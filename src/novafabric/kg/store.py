@@ -272,6 +272,7 @@ def _open_database(kuzu: Any, db_path: Path, *, read_only: bool) -> Any:
     that opens for writing also rewrites the store, and fails with it if that
     checkpoint fails.
     """
+    str(db_path).encode("utf-8")  # kuzu reports a name it cannot take as a TypeError
     if read_only and db_path.is_file():
         try:
             return kuzu.Database(str(db_path), read_only=True)

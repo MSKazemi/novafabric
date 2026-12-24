@@ -61,7 +61,7 @@ def merkle_tree_cmd(
     from novafabric.trust.merkle_view import NodeType, VerifyState, build_proof_tree
 
     if not document.exists():
-        err_console.print(f"[red]Merkle document not found:[/red] {document}")
+        err_console.print(f"[red]Merkle document not found:[/red] {safe(document)}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text())

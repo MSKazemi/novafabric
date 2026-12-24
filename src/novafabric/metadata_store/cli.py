@@ -114,12 +114,12 @@ def migrate_to_postgres_cmd(
     require_local_path(source, "--source")
     require_local_path(report, "--report")
     if not source.exists():
-        console.print(f"[red]Error:[/red] source database not found: {source}")
+        console.print(f"[red]Error:[/red] source database not found: {escape(source)}")
         raise typer.Exit(code=2)
 
     console.print(
         f"[bold]MetadataStore migration[/bold] "
-        f"[cyan]{source}[/cyan] → [cyan]{_redact_dsn(target)}[/cyan]"
+        f"[cyan]{escape(source)}[/cyan] → [cyan]{_redact_dsn(target)}[/cyan]"
     )
 
     try:
@@ -437,7 +437,7 @@ def run_alembic_upgrade(
         if scrub:
             detail = detail.replace(scrub, "<dsn redacted>")
         return False, f"alembic exited {proc.returncode}: {detail[-500:]}"
-    return True, f"alembic upgrade {revision} complete (backend={backend})"
+    return True, f"alembic upgrade {escape(revision)} complete (backend={backend})"
 
 
 @metadata_db_app.command("upgrade")
@@ -490,7 +490,7 @@ def db_upgrade_cmd(
     backend = backend.lower()
     if backend not in ("sqlite", "postgres"):
         console.print(
-            f"[red]Error:[/red] unknown backend '{backend}'. "
+            f"[red]Error:[/red] unknown backend '{escape(backend)}'. "
             "Choose 'sqlite' or 'postgres'."
         )
         raise typer.Exit(code=2)
@@ -498,7 +498,7 @@ def db_upgrade_cmd(
     track = track.lower()
     if track not in ("metadata", "registry"):
         console.print(
-            f"[red]Error:[/red] unknown track '{track}'. "
+            f"[red]Error:[/red] unknown track '{escape(track)}'. "
             "Choose 'metadata' or 'registry'."
         )
         raise typer.Exit(code=2)
@@ -539,7 +539,7 @@ def db_upgrade_cmd(
         raise typer.Exit(code=2)
 
     console.print(
-        f"[bold]Running alembic upgrade {revision}[/bold] "
+        f"[bold]Running alembic upgrade {escape(revision)}[/bold] "
         f"(backend=[cyan]{backend}[/cyan])"
     )
     console.print(f"  config: [dim]{ini_path}[/dim]")
@@ -651,7 +651,7 @@ def _upgrade_registry_track(backend: str, revision: str) -> None:
         target_desc = str(db_path)
 
     console.print(
-        f"[bold]Running alembic upgrade {revision}[/bold] "
+        f"[bold]Running alembic upgrade {escape(revision)}[/bold] "
         f"(track=[cyan]registry[/cyan], backend=[cyan]{backend}[/cyan])"
     )
     console.print(f"  target: [dim]{target_desc}[/dim]")

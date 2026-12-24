@@ -379,6 +379,10 @@ def parse_timestamp(value: str, *, clause: str) -> datetime:
         raise QueryParseError(f"invalid {clause} timestamp: {value!r}") from exc
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
+    try:
+        parsed.astimezone(timezone.utc)
+    except OverflowError as exc:  # within a day of year 1 or of year 9999
+        raise QueryParseError(f"invalid {clause} timestamp: {value!r} is out of range") from exc
     return parsed
 
 

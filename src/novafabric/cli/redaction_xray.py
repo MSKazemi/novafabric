@@ -132,7 +132,7 @@ def redaction_xray_cmd(
 
     if report is None:
         if document is not None and not document.exists():
-            err_console.print(f"[red]X-Ray document not found:[/red] {document}")
+            err_console.print(f"[red]X-Ray document not found:[/red] {escape(document)}")
             raise typer.Exit(2)
         if document is not None:
             try:

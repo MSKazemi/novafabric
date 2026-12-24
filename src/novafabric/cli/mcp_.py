@@ -82,7 +82,7 @@ def scan_cmd(
     from novafabric.mcp_scanner.scanner import ManifestError, RiskScanner
 
     if not manifest.exists():
-        err_console.print(f"[red]File not found:[/red] {manifest}")
+        err_console.print(f"[red]File not found:[/red] {escape(manifest)}")
         raise typer.Exit(2)
 
     try:
@@ -157,7 +157,7 @@ def risk_report_cmd(
     from novafabric.mcp_scanner.scanner import ManifestError, RiskScanner
 
     if not manifest.exists():
-        err_console.print(f"[red]File not found:[/red] {manifest}")
+        err_console.print(f"[red]File not found:[/red] {escape(manifest)}")
         raise typer.Exit(2)
 
     try:

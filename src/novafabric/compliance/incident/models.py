@@ -84,7 +84,10 @@ def new_incident_id() -> str:
 def _require_utc(value: datetime, field_name: str) -> datetime:
     if value.tzinfo is None:
         raise ValueError(f"{field_name} must be timezone-aware (UTC)")
-    return value.astimezone(timezone.utc)
+    try:
+        return value.astimezone(timezone.utc)
+    except OverflowError:  # within a day of year 1 or of year 9999
+        raise ValueError(f"{field_name} cannot be converted to UTC: out of range") from None
 
 
 class Incident(BaseModel):

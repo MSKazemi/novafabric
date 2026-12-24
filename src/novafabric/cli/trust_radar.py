@@ -136,7 +136,7 @@ def trust_radar_cmd(
         raise typer.Exit(2)
 
     if not verification.exists():
-        err_console.print(f"[red]Verification file not found:[/red] {verification}")
+        err_console.print(f"[red]Verification file not found:[/red] {escape(verification)}")
         raise typer.Exit(2)
     try:
         flags = json.loads(verification.read_text())

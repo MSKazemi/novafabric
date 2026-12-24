@@ -125,6 +125,9 @@ class ProtectionChangeNotFoundError(LabelError):
     """No protection change matches the requested ``change_id``."""
 
 
+#: The largest count an SQLite ``INTEGER`` column holds.
+_MAX_APPROVALS = 2**63 - 1
+
 _PROTECTED_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS asset_label_protection (
     event_id           TEXT PRIMARY KEY,
@@ -461,6 +464,8 @@ def protect_label(
         )
     if required_approvals < 1:
         raise ValueError("required_approvals must be >= 1")
+    if required_approvals > _MAX_APPROVALS:
+        raise ValueError(f"required_approvals must be at most {_MAX_APPROVALS}")
     conn = _open(db_path)
     try:
         _lock_for_write(conn)
@@ -704,6 +709,8 @@ def propose_protection_change(
     validate_label_name(label)
     if required_approvals < 1:
         raise ValueError("required_approvals must be >= 1")
+    if required_approvals > _MAX_APPROVALS:
+        raise ValueError(f"required_approvals must be at most {_MAX_APPROVALS}")
     trust = trust_list or load_signer_trust_list()
     conn = _open(db_path)
     try:
