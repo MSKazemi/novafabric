@@ -724,6 +724,11 @@ def _why_incomplete(report: DiffReport) -> str:
             f"{len(report.assets_not_comparable)} recorded asset(s) have an unresolved "
             "version, so the runs cannot be shown to agree (exit 2)."
         )
+    if report.withheld_not_compared:
+        return (
+            f"content was withheld ({', '.join(report.withheld_not_compared)}), so the runs "
+            "cannot be shown to agree (exit 2)."
+        )
     return (
         f"the content of {report.content_not_comparable_count} call(s) is held as keyed "
         "digests that cannot be compared (a digest from another installation, or no "

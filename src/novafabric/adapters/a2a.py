@@ -38,7 +38,8 @@ from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._lines import split_lines
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.capture import _tool_codec as codec
-from novafabric.capture._content_policy import allows_unkeyed_digests
+from novafabric.capture._content_policy import allows_unkeyed_digests, withholds_content
+from novafabric.capture._content_projection import WITHHELD_TEXT
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.hooks._lifecycle import finaliser_safe
@@ -129,14 +130,12 @@ def _content(writer: Any, key: str, value: Any) -> dict[str, Any]:
 
     At a payload level ``{key: value}``. Below it ``{key}_digest``, taken as the tool
     records take theirs (over the secret-redacted value; none over the size cap).
-    ``key`` itself is then absent, so a digest cannot be read as the content. The digest
-    is unkeyed, so a run under a content policy gets neither.
+    ``key`` itself is then absent, so a digest cannot be read as the content. A run under
+    a content policy gets the value at every level: the writer stores what it allows.
     """
     plain = _jsonable(value)
-    if _payloads_enabled(writer):
+    if _payloads_enabled(writer) or not allows_unkeyed_digests(writer):
         return {key: plain}
-    if not allows_unkeyed_digests(writer):
-        return {}
     digest = codec.encode_result(plain, keep_value=False).digest
     return {f"{key}_digest": digest} if digest else {}
 
@@ -354,7 +353,7 @@ class NovaA2AInterceptor:
             writer.append_jsonl(_TASKS_FILE, {
                 "direction": "request", "method": args.method,
                 "agent": agent_name, **_content(writer, "input", args.input),
-            })
+            }, content=("input",))
         except Exception as exc:  # noqa: BLE001 — fail-open (I-3)
             from novafabric.capture.hooks import uninstall_all
             from novafabric.capture.hooks._fail_open import note_capture_failure
@@ -427,9 +426,9 @@ class NovaA2AInterceptor:
             }
             # Without the result a reader could not tell how the task stood.
             state = _task_state(args.result)
-            if state and "result" not in entry:
+            if state and ("result" not in entry or withholds_content(call.writer)):
                 entry["state"] = state
-            call.writer.append_jsonl(_TASKS_FILE, entry)
+            call.writer.append_jsonl(_TASKS_FILE, entry, content=("result",))
 
         call.steps.do("a2a-tasks", _append_task_response)
         if not _is_final(args.method, args.result):
@@ -468,7 +467,9 @@ class NovaA2AInterceptor:
             return
         # The message can quote payloads, so only a payload level keeps it.
         message = "(not recorded at this capture level)"
-        if _payloads_enabled(call.writer):
+        if withholds_content(call.writer):
+            message = WITHHELD_TEXT
+        elif _payloads_enabled(call.writer):
             try:
                 message = str(exc)
             except Exception:  # noqa: BLE001 — must not replace the caller's exception

@@ -292,6 +292,10 @@ with an unservable model call keeps the `ModelSurfaceNotServable` refusal above,
 also says the content was withheld and that nothing ran live. A call made inside a
 tool call that replay serves is never made, so it refuses nothing.
 
+The same policy applies to A2A task entries, Bedrock AgentCore traces and the run's error
+message. Replay serves none of them, so they refuse nothing. `nova diff` names what was withheld,
+unless equal keyed digests show that it is the same, and `--assert-no-regressions` then exits `2`.
+
 ## Replayability at capture time (experimental)
 
 Every capsule written through the shared finalization path — `nova capture`, the

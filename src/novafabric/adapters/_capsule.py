@@ -39,6 +39,8 @@ from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._lines import split_lines
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.adapters._context import leave as leave  # re-exported for the adapters on this core
+from novafabric.capture._content_policy import withholds_content
+from novafabric.capture._content_projection import WITHHELD_TEXT
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.hooks._lifecycle import finaliser_safe
@@ -113,11 +115,14 @@ class AdapterCapture:
         """Record *exc* as the run's failure. Never swallows it.
 
         The message can quote prompts or tool data, so it is kept only at a
-        payload capture level; below that the type alone says what failed.
+        payload capture level, and never under a content policy that withholds
+        content; the type alone then says what failed.
         """
         self.exit_code = 1
         message = "(not recorded at this capture level)"
-        if run_settings(self.writer).level in PAYLOAD_LEVELS:
+        if withholds_content(self.writer):
+            message = WITHHELD_TEXT
+        elif run_settings(self.writer).level in PAYLOAD_LEVELS:
             try:
                 message = str(exc)
             except Exception:  # noqa: BLE001 -- must not replace the caller's exception

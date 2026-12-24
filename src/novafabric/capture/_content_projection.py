@@ -1,7 +1,9 @@
 """Project a model-call record through a run's content policy (internal, experimental).
 
 This module projects model-call records (``model-calls.jsonl``); tool-call records
-are projected by :mod:`novafabric.capture._tool_content_projection`.
+are projected by :mod:`novafabric.capture._tool_content_projection`. An adapter's own
+stream (``a2a-tasks.jsonl``, ``bedrock-traces.jsonl``) has no schema here, so the adapter
+names the fields that hold content and :func:`apply_stream_content_policy` projects them.
 
 :func:`apply_content_policy` is called by
 :meth:`~novafabric.capture.capsule.CapsuleWriter.append_model_call` before
@@ -66,7 +68,7 @@ Pure functions over the record: no IO, no logging.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Any, Final
 from urllib.parse import urlsplit, urlunsplit
 
@@ -85,12 +87,14 @@ __all__ = [
     "MESSAGE_DOMAIN",
     "PROJECTION_VERSION",
     "REASON_PROJECTION_FAILED",
+    "STREAM_DOMAIN",
     "STRUCTURAL_EXTENSIONS",
     "TOOL_ARGUMENTS_DOMAIN",
     "WITHHELD_DOMAIN",
     "WITHHELD_TEXT",
     "ContentProjectionError",
     "apply_content_policy",
+    "apply_stream_content_policy",
 ]
 
 #: Version of the block, its commitment domains and its canonical encoding.
@@ -102,6 +106,8 @@ CHOICE_DOMAIN: Final[str] = "native.model_call.choice.v1"
 TOOL_ARGUMENTS_DOMAIN: Final[str] = "native.model_call.tool_call.arguments.v1"
 #: Commitment over every other withheld field: a mapping of field name to its value.
 WITHHELD_DOMAIN: Final[str] = "native.model_call.withheld.v1"
+#: A content field of an adapter's own stream, committed as ``{"field", "value"}``.
+STREAM_DOMAIN: Final[str] = "native.adapter_stream.content.v1"
 
 #: Value written in place of a required text field whose content is withheld.
 WITHHELD_TEXT: Final[str] = "(withheld)"
@@ -512,3 +518,47 @@ def apply_content_policy(
         except Exception:  # noqa: BLE001
             raise ContentProjectionError("a model-call record could not be projected") from None
     return projected, (None if policy.has_key else policy.key_unavailable)
+
+
+def apply_stream_content_policy(
+    entry: dict[str, Any], content: Collection[str], policy: RunContentPolicy
+) -> tuple[dict[str, Any], str | None]:
+    """The entry of an adapter's own stream to store under *policy*, and why its content
+    was omitted (if it was), as :func:`apply_content_policy`.
+
+    *content* names the fields of *entry* that hold content. Withheld, they are absent
+    and named in the block's ``withheld``, each with a ``<field>_digest`` when the run has
+    a key. Any other field is kept as the adapter wrote it, unless it is a long string.
+    """
+    if policy.is_legacy:
+        return entry, None
+    long = {k for k, v in entry.items() if isinstance(v, str) and len(v) > MAX_NAME_CHARS}
+    fields = [name for name in entry if name in content or name in long]
+    kept = {name: value for name, value in entry.items() if name not in fields}
+    block: dict[str, Any] = {
+        "version": PROJECTION_VERSION,
+        "retention": policy.retention.value,
+        "content_stored": False,
+        "alg": "hmac-sha256",
+        "key_id": None,
+        "withheld": _bounded_names(fields),
+    }
+    try:
+        commit = _committer(policy)
+        digests = {} if commit is None else {
+            f"{name}_digest": commit({"field": name, "value": entry[name]}, STREAM_DOMAIN)
+            for name in fields
+        }
+    except Exception:  # noqa: BLE001 -- fail closed: nothing of the entry's content is kept
+        block["omitted"] = REASON_PROJECTION_FAILED
+        return _with_block(kept, block), REASON_PROJECTION_FAILED
+    if commit is None:
+        reason = policy.key_unavailable or REASON_PROJECTION_FAILED
+        block["omitted"] = reason
+        return _with_block(kept, block), reason
+    block.update(digests, key_id=policy.key_id)
+    if policy.retention is ContentRetention.FULL:
+        del block["withheld"]
+        block["content_stored"] = True
+        return _with_block(entry, block), None
+    return _with_block(kept, block), None

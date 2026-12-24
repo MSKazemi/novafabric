@@ -22,7 +22,8 @@ NO_DIFF_INCOMPLETE = (
 
 
 def content_not_comparable_messages(report: DiffReport) -> list[str]:
-    """One sentence per paired call whose keyed content digests were not compared."""
+    """One sentence per paired call whose keyed content digests were not compared, and
+    per stream or message a content policy withheld."""
     messages: list[str] = []
     for p in report.model_call_pairs:
         if p.get("content_not_comparable"):
@@ -36,6 +37,10 @@ def content_not_comparable_messages(report: DiffReport) -> list[str]:
                 f"tool call {_shown(p.get('tool_name', '?'))}: content not "
                 f"comparable ({_shown(p['content_not_comparable'])})"
             )
+    messages.extend(
+        f"{name}: content withheld, not comparable ({reason})"
+        for name, reason in report.withheld_not_compared.items()
+    )
     return messages
 
 
@@ -48,7 +53,12 @@ def _no_diff_verdict(report: DiffReport) -> str:
             "No differences found in what was captured; a capture did not finish, "
             "so the comparison is incomplete."
         )
-    count = report.content_not_comparable_count
+    count = report.content_not_comparable_count - len(report.withheld_not_compared)
+    if report.withheld_not_compared:
+        return (
+            "No differences found in what could be compared; content was withheld from a "
+            "capsule and is not comparable."
+        )
     if count:
         return (
             "No differences found in what could be compared; the content of "
