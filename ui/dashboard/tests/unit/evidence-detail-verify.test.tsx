@@ -117,12 +117,12 @@ describe('EvidenceDetail verify', () => {
     } as Awaited<ReturnType<typeof api.listEvidence>>);
     vi.spyOn(api, 'getEvidenceDetail').mockResolvedValue(DETAIL);
     render(<EvidenceTab />);
-    const row = await screen.findByRole('button', { name: 'Show details for run r1' });
+    const row = await screen.findByRole('button', { name: 'r1: show details for run r1' });
     row.focus();
     fireEvent.click(row);
     const back = await screen.findByRole('button', { name: /Bundles/ });
     await waitFor(() => expect(document.activeElement).toBe(back));
     fireEvent.click(back);
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Show details for run r1' })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'r1: show details for run r1' })));
   });
 });

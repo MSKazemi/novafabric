@@ -2,7 +2,7 @@
  * What the pictures and axe of the dashboard audit showed, as far as it can
  * be checked without layout. The layout half is in tests/e2e/dashboard-a11y.spec.ts.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act, render, screen, within } from '@testing-library/react';
 import DataTable, { type Column } from '@/components/ui/DataTable';
 import EvidenceList from '@/components/evidence/EvidenceList';
@@ -37,6 +37,12 @@ describe('DataTable on a small screen', () => {
   });
 
   it('gives the actions header the width of the actions, so the other headers keep their place', () => {
+    // jsdom has no layout, and the virtual list draws no row in a box without a size.
+    const sizes = [
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400),
+      vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800),
+    ];
+    onTestFinished(() => sizes.forEach((size) => size.mockRestore()));
     render(
       <DataTable columns={plain} rows={rows} rowKey={(r) => r.id}
         rowActions={() => <button type="button">Open</button>} rowActionsClassName="w-60" />,
