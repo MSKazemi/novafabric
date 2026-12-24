@@ -23,9 +23,10 @@ MAX_TOTAL_EXTENDED_HEADER_BYTES = 16 * 1024 * 1024
 MAX_TOTAL_GLOBAL_HEADER_BYTES = 1024 * 1024
 
 #: For an archive that may honestly hold any number of entries, the total grows with the
-#: file. Such an entry compresses to tens of bytes (its digest and time differ from the
-#: next one's), and its headers hold a path and a time, so this is far above a real one.
-HEADER_BYTES_PER_ARCHIVE_BYTE = 32
+#: file. The headers of an entry hold its path and a time. A set of equal files whose paths
+#: are 3,600 bytes long, near the limit of the system, has 54 of these bytes for each of
+#: its own; a usual set has far fewer.
+HEADER_BYTES_PER_ARCHIVE_BYTE = 128
 
 #: Extended headers in a row, in front of one entry. An honest entry has four at most.
 #: ``tarfile`` parses each one's successor recursively, so some hundred of them raise

@@ -112,6 +112,54 @@ def test_the_total_grows_with_the_archive(tmp_path: Path, monkeypatch: pytest.Mo
             tar.getmembers()
 
 
+def test_the_total_is_exactly_the_ratio(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_bounded_tar, "MAX_TOTAL_EXTENDED_HEADER_BYTES", 0)
+    ratio = _bounded_tar.HEADER_BYTES_PER_ARCHIVE_BYTE
+    # The body of the header is one record, "<length> comment=<text>\n": its length is
+    # chosen so that the total is what an archive of ten bytes may hold.
+    total = 10 * ratio
+    entry = _pax("x", "c" * (total - len(f"{total} comment=\n")))
+    path = _set(tmp_path, entry)
+
+    def read(archive_bytes: int) -> None:
+        tarinfo = _bounded_tar.bounded_tarinfo(archive_bytes=archive_bytes)
+        with tarfile.open(path, "r:gz", tarinfo=tarinfo) as tar:
+            assert len(tar.getmembers()) == 1
+
+    read(10)
+    with pytest.raises(tarfile.TarError, match=f"together exceed {9 * ratio} bytes"):
+        read(9)
+
+
+def test_a_set_of_equal_files_with_very_long_paths_is_restorable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The paths repeat and compress well, so the headers are large for the size of the file."""
+    # Else a set this small is below the limit whatever its headers hold.
+    monkeypatch.setattr(_bounded_tar, "MAX_TOTAL_EXTENDED_HEADER_BYTES", 0)
+    home = tmp_path / "home"
+    outputs = home / "capsules" / "run-1" / "outputs"
+    for letter in "abcdefghij":
+        outputs = outputs / (letter * 240)
+    outputs.mkdir(parents=True)
+    for i in range(1000):
+        (outputs / f"{i}.txt").write_text("same")
+    conn = sqlite3.connect(home / "registry.db")
+    conn.executescript("CREATE TABLE schema_version (version INTEGER PRIMARY KEY);")
+    conn.close()
+    archive = create_backup(
+        tmp_path / "set.tar.gz", home=home, audit_log_path=tmp_path / "none.jsonl"
+    ).archive_path
+
+    with open_set(archive) as tar:
+        paths = sum(len(info.name) for info in tar.getmembers())
+    assert paths > 32 * archive.stat().st_size, "the set no longer shows why the ratio is high"
+    assert verify_backup(archive).ok is True
+    target = tmp_path / "restored"
+    restore_backup(archive, home=target, audit_log_path=tmp_path / "audit" / "audit.jsonl")
+    assert len(list((target / outputs.relative_to(home)).iterdir())) == 1000
+
+
 def test_a_real_set_with_long_names_still_verifies(tmp_path: Path) -> None:
     home = tmp_path / "home"
     outputs = home / "capsules" / "run-1" / "outputs" / ("d" * 120)
