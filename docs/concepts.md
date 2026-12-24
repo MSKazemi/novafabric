@@ -805,7 +805,9 @@ Inside the re-spawned process:
 - **Every other tool runs live**: HTTP requests, shell commands, file writes,
   other framework-native tools, undeclared functions and other providers' SDKs are not
   intercepted. The
-  result reports them as `tool_calls_not_interceptable`, and the outbound
+  result reports recorded ones as `tool_calls_not_interceptable`; one that a served model reply
+  asked for and the capsule does not hold is named in `tool_calls_undeclared`, and the replay is then
+  never `faithful` (experimental). It reports the outbound
   IPv4/IPv6 `connect` attempts the replayed process made on Python sockets as `network_connections_live`
   (observed, not blocked). A strict replay fails when one of them goes past
   loopback (divergence `unserved_network`; works today, new in v0.109.0) — after the
