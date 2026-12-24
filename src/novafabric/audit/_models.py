@@ -16,6 +16,7 @@ class AuditEventType(str, enum.Enum):
     HOLD_CREATE = "hold.create"
     HOLD_RELEASE = "hold.release"
     CAPSULE_DELETE = "capsule.delete"
+    CAPSULE_REWRITE = "capsule.rewrite"  # a CLI command changed files of a stored capsule in place
     EVIDENCE_EXPORT = "evidence.export"
     ROLLBACK = "rollback"
     UNREGISTER = "unregister"

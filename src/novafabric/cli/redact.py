@@ -327,6 +327,10 @@ SEALED_REFUSAL = (
 )
 
 
+#: File names in one audit entry; ``redacted_files_count`` always has the full number.
+_MAX_FILES_IN_ENTRY = 20
+
+
 def _warn(message: str) -> None:
     console.print(f"[yellow]warning[/yellow]: {escape(message)}", soft_wrap=True)
 
@@ -374,6 +378,28 @@ def _refuse_when_held(capsule_dir: Path) -> None:
             f"[red]✗[/red] {escape(str(exc))} Nothing was changed.", soft_wrap=True
         )
         raise typer.Exit(code=2) from None
+
+
+@contextmanager
+def _recorded(capsule_dir: Path) -> Iterator[dict[str, Any]]:
+    """Write one chained audit entry for the change made in the block; exit 1 if it cannot."""
+    from novafabric.audit._rewrite import (  # noqa: PLC0415
+        RewriteNotRecordableError,
+        RewriteUnrecordedError,
+        recorded_rewrite,
+    )
+
+    try:
+        with recorded_rewrite(capsule_dir, command="nova redact", actor="cli-user") as details:
+            yield details
+    except RewriteNotRecordableError as exc:
+        err_console.print(
+            f"[red]✗[/red] nothing was changed: {escape(str(exc))}", soft_wrap=True
+        )
+        raise typer.Exit(code=1) from None
+    except RewriteUnrecordedError as exc:
+        typer.echo(f"Error: {exc}", err=True)  # plain: the record is JSON
+        raise typer.Exit(code=1) from None
 
 
 def _finish_unseal(capsule_dir: Path) -> None:
@@ -575,6 +601,7 @@ def redact_cmd(
             )
             raise typer.Exit(code=1)
         proof = _read_proof(proof_path)
+        skips_before = list(proof.get("unsafe_skips", []))
         if clear_unsafe_skips:
             proof["unsafe_skips"] = []
         if mark_unsafe_skip:
@@ -598,12 +625,16 @@ def redact_cmd(
                     "decided_at": now,
                 })
         proof = recompute_chain_hash(proof)
-        if sealed:
-            assert rationale is not None  # guarded above
-            _unseal(capsule_dir, rationale)
-        else:
-            _finish_unseal(capsule_dir)
-        _write_proof(proof_path, proof)
+        with _recorded(capsule_dir) as entry:
+            entry["cleared_unsafe_skips"] = clear_unsafe_skips
+            entry["replaced_unsafe_skips"] = len(skips_before) if clear_unsafe_skips else 0
+            entry["marked_unsafe_skips"] = len(mark_unsafe_skip)
+            if sealed:
+                assert rationale is not None  # guarded above
+                entry["seal_moved_to"] = _unseal(capsule_dir, rationale).seal_moved_to
+            else:
+                _finish_unseal(capsule_dir)
+            _write_proof(proof_path, proof)
         console.print(
             f"[green]✓[/green] proof updated: {proof_path.name} "
             f"(unsafe_skips={len(proof.get('unsafe_skips', []))})"
@@ -613,28 +644,37 @@ def redact_cmd(
     # Re-scan path: run scanner with optional overrides; carry over unsafe_skips.
     run_id = _run_id_for_capsule(capsule_dir)
     prior_unsafe_skips: list[dict[str, Any]] = []
+    prior_proof_id = None
     if os.path.lexists(proof_path) and not clear_unsafe_skips:
         prior = _read_proof(proof_path)
         prior_unsafe_skips = list(prior.get("unsafe_skips", []))
+        prior_proof_id = str(prior.get("proof_id"))[:64]  # from the capsule: bounded
 
-    if sealed:
-        assert rationale is not None  # guarded above
-        _unseal(capsule_dir, rationale)
-    else:
-        _finish_unseal(capsule_dir)
+    with _recorded(capsule_dir) as entry:
+        entry["replaced_proof_id"] = prior_proof_id
+        entry["cleared_unsafe_skips"] = clear_unsafe_skips
+        if sealed:
+            assert rationale is not None  # guarded above
+            entry["seal_moved_to"] = _unseal(capsule_dir, rationale).seal_moved_to
+        else:
+            _finish_unseal(capsule_dir)
 
-    scanner = SecretScannerV0(
-        capsule_dir=capsule_dir,
-        run_id=run_id,
-        strategy_overrides=overrides or None,
-    )
-    proof = scanner.scan_and_redact()
+        scanner = SecretScannerV0(
+            capsule_dir=capsule_dir,
+            run_id=run_id,
+            strategy_overrides=overrides or None,
+        )
+        proof = scanner.scan_and_redact()
 
-    if prior_unsafe_skips:
-        proof["unsafe_skips"] = prior_unsafe_skips
+        if prior_unsafe_skips:
+            proof["unsafe_skips"] = prior_unsafe_skips
 
-    proof = recompute_chain_hash(proof)
-    _write_proof(proof_path, proof)
+        proof = recompute_chain_hash(proof)
+        redacted = sorted({str(f["target_ref"]) for f in proof["findings"]})
+        entry["findings"] = len(proof["findings"])
+        entry["redacted_files"] = redacted[:_MAX_FILES_IN_ENTRY]
+        entry["redacted_files_count"] = len(redacted)
+        _write_proof(proof_path, proof)
     total = proof["findings_count"]["total"]
     skip_count = len(proof.get("unsafe_skips", []))
     console.print(

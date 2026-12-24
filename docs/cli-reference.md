@@ -4512,6 +4512,12 @@ it follows the same limits as `nova capsule delete`: while a legal hold is activ
 WORM lock is on the run, or one of the two cannot be read, it exits `2` and changes nothing. No flag
 overrides this, `--force-unseal` included. The retention window does not apply, because the capsule stays.
 
+**Audit entry** (experimental). Every change appends one `capsule.rewrite` entry to the hash-chained
+audit log: the capsule, the number of findings, the files that were redacted (the first 20 names and
+the count), the id of the proof that was replaced, and where a removed seal was moved. `completed` is
+`false` when the command stopped part way. When the log cannot take the entry, nothing is changed
+(exit `1`). When the log fails after the change, the record is printed (exit `1`): keep it.
+
 `--mark-unsafe-skip` cannot be combined with `--strategy-override` or `--review` (exit `1`,
 nothing changed): a re-scan issues new `finding_id`s.
 
@@ -4520,7 +4526,7 @@ seal holds a copy of the manifest as it was sealed; `nova redact` does not resca
 
 `unsafe_skips` block `nova export-evidence` unless `--allow-unsafe-skips` is passed.
 
-Exit codes: `0` (proof written), `1` (missing proof, unknown `finding_id`, or missing `--rationale`, also with `--force-unseal`),
+Exit codes: `0` (proof written), `1` (missing proof, unknown `finding_id`, missing `--rationale`, also with `--force-unseal`, or an audit log that did not take the entry),
 `2` (usage error, a legal hold or WORM lock, a sealed capsule without `--force-unseal`, one whose seal cannot be removed, a failure after the seal was removed, an unknown rule id or strategy, or an existing `redaction-proof.json` that is not a regular file holding a proof
 with a findings list; nothing is changed).
 

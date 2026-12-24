@@ -130,6 +130,8 @@ OCSF_CLASS_MAP: Final[dict[str, tuple[int, str, int]]] = {
     "hold.create": (_API_ACTIVITY, "API Activity", 1),  # Create
     "hold.release": (_API_ACTIVITY, "API Activity", _ACTIVITY_OTHER),
     "capsule.delete": (_API_ACTIVITY, "API Activity", 4),  # Delete
+    # `nova redact` and other in-place changes of a stored capsule.
+    "capsule.rewrite": (_API_ACTIVITY, "API Activity", 3),  # Update
     # ADR-0206 P2: governed metadata-index run deletion (index-only) and its refusal.
     "run.index_delete": (_API_ACTIVITY, "API Activity", 4),  # Delete
     "run.index_delete_refused": (_API_ACTIVITY, "API Activity", _ACTIVITY_OTHER),
