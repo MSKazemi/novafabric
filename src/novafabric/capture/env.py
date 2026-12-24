@@ -107,8 +107,9 @@ def _read_installed_packages() -> list[dict[str, Any]]:
     pkgs: list[dict[str, Any]] = []
     try:
         for dist in importlib.metadata.distributions():
-            name = dist.metadata.get("Name", "")
-            version = dist.metadata.get("Version", "")
+            metadata = dist.metadata  # each read of it parses the whole file
+            name = metadata.get("Name", "")
+            version = metadata.get("Version", "")
             if name:
                 pkgs.append({
                     "name": name, "version": version or "unknown", "source": "pypi",
