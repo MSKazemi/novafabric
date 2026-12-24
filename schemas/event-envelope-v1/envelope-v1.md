@@ -35,9 +35,30 @@ All fields listed are top-level properties of the `EventEnvelope` JSON object. R
 | `started_at` | ISO 8601 date-time string | Yes | Event start time with timezone offset, millisecond precision. Best-effort; do not use for strict ordering — use `event_id` (ULID) for monotonic ordering within a node. |
 | `emitter_node_id` | string or `null` | No | Hostname or node identifier of the emitting process. `null` when unavailable (e.g., local mode). |
 | `payload` | object or `null` | No | Event-type-specific payload. Schema is defined per `event_type`, not in this envelope schema. Consumers must tolerate unknown keys. |
-| `payload_hash` | `"sha256:<64 hex chars>"` or `null` | No | SHA-256 of the canonical serialized payload bytes, in `sha256:<hex>` form. Attached by the collector before forwarding; `null` if not yet hashed. |
+| `payload_hash` | `"sha256:<64 hex chars>"` or `null` | No | SHA-256 of the payload in the form that section 2.1 gives, as `sha256:<hex>`. `null` if not hashed. |
 | `nova.batch.signature` | 88-char base64 string or `null` | No | Base64-encoded Ed25519 detached signature over the batch, attached by the NovaSeal Batch Processor. `null` before signing. |
 | `nova.batch.signing_key_id` | UUID string or `null` | No | UUID identifying the NovaSeal signing key used to produce `nova.batch.signature`. `null` before signing. |
+
+### 2.1 What `payload_hash` covers
+
+The hash is over the payload's **value**, not over the bytes of the envelope that carried it. It is the
+SHA-256 of the payload written as JSON with the keys of every object sorted by code point, no
+whitespace, and every non-ASCII character as a `\uXXXX` escape. In Python:
+
+```python
+form = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+payload_hash = "sha256:" + hashlib.sha256(form).hexdigest()
+```
+
+Every hash in the reference corpus is made this way.
+
+To verify, parse the payload, write it in this form, and hash that. Do not hash the bytes received: a
+writer may change them without changing the value. The Go encoder drops whitespace and writes `<`, `>`,
+`&`, U+2028 and U+2029 as escapes. Integers keep all their digits. Floating-point numbers are written as
+Python writes them (`1e3` as `1000.0`), so a verifier in another language has to do the same.
+
+**Status:** the format is defined, but no NovaFabric component computes or checks the hash today. The
+Python event writers send `null`, and the Go collector passes on a hash it receives.
 
 ---
 

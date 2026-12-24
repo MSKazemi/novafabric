@@ -107,8 +107,11 @@ type EventEnvelope struct {
 	// because the schema makes it an object: a []byte is a base64 string in JSON.
 	Payload json.RawMessage `json:"payload,omitempty"`
 
-	// PayloadHash is the SHA-256 of the serialized payload bytes in
-	// "sha256:<hex>" form, or empty if absent.
+	// PayloadHash is "sha256:<hex>" over the payload's value, or empty if absent. It is
+	// not the hash of the Payload bytes, which differ between writers (Marshal drops
+	// whitespace and escapes <, > and &). The hashed form has sorted keys and no
+	// whitespace: "payload_hash" in schemas/event-envelope-v1/envelope-v1.md. This
+	// package copies the hash; it neither computes nor checks it.
 	PayloadHash string `json:"payload_hash,omitempty"`
 
 	// EmitterNodeID is the hostname or node identifier of the emitting node.
