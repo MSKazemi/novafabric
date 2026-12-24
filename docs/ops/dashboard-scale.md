@@ -46,6 +46,9 @@ NOVA_DASHBOARD_SCALE=1 uv run pytest tests/bench/test_dashboard_scale_gate.py -v
 # runs it nightly (03:00 UTC) and on workflow_dispatch.
 ```
 
+Every run ends with a "p95 against its limit" section: each measured p95, its limit, and the
+share of the limit it used, for passing gates too.
+
 The seeder (`seed_runs_cache`, `seed_audit_log` in the test module) is
 importable for ad-hoc experiments — e.g. seeding a scratch registry to eyeball
 dashboard behavior at 100K runs:
