@@ -178,6 +178,10 @@ class PostgresMetadataStore(MetadataStore):
             min_size=min_size,
             max_size=max_size,
             kwargs={"autocommit": False, "row_factory": psycopg.rows.dict_row},
+            # A connection the server closed while idle (a restart, a failover) is
+            # replaced here, before the request has sent anything, so this is safe for
+            # writes too. Nothing is retried once the request's transaction has begun.
+            check=ConnectionPool.check_connection,
             open=True,
         )
         return cls(dsn, pool=pool, statement_timeout_ms=statement_timeout_ms)
