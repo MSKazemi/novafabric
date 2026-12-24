@@ -4,8 +4,8 @@ An opt-in decorator that writes one Run Capsule for each execution of a Ray task
 Ray is not a NovaFabric dependency; install it yourself (`pip install "ray>=2.61"`).
 
 **Tested with Ray 2.61.0** on Python 3.12, one local node: tasks, nested tasks, retries, a worker
-crash, and plain, `async def` and inherited actor methods. No other Ray version was tested. In
-NovaFabric 0.123.0 and earlier, passing `nova_context` to an **actor method** fails with a
+crash, actor restarts, reused workers, and plain, `async def` and inherited actor methods. No other Ray version was tested. In
+NovaFabric 0.122.0 and earlier, passing `nova_context` to an **actor method** fails with a
 `TypeError`; tasks are not affected.
 
 ```python
@@ -95,9 +95,6 @@ after another:
   happened.
 - A call gets its context only from its own `nova_context`, not from an earlier or overlapping
   call in the same worker.
-
-Live tests for these cases exist but have not been run against Ray yet, so they are not part of
-the tested list at the top of this page.
 
 ## Grouping attempts (experimental)
 
