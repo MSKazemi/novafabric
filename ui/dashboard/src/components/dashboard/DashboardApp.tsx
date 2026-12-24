@@ -403,8 +403,8 @@ function DashboardInner() {
 
   // #255 — open a view of the shared investigation context (selected run + event).
   // Run search must select the exact entity, not only navigate to the Runs tab.
-  // Keep the existing replaceState semantics of run selection (ADR-0232 D2), unless
-  // the caller asks for a history entry so that Back returns to where it was (#276).
+  // It replaces the current entry, as a tab switch does (ADR-0232 D2), unless the
+  // caller asks for a history entry so that Back returns to where it was (#276).
   const handleOpenInvestigation = useCallback((
     target: InvestigationTarget, ctx: InvestigationLinkContext, opts?: { newEntry?: boolean },
   ) => {
@@ -425,7 +425,12 @@ function DashboardInner() {
     }
   }, [handleTabChange, flash]);
   const handleOpenRun = useCallback(
-    (runId: string) => handleOpenInvestigation('run', { runId }),
+    (runId: string) => {
+      // Another run is a history entry, as it is from the list; the open one again is not.
+      const p = new URLSearchParams(window.location.search);
+      const open = p.get('tab') === 'runs' && p.get('run') === runId;
+      handleOpenInvestigation('run', { runId }, { newEntry: !open });
+    },
     [handleOpenInvestigation],
   );
   // #276: an evidence link in an alert's triage panel, or in a comparison, is a journey

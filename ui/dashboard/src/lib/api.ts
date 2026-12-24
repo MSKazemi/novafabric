@@ -286,6 +286,9 @@ export interface FullCapsule {
   findings?: Array<{ code: string; message: string }>;
   /** #273: true when the capture stopped before its final manifest (as on RunSummary). */
   capture_incomplete?: boolean;
+  /** Sent for a read with `limit`/`offset` (ADR-0339): how many records each list has in
+   *  all. Absent from a whole read, and from a server that does not page: all is here. */
+  page?: { offset: number; limit: number | null; totals: Record<string, number> };
 }
 
 export interface AssetSummary {
@@ -1988,7 +1991,9 @@ export const api = {
     return request<RunSearchPage>('/api/runs/search', params);
   },
 
-  getRun: (run_id: string) => request<FullCapsule>(`/api/runs/${encodeURIComponent(run_id)}`),
+  /** The run and its records; with `page`, that slice of every record list. */
+  getRun: (run_id: string, page?: { limit: number; offset: number }) =>
+    request<FullCapsule>(`/api/runs/${encodeURIComponent(run_id)}`, { ...page }),
   /** The run record with a one-line record page: the manifest is whole, however long the run. */
   getRunManifest: (run_id: string) =>
     request<FullCapsule & { findings?: Array<{ code: string; message: string }> }>(

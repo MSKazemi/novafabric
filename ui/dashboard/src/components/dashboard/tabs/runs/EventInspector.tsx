@@ -26,12 +26,14 @@ import StatusPill from '../../../ui/primitives/StatusPill';
 import Button from '../../../ui/primitives/Button';
 import EmptyState from '../../../ui/EmptyState';
 import {
-  PROVENANCE_HELP, PROVENANCE_LABEL, STREAM_LABEL, observedFailures, runEventsFor, unreadCallLines,
+  PROVENANCE_HELP, PROVENANCE_LABEL, STREAM_LABEL, notHeldReason, observedFailures, runEventsFor, unreadCallLines,
   type RunEvent,
 } from './eventModel';
 import { clampWindow, showEarlier, showLater, windowIncluding, type RowWindow } from './eventWindow';
 import { firstFailureTarget, notDrawnReason, traceHasRootSpan } from './traceSync';
 import { contentParts, isWithheldText } from './eventContent';
+import { unloadedCalls } from './runPages';
+import { EVENT_LIST_ID } from './useRunFocus';
 
 /** Rows added per "Show more" / "Show earlier"; the first page of a run. */
 export const EVENT_PAGE = 200;
@@ -73,7 +75,7 @@ function SourceTag({ source }: { source: 'recorded' | 'derived' }) {
 
 function Field({ label, source, children }: { label: string; source: 'recorded' | 'derived'; children: ReactNode }) {
   return (
-    <div className="grid grid-cols-[8.5rem_1fr] gap-2 py-1 text-xs min-w-0">
+    <div className="grid sm:grid-cols-[8.5rem_1fr] gap-x-2 gap-y-0.5 py-1 text-xs min-w-0">
       <dt className="text-[var(--color-text-faint)]">
         {label}
         <SourceTag source={source} />
@@ -134,14 +136,16 @@ function RawRecord({ record }: { record: Record<string, unknown> }) {
   );
 }
 
-function RelatedButton({ id, byRecordId, onSelect }: {
+function RelatedButton({ id, notHeld, byRecordId, onSelect }: {
   id: string;
+  /** Why an id may have no event here. */
+  notHeld: string;
   byRecordId: Map<string, RunEvent>;
   onSelect: (key: string) => void;
 }) {
   const target = byRecordId.get(id);
   if (!target) {
-    return <span className="font-mono">{id} <NotRecorded>(not in this capsule)</NotRecorded></span>;
+    return <span className="font-mono">{id} <NotRecorded>({notHeld})</NotRecorded></span>;
   }
   return (
     <button
@@ -154,8 +158,9 @@ function RelatedButton({ id, byRecordId, onSelect }: {
   );
 }
 
-function EventDetail({ event, byRecordId, onSelect, hasRootSpan, onShowInTrace }: {
+function EventDetail({ event, notHeld, byRecordId, onSelect, hasRootSpan, onShowInTrace }: {
   event: RunEvent;
+  notHeld: string;
   byRecordId: Map<string, RunEvent>;
   onSelect: (key: string) => void;
   hasRootSpan: boolean;
@@ -226,19 +231,19 @@ function EventDetail({ event, byRecordId, onSelect, hasRootSpan, onShowInTrace }
         )}
         {event.agentCallId && (
           <Field label="Chosen by" source="derived">
-            <RelatedButton id={event.agentCallId} byRecordId={byRecordId} onSelect={onSelect} />
+            <RelatedButton id={event.agentCallId} notHeld={notHeld} byRecordId={byRecordId} onSelect={onSelect} />
           </Field>
         )}
         {event.logicalCallId && event.stream === 'transport' && (
           <Field label="Attempt of" source="derived">
-            <RelatedButton id={event.logicalCallId} byRecordId={byRecordId} onSelect={onSelect} />
+            <RelatedButton id={event.logicalCallId} notHeld={notHeld} byRecordId={byRecordId} onSelect={onSelect} />
           </Field>
         )}
         {event.stream === 'model' && choiceIds.length > 0 && (
           <Field label="Tool calls" source="derived">
             <ul className="space-y-0.5">
               {choiceIds.map(id => (
-                <li key={id}><RelatedButton id={id} byRecordId={byRecordId} onSelect={onSelect} /></li>
+                <li key={id}><RelatedButton id={id} notHeld={notHeld} byRecordId={byRecordId} onSelect={onSelect} /></li>
               ))}
             </ul>
           </Field>
@@ -268,7 +273,8 @@ export interface EventInspectorProps {
   capsule: FullCapsule;
   /** The `?event=` value; '' selects the first observed failure, else the first event. */
   selectedKey?: string;
-  onSelectKey?: (key: string) => void;
+  /** `browse`: one step of moving through the list with the keys; otherwise a choice. */
+  onSelectKey?: (key: string, how?: 'browse') => void;
   /** Open the Integrity view (seal verification). */
   onOpenIntegrity?: () => void;
   /** #268 — open the Trace view's Waterfall on this event (the selection is shared). */
@@ -293,6 +299,8 @@ export default function EventInspector({
 
   const model = runEventsFor(capsule);
   const { events } = model;
+  const notLoaded = unloadedCalls(capsule);
+  const partial = notLoaded > 0;
   const failures = useMemo(() => observedFailures(events), [events]);
   const firstFailure = failures[0] ?? null;
   const byKey = useMemo(() => new Map(events.map(ev => [ev.key, ev])), [events]);
@@ -326,10 +334,12 @@ export default function EventInspector({
     setFailuresOnly(false);
   }, [capsule.run_id]);
 
-  function select(k: string) {
+  function select(k: string, how?: 'browse') {
     const idx = visible.findIndex(ev => ev.key === k);
     setWin({ ...windowIncluding(shown, idx, visible.length, EVENT_WINDOW_MAX), anchor: k });
-    if (onSelectKey) onSelectKey(k); else setLocalKey(k);
+    if (!onSelectKey) setLocalKey(k);
+    else if (how) onSelectKey(k, how);
+    else onSelectKey(k);
   }
 
   function page(next: RowWindow, buttonGone: boolean) {
@@ -370,7 +380,7 @@ export default function EventInspector({
     if (visible.length === 0) return;
     const next = visible[Math.max(0, Math.min(visible.length - 1, to))];
     scrollPending.current = true;
-    select(next.key);
+    select(next.key, 'browse');
   }
 
   function onListKey(e: ReactKeyboardEvent<HTMLUListElement>) {
@@ -417,6 +427,7 @@ export default function EventInspector({
           <div>
             <h3 className="text-xs font-medium text-[var(--color-text)]">Events</h3>
             <p className="text-[10px] text-[var(--color-text-faint)] font-mono mt-0.5" data-testid="event-counts">
+              {partial && `${(events.length + notLoaded).toLocaleString('en-US')} events, of which loaded: `}
               {events.length} event{events.length === 1 ? '' : 's'}: {counts.model} model call{counts.model === 1 ? '' : 's'}
               {counts.transport > 0 && `, ${counts.transport} HTTP attempt${counts.transport === 1 ? '' : 's'}`}
               , {counts.tool} tool call{counts.tool === 1 ? '' : 's'} · {failedCount} failed
@@ -490,8 +501,10 @@ export default function EventInspector({
 
       {missing && (
         <p role="status" className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-2 text-xs text-[var(--color-text-muted)]" data-testid="event-missing">
-          Event <code className="font-mono">{key}</code> is not in this run&apos;s capsule. The link may point to another run,
-          or to a record this capsule does not hold. Pick an event below.
+          Event <code className="font-mono">{key}</code> is {notHeldReason(capsule)}.{' '}
+          {partial
+            ? 'It may be in the part that is not loaded yet.'
+            : 'The link may point to another run, or to a record this capsule does not hold.'} Pick an event below.
         </p>
       )}
 
@@ -525,6 +538,7 @@ export default function EventInspector({
             ) : (
               <ul
                 ref={listRef}
+                id={EVENT_LIST_ID}
                 role="listbox"
                 aria-label="Run events in recorded order"
                 tabIndex={0}
@@ -542,7 +556,7 @@ export default function EventInspector({
                     aria-setsize={visible.length}
                     onClick={() => select(ev.key)}
                     className={clsx(
-                      'flex items-center gap-2 px-2 py-1.5 text-xs cursor-pointer min-w-0',
+                      'flex max-lg:flex-wrap items-center gap-2 px-2 py-1.5 text-xs cursor-pointer min-w-0',
                       selected?.key === ev.key
                         ? 'bg-[color-mix(in_oklab,var(--color-accent)_12%,transparent)]'
                         : 'hover:bg-[var(--color-surface-hover)]',
@@ -600,6 +614,7 @@ export default function EventInspector({
             ? (
               <EventDetail
                 event={selected}
+                notHeld={partial ? notHeldReason(capsule) : 'not in this capsule'}
                 byRecordId={byRecordId}
                 onSelect={k => select(k)}
                 hasRootSpan={traceHasRootSpan(capsule.trace)}

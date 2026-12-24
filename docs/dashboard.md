@@ -143,8 +143,8 @@ search for a recorded run ID. Selecting a returned **Run** result opens that exa
 run's inspector, even when it is outside the currently loaded Runs page. The
 URL stores only the run ID and opens the Inspect view by default; selecting a
 run does **not** execute replay, verify evidence or fetch secret payloads.
-Changing runs within the open Runs tab replaces its selected-run URL state;
-it does not create a browser-history entry for every selection. Results for
+Opening another run this way is a browser-history entry, as it is from the run list,
+so **Back** returns to where you were. Results for
 assets and incidents currently navigate to their sections and do not claim to
 open a specific selected record.
 
@@ -163,8 +163,13 @@ view is in the URL, so a pasted link reproduces exactly what you were looking at
 | `view` | inspector view: `inspect` · `trace` · `events` · `integrity` · `lineage` · `secrets` · `forensics` · `children` · `replay-modes` | `view=integrity` |
 | `event` | the selected recorded event in the Events view (`<stream>:<record id>`) | `event=model:mc-1` |
 
-Applying a filter, changing scope, status or dates adds a browser-history entry, so **Back
-undoes it**; typing and keyboard selection do not. Unknown values fall back to the default
+Applying a filter, changing scope, status or dates, and opening or closing a run or an event
+adds a browser-history entry, so **Back undoes it**. Moving through runs or events with the
+keys, or typing a date, adds one entry for the whole move: Back returns to what was chosen
+before it, not to every step. Search text, sort and the inspector view replace the entry.
+Back and Forward also bring the keyboard focus along: to the row of the run when focus was on
+a row, else into the open run (its event list in the Events view). A search box or another
+control you are using keeps it. Unknown values fall back to the default
 rather than rendering a state the UI cannot show. Switching to another tab drops these keys,
 except that the investigation links below carry `run` and `event` into the Lineage view
 ([Shared investigation context](#shared-investigation-context-the-same-run-in-runs-evidence-and-lineage-experimental--issue-255)).
@@ -328,20 +333,35 @@ or written.
   secret. Related calls are joined on the ids the records carry (`agent_call_id`,
   `tool_choice_call_ids`, the logical call id) and open with one click; a join is not a claim
   that one call caused another. **Show record as stored** shows the raw record (its first
-  65,536 characters). The view also lists evidence gaps it can see: capsule files missing on disk, a
-  manifest `tool_call_count` that differs from `tool-calls.jsonl`, untimed records, calls whose
-  content was not all stored, replay calls that ran live.
+  65,536 characters). The view also lists evidence gaps it can see: capsule files missing on disk,
+  untimed records, calls whose content was not all stored, replay calls that ran live.
 - **Damaged or altered evidence is said above every view of the run** *(experimental)*. When the
   server could not read some record lines (`unparsed_lines` of `GET /api/runs/{id}`), the run says
   how many and in which file, and wherever a view says that no call failed it adds that a failed
   call may be missing. When the run's seal does not verify (`findings`), an alert says so and links to
   **Integrity**; the records are still shown. An older server sends neither field: nothing is shown
   then, which does not mean the evidence was checked.
+- **Call counts that disagree** *(experimental)*. When the manifest's `model_call_count` or
+  `tool_call_count` differs from the calls the server read, the run gives both numbers above every
+  view. It is a disagreement inside the record, never shown as a failure of the run. Nothing is
+  said when the manifest declares no count, or for an older capsule whose count included HTTP
+  attempts.
+- **Long runs are read in parts** *(experimental)*. The first 1,000 records of each kind are shown
+  at once, and the view reads on up to 10,000 by itself. A longer run says how many of its records
+  are loaded and has a button for the next 10,000. Until all are loaded, a view that finds no
+  failed call says that one may be missing, and a linked event that is not there may be in the
+  part not loaded. If the run changes meanwhile, the view asks you to read it again instead of
+  joining parts that do not fit. This uses `limit` and `offset` of `GET /api/runs/{id}`; a server
+  without them sends the whole run, as before.
+- **On a narrow screen** *(experimental)*. Below 1024 px the Runs view shows one step at a time: the
+  list, or the open run with **Back to runs** at its top. Focus moves to the run when you open it
+  and to its row when you go back; the browser's Back does the same.
 - **Not verified here.** The Events view reads the capsule as stored and does not check the
   seal; its header links to **Integrity**, which runs `nova verify`.
 - **Links and keys.** The selected event is in the URL (`event=<stream>:<record id>`), so a
   link opens on the same event; selecting another run clears it. A link to an event the
-  capsule does not hold says so and selects nothing. The list is a listbox: `↑`/`↓` (and
+  capsule does not hold says so and selects nothing. Choosing an event is a history entry;
+  a move with the keys below is one entry, however many events it passes. The list is a listbox: `↑`/`↓` (and
   `j`/`k`, unless single-key shortcuts are off) move between events, `Home`/`End` jump to the
   ends, and these keys stay in the list instead of moving the run selection. **Failed events
   only** narrows the list; **Jump to first failure** selects it and announces it to screen
@@ -358,8 +378,8 @@ or written.
   `tool-calls.jsonl`, which hold every record.
 - **Synchronized trace** (second slice). The Events view and the Trace view's **Waterfall**
   share one selection, the same `event=` value in the URL, so a link opens either view on
-  the same event. Changing the event replaces the URL rather than adding a history entry,
-  as in the first slice.
+  the same event. Choosing an event is a history entry in both, as described for the view
+  state in the URL.
   - In the Events detail, *In the trace* has **Show in trace (Waterfall)**: it opens the Trace
     view with that event's row highlighted and scrolled into view. An HTTP attempt has no
     row (attempts are evidence inside an SDK call, not calls of their own), and a capsule
@@ -885,7 +905,7 @@ is selected.
   `token` key is dropped from it. **Enter** follows a link. **Ctrl/⌘-click** or *Open in new tab*
   opens it in a new tab, which reads the token from this browser's storage. The current view
   is marked as the current page for screen readers. A plain click stays in the app and, like
-  palette navigation, replaces the URL instead of adding a history entry.
+  a tab switch, replaces the URL instead of adding a history entry.
 - **A run ID in a link is a claim, not a fact.** It names which run to open. Only the server
   decides whether that run exists and whether you may see it. The inspector says which case
   you hit:
