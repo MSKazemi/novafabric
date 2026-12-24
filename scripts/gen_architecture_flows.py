@@ -332,7 +332,8 @@ SERVE = Flow(
              "<p>The check runs before the token is minted or a socket is bound, and the "
              "error names every blocking store. Three are unsafe today, including the runs "
              "index behind <code>/api/runs</code>, so multi-tenant <code>serve</code> is "
-             "refused. Use <code>nova server</code> for multi-tenant deployments.</p>",
+             "refused. <code>nova server</code> is single-tenant today too: run a separate "
+             "deployment for each tenant.</p>",
              "cli/serve.py · serve/tenancy.py:assert_multi_tenant_ready · STORE_TENANCY",
              "experimental", "start", "seal"),
         Step(("client", "host", "hostdeny"), ("r1", "hd"),

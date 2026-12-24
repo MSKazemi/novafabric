@@ -1446,7 +1446,7 @@ edit a prior record: submit a *new* score whose `supersedes` names the prior
 ## REST client
 
 **Maturity: experimental (ADR-0202 P1, shipped 2026-07-24).** A typed, sync
-httpx client for the multi-tenant `nova server` REST API (`/v0`,
+httpx client for the multi-user `nova server` REST API (`/v0`,
 `api/openapi.yaml`). This is **server-mode tooling**: every local-first
 feature above works without it, and importing it performs no I/O — the client
 sends no request other than the ones you invoke (no telemetry, no update

@@ -1613,7 +1613,7 @@ A short list, for completeness — the dashboard is not strictly a subset:
       built on it would return rows from every tenant (ADR-0229 OQ-1)
   ```
 
-  This is deliberately blunter than ADR-0229 D2's per-endpoint 503: refusing only the KG and lineage panels would keep serving `/api/runs` unscoped, and an operator watching some panels refuse would reasonably conclude the rest were scoped. **For multi-tenant deployments today, use `nova server`** — the multi-user REST API, which enforces tenancy at the metadata store.
+  This is deliberately blunter than ADR-0229 D2's per-endpoint 503: refusing only the KG and lineage panels would keep serving `/api/runs` unscoped, and an operator watching some panels refuse would reasonably conclude the rest were scoped. **`nova server` is not a multi-tenant alternative today**: it is the multi-user REST API, but its capsule store is shared and an upload registers no tenant rows in the metadata store ([server admin guide §4](ops/server-admin-guide.md#4-tenancy-and-isolation)). For more than one tenant, run a separate deployment, with its own capsule directory and databases, for each.
 
   `GET /api/doctor` reports the posture in **both** modes under the `tenancy_posture` check. Single-tenant is a correct posture, so the check reports `ok`; read the `blocking` list, not the flag.
 
