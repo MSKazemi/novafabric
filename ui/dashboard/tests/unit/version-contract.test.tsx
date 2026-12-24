@@ -21,6 +21,7 @@ vi.mock('@/lib/api', () => ({
 
 import {
   CAPABILITY_LABELS,
+  CAPABILITY_SINCE,
   DASHBOARD_API_CONTRACT,
   FLAG_HINTS,
   diagnoseContract,
@@ -81,6 +82,11 @@ describe('the dashboard is built for the generated contract', () => {
     expect([...ALL].sort()).toEqual(server);
   });
 
+  it('records for every capability the contract its name appeared in', () => {
+    // Without an entry, a server that predates the name would be said to lack the feature.
+    expect(Object.keys(CAPABILITY_SINCE).sort()).toEqual([...ALL].sort());
+  });
+
   it('every flag hint names a known capability', () => {
     for (const k of Object.keys(FLAG_HINTS)) expect(ALL).toContain(k);
   });
@@ -120,6 +126,22 @@ describe('diagnoseContract', () => {
 
   it('a lower minor contract is older even with every capability', () => {
     expect(diagnoseContract(ok({ api_contract: '1.0' }), '1.1').status).toBe('server-older');
+  });
+
+  it('a server that predates a capability name is not said to lack it', () => {
+    // What novafabric 0.122.0 (contract 1.7) reports: it serves the routes the six
+    // names of contract 1.9 stand for, and has no name for them.
+    const named = ALWAYS.filter((c) => CAPABILITY_SINCE[c] !== '1.9');
+    const d = diagnoseContract(ok({ api_contract: '1.7', capabilities: named }));
+    expect(d.status).toBe('server-older');
+    expect(d.missing).toEqual([]);
+    expect(d.unreported).toEqual(ALWAYS.filter((c) => CAPABILITY_SINCE[c] === '1.9'));
+    expect(d.unreported).toHaveLength(6);
+    // A name its contract does know is still missing.
+    const less = diagnoseContract(ok({ api_contract: '1.7', capabilities: named.filter((c) => c !== 'holds') }));
+    expect(less.missing).toEqual(['holds']);
+    // And a server of this contract cannot be excused.
+    expect(diagnoseContract(ok({ capabilities: named })).missing).toHaveLength(6);
   });
 
   it('a higher minor contract or an unknown capability is newer', () => {
@@ -172,6 +194,18 @@ describe('VersionNotice', () => {
     expect(notice).toHaveTextContent('novafabric 0.108.0');
     expect(notice).toHaveTextContent('What still works: Everything else works.');
     expect(notice).toHaveTextContent('What to do: Upgrade novafabric on the server host');
+  });
+
+  it('tells an older server that cannot report a feature from one that lacks it', async () => {
+    serverVersion.mockResolvedValue(info({
+      version: '0.122.0', api_contract: '1.7',
+      capabilities: ALWAYS.filter((c) => CAPABILITY_SINCE[c] !== '1.9'),
+    }));
+    render(<VersionNotice />);
+    const notice = await screen.findByTestId('version-notice');
+    expect(notice).toHaveTextContent('is older than this dashboard');
+    expect(notice).toHaveTextContent('too old to report whether it serves: Token issuing, Seal SoD bypass');
+    expect(notice).not.toHaveTextContent('does not serve');
   });
 
   it('can be dismissed', async () => {

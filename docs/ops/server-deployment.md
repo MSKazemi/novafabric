@@ -727,8 +727,8 @@ Ansible itself runs on your controller; it is not a NovaFabric dependency. TLS
 certificates, firewalling and where backup sets are kept are also yours. The role can put
 nginx in front of the loopback server with your certificate (opt-in, experimental:
 [TLS reverse proxy](../../deploy/ansible/README.md#tls-reverse-proxy-opt-in)). The README
-lists every variable, the recovery steps and the rollback (restore the pre-upgrade set,
-then install the older release; an older release alone refuses the newer schema).
+lists every variable, the recovery steps and the rollback (install the older release, then
+restore the pre-upgrade set with it; an older release alone refuses the newer schema).
 
 ---
 
@@ -761,7 +761,8 @@ and a `Content-Security-Policy` that loads and runs nothing. An answer to a requ
 `Authorization` header that names no cache policy of its own is sent with
 `Cache-Control: private, no-store`. Over TLS (on the server or at a trusted proxy) a
 non-loopback host name also gets `Strict-Transport-Security: max-age=31536000`, so do not
-reuse that name for plain HTTP. An unhandled server error (500) carries none of these.
+reuse that name for plain HTTP. An unhandled server error (500)
+carries the same headers, and its body is only `Internal Server Error`.
 
 ---
 
@@ -1137,6 +1138,53 @@ What changes with `backend: s3`:
   object version, so it needs no `s3:DeleteObjectVersion`; a write it cannot
   confirm as locked is answered `503` and the object stays in the bucket.
 - Back up the bucket yourself: `nova backup` does not read it.
+
+### Files left by an interrupted upload
+
+An upload writes its files first and its commit object last. If it stops in between, the files
+stay under `<prefix>/blobs/<run_id>/` without a commit. They are never served. No `nova` command
+lists or removes them (**planned**). This script lists them; it only reads, with the same
+credentials as the server, and needs list access only:
+
+```python
+from datetime import datetime, timedelta, timezone
+
+import boto3
+
+BUCKET = "nova-capsules"
+PREFIX = "nova/"  # the configured prefix and a slash; "" when none is configured
+ENDPOINT = None   # the configured endpoint_url, if any
+
+s3 = boto3.client("s3", endpoint_url=ENDPOINT)
+
+
+def objects(folder):
+    pages = s3.get_paginator("list_objects_v2")
+    for page in pages.paginate(Bucket=BUCKET, Prefix=PREFIX + folder):
+        yield from page.get("Contents", [])
+
+
+# The files first, then the commits: an upload that finishes in between is not reported.
+runs = {}
+for item in objects("blobs/"):
+    run_id = item["Key"][len(PREFIX + "blobs/"):].split("/")[0]
+    runs.setdefault(run_id, []).append(item)
+committed = {
+    item["Key"][len(PREFIX + "commits/"):].removesuffix(".json") for item in objects("commits/")
+}
+
+day_ago = datetime.now(timezone.utc) - timedelta(hours=24)
+for run_id, items in sorted(runs.items()):
+    if run_id not in committed and max(i["LastModified"] for i in items) < day_ago:
+        print(run_id, len(items), "files", sum(i["Size"] for i in items), "bytes")
+```
+
+- A run with a file newer than 24 hours is skipped: its upload may still be running.
+- If a listing fails, the script stops with the error and prints no run. Do not act on part of a list.
+- It does not find surplus files of a run that **was** committed, for example from a second upload
+  of the same run id that lost the race.
+- It is a report, not a delete list. Before you remove anything by hand, check that the run id is
+  not in use, and expect a bucket with Object Lock to keep the files until their retention ends.
 
 ---
 

@@ -482,7 +482,7 @@ def _validate_tool_schemas(
 
 
 def validate_cmd(
-    spec_file: Path = typer.Argument(
+    spec_file: str = typer.Argument(
         ..., help="Path to asset YAML spec, capsule directory, or replay directory"
     ),
     schemas: bool = typer.Option(
@@ -540,9 +540,11 @@ def validate_cmd(
     # A bare run id means the capsule of that id. Only consulted when the reference
     # is not already a usable path, so every existing invocation is untouched — an
     # asset spec, a capsule directory and a replay directory all still win outright.
-    if not spec_file.exists():
+    # The resolver gets the argument as typed: `Path` drops the "./" that makes it a path.
+    target = Path(spec_file)
+    if not target.exists():
         try:
-            spec_file = resolve_capsule_ref(spec_file)
+            target = resolve_capsule_ref(spec_file)
         except AmbiguousCapsuleRefError as exc:
             # An id that names two capsules is an answer, not a miss: falling
             # through to "File not found" would hide which copies collided.
@@ -558,15 +560,15 @@ def validate_cmd(
         console.print(f"[red]✗[/red] {flag} applies only with --schemas")
         raise typer.Exit(code=2)
 
-    if _is_replay_dir(spec_file):
-        _validate_replay(spec_file)
+    if _is_replay_dir(target):
+        _validate_replay(target)
         return
 
-    if _is_capsule_dir(spec_file):
-        _validate_capsule(spec_file)
+    if _is_capsule_dir(target):
+        _validate_capsule(target)
         if schemas:
             _validate_tool_schemas(
-                spec_file,
+                target,
                 fail_on_violation=fail_on_schema_violation,
                 write=write,
             )
@@ -579,15 +581,15 @@ def validate_cmd(
         )
         raise typer.Exit(code=2)
 
-    if spec_file.is_dir():
-        _not_a_capsule_dir(spec_file)
+    if target.is_dir():
+        _not_a_capsule_dir(target)
 
     try:
-        spec = validate_spec(spec_file)
+        spec = validate_spec(target)
         console.print(
             f"[green]✓[/green] Valid {spec.asset_type.value} spec: "
             f"{safe(spec.name)}@{safe(spec.version)}"
         )
     except SpecValidationError as exc:
-        print_spec_error(console, spec_file, exc)
+        print_spec_error(console, target, exc)
         raise typer.Exit(code=1)

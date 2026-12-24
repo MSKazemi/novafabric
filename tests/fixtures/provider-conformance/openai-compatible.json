@@ -238,6 +238,270 @@
           }
         }
       }
+    },
+    "async_chat": {
+      "request": {
+        "method": "POST",
+        "path": "/openai-compatible/v1/chat/completions",
+        "body": {
+          "model": "mistral-small-latest",
+          "messages": [
+            {
+              "role": "user",
+              "content": "async plain"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "id": "cmpl-fx-1",
+          "object": "chat.completion",
+          "created": 1750000000,
+          "model": "mistral-small-2506",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": "Bonjour."
+              },
+              "finish_reason": "stop"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 7,
+            "completion_tokens": 3,
+            "total_tokens": 10
+          }
+        }
+      }
+    },
+    "async_stream": {
+      "request": {
+        "method": "POST",
+        "path": "/openai-compatible/v1/chat/completions",
+        "body": {
+          "model": "mistral-small-latest",
+          "messages": [
+            {
+              "role": "user",
+              "content": "async stream"
+            }
+          ],
+          "stream": true
+        }
+      },
+      "response": {
+        "status": 200,
+        "events": [
+          {
+            "id": "cmpl-fx-2",
+            "object": "chat.completion.chunk",
+            "created": 1750000000,
+            "model": "mistral-small-2506",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": "Bon"
+                },
+                "finish_reason": null
+              }
+            ]
+          },
+          {
+            "id": "cmpl-fx-2",
+            "object": "chat.completion.chunk",
+            "created": 1750000000,
+            "model": "mistral-small-2506",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "content": "jour."
+                },
+                "finish_reason": null
+              }
+            ]
+          },
+          {
+            "id": "cmpl-fx-2",
+            "object": "chat.completion.chunk",
+            "created": 1750000000,
+            "model": "mistral-small-2506",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {},
+                "finish_reason": "stop"
+              }
+            ]
+          }
+        ],
+        "done": true
+      }
+    },
+    "async_tool": {
+      "request": {
+        "method": "POST",
+        "path": "/openai-compatible/v1/chat/completions",
+        "body": {
+          "model": "mistral-small-latest",
+          "messages": [
+            {
+              "role": "user",
+              "content": "async tool"
+            }
+          ],
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "city": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "id": "cmpl-fx-3",
+          "object": "chat.completion",
+          "created": 1750000000,
+          "model": "mistral-small-2506",
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                  {
+                    "id": "call_fx_1",
+                    "type": "function",
+                    "function": {
+                      "name": "get_weather",
+                      "arguments": "{\"city\": \"Paris\"}"
+                    }
+                  }
+                ]
+              },
+              "finish_reason": "tool_calls"
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 7,
+            "completion_tokens": 3,
+            "total_tokens": 10
+          }
+        }
+      }
+    },
+    "server_error": {
+      "request": {
+        "method": "POST",
+        "path": "/openai-compatible/v1/chat/completions",
+        "body": {
+          "model": "mistral-small-latest",
+          "messages": [
+            {
+              "role": "user",
+              "content": "boom"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 500,
+        "body": {
+          "error": {
+            "message": "synthetic",
+            "type": "server_error"
+          }
+        }
+      }
+    },
+    "cut_stream": {
+      "request": {
+        "method": "POST",
+        "path": "/openai-compatible/v1/chat/completions",
+        "body": {
+          "model": "mistral-small-latest",
+          "messages": [
+            {
+              "role": "user",
+              "content": "cut"
+            }
+          ],
+          "stream": true
+        }
+      },
+      "response": {
+        "status": 200,
+        "events": [
+          {
+            "id": "cmpl-fx-2",
+            "object": "chat.completion.chunk",
+            "created": 1750000000,
+            "model": "mistral-small-2506",
+            "choices": [
+              {
+                "index": 0,
+                "delta": {
+                  "role": "assistant",
+                  "content": "Bon"
+                },
+                "finish_reason": null
+              }
+            ]
+          }
+        ],
+        "cut": true
+      }
+    },
+    "legacy_completion": {
+      "request": {
+        "method": "POST",
+        "path": "/openai-compatible/v1/completions",
+        "body": {
+          "model": "mistral-small-latest",
+          "prompt": "legacy"
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "id": "cmpl-fx-5",
+          "object": "text_completion",
+          "created": 1750000000,
+          "model": "mistral-small-2506",
+          "choices": [
+            {
+              "index": 0,
+              "text": "Old shape.",
+              "finish_reason": "stop",
+              "logprobs": null
+            }
+          ],
+          "usage": {
+            "prompt_tokens": 7,
+            "completion_tokens": 3,
+            "total_tokens": 10
+          }
+        }
+      }
     }
   }
 }

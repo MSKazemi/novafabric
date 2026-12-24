@@ -23,6 +23,8 @@ import { TDPClient } from "./tdp/client.js";
 import { GraphologyModel } from "./graph/model.js";
 import { SigmaRenderer } from "./renderer/renderer.js";
 import { NO_WEBGL_NOTICE, NO_WEBGL_TITLE, webglAvailable } from "./renderer/webgl.js";
+import { LoadProblem } from "./components/topology/LoadProblem.js";
+import { createLoadSequencer } from "./components/topology/snapshotLoad.js";
 import { TV5Panel } from "./components/topology/TV5Panel.js";
 import { TreemapView } from "./components/topology/TreemapView.js";
 import { TableView } from "./components/topology/TableView.js";
@@ -76,6 +78,29 @@ class HttpError extends Error {
   }
 }
 
+/** Why the cluster graph is missing, old or incomplete. */
+interface GraphProblem {
+  /** `missing`: nothing loaded yet; `stale`: an earlier graph is shown; `partial`: no links. */
+  kind: "missing" | "stale" | "partial";
+  reason: string;
+}
+
+function graphProblemText({ kind, reason }: GraphProblem): string {
+  if (kind === "missing") {
+    return `Nova Dashboard error: the cluster graph could not be loaded (${reason}).`;
+  }
+  if (kind === "partial") {
+    return (
+      `The links between clusters could not be loaded (${reason}). ` +
+      "The graph below shows the clusters without them."
+    );
+  }
+  return (
+    `Reload failed (${reason}). The graph below is from the last successful load ` +
+    "and may not match the server."
+  );
+}
+
 export default function App(): React.ReactElement {
   const containerRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<SigmaRenderer | null>(null);
@@ -85,6 +110,11 @@ export default function App(): React.ReactElement {
   const [down, setDown] = useState({ topology: false, metrics: false });
   const [notEnabled, setNotEnabled] = useState(false);
   const [mismatch, setMismatch] = useState<string | null>(null);
+  const [graphProblem, setGraphProblem] = useState<GraphProblem | null>(null);
+  const [graphLoading, setGraphLoading] = useState(false);
+  // Counts the times the server's clusters may have changed: the list views read again.
+  const [listVersion, setListVersion] = useState(0);
+  const loadGraphRef = useRef<(() => void) | null>(null);
   // Asked once: without a WebGL context the graph renderer cannot start.
   const [graphOff, setGraphOff] = useState(() => !webglAvailable());
   const [mode, setMode] = useState<ViewMode>(() => (graphOff ? "table" : "cluster"));
@@ -92,6 +122,8 @@ export default function App(): React.ReactElement {
   // or the dashboard's same-origin connection (#278). Read once: after a 401 the
   // module stops offering the token, and the refusal message must stay on screen.
   const [token] = useState(getServeToken);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
 
   useEffect(() => {
     if (!token) {
@@ -146,8 +178,73 @@ export default function App(): React.ReactElement {
       });
     }
 
+    const loads = createLoadSequencer();
+    let graphShown = false;
+    // Changes that arrive while the clusters are read again: applied on top of the answer.
+    let held: TdpDeltaEvent[] | null = null;
+
+    /** Read the cluster layer, then the links. The shown graph is replaced on success only. */
+    const loadGraph = async (): Promise<void> => {
+      const ticket = loads.start();
+      const again = graphShown;
+      if (again) held ??= [];
+      setGraphLoading(true);
+      let clustersRead = false;
+      let problem: GraphProblem | null = null;
+      try {
+        const layer = await authFetch(token, clustersUrl(window.location), {
+          headers: { Accept: "application/vnd.apache.arrow.stream" },
+        });
+        if (!layer.ok) throw new HttpError(layer.status);
+        const buf = new Uint8Array(await layer.arrayBuffer());
+        if (!loads.isLatest(ticket)) return;
+        if (again) model.applyDeltaBatch([{ type: "topology_reset", seq: 0 }]);
+        model.applyClusterLayer(buf);
+        clustersRead = true;
+        graphShown = true;
+        if (held !== null) {
+          if (held.length > 0) model.applyDeltaBatch(held);
+          held = null;
+        }
+        // The links need the clusters in the graph.
+        const links = await authFetch(token, clusterEdgesUrl(window.location));
+        if (!links.ok) throw new HttpError(links.status);
+        const edges = (await links.json()) as Parameters<GraphologyModel["applyClusterEdges"]>[0];
+        if (!loads.isLatest(ticket)) return;
+        model.applyClusterEdges(edges);
+      } catch (e: unknown) {
+        if (rejected || !loads.isLatest(ticket)) return;
+        if (e instanceof HttpError && e.status === 404) {
+          // The routes are not mounted: stop the streams, which would only fail too.
+          client.disconnect();
+          setNotEnabled(true);
+          return;
+        }
+        if (held !== null) {
+          // The old graph stays: keep it as close to the server as the stream allows.
+          if (held.length > 0) model.applyDeltaBatch(held);
+          held = null;
+        }
+        problem = { kind: clustersRead ? "partial" : again ? "stale" : "missing", reason: String(e) };
+      }
+      setGraphProblem(problem);
+      setGraphLoading(false);
+      if (!clustersRead) return;
+      if (again && modeRef.current === "callgraph") rendererRef.current?.relayoutLayered();
+      else rendererRef.current?.fit();
+    };
+    loadGraphRef.current = () => void loadGraph();
+    const reloadAll = (): void => {
+      void loadGraph();
+      setListVersion((v) => v + 1);
+    };
+
     client.onTopologyDelta((ev: TdpDeltaEvent) => {
-      model.applyDeltaBatch([ev]);
+      // The server grouped the clusters anew. It sends no new layer, so read it; clearing
+      // the graph first would leave an empty page that looks like an empty topology.
+      if (ev.type === "topology_reset") reloadAll();
+      else if (held !== null) held.push(ev);
+      else model.applyDeltaBatch([ev]);
     });
 
     client.onSubgraphExpand((clusterId, nodesBatch, edgesBatch) => {
@@ -155,41 +252,17 @@ export default function App(): React.ReactElement {
     });
 
     client.onMetricFrame((ev: MetricSummaryEvent) => setMetrics(ev));
-    client.onStreamStatus((stream, up) => setDown((d) => ({ ...d, [stream]: !up })));
+    let topologyWasDown = false;
+    client.onStreamStatus((stream, up) => {
+      setDown((d) => ({ ...d, [stream]: !up }));
+      if (stream !== "topology") return;
+      // The server replays about a minute of changes, and nothing after a restart: what was
+      // missed is not known, so read the clusters again.
+      if (up && topologyWasDown) reloadAll();
+      topologyWasDown = !up;
+    });
 
-    // Fetch initial cluster layer, then inter-cluster edges
-    void authFetch(token, clustersUrl(window.location), {
-      headers: { Accept: "application/vnd.apache.arrow.stream" },
-    })
-      .then((r) => {
-        if (!r.ok) throw new HttpError(r.status);
-        return r.arrayBuffer();
-      })
-      .then((buf) => {
-        model.applyClusterLayer(new Uint8Array(buf));
-        // Fetch inter-cluster edges after cluster nodes exist in graph
-        return authFetch(token, clusterEdgesUrl(window.location));
-      })
-      .then((r) => {
-        if (!r.ok) throw new HttpError(r.status);
-        return r.json();
-      })
-      .then((edges) => {
-        model.applyClusterEdges(
-          edges as Array<{ source_cluster: number; target_cluster: number; count: number }>,
-        );
-        rendererRef.current?.fit();
-      })
-      .catch((e: unknown) => {
-        if (rejected) return;
-        if (e instanceof HttpError && e.status === 404) {
-          // The routes are not mounted: stop the streams, which would only fail too.
-          client.disconnect();
-          setNotEnabled(true);
-          return;
-        }
-        setError(String(e));
-      });
+    void loadGraph();
 
     // WebSocket and EventSource cannot set a header: each connection asks for a ticket.
     client.connect(
@@ -198,6 +271,8 @@ export default function App(): React.ReactElement {
     );
 
     return () => {
+      loads.start(); // an answer that comes after this is dropped
+      loadGraphRef.current = null;
       offRejected();
       versionRead.abort();
       client.disconnect();
@@ -351,6 +426,12 @@ export default function App(): React.ReactElement {
         </div>
       )}
 
+      {graphProblem && isGraph && (
+        <LoadProblem busy={graphLoading} onRetry={() => loadGraphRef.current?.()}>
+          {graphProblemText(graphProblem)}
+        </LoadProblem>
+      )}
+
       {/* Main view area */}
       <div style={{ flex: 1, position: "relative", minHeight: 0 }}>
         {/* Shared Sigma container — used by cluster + callgraph modes */}
@@ -383,10 +464,10 @@ export default function App(): React.ReactElement {
         )}
 
         {mode === "treemap" && (
-          <TreemapView token={token} onSelectCluster={handleSelectCluster} />
+          <TreemapView token={token} onSelectCluster={handleSelectCluster} version={listVersion} />
         )}
         {mode === "table" && (
-          <TableView token={token} onSelectCluster={handleSelectCluster} />
+          <TableView token={token} onSelectCluster={handleSelectCluster} version={listVersion} />
         )}
         {mode === "tv5" && !graphOff && (
           <div style={{ position: "absolute", inset: 0, background: "#111827" }}>

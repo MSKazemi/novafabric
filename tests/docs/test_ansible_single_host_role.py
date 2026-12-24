@@ -481,7 +481,12 @@ _PLUGIN_DIRS = {"library", "module_utils", "plugins"}
 
 
 def test_the_role_ships_no_python_plugins() -> None:
-    python = sorted(p.relative_to(REPO).as_posix() for p in ANSIBLE.rglob("*.py"))
+    # The one exception runs beside the role, by hand; Ansible never loads it.
+    check = ANSIBLE / "ci" / "proxy_check.py"
+    assert not re.search(r"^\s*(import|from) ansible", check.read_text("utf-8"), re.MULTILINE)
+    python = sorted(
+        p.relative_to(REPO).as_posix() for p in ANSIBLE.rglob("*.py") if p != check
+    )
     assert not python, f"no Python in deploy/ansible/ (Ansible is GPL-3.0): {python}"
     plugin_dirs = sorted(
         p.relative_to(REPO).as_posix()

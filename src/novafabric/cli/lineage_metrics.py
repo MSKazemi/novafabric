@@ -23,7 +23,7 @@ class MetricsOutputFormat(str, Enum):
 
 def metrics_cmd(
     top: Annotated[
-        int, typer.Option("--top", help="How many hub nodes to list.")
+        int, typer.Option("--top", min=0, help="How many hub nodes to list.")
     ] = 20,
     output: Annotated[
         MetricsOutputFormat,

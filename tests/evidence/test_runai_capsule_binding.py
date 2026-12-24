@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import shutil
+import socket
 import sys
 import zipfile
 from pathlib import Path
@@ -146,6 +147,36 @@ def test_files_added_after_sealing_do_not_change_the_binding(
 
     assert case.verify(envelope, capsule_dir=sealed) == ("PASS", [])
     assert case.verify(envelope, bundle=bundle) == ("PASS", [])
+
+
+def _entries(root: Path) -> dict[str, tuple[int, bytes]]:
+    """Every entry of *root*, hidden ones too: modification time and bytes."""
+    return {
+        path.relative_to(root).as_posix(): (
+            path.lstat().st_mtime_ns,
+            path.read_bytes() if path.is_file() else b"",
+        )
+        for path in [root, *root.rglob("*")]
+    }
+
+
+def test_binding_and_checking_leave_the_sealed_capsule_as_it_was_and_use_no_network(
+    case: _Case, sealed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise AssertionError("network access")
+
+    bundle = case.bundle(sealed)
+    before = _entries(sealed)
+    assert any(name.startswith(".seal/") for name in before)
+    for name in ("connect", "connect_ex", "sendto"):
+        monkeypatch.setattr(socket.socket, name, refuse)
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+
+    envelope = case.derive(sealed)
+
+    assert case.verify(envelope, capsule_dir=sealed, bundle=bundle) == ("PASS", [])
+    assert _entries(sealed) == before
 
 
 def test_an_unbound_statement_is_unchanged(case: _Case) -> None:

@@ -327,6 +327,141 @@
         ],
         "cut": true
       }
+    },
+    "async_stream": {
+      "request": {
+        "method": "POST",
+        "path": "/gemini/v1beta/models/gemini-fx:streamGenerateContent",
+        "body": {
+          "contents": [
+            {
+              "parts": [
+                {
+                  "text": "async stream"
+                }
+              ],
+              "role": "user"
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "events": [
+          {
+            "candidates": [
+              {
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "text": "Bon"
+                    }
+                  ]
+                },
+                "index": 0
+              }
+            ],
+            "usageMetadata": {
+              "promptTokenCount": 7,
+              "candidatesTokenCount": 3,
+              "totalTokenCount": 10
+            },
+            "modelVersion": "gemini-fx-001",
+            "responseId": "resp-fx"
+          },
+          {
+            "candidates": [
+              {
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "text": "jour."
+                    }
+                  ]
+                },
+                "index": 0,
+                "finishReason": "STOP"
+              }
+            ],
+            "usageMetadata": {
+              "promptTokenCount": 7,
+              "candidatesTokenCount": 3,
+              "totalTokenCount": 10
+            },
+            "modelVersion": "gemini-fx-001",
+            "responseId": "resp-fx"
+          }
+        ]
+      }
+    },
+    "async_function_call": {
+      "request": {
+        "method": "POST",
+        "path": "/gemini/v1beta/models/gemini-fx:generateContent",
+        "body": {
+          "contents": [
+            {
+              "parts": [
+                {
+                  "text": "async tool"
+                }
+              ],
+              "role": "user"
+            }
+          ],
+          "generationConfig": {},
+          "tools": [
+            {
+              "functionDeclarations": [
+                {
+                  "name": "get_weather",
+                  "parameters": {
+                    "properties": {
+                      "city": {
+                        "type": "STRING"
+                      }
+                    },
+                    "type": "OBJECT"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "body": {
+          "candidates": [
+            {
+              "content": {
+                "role": "model",
+                "parts": [
+                  {
+                    "functionCall": {
+                      "name": "get_weather",
+                      "args": {
+                        "city": "Paris"
+                      }
+                    }
+                  }
+                ]
+              },
+              "index": 0,
+              "finishReason": "STOP"
+            }
+          ],
+          "usageMetadata": {
+            "promptTokenCount": 7,
+            "candidatesTokenCount": 3,
+            "totalTokenCount": 10
+          },
+          "modelVersion": "gemini-fx-001",
+          "responseId": "resp-fx"
+        }
+      }
     }
   }
 }

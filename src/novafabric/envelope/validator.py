@@ -8,6 +8,8 @@ from typing import Any
 
 import jsonschema  # type: ignore[import-untyped]
 
+from novafabric._rfc3339 import is_rfc3339
+
 #: Where the schema lives in an installed wheel. `pyproject.toml`'s
 #: force-include maps the canonical repo-root file here at build time, so this
 #: is the same bytes as `schemas/event-envelope-v1/envelope-v1.json` — not a
@@ -69,6 +71,18 @@ def _locate_schema() -> Path:
 
 _schema_cache: dict[str, Any] | None = None
 
+#: jsonschema has a ``date-time`` check only when an optional package is installed; without
+#: it the format is ignored and ``started_at: "yesterday"`` passed. This is a copy of its
+#: own: the library's shared checker is left as it was.
+_FORMATS = jsonschema.FormatChecker()
+
+
+def _is_date_time(value: object) -> bool:
+    return not isinstance(value, str) or is_rfc3339(value)  # "type" refuses a non-string
+
+
+_FORMATS.checks("date-time")(_is_date_time)
+
 
 def validate_event(event: dict[str, Any]) -> None:
     """Validate an event dict against the EventEnvelope v1 JSON Schema.
@@ -79,7 +93,7 @@ def validate_event(event: dict[str, Any]) -> None:
     if _schema_cache is None:
         _schema_cache = _load_schema()
     try:
-        jsonschema.validate(event, _schema_cache, format_checker=jsonschema.FormatChecker())
+        jsonschema.validate(event, _schema_cache, format_checker=_FORMATS)
     except jsonschema.ValidationError as exc:
         path = ".".join(str(p) for p in exc.absolute_path)
         raise EventEnvelopeValidationError(exc.message, path=path) from exc

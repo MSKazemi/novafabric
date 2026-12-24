@@ -79,7 +79,9 @@ def _report_notes(rows: list[dict[str, Any]]) -> list[str]:
 @app.command("report")
 def cost_report_cmd(
     tenant: str = typer.Option("default", "--tenant", help="Tenant identifier"),
-    since_days: int = typer.Option(30, "--since-days", help="Days to look back"),
+    since_days: int = typer.Option(
+        30, "--since-days", min=1, max=36_500, help="Days to look back"
+    ),
     fmt: str = typer.Option(
         "table",
         "--format",

@@ -7,14 +7,16 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { computeTreemap, type ClusterRow } from "../../views/treemap.js";
+import { computeTreemap } from "../../views/treemap.js";
 import { MAX_DRAWN_CLUSTERS, sortClusters } from "../../views/clusterTable.js";
-import { authFetch } from "../../auth/serveToken.js";
-import { clusterListUrl } from "../../api/endpoints.js";
+import { LoadProblem } from "./LoadProblem.js";
+import { clusterListProblem, useClusterList } from "./useClusterList.js";
 
 interface Props {
   token: string;
   onSelectCluster: (clusterId: number) => void;
+  /** A new value reads the list again (the server's clusters changed). */
+  version?: number;
 }
 
 function cellColor(agentCount: number): string {
@@ -24,25 +26,12 @@ function cellColor(agentCount: number): string {
   return "#1d4ed8";
 }
 
-export function TreemapView({ token, onSelectCluster }: Props): React.ReactElement {
+export function TreemapView({ token, onSelectCluster, version }: Props): React.ReactElement {
   const ref = useRef<HTMLDivElement>(null);
-  // null until the list has been read: an unread list is not an empty one.
-  const [rows, setRows] = useState<ClusterRow[] | null>(null);
+  const list = useClusterList(token, version);
+  const { rows, error, loading, reload } = list;
+  const problem = clusterListProblem(list);
   const [size, setSize] = useState({ w: 800, h: 600 });
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    void authFetch(token, clusterListUrl(window.location))
-      .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        return r.json();
-      })
-      .then((data: unknown) => {
-        if (!Array.isArray(data)) throw new Error("cluster list is not a list");
-        setRows(data as ClusterRow[]);
-      })
-      .catch((e: unknown) => setError(String(e)));
-  }, [token]);
 
   useEffect(() => {
     const el = ref.current;
@@ -67,8 +56,12 @@ export function TreemapView({ token, onSelectCluster }: Props): React.ReactEleme
 
   return (
     <div ref={ref} style={{ width: "100%", height: "100%", position: "relative", background: "#f8fafc" }}>
-      {error && (
-        <div style={{ padding: 16, color: "#e55", fontFamily: "monospace" }}>{error}</div>
+      {problem && (
+        <div style={{ position: rows === null ? "static" : "absolute", top: 0, left: 0, right: 0 }}>
+          <LoadProblem busy={loading} onRetry={reload}>
+            {problem}
+          </LoadProblem>
+        </div>
       )}
       {!error && rows === null && (
         <div style={{ padding: 16, color: "#6b7280", fontFamily: "monospace" }}>

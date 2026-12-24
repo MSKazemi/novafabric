@@ -176,7 +176,7 @@ from novafabric.serve.refusal_text import delete_refusal, score_refusal
 from novafabric.serve.response_headers import (
     SECURITY_HEADERS as SECURITY_HEADERS,  # re-exported: the tests read it here
 )
-from novafabric.serve.response_headers import SecurityHeadersMiddleware
+from novafabric.serve.response_headers import install_security_headers
 from novafabric.serve.routers.admin_keys import build_admin_keys_router
 from novafabric.serve.routers.alerts import build_alerts_router
 from novafabric.serve.routers.analytics import build_analytics_router
@@ -787,6 +787,13 @@ class RedactRequest(BaseModel):
 
 
 class RollbackRequest(BaseModel):
+    """Confirm a rollback. A field the route does not know is refused with 422.
+
+    A misspelt ``to_version`` would otherwise be the automatic choice of a version.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
     reason: str = ""
     #: Version to restore, as ``nova rollback --to``. Absent: chosen automatically.
     #: Never empty: that would silently be the automatic choice.
@@ -2083,8 +2090,9 @@ def create_app(
         )
 
     # Added after every other middleware, so it wraps them: the host guard's 403 and the
-    # query-token 401 carry the headers like a route's answer.
-    app.add_middleware(SecurityHeadersMiddleware, content_security_policy=dashboard_csp)
+    # query-token 401 carry the headers like a route's answer. It also answers an
+    # unhandled exception, which no middleware sees.
+    install_security_headers(app, content_security_policy=dashboard_csp)
 
     @app.get("/livez", include_in_schema=False)
     async def livez() -> dict[str, str]:

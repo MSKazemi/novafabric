@@ -29,7 +29,7 @@ err_console = Console(stderr=True)
 def verify_cmd(
     ctx: typer.Context,
     capsule_dir: Annotated[
-        Path,
+        str,  # as typed: Path drops the "./" and "/" that make it a path, not a run id
         typer.Argument(
             help=(
                 "Path to the capsule directory to verify, its run id, or the path "
@@ -330,7 +330,8 @@ def verify_cmd(
       nova verify --public-key signer.pub.pem path/to/evidence-bundle.zip
     """
     require_local_path(home, "--home")
-    export_manifest = capsule_dir.is_file() and _is_export_manifest(capsule_dir)
+    target = Path(capsule_dir)
+    export_manifest = target.is_file() and _is_export_manifest(target)
     # NOVAFABRIC_SEAL_CONFIG configures the host; only the flag asks something of a bundle.
     # Compared by name: typer vendors its own click, whose ParameterSource is not click's.
     seal_config_source = ctx.get_parameter_source("seal_config")
@@ -338,7 +339,7 @@ def verify_cmd(
     # --json also reports an Evidence Bundle; options that only a capsule directory
     # takes still refuse it there.
     json_on_bundle = (
-        capsule_dir.suffix == ".zip"
+        target.suffix == ".zip"
         and check_redaction is None
         and backend == "local"
         and ca_bundle is None
@@ -353,8 +354,8 @@ def verify_cmd(
             and (
                 check_redaction is not None
                 or backend != "local"
-                or capsule_dir.suffix == ".zip"
-                or capsule_dir.is_file()
+                or target.suffix == ".zip"
+                or target.is_file()
             )
         ):
             err_console.print(
@@ -383,7 +384,7 @@ def verify_cmd(
     if check_redaction is not None:
         _refuse_unhonoured_flags("redaction", backend=backend, given=options_given)
         _verify_redaction_seal(
-            check_redaction, capsule_dir,
+            check_redaction, target,
             ca_bundle=ca_bundle, crl_dir=crl_dir, crl_strict=crl_strict,
         )
         return
@@ -395,28 +396,28 @@ def verify_cmd(
             strict=strict,
             capsule_directory=(
                 backend == "local"
-                and capsule_dir.suffix != ".zip"
-                and not capsule_dir.is_file()
+                and target.suffix != ".zip"
+                and not target.is_file()
             ),
         )
 
     _refuse_unhonoured_flags(
-        _verify_path(capsule_dir, backend), backend=backend, given=options_given
+        _verify_path(target, backend), backend=backend, given=options_given
     )
 
     # Evidence Bundle ZIP: the bundle manifest carries a sha256 for every
     # artifact, which is what makes the bundle tamper-evident — but nothing
     # recomputed them, so the guarantee shipped as written instructions in the
     # bundle README and every check had to be done by hand.
-    if capsule_dir.suffix == ".zip":
-        if not capsule_dir.is_file():
+    if target.suffix == ".zip":
+        if not target.is_file():
             if json_out:
-                _emit_json(_bundle_refusal(f"bundle not found: {capsule_dir.name}"))
+                _emit_json(_bundle_refusal(f"bundle not found: {target.name}"))
             else:
-                console.print(f"[red]Error:[/red] bundle not found: {safe(capsule_dir)}")
+                console.print(f"[red]Error:[/red] bundle not found: {safe(target)}")
             raise typer.Exit(code=1)
         _verify_evidence_bundle(
-            capsule_dir,
+            target,
             tsa_ca_bundle=tsa_ca_bundle,
             crl_dir=crl_dir,
             crl_strict=crl_strict,
@@ -427,13 +428,13 @@ def verify_cmd(
         return
 
     # Batch export manifest (ADR-0141): a JSON file, not a capsule directory.
-    if capsule_dir.is_file() and _is_export_manifest(capsule_dir):
-        _verify_export_manifest_cli(capsule_dir, public_key=public_key, dest=dest, strict=strict)
+    if target.is_file() and _is_export_manifest(target):
+        _verify_export_manifest_cli(target, public_key=public_key, dest=dest, strict=strict)
         return
 
     # Handle Sigstore backend path
     if backend == "sigstore":
-        _verify_sigstore(capsule_dir, capsule_id=capsule_id, home=home)
+        _verify_sigstore(target, capsule_id=capsule_id, home=home)
         return
 
     if backend not in ("local", "sigstore"):
@@ -443,12 +444,12 @@ def verify_cmd(
         )
         raise typer.Exit(code=1)
 
-    if not capsule_dir.exists():
+    if not target.exists():
         # The run id `nova capture` prints, as `nova validate` and `nova replay` take it.
         # lexists: a dangling link here is what the user named, never a run id to look up.
         found: Path | None = None
         detail = ""
-        if not os.path.lexists(capsule_dir):
+        if not os.path.lexists(target):
             try:
                 found = resolve_capsule_ref(capsule_dir)
             except CapsuleRefError as exc:
@@ -467,21 +468,21 @@ def verify_cmd(
         # Say which copy is checked: an auditor whose archive did not unpack here must
         # not read a pass on the store's copy as a pass on the archive.
         err_console.print(
-            f"note: no {safe(capsule_dir)} directory here; verifying {safe(found)}",
+            f"note: no {safe(target)} directory here; verifying {safe(found)}",
             soft_wrap=True,
         )
-        capsule_dir = found
+        target = found
 
-    seal_dir = capsule_dir / ".seal"
+    seal_dir = target / ".seal"
     # lexists: a dangling `.seal` link is verified (and fails), never "not sealed".
     if not os.path.lexists(seal_dir):
-        incomplete = _capture_incomplete_message(capsule_dir)
+        incomplete = _capture_incomplete_message(target)
         if incomplete is not None:
             # Not "seal it next time": the capture stopped before its last write.
             if json_out:
                 _emit_json(
                     {
-                        "capsule": capsule_dir.name,
+                        **_which_capsule(target),
                         "valid": False,
                         "sealed": False,
                         "identity_trust": "none",
@@ -494,17 +495,17 @@ def verify_cmd(
                 raise typer.Exit(code=1)
             console.print(f"[red]✗[/red] {safe(incomplete)}", soft_wrap=True)
             raise typer.Exit(code=1)
-        _report_removed_seal(capsule_dir, json_out=json_out)
-        _report_unsealed(capsule_dir, json_out=json_out)
+        _report_removed_seal(target, json_out=json_out)
+        _report_unsealed(target, json_out=json_out)
         from novafabric.trust.novaseal.removed_seal import (  # noqa: PLC0415
             removed_seal_not_checked,
         )
 
-        not_checked = removed_seal_not_checked(capsule_dir)
+        not_checked = removed_seal_not_checked(target)
         if json_out:
             _emit_json(
                 {
-                    "capsule": capsule_dir.name,
+                    **_which_capsule(target),
                     "valid": False,
                     "sealed": False,
                     "identity_trust": "none",
@@ -517,13 +518,13 @@ def verify_cmd(
             raise typer.Exit(code=1)
         if not_checked:
             console.print(
-                f"[yellow]No .seal/ directory found in {escape(str(capsule_dir))}[/yellow]\n"
+                f"[yellow]No .seal/ directory found in {escape(str(target))}[/yellow]\n"
                 f"Not checked: {safe(not_checked)}.",
                 soft_wrap=True,
             )
             raise typer.Exit(code=1)
         console.print(
-            f"[yellow]No .seal/ directory found in {safe(capsule_dir)}[/yellow]\n"
+            f"[yellow]No .seal/ directory found in {safe(target)}[/yellow]\n"
             "This capsule was not sealed with NovaSeal. Sealing is opt-in: run "
             "`nova seal init` once to create a local sealing identity (or configure "
             "novaseal.yaml), then capture again."
@@ -536,7 +537,7 @@ def verify_cmd(
     try:
         with _seal_config_env(seal_config):
             _verify_capsule_dir(
-                capsule_dir,
+                target,
                 seal_dir,
                 seal_config=seal_config,
                 ca_bundle=ca_bundle,
@@ -696,7 +697,7 @@ def _report_removed_seal(capsule_dir: Path, *, json_out: bool) -> None:
     if json_out:
         _emit_json(
             {
-                "capsule": capsule_dir.name,
+                **_which_capsule(capsule_dir),
                 "valid": False,
                 "sealed": False,
                 "tampered": True,
@@ -728,7 +729,7 @@ def _report_unsealed(capsule_dir: Path, *, json_out: bool) -> None:
         if json_out:
             _emit_json(
                 {
-                    "capsule": capsule_dir.name,
+                    **_which_capsule(capsule_dir),
                     "valid": False,
                     "sealed": False,
                     "identity_trust": "none",
@@ -746,7 +747,7 @@ def _report_unsealed(capsule_dir: Path, *, json_out: bool) -> None:
         if json_out:
             _emit_json(
                 {
-                    "capsule": capsule_dir.name,
+                    **_which_capsule(capsule_dir),
                     "valid": False,
                     "sealed": False,
                     "unsealed": True,
@@ -773,7 +774,7 @@ def _report_unsealed(capsule_dir: Path, *, json_out: bool) -> None:
     if json_out:
         _emit_json(
             {
-                "capsule": capsule_dir.name,
+                **_which_capsule(capsule_dir),
                 "valid": False,
                 "sealed": False,
                 "unsealed": True,
@@ -804,6 +805,14 @@ def _report_unsealed(capsule_dir: Path, *, json_out: bool) -> None:
             soft_wrap=True,
         )
     raise typer.Exit(code=1)
+
+
+def _which_capsule(capsule_dir: Path) -> dict[str, str]:
+    """The directory a JSON report is about: its name, and its path with links resolved.
+
+    A run id is looked up in the store, so the name alone does not say which copy was read.
+    """
+    return {"capsule": capsule_dir.name, "capsule_path": os.path.realpath(capsule_dir)}
 
 
 def _emit_json(payload: dict[str, Any]) -> None:
@@ -857,7 +866,11 @@ def _verify_capsule_dir(
     except SealConfigError as exc:
         if json_out:
             _emit_json(
-                {"capsule": capsule_dir.name, "valid": False, "error": f"NovaSeal config: {exc}"}
+                {
+                    **_which_capsule(capsule_dir),
+                    "valid": False,
+                    "error": f"NovaSeal config: {exc}",
+                }
             )
         console.print(f"[red]NovaSeal config error:[/red] {safe(exc)}")
         raise typer.Exit(code=1)
@@ -1050,7 +1063,7 @@ def _verify_capsule_dir(
             {
                 **ledger_field,
                 **incomplete_field,
-                "capsule": capsule_dir.name,
+                **_which_capsule(capsule_dir),
                 "sealed": True,
                 "valid": overall_ok,
                 "completeness": "not_checked",

@@ -30,7 +30,8 @@ uv run pytest tests/assurance_challenge/test_tamper_matrix.py -n 0 -v -rx
 | two records of a record log swapped | refused | refused |
 
 `--strict` above means `nova verify --strict` or `nova assure --strict`; the bundle
-check has no such option. A file added to a sealed capsule is listed by `nova verify`
+check has no such option. Both also refuse a signer that no CA you supply vouches for:
+`nova verify` takes it as `--ca-bundle`, `nova assure` as `ca_bundle` in `novaseal.yaml`. A file added to a sealed capsule is listed by `nova verify`
 under the files the seal does not cover, but the exit code stays 0. If your gate must
 refuse it, use `--strict`. The two default cases are marked `xfail(strict=True)`: the
 run reports them as `XFAIL`, and it fails if they start to be refused, so the table
@@ -47,7 +48,7 @@ does not tell you who signed.
 - One alteration per case, six kinds. Passing says nothing about alterations that are
   not listed, or about several combined.
 - An intact seal does not show that capture was complete: an event that was never
-  written leaves nothing to detect.
+  written leaves nothing to detect, with or without `--strict`.
 - The swapped records are lines inside one run's record log. Reordering the audit log,
   the accountability ledger or the transparency-log database is not covered here, and
   neither are timestamp tokens or revocation.

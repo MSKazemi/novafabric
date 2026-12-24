@@ -76,6 +76,43 @@ export const CAPABILITY_LABELS: Readonly<Record<string, string>> = {
   topology_live: '3D topology (TV-5)',
 };
 
+/**
+ * The dashboard API contract (`MAJOR.MINOR`) in which each capability NAME first
+ * appeared in `/api/version`. A server speaking an older contract cannot have
+ * reported the name, so its absence there says nothing about the route: most of
+ * them are older than their name. Every key of CAPABILITY_LABELS has an entry
+ * (unit-tested).
+ */
+export const CAPABILITY_SINCE: Readonly<Record<string, string>> = {
+  runs: '1.0',
+  registry: '1.0',
+  lineage: '1.0',
+  evidence: '1.0',
+  evidence_cart: '1.0',
+  holds: '1.0',
+  alerts: '1.0',
+  incidents: '1.0',
+  analytics: '1.0',
+  query: '1.0',
+  saved_views: '1.0',
+  dashboards: '1.0',
+  reports: '1.0',
+  forensics_timeline: '1.0',
+  trust_surfaces: '1.0',
+  replay_workspace: '1.0',
+  backup_status: '1.0',
+  doctor_extras: '1.0',
+  knowledge_graph: '1.0',
+  topology: '1.0',
+  topology_live: '1.0',
+  admin_tokens: '1.9',
+  seal_bypass: '1.9',
+  erasure: '1.9',
+  registry_write: '1.9',
+  policy_actions: '1.9',
+  cost_analysis: '1.9',
+};
+
 /** How to turn on a capability that depends on a `nova serve` flag. */
 export const FLAG_HINTS: Readonly<Record<string, string>> = {
   topology: 'start nova serve with --topology',
@@ -113,6 +150,11 @@ export interface ContractDiagnosis {
   served: string[];
   /** Capabilities this dashboard uses that the server does not serve (a release difference). */
   missing: string[];
+  /**
+   * Capabilities whose name is newer than the server's contract: it cannot say
+   * whether it serves them, so they are not `missing`.
+   */
+  unreported: string[];
   /** Flag-dependent capabilities this server was not started with (configuration, not version). */
   notEnabled: string[];
   /** Capabilities the server serves that this dashboard does not know. */
@@ -124,6 +166,14 @@ export function parseContract(v: unknown): { major: number; minor: number } | nu
   if (typeof v !== 'string') return null;
   const m = /^(\d+)\.(\d+)$/.exec(v.trim());
   return m ? { major: Number(m[1]), minor: Number(m[2]) } : null;
+}
+
+/** Whether contract `a` is older than contract `b`; null when either is unreadable. */
+export function contractOlder(a: unknown, b: unknown): boolean | null {
+  const x = parseContract(a);
+  const y = parseContract(b);
+  if (!x || !y) return null;
+  return x.major < y.major || (x.major === y.major && x.minor < y.minor);
 }
 
 const strings = (v: unknown): string[] | null =>
@@ -145,6 +195,7 @@ export function diagnoseContract(
     buildSha: null,
     served: [],
     missing: [],
+    unreported: [],
     notEnabled: [],
     unknownToDashboard: [],
   };
@@ -158,6 +209,9 @@ export function diagnoseContract(
   // A body we cannot read is not evidence of anything.
   if (!info || !server || !mine || !served) return base;
   const flagDependent = strings(info.flag_dependent) ?? [];
+  const absent = known.filter((c) => !served.includes(c) && !flagDependent.includes(c));
+  const unnamed = (c: string) =>
+    CAPABILITY_SINCE[c] !== undefined && contractOlder(info.api_contract, CAPABILITY_SINCE[c]) === true;
 
   const d: ContractDiagnosis = {
     ...base,
@@ -169,12 +223,13 @@ export function diagnoseContract(
         ? info.build_sha
         : null,
     served,
-    missing: known.filter((c) => !served.includes(c) && !flagDependent.includes(c)),
+    missing: absent.filter((c) => !unnamed(c)),
+    unreported: absent.filter(unnamed),
     notEnabled: known.filter((c) => !served.includes(c) && flagDependent.includes(c)),
     unknownToDashboard: served.filter((c) => !known.includes(c)),
   };
   if (server.major !== mine.major) return { ...d, status: 'incompatible' };
-  if (server.minor < mine.minor || d.missing.length > 0) return { ...d, status: 'server-older' };
+  if (server.minor < mine.minor || absent.length > 0) return { ...d, status: 'server-older' };
   if (server.minor > mine.minor || d.unknownToDashboard.length > 0) return { ...d, status: 'server-newer' };
   return { ...d, status: 'compatible' };
 }

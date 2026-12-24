@@ -1,6 +1,7 @@
 package hpc
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -91,6 +92,10 @@ const commitInterval = time.Second
 // fn returns an error, the events since the last commit stay uncommitted and the
 // error is returned.
 //
+// An event fn refuses for good (spool.ErrEventRefused) does not stop the ones behind it:
+// it is kept beside the spool's segments, reported with a warning, and acknowledged. If it
+// cannot be kept, the error is returned and the event stays where it is.
+//
 // The commits within a pass are what lets a drain that is always killed before the
 // pass ends (a job epilog's time limit) get further each time.
 func (ss *SpoolStore) Drain(maxEvents int, fn func([]byte) error) error {
@@ -100,11 +105,21 @@ func (ss *SpoolStore) Drain(maxEvents int, fn func([]byte) error) error {
 	}
 	accepted, lastCommit := 0, time.Now()
 	for _, ev := range batch {
-		if err := fn(ev); err != nil {
+		err := fn(ev)
+		if err != nil && !errors.Is(err, spool.ErrEventRefused) {
 			return err
 		}
+		refused := err != nil
+		if refused {
+			kept, keepErr := ss.sp.SetAsideEvent(ev)
+			if keepErr != nil {
+				return errors.Join(err, keepErr)
+			}
+			slog.Warn("spool: the destination refuses this event; it is set aside and was not sent",
+				"path", kept, "bytes", len(ev), "error", err)
+		}
 		accepted++
-		if time.Since(lastCommit) >= commitInterval {
+		if refused || time.Since(lastCommit) >= commitInterval {
 			if err := ss.sp.Commit(accepted); err != nil {
 				return err
 			}

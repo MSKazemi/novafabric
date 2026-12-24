@@ -165,7 +165,9 @@ docker compose up -d --wait # in the previous bundle's directory
 ```
 
 The previous image runs its migrations at start, against a schema the newer
-release may already have migrated. If `nova` does not become healthy, restore
+release may already have migrated. It does not start when the newer release added
+a migration on either track (`Can't locate revision` in `docker compose logs nova`);
+0.122.0 does not start after a later release. If `nova` does not become healthy, restore
 the backup from step 1 of the upgrade into a fresh PostgreSQL volume. Run these
 in the previous bundle's directory, where `pre-upgrade.dump` is:
 

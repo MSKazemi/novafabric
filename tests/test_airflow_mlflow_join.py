@@ -265,3 +265,13 @@ def test_no_tracking_uri_or_credential_reaches_the_report(tmp_path: Path) -> Non
     assert report.rows[0].state == mlflow_join.JOINED
     text = json.dumps(asdict(report))
     assert secret not in text and "host" not in text
+
+
+def test_only_receipts_of_the_named_deployment_are_joined(tmp_path: Path) -> None:
+    capsules, store = _roots(tmp_path)
+    capsule = _capsule(capsules)
+    _record(store, capsules, capsule, replace(ATTEMPT, deployment="a"))
+    link = _link(capsule)
+    assert _only(_join(store, capsules, [link], deployment="a")) == ("JOINED", None)
+    assert _join(store, capsules, [link], deployment="b").rows == ()
+    assert _only(_join(store, capsules, [link])) == ("UNKNOWN", "deployment_unknown")

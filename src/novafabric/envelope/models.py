@@ -8,6 +8,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from novafabric._rfc3339 import is_rfc3339
+
 _ULID_RE = re.compile(r"^[0-7][0-9A-HJKMNP-TV-Z]{25}\Z")
 _UUID_V7_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z"
@@ -117,6 +119,16 @@ class EventEnvelope(BaseModel):
         if v is not None and not _ULID_RE.match(v):
             raise ValueError(
                 f"parent_run_id must be a 26-char ULID or null, got {v!r}"
+            )
+        return v
+
+    @field_validator("started_at")
+    @classmethod
+    def _check_started_at(cls, v: str) -> str:
+        if not is_rfc3339(v):
+            raise ValueError(
+                "started_at must be an RFC 3339 time with a zone, such as "
+                f"'2026-05-12T09:00:00.123Z', got {v!r}"
             )
         return v
 

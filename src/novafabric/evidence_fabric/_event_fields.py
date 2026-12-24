@@ -33,6 +33,16 @@ def missing_required_fields(event: Mapping[str, Any]) -> list[str]:
     return [key for key in required if not isinstance(event.get(key), str)]
 
 
+def event_label(event: Any) -> str:
+    """Which event a log line is about: its ``event_id`` and ``run_id``, nothing else.
+
+    Both come from the publisher, so each is shown escaped and cut short.
+    """
+    if not isinstance(event, Mapping):
+        return "event_id=None run_id=None"
+    return " ".join(f"{key}={ascii(event.get(key))[:80]}" for key in ("event_id", "run_id"))
+
+
 _INT32 = (-(2**31), 2**31 - 1)  # DuckDB tokens_in / tokens_out are INTEGER (pa.int32)
 _INT64 = (-(2**63), 2**63 - 1)  # ClickHouse tokens_total is Int64
 

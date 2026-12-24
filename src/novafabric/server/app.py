@@ -21,7 +21,7 @@ from fastapi import Depends, FastAPI
 from novafabric._paths import default_capsule_dir
 from novafabric.retention.holds import HoldLocations
 from novafabric.serve.csp import NO_SCRIPT_POLICY
-from novafabric.serve.response_headers import SecurityHeadersMiddleware
+from novafabric.serve.response_headers import install_security_headers
 from novafabric.serve.routers.api_docs import build_api_docs_router
 from novafabric.serve.stream_auth import recheck_seconds
 from novafabric.serve.stream_guard import StreamGuard
@@ -456,7 +456,7 @@ def create_app(config: ServerConfig) -> FastAPI:
 
     # Outside the rate limiter and the metrics middleware, so that their answers carry
     # the headers too. No route of this server serves a page that runs a script.
-    app.add_middleware(SecurityHeadersMiddleware, content_security_policy=NO_SCRIPT_POLICY)
+    install_security_headers(app, content_security_policy=NO_SCRIPT_POLICY)
 
     install_request_id_middleware(app)
 

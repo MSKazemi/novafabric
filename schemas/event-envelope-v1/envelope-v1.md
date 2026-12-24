@@ -32,7 +32,7 @@ All fields listed are top-level properties of the `EventEnvelope` JSON object. R
 | `agent_id` | non-empty string | Yes | Stable identifier for the emitting agent or SDK component. No whitespace or control characters. |
 | `cluster_id` | string or `null` | Yes | Cluster identifier. `null` in local/single-machine mode. |
 | `tenant_id` | string or `null` | Yes | Multi-tenancy identifier. `null` in single-tenant/local mode. |
-| `started_at` | ISO 8601 date-time string | Yes | Event start time with timezone offset, millisecond precision. Best-effort; do not use for strict ordering — use `event_id` (ULID) for monotonic ordering within a node. |
+| `started_at` | ISO 8601 date-time string | Yes | Event start time with timezone offset, millisecond precision. The RFC 3339 form with a capital `T` and `Z`, a real calendar date and seconds up to 59. The Python reader refuses any other text; so does the Go reader, except for a few near forms (a one-digit hour, a comma before the fraction, an offset of `24:00` or more). Best-effort; do not use for strict ordering — use `event_id` (ULID) for monotonic ordering within a node. |
 | `emitter_node_id` | string or `null` | No | Hostname or node identifier of the emitting process. `null` when unavailable (e.g., local mode). |
 | `payload` | object or `null` | No | Event-type-specific payload. Schema is defined per `event_type`, not in this envelope schema. Consumers must tolerate unknown keys. |
 | `payload_hash` | `"sha256:<64 hex chars>"` or `null` | No | SHA-256 of the payload in the form that section 2.1 gives, as `sha256:<hex>`. `null` if not hashed. |
@@ -108,7 +108,7 @@ When events are delivered over CloudEvents (e.g., via NATS CloudEvents bridge), 
 
 CloudEvents has no type for a fraction, an array, an object or an integer beyond 32 bits, and a name holds only letters and digits. The Go writer refuses such an entry with an error; the Python writer sends it as it is. Send a large integer as a string.
 
-**Not carried.** Neither mapping (OTLP in section 3, CloudEvents here) carries an unknown top-level envelope field, the OTLP mapping does not carry `cloudevents_extensions`, and the flags of `traceparent` always read `01` after a round trip. Only the JSON form of the envelope keeps everything.
+**Not carried (known limit).** Neither mapping (OTLP in section 3, CloudEvents here) carries an unknown top-level envelope field: it is lost on that path, without a message. The OTLP mapping does not carry `cloudevents_extensions`, and the flags of `traceparent` always read `01` after a round trip. Only the JSON form of the envelope keeps everything.
 
 ---
 

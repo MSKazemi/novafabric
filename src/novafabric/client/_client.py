@@ -20,6 +20,7 @@ import httpx
 from pydantic import BaseModel
 
 from novafabric._capsule_fs import list_capsule, read_capsule_file
+from novafabric._token_env import UnusableTokenError, read_token_env
 from novafabric.client._errors import (
     NovaFabricAPIError,
     NovaFabricConfigError,
@@ -215,8 +216,11 @@ class NovaFabricClient:
             )
         if api_key is None and token is None:
             # Env credential lookup only when neither argument was given.
-            env_api_key = os.environ.get(_ENV_API_KEY)
-            env_token = os.environ.get(_ENV_TOKEN)
+            try:
+                env_api_key = read_token_env(_ENV_API_KEY, header=True)
+                env_token = read_token_env(_ENV_TOKEN, header=True)
+            except UnusableTokenError as exc:
+                raise NovaFabricConfigError(str(exc)) from None
             if env_api_key and env_token:
                 warnings.warn(
                     "Both NOVAFABRIC_API_KEY and NOVAFABRIC_TOKEN are set; "
@@ -224,7 +228,7 @@ class NovaFabricClient:
                     UserWarning,
                     stacklevel=2,
                 )
-                env_token = None
+                env_token = ""
             api_key = env_api_key or None
             if api_key is None:
                 token = env_token or None

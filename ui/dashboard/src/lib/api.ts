@@ -551,8 +551,9 @@ async function credentialRefused(token: string, base: string): Promise<boolean> 
 /**
  * A request answered 401. One route's 401 does not end the session: the stored
  * connection is cleared, and the app told, only when the probe is refused as well.
+ * Outside this file, call `authedFetch()` (lib/authedFetch.ts) instead.
  */
-async function refused401(token: string, base: string): Promise<ServeApiError> {
+export async function refused401(token: string, base: string): Promise<ServeApiError> {
   const key = `${base} ${token}`;
   let probe = sessionProbes.get(key);
   if (!probe) {

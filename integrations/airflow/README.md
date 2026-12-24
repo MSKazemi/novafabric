@@ -1,8 +1,9 @@
 # novafabric-airflow
 
 **Status: experimental.** Two Airflow 3 operators around the `nova` command line.
-Not published to PyPI. Its tests run against a stand-in for the Task SDK: it has
-**not yet been run on a real Airflow installation**.
+Not published to PyPI. Its tests run against a stand-in for the Task SDK; `live/check.py`
+passed on Airflow 3.4.1, on one machine with `airflow standalone`. No other version,
+executor or multi-machine set-up has been tried.
 
 ## Install
 
@@ -46,9 +47,11 @@ the checking worker can read. `command` is not templated; `arguments` is.
 |---|---|---|
 | Command succeeds, capsule written | succeeds | `VALID` |
 | Command fails | raises `WorkloadFailedError` | not run, unless `trigger_rule="all_done"` |
+| Task killed, or `execution_timeout` reached | ends the command, records its capsule (status `aborted`), fails | not run, unless `trigger_rule="all_done"` |
 | `nova` not found, or capsule root unusable | follows the command, run uncaptured | `MISSING` |
 | Capsule rejected, or not in this attempt's directory under `capsule_root` | | `INVALID` |
-| Reference from another run, task or map index | | `MISMATCH` |
+| Reference from another deployment, run, task or map index | | `MISMATCH` |
+| Only one of the two operators names a `deployment` | | `UNKNOWN` |
 | `nova` not available to the check | | `UNAVAILABLE` |
 
 Every state except `VALID` raises `EvidenceGateError`.
@@ -56,6 +59,11 @@ Every state except `VALID` raises `EvidenceGateError`.
 With `trigger_rule="all_done"`, make later tasks depend on both operators
 (`run >> check >> deliver` and `run >> deliver`). Otherwise a passing check can
 hide the failed command.
+
+A killed or timed-out task sends `nova` one SIGTERM. `nova` stops the command
+(10 seconds, then SIGKILL) and writes the capsule; after 45 seconds the operator
+gives up on it. Airflow itself kills the task after `[core]
+killed_task_cleanup_time` (60 seconds by default), so do not set that lower.
 
 `require_seal=True` also runs `nova verify`. Pass `ca_bundle` to say which signer
 you accept; without it any signer passes.
@@ -70,12 +78,17 @@ carries `archive` (`ARCHIVED` or `UNKNOWN`) and `capsule_digest`, and
 fail and leave an `ARCHIVED` capsule, or succeed and leave `UNKNOWN` evidence.
 
 - **At capture**, `ARCHIVED` means every file and directory of the capsule was
-  flushed to storage without an error and then read back to the digest.
+  flushed to storage without an error and then read back to the digest, and that
+  `capsule_root` is not on `tmpfs`, `ramfs` or `overlay` (memory, or a container's
+  own writable layer).
 - **At the check**, it stays `ARCHIVED` only if the capsule the checking worker
   reads still has that digest.
 - **Everything else is `UNKNOWN`:** no reference (for example a killed worker),
   no capsule, `nova` ended by a signal, a storage error, a partial or changed
   capsule.
+- **Not detected:** other storage that goes away with the worker, such as a
+  Kubernetes `emptyDir` on disk or a cloud instance disk, and any of this on a
+  worker that is not Linux.
 
 With `require_archived=True`, `NovaVerifyOperator` also fails on `UNKNOWN`. The
 default is `False`, and then a `VALID` capsule passes whatever its archive state.
@@ -111,8 +124,34 @@ for receipt in found.receipts:
   Two capsules for one try are both kept and named in `conflicting_tries`.
 - **Rejected files.** `rejected` counts malformed or misfiled files anywhere in
   the store. A receipt that was removed is not detected.
-- Not covered: an Airflow deployment or tenant namespace, and task-loop
-  occurrence. For a gate over a whole DAG run, see the next section.
+- **Format.** New receipts have schema version 0.2.0, which adds the optional
+  `deployment`. Receipts of version 0.1.0 are still read. An older copy of this
+  package rejects 0.2.0, so update the readers first.
+- Not covered: task-loop occurrence. For a gate over a whole DAG run, see the
+  section after the next.
+
+## Several Airflow deployments
+
+*Status: experimental.* Two deployments can have the same DAG, run and task ids.
+If they share a `capsule_root` or `receipt_root`, name each one, in both operators
+and in every reader:
+
+```python
+NovaCaptureOperator(..., deployment="prod-eu")
+NovaVerifyOperator(..., deployment="prod-eu")
+receipts.load(..., deployment="prod-eu")   # also evaluate, correlate and join
+```
+
+- The name goes into the XCom reference, the receipt, the capsule's directory name
+  and the OpenLineage facet. It is self-reported and unsigned, and it separates
+  evidence by mistake, not by attack: whoever can write the store can use any name.
+- **No name means unknown, never equal.** If only one side names a deployment, the
+  check gives `UNKNOWN`, `load` lists the receipt in `unknown_deployment` and not in
+  `receipts`, and the gate, the lineage and the MLflow join give `UNKNOWN`.
+- Without any name nothing changes: paths and answers stay as they were, and two
+  unnamed deployments in one store cannot be told apart.
+- Start naming between DAG runs: tries of one task instance from before and after
+  the change are not counted together.
 
 ## DAG run completeness gate
 
@@ -131,12 +170,17 @@ policy = completeness.Policy(
     not_captured=frozenset({"evidence_gate"}),
     ca_bundle="/etc/nova/signer.pem",
 )
-states = [completeness.TaskState(ti.task_id, ti.map_index, ti.try_number, ti.state)
-          for ti in task_instances]            # from your scheduler; None if unreachable
+# The decoded pages of GET /api/v2/dags/{dag_id}/dagRuns/{run_id}/taskInstances
+states = completeness.task_states(pages, dag_id=dag_id, dag_run_id=run_id)
 report = completeness.evaluate(policy, states, "/mnt/capsules", "/mnt/receipts",
                                dag_id=dag_id, dag_run_id=run_id)
 completeness.require_pass(report)
 ```
+
+You make the requests, with your own credentials and `limit`/`offset` paging.
+`task_states` returns `None` if the pages are malformed, about another run or do not
+add up to `total_entries`. `None`, also what to pass when the scheduler cannot be
+reached, gives `UNKNOWN`.
 
 `PASS` needs, for every expected instance, exactly one receipt and one unchanged,
 readable, accepted capsule for **each try** up to the reported one. `nova
@@ -145,7 +189,7 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
 | Verdict | Reasons in `report.findings` |
 |---|---|
 | `FAIL` | `missing_capsule`, `capsule_unavailable` (gone or unreadable), `capsule_changed`, `capsule_invalid` (rejected by `nova`, including a bad signature, or not in that try's directory under the capsule root), `conflicting_capsules`, `shared_capsule`, `unexpected_instance`, `unexpected_try`, `not_reported`, `reported_twice`, `removed`, `never_ran`, `no_attempt` (finished without a try, for example marked by hand), `skipped_not_allowed` |
-| `UNKNOWN` | `scheduler_unavailable`, `receipt_store_unavailable`, `unreadable_receipt`, `check_unavailable` (no `nova`, or it timed out), `not_finished`, `try_number_out_of_range` (over 1000) |
+| `UNKNOWN` | `scheduler_unavailable`, `receipt_store_unavailable`, `unreadable_receipt`, `deployment_unknown`, `check_unavailable` (no `nova`, or it timed out), `not_finished`, `try_number_out_of_range` (over 1000) |
 
 - **`PASS` is about evidence, not success.** A failed task with its capsule is
   complete. Use Airflow trigger rules for task success.
@@ -158,9 +202,11 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
   another run or try left it, but whoever can write the capsule root can copy a
   signed capsule into this try's directory. A removed receipt of an unexpected child that the
   scheduler does not report is not detected.
-- **Not covered:** no operator that reads the task states from Airflow, no
-  Evidence Bundle for the DAG run, no comparison of a capsule's own status with
-  the scheduler's state, task loops, and no run on a real Airflow.
+- **Task loops (Airflow 3.4) never pass.** All iterations of a task have the same
+  map index and try number, so more than one gives `conflicting_capsules`.
+- **Not covered:** no operator that asks Airflow for the task states, no Evidence
+  Bundle for the DAG run, no comparison of a capsule's own status with the
+  scheduler's state.
 
 ## OpenLineage correlation
 
@@ -183,7 +229,7 @@ for row in result.rows:
 |---|---|
 | `MATCHED` | One capsule, with the receipt's digest, exported |
 | `AMBIGUOUS` | Several capsules for one try, or one capsule claimed by several tries or tasks |
-| `UNKNOWN` | No receipt, capsule unreadable or changed, or not exported |
+| `UNKNOWN` | No receipt, unknown deployment, capsule unreadable or changed, or not exported |
 
 - Only a `MATCHED` row has events. They are the exporter's, with the same run id
   and job, plus the run facet `novafabric_airflow`: DAG, run, task, map index,
@@ -194,10 +240,19 @@ for row in result.rows:
   DAG run or DAG) is `AMBIGUOUS` for both. Only receipts in the same
   `receipt_root` are compared, and since they are unsigned, anyone who can write
   there can turn a match into `AMBIGUOUS`.
+- An Airflow run id is free text. If the DAG, run or task id looks like it holds a
+  credential (common key shapes, `token=...`, a password in a URL), the facet
+  carries `[REDACTED]` instead of it. This is a small pattern list, not a full
+  secret scan, and receipts and XCom keep the id as Airflow gave it.
 - Nothing is sent. No OpenLineage backend is needed to correlate.
-- **Not covered:** no `ParentRunFacet` links the capsule run to the Airflow run,
-  and this has not been run with the Airflow OpenLineage provider or an
-  OpenLineage backend.
+- **Link to the Airflow run.** Pass `parent=lineage.ParentRun(run_id, job_namespace,
+  job_name)` with the values of the DAG run's own OpenLineage events to add a
+  `ParentRunFacet`. `run_id` is their `runId`, a UUID, not Airflow's `dag_run_id`.
+  They are copied, not computed or checked: a wrong id gives a wrong link.
+  `row.parent_linked` is `False` if the capsule already names another parent (a
+  replay) or you passed the capsule's own run.
+- **Not covered:** no OpenLineage backend. The live check only compares the events with
+  those that the Airflow OpenLineage provider writes to a file.
 
 ## Join to MLflow runs
 
@@ -225,7 +280,7 @@ for row in report.rows:
 | `state` | `reason` |
 |---|---|
 | `JOINED` | none: one unchanged capsule for the try, and one MLflow run that was seen to carry its tags (`published`, `already_linked` or `already_published`) |
-| `UNKNOWN` | `no_airflow_receipt`, `capsule_unavailable`, `no_mlflow_receipt`, `mlflow_not_confirmed` (for example only an offline or dry-run link), `unreadable_receipt` |
+| `UNKNOWN` | `no_airflow_receipt`, `deployment_unknown`, `capsule_unavailable`, `no_mlflow_receipt`, `mlflow_not_confirmed` (for example only an offline or dry-run link), `unreadable_receipt` |
 | `CONFLICT` | `several_capsules`, `capsule_claimed_twice`, `capsule_changed`, `digest_differs`, `mlflow_conflict`, `several_mlflow_runs`, `mlflow_run_shared` |
 
 - Only a `JOINED` row carries the capsule run id, MLflow run id and digest. The
@@ -242,12 +297,39 @@ for row in report.rows:
 - **Not covered:** no `nova` command, no search of an MLflow server, no join
   over a whole DAG run in one call, and no run on a real Airflow or MLflow.
 
+## Check it on a real Airflow
+
+*Status: experimental.* `live/check.py` installs
+Airflow 3.4.1 and NovaFabric into two virtual environments, starts `airflow
+standalone`, runs synthetic DAGs (no key, no model) and prints `PASS` or `FAIL`
+per check: installation, success and failure, retries, mapped tasks, timeout and
+kill, redaction, deployment names, the completeness gate and the OpenLineage join.
+
+Use a throwaway Linux machine with Python 3.12 to 3.14, `python3-venv`, 4 CPUs, 8 GB
+of memory and 5 GB of disk, from a checkout of the repository:
+
+```bash
+python3 integrations/airflow/live/check.py --work ~/nova-airflow-live
+```
+
+- It exits 0 only if every check passes. `--nova-wheel FILE` tests that wheel
+  instead of one built from the checkout; `--reuse` runs again without installing.
+- `--work` must be on a disk: on `tmpfs` or in a container, `capture-and-verify`
+  and `exit-code` fail, because the capsules cannot be called archived.
+- The network is needed for the installation only. Airflow's API listens on
+  loopback without a password.
+- If Airflow does not start, it stops at once and prints the end of the log.
+- On a failure, look at `standalone.log` and `airflow-home/logs` in the work folder.
+
 ## Limits
 
 - Without `require_seal`, the check is structural and does **not** detect edited
   content.
-- DAG, run, task and try identifiers are what Airflow reported. Nothing signs them.
+- DAG, run, task and try identifiers are what Airflow reported, and the deployment
+  is what you named it. Nothing signs them.
 - The command's output is not copied to the task log. XCom holds identifiers, the
   capsule path and statuses.
-- A killed worker may leave no capsule, or an incomplete one.
+- A worker that ends without a signal the task can handle (SIGKILL, out of memory,
+  a lost machine) may leave no capsule or an incomplete one, and the command may
+  run on.
 - One capsule describes one command, not the whole DAG, and is not a full replay.

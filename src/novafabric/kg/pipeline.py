@@ -176,6 +176,24 @@ def _normalise_tool_call(event: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _storable(event_type: str, **names: str) -> bool:
+    """Whether the store can hold *names*: text with a lone surrogate has no UTF-8 form.
+
+    ``json.loads`` accepts one (``"\\ud800"``), and the write then fails on every retry, so
+    from the NATS drain the event's whole batch was handed back for ever.
+    """
+    for name, value in names.items():
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            logger.warning(
+                "Skipping a %s event whose %s is not text that can be stored (UTF-8)",
+                ascii(event_type), name,
+            )
+            return False
+    return True
+
+
 class KGIngestionPipeline:
     """Five-stage pipeline: event → normalise → resolve → accumulate → aggregate."""
 
@@ -334,14 +352,16 @@ class KGIngestionPipeline:
         payload: Mapping[str, Any] = raw_payload if isinstance(raw_payload, Mapping) else {}
 
         capsule_id = str(event.get("capsule_id", ""))
-        raw_agent = str(event.get("agent_id", ""))
+        raw_agent = str(event.get("agent_id") or "")  # null is not an agent named "None"
         if not raw_agent:
             logger.debug("Skipping event with no agent_id: %r", event.get("event_type"))
+            return False
+        event_type = str(event.get("event_type", ""))
+        if not _storable(event_type, agent_id=raw_agent, capsule_id=capsule_id):
             return False
 
         agent_id = self._normaliser.normalise("agent", raw_agent)
         agent_id = self._resolve_entity(agent_id, "agent", capsule_id)
-        event_type = str(event.get("event_type", ""))
 
         if event_type in _MODEL_EVENT_TYPES:
             raw_model = str(
@@ -353,6 +373,8 @@ class KGIngestionPipeline:
             )
             if not raw_model:
                 logger.debug("Skipping %s with no model_id/model field", event_type)
+                return False
+            if not _storable(event_type, model=raw_model):
                 return False
             model_id = self._normaliser.normalise("model", raw_model)
             model_id = self._resolve_entity(model_id, "model", capsule_id)
@@ -371,6 +393,8 @@ class KGIngestionPipeline:
             )
             if not raw_tool:
                 logger.debug("Skipping %s with no tool_name/tool_id field", event_type)
+                return False
+            if not _storable(event_type, tool=raw_tool):
                 return False
             # MCP server extraction: "filesystem:read_file" → server="filesystem", tool="read_file"
             mcp_server_raw: str | None = None
@@ -410,6 +434,8 @@ class KGIngestionPipeline:
             )
             if not raw_url:
                 logger.debug("Skipping %s with no url/endpoint field", event_type)
+                return False
+            if not _storable(event_type, endpoint=raw_url):
                 return False
             endpoint_id = self._normaliser.normalise("endpoint", raw_url)
             endpoint_id = self._resolve_entity(endpoint_id, "endpoint", capsule_id)

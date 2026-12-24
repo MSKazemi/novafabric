@@ -2,7 +2,8 @@
 
 No Airflow import and no NovaFabric import.
 
-``ARCHIVED`` needs both of these: every file and directory of the capsule was
+``ARCHIVED`` needs all of these: the capsule root is not on storage known to be
+lost with the machine or container, every file and directory of the capsule was
 flushed without an error, and the bytes read back give the recorded digest.
 Anything else is ``UNKNOWN``: it is not known whether the evidence is kept.
 
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import stat
 from collections.abc import Mapping
 from pathlib import Path
@@ -27,6 +29,10 @@ log = logging.getLogger(__name__)
 ARCHIVED = "ARCHIVED"
 UNKNOWN = "UNKNOWN"
 
+#: Memory, and a container's own writable layer.
+_VOLATILE_FILE_SYSTEMS = frozenset({"tmpfs", "ramfs", "overlay"})
+_MOUNTS = Path("/proc/self/mountinfo")
+
 
 def persist(capsule_dir: str, capsule_root: str) -> tuple[str, str | None]:
     """Flush the capsule and read it back: ``(state, digest)``.
@@ -35,6 +41,10 @@ def persist(capsule_dir: str, capsule_root: str) -> tuple[str, str | None]:
     """
     try:
         root, capsule = _inside(capsule_dir, capsule_root)
+        kind = _file_system(capsule)
+        if kind in _VOLATILE_FILE_SYSTEMS:
+            log.warning("capsule persistence not confirmed: the capsule root is on %s", kind)
+            return UNKNOWN, None
         _flush(capsule)
         # The directory entries that lead to the capsule, up to the root.
         for parent in capsule.parents:
@@ -72,6 +82,26 @@ def _inside(capsule_dir: str, capsule_root: str) -> tuple[Path, Path]:
     if root not in capsule.parents or not capsule.is_dir():
         raise ValueError("the capsule is not a directory below the capsule root")
     return root, capsule
+
+
+def _file_system(path: Path) -> str | None:
+    """Type of the file system that holds the resolved *path*; None if it cannot be told."""
+    try:
+        lines = os.fsdecode(_MOUNTS.read_bytes()).splitlines()
+    except OSError:
+        return None  # not Linux
+    best, kind = -1, None
+    for line in lines:
+        mount, _, source = line.partition(" - ")
+        fields = mount.split(" ")
+        if len(fields) < 5 or not source:
+            continue
+        # The kernel writes space, tab, newline and backslash as octal escapes.
+        point = Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4]))
+        # A later mount on the same directory hides the earlier one.
+        if (point == path or point in path.parents) and len(point.parts) >= best:
+            best, kind = len(point.parts), source.split(" ")[0]
+    return kind
 
 
 def _flush(capsule: Path) -> None:

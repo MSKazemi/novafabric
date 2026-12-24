@@ -79,6 +79,66 @@ def test_pg_bootstrap_rekeys_a_table_an_earlier_server_made(own_database: str) -
     assert [row[0] for row in _pg_rows(own_database)] == [A, B]
 
 
+@pytest.mark.parametrize("how", ["bootstrap", "nova db upgrade"])
+def test_pg_a_row_with_no_tenant_is_counted_and_nothing_changes(
+    own_database: str, how: str
+) -> None:
+    if how == "bootstrap":  # the tables of an earlier server start have no NOT NULL
+        with psycopg.connect(own_database) as conn:
+            conn.execute(_OLD_TABLE.format(id="UUID", json="JSONB"))
+    else:
+        ok, detail = run_alembic_upgrade("postgres", dsn=own_database, revision="v005")
+        assert ok, detail
+    with psycopg.connect(own_database) as conn:
+        conn.execute("ALTER TABLE signatures ALTER tenant_id DROP NOT NULL")
+        conn.execute(
+            _ADD + "(%s, %s, 'sig', '{}'), (%s, NULL, 'x', '{}'), (%s, NULL, 'y', '{}')",
+            (RUN, A, RUN, RUN),
+        )
+    before = _pg_rows(own_database)
+
+    if how == "bootstrap":
+        with pytest.raises(psycopg.errors.NotNullViolation) as caught:
+            PostgresMetadataStore(own_database).bootstrap()
+        detail = str(caught.value)
+    else:
+        ok, detail = run_alembic_upgrade("postgres", dsn=own_database, revision="head")
+        assert not ok
+
+    assert "signatures holds 2 row(s) with no tenant_id" in detail
+    assert "Nothing was changed" in detail
+    assert _pg_rows(own_database) == before
+    with psycopg.connect(own_database) as conn:
+        key = conn.execute(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'signatures_pkey'"
+        ).fetchone()
+        assert key == ("PRIMARY KEY (run_id, signature_hash)",)
+        conn.execute("UPDATE signatures SET tenant_id = %s WHERE tenant_id IS NULL", (B,))
+    PostgresMetadataStore(own_database).bootstrap()  # and what the message says to do works
+    assert len(_pg_rows(own_database)) == 3
+
+
+def test_pg_migrate_to_postgres_copies_nothing_when_a_row_has_no_tenant(
+    own_database: str, old_file: Path
+) -> None:
+    from typer.testing import CliRunner
+
+    from novafabric.metadata_store.cli import metadata_db_app
+
+    before = old_file.read_bytes()
+    result = CliRunner().invoke(
+        metadata_db_app,
+        ["migrate-to-postgres", "--source", str(old_file), "--target", own_database],
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "signatures 1" in result.output
+    assert "Nothing was copied or changed" in result.output
+    assert old_file.read_bytes() == before
+    with psycopg.connect(own_database) as conn:
+        assert conn.execute("SELECT to_regclass('signatures')").fetchone() == (None,)
+
+
 def test_pg_downgrade_names_the_signature_that_does_not_fit(own_database: str) -> None:
     from alembic.migration import MigrationContext
     from alembic.operations import Operations

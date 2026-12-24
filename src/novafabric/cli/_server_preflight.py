@@ -40,6 +40,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from novafabric._token_env import UnusableTokenError, read_token_env
 from novafabric.cli._extras import install_command
 
 if TYPE_CHECKING:
@@ -666,20 +667,13 @@ def check_tls(cfg: ServerConfig) -> PreflightResult:
         fix = (
             f"chmod 600 {tls.key_path}"
             if "group/world" in str(exc)
+            else f"make both files readable by the service user ({tls.cert_path}, {tls.key_path})"
+            if "not readable" in str(exc)
             else "fix the tls block (NOVA_TLS_CERT_PATH / NOVA_TLS_KEY_PATH)"
         )
         return _result("tls", "FAIL", str(exc), fix)
 
     cert_path = Path(str(tls.cert_path))
-    key_path = Path(str(tls.key_path))
-    for label, path in (("certificate", cert_path), ("private key", key_path)):
-        if not os.access(path, os.R_OK):
-            return _result(
-                "tls",
-                "FAIL",
-                f"TLS {label} {path} is not readable by the current user",
-                f"chown {path} to the service user",
-            )
 
     try:
         from cryptography import x509
@@ -743,7 +737,10 @@ def check_auth_token(cfg: ServerConfig) -> PreflightResult:
             "unset insecure_no_auth / NOVAFABRIC_SERVER_INSECURE_NO_AUTH",
         )
 
-    env_token = os.environ.get(TOKEN_ENV, "").strip()
+    try:
+        env_token = read_token_env(TOKEN_ENV)
+    except UnusableTokenError as exc:
+        return _result("auth-token", "FAIL", str(exc), f"set {TOKEN_ENV} to a UTF-8 token")
     token_file = _paths.server_token_path()
     if env_token:
         token, source = env_token, TOKEN_ENV

@@ -14,9 +14,12 @@ OLD_KEY = ("run_id", "signature_hash")
 TENANT_KEY = ("run_id", "tenant_id", "signature_hash")
 
 #: Does nothing when the key already holds ``tenant_id``. No row is copied, so
-#: row-level security cannot hide one from it.
+#: row-level security cannot hide one from it. The tables of an earlier bootstrap allow a
+#: row without a tenant, which a key cannot hold: it is counted and named, and the block
+#: changes nothing. The count is made only then, because a role under row-level security
+#: may not be able to read the rows that the key change itself does see.
 PG_KEY_BY_TENANT = f"""
-DO $$ BEGIN
+DO $$ DECLARE found text; BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_index i
     JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
@@ -26,6 +29,16 @@ DO $$ BEGIN
       DROP CONSTRAINT signatures_pkey,
       ADD CONSTRAINT signatures_pkey PRIMARY KEY ({", ".join(TENANT_KEY)});
   END IF;
+EXCEPTION WHEN not_null_violation THEN
+  IF row_security_active('signatures') THEN
+    found := 'one or more rows';
+  ELSE
+    SELECT count(*) || ' row(s)' INTO found FROM signatures WHERE tenant_id IS NULL;
+  END IF;
+  RAISE EXCEPTION USING ERRCODE = 'not_null_violation', MESSAGE = 'signatures holds '
+    || found || ' with no tenant_id, and the new key needs one. Nothing was changed. '
+    || 'As a superuser or a role with BYPASSRLS, give each its tenant (UPDATE signatures '
+    || 'SET tenant_id = ... WHERE tenant_id IS NULL) or delete it, then run this again.';
 END $$
 """
 

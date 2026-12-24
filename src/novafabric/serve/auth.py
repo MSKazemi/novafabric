@@ -16,6 +16,7 @@ from typing import Final
 
 from novafabric._paths import serve_token_path
 from novafabric._safe_path import write_private_file
+from novafabric._token_env import read_token_env
 
 TOKEN_ENV: Final[str] = "NOVAFABRIC_SERVE_TOKEN"
 
@@ -93,7 +94,7 @@ def generate_token() -> str:
     2. Existing .serve-token file — survive process restarts without breaking browser sessions.
     3. Fresh cryptographically-random token.
     """
-    env_token = os.environ.get(TOKEN_ENV, "").strip()
+    env_token = read_token_env(TOKEN_ENV)
     if env_token:
         return env_token
     existing = serve_token_path()

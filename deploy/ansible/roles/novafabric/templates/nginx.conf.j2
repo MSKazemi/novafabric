@@ -1,5 +1,12 @@
 # {{ ansible_managed }}
 # TLS reverse proxy for the NovaFabric server on this host.
+
+# The "combined" format without the query string and the Referer: a client may put a token
+# in either ($uri is the path only). The name is per service: nginx refuses a duplicate.
+log_format {{ novafabric_service_name }}_no_query
+    '$remote_addr - - [$time_local] "$request_method $uri $server_protocol" '
+    '$status $body_bytes_sent "-" "$http_user_agent"';
+
 server {
     listen {{ novafabric_proxy_listen_address }}:{{ novafabric_proxy_port }} ssl;
     server_name {{ novafabric_proxy_server_name }};
@@ -14,6 +21,8 @@ server {
 {% if novafabric_proxy_hsts_enabled | bool %}
     add_header Strict-Transport-Security "max-age=31536000" always;
 {% endif %}
+
+    access_log /var/log/nginx/access.log {{ novafabric_service_name }}_no_query;
 
     client_max_body_size {{ novafabric_proxy_max_body_size }};
 

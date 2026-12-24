@@ -86,6 +86,8 @@ _AIOHTTP = "tests/replay/test_aiohttp_wire.py"
 _WIRE_CLIENT = "tests/replay/test_wire_custom_transport_e2e.py"
 _CLIENT_UNIT = "tests/replay/test_client_transport_serving.py"
 _FAITHFUL = "tests/replay/test_faithful_requires_evidence.py"
+#: Installed SDKs against a loopback provider with synthetic payloads, never a vendor.
+_PROVIDER = "tests/replay/test_provider_conformance.py"
 
 ROWS: tuple[SurfaceRow, ...] = (
     SurfaceRow(
@@ -109,6 +111,10 @@ ROWS: tuple[SurfaceRow, ...] = (
             f"{_E2E}::test_s15_streamed_chat_completions_round_trip",
             f"{_E2E}::test_s15_async_streamed_chat_round_trip",
             f"{_ENDINGS}::test_a_chat_stream_that_never_finished_is_recorded_and_replayed_without_one",
+            f"{_PROVIDER}::"
+            "test_openai_compatible_replay_serves_every_call_without_reaching_the_provider",
+            f"{_PROVIDER}::"
+            "test_openai_compatible_async_and_failed_calls_are_recorded_and_served",
         ),
         patches=(
             ("openai.resources.chat.completions", "Completions", "create"),
@@ -177,7 +183,10 @@ ROWS: tuple[SurfaceRow, ...] = (
         streaming="refused",
         asynchronous="refused",
         status="unsupported",
-        evidence=(f"{_CONTRACT}::test_s17_unsupported_model_surfaces_are_refused",),
+        evidence=(
+            f"{_CONTRACT}::test_s17_unsupported_model_surfaces_are_refused",
+            f"{_PROVIDER}::test_openai_compatible_an_unsupported_method_is_refused_not_sent",
+        ),
         patches=(
             ("openai.resources.completions", "Completions", "create"),
             ("openai.resources.completions", "AsyncCompletions", "create"),
@@ -508,6 +517,8 @@ ROWS: tuple[SurfaceRow, ...] = (
             f"{_WIRE}::"
             "test_gemini_generate_content_and_an_openai_compatible_local_server_are_served",
             f"{_GEMINI}::test_look_alikes_and_other_google_apis_are_not_gemini_or_vertex",
+            f"{_PROVIDER}::test_gemini_replay_serves_every_call_without_reaching_the_provider",
+            f"{_PROVIDER}::test_gemini_async_stream_and_tool_calls_are_served_at_forensic",
         ),
     ),
     SurfaceRow(

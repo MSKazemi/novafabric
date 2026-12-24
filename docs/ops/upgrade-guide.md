@@ -40,9 +40,11 @@ What this buys you as an operator:
 1. The standard upgrade "**migrate the schema, then roll the writer**" is
    safe, with a bounded write-unavailability window.
 2. **Rolling the code back one minor version without rolling back the schema
-   is safe only if the release added no registry migration.** The previous
-   minor's queries run against the upgraded schema, but `nova server` refuses to
-   start on a registry revision it does not know (§4a, §7).
+   is safe only if the release added no migration, on the registry track or on
+   the MetadataStore track.** The previous minor does not know a new revision:
+   `nova server` refuses to start on a registry one (§4a), and `nova db upgrade`,
+   which the Docker entrypoint, the Helm init container and the systemd unit run
+   before the server, stops on either. §7 has the ways back.
 3. Skipping minors (N → N+3 in one hop) is **outside** the stated window.
    It usually works because contraction is rare, but the contract only
    covers N/N+1 — for multi-minor jumps, step through minors or lean on the
@@ -330,7 +332,16 @@ other.
   run was not stored. `v006` puts `tenant_id` in the key. It changes the key in place
   under a lock that blocks writers and copies no row. Signatures that were not stored
   before are not brought back. A local SQLite file gets the same key (`v002` of its own
-  track) from `nova db upgrade`, or when the store next opens it.
+  track) from `nova db upgrade`, or when the store next opens it. If a row has no
+  `tenant_id`, which only the tables an older server bootstrapped allow, `v006` and the
+  bootstrap stop, say how many there are, and change nothing: give each its tenant or delete
+  it, as a superuser or a role with `BYPASSRLS`. **Old replicas:** from the first start of the
+  new release, a replica still on v0.122.0 cannot store signatures in this table
+  (`InvalidColumnReference`), so stop the old replicas before you start the new ones.
+- **`v004` keeps one row per run and tenant.** If a run is stored under more than one start
+  time, only the earliest row is kept. The migration logs how many rows it drops and at most
+  20 run ids; it does not stop, because a race between two writers can store a run twice and
+  the upgrade would then need manual SQL.
 - **Downgrades that do not fit.** The downgrades of `v006` and `v004` go back to keys
   without the tenant. When rows of two tenants would then have the same key, the
   downgrade stops, Postgres names that key, and no row is changed. Decide what to do with
@@ -644,10 +655,15 @@ Always read the release note for the version you are moving to
 Honesty section. Supported:
 
 - **Code rollback by one minor, schema left upgraded** — safe only if the
-  release you are leaving added no registry migration. If it added one, the
-  older `nova server start` refuses to start (`E-SKEW-AHEAD`, §4a): restore the
+  release you are leaving added no migration on **either** track. After a registry
+  migration the older `nova server start` refuses to start (`E-SKEW-AHEAD`, §4a);
+  after a migration on either track the older `nova db upgrade` stops with
+  `Can't locate revision identified by '…'`, and the Docker entrypoint, the Helm
+  init container and the systemd unit run it first. Restore the
   pre-upgrade backup (`NOVAFABRIC_ALLOW_SCHEMA_SKEW=1` is unsupported
-  break-glass). Also excluded is the v0.110.0 per-track version
+  break-glass, and does not help `nova db upgrade`). The release after v0.122.0 adds
+  such a migration: see [below](#back-to-v01220-from-metadatastore-v006). Also excluded
+  is the v0.110.0 per-track version
   table (last bullet): an older build that runs the MetadataStore track (the
   Docker image in every mode, `mode: dashboard`, a separate
   `NOVAFABRIC_METADATA_DSN` database) does not start on a schema v0.110.0
@@ -657,8 +673,9 @@ Honesty section. Supported:
   Rolling back the Compose stack from 0.113.0 also needs the `nats-data` backup
   of §6 if you run the `prod` profile: that store does not go back.
 - **Restore from a pre-upgrade backup** — the general downgrade path for
-  anything beyond one minor: restore the DB/home from backup and reinstall
-  the matching version ([Backup & Restore Runbook](backup-restore.md);
+  anything beyond one minor: reinstall the matching version, then restore the
+  DB/home from backup with it, because `nova restore` migrates a Postgres database to
+  the release that runs it ([Backup & Restore Runbook](backup-restore.md);
   `nova restore` for local-profile sets, `pg_restore` for Postgres).
 - **Rolling back across the per-track version table** — an older build looks
   for the MetadataStore stamp in `alembic_version`. Server mode needs no SQL;
@@ -676,6 +693,39 @@ Not supported:
   is a snapshot of the moment you migrated — not a downgrade of later data.
 - **Downgrading capsules.** Sealed evidence and Merkle log entries are
   append-only by design; there is no "unmigrate" for evidence.
+
+### Back to v0.122.0 from MetadataStore `v006`
+
+**Status: works today.** The release after v0.122.0 adds MetadataStore migration `v006` on
+Postgres and `v002` on SQLite. v0.122.0 then stops with `Can't locate revision identified by
+'v006'` (or `'v002'`). Stop every server first, then use one of two ways. Both were run on
+Postgres 16 and on SQLite: afterwards both `nova db upgrade` tracks of v0.122.0 exit 0, its
+server answers `/readyz`, it reads the old runs and writes new ones, and a later upgrade works.
+
+1. **Install v0.122.0, then restore the pre-upgrade backup with it**
+   ([Backup & Restore Runbook](backup-restore.md)), in this order: a newer `nova restore`
+   migrates a Postgres database again. What was recorded after the backup is lost. Tested with
+   `pg_restore` into a new database, and on SQLite with `nova restore <set> --force`, which
+   keeps the replaced files aside.
+2. **Undo this one migration by hand**, which keeps what was recorded since. Only for these two
+   revisions, and only after a new backup. On Postgres, as the owner of the tables:
+
+   ```sql
+   BEGIN;
+   LOCK TABLE signatures IN ACCESS EXCLUSIVE MODE;
+   ALTER TABLE signatures DROP CONSTRAINT signatures_pkey,
+       ADD CONSTRAINT signatures_pkey PRIMARY KEY (run_id, signature_hash);
+   UPDATE alembic_version_metadata SET version_num = 'v005' WHERE version_num = 'v006';
+   COMMIT;
+   ```
+
+   If two tenants hold the same signature of one run, the `ALTER` fails, names the key, and
+   nothing is changed: use the backup. On SQLite v0.122.0 works with the new key, so only the
+   stamp in `metadata.db` (in `$NOVAFABRIC_HOME`, or `NOVAFABRIC_METADATA_DB_PATH`) moves:
+
+   ```sql
+   UPDATE alembic_version_metadata SET version_num = 'v001' WHERE version_num = 'v002';
+   ```
 
 ---
 

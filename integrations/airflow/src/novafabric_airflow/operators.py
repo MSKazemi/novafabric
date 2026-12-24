@@ -32,6 +32,14 @@ def _argv(value: object, name: str) -> list[str]:
     return list(value)
 
 
+def _deployment(value: str | None) -> str | None:
+    if value is not None and not (
+        isinstance(value, str) and 0 < len(value) <= receipts.MAX_ID_CHARS
+    ):
+        raise ValueError("deployment must be None or 1 to 250 characters")
+    return value
+
+
 class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
     """Run a command under ``nova capture``; the task fails if the command fails.
 
@@ -40,9 +48,14 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
     Capture problems do not fail the task; add :class:`NovaVerifyOperator` for that.
     With *receipt_root*, a detached correlation receipt is written for the capsule;
     a failure to write it does not fail the task.
+    *deployment* names this Airflow deployment in the evidence. Give the check the
+    same name. Nothing verifies it.
+
+    A killed or timed-out task ends the command, and its capsule is still recorded.
     """
 
     template_fields: Sequence[str] = ("arguments",)
+    _stopper: evidence.Stopper | None = None
 
     def __init__(
         self,
@@ -52,6 +65,7 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         arguments: Sequence[str] = (),
         nova_executable: str | None = None,
         receipt_root: str | None = None,
+        deployment: str | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -62,17 +76,21 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         self.capsule_root = capsule_root
         self.nova_executable = nova_executable
         self.receipt_root = receipt_root
+        self.deployment = _deployment(deployment)
 
     def execute(self, context: Any) -> dict[str, object]:
         ti = context["ti"]
         attempt = evidence.Attempt(
-            ti.dag_id, ti.run_id, ti.task_id, ti.map_index, ti.try_number
+            ti.dag_id, ti.run_id, ti.task_id, ti.map_index, ti.try_number,
+            self.deployment,
         )
+        stopper = self._stopper = evidence.Stopper()
         outcome = evidence.capture(
             [*self.command, *_argv(self.arguments, "arguments")],
             self.capsule_root,
             attempt,
             nova=self.nova_executable,
+            stopper=stopper,
         )
         if self.receipt_root and outcome.capsule_dir:
             receipts.record(
@@ -89,9 +107,16 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         }
         # Pushed before raising, so a failed command still leaves its reference.
         ti.xcom_push(key=XCOM_KEY, value=reference)
+        if stopper.interruption is not None:
+            raise stopper.interruption
         if outcome.exit_code != 0:
             raise WorkloadFailedError(f"command exited with status {outcome.exit_code}")
         return reference
+
+    def on_kill(self) -> None:
+        """Airflow's hook for a killed or timed-out task."""
+        if self._stopper is not None:
+            self._stopper.stop()
 
 
 class NovaVerifyOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
@@ -114,6 +139,7 @@ class NovaVerifyOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         ca_bundle: str | None = None,
         nova_executable: str | None = None,
         require_archived: bool = False,
+        deployment: str | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -127,6 +153,7 @@ class NovaVerifyOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         self.ca_bundle = ca_bundle
         self.nova_executable = nova_executable
         self.require_archived = require_archived
+        self.deployment = _deployment(deployment)
 
     def execute(self, context: Any) -> dict[str, object]:
         ti = context["ti"]
@@ -140,6 +167,7 @@ class NovaVerifyOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
             dag_run_id=ti.run_id,
             task_id=self.capture_task_id,
             map_index=ti.map_index,
+            deployment=self.deployment,
             nova=self.nova_executable,
             require_seal=self.require_seal,
             ca_bundle=self.ca_bundle,
