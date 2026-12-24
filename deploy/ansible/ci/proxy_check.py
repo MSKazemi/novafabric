@@ -513,12 +513,14 @@ class Checks:
         offered = []
         for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
             context = ssl.create_default_context(cafile=str(self.work / "tls" / "fullchain.pem"))
-            context.minimum_version = context.maximum_version = version
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.maximum_version = version
             with (
                 socket.create_connection((self.proxy.address, self.proxy.port), 30) as raw,
                 context.wrap_socket(raw, server_hostname=SERVER_NAME) as tls,
             ):
                 offered.append(tls.version())
+        expect(offered == ["TLSv1.2", "TLSv1.3"], f"the proxy answered with {offered}")
         old = run(
             "openssl", "s_client", "-connect", f"{self.proxy.address}:{self.proxy.port}",
             "-tls1_1", "-cipher", "ALL:@SECLEVEL=0", input="",

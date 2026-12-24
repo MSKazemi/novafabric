@@ -130,7 +130,8 @@ def doctor_cmd(
                 "maskers apply, withhold its files instead. "
                 "A run that is still alive is never touched; a raw file is replaced only "
                 "by a redacted one already written to disk, and any failure keeps the raw "
-                "file and is reported. Exits 1 if any capsule could not be recovered."
+                "file and is reported. A legal hold or WORM lock keeps the capsule as it is. "
+                "Exits 1 if any capsule could not be recovered."
             ),
         ),
     ] = False,
@@ -411,6 +412,17 @@ def _print_recovery(capsules: Optional[Path], *, legacy: bool) -> bool:
                 f"recover failed {outcome.run_id}{detail} "
                 f"({'the files were withheld' if outcome.withheld else 'the raw files were kept'})",
                 style="red", markup=False,
+            )
+        elif outcome.status == "unrecorded":  # the detail holds the record to keep, as JSON
+            ok = False
+            console.print(
+                f"recovered {outcome.run_id}, but not recorded{detail}",
+                style="red", markup=False, highlight=False, soft_wrap=True,
+            )
+        elif outcome.status == "held":
+            ok = False
+            console.print(
+                f"held {outcome.run_id}{detail}", style="yellow", markup=False, soft_wrap=True
             )
         elif outcome.status == "recovered":
             console.print(f"recovered {outcome.run_id}{detail}", style="green", markup=False)

@@ -187,7 +187,7 @@ class TestNonceReplayProtection:
             mock_response.status_code = 200
             mock_response.content = tsr
 
-            with patch("novafabric.trust._rfc3161.httpx.post", return_value=mock_response):
+            with patch("httpx.post", return_value=mock_response):
                 result = add_rfc3161_timestamp(b"dsse-bytes", "https://tsa.example.com")
 
         assert result == tsr
@@ -207,7 +207,7 @@ class TestNonceReplayProtection:
             mock_response.status_code = 200
             mock_response.content = tsr
 
-            with patch("novafabric.trust._rfc3161.httpx.post", return_value=mock_response):
+            with patch("httpx.post", return_value=mock_response):
                 with pytest.raises(TimestampError, match="nonce mismatch"):
                     add_rfc3161_timestamp(b"dsse-bytes", "https://tsa.example.com")
 
@@ -226,7 +226,7 @@ class TestNonceReplayProtection:
             mock_response.status_code = 200
             mock_response.content = tsr
 
-            with patch("novafabric.trust._rfc3161.httpx.post", return_value=mock_response):
+            with patch("httpx.post", return_value=mock_response):
                 # Should succeed — nonce absent is treated as degrade, not failure
                 result = add_rfc3161_timestamp(b"dsse-bytes", "https://tsa.example.com")
 
@@ -367,5 +367,5 @@ class TestAgainstARealTsaResponse:
         with patch(
             "novafabric.trust._rfc3161._build_timestamp_request",
             return_value=(b"\x30\x03\x02\x01\x01", self.SENT_NONCE),
-        ), patch("novafabric.trust._rfc3161.httpx.post", return_value=mock_response):
+        ), patch("httpx.post", return_value=mock_response):
             assert add_rfc3161_timestamp(b"payload", "https://tsa.example/tsr") == tsr

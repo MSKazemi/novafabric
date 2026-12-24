@@ -37,6 +37,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from novafabric._decode_error import without_document
 from novafabric._oneline import one_line
 from novafabric.capsule._atomic import atomic_replace, write_text_fsync
 from novafabric.capsule.ulid_util import is_valid_run_id
@@ -138,7 +139,7 @@ class OrphanManager:
         except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError
             raise OrphanManifestError(
                 f"{run_id}/capsule.json is not readable JSON: {type(exc).__name__}"
-            ) from exc
+            ) from without_document(exc)
         if not isinstance(result, dict):
             raise OrphanManifestError(f"{run_id}/capsule.json is not a JSON object")
         return result
@@ -262,7 +263,7 @@ class OrphanManager:
         created_placeholders: list[str] = []
 
         # Collect all child manifests
-        for entry in self._spool.iterdir():
+        for entry in sorted(self._spool.iterdir()):
             if not entry.is_dir():
                 continue
             manifest_path = entry / "capsule.json"

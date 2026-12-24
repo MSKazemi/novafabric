@@ -94,6 +94,7 @@ from novafabric._capsule_fs import (
     pin_capsule_root,
     read_capsule_file,
 )
+from novafabric._decode_error import without_document
 from novafabric.capture._locks import CaptureLock
 
 __all__ = [
@@ -271,7 +272,9 @@ def _reaches_loader(env: Any, site: str | None) -> bool:
         value = mapping["PYTHONPATH"] if "PYTHONPATH" in mapping else mapping.get(b"PYTHONPATH", "")
         entries = os.fsdecode(value).split(os.pathsep)
         return any(e and os.path.realpath(e) == site for e in entries)
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return False
 
 
@@ -314,7 +317,9 @@ def observed_program(
             )
         real = os.path.basename(os.path.realpath(name))
         return bool(_PYTHON_NAME.fullmatch(real)) and not _skips_site(options)
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return False
 
 
@@ -359,7 +364,9 @@ def _loads_or_logs(env: Any) -> bool:
             _process_environment_names() if env is None
             else [os.fsdecode(key) for key, _ in env.items()]  # as subprocess reads it
         )
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return True
     return any(name.startswith(_LOADER_ENV_PREFIXES) for name in names)
 
@@ -376,7 +383,9 @@ def popen_without_preexec(frame: Any) -> bool:
             and os.path.basename(frame.f_code.co_filename) == "subprocess.py"
             and frame.f_locals.get("preexec_fn", True) is None
         )
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return False
 
 
@@ -423,7 +432,9 @@ def read_only_probe(program: Any, argv: Any, cwd: Any, env: Any) -> bool:
         return os.path.basename(path) == "uname" and all(
             _UNAME_FLAGS.fullmatch(option) for option in words[1:]
         )
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return False
 
 
@@ -1216,7 +1227,7 @@ def _validated_handoff(raw: bytes) -> _Handoff:
     try:
         doc = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise InvalidFileEffectsError("hand-off is not UTF-8 JSON") from exc
+        raise InvalidFileEffectsError("hand-off is not UTF-8 JSON") from without_document(exc)
     paths = doc.get("paths") if isinstance(doc, dict) else None
     capped = doc.get("capped") if isinstance(doc, dict) else None
     if not isinstance(paths, list) or not isinstance(capped, bool):
@@ -1442,7 +1453,9 @@ def parse_record(raw: bytes) -> FileEffectsRecord:
     try:
         doc = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise InvalidFileEffectsError("file-effects.json is not UTF-8 JSON") from exc
+        raise InvalidFileEffectsError(
+            "file-effects.json is not UTF-8 JSON"
+        ) from without_document(exc)
     if not isinstance(doc, dict) or doc.get("schema") != FILE_EFFECTS_SCHEMA:
         raise InvalidFileEffectsError("file-effects.json has an unknown schema")
     complete, files, reason = doc.get("complete"), doc.get("files"), doc.get("reason")

@@ -44,6 +44,7 @@ from novafabric._capsule_fs import (
     read_capsule_file,
     refuse_capsule_links,
 )
+from novafabric._decode_error import without_document
 from novafabric._json_depth import loads_bounded
 from novafabric.evidence.intoto import (
     DSSE_PAYLOAD_TYPE,
@@ -213,7 +214,7 @@ def _rows(data: bytes, key: str) -> tuple[list[Any], dict[str, Any]]:
         json.loads(text, object_pairs_hook=_unique_keys)
         document = loads_bounded(text)
     except (ValueError, RecursionError) as exc:
-        raise RunAISourceError(f"{key} export is not acceptable JSON") from exc
+        raise RunAISourceError(f"{key} export is not acceptable JSON") from without_document(exc)
     if not isinstance(document, dict) or not isinstance(document.get(key), list):
         raise RunAISourceError(f"export must be a JSON object with a {key!r} array")
     rows: list[Any] = document[key]

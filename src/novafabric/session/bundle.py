@@ -225,7 +225,8 @@ def _capsule_files(capsule_dir: Path) -> list[tuple[str, Path | None]]:
     walk = os.walk(capsule_dir, onerror=_unreadable, followlinks=False)
     for dirpath, dirnames, filenames in walk:
         current = Path(dirpath)
-        for name in dirnames + filenames:
+        dirnames.sort()
+        for name in dirnames + sorted(filenames):
             candidate = current / name
             if candidate.is_symlink():
                 raise SessionBundleError(

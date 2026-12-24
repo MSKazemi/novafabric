@@ -5,6 +5,7 @@ from pathlib import Path
 import typer
 from rich.console import Console
 
+from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import safe
 from novafabric.registry.service import (
     DuplicateAssetError,
@@ -51,7 +52,7 @@ def register_cmd(
         raise typer.Exit(code=1)
 
     try:
-        result = register_asset(spec, spec_file, actor="cli-user")
+        result = register_asset(spec, spec_file, actor="cli-user", warn=print_warning)
     except (DuplicateAssetError, RegistrationStatusError) as exc:
         console.print(f"[red]Registration failed:[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1)

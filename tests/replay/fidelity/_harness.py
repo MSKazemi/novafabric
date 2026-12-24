@@ -60,10 +60,10 @@ from typing import Any
 
 import pytest
 import yaml
-from typer.testing import CliRunner
 
 from novafabric.cli.main import app
 from replay.fidelity._anthropic_standin import write_standin
+from replay.fidelity._cli_runner import runner
 
 WORKLOAD = Path(__file__).with_name("_workload.py")
 ADAPTER_WORKLOAD = Path(__file__).with_name("_adapter_workload.py")
@@ -133,8 +133,6 @@ STEP_KINDS: dict[str, str] = {
     "app_sources": "",  # changes the output only; a drawn value is not live activity
     "exit1": "",  # changes the exit code only; exercises no surface of its own
 }
-
-_runner = CliRunner()
 
 #: What the S14 application sources must yield, as literals registered in
 #: ``PREREGISTRATION-S14.md``. Deliberately not computed through ``_app_sources``: the
@@ -1174,7 +1172,7 @@ class Harness:
             invoke = self._adapter_process
         else:
             args = ["capture", "--output-dir", str(base / "runs"), sys.executable, str(WORKLOAD)]
-            invoke = lambda: _runner.invoke(app, args).output  # noqa: E731
+            invoke = lambda: runner.invoke(app, args).output  # noqa: E731
         obs, output = self._run(base, "capture", invoke, extra)
         capsules = [p for p in (base / "runs").iterdir() if (p / "capsule.yaml").exists()]
         assert len(capsules) == 1, f"{scenario.sid}: no capsule written\n{output}"
@@ -1200,12 +1198,13 @@ class Harness:
         obs, result = self._run(
             captured.base,
             phase,
-            lambda: _runner.invoke(app, ["replay", str(capsule), "-o", str(replays), *flags]),
+            lambda: runner.invoke(app, ["replay", str(capsule), "-o", str(replays), *flags]),
             {**captured.extra, **(extra or {})},
         )
         new = sorted(set(replays.iterdir()) - before)
         assert len(new) == 1, f"{captured.scenario.sid}: no replay result\n{result.output}"
-        report = report_counters(yaml.safe_load((new[0] / "replay_result.yaml").read_text()))
+        captured.results[name] = new[0] / "replay_result.yaml"
+        report = report_counters(captured.result(name))
         verdict, outcome_equal, ack = classify(
             captured.observation, obs, report, claims=captured.scenario.claims
         )
@@ -1229,6 +1228,13 @@ class Captured:
     capsule: Path
     observation: PhaseObservation
     extra: dict[str, str]
+    #: Replay name -> the ``replay_result.yaml`` it wrote; ``None`` is the scored replay.
+    results: dict[str | None, Path] = field(default_factory=dict)
+
+    def result(self, name: str | None = None) -> dict[str, Any]:
+        """The engine's own result of the replay called *name*, whole."""
+        result: dict[str, Any] = yaml.safe_load(self.results[name].read_text())
+        return result
 
 
 # ── the corpus ───────────────────────────────────────────────────────────────
@@ -1462,13 +1468,36 @@ SCENARIOS: dict[str, Scenario] = {
 
 
 class Corpus:
-    """Lazily captures and replays each scenario once per session."""
+    """Lazily captures and replays each scenario once per session.
+
+    ``capture_once`` and ``replay_once`` do the same for a control that several tests
+    read: one run, and each test keeps its own assertions on it.
+    """
 
     def __init__(self, harness: Harness) -> None:
         self.harness = harness
         self._captured: dict[str, Captured] = {}
         self._scores: dict[str, Score] = {}
+        self._replays: dict[tuple[str, str], tuple[Any, Score]] = {}
         self.controls: dict[str, dict[str, Any]] = {}
+
+    def capture_once(self, scenario: Scenario, name: str) -> Captured:
+        if name not in self._captured:
+            self._captured[name] = self.harness.capture(scenario, name=name)
+        captured = self._captured[name]
+        assert captured.scenario == scenario, f"{name} is another scenario"
+        return captured
+
+    def replay_once(
+        self, captured: Captured, *flags: str, name: str, extra: dict[str, str] | None = None
+    ) -> Score:
+        key, asked = (captured.base.name, name), (flags, extra or {})
+        if key not in self._replays:
+            score = self.harness.replay(captured, *flags, extra=extra, name=name)
+            self._replays[key] = (asked, score)
+        ran, score = self._replays[key]
+        assert ran == asked, f"{name} ran as {ran}, not as {asked}"
+        return score
 
     def captured(self, sid: str) -> Captured:
         if sid not in self._captured:

@@ -21,7 +21,7 @@ import type {
   WidgetDataResponse,
   UnusableCapsules,
 } from './dashboardTypes';
-import type { FilterRunsResponse } from './apiTypes.gen';
+import type { FilterParseResponse, FilterRunsResponse, FilterSuggestResponse } from './apiTypes.gen';
 import type { SigstoreTrust } from '../components/dashboard/tabs/seal/sigstoreTrust';
 import { isCookieSession, queryString, withBearer } from './bearer';
 import { bodyMessage } from './bodyMessage';
@@ -217,31 +217,17 @@ export interface RunSummary {
 
 // ---------- filter bar (ADR-0232 D1/D3, ADR-0233) ----------
 
-export interface FilterParseResult {
-  filter: string;
-  predicates: string[];
-  where: string;
-  cli_equivalent: string;
-}
+// The wire shapes are generated from the server's schema (scripts/gen_dashboard_types.py).
+export type FilterParseResult = FilterParseResponse;
 
-/** The wire shape is generated; the server declares `scope` and `items` loosely. */
-export interface FilterRunsResult extends Omit<FilterRunsResponse, 'scope' | 'items'> {
-  scope: 'node' | 'root' | 'tree';
+/** Only `items` is named here: the server declares run summaries as plain objects. */
+export interface FilterRunsResult extends Omit<FilterRunsResponse, 'items'> {
   items: RunSummary[];
-  /** Sent only when some capsules could not be read; not in the OpenAPI schema. */
-  unusable_capsules?: UnusableCapsules;
 }
 
-export interface FilterSuggestResult {
-  dimension: string;
-  values: string[];
-  /** True when more values exist than were returned — the list is partial. */
-  truncated: boolean;
-  since: string;
-  until: string;
-  /** Why whole runs were left out of `values`. Sent only then. */
-  incomplete_reasons?: string[];
-}
+/** `truncated`: more values exist than were returned. The two optional fields are sent
+ *  only when runs were left out of `values`. */
+export type FilterSuggestResult = FilterSuggestResponse;
 
 /** The DSL's filterable dimensions (query/model.py DIMENSIONS). */
 export const FILTER_DIMENSIONS = [
@@ -1241,6 +1227,8 @@ export interface OpenLineageExportResult {
   run_id: string;
   event_count: number;
   events: unknown[];
+  /** Lines of lineage.jsonl that could not be read and are not in the events. */
+  skipped_lines?: number;
   error?: string;
   seal_status?: string;
   seal_reason?: string;
@@ -2880,10 +2868,12 @@ export const api = {
     }>('/api/aibom/status'),
 
   // ---------- PII DEK crypto-shredding (nova pii erase — ADR-0069) ----------
-  piiErase: (subject_id: string, capsule_ids: string[] = [], retention_months = 6) =>
+  // Without `retention_months` the server applies its own window (JSON drops the key).
+  piiErase: (subject_id: string, capsule_ids: string[] = [], retention_months?: number) =>
     postJson<{
       ok: boolean; subject_id: string; erased: boolean;
       receipt: object; note: string; error?: string; not_erased?: string[];
+      retention_window?: { months: number; source: string };
     }>('/api/compliance/pii/erase', { subject_id, capsule_ids, retention_months }),
 
   // ---------- HIPAA Safe Harbor proof (nova export-hipaa-proof) ----------

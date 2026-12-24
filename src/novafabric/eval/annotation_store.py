@@ -56,6 +56,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric._lines import split_lines
 from novafabric._paths import promote_signers_path
+from novafabric.capture.key_notice import Warn, credential_warning, log_warning
 from novafabric.eval.annotation_queue import (
     AnnotationError,
     AnnotationQueue,
@@ -190,6 +191,13 @@ def _update_item(
     return cur.rowcount == 1
 
 
+def _warn_of_credential(field: str, text: str | None, warn: Warn) -> None:
+    """Tell the author when stored *text* looks like it holds a credential."""
+    notice = credential_warning({field: text}, kept_in="the annotation queue")
+    if notice:
+        warn(notice)
+
+
 # ── Queues ─────────────────────────────────────────────────────────────────────
 
 
@@ -202,6 +210,8 @@ def create_queue(
     seal: bool = False,
     description: str | None = None,
     db_path: Path | None = None,
+    *,
+    warn: Warn = log_warning,
 ) -> AnnotationQueue:
     """Create a named queue; every criterion must name a registered score config.
 
@@ -242,6 +252,7 @@ def create_queue(
             raise QueueExistsError(
                 f"an annotation queue named {name!r} already exists"
             ) from exc
+        _warn_of_credential("description", description, warn)
         return queue
     finally:
         conn.close()
@@ -789,6 +800,8 @@ def submit_item(
     note: str | None = None,
     skip_criteria: Iterable[str] = (),
     db_path: Path | None = None,
+    *,
+    warn: Warn = log_warning,
 ) -> tuple[QueueItem, list[Score]]:
     """Grade an ``assigned`` item: validate, append ``HUMAN`` scores, transition.
 
@@ -890,6 +903,7 @@ def submit_item(
             raise ItemStateError(
                 f"item {item_id} changed state concurrently during submit"
             )
+        _warn_of_credential("note", note, warn)
         return updated, scores
     finally:
         conn.close()
@@ -935,6 +949,8 @@ def confirm_item(
     checker: str,
     note: str | None = None,
     db_path: Path | None = None,
+    *,
+    warn: Warn = log_warning,
 ) -> QueueItem:
     """Checker step (D4): finalize a ``checker_pending`` item.
 
@@ -1001,13 +1017,18 @@ def confirm_item(
             raise ItemStateError(
                 f"item {item_id} changed state concurrently during confirm"
             )
+        _warn_of_credential("note", note, warn)
         return updated
     finally:
         conn.close()
 
 
 def skip_item(
-    item_id: str, note: str | None = None, db_path: Path | None = None
+    item_id: str,
+    note: str | None = None,
+    db_path: Path | None = None,
+    *,
+    warn: Warn = log_warning,
 ) -> QueueItem:
     """Skip an item (terminal, writes no score) from ``pending`` or ``assigned``."""
     conn = get_connection(db_path)
@@ -1027,6 +1048,7 @@ def skip_item(
         )
         if not _update_item(conn, updated, expect_state=item.state):
             raise ItemStateError(f"item {item_id} changed state concurrently during skip")
+        _warn_of_credential("note", note, warn)
         return updated
     finally:
         conn.close()

@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509 import Certificate, NameOID, load_pem_x509_certificate
 
+from novafabric._decode_error import without_document
 from novafabric.promote.exceptions import PredicateValidationError
 
 # Base64 helpers — one definition, shared with NovaSeal.  This module used to
@@ -264,7 +265,7 @@ def verify_promote_envelope(
     try:
         env = json.loads(envelope_bytes)
     except (ValueError, RecursionError) as exc:
-        raise EnvelopeError(f"Envelope is not valid JSON: {exc}") from exc
+        raise EnvelopeError(f"Envelope is not valid JSON: {exc}") from without_document(exc)
     if not isinstance(env, dict):
         raise EnvelopeError("Envelope is not a JSON object")
 
@@ -357,6 +358,11 @@ def build_proposal_predicate(
     }
 
 
+def envelope_digest(envelope_bytes: bytes) -> str:
+    """SHA-256 of an envelope's canonical JSON (RFC 8785); ValueError when it has none."""
+    return hashlib.sha256(jcs.canonicalize(json.loads(envelope_bytes))).hexdigest()
+
+
 def build_approval_predicate(
     proposal_envelope_bytes: bytes,
     decision: str,
@@ -367,12 +373,9 @@ def build_approval_predicate(
 
     proposal_digest is SHA-256 of JCS-canonicalized proposal envelope bytes.
     """
-    canonical = jcs.canonicalize(json.loads(proposal_envelope_bytes))
-    proposal_digest = hashlib.sha256(canonical).hexdigest()
-
     predicate: dict[str, Any] = {
         "role": "approver",
-        "proposal_digest": {"sha256": proposal_digest},
+        "proposal_digest": {"sha256": envelope_digest(proposal_envelope_bytes)},
         "decision": decision,
         "approver_subject": approver_subject,
         "timestamp": datetime.now(UTC).isoformat(),

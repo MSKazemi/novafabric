@@ -340,3 +340,50 @@ def test_build_without_kuzu_names_the_extra(
     result = runner.invoke(kg_app, ["build", "cap"])
     assert result.exit_code == 1, result.output
     assert "novafabric[spkg]" in result.output
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["gpt4", "gpt-4o", "--type", "modle"],
+        ["gpt4", "gpt-4o", "--confidence", "7"],
+        ["gpt4", "gpt-4o", "--confidence", "-0.1"],
+        ["", "gpt-4o"],
+        ["gpt4", " "],
+    ],
+)
+def test_kg_alias_register_refuses_what_no_lookup_can_use(
+    tmp_path: Path, args: list[str]
+) -> None:
+    """A mistyped type was stored under a type nothing asks for, and reported as registered."""
+    alias_db = tmp_path / "alias.db"
+
+    result = runner.invoke(kg_app, ["alias", "register", *args, "--alias-db", str(alias_db)])
+
+    assert result.exit_code == 2, result.output
+    assert "Registered" not in result.output
+    assert not alias_db.exists()
+
+
+def test_kg_alias_register_says_which_mapping_it_replaced(tmp_path: Path) -> None:
+    db = ["--alias-db", str(tmp_path / "alias.db")]
+    first = runner.invoke(kg_app, ["alias", "register", "a", "old", *db])
+    same = runner.invoke(kg_app, ["alias", "register", "a", "old", *db])
+    other_type = runner.invoke(kg_app, ["alias", "register", "a", "x", "--type", "tool", *db])
+    second = runner.invoke(kg_app, ["alias", "register", "a", "new", *db])
+
+    for result in (first, same, other_type):
+        assert "Replaced" not in result.output
+    assert second.exit_code == 0
+    assert "Replaced mapping: 'a' → 'old' (source=manual, registered 20" in second.output
+
+
+def test_kg_alias_list_refuses_an_unknown_output_format(tmp_path: Path) -> None:
+    db = tmp_path / "alias.db"
+
+    result = runner.invoke(
+        kg_app, ["alias", "list", "x", "--output", "yaml", "--alias-db", str(db)]
+    )
+
+    assert result.exit_code == 2
+    assert not db.exists()

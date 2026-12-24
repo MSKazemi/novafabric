@@ -30,12 +30,17 @@ UNKNOWN = "UNKNOWN"
 _UNKNOWN_REASONS = frozenset({
     "scheduler_unavailable", "receipt_store_unavailable", "unreadable_receipt",
     "check_unavailable", "not_finished", "try_number_out_of_range", "deployment_unknown",
-    "may_have_reattached", "tries_out_of_order",
+    "may_have_reattached", "tries_out_of_order", "loop_unknown", "loop_rerun",
+    "iterations_out_of_order",
 })
 #: A task instance asks for one capsule per try; this bounds that work.
 _MAX_TRIES = 1000
+#: How many unreadable receipts a finding names.
+_MAX_NAMED = 3
 
 _Instance = tuple[str, int]
+#: Task id, map index and loop iteration; 0 for a task instance outside a loop.
+_Pass = tuple[str, int, int]
 
 
 class EvidenceIncompleteError(RuntimeError):
@@ -47,7 +52,8 @@ class Policy:
     """What the DAG author expects, stated before looking at the evidence."""
 
     expected: frozenset[_Instance]
-    """``(task_id, map_index)``; ``map_index`` is -1 for an unmapped task."""
+    """``(task_id, map_index)``; ``map_index`` is -1 for an unmapped task. In a task loop
+    it stands for every iteration that the scheduler reports, at least one."""
     may_skip: frozenset[str] = frozenset()
     """Task ids that may end ``skipped`` without a capsule."""
     not_captured: frozenset[str] = frozenset()
@@ -76,6 +82,8 @@ class TaskState:
     map_index: int
     try_number: int
     state: str | None
+    iteration: int | None = None
+    """Of a task loop, from 1; None outside a loop."""
 
 
 @dataclass(frozen=True)
@@ -86,6 +94,10 @@ class Finding:
     task_id: str | None = None
     map_index: int | None = None
     try_number: int | None = None
+    detail: str | None = None
+    """For a person: what to look at. Only ``unreadable_receipt`` has one."""
+    iteration: int | None = None
+    """Of a task loop, from 1; None outside a loop, or if it is not known."""
 
 
 @dataclass(frozen=True)
@@ -97,6 +109,7 @@ class Reference:
     try_number: int
     capsule_run_id: str
     capsule_digest: str
+    iteration: int | None = None
 
 
 @dataclass(frozen=True)
@@ -150,9 +163,16 @@ def task_states(
                     return None
                 if state is not None and not isinstance(state, str):
                     return None
+                # Airflow before 3.4 has no such field.
+                position = item.get("loop_iteration")
+                iteration = None if position is None else position["iteration"]
+                if iteration is not None and (type(iteration) is not int or iteration < 1):
+                    return None
+                if iteration is None and item.get("in_loop"):
+                    return None
                 seen.add(item["id"])
-                states.append(TaskState(task_id, map_index, try_number, state))
-    except (KeyError, TypeError):
+                states.append(TaskState(task_id, map_index, try_number, state, iteration))
+    except (KeyError, TypeError, AttributeError):
         return None
     # Offsets shift when rows change between requests: one is then read twice and another
     # not at all, with the right number of rows.
@@ -165,7 +185,8 @@ def require_pass(report: Report) -> None:
     """The downstream gate. Raises unless the verdict is ``PASS``."""
     if report.verdict != PASS:
         reasons = ", ".join(sorted({f.reason for f in report.findings}))
-        raise EvidenceIncompleteError(f"evidence gate: {report.verdict}: {reasons}")
+        details = "".join(f"; {f.detail}" for f in report.findings if f.detail)
+        raise EvidenceIncompleteError(f"evidence gate: {report.verdict}: {reasons}{details}")
 
 
 def evaluate(
@@ -193,6 +214,11 @@ def evaluate(
 
     ``tries_out_of_order`` means that a later try's capsule did not start later than an
     earlier one's: they were exchanged, or a worker's clock is wrong.
+    ``iterations_out_of_order`` says the same of the first tries of loop iterations.
+
+    ``loop_unknown`` means that only one of a receipt and the scheduler places the task in
+    a loop. ``loop_rerun`` means that a rerun replaced iterations of the loop: the
+    scheduler does not say which execution of the loop an iteration belongs to.
     """
     findings: list[Finding] = []
     passed: list[Reference] = []
@@ -219,63 +245,91 @@ def evaluate(
         return report()
     if rejected:
         # It could be the receipt of a child nobody expected.
-        findings.append(Finding("unreadable_receipt"))
+        findings.append(Finding("unreadable_receipt", detail=_unreadable(rejected)))
 
-    unclear_tries = {(r.task_id, r.map_index, r.try_number) for r in unclear}
-    for unclear_try in sorted(unclear_tries):
-        findings.append(Finding("deployment_unknown", *unclear_try))
+    def find(reason: str, key: _Pass, number: int | None = None) -> None:
+        findings.append(Finding(reason, *key[:2], number, iteration=key[2] or None))
 
-    states: dict[_Instance, TaskState] = {}
+    unclear_tries = {(_pass(r), r.try_number) for r in unclear}
+    for unclear_key, number in sorted(unclear_tries):
+        find("deployment_unknown", unclear_key, number)
+
+    states: dict[_Pass, TaskState] = {}
     for state in observed:
-        key = (state.task_id, state.map_index)
+        key = (state.task_id, state.map_index, state.iteration or 0)
         if key in states:
-            findings.append(Finding("reported_twice", *key))
+            find("reported_twice", key)
         states[key] = state
+    reported: dict[_Instance, list[_Pass]] = {}
+    for key in sorted(states):
+        reported.setdefault(key[:2], []).append(key)
 
-    claims: dict[_Instance, dict[int, list[receipts.Receipt]]] = {}
+    claims: dict[_Pass, dict[int, list[receipts.Receipt]]] = {}
+    unplaced: set[tuple[str, int, int]] = set()
     for receipt in found:
-        key = (receipt.task_id, receipt.map_index)
+        key = _pass(receipt)
+        in_loop = {k[2] > 0 for k in reported.get(key[:2], [])}
+        if in_loop and (key[2] > 0) not in in_loop:
+            unplaced.add((*key[:2], receipt.try_number))
+            find("loop_unknown", key, receipt.try_number)
+            continue
         claims.setdefault(key, {}).setdefault(receipt.try_number, []).append(receipt)
+    # What a rerun of these left behind is covered by this one reason.
+    rerun = {r.task_id for r in found if r.loop and r.loop.trajectory > 1}
+    for task in sorted(rerun):
+        findings.append(Finding("loop_rerun", task))
     run_ids = Counter(r.capsule_run_id for r in found)
     digests = Counter(r.capsule_digest for r in found)
 
     ignored = {key for key in states if key[0] in policy.not_captured}
-    for key in sorted((states.keys() - ignored | claims.keys()) - policy.expected):
-        findings.append(Finding("unexpected_instance", *key))
-
-    for key in sorted(policy.expected):
-        current = states.get(key)
-        if current is None:
-            findings.append(Finding("not_reported", *key))
+    expected: list[_Pass] = []
+    for instance in sorted(policy.expected):
+        if instance not in reported:
+            findings.append(Finding("not_reported", *instance))
+        expected += reported.get(instance, [])
+    for key in sorted(states.keys() - ignored | claims.keys()):
+        # An expected instance that nobody reports has its own reason, once.
+        if key[:2] in policy.expected and (key in states or not key[2]):
             continue
+        if key in states or key[0] not in rerun:
+            find("unexpected_instance", key)
+
+    by_instance: dict[_Instance, list[receipts.Receipt]] = {}
+    for key in expected:
+        current = states[key]
         tries = claims.get(key, {})
         required: range = range(0)
         if current.try_number > _MAX_TRIES:
-            findings.append(Finding("try_number_out_of_range", *key))
+            find("try_number_out_of_range", key)
             continue
         if current.state in ("success", "failed"):
             if current.try_number < 1:
                 # Marked by hand: nothing ran.
-                findings.append(Finding("no_attempt", *key))
+                find("no_attempt", key)
             required = range(1, current.try_number + 1)
         elif current.state == "skipped":
             if key[0] not in policy.may_skip:
-                findings.append(Finding("skipped_not_allowed", *key))
+                find("skipped_not_allowed", key)
             # A skip excuses only the last try: earlier ones ran before the retry.
             required = range(1, current.try_number)
         elif current.state == "removed":
-            findings.append(Finding("removed", *key))
+            find("removed", key)
         elif current.state == "upstream_failed":
-            findings.append(Finding("never_ran", *key))
+            find("never_ran", key)
         else:
-            findings.append(Finding("not_finished", *key))
+            find("not_finished", key)
         reasons: dict[int, str | None] = {}
         good: list[receipts.Receipt] = []
         for number in sorted(tries.keys() | set(required)):
-            if (*key, number) in unclear_tries:
+            if (key, number) in unclear_tries or (*key[:2], number) in unplaced:
                 continue  # its capsule, or a second one: it cannot be told
             candidates = tries.get(number, [])
             reason: str | None
+            if key[0] in rerun and (
+                number > current.try_number
+                or len({r.loop.trajectory for r in candidates if r.loop}) > 1
+            ):
+                continue
             if number > current.try_number:
                 reason = "unexpected_try"
             elif not candidates:
@@ -292,17 +346,33 @@ def evaluate(
                 receipt = candidates[0]
                 good.append(receipt)
                 passed.append(Reference(
-                    *key, number, receipt.capsule_run_id, receipt.capsule_digest
+                    *key[:2], number, receipt.capsule_run_id, receipt.capsule_digest,
+                    key[2] or None,
                 ))
         if not receipts.tries_in_order(good, capsule_root):
-            findings.append(Finding("tries_out_of_order", *key))
+            find("tries_out_of_order", key)
+        by_instance.setdefault(key[:2], []).extend(good)
         reattachable = key[0] in policy.may_reattach and None in reasons.values()
         for number, reason in reasons.items():
             if reason == "missing_capsule" and reattachable:
                 reason = "may_have_reattached"
             if reason:
-                findings.append(Finding(reason, *key, number))
+                find(reason, key, number)
+    for instance, mine in by_instance.items():
+        if not receipts.iterations_in_order(mine, capsule_root):
+            findings.append(Finding("iterations_out_of_order", *instance))
     return report()
+
+
+def _pass(receipt: receipts.Receipt) -> _Pass:
+    return receipt.task_id, receipt.map_index, receipt.loop.iteration if receipt.loop else 0
+
+
+def _unreadable(rejected: tuple[str, ...]) -> str:
+    """Names the first files; ``ascii`` because anyone who can write the store chose them."""
+    names = ", ".join(ascii(name) for name in rejected[:_MAX_NAMED])
+    more = f" and {len(rejected) - _MAX_NAMED} more" if len(rejected) > _MAX_NAMED else ""
+    return f"cannot read {names}{more}; may belong to another DAG run, deployment or owner"
 
 
 def _check(
@@ -324,6 +394,7 @@ def _check(
         task_id=receipt.task_id,
         map_index=receipt.map_index,
         deployment=receipt.deployment,
+        loop=receipt.loop,
         nova=nova,
         require_seal=policy.require_seal,
         ca_bundle=policy.ca_bundle,

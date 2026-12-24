@@ -279,3 +279,16 @@ def test_persistence_across_instances(tmp_path: Path) -> None:
     r2 = AliasTableResolver(db_path=db)
     assert r2.resolve("persistent-alias", "model") == "persistent-canonical"
     r2.close()
+
+
+def test_register_returns_the_entry_it_replaced(tmp_path: Path) -> None:
+    resolver = _resolver(tmp_path)
+    old = _entry("a", "old", source="alice")
+    old.created_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    new = _entry("a", "new")
+
+    assert resolver.register(old) is None
+    assert resolver.register(new) == old
+    # The date is that of the mapping in force, not of the first one.
+    assert resolver.list_aliases("new") == [new]
+    resolver.close()

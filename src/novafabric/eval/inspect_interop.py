@@ -62,7 +62,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from novafabric._decode_error import without_document
 from novafabric._json_depth import NestingTooDeepError, check_nesting
+from novafabric._skipped_lines import count_skipped_lines
 from novafabric.capture.secrets import (
     redact_identifiers,
     redact_json_strings,
@@ -72,6 +74,7 @@ from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.eval._inspect_run import CapturedRun, read_captured_run
 from novafabric.eval.score_store import capsule_scores as scores_of_capsule
 from novafabric.eval.scores import (
+    INSPECT_EVALUATOR_PREFIX,
     Score,
     ScoreSource,
     ScoreValueType,
@@ -289,7 +292,7 @@ def import_inspect_log(path: str | Path) -> InspectImportResult:
     except NestingTooDeepError as exc:
         raise InspectLogError(f"{p}: {exc}") from exc
     except (ValueError, RecursionError) as exc:
-        raise InspectLogError(f"{p}: not valid JSON: {exc}") from exc
+        raise InspectLogError(f"{p}: not valid JSON: {exc}") from without_document(exc)
     return import_inspect_data(data, str(p))
 
 
@@ -416,7 +419,7 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
                             value=value,
                             value_type=value_type,
                             source=_scorer_source(scorer),
-                            evaluator_id=f"inspect-ai:{scorer}",
+                            evaluator_id=f"{INSPECT_EVALUATOR_PREFIX}{scorer}",
                             eval_card_digest=_scorer_card_digest(scorer),
                         )
                     )
@@ -481,7 +484,7 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
                         value=mapped[0],
                         value_type=ScoreValueType.NUMERIC,
                         source=_scorer_source(scorer),
-                        evaluator_id=f"inspect-ai:{scorer}",
+                        evaluator_id=f"{INSPECT_EVALUATOR_PREFIX}{scorer}",
                         eval_card_digest=_scorer_card_digest(scorer),
                     )
                 )
@@ -585,7 +588,9 @@ def _run_sample(run: CapturedRun, scores: list[Score]) -> dict[str, Any]:
 
 
 @sealed_export("capsule")
-def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
+def export_inspect_log(
+    capsule: str | Path, *, skipped: dict[str, int] | None = None
+) -> dict[str, Any]:
     """Export a capsule's ``scores.jsonl`` as an Inspect-compatible JSON log dict.
 
     A capsule without a score log exports a valid, honest, empty log (additive-
@@ -599,6 +604,7 @@ def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
     A capsule NovaFabric captured itself is exported as one sample for the run, with
     its outcome, model and token usage, before any sample for a scored span. Usage
     that was not recorded is left out and named in the metadata, never written as 0.
+    *skipped*, when given, receives per file how many of its lines could not be read.
     """
     capsule_dir = Path(capsule)
     if not capsule_dir.is_dir():
@@ -626,6 +632,8 @@ def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
     numbers = (n for n in itertools.count(1) if str(n) not in taken)
 
     run = _captured_run(capsule_dir)
+    if run and skipped is not None:
+        skipped.update(count_skipped_lines(capsule_dir, "model-calls.jsonl"))
     samples: list[dict[str, Any]] = [_run_sample(run, capsule_scores)] if run else []
     for subject in subjects:
         sample_id, epoch = identities.get(subject) or (next(numbers), 1)

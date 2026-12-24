@@ -88,6 +88,7 @@ _AIOHTTP = "tests/replay/test_aiohttp_wire.py"
 _WIRE_CLIENT = "tests/replay/test_wire_custom_transport_e2e.py"
 _CLIENT_UNIT = "tests/replay/test_client_transport_serving.py"
 _FAITHFUL = "tests/replay/test_faithful_requires_evidence.py"
+_MCP_SDKS = "tests/replay/test_mcp_sdk_versions_e2e.py"
 #: Installed SDKs against a loopback provider with synthetic payloads, never a vendor.
 _PROVIDER = "tests/replay/test_provider_conformance.py"
 
@@ -758,8 +759,9 @@ ROWS: tuple[SurfaceRow, ...] = (
         replay_note=(
             "one-to-one; an unmatched call is refused (`--permissive` runs it live only "
             "with `--allow-unknown-mutation`: MCP calls count as `unknown`); "
-            "a `tools/call` sent with the SDK's `send_request` instead is never served "
-            "and is handled as an unmatched call (experimental); a message "
+            "a `tools/call` sent with the SDK's `send_request` or `request` instead is never "
+            "served and is handled as an unmatched call (experimental); capture and replay "
+            "tested with `mcp` 1.30.0, 2.0.1 and 2.4.1, other versions untested; a message "
             "written to the transport directly, or an MCP client that is not the Python "
             "SDK's session, is not intercepted; "
             "`replay.yaml` `tool_overrides` enforced in-process (experimental, ADR-0306); "
@@ -776,12 +778,14 @@ ROWS: tuple[SurfaceRow, ...] = (
             f"{_CONTRACT}::test_s8_missing_tool_record_fails_closed_even_if_the_workload_swallows_it",
             f"{_CONTRACT}::test_s13_permissive_refuses_an_unmatched_mcp_call_without_the_ladder_flag",
             f"{_FAITHFUL}::test_an_mcp_call_sent_with_send_request_is_never_faithful",
+            f"{_MCP_SDKS}::test_a_call_below_call_tool_is_refused_and_never_runs",
+            f"{_MCP_SDKS}::test_a_recorded_json_rpc_error_is_the_sdk_error_again",
             f"{_OVERRIDES}::test_dry_run_report_equals_replayed_behaviour",
             f"{_SLICE4}::test_an_mcp_call_whose_argument_the_scanner_redacted_is_served",
             f"{_SLICE4}::test_an_unsealed_capsule_matches_exactly_as_before_redact_then_hash",
         ),
-        # `BaseSession.send_request` is patched too, but only to refuse: it serves
-        # nothing, so it is not listed as a served surface.
+        # `send_request` and `request` are patched too, but only to refuse: they serve
+        # nothing, so they are not listed as served surfaces.
         patches=(("mcp.client.session", "ClientSession", "call_tool"),),
     ),
     SurfaceRow(

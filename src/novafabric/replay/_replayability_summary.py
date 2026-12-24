@@ -19,9 +19,10 @@ servability rule of its own:
   (ADR-0306 r3c): a call recorded inside a tool call certain to be served is
   never made, so it is counted ``covered`` and refuses nothing.
 
-Two reasons are not about a record: ``model_call_not_recorded`` counts the
-``model-calls.jsonl`` drops of ``capture-health.json``, and ``record_not_readable``
-counts what could not be read, which a replay leaves out.
+Three reasons are not about a record: ``model_call_not_recorded`` and
+``tool_call_not_recorded`` count the ``model-calls.jsonl`` and ``tool-calls.jsonl``
+drops of ``capture-health.json``, and ``record_not_readable`` counts what
+could not be read, which a replay leaves out.
 
 A change to any of those rules changes the summary with it. Refusals are listed
 in the order the engine checks them, so :attr:`ReplayabilitySummary.refusal` is
@@ -39,6 +40,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal
+
+from novafabric._decode_error import without_document
 
 if TYPE_CHECKING:
     from novafabric.replay._contract import NestedCoverage
@@ -62,6 +65,9 @@ TOOL_NOT_INTERCEPTED: Final[str] = "tool_not_intercepted"
 MODEL_METADATA_CALL_LIVE: Final[str] = "model_metadata_call_live"
 #: Capture saw or lost a model call that has no record (``capture-health.json``).
 MODEL_CALL_NOT_RECORDED: Final[str] = "model_call_not_recorded"
+#: Capture lost a tool call that has no record (``capture-health.json``).
+TOOL_CALL_NOT_RECORDED: Final[str] = "tool_call_not_recorded"
+_NOT_RECORDED: Final[frozenset[str]] = frozenset({MODEL_CALL_NOT_RECORDED, TOOL_CALL_NOT_RECORDED})
 #: A line of a call stream that is not a record, or an unreadable ``capture-health.json``:
 #: what the capsule holds is then not known, so it is neither empty nor fully served.
 RECORD_NOT_READABLE: Final[str] = "record_not_readable"
@@ -160,8 +166,8 @@ def describe(doc: Mapping[str, Any]) -> str:
         return f"replay: strict mocked replay would refuse -- {parts}{hint}"
     if reasons:
         codes = {r.get("code") for r in reasons}
-        which = "call" if MODEL_CALL_NOT_RECORDED in codes else "recorded call"
-        if codes == {MODEL_CALL_NOT_RECORDED}:
+        which = "call" if codes & _NOT_RECORDED else "recorded call"
+        if codes <= _NOT_RECORDED:
             hint = ""  # nothing a dry run of the records could show
         return (
             f"replay: strict mocked replay would start, but not every {which} "
@@ -425,8 +431,8 @@ _REFUSAL_ORDER: tuple[str, ...] = (
     TOOL_OVERRIDE_UNENFORCEABLE,
 )
 _REASON_ORDER: tuple[str, ...] = (
-    *_REFUSAL_ORDER, RECORD_NOT_READABLE, MODEL_CALL_NOT_RECORDED, TOOL_RESULT_NOT_SERVABLE,
-    TOOL_NOT_INTERCEPTED, MODEL_METADATA_CALL_LIVE,
+    *_REFUSAL_ORDER, RECORD_NOT_READABLE, MODEL_CALL_NOT_RECORDED, TOOL_CALL_NOT_RECORDED,
+    TOOL_RESULT_NOT_SERVABLE, TOOL_NOT_INTERCEPTED, MODEL_METADATA_CALL_LIVE,
 )
 
 
@@ -445,6 +451,16 @@ def _unreadable_reason(unreadable: Mapping[str, int]) -> Reason:
     )
 
 
+def _not_recorded_reason(code: str, kind: str, n: int, uncertain: int, why: str) -> Reason:
+    """The reason for *n* calls capture could not record, *uncertain* of them perhaps."""
+    calls = f"{'up to ' if uncertain else ''}{_plural(n, f'{kind} call')}"
+    return Reason(
+        code, n, False,
+        f"{calls} not recorded (see capture-health.json)",
+        f"capture could not record {calls} ({why}): the capsule holds nothing to serve for them",
+    )
+
+
 def assess(
     manifest: Mapping[str, Any],
     model_records: Sequence[Any],
@@ -453,15 +469,20 @@ def assess(
     replay_policy: Mapping[str, Any] | None = None,
     unrecorded_model_calls: int = 0,
     uncertain_model_calls: int = 0,
+    unrecorded_tool_calls: int = 0,
+    uncertain_tool_calls: int = 0,
     unreadable: Mapping[str, int] | None = None,
+    pack: str | None = None,
 ) -> ReplayabilitySummary:
     """Classify a capsule's recorded calls as a strict mocked replay would.
 
     *model_records* is the whole ``model-calls.jsonl`` (transport records
     included: ADR-0305 roles depend on the records around them). Of the
-    *unrecorded_model_calls*, *uncertain_model_calls* may be recorded after all.
+    *unrecorded_model_calls*, *uncertain_model_calls* may be recorded after all;
+    the same for the tool calls.
     *unreadable* counts, per capsule file, the lines that are not in the records
-    (:func:`parse_jsonl`).
+    (:func:`parse_jsonl`). *pack* is the version of the secret rules the records were
+    masked with, when it is older than the current one (``_recorded_pack``).
     """
     from novafabric.mcp.exchanges import is_exchange_leg
     from novafabric.replay._echo_recovery import recover_tool_results_from_echo
@@ -479,6 +500,7 @@ def assess(
     tool_calls = recover_tool_results_from_echo(
         [r for r in tool_calls if isinstance(r, dict) and not is_exchange_leg(r)],
         [r for r in model_records if isinstance(r, dict)],
+        pack=pack,
     )
     # The coverage a strict mocked replay computes (ADR-0306 r3c), from the same
     # evaluator the engine and --dry-run use.
@@ -492,14 +514,15 @@ def assess(
     if unread:
         reasons.append(_unreadable_reason(unread))
     if unrecorded_model_calls > 0:
-        n = unrecorded_model_calls
-        up_to = "up to " if uncertain_model_calls else ""
-        reasons.append(Reason(
-            MODEL_CALL_NOT_RECORDED, n, False,
-            f"{up_to}{_plural(n, 'model call')} not recorded (see capture-health.json)",
-            f"capture could not record {up_to}{_plural(n, 'model call')} (a host the URL "
-            "registry does not list, a client no hook records, such as urllib.request, "
-            "or a failed write): the capsule holds nothing to serve for them",
+        reasons.append(_not_recorded_reason(
+            MODEL_CALL_NOT_RECORDED, "model", unrecorded_model_calls, uncertain_model_calls,
+            "a host the URL registry does not list, a client no hook records, such as "
+            "urllib.request, or a failed write",
+        ))
+    if unrecorded_tool_calls > 0:
+        reasons.append(_not_recorded_reason(
+            TOOL_CALL_NOT_RECORDED, "tool", unrecorded_tool_calls, uncertain_tool_calls,
+            "a capture hook or a write that failed, or a call that could not be given to one run",
         ))
     reasons.sort(key=lambda r: _REASON_ORDER.index(r.code))
     refusals: dict[str, Any] = dict(tool_refusals)
@@ -526,7 +549,8 @@ def assess(
         tool_calls=tool_counts,
         classifier_version=_version(),
         nothing_recorded=not unread and _nothing_recorded(
-            manifest, model_counts, tool_counts, unrecorded_model_calls
+            manifest, model_counts, tool_counts,
+            unrecorded_model_calls + unrecorded_tool_calls,
         ),
     )
 
@@ -540,15 +564,15 @@ def _nothing_recorded(
     manifest: Mapping[str, Any],
     model_counts: Mapping[str, int],
     tool_counts: Mapping[str, int],
-    unrecorded_model_calls: int,
+    unrecorded_calls: int,
 ) -> bool:
     """True only for an empty inventory that was read completely: no recorded model or
-    tool call, no model call ``capture-health.json`` says was dropped, not an adapter
-    capsule. Never a statement that the workload made no call."""
+    tool call, none that ``capture-health.json`` says was dropped, not an adapter capsule.
+    Never a statement that the workload made no call."""
     return (
         model_counts.get("recorded", 0) == 0
         and tool_counts.get("recorded", 0) == 0
-        and unrecorded_model_calls == 0
+        and unrecorded_calls == 0
         and manifest.get("capture_mode") != _ADAPTER_CAPTURE_MODE
     )
 
@@ -563,7 +587,9 @@ def parse_replayability(data: bytes) -> dict[str, Any]:
     try:
         doc = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise InvalidReplayabilityError(f"{REPLAYABILITY_REF} is not UTF-8 JSON") from exc
+        raise InvalidReplayabilityError(
+            f"{REPLAYABILITY_REF} is not UTF-8 JSON"
+        ) from without_document(exc)
     if not isinstance(doc, dict) or doc.get("schema") != REPLAYABILITY_SCHEMA:
         raise InvalidReplayabilityError(f"{REPLAYABILITY_REF} has an unknown schema")
     if doc.get("replayable") not in _REPLAYABLE or doc.get("strict_mocked") not in _STRICT:
@@ -606,34 +632,38 @@ def _read_member(capsule_dir: Path, name: str, operation: str) -> str | None:
     return text
 
 
-def health_counts(text: str | None) -> tuple[int, int, bool]:
-    """``(dropped, uncertain, readable)`` model calls of a ``capture-health.json``.
+def health_counts(text: str | None) -> tuple[dict[str, int], dict[str, int], bool]:
+    """``(dropped, uncertain, readable)`` of a ``capture-health.json``, the first two per
+    call stream. Capture writes *uncertain* as a part of *dropped*, so *dropped* is never
+    given lower than it.
 
     *text* is ``None`` when there is no report: no drop is known. ``readable`` is False
     when the drops are not known: the report is not a JSON object, or what it holds as a
     count of a call stream is not one. An absent count is no drop.
     """
+    none = dict.fromkeys((_MODEL_CALLS, _TOOL_CALLS), 0)
     if text is None:
-        return 0, 0, True
+        return none, none, True
     try:
         report = json.loads(text)
     except (ValueError, RecursionError):
-        return 0, 0, False
+        return none, none, False
     if not isinstance(report, dict):
-        return 0, 0, False
+        return none, none, False
 
     readable = True
-    model_counts = []
+    blocks = []
     for block in ("dropped_events", "uncertain_events"):
         counts = report.get(block, {})
         if not isinstance(counts, dict):
             readable, counts = False, {}
-        by_stream = {name: counts.get(name, 0) for name in (_MODEL_CALLS, _TOOL_CALLS)}
+        by_stream = {name: counts.get(name, 0) for name in none}
         for name, n in by_stream.items():
             if type(n) is not int or n < 0:  # bool is an int
                 readable, by_stream[name] = False, 0
-        model_counts.append(by_stream[_MODEL_CALLS])
-    return model_counts[0], model_counts[1], readable
+        blocks.append(by_stream)
+    dropped, uncertain = blocks
+    return {name: max(n, uncertain[name]) for name, n in dropped.items()}, uncertain, readable
 
 
 def assess_streams(
@@ -644,20 +674,28 @@ def assess_streams(
     The one place that says which members count, for capture and the server.
     """
     from novafabric import _bounded_yaml  # noqa: PLC0415
+    from novafabric.replay._recorded_pack import recorded_pack_of_text  # noqa: PLC0415
 
     policy_text = read("replay.yaml")
     policy = _bounded_yaml.safe_load(policy_text) if policy_text else None
     models, bad_models = parse_jsonl(read(_MODEL_CALLS))
     tools, bad_tools = parse_jsonl(read(_TOOL_CALLS))
     dropped, uncertain, health_readable = health_counts(read(_HEALTH))
+    try:
+        proof = read("redaction-proof.json")
+    except Exception:  # noqa: BLE001 -- absent, unusable or too large: it states no version
+        proof = None
     return assess(
         manifest, models, tools,
         replay_policy=policy if isinstance(policy, dict) else None,
-        unrecorded_model_calls=dropped,
-        uncertain_model_calls=uncertain,
+        unrecorded_model_calls=dropped[_MODEL_CALLS],
+        uncertain_model_calls=uncertain[_MODEL_CALLS],
+        unrecorded_tool_calls=dropped[_TOOL_CALLS],
+        uncertain_tool_calls=uncertain[_TOOL_CALLS],
         unreadable={
             _MODEL_CALLS: bad_models, _TOOL_CALLS: bad_tools, _HEALTH: int(not health_readable),
         },
+        pack=recorded_pack_of_text(proof, models, tools),
     )
 
 

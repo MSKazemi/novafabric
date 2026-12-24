@@ -1,12 +1,13 @@
 # Ray Core tasks and actors (experimental)
 
-An opt-in decorator that writes one Run Capsule for each execution of a Ray task or actor method.
-Ray is not a NovaFabric dependency; install it yourself (`pip install "ray>=2.61"`).
+An opt-in decorator that writes one Run Capsule for each observed execution of a Ray task or
+actor method. Ray is not a NovaFabric dependency; install it yourself (`pip install "ray>=2.61"`).
 
 **Tested with Ray 2.61.0** on Python 3.12, one local node: tasks, nested tasks, retries, a worker
-crash, actor restarts, reused workers, and plain, `async def` and inherited actor methods. No other Ray version was tested. In
-NovaFabric 0.122.0 and earlier, passing `nova_context` to an **actor method** fails with a
-`TypeError`; tasks are not affected.
+crash, actor restarts, reused workers, plain, `async def` and inherited actor methods, a model call
+inside a task, and a capsule that is sealed in the worker and verified later without the key or a
+network. No other Ray version was tested. In NovaFabric 0.122.0 and earlier, passing `nova_context`
+to an **actor method** fails with a `TypeError`; tasks are not affected.
 
 ```python
 import ray
@@ -81,6 +82,14 @@ The capsule's own `run_id` identifies this one execution attempt.
 | | The outcome when the worker process dies: a directory without `capsule.yaml` is left |
 | | Arguments and return values (not recorded by this adapter) |
 
+## What it costs
+
+The capsule is written before the call returns, so its cost is added to every call. Measured once,
+on 2026-12-24 (Ray 2.61.0, Python 3.12.16, one Linux VM with 32 virtual CPUs and an ext4 disk), 100
+tasks that do nothing, one at a time: 92 ms at the median with capture, 4.5 ms without. All 100
+capsules were there, about 15 KB each and 45 KB of disk space. That build wrote each capsule more
+slowly than this one. Capture tasks that run for seconds, not tasks that run for milliseconds.
+
 ## Actor restarts and reused workers
 
 When an actor process dies and Ray starts it again (`max_restarts`), or a worker runs one call
@@ -100,7 +109,7 @@ after another:
 ## Grouping attempts (experimental)
 
 `aggregate_ray_attempts` reads capsule directories you collected and groups them by `logical_id`.
-It writes nothing and does not need Ray.
+It writes nothing and does not need Ray. It first ships in 0.124.0.
 
 ```python
 from pathlib import Path
@@ -146,8 +155,9 @@ print(report.completeness)
 
 ## When the capsule store is not reachable
 
-- A call that starts while `data_dir` cannot be written runs without a capsule. It is not written
-  later: the work goes on, the record of that call is lost.
+- A call that starts while `data_dir` cannot be written runs without a capsule. The worker's log has
+  a warning; no counter keeps the loss. The capsule is not written later: the work goes on, the
+  record of that call is lost.
 - The report then names the call in `missing_logical_ids`, but only when you pass the ids you sent as
   `expected_logical_ids`. Without them the answer is at best `unknown`.
 - A late capsule needs no repair step: run `aggregate_ray_attempts` again over what you have now.

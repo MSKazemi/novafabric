@@ -362,7 +362,8 @@ Older NovaFabric versions reject a `scores.jsonl` that holds `reviewer_role`, `e
 - MLflow does not say that the trace and the capsule describe the same execution; you assert it.
 - A score is not signed by the reviewer, and an imported review is a claim read from MLflow, not
   proof of who reviewed what: a program that can write to the server can call itself human. For
-  signed human review use `nova annotate`.
+  signed human review use `nova annotate`. The promotion dossier shows an imported review as
+  imported and does not count it as a recorded one.
 - `revised` and the import of judges and code were tested with a stand-in client, not yet against a
   real MLflow server.
 - Changes between two imports are not seen; only the state at each import is recorded.
@@ -576,7 +577,8 @@ Also set `OTEL_EXPORTER_OTLP_TRACES_HEADERS` to `Authorization=Bearer%20<nova-se
 ```
 
 `mlflow.get_trace(trace_id)` opens it, if MLflow holds the trace as well: see
-`MLFLOW_TRACE_ENABLE_OTLP_DUAL_EXPORT` above. This lists the capsules of every trace:
+`MLFLOW_TRACE_ENABLE_OTLP_DUAL_EXPORT` above. This lists the capsules of every trace. It skips a line
+that a stopped writer cut off, and says how many it skipped: such a call may belong to any trace.
 
 ```python
 import json
@@ -584,14 +586,22 @@ from collections import defaultdict
 from pathlib import Path
 
 capsules = defaultdict(set)
+skipped = 0
 for manifest in Path("CAPSULE_DIRECTORY").glob("*/capsule.yaml"):
     for calls in manifest.parent.glob("*-calls.jsonl"):
-        for line in calls.read_text(encoding="utf-8").splitlines():
-            kept = (json.loads(line).get("extensions") or {}).get("io.novafabric.mlflow")
+        for line in calls.read_bytes().splitlines():
+            try:
+                call = json.loads(line)
+            except ValueError:
+                skipped += 1
+                continue
+            kept = (call.get("extensions") or {}).get("io.novafabric.mlflow")
             if kept:
                 capsules[kept["trace_id"]].add(manifest.parent.name)
 for trace_id, names in capsules.items():
     print(trace_id, sorted(names))
+if skipped:
+    print("skipped", skipped, "unreadable lines")
 ```
 
 **More than one capsule for a trace** means that it was imported twice, or in parts. The very same request

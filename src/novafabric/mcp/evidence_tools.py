@@ -95,6 +95,7 @@ from novafabric._capsule_manifest import (
     read_capsule_manifest,
     signed_payload,
 )
+from novafabric._decode_error import decode_utf8
 from novafabric._lines import split_lines
 from novafabric._safe_path import (
     PathEscapeError,
@@ -788,7 +789,7 @@ def _replay_file(directory: Path, name: str) -> str | None:
         data = read_capsule_file(
             directory, name, max_bytes=MAX_REPLAY_FILE_BYTES, operation=_OPERATION
         )
-        return data.decode("utf-8")
+        return decode_utf8(data)
     except FileNotFoundError:
         return None
     except CapsuleFileTooLargeError:
@@ -877,6 +878,7 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], 
         PolicyEvaluator,
         ReplayPolicyMalformedError,
     )
+    from novafabric.replay._recorded_pack import recorded_pack_of_text  # noqa: PLC0415
     from novafabric.replay._replayability import (  # noqa: PLC0415
         entry_files_unread,
         require_reexecution_plan,
@@ -921,7 +923,8 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], 
         modes["exact"]["notes"].append("schema_drift_not_checked")
     with entry_files_unread():
         for code, _message in exact_findings(
-            env_lock if isinstance(env_lock, dict) else {}, model_calls, None, manifest
+            env_lock if isinstance(env_lock, dict) else {}, model_calls, None, manifest,
+            unreadable=skipped,
         ):
             if not any(b["code"] == code for b in modes["exact"]["blockers"]):
                 block("exact", code)
@@ -951,7 +954,13 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], 
     if _withheld_refusal(recorded, tool_calls) is not None:
         block("intervention", "content_withheld")
 
-    served = recover_tool_results_from_echo(tool_calls, recorded)
+    try:
+        proof = _replay_file(directory, "redaction-proof.json")
+    except _ReplayInput:  # as in the engine: a proof that cannot be used states no version
+        proof = None
+    served = recover_tool_results_from_echo(
+        tool_calls, recorded, pack=recorded_pack_of_text(proof, recorded, tool_calls)
+    )
     try:
         evaluator = PolicyEvaluator(policy, ReplayFlags(mode="mocked"))
     except ReplayPolicyMalformedError:

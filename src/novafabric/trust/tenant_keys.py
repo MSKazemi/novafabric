@@ -28,6 +28,7 @@ import re
 import threading
 from pathlib import Path
 
+from novafabric._decode_error import without_document
 from novafabric._safe_path import fsync_dir
 from novafabric.trust.envelope_encryption import (
     DekUnwrapError,
@@ -63,6 +64,22 @@ class TenantRevocationListError(EnvelopeEncryptionError):
     """
 
 
+class TenantKeyHeldError(EnvelopeEncryptionError):
+    """A legal hold is active, or cannot be read, so a tenant's key is not deleted.
+
+    Without the key the tenant's stored objects cannot be read any more, which is
+    what a hold forbids.
+    """
+
+    def __init__(self, tenant: str, hold_ids: list[str]) -> None:
+        super().__init__(
+            f"tenant {tenant!r} was not revoked: {len(hold_ids)} active legal hold(s) "
+            f"({', '.join(hold_ids[:3])}). Its key would be deleted, and what it encrypts "
+            "could not be read any more. Release the hold(s), then revoke the tenant."
+        )
+        self.hold_ids = hold_ids
+
+
 def revoked_tenants(kek_dir: Path) -> frozenset[str]:
     """Tenant names in ``<kek_dir>/revoked-tenants.txt``; empty when the file is absent.
 
@@ -92,7 +109,9 @@ def revoked_tenants(kek_dir: Path) -> frozenset[str]:
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise TenantRevocationListError(f"{REVOKED_TENANTS_FILE} is not UTF-8") from exc
+        raise TenantRevocationListError(
+            f"{REVOKED_TENANTS_FILE} is not UTF-8"
+        ) from without_document(exc)
     names = (line.strip() for line in text.splitlines())
     return frozenset(n for n in names if n and not n.startswith("#"))
 
@@ -131,8 +150,41 @@ def is_tenant_revoked(kek_dir: Path, tenant: str) -> bool:
     return False
 
 
-def revoke_tenant_kek(kek_dir: Path, tenant: str) -> bool:
+def _active_hold_ids() -> list[str]:
+    """Holds of every registry; a tenant's objects name no registry, so each one counts."""
+    from novafabric._paths import default_capsule_dir  # noqa: PLC0415
+    from novafabric.retention.holds import (  # noqa: PLC0415 - trust stays importable alone
+        HoldLocations,
+        active_hold_ids,
+    )
+
+    return active_hold_ids(extra_roots=HoldLocations(default_capsule_dir()))
+
+
+def _record_revocation(kek_dir: Path, tenant: str, actor: str, *, has_key: bool) -> None:
+    from novafabric.audit import (  # noqa: PLC0415
+        AuditEventType,
+        AuditLog,
+        resolve_audit_log_path,
+    )
+
+    AuditLog(resolve_audit_log_path()).append(
+        event_type=AuditEventType.TENANT_KEY_REVOKE,
+        actor=actor,
+        resource_id=tenant,
+        details={"kek_dir": str(kek_dir), "deletes_key_file": has_key},
+    )
+
+
+def revoke_tenant_kek(kek_dir: Path, tenant: str, *, actor: str = "python-api") -> bool:
     """Revoke *tenant*: tombstone it, then delete ``<kek_dir>/<tenant>.kek``.
+
+    While any legal hold is active, a tenant that has a key file is not revoked:
+    the key is what makes its stored objects readable. There is no override.
+
+    One ``tenant_key.revoke`` entry goes to the chained audit log after the tombstone
+    and **before** the key is deleted, so a key is never deleted without it. *actor*
+    is the name in that entry.
 
     The tombstone is written and fsynced **before** the key is deleted, so a
     crash in between leaves the tenant refused for writes (and still readable),
@@ -143,11 +195,19 @@ def revoke_tenant_kek(kek_dir: Path, tenant: str) -> bool:
 
     Raises:
         ValueError: *tenant* is not a valid tenant name.
+        TenantKeyHeldError: a legal hold is active or cannot be read. Nothing was changed.
         TenantRevocationListError: the existing tombstone file is unreadable.
+        OSError: also when the audit log did not take the entry. The key file is still
+            there and the tenant may be tombstoned; call it again.
     """
     if not _TENANT_NAME.match(tenant):
         raise ValueError(f"invalid tenant name {tenant!r}")
-    if tenant not in revoked_tenants(kek_dir):
+    key = kek_dir / f"{tenant}.kek"
+    has_key = os.path.lexists(key)
+    if has_key and (holds := _active_hold_ids()):
+        raise TenantKeyHeldError(tenant, holds)
+    tombstoned = tenant in revoked_tenants(kek_dir)
+    if not tombstoned:
         path = kek_dir / REVOKED_TENANTS_FILE
         fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
                      0o600)
@@ -161,7 +221,8 @@ def revoke_tenant_kek(kek_dir: Path, tenant: str) -> bool:
         finally:
             os.close(fd)
         fsync_dir(kek_dir)
-    key = kek_dir / f"{tenant}.kek"
+    if has_key or not tombstoned:
+        _record_revocation(kek_dir, tenant, actor, has_key=has_key)
     try:
         key.unlink()
     except FileNotFoundError:

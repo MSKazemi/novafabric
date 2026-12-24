@@ -582,7 +582,7 @@ The result's `hermetic` field describes the isolation used.
 | `forensic` | Read-only inspection. No subprocess, no network. | Audit / post-incident |
 | `mocked` | Re-spawns the command (Python workloads). Serves recorded responses for OpenAI `chat.completions.create` and `responses.create` / Anthropic `messages.create` — **sync or async, streamed or not** (ADR-0304; Anthropic: experimental, tested mostly against a stand-in SDK); experimental: Ollama `/api/chat` / `/api/generate`, AWS Bedrock `Converse` / `ConverseStream`, and other URL-registry model hosts reached through `httpx` or `requests`, from their recorded response bytes (the full list: `nova replay --help`) — and recorded **MCP** `ClientSession.call_tool` results, one per call, plus — experimental — results of functions declared with [`record.tool`](#extended-event-recording-experimental) and of Google ADK tools run with `novafabric.adapters.google_adk.make_tool_plugin()` and OpenAI Agents function tools passed through `novafabric.adapters.openai_agents.wrap_tools()` (both shipped in v0.106.0; the latter relies on an undocumented SDK seam), and — new in v0.109.0 — LangChain / LangGraph tools passed through `novafabric.adapters.langchain_tools.wrap_tools()` (a generated subclass of each tool, not a LangChain API; other LangChain tools are recorded and, when the capsule holds their results — capture level `forensic` — served too; a strict replay of a capsule whose observed records cannot be served refuses to start, `ToolSurfaceNotServed`, and each one that runs live is counted in `tool_calls_live`), and Pydantic AI function tools of an agent with `novafabric.adapters.pydantic_ai.make_tool_capability()`. **Other tools run live** (HTTP, shell, files, other framework-native tools, undeclared functions); `replay_contract.network_connections_live` reports the IPv4/IPv6 `connect` calls made on Python sockets; connections native code opens itself (`grpcio`, `uvloop`'s own TCP connect), Unix sockets, UDP sent without `connect`, DNS lookups and the connections of non-Python children are not listed. **Fails closed** (ADR-0300): an extra or unmatched call, an unsupported model surface (`parse`, legacy completions, `with_raw_response`), an unconsumed recording, or a changed model or message in a served request (experimental; `allow_request_changes=True` only reports that one) makes the result `failure` with a `divergence_reason`; `permissive=True` only reports them. | CI / regression |
 | `semantic` | **Does not re-execute.** Scores how similar the capsule's *recorded* model responses are to each other (mean pairwise text similarity, 0.0–1.0); no live model is called; returns `similarity_score`. | Consistency check of recorded responses |
-| `exact` | **Does not re-execute.** Eligibility check for byte-exact replay (`exact_eligible` + reasons): deterministic env.lock, per-call seed, no tool-schema drift. | Local / on-prem / compliance |
+| `exact` | **Does not re-execute.** Eligibility check for byte-exact replay (`exact_eligible` + reasons): deterministic env.lock, per-call seed, no tool-schema drift, no recorded call line that cannot be read. | Local / on-prem / compliance |
 | `intervention` | Re-executes with a spec-driven intervention overlay (experimental, ADR-0086). | What-if / counterfactual analysis |
 
 > NovaFabric explicitly does **not** claim byte-exact replay of remote LLM
@@ -638,7 +638,7 @@ engine = ReplayEngine(
 result = engine.run()
 print(result.status)              # "success" | "failure" | "aborted" | "dry_run"
 print(result.model_calls_mocked)  # int
-print(result.env_warnings)        # list of {field, original, current}
+print(result.env_warnings)        # list of {field, recorded, current, severity, message}
 ```
 
 **Example — a mocked replay gate in CI (fail-closed, ADR-0300)**
@@ -961,8 +961,9 @@ constructed, and `JanusGraphLineageStore` opens its Gremlin connection on first 
 ### `index_capsule_lineage(capsule_dir, db_path=None, *, run_id=None) → ImportResult`
 
 Index one capsule's `lineage.jsonl` into the graph store. The run is keyed by
-`run_id` when given, else by the directory name (a `nova capture` capsule
-directory is named after its run id). A capsule without `lineage.jsonl` returns
+`run_id` when given, else by the `run_id` of `capsule.yaml`, and by the directory
+name only when the manifest names none (`run_id_from_folder` is then `True`). Rows
+an earlier version stored under the directory name are replaced. A capsule without `lineage.jsonl` returns
 `skipped=True`; a `lineage.jsonl` that is present but unreadable (a symlink,
 FIFO or directory) raises instead of reporting zero edges.
 
@@ -998,6 +999,8 @@ class ImportResult:
     nodes_indexed: int
     skipped: bool
     warning: str | None = None
+    folder: str = ""                  # the capsule's directory name
+    run_id_from_folder: bool = False  # capsule.yaml names no run_id
 ```
 
 > The lineage store also emits **OpenLineage 2.0.2** START/COMPLETE/FAIL events
@@ -1056,7 +1059,7 @@ The registry is a local SQLite store (`$NOVAFABRIC_HOME/registry.db`, overridabl
 assets addressed as `name@version`. Promotion is **governance metadata only** —
 it updates one DB record and does not deploy, restart, or redeploy anything.
 
-### `register_asset(spec, spec_path, db_path=None, *, actor="") → dict`
+### `register_asset(spec, spec_path, db_path=None, *, actor="", warn=log_warning) → dict`
 
 ```python
 from pathlib import Path
@@ -1070,6 +1073,11 @@ print(asset["id"])   # UUID
 
 `actor` is the identity recorded for the registration in the audit trail. A new
 asset is always registered in `development`.
+
+The spec is stored as written. When a field looks like it holds a credential, `warn` is
+called once with a message that names the field and the kind of key, never the value. By
+default the message is a `WARNING` log record of `novafabric.capture.key_notice`; pass your
+own function to show it elsewhere.
 
 Raises (all importable from `novafabric.registry.service`):
 - `DuplicateAssetError` — `name@version` is already registered.

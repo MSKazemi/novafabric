@@ -12,11 +12,19 @@ redaction rules were in force when the bundle was cut (ADR-0187 D4).
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import unquote
 
 from novafabric._percent_names import decode_parameter_names
-from novafabric.capture._url_params import NESTED_CREDENTIAL_PARAMS, innermost_name
+from novafabric.capture._url_params import (
+    CODE_MIN_CHARS,
+    NESTED_CREDENTIAL_PARAMS,
+    RECORDED_CREDENTIAL_PARAMS,
+    flat_name,
+    innermost_name,
+)
+from novafabric.capture.secrets import _NAMED_SECRET
 
 #: Version of the redaction ruleset recorded in ``manifest.json``.
 #: v2 adds line-level redaction (:func:`redact_line`) for log members.
@@ -57,16 +65,23 @@ from novafabric.capture._url_params import NESTED_CREDENTIAL_PARAMS, innermost_n
 #: v16 masks a URL password holding an unescaped ``/``, ``?`` or ``#`` whatever the scheme,
 #: and one holding a space or a quote in any URL but an http(s) or ws(s) one.
 #: It also adds Together project and organization keys (``tgp_v1_``, ``tgo_v1_``).
-REDACTION_RULESET_VERSION = "v16"
+#: v17 adds ``client_assertion`` as a key, so no separator is needed before it, and reads
+#: a nested parameter that opens a form body (``user[password]=x&a=1``).
+#: v18 adds the ``auth`` URL query parameter, and reads a repeated one (``auth[]=``,
+#: ``code[0]=``) as the plain name, as the capsule scanner does.
+REDACTION_RULESET_VERSION = "v18"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
 
 #: The key-name fragments that mark a secret. v1 had the first six; v5 adds the
 #: HTTP credential carriers and two more password spellings; v9 adds ``pwd`` and
-#: ``pepper``.
+#: ``pepper``; v17 adds ``client_assertion``, but not ``client_assertion_type``, which
+#: names a public format. One the query rule has masked is left to it: that rule keeps
+#: the parameters after it.
 _DENY_FRAGMENTS = (
     "token|secret|password|key|dsn|credential|authorization|bearer|cookie|passphrase|passwd|pwd|pepper"
+    r"|client_assertion(?!_type|=\[REDACTED\])"
 )
 
 #: Ruleset v1 — keys matching any of these fragments (case-insensitive)
@@ -139,19 +154,23 @@ _HEADER_SECRET_RE = re.compile(
 #: ``X-Amz-Security-Token``), GCS (``X-Goog-Signature``, ``X-Goog-Credential``),
 #: Azure SAS (``sig``) and the generic ``signature``/``token``/``access_token``;
 #: v6 adds ``ticket`` (``nova serve``'s single-use download ticket); from v15 every
-#: name of the capsule scanner's list. ``key`` is not here: the key rule above has it.
+#: name of the capsule scanner's list, from v18 also ``auth``. ``key`` is not here: the
+#: key rule above has it.
 #: Only after ``?``, ``&``, ``;``, ``#`` or ``\u0026``, so prose like "sig=" in a
 #: sentence is kept; the value runs to the next ``&``, ``#``, space or quote, so the other
 #: parameters stay readable. ``code`` (v12) counts from 16 characters only: shorter
 #: ones are status, country or error codes.
-_QUERY_SECRET_NAMES = "ticket|" + "|".join(re.escape(name) for name in NESTED_CREDENTIAL_PARAMS)
+_QUERY_SECRET_NAMES = "ticket|" + "|".join(
+    re.escape(name) for name in RECORDED_CREDENTIAL_PARAMS if name not in ("key", "code")
+)
 _PARAM_START = r"(?:[?&;#]|\\u0026)"
 _QUERY_SECRET_RE = re.compile(
-    rf"({_PARAM_START}(?:"
+    rf"((?:{_PARAM_START}|(?<![A-Za-z0-9_.\-])(?=client_assertion=))(?:"  # v17: or first in a body
     + _QUERY_SECRET_NAMES
     + r"""|code(?==(?:[^&#\s"'\\]|\\(?!u0026)){16}))=)[^&#\s"']+""",
     re.IGNORECASE,
 )
+_NAMED_SECRET_RE = re.compile(_NAMED_SECRET)
 _QUERY_SECRET_NAME_RE = re.compile(_QUERY_SECRET_NAMES + "|code", re.IGNORECASE)
 
 #: Ruleset v14 — a nested query parameter (``user[password]=``, ``token[]=``), which
@@ -168,6 +187,12 @@ _ENCODED_NESTED_RE = re.compile(
     r"""(%5[Bb](?![0-9]*+%5[Dd])(?:[^%?&;=#\s"'\\\[\]]|%(?!5[BbDd]))*+%5[Dd]"""
     r"""(?:%5[Bb][0-9]*+%5[Dd])*+)="""
 )
+#: Ruleset v17 — a nested name with plain brackets at the start of a word, up to its ``=``.
+#: ``x[token]=y`` may be code, so :func:`_opens_a_form_body` decides.
+_BODY_NAME_RE = re.compile(
+    r"""(?<![^\s"'=:,(>])([A-Za-z0-9_.\-]++(?:\[[^\[\]\s"'&=]*+\])++)="""
+)
+_NEXT_PARAM_RE = re.compile(r"(?:&(?:amp;)?|\\u0026)[A-Za-z0-9_.%\[\]\-]{1,128}+=(?!=)")
 _NESTED_VALUE_RE = re.compile(r"""(?:[^&#\s"'\\]|\\(?!u0026))++""")
 
 #: Ruleset v5 — the password of ``curl -u user:password`` (also ``--user``,
@@ -329,20 +354,42 @@ _URL_TOKEN_RE = re.compile(
 )
 
 
-def _nested_name_is_secret(name: str) -> bool:
+def _nested_name_is_secret(name: str, value_chars: int = CODE_MIN_CHARS) -> bool:
     """Whether the innermost name of ``a[b]`` is a secret one; ``[]`` and ``[0]`` are none.
 
     Only the innermost: in ``token_filter[status]=active`` the value is no secret.
-    ``code`` is left out, as ``filter[code]=`` usually holds a plain one.
+    ``code`` and ``auth`` are left out, as ``filter[code]=`` usually holds a plain one. A
+    name with nothing but indexes (``auth[]``) is no nested one and counts as without them.
     """
+    flat = flat_name(name).lower()
+    if flat == "code":
+        return value_chars >= CODE_MIN_CHARS
     innermost = innermost_name(name)
+    if flat in RECORDED_CREDENTIAL_PARAMS:
+        return True
     return bool(innermost) and bool(
         DENY_KEY_PATTERN.search(innermost)
-        or re.fullmatch(_QUERY_SECRET_NAMES, innermost, re.IGNORECASE)
+        or innermost.lower() in ("ticket", *NESTED_CREDENTIAL_PARAMS)
     )
 
 
-def _mask_nested(line: str, pattern: re.Pattern[str]) -> str:
+def _opens_a_form_body(name: str, value: re.Match[str]) -> bool:
+    """Whether ``name=value``, with no separator before it, is a parameter and not code.
+
+    Another parameter follows it, or the capture rule for a value after its name takes the
+    value for a secret (``user[password]=hunter2x9``).
+    """
+    if _NEXT_PARAM_RE.match(value.string, value.end()):
+        return True
+    # The rule looks at the first characters of a value only.
+    return bool(_NAMED_SECRET_RE.search(f"{innermost_name(name)}={value[0][:200]}"))
+
+
+def _mask_nested(
+    line: str,
+    pattern: re.Pattern[str],
+    is_parameter: Callable[[str, re.Match[str]], bool] = lambda _name, _value: True,
+) -> str:
     """*line* with the value after each secret nested name *pattern* finds replaced.
 
     A value under another name is not skipped: it may hold a URL with a secret of its own.
@@ -350,10 +397,17 @@ def _mask_nested(line: str, pattern: re.Pattern[str]) -> str:
     pieces: list[str] = []
     done = 0
     for match in pattern.finditer(line):
-        if match.start() < done or not _nested_name_is_secret(unquote(match[1])):
+        if match.start() < done:
+            continue
+        name = unquote(match[1])
+        if not _nested_name_is_secret(name):
             continue
         value = _NESTED_VALUE_RE.match(line, match.end())
-        if value is not None:
+        if (
+            value is not None
+            and _nested_name_is_secret(name, len(value[0]))
+            and is_parameter(match[1], value)
+        ):
             pieces += (line[done : match.end()], REDACTED)
             done = value.end()
     return "".join(pieces) + line[done:]
@@ -478,7 +532,8 @@ def redact_line(line: str) -> str:
     (``user[password]=``) is redacted by its innermost name. Ruleset v16: the passwords
     of URLs and the values of secret-like keys are found in the same text and masked
     together, because either may start inside the other (``dsn: postgresql://u:a'b@h``,
-    ``postgresql://h:5432/x?pwd=a@b``) and would leave the rest of it in clear.
+    ``postgresql://h:5432/x?pwd=a@b``) and would leave the rest of it in clear. Ruleset
+    v17: a nested parameter that opens a form body.
     """
     line = redact_private_key_blocks(line)
     line = decode_parameter_names(line, _names_a_secret)
@@ -488,6 +543,7 @@ def redact_line(line: str) -> str:
     line = _QUERY_SECRET_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _mask_nested(line, _NESTED_PARAM_RE)
     line = _mask_nested(line, _ENCODED_NESTED_RE)
+    line = _mask_nested(line, _BODY_NAME_RE, _opens_a_form_body)
     line = _CLI_USER_PASSWORD_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _FLAG_VALUE_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
     named = [(m.end(2), m.end()) for m in _LINE_SECRET_RE.finditer(line)]

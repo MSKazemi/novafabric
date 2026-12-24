@@ -79,14 +79,16 @@ def test_the_store_is_opened_once_and_closed_before_the_answer(
 # ── the condition itself, with the real library ──────────────────────────────
 
 #: What ``nova serve`` did before the worker: open the file again while the store
-#: from the round before is still open, then write. Run only in a child process.
+#: from the round before is still open, then write. ``KGStore`` refuses this now, so its
+#: record of open stores is emptied each time. Run only in a child process.
 _REOPEN_WHILE_OPEN = f"""
 import ctypes, sys
 ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE: leave no core or crash report
-from novafabric.kg.store import KGStore
+from novafabric.kg.store import KGStore, _open_stores
 
 store = None
 for round_ in range({_ROUNDS}):
+    _open_stores.clear()
     store = KGStore(sys.argv[1])
     store.init_schema()
     print("opened", round_, flush=True)
@@ -100,7 +102,8 @@ print("survived", flush=True)
 
 @pytest.mark.skipif(sys.platform != "linux", reason="observed and pinned on Linux")
 def test_reopening_an_open_store_kills_the_process(tmp_path: Path) -> None:
-    """If this ever passes through, the library changed: revisit the worker's rule."""
+    """If this ever passes through, the library changed: revisit the worker's rule,
+    and the refusal in ``KGStore`` that ``test_store_opened_once.py`` covers."""
     pytest.importorskip("kuzu")
 
     child = subprocess.run(

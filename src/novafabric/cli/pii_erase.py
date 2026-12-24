@@ -206,8 +206,12 @@ def erase_cmd(
         err_console.print(f"[red]✗[/red] Failed to open DEK store: {escape(exc)}")
         raise typer.Exit(code=1) from exc
 
-    from novafabric.pii.erasure_queue import retention_months_from_env
+    from novafabric.pii.erasure_queue import (
+        retention_months_from_env,
+        retention_window_notice,
+    )
 
+    from_option = retention_months is not None
     if retention_months is None:
         try:
             retention_months = retention_months_from_env()
@@ -215,6 +219,7 @@ def erase_cmd(
             dek_store.close()
             err_console.print(f"[red]✗[/red] {escape(str(exc))}")
             raise typer.Exit(code=1) from exc
+    typer.echo(retention_window_notice(retention_months, from_option=from_option), err=True)
 
     try:
         result = dek_store.erase_subject(

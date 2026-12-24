@@ -145,8 +145,14 @@ for receipt in found.receipts:
 - **Format.** New receipts have schema version 0.2.0, which adds the optional
   `deployment`. Receipts of version 0.1.0 are still read. An older copy of this
   package rejects 0.2.0, so update the readers first.
-- Not covered: task-loop occurrence. For a gate over a whole DAG run, see the
-  section after the next.
+- **Task loops (Airflow 3.4).** The receipt of a task in a loop has a `loop` part with the
+  `region_id`, `trajectory` and `iteration` that Airflow gives as `ti.loop`, and schema version
+  0.3.0, which an older copy of this package rejects. The `loop` part is also in the XCom reference
+  and in the capsule's directory name. Outside a loop nothing changes. A position that cannot be
+  read is left out with a warning in the task log, and never fails the task. `load`, the OpenLineage
+  correlation and the MLflow join do not tell iterations apart: two iterations with the same try
+  number are conflicting tries there. For a gate over a whole DAG run, see the section after the
+  next.
 
 ## Several Airflow deployments
 
@@ -207,12 +213,15 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
 | Verdict | Reasons in `report.findings` |
 |---|---|
 | `FAIL` | `missing_capsule`, `capsule_unavailable` (gone or unreadable), `capsule_changed`, `capsule_invalid` (rejected by `nova`, including a bad signature, or not in that try's directory under the capsule root), `conflicting_capsules`, `shared_capsule`, `unexpected_instance`, `unexpected_try`, `not_reported`, `reported_twice`, `removed`, `never_ran`, `no_attempt` (finished without a try, for example marked by hand), `skipped_not_allowed` |
-| `UNKNOWN` | `scheduler_unavailable`, `receipt_store_unavailable`, `unreadable_receipt`, `deployment_unknown`, `check_unavailable` (no `nova`, or it timed out), `not_finished`, `try_number_out_of_range` (over 1000), `may_have_reattached` and `tries_out_of_order` (see below) |
+| `UNKNOWN` | `scheduler_unavailable`, `receipt_store_unavailable`, `unreadable_receipt`, `deployment_unknown`, `check_unavailable` (no `nova`, or it timed out), `not_finished`, `try_number_out_of_range` (over 1000), `may_have_reattached`, `tries_out_of_order`, `loop_unknown`, `loop_rerun` and `iterations_out_of_order` (see below) |
 
 - **`PASS` is about evidence, not success.** A failed task with its capsule is
   complete. Use Airflow trigger rules for task success.
 - **Any unreadable receipt in the store** gives `UNKNOWN`, also for other DAG
-  runs, because it cannot be told whose it is.
+  runs, because it cannot be told whose it is. The finding's `detail`, also in the message of
+  `require_pass`, names up to three such files and says that they may belong to another DAG run,
+  deployment or owner. So in a shared store one owner's broken file holds up everybody's gate:
+  give owners who do not trust each other a store each.
 - `report.to_dict()` holds identifiers, digests and reasons, no capsule content. It also
   lists the policy's exceptions, `may_skip`, `not_captured` and `may_reattach`.
 - **A retry can reconnect to the job of an earlier try**, as `KubernetesPodOperator` does
@@ -233,10 +242,25 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
   another run or try left it, but whoever can write the capsule root can copy a
   signed capsule into this try's directory. A removed receipt of an unexpected child that the
   scheduler does not report is not detected.
-- **A task loop (Airflow 3.4) with more than one iteration never passes.** All
-  iterations of a task have the same map index and try number, so they give
-  `conflicting_capsules` or `reported_twice`. A loop that ran once can pass, if the loop's
-  own gate task (`<group>.__loop_gate`) is in `not_captured`.
+- **Task loops (Airflow 3.4).** Every iteration that the scheduler reports needs its own
+  capsules, one for each try. Name the task once in `expected`; that covers all its iterations, and
+  findings and references name the `iteration`. `task_states` reads it from `loop_iteration` of the
+  REST answer. A mapped task in a loop can have another number of map indexes in each iteration: name
+  every index you accept, and one that no iteration has is `not_reported`. How many iterations a loop
+  should have is decided at run time, so the gate takes the scheduler's word for it.
+  - `loop_unknown`: only one of a receipt and the scheduler places the task in a loop, for example
+    because an older copy of this package wrote the receipt.
+  - `loop_rerun`: a receipt is of a rerun that replaced iterations (trajectory 2 or later). The REST
+    answer does not name the trajectory of an iteration, so the gate cannot tell which capsules
+    count. If the rerun ended without new iterations, the old ones are `unexpected_instance`.
+  - `iterations_out_of_order`: the first try of a later iteration did not start later, as for
+    exchanged tries.
+  - Put the loop's own gate task in `not_captured`. Airflow names it after the `until` function, for
+    example `refine.good_enough`; it is `<group>.__loop_gate` only when `until` is missing or has no
+    usable name, as for a lambda.
+  - A `NovaVerifyOperator` must be in the loop too, and accepts only a capsule of its own iteration.
+  - Checked with made receipts and task instances shaped like those of Airflow 3.4.1, not with a real
+    loop.
 - **Not covered:** no operator that asks Airflow for the task states, no Evidence
   Bundle for the DAG run, no comparison of a capsule's own status with the
   scheduler's state.
@@ -439,7 +463,8 @@ less; only NovaFabric could tell that a record was changed later.
 - **Secrets in `arguments`.** The capsule masks a value with a known token shape, a password in a URL,
   the value after a flag such as `--password`, and the value of a key such as `password` in an argument
   that is a JSON object (`{{ dag_run.conf | tojson }}`). A password without a known shape is **kept**
-  as a bare argument or in the command's output. See
+  as a bare argument, and in the command's output unless it stands directly after a name such as `password=`
+  and has 8 characters or more, a digit and a letter. See
   [what capture masks](../../docs/architecture/run-capsule.md). Airflow also stores and shows the
   rendered `arguments` itself. Let the command read a secret from its environment instead.
 - A worker that ends without a signal the task can handle (SIGKILL, out of memory,

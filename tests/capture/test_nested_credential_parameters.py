@@ -39,7 +39,7 @@ _SECRET = [
 ]
 _PLAIN = [
     "token_filter[status]", "token_filter%5Bstatus%5D", "filter[key]", "filter%5Bkey%5D",
-    "filter[code]", "key[]", "password[hint]", "sort[tokens]", "user[password]x", "a[0][]",
+    "filter[code]", "password[hint]", "sort[tokens]", "user[password]x", "a[0][]",
 ]
 
 

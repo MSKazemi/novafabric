@@ -8,6 +8,7 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric.cli._lineage_args import check_node_kind
 from novafabric.cli._markup import safe
 from novafabric.lineage._store import LineageGraphTooLargeError, LineageStore
 from novafabric.lineage.analytics._graph import collect_subgraph
@@ -56,7 +57,9 @@ def export_graph_cmd(
     ] = None,
     kind: Annotated[
         Optional[str],
-        typer.Option("--kind", help="Node kind for --ref: run|asset|artifact"),
+        typer.Option(
+            "--kind", callback=check_node_kind, help="Node kind for --ref: run|asset|artifact"
+        ),
     ] = None,
     depth: Annotated[
         int,

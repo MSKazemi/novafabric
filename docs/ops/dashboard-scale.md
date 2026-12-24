@@ -46,6 +46,9 @@ NOVA_DASHBOARD_SCALE=1 uv run pytest tests/bench/test_dashboard_scale_gate.py -v
 # runs it nightly (03:00 UTC) and on workflow_dispatch.
 ```
 
+Every run ends with a "p95 against its limit" section: each measured p95, its limit, and the
+share of the limit it used, for passing gates too.
+
 The seeder (`seed_runs_cache`, `seed_audit_log` in the test module) is
 importable for ad-hoc experiments — e.g. seeding a scratch registry to eyeball
 dashboard behavior at 100K runs:
@@ -61,6 +64,21 @@ nova serve --experimental --db-path /tmp/scale-registry.db
 
 For correctness at volume rather than latency (real capsules written through the SDK, then
 checked against a seeded plan), see [Synthetic workload and verification oracle](synthetic-workload.md).
+
+## What the run lists and the reports read (counted, on every change)
+
+Latency on a shared machine says little about one change, so the work behind these pages is
+also pinned as counts, in tests that run with the normal suite and need no large seed
+(`tests/serve/test_run_list_and_report_work.py`, `tests/test_runs_index_full_pass_work.py`):
+
+- Every read of the runs index has a page cache of up to 16 MB. SQLite's default is 2 MB.
+- A page after a cursor reads as many rows as the first page, however deep it is.
+- The run-history CSV never counts the matching runs, and reads each run about once.
+- A text search that ends on its first page compares each command once.
+- The pass over the store when `nova serve` starts writes only the rows that differ, so
+  other commands can write to the registry meanwhile.
+- That pass reads only the manifests that are new or changed since the last start
+  (`tests/test_runs_index_manifest_stamp.py`). The first start after an upgrade reads all.
 
 ## Query and filter routes over many runs (measured, not a latency gate)
 

@@ -359,7 +359,8 @@ def replay_cmd(
     excluded for its name or for being deleted; what a documented rule excludes
     is listed.
     It also requires no live call that replay can observe, which is not proof of
-    none. An MCP tools/call sent with send_request is refused, not served.
+    none. An MCP tools/call sent with send_request (or, in the 2.x SDK, request)
+    is refused, not served.
     Responses are served by position, so each served request is compared with
     the recorded one (model and messages): a changed one is the divergence
     model_request_mismatch (the response is still served; the replay ends

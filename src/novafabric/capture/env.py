@@ -151,7 +151,7 @@ def dump_env_lock(env_lock: Mapping[str, Any]) -> str:
             cached = (seen, _fast_yaml.dump(section))
             _PYTHON_SECTION_CACHE = cached
         parts.append(cached[1])
-    return "".join(parts)
+    return "".join(parts) or _fast_yaml.dump({})
 
 
 def _runtime_env(environ: Mapping[str, str]) -> dict[str, Any]:

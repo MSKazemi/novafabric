@@ -116,6 +116,10 @@ given back afterwards.
 3. `VACUUM` at the end of these two commands needs free space in proportion to the databases. If it does not
    fit, a warning names the database; the delete stands.
 
+A delete is also refused, with the capsule whole, when the audit log cannot be written for
+another reason: its path is a directory, a pipe or a device, or a file that the user cannot read and
+write. The error of the command names the log. Correct the path or its permissions, then retry.
+
 How much is needed grows with the registry database. In one measurement on a 45 KB registry (Linux, tmpfs),
 `nova capsule delete` was refused with 108 KiB free and worked with 120 KiB.
 
@@ -134,7 +138,8 @@ rebuildable from the capsule filesystem
 
 | Symptom | Diagnosis | Action |
 |---|---|---|
-| Runs on disk but missing in the dashboard | `runs_cache` drifted from the capsule dir (e.g. capsules copied in out-of-band) | Restart `nova serve` — it rebuilds the runs index from capsule files on startup and keeps it current via the background stats-refresh thread. Confirm `--capsule-dir`/`--db-path` point where you think they do |
+| Runs on disk but missing in the dashboard | `runs_cache` drifted from the capsule dir (e.g. capsules copied in out-of-band) | Restart `nova serve` — it adds new and changed capsules to the runs index on startup and keeps it current via the background stats-refresh thread. Confirm `--capsule-dir`/`--db-path` point where you think they do |
+| A listed run shows a status, date or command that is not in its `capsule.yaml` | A start of `nova serve` reads only manifests whose size, times or inode changed. A changed row, or an edit that a file system without change times hides, is not noticed | `nova ingest-capsule --all`, or **Infra → Maintenance → reindex runs**: both read every manifest. Seals and `nova verify` never use this index |
 | One run is missing from the dashboard, the rest are listed | That capsule's `capsule.yaml` is unreadable (not UTF-8, not a mapping, or a value SQLite cannot store), so the runs index skips it | Search the `nova serve` log for `runs index: skipped capsule <name>`; the warning gives the reason. Check the capsule with `nova verify <capsule-dir>` before changing anything: editing a sealed capsule's file fails its seal. Other capsules are indexed either way |
 | Dashboard **lists runs whose capsule is gone** — every drill-in 404s | The rebuild is **additive** by design (it never deletes a row for a capsule it cannot see), so rows for capsules deleted or moved out-of-band survive restarts forever | **v0.98.0, opt-in:** `POST /api/admin/reindex-runs` with `{"confirmed": true, "prune": true}` drops index rows whose capsule directory no longer exists; the response adds `pruned`. Default is `false` — a rebuild without it stays additive. Capsules are never touched, only the derived row. Reachable from the dashboard's **Infra → Maintenance** card. Rebuild the row later by copying the capsule back and restarting |
 | Lineage queries missing edges for capsules you restored/copied in | Lineage graph is also a derived cache | Re-import: `nova lineage import <capsule-or-parent-dir>` (one path: a capsule, or a directory of capsules) |

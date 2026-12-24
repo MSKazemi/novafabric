@@ -680,9 +680,9 @@ Before a capsule is finalized, `SecretScannerV0` scans every capsule file agains
 `gitleaks-core-v0` rule pack — LLM provider keys (Anthropic, OpenAI, HuggingFace,
 Replicate, Langfuse, and others), since v0.105.0 AWS and GitHub credentials, and since
 v0.111.0 the password in a `user:password@` URL, and private keys, JWTs, bearer tokens and
-more vendor tokens (32 rules in pack 0.13.2). Detected
-values are redacted in-place as `[REDACTED:rule-id]`. The scan is pattern-based: formats it does not detect (passwords
-outside a URL, keys without a known shape, …) are listed in
+more vendor tokens (33 rules in pack 0.14.0, which adds the value after a name such as `api_key=` or `password:`). Detected
+values are redacted in-place as `[REDACTED:rule-id]`. The scan is pattern-based: formats it does not detect (keys
+without a known shape or a name before them, passwords of only letters, …) are listed in
 [the Run Capsule reference](architecture/run-capsule.md). In one field, the `signature` of an
 Anthropic `thinking` block, the rules for keys without a known prefix (Cohere, Together,
 Mistral) are not applied, so such a key placed there is not detected (**experimental**).
@@ -1163,6 +1163,17 @@ Events can be emitted:
 This enables integration with data-catalog tools such as Marquez, Atlan, and
 OpenMetadata — so NovaFabric's run-level provenance can join the broader
 data-pipeline lineage you already track.
+
+**Datasets.** An asset the run consumed is an input dataset named `name@version`, in the
+namespace of its registry. The version is also in OpenLineage's standard
+[dataset version facet](https://openlineage.io/docs/spec/facets/dataset-facets/version_facet)
+(`facets.version.datasetVersion`). An asset recorded without a version has no such facet, and
+neither has an output: the capsule records the content hash of an output, not a version.
+
+**Lines that cannot be read.** A line of `lineage.jsonl` that is not a readable record is left
+out of the events, and the export says how many there were: `nova lineage emit-openlineage`
+and `nova capture` print a warning on stderr, and the API answers `skipped_lines`. The other
+lines are still exported.
 
 **Custom run facets (experimental).** `emit-openlineage --with-facets` attaches
 NovaFabric-specific facets to the COMPLETE event — the capsule id/hash, the eval verdict,

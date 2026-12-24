@@ -31,6 +31,7 @@ from novafabric.eval.registry import read_card
 from novafabric.eval.score_store import capsule_scores
 from novafabric.eval.scores import (
     SCORES_FILENAME,
+    Score,
     ScoreSource,
     effective_scores,
     read_scores,
@@ -54,9 +55,6 @@ _TAMPER_REASONS = frozenset(
     }
 )
 
-
-#: ``status`` values of a capsule whose run did not end well.
-_NOT_SUCCESSFUL = frozenset({"failure", "partial", "aborted"})
 
 #: One run of one experiment: the experiment's id and the run's place in it.
 _Use = tuple[str, int]
@@ -96,6 +94,8 @@ class EvidenceGateReport(BaseModel):
     #: Capsules checked, with the seal reason of each (``valid`` when it verified).
     capsules: dict[str, str] = Field(default_factory=dict)
     significance: dict[str, Any] | None = None
+    #: Scores the results rest on that came from another tool, accepted or not.
+    imported_scores: int = 0
 
 
 def _check_side(
@@ -103,16 +103,18 @@ def _check_side(
     *,
     metric: str,
     accept_unsigned_scores: bool,
+    accept_imported_scores: bool,
     verified: Callable[[Path], bool] | None,
     capsules: dict[str, str],
     judged_for: dict[tuple[str, str], dict[_Use, tuple[str, str]]],
     findings: list[Finding],
-) -> None:
+) -> int:
     """Add a finding for every way *experiment*'s capsules fall short as evidence.
 
     *judged_for* collects, for each score, capsule and captured run, the items it counts for
-    (item id and capsule).
+    (item id and capsule). Returns how many imported scores the results rest on.
     """
+    imported = 0
 
     def add(code: str, detail: str, ref: str, *, fail: bool = False) -> None:
         effect: Literal["fail", "unknown"] = "fail" if fail else "unknown"
@@ -162,9 +164,13 @@ def _check_side(
         if not isinstance(run_id, str) or not run_id:
             add("run_not_identified", "the capsule names no run", ref)
             run_id = None
-        if status in _NOT_SUCCESSFUL:
+        # The one good value, not a list of bad ones: an unknown or missing status is no success.
+        if status != "success":
             add("run_not_successful", f"the capsule records status {status!r}", ref)
-        scores = capsule_scores(directory)
+        # Of this metric only, before anything is superseded: a record for another metric
+        # neither corrects nor withdraws a score for this one.
+        every = capsule_scores(directory)
+        scores = [s for s in every if s.name == metric]
         judged = judged_scores(set(run.score_ids), scores, metric)
         if len(judged) > 1:
             add(
@@ -173,8 +179,17 @@ def _check_side(
                 "result is not known",
                 ref,
             )
+        elif judged != judged_scores(set(run.score_ids), every, metric):
+            # The comparison follows corrections over every metric, so it would count a
+            # score that none of the checks here has seen, or leave out one that they have.
+            add(
+                "score_ambiguous",
+                f"the {metric!r} result of item {run.item_id!r} depends on a correction of or by "
+                "a score for another metric",
+                ref,
+            )
         if judged and any(
-            s.name == metric and s not in judged and s.value not in {j.value for j in judged}
+            s not in judged and s.value not in {j.value for j in judged}
             for s in effective_scores(scores)
         ):
             add(
@@ -185,17 +200,46 @@ def _check_side(
             )
         if any(s.run_id is not None and s.run_id != run_id for s in judged):
             add("score_of_another_run", "the score names a run that is not the capsule's", ref)
-        if not accept_unsigned_scores:
-            log = read_scores(directory / SCORES_FILENAME, capsule_member=True)
-            sealed = judged_scores(set(run.score_ids), log, metric)
-            # Whole records, both ways: a record in the store can reuse a sealed score's id,
-            # or withdraw one that is sealed.
-            if any(s not in sealed for s in judged) or any(s not in judged for s in sealed):
-                add(
-                    "score_unsigned",
-                    "the score rests on a record in the score store, which no seal covers",
-                    ref,
-                )
+        # The sealed log on its own first: a record in the store does not settle a circle there.
+        sealed = read_scores(directory / SCORES_FILENAME, capsule_member=True)
+        log = every if accept_unsigned_scores else sealed
+        if _go_in_circles([s for s in log if s.name == metric]) or _go_in_circles(scores):
+            add(
+                "score_ambiguous",
+                f"the capsule holds {metric!r} scores that supersede each other, so which of "
+                "them counts is not known",
+                ref,
+            )
+        chained = _in_chains(every, metric)
+        # Whole records: one in the store can have the id of a sealed score. Every listed one,
+        # whatever its metric: the store can name any metric for a score that no seal holds.
+        listed = [s for s in every if s.score_id in run.score_ids]
+        if not accept_unsigned_scores and any(s not in log for s in [*judged, *chained, *listed]):
+            add(
+                "score_unsigned",
+                "the score rests on a record in the score store, which no seal covers",
+                ref,
+            )
+        # Also one that takes another score away, and one that stands for a listed score the seal
+        # lacks: it can name any metric. One that was itself corrected here counts for nothing.
+        corrected = {s.supersedes for s in every if not s.imported}
+        foreign = sum(
+            s.imported
+            and (
+                s in judged
+                or (s.supersedes is not None and s in chained)
+                or (s in listed and s not in sealed and s.score_id not in corrected)
+            )
+            for s in every
+        )
+        imported += foreign
+        if foreign and not accept_imported_scores:
+            add(
+                "score_imported",
+                "the score rests on a record imported from another tool; nothing here shows "
+                "that the evaluation ran",
+                ref,
+            )
         if judged:
             counted = [("score", score.score_id) for score in judged]
             counted.append(("capsule", str(directory.resolve())))
@@ -208,6 +252,48 @@ def _check_side(
             problem = _judge_card_problem(digest)
             if problem is not None:
                 add("judge_calibration_unknown", problem, ref)
+    return imported
+
+
+def _in_chains(scores: list[Score], metric: str) -> list[Score]:
+    """The records of every chain of corrections and withdrawals that a *metric* score is in.
+
+    Followed both ways and through other metrics. More than what decides the result, on
+    purpose: which link matters is what a made-up record would try to hide.
+    """
+    links: dict[str, set[str]] = {}
+    for score in scores:
+        if score.supersedes is not None:
+            links.setdefault(score.score_id, set()).add(score.supersedes)
+            links.setdefault(score.supersedes, set()).add(score.score_id)
+    pending = [s.score_id for s in scores if s.name == metric and s.score_id in links]
+    reached = set(pending)
+    while pending:
+        new = links[pending.pop()] - reached
+        reached |= new
+        pending.extend(new)
+    return [s for s in scores if s.score_id in reached]
+
+
+def _go_in_circles(scores: list[Score]) -> bool:
+    """Whether some of *scores* supersede each other, or themselves, without an end.
+
+    :func:`~novafabric.eval.scores.effective_scores` keeps none of those, as if they had
+    never been given. A chain of corrections or a withdrawal ends in a record that nothing
+    supersedes; whatever is not reached from such an end is in a circle or leads into one.
+    """
+    replaces: dict[str, set[str]] = {}
+    for score in scores:
+        targets = replaces.setdefault(score.score_id, set())
+        if score.supersedes is not None:
+            targets.add(score.supersedes)
+    pending = list(replaces.keys() - {target for ids in replaces.values() for target in ids})
+    settled = set(pending)
+    while pending:
+        new = replaces.get(pending.pop(), set()) - settled
+        settled |= new
+        pending.extend(new)
+    return not replaces.keys() <= settled
 
 
 def _repeated(
@@ -263,6 +349,7 @@ def evaluate_evidence_gate(
     alpha: float = 0.05,
     beta: float = 0.05,
     accept_unsigned_scores: bool = False,
+    accept_imported_scores: bool = False,
     verified: Callable[[Path], bool] | None = None,
 ) -> EvidenceGateReport:
     """Report PASS_CANDIDATE, FAIL or UNKNOWN for *candidate* against *baseline*.
@@ -275,6 +362,7 @@ def evaluate_evidence_gate(
     findings: list[Finding] = []
     capsules: dict[str, str] = {}
     significance: dict[str, Any] | None = None
+    imported = 0
 
     def add(code: str, detail: str) -> None:
         findings.append(Finding(code=code, detail=detail))
@@ -288,10 +376,11 @@ def evaluate_evidence_gate(
                 add(f"{label}_unavailable", str(exc))
         judged_for: dict[tuple[str, str], dict[_Use, tuple[str, str]]] = {}
         for experiment in sides:
-            _check_side(
+            imported += _check_side(
                 experiment,
                 metric=metric,
                 accept_unsigned_scores=accept_unsigned_scores,
+                accept_imported_scores=accept_imported_scores,
                 verified=verified,
                 capsules=capsules,
                 judged_for=judged_for,
@@ -344,6 +433,7 @@ def evaluate_evidence_gate(
         findings=findings,
         capsules=capsules,
         significance=significance,
+        imported_scores=imported,
     )
 
 

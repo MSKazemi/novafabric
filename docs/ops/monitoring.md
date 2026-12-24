@@ -36,7 +36,8 @@ v1.0 freeze.
 
 `/metrics` requires `prometheus-client`, which ships in the `[server]` extra
 (`pip install 'novafabric[server]'`). Without it the apps still run and
-`/metrics` answers 503 with an install hint.
+`/metrics` answers 503 with an install hint. `nova server` also logs a warning at
+start; `nova serve` does not, because its extra does not include the package.
 
 ## 2. `/livez` vs `/readyz`
 

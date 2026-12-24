@@ -351,6 +351,33 @@ def test_an_unreadable_receipt_is_unknown(tmp_path: Path) -> None:
     report = run.evaluate()
     assert (report.verdict, _reasons(report)) == (
         completeness.UNKNOWN, {(None, None, "unreadable_receipt")})
+    (finding,) = report.findings
+    assert finding.detail == (
+        f"cannot read '{directory.name}/junk.json'; "
+        "may belong to another DAG run, deployment or owner")
+    with pytest.raises(completeness.EvidenceIncompleteError, match="junk.json"):
+        completeness.require_pass(report)
+
+
+def test_unreadable_receipts_of_another_deployment_are_named_and_bounded(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    assert run.evaluate().verdict == completeness.PASS
+    other = run.store / "other-tenant"
+    other.mkdir()
+    for name in ("a\n", "b", "c", "d", "e"):
+        (other / f"{name}.json").write_text("{", encoding="utf-8")
+    report = run.evaluate()
+    assert report.verdict == completeness.UNKNOWN
+    (finding,) = report.findings
+    assert finding.detail is not None and "\n" not in finding.detail
+    assert "'other-tenant/c.json' and 2 more; may belong to another" in finding.detail
+    assert "d.json" not in finding.detail
+
+
+def test_only_an_unreadable_receipt_has_a_detail(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    report = run.evaluate(states=None)
+    assert [(f.reason, f.detail) for f in report.findings] == [("scheduler_unavailable", None)]
 
 
 def test_a_policy_cannot_be_emptied_or_override_an_expected_task() -> None:
@@ -465,3 +492,152 @@ def test_the_gate_counts_only_its_own_deployment(tmp_path: Path) -> None:
     add(None)  # may be a second capsule of either
     for asked in ("a", None, "c"):
         assert evaluate(asked).verdict == completeness.UNKNOWN
+
+
+REGION = "0198c0de-0000-7000-8000-000000000001"
+RERUN = "0198c0de-0000-7000-8000-000000000002"
+
+
+class _LoopRun(_Run):
+    """``plan`` ran three loop iterations; the second needed two tries."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.minute = 0
+        super().__init__(tmp_path)
+        shutil.rmtree(self.store)
+        self.store.mkdir()
+        self.states = []
+        for iteration, tries in ((1, 1), (2, 2), (3, 1)):
+            for number in range(1, tries + 1):
+                self.add_loop(iteration, number)
+            self.states.append(
+                completeness.TaskState("plan", -1, tries, "success", iteration))
+
+    def add_loop(
+        self, iteration: int | None, number: int, trajectory: int = 1, index: int = -1
+    ) -> evidence.Attempt:
+        region = REGION if trajectory == 1 else RERUN
+        loop = None if iteration is None else evidence.Loop(region, trajectory, iteration)
+        attempt = evidence.Attempt("d", "r", "plan", index, number, loop=loop)
+        self.minute += 1
+        name = f"loop{self.minute}"
+        capsule = self.capsules / attempt.directory_name() / name / name
+        capsule.mkdir(parents=True)
+        (capsule / "capsule.yaml").write_text(
+            f"run_id: {name}\ncreated_at: '2027-01-04T01:{self.minute:02}:00.000000Z'\n",
+            encoding="utf-8")
+        assert receipts.record(attempt, str(capsule), str(self.capsules), str(self.store))
+        return attempt
+
+    def forget(self, iteration: int, number: int) -> None:
+        loop = evidence.Loop(REGION, 1, iteration)
+        attempt = evidence.Attempt("d", "r", "plan", -1, number, loop=loop)
+        shutil.rmtree(self.store / attempt.directory_name())
+
+    def judge(self, *expected: tuple[str, int]) -> completeness.Report:
+        return completeness.evaluate(
+            completeness.Policy(expected=frozenset(expected or {("plan", -1)})),
+            self.states, str(self.capsules), str(self.store), nova=self.nova, **RUN)
+
+
+def _found(report: completeness.Report) -> set[tuple[str, int | None, int | None]]:
+    return {(f.reason, f.iteration, f.try_number) for f in report.findings}
+
+
+def test_every_loop_iteration_with_its_capsules_passes(tmp_path: Path) -> None:
+    report = _LoopRun(tmp_path).judge()
+    assert (report.verdict, report.findings) == (completeness.PASS, ())
+    assert [(r.iteration, r.try_number) for r in report.evidence] == [
+        (1, 1), (2, 1), (2, 2), (3, 1)]
+
+
+@pytest.mark.parametrize("lost", [(2, 1), (2, 2), (3, 1)])
+def test_a_missing_iteration_fails_and_is_named(tmp_path: Path, lost: tuple[int, int]) -> None:
+    run = _LoopRun(tmp_path)
+    run.forget(*lost)
+    report = run.judge()
+    assert report.verdict == completeness.FAIL
+    assert _found(report) == {("missing_capsule", *lost)}
+
+
+def test_an_iteration_that_the_scheduler_does_not_report_fails(tmp_path: Path) -> None:
+    run = _LoopRun(tmp_path)
+    run.states.pop()
+    report = run.judge()
+    assert report.verdict == completeness.FAIL
+    assert _found(report) == {("unexpected_instance", 3, None)}
+
+
+def test_mapped_tasks_in_a_loop_are_counted_per_iteration(tmp_path: Path) -> None:
+    run = _LoopRun(tmp_path)
+    shutil.rmtree(run.store)
+    run.store.mkdir()
+    run.states = []
+    for iteration, count in ((1, 1), (2, 2)):  # an iteration can map over more items
+        for index in range(count):
+            run.add_loop(iteration, 1, index=index)
+            run.states.append(completeness.TaskState("plan", index, 1, "success", iteration))
+    assert run.judge(("plan", 0), ("plan", 1)).verdict == completeness.PASS
+    report = run.judge(("plan", 0))
+    assert [(f.reason, f.map_index, f.iteration) for f in report.findings] == [
+        ("unexpected_instance", 1, 2)]
+
+
+def test_exchanged_iterations_are_never_a_pass(tmp_path: Path) -> None:
+    """Capsules moved to each other's directories, with receipts that say so."""
+    run = _LoopRun(tmp_path)
+    first, third = (
+        evidence.Attempt("d", "r", "plan", -1, 1, loop=evidence.Loop(REGION, 1, n))
+        for n in (1, 3))
+    shutil.rmtree(run.store / first.directory_name())
+    shutil.rmtree(run.store / third.directory_name())
+    here, there = (run.capsules / a.directory_name() for a in (first, third))
+    here.rename(tmp_path / "x")
+    there.rename(here)
+    (tmp_path / "x").rename(there)
+    for attempt, directory in ((first, here), (third, there)):
+        (capsule,) = directory.glob("*/*")
+        assert receipts.record(attempt, str(capsule), str(run.capsules), str(run.store))
+    report = run.judge()
+    assert report.verdict == completeness.UNKNOWN
+    assert _found(report) == {("iterations_out_of_order", None, None)}
+
+
+@pytest.mark.parametrize("tries", [1, 2])
+def test_a_rerun_of_the_loop_is_unknown(tmp_path: Path, tries: int) -> None:
+    """The scheduler reports iteration 3 once; its receipts are of two trajectories."""
+    run = _LoopRun(tmp_path)
+    for number in range(1, tries + 1):
+        run.add_loop(3, number, trajectory=2)
+    report = run.judge()
+    assert report.verdict == completeness.UNKNOWN
+    assert _found(report) == {("loop_rerun", None, None)}
+
+
+def test_a_receipt_without_its_iteration_is_unknown(tmp_path: Path) -> None:
+    run = _LoopRun(tmp_path)
+    run.forget(3, 1)
+    run.add_loop(None, 1)  # as an older copy of this package writes it
+    report = run.judge()
+    assert report.verdict == completeness.UNKNOWN
+    assert _found(report) == {("loop_unknown", None, 1)}
+
+
+def test_iterations_without_the_schedulers_word_are_never_a_pass(tmp_path: Path) -> None:
+    run = _LoopRun(tmp_path)
+    run.states = [completeness.TaskState("plan", -1, 1, "success")]
+    report = run.judge()
+    assert report.verdict == completeness.UNKNOWN
+    assert {f.reason for f in report.findings} == {"loop_unknown"}
+
+
+def test_the_iteration_comes_from_the_rest_pages(tmp_path: Path) -> None:
+    run = _LoopRun(tmp_path)
+    page = _page(run, 0, 3)
+    for item in page["task_instances"]:
+        iteration = item.pop("iteration")
+        item.update(in_loop=True, loop_iteration={"loop_id": "refine", "iteration": iteration})
+    assert completeness.task_states([page], **RUN) == tuple(run.states)
+    for bad in (None, 2, {}, {"iteration": 0}, {"iteration": "1"}, {"iteration": True}):
+        page["task_instances"][1]["loop_iteration"] = bad
+        assert completeness.task_states([page], **RUN) is None, bad

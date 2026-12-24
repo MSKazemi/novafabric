@@ -10,7 +10,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from novafabric.cli._capsule_check import require_readable_capsule
+from novafabric.cli._capsule_check import require_readable_capsule, warn_skipped_lines
 from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 
@@ -58,6 +58,7 @@ def list_cmd(
     from novafabric.capture.media import iter_media_parts
 
     rows = list(iter_media_parts(capsule_dir))
+    warn_skipped_lines(capsule_dir, ("model-calls.jsonl",), "the media list")
 
     if as_json:
         emit_json(

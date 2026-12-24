@@ -18,7 +18,6 @@ source-file order" is always well-defined within one JSONL file.
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -30,7 +29,7 @@ from novafabric._capsule_manifest import (
     CapsuleManifestError,
     read_capsule_manifest,
 )
-from novafabric._lines import split_lines
+from novafabric._lines import parse_jsonl_text
 from novafabric.agent_graph.errors import (
     AgentGraphError,
     CapsuleNotFoundError,
@@ -53,34 +52,8 @@ _MANIFEST_NAMES = MANIFEST_NAMES
 _MODEL_CALLS = "model-calls.jsonl"
 _TOOL_CALLS = "tool-calls.jsonl"
 _TRACE = "trace.jsonl"
-
-
-def parse_jsonl_text(text: str) -> tuple[list[tuple[int, dict[str, Any]]], int]:
-    """Records of JSONL text with their line numbers, and how many lines were skipped.
-
-    A non-blank line that is not JSON, or JSON that is not an object, is skipped
-    and counted. This is the one definition of "skipped" for graph
-    reconstruction: ``nova diff --graph-shape`` reports the count so a shape
-    built over partial records is never certified (ADR-0303 Amendment 2).
-    """
-    records: list[tuple[int, dict[str, Any]]] = []
-    skipped = 0
-    for lineno, line in enumerate(split_lines(text), start=1):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        try:
-            record = json.loads(stripped)
-        except (ValueError, RecursionError):
-            # RecursionError: nested deeper than the decoder allows -- malformed
-            # like any other line, not a crash of the reconstruction.
-            skipped += 1
-            continue
-        if isinstance(record, dict):
-            records.append((lineno, record))
-        else:
-            skipped += 1
-    return records, skipped
+#: The capsule files a graph is built from.
+GRAPH_SOURCES = (_MODEL_CALLS, _TOOL_CALLS, _TRACE)
 
 
 def _read_jsonl(path: Path) -> list[tuple[int, dict[str, Any]]]:
@@ -206,7 +179,7 @@ def build_agent_graph(capsule_dir: Path) -> AgentExecutionGraph:
         )
 
     if is_unfinished_capture(capsule_dir):
-        raise AgentGraphError(unredacted_capsule_message("nova graph agent"))
+        raise AgentGraphError(unredacted_capsule_message("nova graph agent", capsule_dir))
 
     nodes: dict[str, GraphNode] = {}
     raw_parent: dict[str, str | None] = {}

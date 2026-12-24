@@ -19,6 +19,7 @@ from pathlib import Path
 import yaml
 
 from novafabric import _bounded_yaml
+from novafabric._decode_error import without_document
 from novafabric.query.parser import validate_query_object
 from novafabric.views.errors import ViewExistsError, ViewNotFoundError, ViewParseError
 from novafabric.views.model import SavedView, is_valid_view_id
@@ -78,7 +79,9 @@ def _parse_view_file(path: Path) -> SavedView:
     except UnicodeDecodeError as exc:
         # A ValueError, not an OSError: uncaught, one such file crashed every
         # listing and name lookup instead of being skipped like a corrupt one.
-        raise ViewParseError(f"view file {path} is not UTF-8 text: {exc}") from exc
+        raise ViewParseError(
+            f"view file {path} is not UTF-8 text: {exc}"
+        ) from without_document(exc)
     try:
         if path.suffix.lower() == ".json":
             obj = json.loads(text)

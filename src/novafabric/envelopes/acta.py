@@ -21,6 +21,7 @@ from typing import Any
 
 import jcs  # type: ignore[import-untyped]
 
+from novafabric._decode_error import without_document
 from novafabric.envelopes.scitt import ScittError, _check_bundle, _reference_payload
 from novafabric.evidence.signing import verify_with_pem
 
@@ -131,7 +132,7 @@ def verify_receipt(
     except ActaError:
         raise
     except (ValueError, RecursionError) as exc:
-        raise ActaUndecidableError(f"not well-formed JSON: {exc}") from exc
+        raise ActaUndecidableError(f"not well-formed JSON: {exc}") from without_document(exc)
     if not isinstance(envelope, dict) or set(envelope) != {"payload", "signature"}:
         raise ActaUndecidableError("not an envelope-shape receipt")
     payload, signature = envelope["payload"], envelope["signature"]

@@ -72,7 +72,7 @@ describe('generated defaults', () => {
   it('are the values the CLI accepts, never a Python enum repr', () => {
     const diff = byName('nova diff');
     const values = Object.fromEntries(diff.fields.map((f) => [f.key, f.defaultValue ?? '']));
-    expect(buildCommandString(diff, { ...values, 'run-a': 'a', 'run-b': 'b' })).not.toContain('Format.');
+    expect(buildCommandString(diff, { ...values, 'ref-a': 'a', 'ref-b': 'b' })).not.toContain('Format.');
     const offenders = GENERATED_COMMANDS.flatMap((c) =>
       c.fields.filter((f) => f.type === 'select' && f.defaultValue && !f.options.includes(f.defaultValue))
         .map((f) => `${c.name} ${f.key}=${f.defaultValue}`),

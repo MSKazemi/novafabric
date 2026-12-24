@@ -145,6 +145,7 @@ from novafabric.otel.content_gate import (
     summarize,
 )
 from novafabric.otel.genai_emitter import (
+    CAPTURE_MODE_ATTR,
     MAPPING_VERSION,
     OUTCOME_ATTR,
     SEVERITY_NUMBER_ATTR,
@@ -338,6 +339,7 @@ _MARKER_KEYS = frozenset({
     "novafabric.mapping_version",
     "novafabric.semconv_maturity",
     "novafabric.content.truncated",
+    CAPTURE_MODE_ATTR,
     OUTCOME_ATTR,
 })
 

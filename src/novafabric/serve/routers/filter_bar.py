@@ -40,6 +40,7 @@ from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
+from pydantic.json_schema import SkipJsonSchema
 
 from novafabric.query import (
     MAX_SUGGESTIONS,
@@ -77,6 +78,17 @@ class FilterParseResponse(BaseModel):
     cli_equivalent: str
 
 
+class UnusableCapsules(BaseModel):
+    """Capsules that could not be indexed, from :func:`unusable_field`."""
+
+    total: int
+    #: The first ones only.
+    capsule_ids: list[str]
+
+
+# These models are declared, not bound, so they cannot filter an answer. The
+# dashboard's types are generated from them (``scripts/gen_dashboard_types.py``).
+# An optional field is left out when it does not apply, never sent as null.
 class FilterSuggestResponse(BaseModel):
     dimension: str
     values: list[str]
@@ -84,12 +96,13 @@ class FilterSuggestResponse(BaseModel):
     since: str
     until: str
     #: Why whole runs were left out. Sent only then.
-    incomplete_reasons: list[str] | None = None
+    incomplete_reasons: list[str] | SkipJsonSchema[None] = None
+    unusable_capsules: UnusableCapsules | SkipJsonSchema[None] = None
 
 
 class FilterRunsResponse(BaseModel):
     filter: str
-    scope: str
+    scope: Scope
     where: str
     cli_equivalent: str
     matched: int
@@ -98,7 +111,9 @@ class FilterRunsResponse(BaseModel):
     incomplete_reasons: list[str]
     since: str
     until: str
+    #: Run summaries, as ``GET /api/runs`` lists them.
     items: list[dict[str, Any]]
+    unusable_capsules: UnusableCapsules | SkipJsonSchema[None] = None
 
 
 def _where(predicates: tuple[Predicate, ...]) -> str:

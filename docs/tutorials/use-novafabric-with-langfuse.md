@@ -1,9 +1,9 @@
 # Use NovaFabric next to Langfuse
 
 **Status: experimental.** The export is a Python API; there is no `nova` command for it. The steps
-below were run on Linux from a source checkout against a mock model and a local stand-in receiver,
-**not against Langfuse**. The export they use was tested on 2026-12-24 against a self-hosted Langfuse
-4.104.0, with [a script](../../integrations/langfuse/README.md). Langfuse Cloud has not been tested.
+below were run on Linux from a source checkout against a mock model and a local stand-in receiver.
+Step 6 was also run on 2026-12-24 against a self-hosted Langfuse 4.104.0, which showed the same two
+spans and no prompt text. Langfuse Cloud has not been tested.
 
 In about five minutes, with no API key and no paid tokens, you capture one agent run as a sealed
 Run Capsule, send its call metadata over OTLP/HTTP, and read exactly what left the machine.
@@ -170,9 +170,9 @@ print(result.status, result.spans_sent)
 PY
 ```
 
-For this page the block was run with made-up keys against the stand-in receiver, where it prints
-`accepted 2`. The same function and headers were accepted by a self-hosted Langfuse 4.104.0 in
-[the live check](../../integrations/langfuse/README.md).
+The block prints `accepted 2`. It was run against a self-hosted Langfuse 4.104.0 on 2026-12-24; with a
+wrong key it printed `rejected 2`. A wider [live check](../../integrations/langfuse/README.md) is in the
+repository.
 
 **Langfuse Cloud, or a server with `https`.** Not tested, and this command has not been run. Check the
 URL for your region:

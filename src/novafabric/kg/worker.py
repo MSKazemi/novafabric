@@ -8,7 +8,9 @@ Protocol (JSON lines). The parent writes one request to stdin and keeps it open;
 closing it asks a long ingest to stop between capsules. The child writes ``log``,
 ``progress`` and ``closing`` messages, then one ``result`` or ``error``. ``closing``
 holds the ``value`` of a finished write whose commits outlive a crash from there on;
-the parent uses it only after a new worker has read the store.
+the parent uses it only after a new worker has read the store. An ingest over
+``batch_memory_mb`` of resident memory ends after the capsule it is at, and its
+``items`` say how far it came: Kuzu frees what it holds for new edges only on close.
 """
 from __future__ import annotations
 
@@ -28,6 +30,7 @@ from novafabric.kg.capsule_ingest import capsule_event_files, ingest_capsule_dir
 from novafabric.kg.pipeline import KGIngestionPipeline
 from novafabric.kg.spkg.graph_store import SpkgGraphStore
 from novafabric.kg.store import LOCKED_MESSAGE, KGStore
+from novafabric.kg.worker_memory import resident_mb
 from novafabric.lineage._kuzu_erase import KuzuLineageEraser
 from novafabric.trust.novaseal.capsule_verify import seal_status_of
 
@@ -73,6 +76,7 @@ def run_op(
     *,
     progress: Callable[[str], None],
     should_stop: Callable[[], bool],
+    memory_full: Callable[[], bool] = lambda: False,
 ) -> Any:
     """Run one named operation on an open *store* and return its JSON-able result."""
     if op == "init":
@@ -110,6 +114,8 @@ def run_op(
         for target in args["dirs"]:
             if should_stop():
                 return {"items": items, "stopped": True}
+            if items and memory_full():  # never before the first: each worker gets on
+                break
             progress(Path(target).name)
             try:
                 items.append({"dir": target, "result": _ingest_dir(pipeline, Path(target))})
@@ -231,6 +237,8 @@ def _serve(request: dict[str, Any], channel: _Channel, stop: threading.Event) ->
                     request["args"],
                     progress=lambda name: channel.send({"type": "progress", "item": name}),
                     should_stop=stop.is_set,
+                    memory_full=lambda: (resident_mb(os.getpid()) or 0)
+                    > request["batch_memory_mb"],
                 )
             )
             if request["op"] in _KEPT_IF_CLOSE_CRASHES:

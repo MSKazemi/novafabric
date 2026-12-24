@@ -37,6 +37,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from novafabric._decode_error import without_document
 from novafabric._sqlite_snapshot import read_without_writing
 
 from .retention import AuditFacts, BundleFacts, HoldFacts, PolicyFacts, TimestampFacts, WormFacts
@@ -298,7 +299,9 @@ def read_worm_receipts(path: Path) -> dict[str, WormFacts]:
         items = doc if isinstance(doc, list) else [doc]
         receipts = [WormReceipt.model_validate(item) for item in items]
     except (OSError, ValueError) as exc:  # ValidationError is a ValueError
-        raise CorruptEvidenceError(f"invalid WORM receipts {path}: {exc}") from exc
+        raise CorruptEvidenceError(
+            f"invalid WORM receipts {path}: {exc}"
+        ) from without_document(exc)
     return {
         r.capsule_id: WormFacts(
             ref=f"{path}#{r.capsule_id}",

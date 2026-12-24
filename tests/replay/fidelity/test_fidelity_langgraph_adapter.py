@@ -33,18 +33,11 @@ pytestmark = [pytest.mark.timeout(300), pytest.mark.xdist_group("replay-fidelity
 _NONE_LIVE = {"model": 0, "tool": 0, "network": 0, "side_effects": 0}
 
 
-def _replay(corpus: Corpus, name: str, **kwargs: Any) -> tuple[Score, dict[str, Any]]:
-    """One more replay of the S25 capsule, with the engine's own result beside the score."""
-    captured = corpus.captured("S25")
-    replays = captured.base / "replays"
-    before = set(replays.iterdir())
-    score = corpus.harness.replay(captured, name=name, **kwargs)
-    (new,) = set(replays.iterdir()) - before
-    return score, yaml.safe_load((new / "replay_result.yaml").read_text())
-
-
 def _control(corpus: Corpus, control: str, **kwargs: Any) -> tuple[Score, dict[str, Any]]:
-    return _replay(corpus, control.replace(":", "-"), **kwargs)
+    """One more replay of the S25 capsule, with the engine's own result beside the score."""
+    captured, name = corpus.captured("S25"), control.replace(":", "-")
+    score = corpus.harness.replay(captured, name=name, **kwargs)
+    return score, captured.result(name)
 
 
 def _edit_manifest(edit: Callable[[dict[str, Any]], None]) -> Callable[[Path], None]:
@@ -70,7 +63,8 @@ def test_s25_replay_reproduces_the_registered_run_and_is_not_counted_faithful(
     corpus: Corpus,
 ) -> None:
     captured = corpus.captured("S25")
-    score, result = _replay(corpus, "checks-S25")
+    score = corpus.score("S25")
+    result = captured.result()
     assert captured.observation.output == score.replay.output == S25_RECORDED_OUTPUT
     assert score.replay.live == _NONE_LIVE
     assert score.outcome_equal
@@ -82,7 +76,7 @@ def test_s25_replay_reproduces_the_registered_run_and_is_not_counted_faithful(
     checks = {c["name"]: c["equal"] for c in result["fidelity"]["checks"]}
     assert checks["stdout_sha256"] is None
     assert checks["model_call_sequence"] is checks["tool_call_sequence"] is True
-    assert corpus.score("S25").verdict == "not-compared"
+    assert score.verdict == "not-compared"
 
 
 @pytest.mark.parametrize(

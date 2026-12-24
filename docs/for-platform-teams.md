@@ -146,7 +146,7 @@ ls -R ~/.novafabric/capsules/<ulid>
 # 3. Prove the redaction did what it says.
 #    Put a fake secret in the environment first, then grep the capsule for it.
 
-# 4. Replay it offline, with the network off.
+# 4. Check it offline, with the network off. Forensic mode runs nothing again.
 nova replay <ulid> --mode forensic
 
 # 5. Check the failure posture: break NovaFabric deliberately and confirm

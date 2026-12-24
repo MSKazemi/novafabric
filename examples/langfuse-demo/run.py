@@ -328,7 +328,7 @@ def _(demo: Demo) -> None:
     expect(len(demo.receiver.bodies), 3, "requests")
     for body in demo.receiver.bodies:
         expect([s for s in (MARK.encode(), *secrets) if s in body], [], "content in a request")
-    for path in demo.out.rglob("*"):
+    for path in sorted(demo.out.rglob("*")):
         data = path.read_bytes() if path.is_file() else b""
         expect([s for s in secrets if s in data], [], f"made-up secrets in {path.name}")
 
@@ -371,7 +371,7 @@ def _(demo: Demo) -> None:
     expect(stated, ["movie-critic", 3], "prompt")
     tokens = [call[f"gen_ai.usage.{kind}_tokens"] for kind in ("input", "output")]
     expect(tokens, [12, 7], "tokens")
-    for path in capsule.rglob("*"):
+    for path in sorted(capsule.rglob("*")):
         data = path.read_bytes() if path.is_file() else b""
         expect(b"MUST-BE-WITHHELD" in data, False, f"message content in {path.name}")
     manifest = (capsule / "capsule.yaml").read_text("utf-8")

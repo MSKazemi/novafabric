@@ -164,6 +164,28 @@ def parse_retention_months(value: object, *, default: int) -> int:
     return value
 
 
+def retention_months_source() -> str:
+    """Where :func:`retention_months_from_env` takes its value from."""
+    if os.environ.get(RETENTION_MONTHS_ENV, "").strip():
+        return RETENTION_MONTHS_ENV
+    return "default"
+
+
+def retention_window_notice(months: int, *, from_option: bool) -> str:
+    """One line naming the window in force and where it came from.
+
+    Shown before a key can be destroyed: v0.122.0 ignored the variable in the CLI, so
+    a short value left in an environment now takes effect, and that cannot be undone.
+    """
+    if from_option:
+        source = "--retention-months"
+    else:
+        source = retention_months_source()
+        if source == "default":
+            source = "the default"
+    return f"Retention window for destroying a key: {months} month(s), from {source}."
+
+
 def retention_months_from_env() -> int:
     """Art.17(3)(b) retention window from ``NOVA_AI_ACT_RETENTION_MONTHS``.
 

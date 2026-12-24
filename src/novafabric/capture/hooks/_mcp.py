@@ -101,7 +101,8 @@ def _serialize_response(response: Any) -> dict[str, Any]:
             if data is not None:
                 entry["data"] = data
             out["content"].append(entry)
-    is_error = getattr(response, "isError", None)
+    # ``isError`` in the 1.x SDK, ``is_error`` in 2.x.
+    is_error = getattr(response, "isError", getattr(response, "is_error", None))
     if is_error is not None:
         out["isError"] = bool(is_error)
     return out

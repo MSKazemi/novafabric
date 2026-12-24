@@ -676,6 +676,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--beta", "False-negative budget.", {"type": "number", "defaultValue": "0.05"}],
     ["--experiments-dir", "Experiment store."],
     ["--accept-unsigned-scores", "Count scores that no seal covers; without it they give UNKNOWN.", {"type": "toggle"}],
+    ["--accept-imported-scores", "Count scores imported from another tool; without it they give UNKNOWN.", {"type": "toggle"}],
     ["--json", "Emit the report as JSON.", {"type": "toggle"}],
   ]],
   ["eval export-inspect", "govern", "Export a capsule's scores.jsonl as an Inspect-compatible JSON log (NF-024).", [
@@ -2422,7 +2423,7 @@ const COMPACT: readonly CompactCommand[] = [
     ["--yes", "Skip interactive confirmation (for CI/scripts).", {"type": "toggle"}],
     ["--db", "Override the registry DB path (default: NOVAFABRIC_DB_PATH, else $NOVAFABRIC_HOME/registry.db)"],
   ]],
-  ["validate", "debug", "Validate an asset YAML spec file without writing to the registry.", [
+  ["validate", "debug", "Validate a run capsule, a replay directory or an asset YAML spec file.", [
     ["spec-file", "", {"required": true}],
     ["--schemas", "Also validate each tool call's arguments/result against its declared *_schema_ref JSON Schemas and report conformance (ADR-0128; capsule directories only; report-only by default).", {"type": "toggle"}],
     ["--fail-on-schema-violation", "With --schemas: exit non-zero if any checked payload violates its schema, or any tool-calls.jsonl line cannot be parsed (CI gate).", {"type": "toggle"}],

@@ -142,9 +142,9 @@ def create(
     erasure receipts, the erasure queue, import receipts, the audit log, and a
     secret-redacted config. API tokens, url_registry.yaml, promote-signers.yaml
     and evidence-trusted-keys.pem are not in a set; the coverage table names
-    them. Nor are sessions, Evidence Bundles, replays, dashboards and some
-    other stores under the home, named there when they hold files: back those
-    up yourself. SQLite stores are snapshotted
+    them. Nor are sessions, Evidence Bundles, signed promotion bundles, replays,
+    dashboards and some other stores, named there when they hold files: back
+    those up yourself. SQLite stores are snapshotted
     with the online-backup API, so live writers are safe. The signed manifest
     carries a coverage table — what was NOT captured is recorded, never
     silent. Signing keys are excluded unless --include-keys. Connection
@@ -513,6 +513,8 @@ def restore_cmd(
     for step in result.steps:
         mark = "[green]✓[/green]" if step.ok else "[red]✗[/red]"
         console.print(f"  {mark} {step.name}: {escape(step.detail)}")
+    for notice in result.notices:
+        err_console.print(f"[yellow]⚠[/yellow] {escape(notice)}", soft_wrap=True)
 
     if not result.ok:
         err_console.print(

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import socket
 import zipfile
 from pathlib import Path
@@ -34,6 +35,7 @@ from novafabric.serve.app import create_app
 from otel.test_ingest_seal_roundtrip import _verify_offline, seal_config  # noqa: F401
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "otlp" / "vercel-ai-sdk-7.1.18"
+GUIDE = Path(__file__).parents[2] / "docs" / "integrations" / "typescript-ai-sdk.md"
 LEDGER: dict[str, Any] = json.loads((FIXTURES / "ledger.json").read_text())["scenarios"]
 #: The scenarios exported with the AI SDK's GenAI-convention telemetry.
 GENAI = ["tool-turn", "tool-error", "cut-stream", "inputs-off"]
@@ -72,6 +74,21 @@ def test_the_fixture_files_are_the_ones_the_generator_wrote() -> None:
         assert digest == "sha256:" + hashlib.sha256((FIXTURES / name).read_bytes()).hexdigest()
     assert {s["file"] for s in LEDGER.values()} | {"ledger.json"} == set(manifest["sha256"])
     assert manifest["direct"]["ai"] == "7.1.18"
+
+
+def test_the_guide_states_the_recorded_versions_and_times() -> None:
+    manifest = json.loads((FIXTURES / "MANIFEST.json").read_text())
+    guide = " ".join(GUIDE.read_text().split())
+    assert f"| Node | {manifest['node']} |" in guide
+    for package, version in manifest["direct"].items():
+        if package != "zod":  # the agent's own schema library, not part of the path
+            assert re.search(rf"\| `{re.escape(package)}`[^|]*\| {re.escape(version)}\b", guide), package
+    times = manifest["wall_clock_ms"]
+    assert (
+        f"a median of {times['telemetry_off_median']:.2f} ms with telemetry off and "
+        f"{times['telemetry_on_and_flushed_median']:.2f} ms with telemetry on"
+    ) in guide
+    assert f"over {times['pairs']} pairs" in guide
 
 
 @pytest.mark.parametrize("name", GENAI)
@@ -175,6 +192,33 @@ def test_no_content_reaches_the_capsule_at_the_default_level(
     sent = "".join((FIXTURES / f"{n}.json").read_text() for n in ("tool-turn", "tool-error"))
     for marker in CONTENT_MARKERS[:-1]:
         assert marker in sent, marker
+
+
+@pytest.mark.parametrize("level", [None, "forensic"])
+def test_a_key_in_the_agents_content_is_not_stored_even_when_content_is(
+    level: str | None,
+    tmp_path: Path,
+    seal_config: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``forensic`` keeps prompts and tool results; a key inside them is still redacted."""
+    if level:
+        monkeypatch.setenv("NOVA_CAPTURE_LEVEL", level)
+    key = "sk-" + "FxNotARealKey0000000000000"  # two pieces: no scanner reads it as real
+    export = (FIXTURES / "tool-turn.json").read_text()
+    for marker in ("CANARY-PROMPT", "CANARY-RESULT"):
+        assert marker in export
+        export = export.replace(marker, key)
+    capsule, finalized = write_ingest_capsule_finalized(
+        ingest_otlp_json(json.loads(export)), tmp_path / "runs"
+    )
+
+    stored = _stored(capsule)
+    assert finalized.sealed, finalized.unsealed_reason
+    assert key not in stored
+    # Not vacuous: at ``forensic`` the text around the key and the answer are there.
+    kept = level == "forensic"
+    assert ("Where is my order?" in stored, "CANARY-ANSWER" in stored) == (kept, kept)
 
 
 def test_recording_off_in_the_sdk_sends_no_content() -> None:

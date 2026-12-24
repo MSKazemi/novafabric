@@ -6,10 +6,14 @@ import hashlib
 import json
 import logging
 import os
+import stat
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
+from novafabric._decode_error import without_document
 from novafabric._safe_path import (
     atomic_write_bytes,
     fsync_dir,
@@ -30,8 +34,63 @@ from novafabric.promote.exceptions import (
     DamagedBundleError,
     UnsafeBundleIdError,
 )
+from novafabric.promote.state_migration import copy_new
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - not a POSIX system
+    fcntl = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
+
+#: Holds the approvals a later approval of the same proposal replaced.
+REPLACED_APPROVALS = "approval-replaced"
+
+
+@dataclass(frozen=True)
+class ReplacedApproval:
+    """An approval kept after a later one of the same proposal took its place.
+
+    ``approval_uuid`` is ``None`` when the file does not name one, and ``envelope`` is
+    ``None`` when it holds no readable envelope. Neither is checked: the signature is
+    the caller's to verify.
+    """
+
+    proposal_uuid: str
+    approval_uuid: str | None
+    envelope: bytes | None
+    path: Path
+
+
+def _approval_uuid_of(data: bytes) -> str | None:
+    """The ``approval_uuid`` stored in the approval file *data*, if it is a UUID."""
+    try:
+        return str(uuid.UUID(json.loads(data)["approval_uuid"]))
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return None
+
+
+@contextmanager
+def _one_writer(folder: Path) -> Iterator[None]:
+    """Let one approval at a time replace a file in *folder*, across processes.
+
+    Without it two approvals that replace the same file at once both keep the older
+    one, and one of the two new ones is lost. A file system without locks gives none.
+    """
+    if fcntl is None:  # pragma: no cover - not a POSIX system
+        yield
+        return
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError as exc:
+            logger.warning(
+                "approvals in %s are replaced without a lock: %s", folder, type(exc).__name__
+            )
+        yield
+    finally:
+        os.close(fd)
 
 
 def _read_bundle_field(path: Path, field: str, what: str) -> str:
@@ -49,7 +108,7 @@ def _read_bundle_field(path: Path, field: str, what: str) -> str:
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
         raise DamagedBundleError(
             f"{what} is damaged: its {field!r} cannot be read ({type(exc).__name__})"
-        ) from exc
+        ) from without_document(exc)
     return value
 
 
@@ -170,6 +229,11 @@ class PromoteBundleStore:
 
         {base_dir}/promote/{capsule_id}/proposal/{uuid}.json
         {base_dir}/promote/{capsule_id}/approval/{proposal_uuid}.json
+        {base_dir}/promote/{capsule_id}/approval-replaced/{proposal_uuid}.{approval_uuid}.json
+
+    ``approval/`` holds the approval that counts, one per proposal. A later approval of
+    the same proposal takes its place, and the earlier file is kept unchanged under
+    ``approval-replaced/``, which no check reads: see :meth:`replaced_approvals`.
 
     ``capsule_id`` is the capsule's run id and every UUID one name: an id that is
     not one safe path segment is refused by the writers
@@ -282,8 +346,12 @@ class PromoteBundleStore:
     ) -> str:
         """Write an approval envelope linked to *proposal_uuid*; return the approval UUID.
 
+        An approval already stored for the proposal is kept first (see the class
+        docstring), whatever it holds; if it cannot be, nothing is written.
+
         Raises:
             UnsafeBundleIdError: *capsule_id* or *proposal_uuid* is not one safe path segment.
+            OSError: the earlier approval could not be kept, or the new one not written.
         """
         from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
@@ -296,10 +364,76 @@ class PromoteBundleStore:
             "envelope": envelope_bytes.decode("utf-8"),
             "approval_uuid": approval_uuid,
         }
-        # Atomic: a second approval replaces this file, and a write that stops
-        # part way must leave the stored approval readable.
-        atomic_write_bytes(path, json.dumps(doc).encode("utf-8"), mode=None)
+        with _one_writer(path.parent):
+            self._keep_approval(path, capsule_id, proposal_uuid)
+            # Atomic: a second approval replaces this file, and a write that stops
+            # part way must leave the stored approval readable.
+            atomic_write_bytes(path, json.dumps(doc).encode("utf-8"), mode=None)
         return approval_uuid
+
+    def _keep_approval(self, path: Path, capsule_id: str, proposal_uuid: str) -> None:
+        """Copy the approval file at *path*, if there is one, to ``approval-replaced/``."""
+        try:
+            data = path.read_bytes()
+            mode = stat.S_IMODE(path.stat().st_mode)
+        except FileNotFoundError:
+            return
+        digest = f"sha256-{hashlib.sha256(data).hexdigest()}"
+        folder = self._base / "promote" / capsule_id / REPLACED_APPROVALS
+        # The second name is for a file that names no approval, or the id of another one.
+        for name in (_approval_uuid_of(data) or digest, digest):
+            kept = folder / f"{proposal_uuid}.{name}.json"
+            try:
+                copy_new(data, mode, kept)
+                return
+            except FileExistsError:
+                if kept.read_bytes() == data:
+                    return
+        raise FileExistsError(f"the earlier approval of {proposal_uuid} could not be kept")
+
+    def replaced_approvals(self, capsule_id: str) -> list[ReplacedApproval]:
+        """The approvals of *capsule_id* that a later approval replaced, for every proposal.
+
+        They are history: no check of a promotion reads them. An approval in a fallback
+        directory that a different one in an earlier directory hides is one of them. The
+        same file in two directories is listed once, and a file that cannot be read is
+        listed without an envelope.
+        """
+        found: list[ReplacedApproval] = []
+        seen: set[tuple[str, bytes]] = set()
+        for proposal_uuid in self._list(capsule_id, "approval"):
+            current = self._find(capsule_id, "approval", proposal_uuid)
+            if current is not None:
+                try:
+                    seen.add((proposal_uuid, current.read_bytes()))
+                except OSError:
+                    continue  # get_approval reports the damaged current file
+        for base in self._read_bases:
+            for kind in (REPLACED_APPROVALS, "approval"):
+                folder = base / "promote" / capsule_id / kind
+                if not _names_a_stored_bundle(capsule_id) or not folder.is_dir():
+                    continue
+                for path in sorted(folder.glob("*.json")):
+                    kept = kind == REPLACED_APPROVALS
+                    proposal_uuid = path.stem.rpartition(".")[0] if kept else path.stem
+                    if not kept and path == self._find(capsule_id, "approval", proposal_uuid):
+                        continue
+                    try:
+                        data = path.read_bytes()
+                    except OSError:
+                        found.append(ReplacedApproval(proposal_uuid, None, None, path))
+                        continue
+                    if (proposal_uuid, data) in seen:
+                        continue
+                    seen.add((proposal_uuid, data))
+                    try:
+                        envelope = _read_bundle_field(path, "envelope", path.name).encode("utf-8")
+                    except DamagedBundleError:
+                        envelope = None
+                    found.append(
+                        ReplacedApproval(proposal_uuid, _approval_uuid_of(data), envelope, path)
+                    )
+        return found
 
     def get_approval(self, capsule_id: str, proposal_uuid: str) -> bytes:
         """Read approval envelope for *proposal_uuid*.

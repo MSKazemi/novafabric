@@ -55,8 +55,8 @@ from novafabric.capsule._manifest_write import (
     MANIFEST_NAME,
     ManifestWriteError,
     is_sealed,
-    write_capsule_manifest,
 )
+from novafabric.capsule._recorded_manifest import write_recorded_manifest
 from novafabric.capture.hooks._fail_open import exception_text
 from novafabric.capture.secrets import redact_secrets_in_text
 from novafabric.interop.mlflow_link import (
@@ -266,12 +266,17 @@ def record_registered_model(capsule_dir: str | Path, ref: RegisteredModelRef) ->
     version through the same alias (or the same lack of one). A version that was made
     again under the same number is another one, and is added. This rewrites
     ``capsule.yaml`` and so changes the capsule digest: record before you seal, link or
-    publish the capsule.
+    publish the capsule. The change is one ``capsule.rewrite`` entry in the audit log.
 
     Raises:
-        MlflowLinkError: unusable, unfinished or sealed capsule, an alias that was not
-            resolved before the run finished, or a facet that cannot be extended.
+        MlflowLinkError: unusable, unfinished or sealed capsule, one that a legal hold or
+            WORM lock covers, an alias that was not resolved before the run finished, a
+            facet that cannot be extended, or an audit log that cannot take the entry.
+            Nothing was changed, except when the message says that the capsule was changed
+            and gives the record to keep.
     """
+    from novafabric.audit._rewrite import RewriteUnrecordedError  # noqa: PLC0415
+
     directory = Path(capsule_dir)
     _, _, _, manifest = _capsule_identity(directory)
     if is_sealed(directory):
@@ -293,11 +298,18 @@ def record_registered_model(capsule_dir: str | Path, ref: RegisteredModelRef) ->
         updated = add_registered_model(manifest, ref)
         if updated is None:
             return False
-        write_capsule_manifest(directory, yaml.safe_dump(updated, sort_keys=False))
+        write_recorded_manifest(
+            directory,
+            yaml.safe_dump(updated, sort_keys=False),
+            command="record_registered_model",
+            actor="python-api",
+        )
     except ValidationError:
         raise MlflowLinkError("facets.model_provenance of the capsule is malformed") from None
     except (ModelProvenanceError, ManifestWriteError) as exc:
         raise MlflowLinkError(f"cannot record the model: {exc}") from exc
+    except RewriteUnrecordedError as exc:
+        raise MlflowLinkError(f"the model was recorded, but not audited: {exc}") from exc
     return True
 
 

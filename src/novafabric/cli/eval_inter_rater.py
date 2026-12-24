@@ -56,7 +56,7 @@ def eval_inter_rater_cmd(
     """
     from novafabric.eval.integrity.inter_rater import build_inter_rater_report
     from novafabric.eval.score_store import capsule_scores
-    from novafabric.eval.scores import SCORES_FILENAME
+    from novafabric.eval.scores import SCORES_FILENAME, imported_human_note
 
     if not capsule.is_dir():
         typer.echo(f"Error: capsule directory not found: {capsule}", err=True)
@@ -83,6 +83,8 @@ def eval_inter_rater_cmd(
         f"(other sources ignored: {report.other_scores_ignored}, "
         f"superseded: {report.superseded_ignored})"
     )
+    if report.imported_human_scores:
+        typer.echo(imported_human_note(report.imported_human_scores))
     if not report.criteria:
         typer.echo("No human scores in this capsule.")
     for item in report.criteria:

@@ -19,7 +19,6 @@ from typing import Any
 import jsonschema
 import pytest
 import yaml
-from typer.testing import CliRunner
 
 from novafabric.capture.hooks import _stream_fragments
 from novafabric.capture.hooks._sdk_streams import (
@@ -36,10 +35,10 @@ from novafabric.cli.main import app
 from novafabric.replay._dispatcher import _anthropic_events, _responses_events
 from novafabric.replay._fidelity import stream_bytes_check
 from novafabric.replay._stream_bytes import StreamPlan
+from replay.fidelity._cli_runner import runner
 
 pytest.importorskip("openai")
 
-runner = CliRunner()
 REPO = Path(__file__).resolve().parents[2]
 _RESULT_SCHEMA = json.loads((REPO / "schemas" / "replay-result.schema.json").read_text())
 _CALL_SCHEMA = json.loads(
@@ -244,6 +243,11 @@ def _seen(env: dict[str, Path]) -> dict[str, Any]:
 
 def _replay(env: dict[str, Path], capsule: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     runner.invoke(app, ["replay", str(capsule), "-o", str(env["replays"])])
+    return _result(env)
+
+
+def _result(env: dict[str, Path]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The ``fidelity`` block and ``stream_bytes`` check of the one replay in *env*."""
     (replay_dir,) = list(env["replays"].iterdir())
     result = yaml.safe_load((replay_dir / "replay_result.yaml").read_text())
     jsonschema.validate(result, _RESULT_SCHEMA)

@@ -11,7 +11,7 @@ from typing import Any, Optional
 import typer
 
 from novafabric._oneline import printable
-from novafabric.cli._capsule_check import require_readable_capsule
+from novafabric.cli._capsule_check import require_readable_capsule, warn_skipped_lines
 
 app = typer.Typer(
     help="Report LLM cost attribution per run.",
@@ -226,7 +226,8 @@ def cost_estimate_cmd(
         typer.echo(f"Error: capsule directory not found: {capsule_dir}", err=True)
         raise SystemExit(1)
     if is_unfinished_capture(capsule_dir):
-        typer.echo(f"Error: {unredacted_capsule_message('nova cost estimate')}", err=True)
+        problem = unredacted_capsule_message("nova cost estimate", capsule_dir)
+        typer.echo(f"Error: {problem}", err=True)
         raise SystemExit(1)
     require_readable_capsule(
         capsule_dir, "nova cost estimate", records=("model-calls.jsonl",)
@@ -314,6 +315,7 @@ def cost_estimate_cmd(
                         row[name] = sorted({*row.get(name, []), *found})
             totals_key = (basis, currency)
             totals[totals_key] = totals.get(totals_key, 0.0) + cost["amount"]
+        warn_skipped_lines(capsule_dir, ("model-calls.jsonl",), "the estimate")
 
     for row in grouped.values():
         if isinstance(row["amount"], float):

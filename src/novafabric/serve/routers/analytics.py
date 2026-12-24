@@ -32,6 +32,7 @@ into a refusal.
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -202,11 +203,17 @@ def build_analytics_router(
             aggregate_runs_daily,
             capsule_paths_in_window,
             durations_by_bucket,
+            widen_page_cache,
         )
+
+        def _connect() -> sqlite3.Connection:
+            conn = get_connection(db_path)
+            widen_page_cache(conn)
+            return conn
 
         # Outside the watermark cache: a seal can break while no index row changes.
         def _seal_fields() -> dict[str, int]:
-            conn = get_connection(db_path)
+            conn = _connect()
             try:
                 paths = capsule_paths_in_window(conn, since=since, until=until)
             finally:
@@ -215,7 +222,7 @@ def build_analytics_router(
 
         def _compute() -> tuple[dict[str, Any], int]:
             # Whole sqlite lifecycle inside the worker thread (B4).
-            conn = get_connection(db_path)
+            conn = _connect()
             try:
                 init_schema(conn)
                 ensure_runs_cache(conn)

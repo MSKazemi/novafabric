@@ -649,7 +649,8 @@ track; both `sqlite` and `postgres` backends):
   schema;
 - **unstamped** DB (any `init_schema()`-bootstrapped deployment) or an
   **unknown** state → starts with one structured warning — never a refusal
-  based on ignorance, never a fake `ok`.
+  based on ignorance, never a fake `ok`. For an unstamped SQLite registry, which
+  is what the server creates itself, the line is `INFO`, not a warning.
 
 Break-glass: `NOVAFABRIC_ALLOW_SCHEMA_SKEW=1` downgrades refusals to a
 structured warning (`event=schema_skew_overridden`) and starts — for

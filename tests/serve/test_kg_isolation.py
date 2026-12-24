@@ -117,6 +117,27 @@ def _fake_worker(
 SEGFAULT = "os.kill(os.getpid(), signal.SIGSEGV)\n"
 
 
+def test_capsules_a_worker_left_out_to_free_its_memory_go_to_the_next_one(
+    paths: tuple[Path, Path],
+    serve: Callable[[], TestClient],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runs, _kg = paths
+    monkeypatch.setenv("NOVA_KG_INGEST_INTERVAL", "3600")
+    # A share of the limit that any worker is over: each ends after one capsule.
+    monkeypatch.setattr("novafabric.kg.isolated.BATCH_SHARE", 400)
+    client = serve()  # auto-ingest has nothing to do yet
+    _wait_until(lambda: client.get("/api/kg/status", headers=AUTH).status_code == 200)
+    for number in range(3):
+        _capsule(runs, f"01RUNPARTIAL000000000000{number}")
+
+    reply = client.post("/api/kg/ingest-all", headers=AUTH, json={}).json()
+
+    assert (reply["ok"], reply["newly_ingested"], reply["failed"]) == (True, 3, 0), reply
+    again = client.post("/api/kg/ingest-all", headers=AUTH, json={}).json()
+    assert (again["newly_ingested"], again["skipped"]) == (0, 3)  # each one was tracked
+
+
 def test_the_server_process_never_opens_the_store(
     paths: tuple[Path, Path],
     serve: Callable[[], TestClient],

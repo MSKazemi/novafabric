@@ -440,6 +440,9 @@ def _re_sign(files: Files, name: str, public: bytes, work: Path) -> None:
         data = files[artifact["path"]]
         artifact["sha256"] = "sha256:" + hashlib.sha256(data).hexdigest()
         artifact["size_bytes"] = len(data)
+    for attestation in manifest["attestations"]:
+        if attestation["path"] == _MEMBERS_ENVELOPE:  # the others are signed: leave them
+            attestation["sha256"] = "sha256:" + hashlib.sha256(files[_MEMBERS_ENVELOPE]).hexdigest()
     files["manifest.json"] = json.dumps(manifest).encode()
     _edit_manifest(files, rehash=True)
 
@@ -627,8 +630,23 @@ def test_the_page_judges_the_entry_nothing_signs(
     _edit_manifest(files, rehash=True)
     assert _follow_the_page(
         _write(tmp_path / "b.zip", files), tmp_path, files["signatures/run.cert"]) == expected
-    assert "`signed_at` changed on the members statement's own entry | not found | **not found**" in (
+    assert "replaced by another time | not found | **not found** |" in (
         _PAGE.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("key", ["artifacts", "attestations", "signatures"])
+def test_the_page_refuses_a_remark_in_an_unsigned_entry(
+    key: str, produced: tuple[Path, str], tmp_path: Path
+) -> None:
+    files = _read(produced[0])
+    manifest = json.loads(files["manifest.json"])
+    path = "envelope_path" if key == "signatures" else "path"
+    (entry,) = (e for e in manifest[key] if e[path] == _MEMBERS_ENVELOPE)
+    entry["verified_by"] = "An Authority"
+    files["manifest.json"] = json.dumps(manifest).encode()
+    _edit_manifest(files, rehash=True)
+    assert _follow_the_page(
+        _write(tmp_path / "b.zip", files), tmp_path, files["signatures/run.cert"]) == _FAIL
 
 
 def test_the_page_commands_accept_a_carried_derived_file(

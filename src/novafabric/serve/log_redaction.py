@@ -18,7 +18,13 @@ import re
 from collections.abc import Iterable, Mapping
 from urllib.parse import unquote
 
-from novafabric.capture._url_params import NESTED_CREDENTIAL_PARAMS, innermost_name
+from novafabric.capture._url_params import (
+    CODE_MIN_CHARS,
+    NESTED_CREDENTIAL_PARAMS,
+    RECORDED_CREDENTIAL_PARAMS,
+    flat_name,
+    innermost_name,
+)
 
 #: What a redacted value is replaced with.
 REDACTED = "[REDACTED]"
@@ -29,7 +35,7 @@ UVICORN_LOGGERS: tuple[str, ...] = ("uvicorn", "uvicorn.error", "uvicorn.access"
 # A query/form parameter is named like a credential when its name, percent-decoded, ends
 # in "token" (token, access_token, id_token, …), "secret" or "password", or is an API key,
 # the page key, a ``ticket`` or a name on the capsule scanner's list (``sig``, ``passwd``;
-# ``key`` and ``code`` are left out, as they are often plain). The server accepts none of
+# ``key``, ``code`` and ``auth`` are below). The server accepts none of
 # the added names as a URL credential; a client that sends one anyway must not have its
 # value logged. A nested name (``user[password]``) goes by its innermost part.
 _CREDENTIAL_NAME_RE = re.compile(
@@ -37,6 +43,14 @@ _CREDENTIAL_NAME_RE = re.compile(
     + "|".join(re.escape(name) for name in NESTED_CREDENTIAL_PARAMS),
     re.IGNORECASE,
 )
+#: Names of that list that are often plain, and how long a value under one must be: the
+#: scanner's own limits. They count only as a URL parameter (after ``?``, ``&``, ``;`` or
+#: ``#``), also a repeated one (``key[]=``), so ``key=tenant-settings`` in a message stays.
+_OFTEN_PLAIN = {
+    name: {"key": 8, "code": CODE_MIN_CHARS}.get(name, 1)
+    for name in RECORDED_CREDENTIAL_PARAMS
+    if name not in NESTED_CREDENTIAL_PARAMS
+}
 # A value runs to the next &, #, whitespace or quote; a parameter starts after one of
 # those, at the start of the text, or after ? or ;.
 _CHUNK_RE = re.compile(r"[^&#\s\"']+")
@@ -54,18 +68,27 @@ def _decoded(text: str) -> str:
     return text
 
 
-def _names_credential(name: str) -> bool:
+def _names_credential(name: str, value_chars: int, in_url: bool) -> bool:
+    least = _OFTEN_PLAIN.get(flat_name(name).lower())
+    if least is not None:
+        return in_url and value_chars >= least
     return any(_CREDENTIAL_NAME_RE.fullmatch(part) for part in (name, innermost_name(name)))
 
 
-def _redact_named(chunk: str) -> str:
-    """*chunk* with all that follows its first credential-named ``name=`` redacted."""
+def _redact_named(chunk: str, in_url: bool = False) -> str:
+    """*chunk* with all that follows its first credential-named ``name=`` redacted.
+
+    *in_url*: a separator stands before it, so its first name is a URL parameter too.
+    """
     start = 0
     while True:
         inner = _INNER_START_RE.search(chunk, start)
         end = inner.start() if inner else len(chunk)
         equals = chunk.find("=", start, end)
-        if 0 <= equals < len(chunk) - 1 and _names_credential(_decoded(chunk[start:equals])):
+        value_chars = len(chunk) - equals - 1
+        if equals >= 0 and value_chars and _names_credential(
+            _decoded(chunk[start:equals]), value_chars, in_url or start > 0
+        ):
             return chunk[: equals + 1] + REDACTED
         if inner is None:
             return chunk
@@ -77,7 +100,8 @@ def _holds_credential(text: str) -> bool:
 
 
 def _redact_chunk(match: re.Match[str]) -> str:
-    chunk = _redact_named(match.group())
+    before = match.string[match.start() - 1] if match.start() else ""
+    chunk = _redact_named(match.group(), in_url=before in ("&", "#"))
     if "%" not in chunk:
         return chunk
     # A parameter encoded inside a value (a URL in a URL), or behind an encoded "=".

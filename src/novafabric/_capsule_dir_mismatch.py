@@ -31,6 +31,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 
 #: The manifest that makes a directory a capsule
@@ -89,22 +90,22 @@ def first_capsule(root: Path, *, limit: int = SCAN_LIMIT) -> Path | None:
     """The first capsule directory directly under *root*, looking at ≤ *limit* entries.
 
     ``None`` when *root* is absent, unreadable, not a directory, or holds no
-    capsule among its first *limit* entries. Symlinked entries are skipped.
+    capsule among its first *limit* entries. Symlinked entries are skipped. The first
+    by name, so that the warning names the same one each time.
     """
     if limit <= 0:
         return None
     try:
         with os.scandir(root) as entries:
-            for seen, entry in enumerate(entries, start=1):
-                try:
-                    if entry.is_dir(follow_symlinks=False) and os.path.isfile(
-                        os.path.join(entry.path, CAPSULE_MANIFEST)
-                    ):
-                        return Path(entry.path)
-                except OSError:
-                    pass
-                if seen >= limit:
-                    return None
+            looked_at = sorted(islice(entries, limit), key=lambda entry: entry.name)
+        for entry in looked_at:
+            try:
+                if entry.is_dir(follow_symlinks=False) and os.path.isfile(
+                    os.path.join(entry.path, CAPSULE_MANIFEST)
+                ):
+                    return Path(entry.path)
+            except OSError:
+                pass
     except OSError:
         return None
     return None

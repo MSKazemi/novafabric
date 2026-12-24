@@ -7,6 +7,8 @@ import inspect
 import json
 import os
 import pickle
+import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -19,6 +21,8 @@ from unittest.mock import patch
 import jsonschema
 import pytest
 import yaml
+from _loopback_provider import LoopbackProvider, load_exchanges
+from _sealed_capsule import seal_home, verifies
 
 from novafabric._capsule_incomplete import incomplete_capsule_kind
 from novafabric.adapters import ray_core
@@ -29,6 +33,7 @@ from novafabric.adapters.ray_core import (
     child_invocation,
     new_invocation,
 )
+from novafabric.capture.record_roles import logical_model_calls
 from novafabric.evidence.ray_attempts import aggregate_ray_attempts
 
 _SCHEMA = (
@@ -845,3 +850,99 @@ def test_live_store_outage_is_a_named_gap(ray_cluster: Any, tmp_path: Path) -> N
     assert report.completeness == "partial"
     assert report.missing_logical_ids == [sent[1].logical_id]
     assert [len(o.attempts) for o in report.operations] == [1, 1]
+
+
+def test_live_capsule_sealed_in_the_worker_verifies_offline(
+    ray_cluster: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ray = ray_cluster
+    store, worker_home = tmp_path / "store", tmp_path / "worker-home"
+    seal_home(worker_home, monkeypatch)
+    # Only the worker gets the signing profile, so a seal can only have been made there.
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "reader-home"))
+
+    @ray.remote(runtime_env={"env_vars": {"NOVAFABRIC_HOME": str(worker_home)}})
+    @capture_task("sealed", data_dir=store)
+    def sealed() -> int:
+        return os.getpid()
+
+    context = new_invocation()
+    assert ray.get(sealed.remote(nova_context=context), timeout=120) != os.getpid()
+    (capsule,) = [path.parent for path in store.glob("*/capsule.yaml")]
+
+    # The reader has the capsule alone: no key, no seal log, no network.
+    shutil.rmtree(worker_home)
+
+    def refused(*_: Any) -> None:
+        raise OSError("network refused by the test")
+
+    monkeypatch.setattr(socket.socket, "connect", refused)
+    monkeypatch.setattr(socket, "getaddrinfo", refused)
+
+    assert verifies(capsule)
+    report = aggregate_ray_attempts([capsule], expected_logical_ids=[context.logical_id])
+    assert report.completeness == "complete"
+    (attempt,) = report.operations[0].attempts
+    assert attempt.seal == "valid" and attempt.signer
+
+    with (capsule / "env.lock").open("a") as lock:
+        lock.write("# changed\n")
+    assert not verifies(capsule)
+    report = aggregate_ray_attempts([capsule], expected_logical_ids=[context.logical_id])
+    assert [(r.reason, r.seal) for r in report.rejected] == [("invalid_seal", "evidence_modified")]
+    assert (report.completeness, report.operations) == ("partial", [])
+
+
+def test_live_model_call_in_a_task_is_recorded_once_in_the_workers_capsule(
+    ray_cluster: Any, tmp_path: Path
+) -> None:
+    ray = ray_cluster
+    tasks = ["first task", "second task"]
+    with LoopbackProvider() as provider:
+        provider.queue([load_exchanges("openai-compatible")["chat"]] * 3)
+        base_url = f"{provider.base_url}/openai-compatible/v1"
+
+        def ask(prompt: str) -> None:
+            import openai
+
+            openai.OpenAI(
+                base_url=base_url, api_key="unused", max_retries=0
+            ).chat.completions.create(
+                model="mistral-small-latest", messages=[{"role": "user", "content": prompt}]
+            )
+
+        @ray.remote
+        @capture_task("work", data_dir=tmp_path)
+        def work(prompt: str) -> int:
+            ask(prompt)
+            return os.getpid()
+
+        # The driver is captured too and makes its own call, so its capsule does record calls.
+        @capture_task("driver", data_dir=tmp_path)
+        def driver() -> list[int]:
+            ask("driver")
+            return [
+                ray.get(work.remote(prompt, nova_context=child_invocation()), timeout=120)
+                for prompt in tasks
+            ]
+
+        assert os.getpid() not in driver()
+        sent = [request["body"]["messages"][0]["content"] for request in provider.requests]
+    assert sent == ["driver", *tasks]
+
+    recorded: list[tuple[str, list[str]]] = []
+    run_ids: dict[str, str] = {}
+    parents: list[str | None] = []
+    for path in tmp_path.glob("*/capsule.yaml"):
+        manifest = yaml.safe_load(path.read_text())
+        name = manifest["metadata"]["run_name"]
+        run_ids[name] = manifest["run_id"]
+        if name == "work":
+            parents.append(manifest["extensions"][EXTENSION_KEY].get("parent_run_id"))
+        rows = (path.parent / "model-calls.jsonl").read_text().splitlines()
+        # A call through an SDK may also leave rows for its HTTP attempts; those are not calls.
+        calls = logical_model_calls([json.loads(row) for row in rows])
+        assert manifest["model_call_count"] == len(calls)
+        recorded.append((name, [c["gen_ai.request.messages"][0]["content"] for c in calls]))
+    assert sorted(recorded) == [("driver", ["driver"]), *(("work", [prompt]) for prompt in tasks)]
+    assert parents == [run_ids["driver"]] * 2

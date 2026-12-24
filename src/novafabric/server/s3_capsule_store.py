@@ -151,7 +151,8 @@ def _walk(root: Path) -> tuple[list[str], list[str]]:
         raise error  # os.walk skips a directory it cannot list, silently by default
 
     for parent, dirs, names in os.walk(root, followlinks=False, onerror=_unlisted):
-        for name in [*dirs, *names]:
+        dirs.sort()
+        for name in [*dirs, *sorted(names)]:
             path = Path(parent) / name
             relative = path.relative_to(root).as_posix()
             mode = path.lstat().st_mode

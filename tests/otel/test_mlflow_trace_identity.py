@@ -181,9 +181,12 @@ def test_the_guides_script_finds_a_trace_that_was_imported_twice(
     twice = sorted(write_ingest_capsule(_recorded(), tmp_path).name for _ in range(2))
     once = write_ingest_capsule(ingest_otlp_json(_export((ONE, TOOL))), tmp_path).name
     write_ingest_capsule(ingest_otlp_json(_export((ONE, MODEL), scope="openlit")), tmp_path)
+    # A stopped writer leaves the last line cut, here inside a two-byte character.
+    with (tmp_path / once / "model-calls.jsonl").open("ab") as calls:
+        calls.write('{"extensions": {"city": "Z\u00fc'.encode()[:-1])
     exec(script.replace("CAPSULE_DIRECTORY", str(tmp_path)), {})  # noqa: S102 -- our own guide
 
     (recorded,) = {kept["trace_id"] for kept in _kept(_recorded())}
     assert sorted(capsys.readouterr().out.splitlines()) == sorted(
-        [f"{recorded} {twice}", f"tr-{ONE} {[once]}"]
+        [f"{recorded} {twice}", f"tr-{ONE} {[once]}", "skipped 1 unreadable lines"]
     )

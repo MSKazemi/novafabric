@@ -10,9 +10,10 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric._capsule_incomplete import incomplete_capsule_kind
 from novafabric._paths import default_capsule_dir
 from novafabric._safe_path import is_safe_path_segment
-from novafabric.cli._capsule_ref import capsule_path_field
+from novafabric.cli._capsule_ref import UnfinishedCapsuleRefError, capsule_path_field
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 from novafabric.cli._path_arg import require_local_path
@@ -199,6 +200,10 @@ def diagnose_cmd(
     try:
         result = attribute_failure(cap, lineage_store=lineage_store)
     except CapsuleNotFoundError:
+        if incomplete_capsule_kind(cap) == "no-manifest":
+            unfinished = UnfinishedCapsuleRefError(run_id, cap)
+            console.print(str(unfinished), style="red", markup=False, soft_wrap=True)
+            raise typer.Exit(code=1) from None
         console.print(
             f"[red]No capsule found for run id '{escape(run_id)}' under {escape(base)}[/red]"
         )

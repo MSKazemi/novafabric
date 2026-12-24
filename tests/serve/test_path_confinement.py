@@ -356,6 +356,48 @@ def test_writes_refuse_the_rest_of_home(env: Env, spec: PathField) -> None:
         assert res.status_code == 403, f"{name}: {res.text}"
 
 
+@pytest.mark.parametrize(
+    ("route", "field"),
+    [
+        ("/api/evidence/run-x", "output_path"),
+        ("/api/policy/sign", "db_path"),
+        ("/api/admin/rebuild-metadata-db", "target_db"),
+    ],
+)
+def test_a_file_written_for_a_request_never_takes_a_folder_s_name(
+    env: Env, route: str, field: str
+) -> None:
+    """Before its first use a write root does not exist: a bundle written *as*
+    ``exports`` made every later export into that folder fail."""
+    spec = next(f for f in PATH_FIELDS if (f.route, f.field) == (route, field))
+    (env.exports / "sub").mkdir()
+    for value in ("sub", ".", str(env.exports), str(env.home / "evidence")):
+        res = _post(env, spec, value)
+        assert (res.status_code, "names a folder" in res.text) == (400, True), res.text
+    (env.exports / "sub").rmdir()
+    env.exports.rmdir()
+    for value in (".", str(env.exports)):
+        res = _post(env, spec, value)
+        assert (res.status_code, "names a folder" in res.text) == (400, True), res.text
+    assert not env.exports.exists()
+
+
+@pytest.mark.parametrize("variable", ["NOVAFABRIC_EVIDENCE_DIR", PATH_ROOTS_ENV])
+def test_a_folder_that_a_write_root_needs_is_not_a_file_name(
+    env: Env, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    """Written as a file, it would keep the root below it from ever being made."""
+    monkeypatch.setenv(variable, str(env.exports / "team" / "a" / "bundles"))
+    spec = next(f for f in PATH_FIELDS if (f.route, f.field) == ("/api/policy/sign", "db_path"))
+    for value in ("team", "team/a", "team/a/bundles"):
+        res = _post(env, spec, value)
+        assert (res.status_code, "names a folder" in res.text) == (400, True), res.text
+    for value in ("team/a/bundles/x.db", "team/a/x.db", "team/ab", "tea"):
+        assert "names a folder" not in _post(env, spec, value).text
+    folder = next(f for f in PATH_FIELDS if (f.route, f.field) == ("/api/capsule-migrate", "output"))
+    assert "names a folder" not in _post(env, folder, "team").text  # it writes a folder
+
+
 def test_an_operator_root_admits_a_path_the_default_refuses(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

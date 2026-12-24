@@ -2,8 +2,8 @@
 # Apache-2.0 License
 """The Helm chart is signed and attested by ``publish-chart.yml`` and checked by ``verify-release.yml``.
 
-Experimental (issue #221): no tag run has exercised these steps yet. These tests hold the shape
-that can be held without one (permissions, step order, the signed subject, the identity the
+Experimental (issue #221): a tag run signs the chart and the daily release check verifies it.
+These tests hold the shape that can be held without either (permissions, step order, the signed subject, the identity the
 check pins, the cut-over rule) and run the decision scripts against stubbed ``helm``, ``cosign``
 and ``gh``. They do not prove that cosign or GitHub accept an OCI Helm chart.
 """

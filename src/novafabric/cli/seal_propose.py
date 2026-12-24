@@ -19,7 +19,11 @@ from rich.console import Console
 
 from novafabric import _paths as _nf_paths
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._path_arg import policy_db_to_read, require_local_path
+from novafabric.cli._path_arg import (
+    policy_db_to_read,
+    require_local_path,
+    require_sqlite_database,
+)
 from novafabric.promote.bundle_store import PromoteBundleStore
 from novafabric.promote.exceptions import (
     BundleNotFoundError,
@@ -38,7 +42,7 @@ from novafabric.promote.predicates import (
     validate_predicate,
     verify_promote_envelope,
 )
-from novafabric.promote.verifier import verify_sod
+from novafabric.promote.verifier import ReplacedDecision, replaced_decisions, verify_sod
 
 console = Console()
 err_console = Console(stderr=True)
@@ -558,7 +562,14 @@ def seal_approve_cmd(
         raise typer.Exit(code=1)
 
     # Store
-    approval_uuid = bundle_store.put_approval(capsule_id, approval_envelope, proposal_uuid)
+    try:
+        approval_uuid = bundle_store.put_approval(capsule_id, approval_envelope, proposal_uuid)
+    except OSError as exc:
+        err_console.print(
+            f"[red]Error:[/red] The approval could not be stored ({escape(type(exc).__name__)}). "
+            "Nothing was approved."
+        )
+        raise typer.Exit(code=1) from exc
 
     # Record human approval event in the active capsule, if one is running (fail-open).
     try:
@@ -692,7 +703,7 @@ def seal_verify_cmd(
 
     Exit codes:
       0  — all checks passed
-      2  — the --ca-bundle cannot be read
+      2  — the --ca-bundle cannot be read, or the policy database is not one
       3  — proposer not in policy, untrusted signer, or no trust root configured
       4  — approver not in policy
       5  — proposal_digest mismatch
@@ -709,7 +720,9 @@ def seal_verify_cmd(
     require_local_path(db_path, "--db")
     capsule_dir = _capsule_dir_or_absent(capsule_id)
     capsule_id = _run_id_or_exit(capsule_id, code=10)
-    policy_store = PolicyStore(_policy_db(db_path), read_only=True)
+    policy_db = _policy_db(db_path)
+    require_sqlite_database(policy_db, what="policy database")
+    policy_store = PolicyStore(policy_db, read_only=True)
     bundle_store = _bundle_store(data_dir)
 
     trust = _promote_trust(ca_bundle, insecure_self_signed)
@@ -717,6 +730,7 @@ def seal_verify_cmd(
         capsule_id, policy_store, bundle_store, offline=offline, trust=trust,
         capsule_dir=capsule_dir,
     )
+    replaced = replaced_decisions(capsule_id, bundle_store, trust=trust)
 
     if result.passed:
         console.print("[green]SoD verification passed[/green]")
@@ -724,10 +738,29 @@ def seal_verify_cmd(
             console.print("[yellow]  (bypass active — SoD checks skipped)[/yellow]")
         if result.target_environment:
             console.print(f"  signed for environment: {escape(result.target_environment)}")
+        _print_replaced(replaced)
         raise typer.Exit(code=0)
     else:
         err_console.print(f"[red]SoD verification failed:[/red] {escape(result.message)}")
+        _print_replaced(replaced)
         sys.exit(result.exit_code)
+
+
+def _print_replaced(replaced: list[ReplacedDecision]) -> None:
+    """Name the approvals a later one replaced; they do not change the result."""
+    for kept in replaced:
+        if kept.decision is None:
+            what = (
+                "not established (the file is damaged, its signer is not trusted, or it was "
+                "signed for another proposal)"
+            )
+        else:
+            what = f"{kept.decision} by {kept.approver_subject} at {kept.timestamp}"
+        console.print(
+            f"  replaced approval {escape(kept.approval_uuid or 'without an id')}: {escape(what)}; "
+            f"proposal {escape(kept.proposal_uuid)}",
+            highlight=False, soft_wrap=True,
+        )
 
 
 @seal_app.command("bypass")
@@ -1047,22 +1080,23 @@ def log_verify_cmd(
     head at N, which proves internal consistency only: a log rewritten together
     with its stored heads passes it.
 
-    Verification recomputes the full Merkle root from every stored leaf
-    hash on every run, so a clean result trusts nothing it did not
-    re-derive. The cost scales linearly with the log: measured ~1.9 s at
-    1M entries (CI runner + Postgres 16). Schedule it as an audit at that
-    scale. There is no faster, weaker mode (ADR-0268).
+    Verification recomputes the Merkle root of every size from the stored
+    leaf hashes on every run, so a clean result trusts nothing it did not
+    re-derive. The cost grows slightly faster than the log (N log N).
+    Schedule it as an audit for a log of a million entries. There is no
+    faster, weaker mode (ADR-0268).
 
     Exit codes:
       0 — log is consistent (or empty)
       1 — consistency errors found
-      2 — consistency proof failed (--consistency), --old-root without --consistency, or
-          novaseal.yaml cannot be used, so the log's place is unknown (nothing was checked)
+      2 — consistency proof failed (--consistency), --old-root without --consistency,
+          the log cannot be read, or novaseal.yaml cannot be used, so its place is unknown
       3 — no log exists at that location (nothing was created)
     """
     from novafabric.trust.novaseal.config import SealConfigError, resolve_merkle_db_uri
     from novafabric.trust.novaseal.log_location import is_postgres_dsn, redact_location
     from novafabric.trust.novaseal.merkle import (
+        MerkleError,
         PostgresMerkleLog,
         open_existing_merkle_log,
         verify_consistency_proof,
@@ -1081,9 +1115,16 @@ def log_verify_cmd(
         )
         raise typer.Exit(code=2) from None
     # Review cli-b-05: verification must never create a log (ADR-0297 S2).
-    merkle_log = open_existing_merkle_log(
-        resolved_db, read_only=not is_postgres_dsn(str(resolved_db))
-    )
+    try:
+        merkle_log = open_existing_merkle_log(
+            resolved_db, read_only=not is_postgres_dsn(str(resolved_db))
+        )
+    except (MerkleError, sqlite3.DatabaseError) as exc:
+        err_console.print(
+            f"[red]Error:[/red] the Merkle log at {escape(redact_location(resolved_db))} "
+            f"cannot be read: {escape(str(exc))}"
+        )
+        raise typer.Exit(code=2) from exc
     if merkle_log is None:
         err_console.print(
             f"[red]Error:[/red] no Merkle log at {escape(redact_location(resolved_db))} "
@@ -1104,6 +1145,8 @@ def log_verify_cmd(
     console.print(f"  Root version: v{result.root_version}  (ADR-0313)")
     if result.root_hash:
         console.print(f"  Root hash:   {result.root_hash[:32]}…")
+    elif result.leaf_count:
+        console.print("  Root hash:   (none: an entry has an unreadable hash)")
     else:
         console.print("  Root hash:   (empty)")
     status = (
@@ -1213,6 +1256,8 @@ def ratchet_rotate_cmd(
     Best-effort secure erase (overwrite + delete) — see ADR-0089 for the
     honest limits on journaling filesystems and SSDs.
 
+    One entry goes to the audit log first; if it cannot, nothing is rotated.
+
     Scope: local ratchet state under NOVAFABRIC_HOME/seal/ratchet.
 
     \b
@@ -1222,7 +1267,7 @@ def ratchet_rotate_cmd(
     from novafabric.trust.novaseal.ratchet import RatchetError, rotate
 
     try:
-        state = rotate(node_id)
+        state = rotate(node_id, actor="cli-user")
     except RatchetError as exc:
         console.print(f"[red]✗[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc

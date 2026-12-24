@@ -27,7 +27,12 @@ from novafabric.eval.experiment import (
 )
 from novafabric.eval.experiment_compare import _run_value
 from novafabric.eval.score_store import capsule_scores
-from novafabric.eval.scores import ScoreSource, ScoreValueType, effective_scores
+from novafabric.eval.scores import (
+    ScoreSource,
+    ScoreValueType,
+    effective_scores,
+    imported_human_note,
+)
 from novafabric.interop.mlflow_link import MlflowLinkError
 from novafabric.interop.mlflow_registry_attest import verify_model_version_attestation
 from novafabric.promote.dossier_records import SignalCounts
@@ -55,6 +60,7 @@ class EvaluationQuery:
     direction: str
     experiments_dir: Path | None = None
     accept_unsigned_scores: bool = False
+    accept_imported_scores: bool = False
 
 
 @dataclass(frozen=True)
@@ -86,9 +92,10 @@ class EvaluationEvidence:
 
 @dataclass(frozen=True)
 class HumanReviewEvidence:
-    #: ``recorded``, ``none`` or ``unreadable``. ``recorded`` does not mean favourable.
+    #: ``recorded``, ``imported``, ``none`` or ``unreadable``. ``recorded`` does not mean
+    #: favourable. ``imported``: only another tool says that a person gave these scores.
     status: str
-    #: Metric, value and reviewer as recorded. A text value is left out (``None``).
+    #: Metric, value, reviewer as recorded, and ``imported``. A text value is left out (``None``).
     scores: tuple[dict[str, Any], ...] = field(default_factory=tuple)
     message: str = ""
 
@@ -202,6 +209,7 @@ def evaluation_signal(
             direction=query.direction,
             experiments_dir=query.experiments_dir,
             accept_unsigned_scores=query.accept_unsigned_scores,
+            accept_imported_scores=query.accept_imported_scores,
             verified=verified,
         )
         counts = _item_counts(experiment, query, report)
@@ -216,6 +224,8 @@ def evaluation_signal(
         gaps.append(f"evaluation: {verdict.value}: {', '.join(codes)}")
     if query.accept_unsigned_scores:
         gaps.append("evaluation: scores that no seal covers were accepted")
+    if query.accept_imported_scores and report.imported_scores:
+        gaps.append(f"evaluation: {report.imported_scores} imported score(s) were accepted")
     if baseline is not None:
         try:
             same = _holds(load_experiment(query.baseline, query.experiments_dir), baseline)
@@ -244,8 +254,12 @@ def human_review_signal(
     if not human:
         return HumanReviewEvidence("none", message="no human score is recorded")
     gaps.append("human review: the reviewer names are as recorded; no signature was checked")
+    imported = sum(score.imported for score in human)
+    message = imported_human_note(imported) if imported else ""
+    if imported:
+        gaps.append(f"human review: {message}")
     return HumanReviewEvidence(
-        "recorded",
+        "imported" if imported == len(human) else "recorded",
         tuple(
             {
                 "metric": score.name,
@@ -253,7 +267,9 @@ def human_review_signal(
                 "value": None if isinstance(score.value, str) else score.value,
                 "reviewer": score.evaluator_id,
                 "created_at": score.created_at,
+                "imported": score.imported,
             }
             for score in human
         ),
+        message,
     )

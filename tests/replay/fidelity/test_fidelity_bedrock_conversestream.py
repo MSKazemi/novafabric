@@ -9,7 +9,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-import yaml
 
 pytest.importorskip("boto3")
 
@@ -34,10 +33,8 @@ def test_s19_capture_and_replay_write_the_registered_events(corpus: Corpus) -> N
 def test_s19_replay_serves_both_streams_byte_for_byte(corpus: Corpus) -> None:
     """Amendment in ``PREREGISTRATION-stream-followups.md``."""
     captured = corpus.captured("S19")
-    before = set((captured.base / "replays").glob("*"))
-    corpus.harness.replay(captured, name="bytes-S19")
-    (made,) = set((captured.base / "replays").iterdir()) - before
-    fidelity = yaml.safe_load((made / "replay_result.yaml").read_text())["fidelity"]
+    corpus.score("S19")
+    fidelity = captured.result()["fidelity"]
     # Its tool call is never answered: PREREGISTRATION-undeclared-tools.md.
     assert fidelity["verdict"] == "not_compared", fidelity
     assert "'get_weather' may have run live" in fidelity["reason"]

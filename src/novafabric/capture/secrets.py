@@ -30,8 +30,8 @@ from novafabric.capture._control_sequences import (
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture._url_params import (
     CODE_MIN_CHARS,
-    CREDENTIAL_PARAMS,
     NESTED_CREDENTIAL_PARAMS,
+    RECORDED_CREDENTIAL_PARAMS,
 )
 
 logger = logging.getLogger(__name__)
@@ -77,7 +77,11 @@ PACK_NAME = "gitleaks-core-v0"
 #        (`redis://:123/…@h`) and an unescaped `/`, `?` or `#` in a web URL, where what
 #        follows the `@` shows a login. It leaves `name:tag/path@ref` references and the
 #        placeholder of a port (`$PORT`, `{{port}}`, `%(port)s`) readable.
-PACK_VERSION = "0.13.2"
+# 0.14.0: `named-secret-value`, a value of unknown shape directly after a name such as
+#        `api_key=`, `password:` or `client_secret=` in plain text. `url-credential` and
+#        `url-access-token` read a name with an index (`key[]=`) or percent-encoded letters
+#        (`k%65y=`), or after a `;` (`?a=1;key=`); `url-credential` also reads `auth=`.
+PACK_VERSION = "0.14.0"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -281,8 +285,38 @@ _BEARER = (
 )
 #: What precedes a query or fragment parameter name; ``&amp;`` in HTML and XML.
 _URL_PARAM_START = r"(?:[?&#]|\\u0026)(?:amp;)?"
+#: The parameters before a ``;`` some servers read as a separator (``?a=1;key=…``). The
+#: first must be a ``name=value``: ``&quot;key=`` is HTML text, not a query. It holds no
+#: character a parameter starts after, so no part of a text is read from two starts, and
+#: it is tried last: a credential before the ``;`` is masked first, with all that follows.
+_PART = r"[^?&#;\s\"'\\<>]"
+_AFTER_SEMICOLON = rf"(?:[^?&#;=\s\"'\\<>]++={_PART}*+;(?:{_PART}*+;)*?)??"
+_INDEX = r"(?:\[|%5b)[0-9]*+(?:\]|%5d)"
+
+
+def _parameter_names(names: Iterable[str]) -> str:
+    """Any of *names* before its ``=``: plain, percent-encoded in part, or with an index.
+
+    The encoded spelling is tried only where a ``%`` is near, so that the many other
+    parameters of a text cost one alternation, not two.
+    """
+    plain = tuple(names)
+
+    def encoded(char: str) -> str:
+        if char.isdigit():
+            return char
+        codes = dict.fromkeys(f"{ord(c):02x}" for c in (char.lower(), char.upper()))
+        return f"(?:{re.escape(char)}|%(?:{'|'.join(codes)}))"
+
+    spelled = "|".join("".join(map(encoded, name)) for name in plain)
+    return (
+        f"(?:(?:{'|'.join(map(re.escape, plain))})"
+        f"|(?=[a-z0-9_-]{{0,32}}+%)(?:{spelled}))(?:{_INDEX})*+="
+    )
+
+
 _URL_ACCESS_TOKEN = (
-    _URL_PARAM_START + r"(?i:access_token)="
+    _URL_PARAM_START + _AFTER_SEMICOLON + "(?i:" + _parameter_names(["access_token"]) + ")"
     r"([^&#\s\"'\\<>\[\]{}$*][^&#\s\"'\\<>]{7,})"
 )
 # The other credential parameters, named in :mod:`_url_params`. An exception message
@@ -296,18 +330,17 @@ _URL_ACCESS_TOKEN = (
 # also an assignment in code. The runs are possessive and hold no character a parameter
 # starts after, so the scan stays linear.
 _NESTED_NAMES = "(?:" + "|".join(re.escape(n) for n in NESTED_CREDENTIAL_PARAMS) + ")"
-_NAME_RUN = r"(?:[^?&#=\s\"'\\<>\[\]%]|%(?!5[bd]))*+"
-_INDEX = r"(?:\[|%5b)[0-9]*+(?:\]|%5d)"
+_NAME_RUN = r"(?:[^?&#;=\s\"'\\<>\[\]%]|%(?!5[bd]))*+"
 _INNERMOST = rf"(?:\[|%5b){_NESTED_NAMES}(?:\]|%5d)(?:{_INDEX})*+="
-_NESTED_CREDENTIAL = (
-    rf"%5b{_NESTED_NAMES}%5d(?:{_INDEX})*+="
-    rf"|{_URL_PARAM_START}(?:{_NESTED_NAMES}(?:{_INDEX})++="
-    rf"|{_NAME_RUN}(?:(?!{_INNERMOST})(?:\[|%5b){_NAME_RUN}(?:\]|%5d))*+{_INNERMOST})"
-)
 _URL_CREDENTIAL = (
-    rf"(?:(?i:{_NESTED_CREDENTIAL})|" + _URL_PARAM_START + r"(?i:(?:"
-    + "|".join(re.escape(n) for n in CREDENTIAL_PARAMS if n not in ("access_token", "code"))
-    + rf")=|code=(?=[^&#\s\"'\\<>]{{{CODE_MIN_CHARS}}})))"
+    rf"(?:(?i:%5b{_NESTED_NAMES}%5d(?:{_INDEX})*+=)"
+    rf"|{_URL_PARAM_START}{_AFTER_SEMICOLON}(?i:"
+    + _parameter_names(
+        n for n in RECORDED_CREDENTIAL_PARAMS if n not in ("access_token", "code")
+    )
+    + "|" + _parameter_names(["code"]) + rf"(?=[^&#\s\"'\\<>]{{{CODE_MIN_CHARS}}})"
+    rf"|{_NESTED_NAMES}(?:{_INDEX})++="
+    rf"|{_NAME_RUN}(?:(?!{_INNERMOST})(?:\[|%5b){_NAME_RUN}(?:\]|%5d))*+{_INNERMOST}))"
     r"([^&#\s\"'\\<>\[\]{}$*][^&#\s\"'\\<>]{7,})"
 )
 
@@ -396,6 +429,42 @@ _LONG_WEB_PASSWORD = (
 # A rule may set ``secret_group``: only that capture group is the secret -- it is
 # what ``match_hash`` hashes and what is replaced; the rest of the match is the
 # context that anchors it and stays in the capsule. Absent means the whole match.
+# `named-secret-value`: only the name says that the value is a secret, so what is masked
+# is kept narrow. The value has 8 characters or more, a digit and a letter; the exclusions
+# are what a count over source code, logs and API answers found to be no secret.
+#
+# A quoted name (`"password": "x"`) is no match: in a stored JSON line it is a key, whose
+# value a structure redacted string by string would keep, and digests are taken over both.
+_NAMED_CHAR = r"[A-Za-z0-9_+/=~!@#%^*?.:\-]"
+#: `next_token`, `PageToken` and the like mark a place in a list; a replay needs them.
+_PAGING_WORDS = ("next", "page", "pagination", "continuation", "cursor", "update", "sequence")
+_NOT_PAGING = "".join(rf"(?<!{word})(?<!{word}[ _-])" for word in _PAGING_WORDS)
+_NAMED_SECRET = (
+    # Not a part of a path or an ARN (`...:secret:aws/x`).
+    r"(?=[pPsStTaA])(?=(?i:pas|sec|tok|api|acc))(?<![:/])"
+    # `existingSecret=name` in a Helm chart names a Kubernetes object.
+    r"(?i:pass(?:word|wd|phrase)|(?<!existing)secret(?:[_-]?key)?|(?:api|access)[_ -]?key"
+    rf"|(?=t){_NOT_PAGING}token)"
+    # A quote in JSON text that is itself a JSON string has 1, 3, 7, ... backslashes. All are
+    # read: a stored line has one level more than the string whose digest is taken.
+    r"(?:[ \t]{0,4}[:=][ \t]{0,4}\\*+[\"']"
+    r"|=|:[ \t]{0,4}"
+    # `x = some_name.attr` without quotes is code.
+    rf"|[ \t]{{1,4}}=[ \t]{{0,4}}(?![a-z0-9]{{0,64}}[_.][a-z0-9_.]{{0,128}}+(?!{_NAMED_CHAR})))"
+    r"(?![:=]|\*\*"
+    r"|[A-Za-z0-9_.]{1,128}+[(\[{]"  # a call or a subscript
+    r"|[A-Za-z][A-Za-z0-9+.\-]{0,30}+://"  # a URL: its own rules read it
+    r"|[.~]{0,2}/[A-Za-z0-9_.\-]{1,64}+/"  # a path
+    r"|(?i:(?:sha|md|blake)[0-9][0-9a-z]{0,5}[:\-]"  # a digest that names its algorithm
+    r"|(?:env|file|vault|arn|ref|op):"  # where the secret is, not the secret
+    r"|your[_-]|x{4}))"  # a placeholder
+    # Looked for before the value is read: once it is, the match cannot fail, so no text is
+    # read twice and the scan stays linear.
+    rf"(?={_NAMED_CHAR}{{8}})(?={_NAMED_CHAR}{{0,64}}?[0-9])"
+    rf"(?={_NAMED_CHAR}{{0,64}}?[A-Za-z])"
+    rf"({_NAMED_CHAR}++)"
+)
+
 _RULES: list[dict[str, Any]] = [
     # ADR-0193: our own credential format (`nvfk_<key_id>_<secret>`) — detect a
     # leaked NovaFabric API key in a capsule before anyone else does.
@@ -559,11 +628,57 @@ _RULES: list[dict[str, Any]] = [
          r"(?=[A-Za-z_\-]{0,511}[0-9])(?=[0-9_\-]{0,511}[A-Za-z])"
          r"([A-Za-z0-9_\-]{20,512})(?=@)"
      )},
+    # Last: it reads a name only, so any rule that knows the value names it better.
+    {"id": "named-secret-value", "severity": "medium",
+     "secret_group": 1, "yields": True,
+     "pattern": re.compile(_NAMED_SECRET)},
 ]
 
 _PACK_RULES_HASH = "sha256:" + hashlib.sha256(
     "|".join(str(r["id"]) for r in _RULES).encode()
 ).hexdigest()
+
+#: The pack version each later rule came with (the rest are older than 0.5.0). A capsule is
+#: compared with the rules it was recorded with: see :func:`redact_json_strings`.
+_RULE_SINCE: dict[str, tuple[int, ...]] = {
+    **dict.fromkeys(
+        ("aws-access-key-id", "aws-secret-access-key", "github-token",
+         "github-fine-grained-pat"), (0, 7, 0)),
+    "url-password": (0, 8, 0),
+    **dict.fromkeys(
+        ("private-key", "jwt", "bearer-token", "slack-token", "google-api-key",
+         "gitlab-token", "stripe-live-key", "url-access-token"), (0, 9, 0)),
+    "url-token-userinfo": (0, 10, 0),
+    **dict.fromkeys(("groq-api-key", "perplexity-api-key"), (0, 11, 0)),
+    "url-credential": (0, 12, 0),
+    "together-prefixed-key": (0, 13, 0),
+    "named-secret-value": (0, 14, 0),
+}
+#: The last pack that changed what an existing rule reads. Leaving out newer rules gives
+#: exactly the rules of this pack and of later ones, and not those of an earlier one.
+_LAST_CHANGED_RULE = (0, 13, 2)
+
+
+def _pack_number(version: object) -> tuple[int, ...] | None:
+    """``"0.13.2"`` as numbers; None for anything else."""
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}", version):
+        return None
+    return tuple(int(part) for part in version.split("."))
+
+
+def rules_newer_than(version: object) -> frozenset[str]:
+    """The ids of the rules that pack *version* did not have; none when it is no version."""
+    number = _pack_number(version)
+    if number is None:
+        return frozenset()
+    return frozenset(rule for rule, since in _RULE_SINCE.items() if since > number)
+
+
+def pack_can_be_repeated(version: object) -> bool:
+    """Whether leaving out :func:`rules_newer_than` *version* gives the rules of that pack."""
+    number = _pack_number(version)
+    return number is None or number >= _LAST_CHANGED_RULE
+
 
 _SCAN_TARGETS = [
     ("model-calls.jsonl", "model-call-messages"),
@@ -628,8 +743,10 @@ _EMPTY_HASH = "sha256:" + hashlib.sha256(b"").hexdigest()
 # decide it. These three match any 40/32-char alphanumeric or 64-hex run -- e.g. a
 # PDF's uppercase-hex /ID -- and would delete ordinary binaries (media blobs that
 # model-calls.jsonl references by hash). They still apply to text artifacts, where
-# a false positive only masks a string.
-_BINARY_EXCLUDED_RULES = frozenset({"cohere-api-key", "together-api-key", "mistral-api-key"})
+# a false positive only masks a string. The fourth knows a name, not a key.
+_BINARY_EXCLUDED_RULES = frozenset(
+    {"cohere-api-key", "together-api-key", "mistral-api-key", "named-secret-value"}
+)
 # The rules allowed to DROP a file: on binary content, and on a file *name*. A path
 # like `outputs/media/<64-hex>` must never be dropped by the bare-hex Together rule.
 _DROP_RULES: list[dict[str, Any]] = [
@@ -669,7 +786,8 @@ def _sha256(data: bytes) -> str:
 #: Rules whose match a person chose, so it can be guessed: a plain digest of it,
 #: kept in the proof or in a ``hash`` replacement, would let a reader try candidates.
 _GUESSABLE_RULES = frozenset(
-    {"url-password", "url-token-userinfo", "url-credential", "secret-flag-value"}
+    {"url-password", "url-token-userinfo", "url-credential", "secret-flag-value",
+     "named-secret-value"}
 )
 
 
@@ -743,27 +861,34 @@ _PATH_FIELDS: frozenset[str] = frozenset({"ref", "target_ref"})
 
 
 def _redact_strings(
-    value: Any, *, anchored_only: bool = False, name: str | None = None
+    value: Any, *, anchored_only: bool = False, name: str | None = None,
+    without: frozenset[str] = frozenset(),
 ) -> tuple[Any, int]:
     """Mask every rule match in every string (keys included) of a JSON-like value.
 
     *name* is what precedes *value* in the structure: its mapping key, or the list
-    item before it. Returns ``(new_value, number_of_strings_changed)``; the input is
-    not mutated.
+    item before it. The rules named in *without* are not applied. Returns
+    ``(new_value, number_of_strings_changed)``; the input is not mutated.
     """
     if isinstance(value, str):
-        new = value if name is None else _redact_named(name, value, lambda _id: "mask")
-        new = _redact(new, _DROP_RULES if anchored_only else _RULES, lambda _id: "mask")
+        rules = _DROP_RULES if anchored_only else _RULES
+        if without:
+            rules = [rule for rule in rules if rule["id"] not in without]
+        new = value
+        if name is not None:
+            new = _redact_named(name, value, lambda _id: "mask", without)
+        new = _redact(new, rules, lambda _id: "mask")
         return new, int(new != value)
     if isinstance(value, dict):
         out: dict[Any, Any] = {}
         changed = 0
         for k, v in value.items():
-            new_k, ck = _redact_strings(k)
+            new_k, ck = _redact_strings(k, without=without)
             new_v, cv = _redact_strings(
                 v,
                 anchored_only=anchored_only or k in _PATH_FIELDS,
                 name=k if isinstance(k, str) else None,
+                without=without,
             )
             # Two keys can mask to the same string: number them, never overwrite.
             base, n = new_k, 2
@@ -781,6 +906,7 @@ def _redact_strings(
                 v,
                 anchored_only=anchored_only,
                 name=previous if isinstance(previous, str) else None,
+                without=without,
             )
             previous = v
             items.append(new_v)
@@ -973,16 +1099,24 @@ def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
     if not view.seams:
         return []
     spans: list[tuple[int, int, int, bool]] = []  # start, end, rule index, involved
+    # A rule that yields comes after the others, on the text they left, as in a text without
+    # sequences: a colour code elsewhere in the line must not change which rule names a value.
+    left: set[tuple[int, int]] = set()
     for index, rule in enumerate(rules):
         for start, end, first, last in _view_spans(rule, view):
-            spans.append((*view.span(start, end), index, view.touches(first, last)))
+            where, involved = view.span(start, end), view.touches(first, last)
+            if rule.get("yields") and not involved:
+                left.add(where)
+            else:
+                spans.append((*where, index, involved))
     if not any(span[3] for span in spans):
         return []
     for index, rule in enumerate(rules):
         for m in rule["pattern"].finditer(text):
             start, secret = _secret_span(rule, m)
             end = start + len(secret)
-            spans.append((view.past_sequence(start, end), end, len(rules), False))
+            if not (rule.get("yields") and (start, end) in left):
+                spans.append((view.past_sequence(start, end), end, len(rules), False))
     spans.sort()
     clusters: list[list[tuple[int, int, int, bool]]] = []
     reach = 0
@@ -1124,12 +1258,39 @@ def _piece_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
     starts = [match[0] for match in out]
     ends = [match[1] for match in out]
     for rule in rules:
-        for m in rule["pattern"].finditer(text):
+        found: Iterable[re.Match[str]] = rule["pattern"].finditer(text)
+        if rule.get("yields"):
+            found = _left_by_others(rule["pattern"], found, out)
+        for m in found:
             at, secret = _secret_span(rule, m)
             before = bisect.bisect_left(starts, at + len(secret))
             if not before or ends[before - 1] <= at:
                 out.append((at, at + len(secret), rule, secret))
     return out
+
+
+def _left_by_others(
+    pattern: re.Pattern[str], found: Iterable[re.Match[str]], others: list[_Match]
+) -> Iterator[re.Match[str]]:
+    """*found* without what *others* already cover, as :func:`_redact_piece` sees it.
+
+    There the other rules have replaced their matches first, so a value ends where the
+    first of them starts, and is none if too little is left.
+    """
+    spans = sorted((start, end) for start, end, _rule, _secret in others)
+    starts = [start for start, _end in spans]
+    reach = list(itertools.accumulate((end for _start, end in spans), max))
+    for m in found:
+        at, end = m.span(1)
+        before = bisect.bisect_right(starts, at)
+        if before and reach[before - 1] > at:
+            continue
+        if before < len(starts) and starts[before] < end:
+            cut = pattern.match(m.string, m.start(), starts[before])
+            if cut is None:
+                continue
+            m = cut
+        yield m
 
 
 def _redact_piece(
@@ -1199,15 +1360,22 @@ def _sub_rule(rule: dict[str, Any], text: str, strategy: str) -> str:
     return str(rule["pattern"].sub(_repl, text))
 
 
-def _redact_named(name: str, value: str, strategy_for: Callable[[str], str]) -> str:
+def _redact_named(
+    name: str, value: str, strategy_for: Callable[[str], str],
+    without: frozenset[str] = frozenset(),
+) -> str:
     """Mask a secret in *value* that only *name* -- outside the string -- anchors.
 
     A structure is redacted one string at a time, so a rule that needs its key name
     never sees it in ``{"SecretAccessKey": value}`` or ``[flag, value]``.
+
+    A rule that ``yields`` is left to the pass over the string alone, after the rules that
+    know a value's shape. Here it would name such a value first, and a digest over the
+    structure would no longer agree with the stored line.
     """
     offset = len(name) + 1
     for rule in _RULES:
-        if "secret_group" not in rule:
+        if "secret_group" not in rule or rule.get("yields") or rule["id"] in without:
             continue
         # Rebuilt per rule: an earlier rule's replacement changes the length of
         # *value*, and stale offsets would splice the next mask off target.
@@ -1628,7 +1796,11 @@ def _spellings(text: str) -> list[str]:
     """
     escaped = [json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]]
     escaped += [_escaped_for_html(form) for form in escaped]
-    inner = [json.dumps(form)[1:-1] for form in escaped]
+    # Go and ``jq`` keep a character that is not ASCII as it is, in the inner JSON too.
+    inner = [
+        json.dumps(form, ensure_ascii=ascii_only)[1:-1]
+        for ascii_only in (True, False) for form in escaped
+    ]
     escaped += [*inner, *map(_escaped_for_html, inner)]
     escaped += [
         re.sub(r"\\u[0-9a-f]{4}", lambda m: r"\u" + m[0][2:].upper(), form) for form in escaped
@@ -1766,15 +1938,19 @@ def cut_after_redaction(text: str, limit: int) -> str:
     return text if len(text) <= limit else redact_secrets_in_text(text)[:limit]
 
 
-def redact_json_strings(value: Any) -> Any:
+def redact_json_strings(value: Any, *, pack: str | None = None) -> Any:
     """A copy of a JSON-like value with every rule match masked in every string.
 
     Same rule pack and ``mask`` placeholder (``[REDACTED:<rule>]``) as the capsule
     scanner. ADR-0306 digests ``record.tool`` arguments and results over this
     redacted form, so a detected secret contributes only its placeholder and a
     stored digest is never an offline guessing oracle for it (the NF-166 lesson).
+
+    *pack* leaves out the rules newer than that pack version, to compare a value with one
+    that was recorded under it. Only for a comparison in memory: what it returns can hold a
+    secret that the current rules mask, and so can say more in a digest.
     """
-    return _redact_strings(value)[0]
+    return _redact_strings(value, without=rules_newer_than(pack))[0]
 
 
 def redact_identifiers(value: Any) -> Any:
@@ -1810,6 +1986,9 @@ def scan_text_rule_ids(text: str) -> list[str]:
             if str(rule["id"]) not in found and (
                 rule["pattern"].search(piece)
                 or (view.seams and next(_view_spans(rule, view), None) is not None)
+            ) and not (
+                rule.get("yields")
+                and all(match[2] is not rule for match in _piece_matches(piece, _RULES))
             ):
                 found.add(str(rule["id"]))
     ids = [str(rule["id"]) for rule in _RULES if str(rule["id"]) in found]

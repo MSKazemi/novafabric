@@ -1,6 +1,6 @@
 """Opt-in, metadata-only receipts for Ray Serve requests (experimental).
 
-One Run Capsule per **handled request** of a decorated deployment method, written on the
+At most one Run Capsule per **handled request** of a decorated deployment method, written on the
 replica's node by a background thread::
 
     @serve.deployment
@@ -18,8 +18,9 @@ read into the receipt, and no wire hooks are installed, so model calls made insi
 not recorded (``metadata.wire_capture`` is ``skipped-concurrent``).
 
 **Never in the way.** The request path reads the replica context and puts one small record on a
-bounded queue; when the queue is full the receipt is dropped and counted, and a capture failure
-never replaces the handler's result or exception.
+bounded queue; when the queue is full the receipt is dropped, and a capture failure never replaces
+the handler's result or exception. What is lost is counted per process, and every receipt says in
+``receipts_lost`` how many were lost up to the moment it was written.
 
 A fact that cannot be read is recorded as ``unknown``. Ray Serve has no public getter for the
 request id (checked against Ray 2.61.0), so ``request_id`` is ``unknown`` unless the deployment
@@ -65,6 +66,7 @@ _MAX_VALUE = 256
 #: because two long ids that share a prefix would become the same id.
 _REQUEST_ID = re.compile(r"[A-Za-z0-9._:\-]{1,128}")
 _HOOK = "adapter-ray_serve"
+LOST_KEY = "receipts_lost"
 _F = TypeVar("_F", bound=Callable[..., Any])
 _T = TypeVar("_T")
 
@@ -91,6 +93,9 @@ _FOLLOW = CaptureLock()
 #: The lock is held for a few attribute accesses; an answer never waits longer for it.
 _FOLLOW_WAIT_S = 0.05
 _worker: threading.Thread | None = None
+#: Requests of this process whose receipt was dropped or could not be written.
+_lost = 0
+_COUNT = CaptureLock()
 
 
 def capture_request(
@@ -219,8 +224,20 @@ def _begin(
             facts["request_id"] = _read_request_id(request_id, args, kwargs)
         return _Receipt(name, data_dir, facts, created_at, t0)
     except Exception as exc:  # noqa: BLE001 -- capture never fails the request
-        note_capture_failure(_HOOK, "begin", exc)
+        _lose("begin", exc)
         return None
+
+
+def _lose(step: str, exc: BaseException) -> None:
+    """One request has no receipt."""
+    note_capture_failure(_HOOK, step, exc, counted_in=f"{LOST_KEY} of later receipts")
+    _count_lost()
+
+
+def _count_lost() -> None:
+    global _lost
+    with _COUNT:  # held for one addition; without it in time, the count could miss another's
+        _lost += 1
 
 
 def _read_request_id(
@@ -373,7 +390,7 @@ def _submit(
         else:
             _enqueue(receipt)
     except Exception as failure:  # noqa: BLE001 -- capture never fails the request
-        note_capture_failure(_HOOK, "submit", failure)
+        _lose("submit", failure)
 
 
 def _enqueue(receipt: _Receipt) -> None:
@@ -381,7 +398,7 @@ def _enqueue(receipt: _Receipt) -> None:
         _start_worker()
         _PENDING.put_nowait(receipt)
     except Exception as exc:  # noqa: BLE001 -- includes queue.Full
-        note_capture_failure(_HOOK, "submit", exc)
+        _lose("submit", exc)
 
 
 def _start_worker() -> None:
@@ -406,7 +423,7 @@ def _drain() -> None:
         try:
             _write(receipt)
         except Exception as exc:  # noqa: BLE001 -- one bad receipt must not stop the writer
-            note_capture_failure(_HOOK, "write", exc)
+            _lose("write", exc)
         finally:
             _PENDING.task_done()
 
@@ -415,6 +432,7 @@ def _write(receipt: _Receipt) -> None:
     run_id = new_ulid()
     writer = open_capsule_writer(resolve_data_dir(receipt.data_dir), run_id, hook=_HOOK)
     if writer is None:
+        _count_lost()
         return
     cap = AdapterCapture(
         framework="ray_serve",
@@ -428,7 +446,9 @@ def _write(receipt: _Receipt) -> None:
         t0=receipt.t0,
     )
     cap.tags["run_name"] = receipt.name
-    cap.extensions[EXTENSION_KEY] = receipt.facet
+    # Read now, not when the request ended: a receipt is dropped only while others wait, so
+    # one of those, written later, carries the count.
+    cap.extensions[EXTENSION_KEY] = {**receipt.facet, LOST_KEY: _lost}
     if receipt.error_type is not None:
         cap.exit_code = 1
         cap.error = {

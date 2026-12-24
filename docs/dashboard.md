@@ -1381,7 +1381,7 @@ The dashboard exposes the **majority** of the read-side and many of the write-si
 | Cost attribution / fairness / usage-breakdown | `nova cost attribute` / `fairness` / `usage-breakdown` | ✅ Cost tab → tools panel (v0.64.0, P6) | Three pure POST endpoints (`/api/cost/{attribute,fairness,usage-breakdown}`) wrapping the same cores the CLI calls, given a document instead of a file path. Descriptive only — no cost verdict. |
 | Backup-set status | `nova backup verify` *(listing has no direct command)* | ✅ Infra tab → **Backups** card (v0.64.0, P7) | `GET /api/infra/backups` lists `NOVA_BACKUP_DIR` archives from their `manifest.json` (manifest-claimed, **not** hash-verified — that stays `nova backup verify`). Degrades to `{detected:false}` when unconfigured. |
 | Lineage time-travel queries | `nova lineage time-travel <ref> --asof <ts>` | ✅ Lineage tab → query panel, **Time-Travel** mode | `GET /api/lineage/time-travel/{ref}?at=`; the panel reports when the backend does not support it. |
-| Lineage OpenLineage emission | `nova lineage emit-openlineage` | ✅ Lineage tab → **Export OpenLineage Events** | `GET /api/lineage/{run_id}/emit-openlineage` builds the events and returns them as JSON. Sending to an HTTP endpoint stays CLI-only. |
+| Lineage OpenLineage emission | `nova lineage emit-openlineage` | ✅ Lineage tab → **Export OpenLineage Events** | `GET /api/lineage/{run_id}/emit-openlineage` builds the events and returns them as JSON; the panel says how many lineage lines could not be read. Sending to an HTTP endpoint stays CLI-only. |
 
 ### Write operations (Layer B — confirm-gated, audit-logged)
 
@@ -1393,7 +1393,7 @@ The dashboard exposes the **majority** of the read-side and many of the write-si
 | Bulk-promote multiple assets | *(run `nova promote` for each)* | ✅ Registry tab → checkbox column + floating action bar (v0.12.9) | Select one or more assets, click "Promote N" in the floating bar; each is promoted to its next valid status in sequence. Select-all master checkbox in header. Floating bar appears only when ≥ 1 asset is checked. |
 | Forensic replay | `nova replay <capsule> --mode forensic` | ✅ Runs tab → row "REPLAY" button | Read-only inspection, no subprocess, safe. |
 | Semantic replay analysis | `nova replay <capsule> --mode semantic` | ✅ Runs tab → row "SEMANTIC" button (v0.11) | Compute pairwise text similarity across model call responses. Returns `similarity_score` (0–100%) and a gauge. Read-only, no subprocess. |
-| Exact replay eligibility | `nova replay <capsule> --mode exact` | ✅ Runs tab → row "EXACT" button (v0.11) | Check whether the capsule satisfies exact replay requirements: `env.lock.lock_mode=deterministic` and `seed` present on every model call. Returns `exact_eligible` (bool) + blocker list. |
+| Exact replay eligibility | `nova replay <capsule> --mode exact` | ✅ Runs tab → row "EXACT" button (v0.11) | Check whether the capsule satisfies exact replay requirements: `env.lock.lock_mode=deterministic`, `seed` present on every model call, and every line of the two call streams readable. Returns `exact_eligible` (bool) + blocker list. |
 | Re-scan & redact | `nova redact <capsule>` | ✅ Runs tab → row "REDACT" button | Re-runs `SecretScannerV0` and overwrites `redaction-proof.json`. Disabled for a sealed run; a run whose seal was removed on purpose carries an `unsealed` badge. **Limitation:** strategy overrides and unsafe-skip marking (`--strategy-override`, `--mark-unsafe-skip`, `--rationale`) are CLI-only. |
 | Maintenance recompute (safe) | *(reindex has no direct command; KG/topology mirror `nova kg ingest --all`)* | ✅ Infra tab → **Maintenance** card (v0.64.0, P8-P10) | Three idempotent, lossless, confirm-gated actions: reindex runs cache (`POST /api/admin/reindex-runs` — full INSERT-OR-REPLACE rebuild, an APIRouter module per the ADR-0183 route freeze), re-seed topology (`/api/topology/seed`), rebuild KG (`/api/kg/ingest-all`). None deletes user data. **v0.98.0:** reindex accepts optional `"prune": true` (default false) to drop index rows whose capsule directory no longer exists — dangling entries the additive rebuild cannot clear, which otherwise list in the Runs tab and 404 on every drill-in. Capsules are never touched; only the derived index row is removed. |
 | Compare two asset spec versions | `nova diff <name@v1> <name@v2>` | ✅ Registry tab → "Compare…" (v0.11) | `GET /api/assets/{name}/diff?from_version=&to_version=` — flattened field diff; green `+`, red `−`, yellow `~` table rows. Available on assets with ≥ 2 registered versions. |
@@ -1673,8 +1673,9 @@ flag-dependent capability that is not enabled with the flag that enables it, and
 
 The dashboard line also shows the **frontend build digest** *(experimental)*. It shows the first 12
 hex digits; hovering shows the full value. The digest is a sha256 over the inputs the bundle was built
-from: `src/`, `public/`, `astro.config.mjs`, `package.json`, `package-lock.json` and `tsconfig.json`
-under `ui/dashboard/`. Each file is hashed in path order, framed by its path and length
+from: `src/`, `public/`, `astro.config.mjs`, `scripts/ajv-standalone.mjs`, `package.json`,
+`package-lock.json` and `tsconfig.json` under `ui/dashboard/`. Each file is hashed in path order, framed by
+its path and length, with Windows line endings read as `\n`
 (`ui/dashboard/scripts/frontend-digest.mjs`). The digest tells two builds of the same release apart, for
 example a locally rebuilt bundle or a cached copy. It is a digest of the inputs, not of the emitted
 files, so it cannot prove which bytes the browser loaded. It contains no credential. A build that
@@ -2721,7 +2722,7 @@ setup. The limits are documented here so they are visible before they bite.
 | Limit | Root cause | Planned fix |
 |---|---|---|
 | **~10,000 capsules** before `/api/runs` slows noticeably | `list_run_summaries()` (`serve/capsule_loader.py:51`) re-reads every `capsule.yaml` from disk on every request — O(N disk). | **Scale-S1 (shipped v0.32.0) + Scale-S3 (shipped v0.36.0):** `runs_cache` SQLite index + `CapsuleWatcher` background indexer; `nova ingest-capsule` CLI for manual re-index. |
-| **NovaSeal Merkle log verify** is O(N) on either backend | `serve/app.py`, `nova seal log verify` | **Scale-S4 shipped v0.38.0** — set `NOVAFABRIC_SEAL_DB_PATH=postgresql://…` for the Postgres Merkle log. ⚠ Postgres removes the SQLite table scan but **not** the O(N) cost: the root is recomputed from every leaf either way (~1.9 s at 1M entries). The originally-published p99 < 200 ms figure was never met and is withdrawn by decision (ADR-0268): full recompute is the guarantee and its linear cost is documented — see `docs/releases/v0.38.0.md`. |
+| **NovaSeal Merkle log verify** is O(N log N) on either backend | `serve/app.py`, `nova seal log verify` | **Scale-S4 shipped v0.38.0** — set `NOVAFABRIC_SEAL_DB_PATH=postgresql://…` for the Postgres Merkle log. ⚠ Postgres removes the SQLite table scan but **not** the hashing: the root of every size is recomputed from the leaves either way. The originally-published p99 < 200 ms figure was never met and is withdrawn by decision (ADR-0268): full recompute is the guarantee and its cost is documented — see `docs/releases/v0.38.0.md`. |
 | **SQLite registry** breaks at ~1M rows | No partitioning in SQLite | None available today. `NOVAFABRIC_METADATA_BACKEND=postgres` selects another store (`PostgresMetadataStore`) and does not move this registry. |
 
 <a id="performance-budgets-experimental--issue-261-first-slice"></a>

@@ -11,7 +11,11 @@ from rich.table import Table
 from novafabric._capsule_fs import iter_capsule_dirs
 from novafabric._paths import default_capsule_dir
 from novafabric.capsule._manifest_write import is_sealed
-from novafabric.cli._capsule_check import capsule_problem, require_readable_capsule
+from novafabric.cli._capsule_check import (
+    capsule_problem,
+    require_readable_capsule,
+    warn_skipped_lines,
+)
 from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 from novafabric.cli._path_arg import require_local_path
@@ -182,7 +186,7 @@ def aibom_generate_cmd(
       nova aibom generate --all --force
     """
     require_local_path(capsules_dir, "--capsules-dir")
-    from novafabric.compliance.export.aibom import TLP_MARKERS, AIBOMExporter
+    from novafabric.compliance.export.aibom import BOM_STREAMS, TLP_MARKERS, AIBOMExporter
 
     if not all_capsules and capsule_dir is None:
         console.print(
@@ -221,6 +225,7 @@ def aibom_generate_cmd(
             model_card_ref=model_card,
             include_datasets=include_datasets,
         )
+        warn_skipped_lines(cap, BOM_STREAMS, "the AI-SBOM")
         exporter.export_json(doc, out_path)
         return True
 
