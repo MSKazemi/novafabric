@@ -16,6 +16,10 @@ server {
     # (256 MiB). Change both together.
     client_max_body_size 256m;
 
+    # Also when nginx.conf turns it on: an answer's length would let whoever can
+    # add text to a run guess a secret in it.
+    gzip off;
+
     location / {
         proxy_pass http://${listen_host}:${port};
         # `nova server` does not check Host. The `nova serve` dashboard does: if you

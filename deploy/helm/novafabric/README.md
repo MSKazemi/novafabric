@@ -118,7 +118,8 @@ the `release-toolchain` workflow, but no cluster install is exercised by this re
 What it does **not** provide, and you must:
 
 - **TLS and ingress.** No ingress is created. Add your own `ingress:` block with a `tls:` entry,
-  or put the Service behind your gateway.
+  or put the Service behind your gateway. Leave response compression off there for `/api`
+  ([why](../../../docs/operator-guide.md#connections-and-clients)).
 - **OIDC.** Configured only through the `oidc:` block of a `server.yaml`. Mount one from a
   Secret with `extraVolumes` / `extraVolumeMounts` at
   `/home/nova/.config/novafabric/server.yaml` (the image user's default config path; the

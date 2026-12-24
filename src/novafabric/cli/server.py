@@ -370,6 +370,8 @@ def start_cmd(
             app,
             host=cfg.host,
             port=cfg.port,
+            # The length of a compressed answer can give away a secret in it.
+            ws_per_message_deflate=False,
             ssl_certfile=ssl_certfile,
             ssl_keyfile=ssl_keyfile,
         )
@@ -429,6 +431,7 @@ def _launch_workers(
         host=cfg.host,  # type: ignore[attr-defined]
         port=cfg.port,  # type: ignore[attr-defined]
         workers=workers,
+        ws_per_message_deflate=False,
         ssl_certfile=_ssl_paths(cfg)[0],
         ssl_keyfile=_ssl_paths(cfg)[1],
     )
