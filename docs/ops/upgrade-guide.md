@@ -222,7 +222,7 @@ transaction:
 | `alembic_version` holds | `alembic_version_metadata` holds | What the MetadataStore track does |
 |---|---|---|
 | no MetadataStore revision (absent, empty, or a registry revision such as `p0003`) | nothing | Nothing to move. Migrates from its base and stamps `alembic_version_metadata`. A registry stamp is left alone. |
-| exactly one row, a MetadataStore revision (`v001`…`v005`) | nothing | **Moves the stamp:** copies it into `alembic_version_metadata` and deletes it from `alembic_version` in the same transaction, then migrates from there. `alembic_version` is left empty, not dropped. |
+| exactly one row, a MetadataStore revision (`v001`…`v006`) | nothing | **Moves the stamp:** copies it into `alembic_version_metadata` and deletes it from `alembic_version` in the same transaction, then migrates from there. `alembic_version` is left empty, not dropped. |
 | no MetadataStore revision | a stamp | Already moved: nothing to do. |
 | a MetadataStore revision | a stamp | **Refuses** with `Refusing to migrate: both alembic_version (…) and alembic_version_metadata (…) hold a MetadataStore stamp`. Nothing is changed. |
 | a MetadataStore revision next to other rows | nothing | **Refuses** with `… expected exactly one`. Nothing is changed. |
@@ -305,15 +305,17 @@ the MetadataStore stamp in `alembic_version` only.
 **Status: works today (new in v0.110.0).** The init container now migrates the
 MetadataStore track (§4), so its tables exist before the server starts:
 `runs` partitioned by quarter (`v002`, re-keyed by `v004`), `capsules`,
-`signatures`, `retention_policies`, the `v003` knowledge-graph tables, row-level
-security with the `tenant_isolation` policy, and the `novafabric_app` /
+`signatures` (re-keyed by `v006`), `retention_policies`, the `v003` knowledge-graph
+tables, row-level security with the `tenant_isolation` policy, and the `novafabric_app` /
 `novafabric_migrator` roles. The server still calls
 `PostgresMetadataStore.bootstrap()` (`server/deps.py`) on first use; on a migrated
 database its `CREATE … IF NOT EXISTS` statements change nothing. Bootstrap and the migrations
 of both tracks take one advisory lock per database, so replicas started together wait for each
 other.
 
-- **Privileges.** Migration `v001` creates the two roles if they are absent. That
+- **Privileges.** Migration `v001` creates the two roles if they are absent. Roles
+  belong to the whole server, so two databases may be migrated for the first time
+  together: the second uses the roles the first one created. Creating them
   needs `CREATEROLE`, and under PostgreSQL's `CREATE ROLE` rules creating a role
   with `BYPASSRLS` also needs a creator that is superuser or has `BYPASSRLS`
   itself. A missing privilege now fails the init container at deploy time, as it
@@ -323,6 +325,16 @@ other.
   (`CREATE ROLE novafabric_app NOLOGIN NOBYPASSRLS;`
   `CREATE ROLE novafabric_migrator NOLOGIN BYPASSRLS;`). The migration skips
   existing roles.
+- **`v006`: one signature per tenant.** The key of `signatures` was
+  `(run_id, signature_hash)`, so the signature of a second tenant that holds the same
+  run was not stored. `v006` puts `tenant_id` in the key. It changes the key in place
+  under a lock that blocks writers and copies no row. Signatures that were not stored
+  before are not brought back. A local SQLite file gets the same key (`v002` of its own
+  track) from `nova db upgrade`, or when the store next opens it.
+- **Downgrades that do not fit.** The downgrades of `v006` and `v004` go back to keys
+  without the tenant. When rows of two tenants would then have the same key, the
+  downgrade stops, Postgres names that key, and no row is changed. Decide what to do with
+  those rows first. In earlier releases the `v004` downgrade silently kept only one of them.
 - **Upgrading a database the server bootstrapped.** A server-mode database
   deployed by the registry-only chart or image has a registry stamp and the
   MetadataStore tables `bootstrap()` created: a non-partitioned `runs` table and no

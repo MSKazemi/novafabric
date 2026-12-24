@@ -39,6 +39,8 @@ class _FakePostgres:
                 "(SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk)",
                 params,
             )
+        if sql.lstrip().startswith("DO $$"):  # re-keys an older table; these are new
+            return self.db.execute("SELECT 1 WHERE 0")
         return self.db.execute(sql.replace("%s", "?"), params)
 
     @contextmanager

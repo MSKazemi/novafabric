@@ -42,6 +42,7 @@ from novafabric.metadata_store._keyset import (
     utc_if_naive,
     validate_typed_key,
 )
+from novafabric.metadata_store._signature_key import PG_KEY_BY_TENANT
 from novafabric.metadata_store.interface import (
     MetadataQueryTimeoutError,
     MetadataStore,
@@ -91,7 +92,7 @@ CREATE TABLE IF NOT EXISTS signatures (
     tenant_id      UUID,
     signature_hash TEXT,
     payload_json   JSONB,
-    PRIMARY KEY (run_id, signature_hash)
+    PRIMARY KEY (run_id, tenant_id, signature_hash)
 );
 
 CREATE TABLE IF NOT EXISTS retention_policies (
@@ -105,16 +106,20 @@ _TENANT_TABLES = ("runs", "capsules", "signatures", "retention_policies")
 
 # RLS roles + policy DDL applied by bootstrap() for local-mode and test environments.
 # In production, Alembic v001_init.py applies these in a managed migration.
+# Roles belong to the whole server, and the bootstrap lock to one database: a first start
+# in another database may create the role after the check, which is as good.
 _RLS_ROLE_DDL = """
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'novafabric_app') THEN
     CREATE ROLE novafabric_app NOLOGIN NOBYPASSRLS;
   END IF;
+EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
 END $$;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'novafabric_migrator') THEN
     CREATE ROLE novafabric_migrator NOLOGIN BYPASSRLS;
   END IF;
+EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
 END $$;
 """
 
@@ -244,6 +249,7 @@ class PostgresMetadataStore(MetadataStore):
             # migrations take the same lock, so neither runs in the middle of the other.
             conn.execute("SELECT pg_advisory_xact_lock(%s)", (MIGRATION_LOCK_KEY,))
             conn.execute(_DDL_SQL)
+            conn.execute(PG_KEY_BY_TENANT)  # tables an earlier release created
             # Roles
             conn.execute(_RLS_ROLE_DDL)
             # Per-table RLS
@@ -492,13 +498,13 @@ class PostgresMetadataStore(MetadataStore):
         signature_hash: str,
         payload: dict[str, Any],
     ) -> None:
-        """Index a NovaSeal signature.  Idempotent on (run_id, signature_hash)."""
+        """Index a NovaSeal signature.  Idempotent on (run_id, tenant_id, signature_hash)."""
         conn = self._conn()
         conn.execute(
             """
             INSERT INTO signatures (run_id, tenant_id, signature_hash, payload_json)
             VALUES (%s, %s, %s, %s)
-            ON CONFLICT (run_id, signature_hash) DO NOTHING
+            ON CONFLICT (run_id, tenant_id, signature_hash) DO NOTHING
             """,
             (
                 str(run_id),

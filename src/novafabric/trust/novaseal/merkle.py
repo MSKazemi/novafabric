@@ -8,8 +8,9 @@ Tables:
     tree_heads(tree_size INTEGER PK, root_hash TEXT, root_version INTEGER NULL)
     log_meta(key TEXT PK, value TEXT)   -- holds the log's ``root_version``
 
-Append-only invariant is enforced at the DB level (SQLite triggers /
-Postgres rules + application-layer guard on Postgres).
+Append-only invariant is enforced at the DB level by triggers: on SQLite for the
+leaves, on Postgres for the leaves and the tree heads, TRUNCATE included. The owner of
+the tables (or of the file) can remove them, so they stop mistakes, not the operator.
 
 Merkle tree structure — the root is versioned (ADR-0313):
     Both versions hash leaves as H(0x00 || entry_bytes) and internal nodes as
@@ -84,6 +85,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import logging
 import re
 import secrets
 import sqlite3
@@ -1430,6 +1432,30 @@ CREATE TRIGGER reject_leaf_update
     FOR EACH ROW EXECUTE FUNCTION _nova_seal_reject_leaf_mutate();
 """
 
+_PG_GUARD_FUNCTION = """
+CREATE OR REPLACE FUNCTION _nova_seal_reject_change()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION '% is append-only; % is forbidden', TG_TABLE_NAME, TG_OP;
+END;
+$$
+"""
+
+#: Guards added after ``_PG_SCHEMA``: trigger name -> (table, event, level). A new log gets
+#: them when it is created, an existing one the next time it is opened. CREATE TRIGGER
+#: rewrites nothing and does not block readers.
+_PG_GUARDS = {
+    "reject_leaf_truncate": ("nova_seal_leaves", "TRUNCATE", "STATEMENT"),
+    "reject_tree_head_update": ("nova_seal_tree_heads", "UPDATE", "ROW"),
+    "reject_tree_head_delete": ("nova_seal_tree_heads", "DELETE", "ROW"),
+    "reject_tree_head_truncate": ("nova_seal_tree_heads", "TRUNCATE", "STATEMENT"),
+}
+
+#: insufficient_privilege, read_only_sql_transaction: this role or server cannot add them.
+_PG_CANNOT_GUARD = ("42501", "25006")
+
+_log = logging.getLogger(__name__)
+
 _SAMPLE_SIZE = 1_000  # leaves spot-checked in verify_consistency() fast path
 
 #: Added after an earlier-head error on Postgres. It stays an error: nothing stored
@@ -1514,6 +1540,46 @@ class PostgresMerkleLog:
                 cur.execute("SELECT pg_advisory_xact_lock(%s)", (_PG_SCHEMA_LOCK_KEY,))
                 if not self._schema_current(cur):
                     cur.execute(_PG_SCHEMA)
+        self._conn.commit()
+        self._add_guards()
+
+    def _missing_guards(self, cur: Any) -> list[str]:
+        cur.execute(
+            "SELECT tgname FROM pg_trigger WHERE tgrelid IN"
+            " (to_regclass('nova_seal_leaves'), to_regclass('nova_seal_tree_heads'))"
+        )
+        present = {row[0] for row in cur.fetchall()}
+        return [name for name in _PG_GUARDS if name not in present]
+
+    def _add_guards(self) -> None:
+        """Create the ``_PG_GUARDS`` this log does not have yet.
+
+        A role that may append or read but does not own the tables, or a standby, cannot.
+        The log worked for it before the guards existed, so it goes on, with a warning.
+        """
+        try:
+            with self._conn.cursor() as cur:
+                if self._missing_guards(cur):
+                    cur.execute("SELECT pg_advisory_xact_lock(%s)", (_PG_SCHEMA_LOCK_KEY,))
+                    missing = self._missing_guards(cur)
+                    if missing:
+                        cur.execute(_PG_GUARD_FUNCTION)
+                    for name in missing:
+                        table, event, level = _PG_GUARDS[name]
+                        cur.execute(
+                            f"CREATE TRIGGER {name} BEFORE {event} ON {table}"
+                            f" FOR EACH {level} EXECUTE FUNCTION _nova_seal_reject_change()"
+                        )
+        except Exception as exc:
+            self._conn.rollback()
+            if getattr(exc, "sqlstate", None) not in _PG_CANNOT_GUARD:
+                raise
+            _log.warning(
+                "the Postgres seal log does not refuse TRUNCATE or changes to its tree heads: "
+                "this connection may not add the triggers. Open the log once as the owner "
+                "of its tables, for example with `nova seal log verify`."
+            )
+            return
         self._conn.commit()
 
     def close(self) -> None:
@@ -1606,11 +1672,11 @@ class PostgresMerkleLog:
                 root_hash = compute_root(all_hashes, root_version=version)
                 tree_size = len(all_hashes)
 
+                # No ON CONFLICT: a head already stored for this size means that leaves were
+                # removed. Overwriting it destroyed the evidence; the append fails instead.
                 cur.execute(
                     "INSERT INTO nova_seal_tree_heads (tree_size, root_hash, root_version)"
-                    " VALUES (%s, %s, %s)"
-                    " ON CONFLICT (tree_size) DO UPDATE SET root_hash = EXCLUDED.root_hash,"
-                    " root_version = EXCLUDED.root_version",
+                    " VALUES (%s, %s, %s)",
                     (tree_size, root_hash, version),
                 )
 

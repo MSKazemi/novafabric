@@ -659,6 +659,7 @@ class TestMerkleLogSqliteBranches:
 # ===========================================================================
 
 from novafabric.trust.novaseal.merkle import (  # noqa: E402
+    _PG_GUARDS,
     PostgresMerkleLog,
     _leaf_hash,
     compute_root,
@@ -685,6 +686,8 @@ class _FakeCursor:
             self._result = []
         elif sql_norm.startswith("SELECT to_regclass"):
             self._result = [(True,)]  # the schema is already complete
+        elif sql_norm.startswith("SELECT tgname FROM pg_trigger"):
+            self._result = [(name,) for name in _PG_GUARDS]
         elif sql_norm.startswith("SELECT GREATEST(COUNT(*)"):
             indices = [r[0] for r in store["leaves"]]
             self._result = [(max(len(indices), (max(indices) + 1) if indices else 0),)]

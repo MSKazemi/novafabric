@@ -1261,10 +1261,12 @@ nova seal log verify --full   # full O(N) re-hash audit
 - `postgresql://` or `postgres://` prefix → `PostgresMerkleLog` (psycopg3)
 
 Tables are self-bootstrapped on first connection (`CREATE TABLE IF NOT EXISTS`).
-No Alembic migration is needed. The one schema change so far is additive and applied by
-the log itself on open (ADR-0313): a nullable `root_version` column on the tree-head
+No Alembic migration is needed. Schema changes are additive and applied by the log itself
+on open. ADR-0313 added a nullable `root_version` column on the tree-head
 table (NULL = v1) and a `log_meta` / `nova_seal_log_meta` table holding the log's root
 version. A log that already has leaves and no recorded version is recorded as v1.
+On Postgres, the triggers in `_PG_GUARDS` (no `TRUNCATE`, no change to a stored tree head)
+are added the same way; a role that does not own the tables gets a warning and goes on.
 Tests for the Postgres backend are in `tests/seal/test_postgres_merkle.py`, gated
 behind `NOVA_INTEGRATION=1` + `NOVA_TEST_POSTGRES_DSN`.
 

@@ -32,6 +32,7 @@ from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path, require_writable_file
 from novafabric.metadata_store._keyset import utc_if_naive
+from novafabric.metadata_store._signature_key import PG_KEY_BY_TENANT
 from novafabric.storage._migration import postgres_problem, source_read_problem
 
 console = Console()
@@ -654,7 +655,7 @@ CREATE TABLE IF NOT EXISTS signatures (
     tenant_id      UUID,
     signature_hash TEXT,
     payload_json   JSONB,
-    PRIMARY KEY (run_id, signature_hash)
+    PRIMARY KEY (run_id, tenant_id, signature_hash)
 );
 CREATE TABLE IF NOT EXISTS retention_policies (
     tenant_id   UUID PRIMARY KEY,
@@ -739,6 +740,8 @@ def _ensure_pg_schema(pg_conn: Any) -> None:
     with pg_conn.transaction():
         for stmt in statements:
             pg_conn.execute(stmt)
+        # Under the key an earlier release made, a second tenant's signature is skipped.
+        pg_conn.execute(PG_KEY_BY_TENANT)
 
 
 class SourceTableError(Exception):
@@ -870,7 +873,7 @@ def _checksum_sample(
     pks: dict[str, tuple[str, ...]] = {
         "runs": ("run_id", "tenant_id"),
         "capsules": ("capsule_uri",),
-        "signatures": ("run_id", "signature_hash"),
+        "signatures": ("run_id", "tenant_id", "signature_hash"),
         "retention_policies": ("tenant_id",),
     }
     pk_cols = pks.get(table)
