@@ -5,6 +5,7 @@ Each route is asked at the limit, one byte over it, and on a server with no limi
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -16,9 +17,13 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.compliance.tool_permission.index import PermissionEventIndex  # noqa: E402
 from novafabric.compliance.tool_permission.models import ToolPermissionEvent  # noqa: E402
+from novafabric.eval import score_store  # noqa: E402
+from novafabric.lineage._store import LineageStore  # noqa: E402
+from novafabric.lineage._types import LineageEdge  # noqa: E402
 from novafabric.registry.store import get_connection, init_schema  # noqa: E402
 from novafabric.serve import object_store_view, reports  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
+from novafabric.server import rbac_store  # noqa: E402
 
 TOKEN = "remaining-limit-" + "token-0123456789abcdefABCDEF"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -33,6 +38,19 @@ PCCP = ("POST", "/api/compliance/examiner/pccp", {"run_id": RUN})
 HIPAA = ("POST", "/api/compliance/export/hipaa-proof", {"run_id": RUN})
 BIND = ("POST", f"/api/evidence/{RUN}/bind", {})
 REDACT = ("POST", f"/api/runs/{RUN}/redact", {"confirmed": True})
+SCORE = (
+    "POST",
+    f"/api/runs/{RUN}/scores",
+    {
+        "name": "quality",
+        "value": True,
+        "value_type": "boolean",
+        "source": "judge",
+        "evaluator_id": "ci://example/judge@v1",
+        "eval_card_digest": "sha256:" + "6" * 64,
+    },
+)
+DISTRIBUTED = ("POST", f"/api/runs/{RUN}/validate-distributed", None)
 CASES = [
     (SUGGEST, "capsule.yaml"),
     (SUGGEST, "model-calls.jsonl"),
@@ -49,6 +67,9 @@ CASES = [
     (BIND, "redaction_manifest.json"),
     (REDACT, "capsule.yaml"),
     (REDACT, "redaction-proof.json"),
+    (REDACT, "model-calls.jsonl"),
+    (REDACT, "tool-calls.jsonl"),
+    (DISTRIBUTED, "capsule.json"),
 ]
 
 
@@ -305,3 +326,125 @@ def test_tool_permission_events_say_when_they_are_cut(
     over = _ask(tmp_path, route).json()
     assert [e["tool_name"] for e in over["events"]] == ["t1", "t2", "t3"]
     assert (over["events_total"], over["events_truncated"]) == (4, True)
+
+
+def test_a_score_is_refused_when_a_file_it_reads_is_over_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cdir = _run(tmp_path)
+    digest = hashlib.sha256((cdir / "capsule.yaml").read_bytes()).hexdigest()
+    method, url, body = SCORE
+    route = (method, url, {**body, "subject": f"sha256:{digest}"})
+    trace = cdir / "trace.jsonl"
+    trace.write_text("\n" * (LIMIT + 1), encoding="utf-8")
+    over = _ask(tmp_path, route, **BYTES)
+    assert over.status_code == 413, over.text
+    assert "trace.jsonl" in over.json()["detail"] and "--max-diff-bytes" in over.json()["detail"]
+    assert not (cdir / "scores.jsonl").exists()
+
+    trace.write_text("\n" * LIMIT, encoding="utf-8")
+    assert _ask(tmp_path, route, **BYTES).status_code == 201
+    trace.write_text("\n" * (LIMIT + 1), encoding="utf-8")
+    assert _ask(tmp_path, route).status_code == 201  # a local server has no limit
+
+    # The scores of a sealed capsule are kept outside it.
+    trace.unlink()
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    stored = tmp_path / "home" / "scores" / "kept.jsonl"
+    stored.parent.mkdir(parents=True)
+    stored.write_text("\n" * (LIMIT + 1), encoding="utf-8")
+    monkeypatch.setattr(
+        score_store, "stored_score_files", lambda _dir: (tmp_path / "home", ["scores/kept.jsonl"])
+    )
+    over = _ask(tmp_path, route, **BYTES)
+    assert over.status_code == 413 and "kept.jsonl" in over.json()["detail"]
+
+
+def test_iso42001_refuses_a_period_whose_runs_do_not_fit(tmp_path: Path) -> None:
+    """The limit counts what the index keeps of each run, not its whole manifest."""
+    for i in range(20):
+        cdir = _run(tmp_path, f"run{i:02}")
+        with (cdir / "capsule.yaml").open("a", encoding="utf-8") as manifest:
+            manifest.write("# " + "x" * 2_000 + "\n")
+    body = {"run_id": "run00", "period": "2026-01-01/2026-12-31"}
+    route = ("POST", "/api/compliance/examiner/iso42001", body)
+    assert _ask(tmp_path, route, max_diff_bytes=2_000).status_code == 200
+    over = _ask(tmp_path, route, max_diff_bytes=200)
+    assert over.status_code == 413, over.text
+    assert "--max-diff-bytes" in over.json()["detail"] and "200" in over.json()["detail"]
+    assert _ask(tmp_path, route).status_code == 200
+
+
+def _edges(tmp_path: Path, edge_type: str, downstream: bool = False) -> None:
+    get_connection(tmp_path / "registry.db").close()
+    store = LineageStore(db_path=tmp_path / "registry.db")
+    hub = {"kind": "run", "run_id": "hub"}
+    for i in range(3):
+        leaf = {"kind": "run", "run_id": f"leaf{i}"}
+        source, target = (leaf, hub) if downstream else (hub, leaf)
+        store.insert_edge(
+            LineageEdge(edge_type, source, target, confidence="asserted", capsule_run_id="r")
+        )
+
+
+@pytest.mark.parametrize(
+    ("url", "key", "edge_type"),
+    [
+        ("/api/lineage/provenance/hub?depth=1", "ancestors", "derived_from"),
+        ("/api/lineage/blast-radius/hub?depth=1", "descendants", "derived_from"),
+        ("/api/lineage/replay-chain/hub", "chain", "replayed_from"),
+    ],
+)
+def test_a_lineage_answer_says_when_rows_are_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str, key: str, edge_type: str
+) -> None:
+    (tmp_path / "runs").mkdir()
+    _edges(tmp_path, edge_type, downstream=key == "descendants")
+
+    def ask(rows: int) -> tuple[int, bool, bool | None]:
+        monkeypatch.setattr(reports, "MAX_REPORT_ROWS", rows)
+        answer = _ask(tmp_path, ("GET", url, None)).json()
+        return len(answer[key]), answer["truncated"], answer.get("nodes_truncated")
+
+    chain = key == "chain"
+    assert ask(3) == (3, False, None if chain else False)
+    assert ask(2) == (2, True, None if chain else True)
+
+
+def test_the_role_list_says_when_rows_are_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "runs").mkdir()
+    monkeypatch.setattr(
+        rbac_store,
+        "list_assignments",
+        lambda *, limit: [{"subject": f"s{i}", "role": "reader"} for i in range(3)][:limit],
+    )
+    route = ("GET", "/api/admin/roles", None)
+    monkeypatch.setattr(reports, "MAX_REPORT_ROWS", 3)
+    at = _ask(tmp_path, route).json()
+    assert (len(at["roles"]), at["truncated"]) == (3, False)
+    monkeypatch.setattr(reports, "MAX_REPORT_ROWS", 2)
+    over = _ask(tmp_path, route).json()
+    assert (len(over["roles"]), over["truncated"]) == (2, True)
+
+
+def test_graph_ingest_does_not_read_a_run_over_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One run is refused; of many, the one over the limit fails and the others go in."""
+    monkeypatch.setenv("NOVA_KG_PATH", str(tmp_path / "kg"))
+    big, small = _run(tmp_path), _run(tmp_path, "small")
+    for cdir, size in ((big, LIMIT + 1), (small, LIMIT)):
+        (cdir / "model-calls.jsonl").write_text("\n" * size, encoding="utf-8")
+    one = ("POST", "/api/kg/ingest", {"capsule_path": str(big)})
+    over = _ask(tmp_path, one, **BYTES)
+    assert over.status_code == 413, over.text
+    assert "model-calls.jsonl" in over.json()["detail"]
+    one[2]["capsule_path"] = str(small)
+    assert _ask(tmp_path, one, **BYTES).status_code == 200
+
+    every = ("POST", "/api/kg/ingest-all", {})
+    held = _ask(tmp_path, every, **BYTES).json()
+    assert (held["total"], held["failed"]) == (2, 1)
+    assert _ask(tmp_path, every).json()["failed"] == 0  # a local server has no limit

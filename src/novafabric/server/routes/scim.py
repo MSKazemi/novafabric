@@ -53,6 +53,14 @@ PATCH_OP_URN = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
 LIST_RESPONSE_URN = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
 ERROR_URN = "urn:ietf:params:scim:api:messages:2.0:Error"
 
+#: The most resources of one list answer, as ``filter.maxResults`` advertises. A client
+#: that asks for more, or for no number, gets this many and the true ``totalResults``.
+MAX_PAGE_SIZE = 200
+#: The most group members of one page: it ends early, after at least one group.
+MAX_PAGE_MEMBERS = 100_000
+#: SQLite takes no larger offset than a signed 64-bit integer.
+_MAX_START_INDEX = 2**62
+
 # RFC 7644 §3.4.2.2 — only the `attr eq value` subset is supported in v0.
 _FILTER_RE = re.compile(
     r'^\s*(?P<attr>[A-Za-z]\w*)\s+eq\s+(?P<value>"[^"]*"|true|false)\s*$'
@@ -288,7 +296,7 @@ async def service_provider_config(_actor: _Actor) -> JSONResponse:
             "documentationUri": "https://github.com/MSKazemi/novafabric",
             "patch": {"supported": True},
             "bulk": {"supported": False, "maxOperations": 0, "maxPayloadSize": 0},
-            "filter": {"supported": True, "maxResults": 200},
+            "filter": {"supported": True, "maxResults": MAX_PAGE_SIZE},
             "changePassword": {"supported": False},
             "sort": {"supported": False},
             "etag": {"supported": False},
@@ -373,6 +381,59 @@ async def schemas(_actor: _Actor) -> JSONResponse:
 
 
 # ---------------------------------------------------------------------------
+# List queries (RFC 7644 §3.4.2)
+# ---------------------------------------------------------------------------
+
+
+def _list_filter(request: Request, attributes: tuple[str, ...]) -> tuple[str, str | bool] | None:
+    """The ``attr eq value`` filter of a list request, on one of *attributes*."""
+    raw_filter = request.query_params.get("filter")
+    if raw_filter is None:
+        return None
+    match = _FILTER_RE.match(raw_filter)
+    if match is None or match.group("attr") not in attributes:
+        raise _ScimError(
+            400,
+            f"Unsupported filter; v0 supports 'eq' on {', '.join(attributes)}",
+            "invalidFilter",
+        )
+    raw_value = match.group("value")
+    value = raw_value == "true" if raw_value in ("true", "false") else raw_value[1:-1]
+    return match.group("attr"), value
+
+
+def _list_page(request: Request) -> tuple[int, int]:
+    """``(startIndex, count)`` of a list request (RFC 7644 §3.4.2.4).
+
+    A ``startIndex`` below 1 is 1, a negative ``count`` is 0 (no resources, only
+    ``totalResults``) and one over :data:`MAX_PAGE_SIZE`, or absent, is that size.
+    """
+    params = request.query_params
+    try:
+        start_index = int(params.get("startIndex", "1"))
+        count = int(params.get("count", MAX_PAGE_SIZE))
+    except ValueError as exc:
+        raise _ScimError(
+            400, "startIndex and count must be integers", "invalidValue"
+        ) from exc
+    return min(max(start_index, 1), _MAX_START_INDEX), min(max(count, 0), MAX_PAGE_SIZE)
+
+
+def _list_response(
+    total: int, start_index: int, resources: list[dict[str, Any]]
+) -> JSONResponse:
+    return _scim_response(
+        {
+            "schemas": [LIST_RESPONSE_URN],
+            "totalResults": total,
+            "startIndex": start_index,
+            "itemsPerPage": len(resources),
+            "Resources": resources,
+        }
+    )
+
+
+# ---------------------------------------------------------------------------
 # Users resource (RFC 7644 §3.3–3.6)
 # ---------------------------------------------------------------------------
 
@@ -413,54 +474,18 @@ async def create_user(request: Request, actor: _Actor, db_path: DbPath) -> JSONR
 
 @router.get("/Users")
 async def list_users(request: Request, _actor: _Actor, db_path: DbPath) -> JSONResponse:
-    params = request.query_params
-    filter_attr: str | None = None
-    filter_value: str | bool | None = None
-    raw_filter = params.get("filter")
-    if raw_filter is not None:
-        match = _FILTER_RE.match(raw_filter)
-        if match is None or match.group("attr") not in scim_store.FILTERABLE_ATTRIBUTES:
-            raise _ScimError(
-                400,
-                "Unsupported filter; v0 supports 'eq' on userName, externalId, active",
-                "invalidFilter",
-            )
-        filter_attr = match.group("attr")
-        raw_value = match.group("value")
-        if raw_value in ("true", "false"):
-            filter_value = raw_value == "true"
-        else:
-            filter_value = raw_value[1:-1]
-        if filter_attr == "active" and not isinstance(filter_value, bool):
-            raise _ScimError(
-                400, "active filter value must be true or false", "invalidFilter"
-            )
-
-    try:
-        start_index = max(int(params.get("startIndex", "1")), 1)
-        count = int(params["count"]) if "count" in params else None
-    except ValueError as exc:
-        raise _ScimError(
-            400, "startIndex and count must be integers", "invalidValue"
-        ) from exc
-
+    where = _list_filter(request, scim_store.FILTERABLE_ATTRIBUTES)
+    if where is not None and where[0] == "active" and not isinstance(where[1], bool):
+        raise _ScimError(400, "active filter value must be true or false", "invalidFilter")
+    start_index, count = _list_page(request)
     total, users = scim_store.list_users(
-        filter_attr=filter_attr,
-        filter_value=filter_value,
+        filter_attr=where[0] if where else None,
+        filter_value=where[1] if where else None,
         start_index=start_index,
         count=count,
         db_path=db_path,
     )
-    resources = [_user_resource(u) for u in users]
-    return _scim_response(
-        {
-            "schemas": [LIST_RESPONSE_URN],
-            "totalResults": total,
-            "startIndex": start_index,
-            "itemsPerPage": len(resources),
-            "Resources": resources,
-        }
-    )
+    return _list_response(total, start_index, [_user_resource(u) for u in users])
 
 
 @router.get("/Users/{user_id}")
@@ -746,17 +771,22 @@ async def create_group(request: Request, actor: _Actor, db_path: DbPath) -> JSON
 
 
 @router.get("/Groups")
-async def list_groups(_actor: _Actor, db_path: DbPath) -> JSONResponse:
-    groups = scim_store.list_groups(db_path=db_path)
-    return _scim_response(
-        {
-            "schemas": [LIST_RESPONSE_URN],
-            "totalResults": len(groups),
-            "startIndex": 1,
-            "itemsPerPage": len(groups),
-            "Resources": [_group_resource(g) for g in groups],
-        }
+async def list_groups(request: Request, _actor: _Actor, db_path: DbPath) -> JSONResponse:
+    """One page of groups, by displayName.
+
+    A page may hold fewer than ``count`` groups (:data:`MAX_PAGE_MEMBERS`): the next
+    one starts at ``startIndex`` + ``itemsPerPage``.
+    """
+    where = _list_filter(request, scim_store.GROUP_FILTERABLE_ATTRIBUTES)
+    start_index, count = _list_page(request)
+    total, groups = scim_store.list_groups(
+        where=where,
+        start_index=start_index,
+        count=count,
+        max_members=MAX_PAGE_MEMBERS,
+        db_path=db_path,
     )
+    return _list_response(total, start_index, [_group_resource(g) for g in groups])
 
 
 @router.get("/Groups/{group_id}")

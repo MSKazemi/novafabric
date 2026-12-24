@@ -241,6 +241,15 @@ def stored_score_keys(capsule_dir: str | Path) -> list[ScoreKey]:
     return list(dict.fromkeys(key for key in keys if key is not None))
 
 
+def stored_score_files(capsule_dir: str | Path) -> tuple[Path, list[str]]:
+    """The data directory, and the files in it that hold scores of *capsule_dir*.
+
+    For a caller that holds them to a read limit before :func:`capsule_scores`; a file
+    need not exist yet.
+    """
+    return nova_home(), [FileScoreStore._rel(key) for key in stored_score_keys(capsule_dir)]
+
+
 def keys_removed_with(capsule_dir: Path, run_id: str | None = None) -> list[ScoreKey]:
     """The stored scores that go when *capsule_dir* is deleted; ask before removing it.
 

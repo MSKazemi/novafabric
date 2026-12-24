@@ -94,14 +94,21 @@ async def get_workspace(
     _auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
     db_path: DbPath,
 ) -> dict[str, Any]:
-    """Fetch one workspace with its memberships (admin only)."""
+    """Fetch one workspace with its memberships (admin only).
+
+    At most 10,000 memberships; ``memberships_truncated`` says some are left out.
+    """
     ws = workspace_store.get_workspace(ws_id, db_path=db_path)
     if ws is None:
         raise NotFoundError(f"workspace {ws_id!r} not found")
     memberships = workspace_store.list_memberships(
-        scope_type="workspace", scope_id=ws_id, db_path=db_path
+        scope_type="workspace", scope_id=ws_id, db_path=db_path, limit=MAX_LIST_ROWS + 1
     )
-    return {"workspace": ws, "memberships": memberships}
+    return {
+        "workspace": ws,
+        "memberships": memberships[:MAX_LIST_ROWS],
+        "memberships_truncated": len(memberships) > MAX_LIST_ROWS,
+    }
 
 
 @router.delete("/{ws_id}")

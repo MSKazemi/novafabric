@@ -35,7 +35,7 @@ from novafabric.server.key_binding import bound_workspace, enforce_bound_target
 from novafabric.server.pagination import (
     InvalidCursorError,
     clamp_limit,
-    paginate,
+    encode_cursor,
     parse_cursor,
 )
 from novafabric.server.rbac import Role, require_role
@@ -282,9 +282,15 @@ async def list_deliveries(
         store.get_webhook(hook_id, db_path=_db_path(request))
     except store.UnknownWebhookError as exc:
         raise NotFoundError(f"webhook {hook_id!r} not found") from exc
-    rows = store.list_deliveries(hook_id, status=status, db_path=_db_path(request))
-    page, next_cursor = paginate(rows, clamp_limit(limit), parsed.offset)
-    return {"deliveries": page, "next_cursor": next_cursor, "total": len(rows)}
+    limit = clamp_limit(limit)
+    db_path = _db_path(request)
+    total = store.count_deliveries(hook_id, status=status, db_path=db_path)
+    page = store.list_deliveries(
+        hook_id, status=status, db_path=db_path, limit=limit, offset=parsed.offset
+    )
+    after = parsed.offset + limit
+    next_cursor = encode_cursor(after) if after < total else None
+    return {"deliveries": page, "next_cursor": next_cursor, "total": total}
 
 
 @router.post("/{hook_id}/deliveries/{delivery_id}/redeliver", status_code=202)

@@ -112,6 +112,11 @@ _SHA256_HEX_RE = re.compile(r"sha256:[0-9a-f]{64}")
 EVIDENCE_GLOBS = ("*.jsonl", "*.json", "*.yaml", "*.lock")
 
 
+def evidence_files(capsule_dir: Path) -> list[str]:
+    """The capsule files a submission reads whole, for a caller with a read limit."""
+    return sorted({p.name for glob in EVIDENCE_GLOBS for p in capsule_dir.glob(glob)})
+
+
 # ── Errors (named, mapped to transport codes by the callers) ──────────────────
 
 

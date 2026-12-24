@@ -1132,23 +1132,34 @@ def list_deliveries(
     *,
     status: str | None = None,
     db_path: Path | None = None,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
-    """Delivery-attempt log for one webhook, newest first."""
+    """Delivery-attempt log for one webhook, newest first: *limit* rows from *offset*."""
     conn = _get_conn(db_path)
     try:
-        if status is None:
-            rows = conn.execute(
-                f"SELECT {_DELIVERY_COLUMNS} FROM webhook_deliveries "
-                f"WHERE hook_id = ? ORDER BY created_at DESC, delivery_id DESC",
-                (hook_id,),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                f"SELECT {_DELIVERY_COLUMNS} FROM webhook_deliveries "
-                f"WHERE hook_id = ? AND status = ? "
-                f"ORDER BY created_at DESC, delivery_id DESC",
-                (hook_id, status),
-            ).fetchall()
+        rows = conn.execute(
+            f"SELECT {_DELIVERY_COLUMNS} FROM webhook_deliveries "
+            f"WHERE hook_id = ? AND (? IS NULL OR status = ?) "
+            f"ORDER BY created_at DESC, delivery_id DESC LIMIT ? OFFSET ?",
+            (hook_id, status, status, -1 if limit is None else limit, offset),
+        ).fetchall()
     finally:
         conn.close()
     return [_row_to_delivery(row) for row in rows]
+
+
+def count_deliveries(
+    hook_id: str, *, status: str | None = None, db_path: Path | None = None
+) -> int:
+    """How many rows :func:`list_deliveries` has without a limit."""
+    conn = _get_conn(db_path)
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM webhook_deliveries "
+            "WHERE hook_id = ? AND (? IS NULL OR status = ?)",
+            (hook_id, status, status),
+        ).fetchone()
+        return int(row[0])
+    finally:
+        conn.close()
