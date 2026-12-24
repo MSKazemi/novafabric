@@ -248,6 +248,10 @@ def test_untrusted_signers_are_refused(world: _World, tmp_path: Path) -> None:
             world.diff(world.q1(), world.q2(), **{name: [other]})
         with pytest.raises(AssessmentCycleError):
             world.diff(world.q1(), world.q2(), **{name: []})
+        # A generator is read once, and an empty one is not a trust list.
+        for keys in ([], [other]):
+            with pytest.raises(AssessmentCycleError):
+                world.diff(world.q1(), world.q2(), **{name: (k for k in keys)})
 
 
 @pytest.mark.parametrize("trust", ["cycle", "bundle"])

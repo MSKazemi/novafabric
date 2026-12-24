@@ -1417,6 +1417,8 @@ def verify_bundle_archive(
             declared member sizes) or *max_members*, or ``manifest.json`` exceeds
             :data:`MAX_MANIFEST_BYTES`.
     """
+    # Read once: a generator that yields no key is true, and would count as a trust list.
+    trusted_public_pems = tuple(trusted_public_pems)
     check_declared_size(zf, max_uncompressed_bytes, max_members)
     manifest = read_bundle_manifest(zf)  # first: it refuses offsets nothing may seek to
     container_problems = layout_problems(zf)
