@@ -592,12 +592,13 @@ def seal_approve_cmd(
 
 def _capsule_dir_or_absent(capsule_id: str) -> Path:
     """The capsule *capsule_id* names, or a path that does not exist (verify then fails)."""
+    from novafabric._safe_path import capsule_ref_path
     from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 
     try:
         return resolve_capsule_ref(capsule_id)
     except CapsuleRefError:
-        return _nf_paths.default_capsule_dir() / capsule_id
+        return capsule_ref_path(capsule_id, _nf_paths.default_capsule_dir())
 
 
 def _run_id_or_exit(capsule_ref: str, *, code: int = 1) -> str:

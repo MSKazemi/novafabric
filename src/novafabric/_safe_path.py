@@ -68,6 +68,7 @@ __all__ = [
     "PathEscapeError",
     "UnsafePathSegmentError",
     "atomic_write_bytes",
+    "capsule_ref_path",
     "ensure_private_file",
     "fsync_dir",
     "fsync_file",
@@ -133,6 +134,20 @@ def _segment_problem(value: object) -> str | None:
 def is_safe_path_segment(value: object) -> bool:
     """True when *value* passes :func:`require_path_segment`."""
     return _segment_problem(value) is None
+
+
+def capsule_ref_path(ref: str, store: Path) -> Path:
+    """Where *ref*, a capsule path or a run id as the user typed it, points. Nothing is opened.
+
+    Only a plain name is looked up in *store*, and only when no directory of that name is
+    here. Anything with a separator is a path: ``store / "./<id>"`` is the store's capsule
+    ``<id>``, so joining what was typed read, signed or exported another copy than the
+    directory that was named. Pass the raw string: a ``Path`` has lost the ``./``.
+    """
+    here = Path(ref)
+    if here.is_dir() or not is_safe_path_segment(ref):
+        return here
+    return store / ref
 
 
 #: A capsule store's own state directory, and where a delete that cannot use the

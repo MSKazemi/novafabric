@@ -23,6 +23,7 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric._paths import default_capsule_dir
+from novafabric._safe_path import capsule_ref_path
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_directory
 from novafabric.cli._sealed_output import refuse_chosen_directory
@@ -105,15 +106,10 @@ def suggest_register_cmd(
     engine = SuggestionEngine()
 
     if capsule_ref is not None:
-        # Resolve: try as path first, then as run ID under base_dir
-        candidate = Path(capsule_ref)
-        if candidate.is_dir():
-            capsule_dir = candidate
-        else:
-            capsule_dir = base_dir / capsule_ref
-            if not capsule_dir.is_dir():
-                console.print(f"[red]Capsule not found:[/red] {capsule_ref}")
-                raise typer.Exit(1)
+        capsule_dir = capsule_ref_path(capsule_ref, base_dir)
+        if not capsule_dir.is_dir():
+            console.print(f"[red]Capsule not found:[/red] {escape(capsule_ref)}")
+            raise typer.Exit(1)
         suggestions = engine.analyze(capsule_dir, db_path=db_path)
     else:
         suggestions = engine.analyze_recent(base_dir, db_path=db_path, limit=10)

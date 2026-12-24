@@ -2363,9 +2363,13 @@ nova diagnose run-2026-06-11-abc123
 nova diagnose run-xyz --capsule-dir ./capsules --output json
 ```
 
+`<run-id>` is a plain run id. A path (`./<id>`, `<id>/`) is refused with exit 1; use
+`--capsule-dir` for a capsule stored elsewhere.
+
 Options:
 - `--capsule-dir PATH` — capsule storage directory (defaults to `$NOVAFABRIC_CAPSULE_DIR`).
-- `--output {text,json}` — output format (default: `text`).
+- `--output {text,json}` — output format (default: `text`). The JSON names the capsule that was
+  read as `capsule_path`.
 - `--intervene` — **experimental (ADR-0101)**: verify the top hypothesis with a
   counterfactual intervention replay and record an evidence-based verdict (see below).
 - `--reply TEXT` / `--reply-from RUN_ID[:INDEX]` — **experimental**: the reply the implicated
@@ -5029,8 +5033,8 @@ nova verify 01HXAY7M5JZ8R7K4P9DPBYK2WX     # the run id, looked up in your capsu
 
 `<capsule>` is a path or a run id, as for `nova validate` and `nova replay`. A path that
 exists always wins. Only a plain name is looked up as a run id: `./<name>`, `<name>/`, `.` and
-`..` are paths, and one that does not exist is an error (`nova validate` and `nova replay` do the
-same). For a run id, a note on stderr names the copy that is verified, and `--json` gives it as
+`..` are paths, and one that does not exist is an error. Every command that takes a run id or a
+path follows this rule. For a run id, a note on stderr names the copy that is verified, and `--json` gives it as
 `capsule_path`, so a pass on your store's copy is not mistaken for a pass on an archive you meant
 to check.
 
@@ -6003,6 +6007,8 @@ ISO-8601, precedes `given_at`, or lies more than 5 minutes in the future. `--jso
 `consent_id`, and prints the `capsule.yaml` digest the receipts bind through (the binding
 to the capsule root is transitive; for a signed binding use `attest`). Exit `0`
 intact, `1` defective, `2` nothing to check. `show` exits `1` on a malformed entry.
+The `--json` of `record`, `withdraw`, `show` and `verify` also names the capsule that was used,
+as `capsule_path`.
 
 `attest` refuses a sealed capsule whose seal does not cover every file (works today), by the
 rule signed evidence attestations follow (see `nova evidence`): a file added after sealing or a
@@ -6859,6 +6865,7 @@ present) is refused with exit `2` unless `--force-unseal` is also passed, which 
 and warns that the existing seal no longer verifies and must be re-issued. `insurability` (NF-390,
 ADR-0170 P4) is **experimental** and read-only — it has no `--write`. The other sub-commands
 ADR-0170 names (`features`, `loss bind`, `subrogation`) are **planned** — not yet implemented.
+The `--json` of each sub-command names the capsule that was read, as `capsule_path`.
 
 #### nova insurance liability show --capsule \<capsule\>
 
@@ -10390,7 +10397,9 @@ that another capsule on disk holds is refused (exit 1; `409` from
 and the holder's is not (works today).
 
 **Arguments:**
-- `RUN_ID` — Run ID to ingest (required unless `--all` or `--watch`)
+- `RUN_ID` — Run ID to ingest, or the path to a capsule (required unless `--all` or `--watch`).
+  Only a plain name is looked up in the capsule directory. A path is relative to the working
+  directory; up to v0.122.0 it was relative to the capsule directory.
 
 **Options:**
 
@@ -13513,6 +13522,7 @@ nova export-examiner pccp --baseline 01HXBASE... --proposed 01HXPROP... \
 **Options (all required):** `--baseline ID` / `-b` (the current, approved version),
 `--proposed ID` / `-p` (the modification to evaluate), `--data-dir DIR` / `-d` (directory of
 capsule sub-directories, or the capsule directory itself), `--output PATH` / `-o` (the PCCP JSON file).
+`--baseline` and `--proposed` take plain run ids; a path is refused with exit 2.
 A capsule directory given as `--data-dir` stands only for its own id (its directory name or its
 manifest's `run_id`); any other id must be a sub-directory of it.
 

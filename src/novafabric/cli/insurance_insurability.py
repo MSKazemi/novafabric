@@ -188,7 +188,11 @@ def insurability_cmd(
       nova insurance insurability --capsule run_1 --map coverage-map.json \\
           --signals signals.json --json
     """
-    from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+    from novafabric.cli._capsule_ref import (
+        CapsuleRefError,
+        capsule_path_field,
+        resolve_capsule_ref,
+    )
     from novafabric.risk_transfer import build_insurability, parse_signals
 
     try:
@@ -221,6 +225,7 @@ def insurability_cmd(
                     "insurability": body,
                     "signal_source": source,
                     "class_counts": counts,
+                    **capsule_path_field(capsule_dir),
                     "in_mission_boundary": IN_MISSION_BOUNDARY,
                 },
                 indent=2,

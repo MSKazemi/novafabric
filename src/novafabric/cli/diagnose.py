@@ -11,6 +11,8 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric._paths import default_capsule_dir
+from novafabric._safe_path import is_safe_path_segment
+from novafabric.cli._capsule_ref import capsule_path_field
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 from novafabric.cli._path_arg import require_local_path
@@ -179,6 +181,9 @@ def diagnose_cmd(
         raise typer.Exit(code=1)
 
     base = (capsule_dir or default_capsule_dir()).resolve()
+    if not is_safe_path_segment(run_id):  # joined to the store, "./<id>" is its capsule <id>
+        console.print(f"[red]Not a run id: '{escape(run_id)}' (a path is not looked up)[/red]")
+        raise typer.Exit(code=1)
     cap = base / run_id
 
     # Best-effort lineage store for the causal-depth bias; absent/empty is fine.
@@ -237,7 +242,7 @@ def diagnose_cmd(
         )
 
     if output is DiagnoseOutputFormat.json:
-        payload = result.as_dict()
+        payload = {**result.as_dict(), **capsule_path_field(cap)}
         if verification is not None:
             payload["verification"] = verification.as_dict()
         if root_cause is not None:

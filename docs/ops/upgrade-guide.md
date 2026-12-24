@@ -338,6 +338,11 @@ other.
   it, as a superuser or a role with `BYPASSRLS`. **Old replicas:** from the first start of the
   new release, a replica still on v0.122.0 cannot store signatures in this table
   (`InvalidColumnReference`), so stop the old replicas before you start the new ones.
+  This is an accepted exception to the rule that a migration works with the code of the
+  previous minor version ([release process, §0](../release-process.md)): no command or route
+  of v0.122.0 or of this release stores signatures through this table. The exception ends with
+  the first release in which something does. From then on, a change of this key has to be split
+  over two releases like any other.
 - **`v004` keeps one row per run and tenant.** If a run is stored under more than one start
   time, only the earliest row is kept. The migration logs how many rows it drops and at most
   20 run ids; it does not stop, because a race between two writers can store a run twice and
