@@ -258,7 +258,7 @@ def _install_fake_nats(monkeypatch, sub: _FakeSub) -> None:
         async def drain(self) -> None:
             return None
 
-    async def _connect(url: str) -> _NC:
+    async def _connect(url: str, **_: object) -> _NC:
         return _NC()
 
     fake = types.ModuleType("nats")

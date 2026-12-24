@@ -1232,7 +1232,8 @@ nova collector rebuild --target ./rebuilt --stream NOVA_EVIDENCE \
 
 Options:
 - `--target DIR` — directory to materialize per-run JSONL partitions into (required; not empty, and writable)
-- `--nats-url URL` — broker (default: `$NOVA_NATS_URL` or `nats://localhost:4222`)
+- `--nats-url URL` — broker (default: `$NOVA_NATS_URL` or `nats://localhost:4222`). A host name that does not exist,
+  or is not a host name, is named as the reason and exits 1
 - `--stream NAME` — JetStream stream (default: `$NOVA_NATS_STREAM` or `NOVA_EVIDENCE`, the stream `novafabric-spool-forwarder` publishes to)
 - `--subject FILTER` — subject filter (default: `$NOVA_NATS_SUBJECT` or `nova.evidence.>`)
 - `--report PATH` — write the `RebuildReport` JSON (per-run sha256 digests, order flags)
@@ -15085,7 +15086,7 @@ nova kg ingest [CAPSULE_DIR] [--all] [--source local-dir|nats] [--capsule-dir DI
 | `--capsule-dir DIR` | Base directory to scan when using `--all`. Defaults to `$NOVAFABRIC_CAPSULE_DIR` or `$NOVAFABRIC_HOME/capsules`. |
 | `--path` | KuzuDB path (default: `.nova/kg/nova_kg.kuzu`). |
 | `--verified` | Mark all events as NovaSeal-verified (sets confidence=1.0). |
-| `--nats-url URL` | NATS server URL (used with `--source nats`). |
+| `--nats-url URL` | NATS server URL (used with `--source nats`). A host name that does not exist, or is not a host name, exits 1 at the first attempt; a server that refuses the connection is retried for about two minutes. |
 | `--nats-subject SUBJECT` | NATS JetStream subject to consume (used with `--source nats`). |
 
 **`--source nats` model/tool-call coverage (2026-07-30, [ADR-0220](./decisions.md) follow-up):**

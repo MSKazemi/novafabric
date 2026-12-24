@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import socket
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +82,34 @@ def unusable_url_reason(exc: BaseException) -> str | None:
         if isinstance(err, ImportError):
             return "a WebSocket URL (ws://, wss://) needs the aiohttp package"
     return None
+
+
+async def connect_for_command(
+    url: str, *, setting: str = "--nats-url or NOVA_NATS_URL", **options: Any
+) -> Any:
+    """``nats.connect`` for a command a person runs: an unusable *url* ends it at once.
+
+    nats-py applies its reconnect settings (by default 60 retries, 2 s apart) to the first
+    connection too. Raising from the error callback ends that wait; once connected the
+    callback only logs, so a lost connection is reconnected as *options* or nats-py say.
+
+    Raises:
+        UnusableNatsUrlError: *url* can never lead to a server; *setting* is what to check.
+    """
+    import nats  # noqa: PLC0415
+
+    connected = False
+
+    async def on_error(exc: Exception) -> None:
+        if not connected and (reason := unusable_url_reason(exc)) is not None:
+            raise UnusableNatsUrlError(
+                f"cannot use the NATS URL: {reason}. Check {setting}."
+            ) from exc
+        await log_nats_error(exc)
+
+    connection = await nats.connect(url, error_cb=on_error, **options)
+    connected = True
+    return connection
 
 
 class EvidenceStreamNotFoundError(RuntimeError):

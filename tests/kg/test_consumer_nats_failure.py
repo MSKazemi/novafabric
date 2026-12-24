@@ -28,7 +28,7 @@ def _fake_nats(monkeypatch, *, connect_error=None, fetch_error=None) -> None:
         async def drain(self):
             return None
 
-    async def _connect(url):
+    async def _connect(url, **_: object):
         if connect_error is not None:
             raise connect_error
         return _NC()
