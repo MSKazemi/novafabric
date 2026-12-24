@@ -9,6 +9,8 @@ import CopyButton from '../../../ui/CopyButton';
 import FeatureUnavailable from '../../../ui/FeatureUnavailable';
 import { FEATURE_EXTRAS, installCommand, useExtraState } from '../../../../lib/capabilities';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 export default function SigstoreSignPanel({ runIds }: { runIds: string[] }) {
   const [capsuleId, setCapsuleId] = useState('');
@@ -22,6 +24,8 @@ export default function SigstoreSignPanel({ runIds }: { runIds: string[] }) {
   // #283: ask the server up front whether the sigstore extra is installed.
   const sigstore = useExtraState(FEATURE_EXTRAS.sigstore);
   const sigstoreMissing = sigstore.state === 'unavailable';
+  const gate = useActionAvailability(FEATURE_CAPABILITY.sigstoreSign);
+  const blocked = sigstoreMissing || !gate.enabled;
 
   const inputClass =
     `${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none`;
@@ -98,15 +102,15 @@ export default function SigstoreSignPanel({ runIds }: { runIds: string[] }) {
             suggestions={runIds}
             placeholder="01KRK8..."
             className={inputClass}
-            onEnter={sigstoreMissing ? undefined : sign}
+            onEnter={blocked ? undefined : sign}
           />
         </div>
         <button
           onClick={sign}
-          disabled={loading || !capsuleId.trim() || sigstoreMissing}
+          disabled={loading || !capsuleId.trim() || blocked}
           className={clsx(
             'text-xs font-mono px-4 py-1.5 rounded border transition-colors shrink-0',
-            loading || !capsuleId.trim() || sigstoreMissing
+            loading || !capsuleId.trim() || blocked
               ? 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-not-allowed'
               : 'border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-accent-fg)]',
           )}
@@ -114,6 +118,7 @@ export default function SigstoreSignPanel({ runIds }: { runIds: string[] }) {
           {loading ? 'signing… (~10s)' : 'Sign with Sigstore'}
         </button>
       </div>
+      <ActionGateNote availability={gate} />
 
       {/* CLI reference */}
       <div className="relative rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2">

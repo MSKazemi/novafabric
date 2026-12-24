@@ -11,6 +11,8 @@ import { useMutation } from '../../../lib/useMutation';
 import { useUrlState } from '../../../lib/useUrlState';
 import TabShell from './TabShell';
 import ActionButton from '../../ui/ActionButton';
+import ActionGateNote, { ActionGateNotes, useActionAvailability } from '../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 import LoadError from '../../ui/LoadError';
 import CopyButton from '../../ui/CopyButton';
 import DataTable, { type Column } from '../../ui/DataTable';
@@ -95,6 +97,9 @@ export default function StorageTab() {
   const rebuild = useMutation(() => api.rebuildMetadataDb(), {
     successMessage: (r) => `Rebuilt — ${r.capsules_found ?? 0} capsules`,
   });
+  const upgradeGate = useActionAvailability(FEATURE_CAPABILITY.dbUpgrade);
+  const rebuildGate = useActionAvailability(FEATURE_CAPABILITY.dbRebuild);
+  const cardGate = useActionAvailability(FEATURE_CAPABILITY.systemCard);
 
   const chainCols: Column<ChainEntry>[] = [
     { key: 'hash', header: 'Hash', className: 'w-44', render: (r) => <span className="font-mono text-[10px] truncate">{r.hash}</span> },
@@ -200,13 +205,14 @@ export default function StorageTab() {
           <ActionButton
             onClick={() => systemCard.run(rid)}
             pending={systemCard.pending}
-            disabled={!rid}
+            disabled={!rid || !cardGate.enabled}
             variant="primary"
             confirm={{ title: 'Sign a system card?', body: <SystemCardEffects runId={rid} />, confirmLabel: 'Sign card' }}
           >
             Export system card
           </ActionButton>
         </div>
+        <ActionGateNote availability={cardGate} />
         {signed?.ok && signed.public_key_pem && (
           <SignedCardFiles runId={signed.run_id} sealed={signed.sealed} publicKey={signed.public_key_pem} />
         )}
@@ -223,6 +229,7 @@ export default function StorageTab() {
           <ActionButton
             onClick={() => dbUpgrade.run()}
             pending={dbUpgrade.pending}
+            disabled={!upgradeGate.enabled}
             variant="danger"
             confirm={{ title: 'Run DB migration?', body: 'Applies alembic migrations to the active metadata backend.', confirmLabel: 'Upgrade', tone: 'danger' }}
           >
@@ -231,6 +238,7 @@ export default function StorageTab() {
           <ActionButton
             onClick={() => rebuild.run()}
             pending={rebuild.pending}
+            disabled={!rebuildGate.enabled}
             variant="danger"
             confirm={{ title: 'Rebuild metadata DB?', body: 'Replays the manifest chain log to reconstruct the metadata DB. Global scope; can take minutes.', confirmLabel: 'Rebuild', tone: 'danger' }}
           >
@@ -242,6 +250,7 @@ export default function StorageTab() {
             </span>
           )}
         </div>
+        <ActionGateNotes gates={[upgradeGate, rebuildGate]} />
       </section>
     </TabShell>
   );

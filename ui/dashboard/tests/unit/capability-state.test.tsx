@@ -102,8 +102,8 @@ beforeEach(() => {
 });
 
 describe('the state vocabulary', () => {
-  it('is exactly supported / unsupported / not-configured / denied / unknown / stale', () => {
-    expect([...CAPABILITY_STATUSES]).toEqual(['supported', 'unsupported', 'not-configured', 'denied', 'unknown', 'stale']);
+  it('is exactly supported / unsupported / not-configured / not-permitted / denied / unknown / stale', () => {
+    expect([...CAPABILITY_STATUSES]).toEqual(['supported', 'unsupported', 'not-configured', 'not-permitted', 'denied', 'unknown', 'stale']);
   });
 
   it('maps every route-capability state, and a refusal wins', () => {

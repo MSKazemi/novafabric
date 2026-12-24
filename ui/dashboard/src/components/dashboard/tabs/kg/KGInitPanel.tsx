@@ -3,9 +3,12 @@
 import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
+import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 export default function KGInitPanel({ onDone }: { onDone: () => void }) {
   const [loading, setLoading] = useState(false);
+  const gate = useActionAvailability(FEATURE_CAPABILITY.kgInit);
   const [result, setResult] = useState<{ ok: boolean; db_path?: string; note?: string; error?: string } | null>(null);
 
   const handleInit = useCallback(async () => {
@@ -33,10 +36,10 @@ export default function KGInitPanel({ onDone }: { onDone: () => void }) {
         </div>
         <button
           onClick={handleInit}
-          disabled={loading}
+          disabled={loading || !gate.enabled}
           className={clsx(
             'text-xs font-mono px-3 py-1.5 rounded border transition-colors shrink-0',
-            loading
+            loading || !gate.enabled
               ? 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-not-allowed'
               : 'border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-accent-fg)]',
           )}
@@ -44,6 +47,7 @@ export default function KGInitPanel({ onDone }: { onDone: () => void }) {
           {loading ? 'initialising…' : 'Init schema'}
         </button>
       </div>
+      <ActionGateNote availability={gate} />
 
       {result && (
         <div className={clsx(

@@ -9,8 +9,8 @@
  * surfaced as a directory of jump links, so this is a discoverability hub, not
  * a re-implementation: each link routes to the tab that owns that export.
  */
-import { useEffect, useState } from 'react';
-import { api } from '../../lib/api';
+import SuggestionsNotice from '../ui/SuggestionsNotice';
+import { useRunIdSuggestions } from '../../lib/useSuggestions';
 import type { Tab } from './Sidebar';
 import GenericExportPanel from './compliance/GenericExportPanel';
 
@@ -22,13 +22,7 @@ const JUMP_TARGETS: Array<{ tab: Tab; label: string; blurb: string }> = [
 ];
 
 export default function ExportCenter({ onNavigate }: { onNavigate: (tab: Tab) => void }) {
-  const [runIds, setRunIds] = useState<string[]>([]);
-
-  useEffect(() => {
-    api.listRuns({ limit: 200 })
-      .then((r) => setRunIds(r.runs.map((run) => run.run_id)))
-      .catch(() => {/* suggestions are optional */});
-  }, []);
+  const runs = useRunIdSuggestions(200);
 
   return (
     <div className="space-y-4">
@@ -46,7 +40,8 @@ export default function ExportCenter({ onNavigate }: { onNavigate: (tab: Tab) =>
           Server-driven catalog (<code className="font-mono">GET /api/compliance/export/kinds</code>) —
           new kinds appear automatically.
         </p>
-        <GenericExportPanel runIds={runIds} />
+        <SuggestionsNotice what="run suggestions" suggestions={runs} />
+        <GenericExportPanel runIds={runs.values} />
       </section>
 
       <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">

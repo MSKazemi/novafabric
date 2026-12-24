@@ -14,6 +14,12 @@
  *                        not mount the route. The control is disabled.
  *   - `not-configured` — left out, and the server says it depends on how
  *                        `nova serve` was started. The control is disabled.
+ *   - `not-permitted`  — the server lists the action's route among the writes
+ *                        the connected credential does not hold the scope for
+ *                        (`access` in `/api/version`). The control is disabled
+ *                        and names the scope. Only the server's own words lead
+ *                        here; a server that does not send `access` is `unknown`
+ *                        on this point and the control stays enabled.
  *   - `denied`         — the server refused the action itself (HTTP 401/403).
  *                        Shown as a refusal, never as "not found". The control
  *                        stays enabled: the server decides each request.
@@ -33,15 +39,17 @@
  * Server authorization stays authoritative: a `supported` action can still be
  * refused, and the UI reports success only from the server's own answer.
  */
-import { unavailableProps, type CapabilityState, type GatedFeature } from './featureGate';
+import { unavailableProps, type CapabilityState, type GatedFeature, type RouteRefusal } from './featureGate';
 
-export const CAPABILITY_STATUSES = ['supported', 'unsupported', 'not-configured', 'denied', 'unknown', 'stale'] as const;
+export const CAPABILITY_STATUSES = [
+  'supported', 'unsupported', 'not-configured', 'not-permitted', 'denied', 'unknown', 'stale',
+] as const;
 export type CapabilityStatus = (typeof CAPABILITY_STATUSES)[number];
 
 /** What a control for one action should do and say. */
 export interface ActionAvailability {
   status: CapabilityStatus;
-  /** False only for `unsupported` and `not-configured` (never for `stale`). */
+  /** False only for `unsupported`, `not-configured` and `not-permitted` (never for `stale`). */
   enabled: boolean;
   /** Why the action is unavailable or was refused, in words; null otherwise. */
   reason: string | null;
@@ -88,15 +96,22 @@ function deniedReason(refusal: 401 | 403): string {
     : 'the server refused this action for the connected credential (HTTP 403): it needs a wider scope. Ask an operator who holds that scope.';
 }
 
+function notPermittedReason(feature: GatedFeature, r: RouteRefusal): string {
+  return `${feature.feature ?? 'this action'} needs the "${r.required}" scope; the connected credential holds "${r.held}". Connect with a credential that holds it.`;
+}
+
 /**
  * Pure: what the control for `feature` does, given the route-capability state
  * and — after the server answered the action — its refusal status (401/403).
+ * `notPermitted` is what the server said about this credential up front; it
+ * only counts for a route that is served, and a stale answer does not disable.
  */
 export function actionAvailability(
   feature: GatedFeature,
   gate: CapabilityState,
   refusal: unknown = null,
   stale = false,
+  notPermitted: RouteRefusal | null = null,
 ): ActionAvailability {
   const refused = refusalStatus(refusal);
   const status = capabilityStatus(gate, refused, stale);
@@ -117,6 +132,15 @@ export function actionAvailability(
   if (gate.state === 'not-enabled' || gate.state === 'not-served') {
     const unavailable = unavailableProps(feature, gate);
     return { status, enabled: false, reason: unavailable.reason, cli, unavailable };
+  }
+  if (notPermitted) {
+    return {
+      status: 'not-permitted',
+      enabled: false,
+      reason: notPermittedReason(feature, notPermitted),
+      cli,
+      unavailable: null,
+    };
   }
   return { status, enabled: true, reason: null, cli, unavailable: null };
 }

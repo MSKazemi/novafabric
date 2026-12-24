@@ -10,12 +10,15 @@ import { relativeTime } from '../../../../lib/time';
 import ConfirmDialog from '../../ConfirmDialog';
 import { validTargetsFor } from './lifecycle';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { LoadFailedNotice } from '../../../ui/SuggestionsNotice';
 
 export function RegisterDialog({
   open,
   yaml,
   setYaml,
   suggestions,
+  suggestionsError = null,
+  onRetrySuggestions = () => {},
   busy,
   onConfirm,
   onCancel,
@@ -24,6 +27,9 @@ export function RegisterDialog({
   yaml: string;
   setYaml: (v: string) => void;
   suggestions: RegistrationSuggestion[];
+  /** A failed read of the suggestions: not the same as "none detected". */
+  suggestionsError?: string | null;
+  onRetrySuggestions?: () => void;
   busy: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -37,6 +43,12 @@ export function RegisterDialog({
       size="lg"
       details={
         <div className="space-y-3">
+          <LoadFailedNotice
+            what="suggestions from recent runs"
+            effect="Whether any asset was detected is unknown; you can still paste a spec."
+            error={suggestionsError}
+            onRetry={onRetrySuggestions}
+          />
           {suggestions.length > 0 && (
             <div>
               <p className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] mb-1.5">

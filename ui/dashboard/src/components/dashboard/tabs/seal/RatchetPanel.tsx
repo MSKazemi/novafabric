@@ -5,6 +5,8 @@ import { api } from '../../../../lib/api';
 import ActionButton from '../../../ui/ActionButton';
 import { useMutation } from '../../../../lib/useMutation';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { ActionGateNotes, useActionAvailability } from '../../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 /** Forward-secure per-node signing key ratchet (ADR-0089). */
 export default function RatchetPanel() {
@@ -22,6 +24,8 @@ export default function RatchetPanel() {
   const rotate = useMutation((id: string) => api.ratchetRotate(id), {
     successMessage: 'Rotated to next epoch', onSuccess: (r) => setState(r.state ?? null),
   });
+  const initGate = useActionAvailability(FEATURE_CAPABILITY.ratchetInit);
+  const rotateGate = useActionAvailability(FEATURE_CAPABILITY.ratchetRotate);
 
   const id = nodeId.trim();
   return (
@@ -34,17 +38,18 @@ export default function RatchetPanel() {
           <input value={nodeId} onChange={(e) => setNodeId(e.target.value)} placeholder="node-a" className={`${FIELD_EDGE} w-48 px-2 py-1 text-xs font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`} />
         </label>
         <ActionButton onClick={() => status.run(id)} pending={status.pending} disabled={!id}>Status</ActionButton>
-        <ActionButton onClick={() => init.run(id)} pending={init.pending} disabled={!id} variant="primary">Init epoch 0</ActionButton>
+        <ActionButton onClick={() => init.run(id)} pending={init.pending} disabled={!id || !initGate.enabled} variant="primary">Init epoch 0</ActionButton>
         <ActionButton
           onClick={() => rotate.run(id)}
           pending={rotate.pending}
-          disabled={!id}
+          disabled={!id || !rotateGate.enabled}
           variant="danger"
           confirm={{ title: 'Rotate signing epoch?', body: 'Advances to the next epoch and erases the previous chain key (irreversible).', confirmLabel: 'Rotate', tone: 'danger' }}
         >
           Rotate
         </ActionButton>
       </div>
+      <ActionGateNotes gates={[initGate, rotateGate]} />
       {state && (
         <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-3 text-xs font-mono space-y-1">
           <div>node: {String(state.node_id ?? '—')}</div>

@@ -133,7 +133,7 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 describe('stale (283.3)', () => {
   it('is part of the vocabulary', () => {
-    expect([...CAPABILITY_STATUSES]).toEqual(['supported', 'unsupported', 'not-configured', 'denied', 'unknown', 'stale']);
+    expect([...CAPABILITY_STATUSES]).toEqual(['supported', 'unsupported', 'not-configured', 'not-permitted', 'denied', 'unknown', 'stale']);
   });
 
   it('a stale answer is `stale` whatever it said; a refusal still wins', () => {
