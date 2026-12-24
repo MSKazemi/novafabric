@@ -7832,6 +7832,11 @@ The Art. 50 transparency duties are separate and kept 2 August 2026.
 
 **works today** — implemented in v0.33.0.
 
+A run whose capture stopped part way (`metadata.capture_incomplete`) is listed with the status it
+had reached and a `capture_incomplete` field saying that it did not finish; `--pretty` and
+`--output` also print a notice, and the HTTP endpoint counts it in `incomplete_records`. A capsule
+directory with record streams and no `capsule.yaml` is not listed.
+
 ```bash
 nova euaiact export --from 2026-01-01 --to 2026-06-30 --output euaiact-report.json
 NOVA_EUAIACT_HIGH_RISK=true nova euaiact export --from 2026-01-01
