@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -38,7 +39,7 @@ func parseRunAs(s string) (identity, error) {
 	for i, field := range strings.Split(uid+","+gids, ",") {
 		// The highest number means "leave it as it is" to the kernel.
 		n, err := strconv.ParseUint(field, 10, 32)
-		if err != nil || n == 1<<32-1 {
+		if err != nil || n == 1<<32-1 || n > math.MaxInt { // int has 32 bits in some builds
 			return identity{}, bad
 		}
 		if i == 0 {
