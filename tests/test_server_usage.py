@@ -19,6 +19,7 @@ Contract: the private usage-metering-v0 spec
 from __future__ import annotations
 
 import io
+import random
 import sqlite3
 import zipfile
 from datetime import datetime, timezone
@@ -283,6 +284,25 @@ class TestLedgerStore:
         assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 0
         assert self._delete(db_path, "r-old", _dt(2026, 9)) is None
 
+    def test_replay_that_prunes_its_own_ledger_row_is_not_counted_again(
+        self, db_path: Path
+    ) -> None:
+        self._upload(db_path, "r-old", 100, _dt(2026, 1))
+        assert self._upload(db_path, "r-old", 100, _dt(2026, 6)) == 0  # first write of June
+        for totals in (usage.all_time_totals, usage.lifetime_totals):
+            assert totals(db_path=db_path)["default"] == {METRIC_CAPSULES: 1, METRIC_BYTES: 100}
+        self._delete(db_path, "r-old", _dt(2026, 6))
+        assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 0
+
+    def test_re_upload_that_prunes_the_deleted_lifetime_is_counted(self, db_path: Path) -> None:
+        self._upload(db_path, "r-old", 100, _dt(2026, 1))
+        self._delete(db_path, "r-old", _dt(2026, 2))
+        assert self._upload(db_path, "r-old", 40, _dt(2026, 9)) == 2  # prunes both rows first
+        assert self._upload(db_path, "r-old", 40, _dt(2027, 3)) == 0  # its replay, pruned too
+        assert usage.all_time_totals(db_path=db_path)["default"] == {
+            METRIC_CAPSULES: 1, METRIC_BYTES: 40,
+        }
+
     def test_old_capsule_deleted_and_re_uploaded_is_metered_again(self, db_path: Path) -> None:
         self._upload(db_path, "r-old", 100, _dt(2026, 1))
         self._upload(db_path, "r-new", 7, _dt(2026, 6))
@@ -311,6 +331,54 @@ class TestLedgerStore:
         self._delete(db_path, "r-kept", _dt(2028, 6))
         assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 5
         assert usage.lifetime_totals(db_path=db_path)["default"][METRIC_BYTES] == 5
+
+    def test_prompt_delete_and_its_upload_leave_the_window_together(self, db_path: Path) -> None:
+        # The delete is metered while both ledger rows exist; the upload's rollup goes first.
+        self._upload(db_path, "r-old", 100, _dt(2024, 1))
+        self._delete(db_path, "r-old", _dt(2024, 4))
+        for month in range(1, 7):  # January 2024 leaves in February, April in May
+            self._upload(db_path, "r-kept", 7, _dt(2026, month))
+            assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 7
+            assert usage.lifetime_totals(db_path=db_path)["default"][METRIC_BYTES] == 7
+
+    @pytest.mark.parametrize(("rollup", "ledger"), [(24, 3), (4, 2), (1, 1), (2, 6)])
+    def test_quota_figure_is_what_the_window_holds_in_any_order(
+        self, db_path: Path, rollup: int, ledger: int
+    ) -> None:
+        rng = random.Random(rollup * 100 + ledger)
+        keep = {"rollup_retention_months": rollup, "ledger_retention_months": ledger}
+        stored: dict[str, tuple[int, int]] = {}  # run_id -> (bytes, month of the upload)
+        frozen: dict[str, int] = {}
+        month = 2026 * 12
+        for step in range(150):
+            month += rng.choice((0, 0, 0, 1, 1, 2, rollup))
+            when, run_id = _dt(month // 12, month % 12 + 1), f"r-{rng.randrange(4)}"
+            if run_id in stored and rng.random() < 0.6:
+                assert usage.record_capsule_delete(
+                    run_id=run_id, actor="t", db_path=db_path, now=when, **keep
+                )
+                del stored[run_id]
+            else:  # an upload, or the replay of one
+                size = stored[run_id][0] if run_id in stored else rng.randrange(1, 100)
+                assert usage.record_capsule_upload(
+                    run_id=run_id, size_bytes=size, attribution=_ATT, actor="t",
+                    db_path=db_path, now=when, **keep,
+                ) == (0 if run_id in stored else 2)
+                stored.setdefault(run_id, (size, month))
+            window = [size for size, uploaded in stored.values() if uploaded >= month - rollup]
+            totals = usage.all_time_totals(db_path=db_path).get("default", {})
+            assert totals.get(METRIC_CAPSULES, 0) == len(window), step
+            assert totals.get(METRIC_BYTES, 0) == sum(window), step
+            lifetime = usage.lifetime_totals(db_path=db_path)["default"]
+            assert lifetime[METRIC_BYTES] == sum(size for size, _ in stored.values()), step
+            conn = usage.open_usage_db(db_path)
+            try:
+                for period, total in conn.execute(
+                    "SELECT period, total FROM usage_rollups WHERE metric = ?", (METRIC_BYTES,)
+                ):
+                    assert frozen.setdefault(period, total) == total, step
+            finally:
+                conn.close()
 
     def test_kept_uploads_hold_no_actor_and_leave_with_the_window(self, db_path: Path) -> None:
         self._upload(db_path, "r-old", 100, _dt(2024, 1))

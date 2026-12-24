@@ -102,6 +102,27 @@ def test_a_plain_parameter_stays_in_the_key(name: str) -> None:
     assert _digest(f"{name}=one") != _digest(f"{name}=two")
 
 
+@pytest.mark.parametrize("name", [
+    "page[token]", "page%5Btoken%5D", "Page[Token]", "page[token][]", "filter[page][token]",
+    "next_page[token]", "pagination[token]", "paging[token]", "next[token]", "prev[token]",
+    "previous[token]", "cursor[token]", "continuation[token]", "page[cursor]",
+    "page[next_token]", "page_token", "next_token", "continuation_token", "cursor",
+])
+def test_a_pagination_cursor_stays_in_the_key(name: str) -> None:
+    assert _digest(f"{name}=one") != _digest(f"{name}=two")
+    one, two = (
+        request_key("POST", f"{URL}?{name}={v}", b"", version=1)["digest"] for v in ("one", "two")
+    )
+    assert one != two  # as in version 1
+
+
+def test_strict_replay_refuses_another_page(tmp_path: Path) -> None:
+    records = [_record("m1", "page[token]=first", "page 1")]
+    assert _replay(records, [("page[token]=first", {"q": 1})], tmp_path / "a") == ["page 1"]
+    with pytest.raises(ReplayDivergenceError):
+        _replay(records, [("page[token]=second", {"q": 1})], tmp_path / "b")
+
+
 def test_the_top_level_key_parameter_stays_out_as_before() -> None:
     assert _digest("key=one") == _digest("key=two")
 
