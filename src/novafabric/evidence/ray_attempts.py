@@ -103,6 +103,7 @@ class RayAttemptReport(BaseModel):
     missing_logical_ids: list[str]
     #: Parents named by a usable or an unfinished attempt that have no usable capsule here.
     missing_parent_run_ids: list[str]
+    #: Named by a usable or an unfinished attempt, and not expected.
     unexpected_logical_ids: list[str]
     conflicts: list[RayConflict]
     rejected: list[RayRejected]
@@ -154,7 +155,8 @@ def aggregate_ray_attempts(
     unexpected: list[str] = []
     if expected is not None:
         missing = sorted(expected - operations.keys())
-        unexpected = sorted(operations.keys() - expected)
+        named = operations.keys() | {r.logical_id for r in rejected if r.logical_id is not None}
+        unexpected = sorted(named - expected)
     completeness: Completeness = "unknown" if expected is None else "complete"
     if missing or missing_parents or conflicts or rejected:
         completeness = "partial"
