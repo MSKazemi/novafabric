@@ -42,8 +42,13 @@ HOST = "127.0.0.1:4321"
 BEARER = {"host": HOST, "authorization": f"Bearer {TOKEN}"}
 VIEWER_BEARER = {"host": HOST, "authorization": f"Bearer {VIEWER}"}
 RECHECK_ENV = "NOVA_SERVE_STREAM_RECHECK_SECONDS"
-#: How long a test waits for a stream to end before calling it still open.
+#: How long a test waits for a stream to end before calling it still open. Well under the
+#: 15 s default interval, so an app that ignores the interval a test sets fails.
 WAIT_S = 3.0
+#: How long a test waits for a response to begin. No test is about how fast that is, and
+#: the first request on a new app prepares its routes on the event loop (FastAPI does it
+#: lazily), which alone has outlasted WAIT_S on a loaded machine. Only stops a hang.
+START_S = 60.0
 
 SSE_STREAMS = ["/api/runs/stream", "/metrics/stream"]
 STREAM_NAMES = {"/api/runs/stream": "runs", "/metrics/stream": "metrics"}
@@ -142,7 +147,7 @@ class Stream:
             self.body += message.get("body", b"")
 
     async def started(self) -> int:
-        await asyncio.wait_for(self._started.wait(), WAIT_S)
+        await asyncio.wait_for(self._started.wait(), START_S)
         return self.status
 
     async def ends_within(self, seconds: float) -> bool:
@@ -181,6 +186,58 @@ def test_an_open_stream_ends_after_its_token_is_revoked(build: Any, path: str) -
             assert await stream.ends_within(WAIT_S), f"{path} is still open after revocation"
         finally:
             await stream.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("path", SSE_STREAMS)
+def test_a_revocation_while_a_stream_is_opening_is_not_missed(build: Any, path: str) -> None:
+    """The token passed admission and is revoked before the stream's body starts, so
+    no wake-up can reach the stream: it must not wait for the interval, or send."""
+    built = build("30")
+    auth = built.app.state.stream_auth
+    make_stream = auth.event_stream
+
+    def revoke_after_admission(*args: Any, **kwargs: Any) -> Any:
+        assert token_store.revoke(_viewer_fp())
+        auth.token_revoked()
+        return make_stream(*args, **kwargs)
+
+    auth.event_stream = revoke_after_admission
+
+    async def scenario() -> None:
+        stream = Stream(built.app, path, headers=VIEWER_BEARER)
+        try:
+            assert await stream.started() == 200
+            assert await stream.ends_within(WAIT_S), f"{path} is still open after revocation"
+            assert stream.body == b"", "data reached a revoked token"
+        finally:
+            await stream.close()
+
+    asyncio.run(scenario())
+    # A body that never ran cannot unsubscribe itself: the response has to.
+    assert all(not bus._queues for bus in built.buses)
+
+
+def test_a_revocation_before_a_socket_is_watched_still_closes_it(build: Any) -> None:
+    """The same gap for a WebSocket: revoked between ``open`` and ``watch_socket``."""
+    auth = build("30").app.state.stream_auth
+    credential = auth.open("/api/tv5/ws", token=VIEWER, ticket=None)
+    assert token_store.revoke(_viewer_fp())
+    auth.token_revoked()
+
+    async def scenario() -> None:
+        closed: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+
+        class Socket:
+            async def close(self, code: int) -> None:
+                closed.set_result(code)
+
+        stop = auth.watch_socket(Socket(), credential)
+        try:
+            assert await asyncio.wait_for(closed, WAIT_S) == 4401
+        finally:
+            stop()
 
     asyncio.run(scenario())
 

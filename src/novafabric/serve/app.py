@@ -2906,6 +2906,11 @@ def create_app(
         q = _run_bus.subscribe()
         full = credential.full_paths()
 
+        def done() -> None:
+            # Here too: a stream ended before its body started runs no ``finally``.
+            _run_bus.unsubscribe(q)
+            release()
+
         async def event_generator() -> AsyncGenerator[str, None]:
             # Send initial heartbeat comment so the browser knows the connection is live
             yield ": connected\n\n"
@@ -2933,7 +2938,7 @@ def create_app(
         return _stream_auth.event_stream(
             event_generator(),
             credential,
-            release,
+            done,
             headers={
                 "Cache-Control": "no-cache",
                 "X-Accel-Buffering": "no",
