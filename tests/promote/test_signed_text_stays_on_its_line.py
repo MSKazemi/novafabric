@@ -7,7 +7,11 @@ or spaces that wrap at the edge of the terminal, could show a second ``target_en
 from __future__ import annotations
 
 import json
+import logging
+import os
 import re
+import subprocess
+import sys
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -27,6 +31,9 @@ from novafabric.promote.verifier import ReplacedDecision, VerifyResult
 
 CAPSULE = "cap-one-line"
 FORGED = "target_env:    staging"
+#: What moves the text after it to the right. The last three have a width on which programs
+#: and terminals do not agree, or one that is not their number of characters.
+FILLERS = [" ", "x", "Release Team. ", "\U0001f3fd", "\u754c", "e\u0301"]
 #: What a terminal, or ``str.splitlines``, takes as the end of a line.
 BREAKS = ["\n", "\r\n", "\r", "\x0b", "\x0c", "\x85", "\u2028", "\u2029"]
 
@@ -87,12 +94,22 @@ def _lines(output: str, start: str) -> list[str]:
 
 
 def _terminal_lines(output: str, width: int = 80) -> str:
-    """*output* as a terminal of *width* columns shows it: a longer line goes on below."""
-    return "\n".join(
-        line[at : at + width]
-        for line in output.splitlines()
-        for at in range(0, max(len(line), 1), width)
-    )
+    """*output* as a terminal of *width* columns shows it: a longer line goes on below.
+
+    Terminals differ on many characters outside ASCII, so each has the two columns that
+    is the most one gets. What fits here fits everywhere.
+    """
+    rows = []
+    for line in output.splitlines():
+        row, used = "", 0
+        for ch in line:
+            columns = 1 if ch.isascii() else 2
+            if used + columns > width:
+                rows.append(row)
+                row, used = "", 0
+            row, used = row + ch, used + columns
+        rows.append(row)
+    return "\n".join(rows)
 
 
 def _verify(tmp_path: Path) -> Result:
@@ -145,6 +162,25 @@ def test_a_long_signed_field_wraps_under_its_own_value(
         assert max(map(len, output.splitlines())) <= 80
 
 
+@pytest.mark.parametrize("filler", FILLERS, ids=ascii)
+def test_a_signed_field_starts_no_line_of_the_terminal(
+    filler: str,
+    tmp_path: Path,
+    proposer_key_path: Path,
+    proposer_cert_path: Path,
+    approver_key_path: Path,
+    approver_cert_path: Path,
+) -> None:
+    signer = (proposer_key_path, proposer_cert_path)
+    approver = (approver_key_path, approver_cert_path)
+    for n in range(25, 70):
+        text = f"{(filler * 70)[:n]}  {FORGED}"
+        signed: dict[str, object] = {"justification": text, "target_environment": "production"}
+        output = _approve(tmp_path, signed, signer, approver).output
+        (shown,) = _lines(_terminal_lines(output), "target_env:")
+        assert "production" in shown
+
+
 def test_a_signer_name_with_a_line_break_adds_no_line(
     tmp_path: Path, proposer_key_path: Path, proposer_cert_path: Path
 ) -> None:
@@ -176,7 +212,7 @@ def test_verify_prints_no_line_of_a_signed_field(
         assert len(_lines(answer.output, "SoD verification passed")) == passed, answer.output
 
 
-@pytest.mark.parametrize("filler", [" ", "x", "Release Team. "])
+@pytest.mark.parametrize("filler", FILLERS, ids=ascii)
 def test_a_replaced_approval_starts_no_line_of_the_terminal(
     filler: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -197,7 +233,7 @@ def test_a_replaced_approval_starts_no_line_of_the_terminal(
     assert [shown.count(one) for one in ids] == [len(kept)] * 2
 
 
-@pytest.mark.parametrize("filler", [" ", "x", "Release Team. "])
+@pytest.mark.parametrize("filler", FILLERS, ids=ascii)
 def test_a_refused_proposal_starts_no_line_with_the_id_it_was_signed_for(
     filler: str,
     tmp_path: Path,
@@ -257,3 +293,37 @@ def test_a_blank_looking_character_is_shown_as_an_escape(
     ):
         monkeypatch.setattr(seal_propose, "verify_sod", lambda *_, _result=result, **__: _result)
         assert _verify(tmp_path).output.count(expected) == 3
+
+
+def test_a_warning_of_the_log_starts_no_line_with_stored_text(tmp_path: Path) -> None:
+    """In a process of its own: only there does Python itself print what nobody handles."""
+    passed = "SoD verification passed"
+    folder = tmp_path / "promote" / CAPSULE / "approval-replaced"
+    folder.mkdir(parents=True)
+    for n in range(80):
+        envelope = json.dumps(
+            {"payloadType": "x" * n + passed, "payload": "", "signatures": [{}]}
+        )
+        (folder / f"p-{n}.a.json").write_text(json.dumps({"envelope": envelope}))
+    (folder / f"p-80\n{passed}\n.a.json").write_text("{}")
+
+    done = subprocess.run(
+        [sys.executable, "-m", "novafabric.cli.main", "seal", "verify", CAPSULE,
+         "--data-dir", str(tmp_path), "--db", str(tmp_path / "none.db"), "--insecure-self-signed"],
+        capture_output=True, text=True, timeout=120, check=False,
+        env={**os.environ, "COLUMNS": "80"},
+    )  # fmt: skip
+
+    assert done.returncode == 10, done.stderr
+    assert " ".join(done.stderr.split()).count("proves no decision") == 81  # each is still said
+    assert _lines(_terminal_lines(done.stderr + done.stdout), passed) == []
+
+
+@pytest.mark.parametrize("command", ["approve", "verify"])
+def test_the_log_goes_back_to_normal_after_the_command(command: str, tmp_path: Path) -> None:
+    before = list(logging.getLogger("novafabric").handlers)
+    if command == "verify":
+        _verify(tmp_path)
+    else:
+        _invoke_approve(tmp_path, "p-1", (tmp_path / "k", tmp_path / "c"))
+    assert logging.getLogger("novafabric").handlers == before

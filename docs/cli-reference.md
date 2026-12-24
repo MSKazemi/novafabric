@@ -8978,8 +8978,9 @@ Options:
 
 Each signed field is shown on its own line, whatever was signed: a line break and other characters
 that show nothing or look like a blank are spelled as escapes (`\n`, `\u2028`, `\xa0`), and a long field
-wraps under its own value. Ordinary spaces are shown as they are.
-`nova seal verify` spells them the same way.
+wraps under its own value. Ordinary spaces are shown as they are. A character outside ASCII counts as two
+columns, so a long text in another script may wrap before the edge of the terminal.
+`nova seal verify` does the same. Both commands print a warning of the log on stderr as `Warning: …`, wrapped so too.
 
 If the operator types anything other than `y` at the prompt → exits 0 with "Promotion approval cancelled." No bundle is written.
 
