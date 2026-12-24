@@ -1,7 +1,7 @@
 # Release verdict — design proposal for issue #219
 
-> **Status: the check evidence rules are the release gate (experimental: no tag run has executed
-> them yet); the full verdict is report-only.** The gate requires every mandatory check
+> **Status: the check evidence rules are the release gate (experimental; tag runs have executed
+> them); the full verdict is report-only.** The gate requires every mandatory check
 > ([release-process.md](release-process.md), step 7). It does not yet block on owner
 > authorization or on promotion state: `decide_release` does, and only
 > the [dry run](#dry-run-works-today) calls it. So the requirement of #219 to fail on missing or
