@@ -22,6 +22,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric._oneline import question_text
 from novafabric._paths import default_capsule_dir
 from novafabric._safe_path import capsule_ref_path
 from novafabric.cli._key_notice import print_warning
@@ -33,7 +34,16 @@ from novafabric.registry.suggestion_engine import RegistrationSuggestion, Sugges
 #: What registering one draft did.
 Outcome = Literal["registered", "duplicate", "failed"]
 
-console = Console()
+#: A captured name may hold ``:warning:``, which must not become a sign.
+console = Console(emoji=False)
+
+
+def _shown(value: object) -> str:
+    """*value*, which a captured run may have chosen, literally and on one line.
+
+    The user reads it to decide what to register.
+    """
+    return escape(question_text(value))
 
 
 def suggest_register_cmd(
@@ -154,13 +164,13 @@ def suggest_register_cmd(
     skipped = 0
     for i, s in enumerate(suggestions, 1):
         header = (
-            f"\n[bold][{i}/{len(suggestions)}][/bold] {s.asset_type}: "
-            f"[cyan]{s.detected_name}[/cyan]  "
+            f"\n[bold][{i}/{len(suggestions)}][/bold] {_shown(s.asset_type)}: "
+            f"[cyan]{_shown(s.detected_name)}[/cyan]  "
             f"({s.call_count} calls, confidence {s.confidence:.0%})"
         )
-        console.print(header)
+        console.print(header, soft_wrap=True)
         for w in s.warnings:
-            console.print(f"  [yellow]⚠[/yellow] {w}")
+            console.print(f"  [yellow]⚠[/yellow] {_shown(w)}", soft_wrap=True)
         choice = typer.prompt(
             "  Register? [y/n/e(dit)/s(kip)]",
             default="n",
@@ -169,7 +179,7 @@ def suggest_register_cmd(
             outcomes[_register_suggestion(s, draft_dir, db_path, shared)] += 1
         elif choice in ("e", "edit"):
             draft_path = _write_single_draft(s, draft_dir, shared)
-            console.print(f"  Draft written to: {draft_path}")
+            console.print(f"  Draft written to: {_shown(draft_path)}", soft_wrap=True)
             _open_editor(draft_path)
             if typer.confirm("  Register from edited spec?", default=True):
                 outcomes[_register_from_file(draft_path, db_path)] += 1
@@ -202,9 +212,9 @@ def _print_summary_table(suggestions: list[RegistrationSuggestion]) -> None:
     table.add_column("Confidence", justify="right")
     for s in suggestions:
         table.add_row(
-            s.asset_type,
-            s.detected_name,
-            s.detected_version,
+            _shown(s.asset_type),
+            _shown(s.detected_name),
+            _shown(s.detected_version),
             str(s.call_count),
             f"{s.confidence:.0%}",
         )
@@ -218,8 +228,10 @@ def _write_drafts(
     shared = _shared_names(suggestions)
     for s in suggestions:
         path = _write_single_draft(s, output_dir, shared)
-        console.print(f"  Draft: {path}")
-    console.print(f"\n{len(suggestions)} draft(s) written to {output_dir}/")
+        console.print(f"  Draft: {_shown(path)}", soft_wrap=True)
+    console.print(
+        f"\n{len(suggestions)} draft(s) written to {_shown(output_dir)}/", soft_wrap=True
+    )
     console.print("Edit them, then run: nova register <file>")
 
 
@@ -256,8 +268,9 @@ def _write_unless_edited(path: Path, body: bytes) -> None:
         first, _, rest = current.partition(b"\n")
         if current != body and first != _digest_line(rest):
             console.print(
-                f"  [yellow]Kept your draft[/yellow] {escape(str(path))} "
-                "(delete it to generate it again)"
+                f"  [yellow]Kept your draft[/yellow] {_shown(path)} "
+                "(delete it to generate it again)",
+                soft_wrap=True,
             )
             return
     path.write_bytes(_digest_line(body) + b"\n" + body)
@@ -291,19 +304,26 @@ def _register_from_file(spec_path: Path, db_path: Path | None) -> Outcome:
         spec = validate_spec(spec_path)
         register_asset(spec, spec_path=spec_path, db_path=db_path, warn=print_warning)
     except SpecValidationError as exc:
-        console.print(f"  [red]Validation error:[/red] {escape(str(exc))}")
+        # A YAML error takes several lines and names the draft, which is named after the
+        # captured asset. The next question follows it.
+        problem = str(exc).replace(spec_path.name, question_text(spec_path.name))
+        console.print(
+            f"  [red]Validation error:[/red] {_shown(' '.join(problem.split()))}", soft_wrap=True
+        )
         return "failed"
     except VersionReuseError as exc:
         # A subclass of DuplicateAssetError, but nothing is registered: a refusal.
-        console.print(f"  [red]Refused:[/red] {escape(str(exc))}")
+        console.print(f"  [red]Refused:[/red] {_shown(exc)}", soft_wrap=True)
         return "failed"
     except DuplicateAssetError:
         console.print("  [yellow]Already registered[/yellow] (skipped)")
         return "duplicate"
     except Exception as exc:
-        console.print(f"  [red]Error:[/red] {escape(str(exc))}")
+        console.print(f"  [red]Error:[/red] {_shown(exc)}", soft_wrap=True)
         return "failed"
-    console.print(f"  [green]✓[/green] Registered {spec.name}@{spec.version}")
+    console.print(
+        f"  [green]✓[/green] Registered {_shown(f'{spec.name}@{spec.version}')}", soft_wrap=True
+    )
     return "registered"
 
 
@@ -316,4 +336,7 @@ def _open_editor(path: Path) -> None:
         command = [editor] if shutil.which(editor) else shlex.split(editor) or [editor]
         subprocess.run([*command, str(path)], check=False)
     except (FileNotFoundError, ValueError):
-        console.print(f"  [dim]Editor '{editor}' not found — edit {path} manually.[/dim]")
+        console.print(
+            f"  [dim]Editor '{_shown(editor)}' not found — edit {_shown(path)} manually.[/dim]",
+            soft_wrap=True,
+        )

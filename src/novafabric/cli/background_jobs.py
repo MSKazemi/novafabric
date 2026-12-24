@@ -34,6 +34,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric._oneline import question_text
 from novafabric.cli._markup import safe as escape
 from novafabric.jobs.models import Job, JobState
 from novafabric.jobs.readonly import MAX_LIST_LIMIT, JobsDbUnreadable, read_job, read_jobs
@@ -240,7 +241,8 @@ def cancel_cmd(
         return
 
     if not yes and not typer.confirm(
-        f"Cancel {job.state.value} job {job_id} ({job.kind})?", default=False, err=True
+        f"Cancel {job.state.value} job {question_text(job_id)} ({question_text(job.kind)})?",
+        default=False, err=True,
     ):
         _fail("not cancelled: the answer was no")
 

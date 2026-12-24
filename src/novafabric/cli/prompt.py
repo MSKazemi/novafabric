@@ -34,7 +34,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from novafabric._lines import split_lines
-from novafabric._oneline import hidden_characters, spell_hidden
+from novafabric._oneline import hidden_characters, question_text, spell_hidden
 from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
@@ -808,7 +808,7 @@ def prompt_promote(
 
     if force:
         confirmed = typer.prompt(
-            f"Type the prompt name '{name}' to confirm forced promotion"
+            f"Type the prompt name '{question_text(name)}' to confirm forced promotion"
         )
         if confirmed != name:
             typer.echo("Confirmation failed. Aborting.", err=True)
