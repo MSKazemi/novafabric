@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import sys
 from pathlib import Path
 from typing import Annotated, Any, Optional
 
@@ -33,6 +34,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from novafabric._lines import split_lines
+from novafabric._oneline import hidden_characters, spell_hidden
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.spec.models import AssetStatus
@@ -122,6 +124,35 @@ def _load_template(
             )
         return data
     return text
+
+
+#: Tag characters can bring more than a hundred code points; the warning stays one line.
+_MAX_CODE_POINTS_SHOWN = 8
+
+
+def _hidden_text_warning(body: PromptTemplate) -> str | None:
+    """One line about the characters in *body* that a reader cannot see; never the text."""
+    parts = [body] if isinstance(body, str) else [m["content"] for m in body]
+    found = [(part, at) for part, text in enumerate(parts) for at in hidden_characters(text)]
+    if not found:
+        return None
+    points = sorted({ord(parts[part][at]) for part, at in found})
+    shown = ", ".join(f"U+{point:04X}" for point in points[:_MAX_CODE_POINTS_SHOWN])
+    if len(points) > _MAX_CODE_POINTS_SHOWN:
+        shown += f" and {len(points) - _MAX_CODE_POINTS_SHOWN} more"
+    first, at = found[0]
+    where = f"line {parts[first].count(chr(10), 0, at) + 1}"
+    if not isinstance(body, str):
+        where += f" of message {first + 1}"
+    return (
+        f"the text holds {len(found)} invisible or direction-changing "
+        f"character{'s' if len(found) > 1 else ''} ({shown}), first on {where}; "
+        "a model reads them, a person does not see them"
+    )
+
+
+def _stdout_is_terminal() -> bool:
+    return sys.stdout.isatty()
 
 
 def _parse_config(config: str | None) -> dict[str, Any]:
@@ -246,6 +277,11 @@ def prompt_register_cmd(
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
+    # On stderr, before --json returns: the JSON on stdout stays parseable.
+    hidden = _hidden_text_warning(record["template"])
+    if hidden is not None:
+        typer.echo(f"warning: {hidden}", err=True)
+
     if json_output:
         typer.echo(json.dumps(record, indent=2, ensure_ascii=False))
         return
@@ -314,9 +350,14 @@ def prompt_get_cmd(
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
 
+    on_terminal = _stdout_is_terminal()
     if json_output:
-        typer.echo(json.dumps(record, indent=2, ensure_ascii=False))
+        text = json.dumps(record, indent=2, ensure_ascii=False)
+        typer.echo(spell_hidden(text, as_json=True) if on_terminal else text)
         return
+
+    def shown(text: str) -> str:
+        return safe(spell_hidden(text) if on_terminal else text)
 
     # Every value is the user's text: escaped, so `[tool_a]` stays visible and a
     # `[/end]` cannot raise MarkupError (review cli-b-07).
@@ -329,11 +370,11 @@ def prompt_get_cmd(
         f"[bold]ref:[/bold] {escape(frozen_ref(record))}",
         f"[bold]status:[/bold] {escape(str(record['status']))}",
         f"[bold]created_at:[/bold] {escape(str(record['created_at']))}",
-        f"[bold]commit_message:[/bold] {escape(str(record['commit_message']))}",
+        f"[bold]commit_message:[/bold] {shown(str(record['commit_message']))}",
         f"[bold]variables:[/bold] {escape(json.dumps(record['variables']))}",
-        f"[bold]config:[/bold] {escape(json.dumps(record['config'], ensure_ascii=False))}",
+        f"[bold]config:[/bold] {shown(json.dumps(record['config'], ensure_ascii=False))}",
         "[bold]template:[/bold]",
-        escape(template),
+        shown(template),
     ]
     console.print(
         Panel(

@@ -111,8 +111,8 @@ label, the `status`, and the SHA-256 of the file. The text of the skill and its 
 
 - **`match` does not mean safe.** It means the file equals the registered text. An instruction that
   was already hidden in the file when you registered it still matches, and step 3 registers one on
-  purpose. NovaFabric does not search a skill for hidden instructions: read the text before you
-  register it, in an editor that shows invisible characters.
+  purpose. `nova prompt register` warns about invisible Unicode characters, but not about comments
+  like that one, so read the source of the text before you register it.
 - Registry assets are not signed. Someone who can write your local registry can change both sides.
 - NovaFabric records the answer and does not block the run. The `if` in `agent.py` does that.
 - `nova validate` and `nova verify` do not change the capsule, but they can send an event if you have
