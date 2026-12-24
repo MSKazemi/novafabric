@@ -136,11 +136,11 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def _get_conn(db_path: Path | None) -> sqlite3.Connection:
-    from novafabric.registry.store import get_connection, get_db_path
+def _get_conn(db_path: Path | None, *, read: bool = False) -> sqlite3.Connection:
+    from novafabric.registry.store import get_connection, get_db_path, get_read_connection
 
     resolved = db_path or get_db_path()
-    conn = get_connection(resolved)
+    conn = get_read_connection(resolved) if read else get_connection(resolved)
     conn.row_factory = sqlite3.Row
     _ensure_schema(conn)
     return conn
@@ -493,7 +493,7 @@ def list_keys(
     (ADR-0199); ``None`` keeps the historical return-everything behavior.
     ``workspace`` keeps the keys of that workspace only, before the limit.
     """
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         rows = conn.execute(
             f"SELECT {_LIST_COLUMNS} FROM api_keys WHERE ? IS NULL OR workspace = ?"
@@ -512,7 +512,7 @@ def list_keys(
 
 def count_keys(*, db_path: Path | None = None) -> int:
     """Return the total number of API keys in the store (any status)."""
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         row = conn.execute("SELECT COUNT(*) FROM api_keys").fetchone()
         return int(row[0])

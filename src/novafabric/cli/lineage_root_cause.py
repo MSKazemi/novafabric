@@ -64,7 +64,7 @@ def root_cause_cmd(
       nova lineage root-cause 01HX... --depth 8 --output json
     """
     require_local_path(capsule_dir, "--capsule-dir")
-    store = LineageStore()
+    store = LineageStore(read=True)
     try:
         report = rank_root_causes(
             store, run_id, depth=depth, capsule_dir=capsule_dir

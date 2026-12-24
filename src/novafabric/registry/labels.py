@@ -48,7 +48,7 @@ from typing import Any
 
 from novafabric._sqlite_snapshot import NoWriteReader
 from novafabric.capture._ulid import new_ulid
-from novafabric.registry.store import get_connection, init_schema
+from novafabric.registry.store import get_connection, get_read_connection, init_schema
 from novafabric.spec.asset_labels import (
     RESERVED_LABEL_LATEST,
     AssetLabelMove,
@@ -126,8 +126,8 @@ def _now_not_before(previous: str | None) -> str:
     return max(now, previous) if previous else now
 
 
-def _open(db_path: Path | None) -> sqlite3.Connection:
-    conn = get_connection(db_path)
+def _open(db_path: Path | None, *, read: bool = False) -> sqlite3.Connection:
+    conn = get_read_connection(db_path) if read else get_connection(db_path)
     init_schema(conn)
     ensure_label_schema(conn)
     return conn
@@ -416,7 +416,7 @@ def get_label(
     included, may point at an ``archived`` version.
     """
     validate_label_name(label)
-    conn = _open(db_path)
+    conn = _open(db_path, read=True)
     try:
         return _label_target(conn, asset_name, label, asset_type)
     finally:
@@ -464,7 +464,7 @@ def version_status(
     asset_name: str, version: str, *, db_path: Path | None = None
 ) -> str | None:
     """The lifecycle status of a registered version; ``None`` if not registered."""
-    conn = _open(db_path)
+    conn = _open(db_path, read=True)
     try:
         row = _asset_version_row(conn, asset_name, version)
         return str(row["status"]) if row is not None else None
@@ -486,7 +486,7 @@ def list_labels(
     append-only, so a pointer outlives ``nova unregister``. ``target_status`` is
     the target's lifecycle status, ``None`` when it is not registered.
     """
-    conn = _open(db_path)
+    conn = _open(db_path, read=True)
     try:
         records: list[dict[str, Any]] = []
         latest_row = _latest_version_row(conn, asset_name, asset_type)
@@ -526,7 +526,7 @@ def label_history(
     db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     """The append-only move log (newest first), optionally for one label."""
-    conn = _open(db_path)
+    conn = _open(db_path, read=True)
     try:
         query = "SELECT * FROM asset_label_history WHERE asset_name = ?"
         params: list[str] = [asset_name]
@@ -572,7 +572,7 @@ def resolve_asset_ref(
     otherwise the selector is resolved through the label layer
     (fail-closed when neither resolves).
     """
-    conn = _open(db_path)
+    conn = _open(db_path, read=True)
     try:
         return _resolve(conn, ref)
     finally:

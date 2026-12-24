@@ -144,12 +144,15 @@ class DashboardStore:
 
 
 def default_store() -> DashboardStore:
-    """The store under ``$NOVAFABRIC_HOME/dashboards``, created on demand."""
-    root = dashboards_dir()
-    from novafabric.capsule._manifest_write import sealed_capsule_containing  # noqa: PLC0415
+    """The store under ``$NOVAFABRIC_HOME/dashboards``; the first save creates it.
 
-    if sealed_capsule_containing(root) is None:  # a save says why it cannot
-        root.mkdir(parents=True, exist_ok=True)
+    Raises:
+        OSError: the directory cannot be used (its home is a file, no permission).
+            Listing it would report that as "no dashboards".
+    """
+    root = dashboards_dir()
+    with contextlib.suppress(FileNotFoundError):
+        root.stat()
     return DashboardStore(root=root)
 
 

@@ -83,7 +83,7 @@ from novafabric.eval.scores import (
     ScoreValueType,
 )
 from novafabric.registry.signers import SignerVerificationError, load_signer_trust_list
-from novafabric.registry.store import get_connection
+from novafabric.registry.store import get_connection, get_read_connection
 from novafabric.trust.keyring import KeyNotFoundError, ensure_keypair, sign_payload
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -249,7 +249,7 @@ def create_queue(
 
 def get_queue(ref: str, db_path: Path | None = None) -> AnnotationQueue:
     """Load a queue by ``queue_id`` (ULID) or unique ``name``."""
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     try:
         _ensure_tables(conn)
         return _get_queue(conn, ref)
@@ -259,7 +259,7 @@ def get_queue(ref: str, db_path: Path | None = None) -> AnnotationQueue:
 
 def list_queues(db_path: Path | None = None) -> list[AnnotationQueue]:
     """List every queue, ordered by name."""
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     try:
         _ensure_tables(conn)
         rows = conn.execute(
@@ -272,7 +272,7 @@ def list_queues(db_path: Path | None = None) -> list[AnnotationQueue]:
 
 def queue_progress(ref: str, db_path: Path | None = None) -> dict[str, int]:
     """Item counts per state for one queue (every state present, zero-filled)."""
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     try:
         _ensure_tables(conn)
         queue = _get_queue(conn, ref)
@@ -561,7 +561,7 @@ def list_items(
     db_path: Path | None = None,
 ) -> list[QueueItem]:
     """List items (oldest first — ULIDs are time-ordered), optionally filtered."""
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     try:
         _ensure_tables(conn)
         clauses: list[str] = []
@@ -585,7 +585,7 @@ def list_items(
 
 def get_item(item_id: str, db_path: Path | None = None) -> QueueItem:
     """Load one item by its ULID."""
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     try:
         _ensure_tables(conn)
         return _get_item(conn, item_id)

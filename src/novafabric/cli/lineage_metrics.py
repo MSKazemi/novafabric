@@ -47,7 +47,7 @@ def metrics_cmd(
       nova lineage metrics --top 10 --output json
     """
     try:
-        report = compute_graph_metrics(LineageStore(), top_n=top)
+        report = compute_graph_metrics(LineageStore(read=True), top_n=top)
     except LineageGraphTooLargeError as exc:
         console.print(f"[red]x[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc

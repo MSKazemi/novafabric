@@ -143,7 +143,7 @@ def incident_list_cmd() -> None:
       nova incident list
     """
     now = datetime.now(timezone.utc)
-    with IncidentStore() as store:
+    with IncidentStore(read=True) as store:
         incidents = store.list_all()
     if not incidents:
         typer.echo("No incidents recorded.")
@@ -171,7 +171,7 @@ def incident_status_cmd(
       nova incident status inc-0123abcd4567
     """
     now = datetime.now(timezone.utc)
-    with IncidentStore() as store:
+    with IncidentStore(read=True) as store:
         try:
             incident = store.get(incident_id)
         except IncidentNotFoundError as exc:
@@ -224,7 +224,7 @@ def incident_export_cmd(
       nova incident export inc-0123abcd4567 --format nis2 --output report.json
       nova incident export inc-0123abcd4567 --format dora
     """
-    with IncidentStore() as store:
+    with IncidentStore(read=True) as store:
         try:
             incident = store.get(incident_id)
         except IncidentNotFoundError as exc:
@@ -320,7 +320,7 @@ def incident_handover_cmd(
       nova incident handover inc-0123abcd4567 --bundle evidence.zip \\
         --key ~/.novafabric/keys/signing_key.pem --output handover.json
     """
-    with IncidentStore() as store:
+    with IncidentStore(read=True) as store:
         try:
             incident = store.get(incident_id)
         except IncidentNotFoundError as exc:

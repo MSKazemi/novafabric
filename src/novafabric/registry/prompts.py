@@ -45,6 +45,7 @@ from typing import Any
 
 from novafabric.registry.store import (
     get_connection,
+    get_read_connection,
     init_schema,
     record_status_change,
     spec_digest,
@@ -433,7 +434,7 @@ def get_prompt_version(
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     """Fetch one prompt version record (latest when ``version`` is None)."""
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         rows = _prompt_version_rows(conn, prompt_id)
@@ -455,7 +456,7 @@ def list_prompt_versions(
     db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     """All versions of one prompt, ascending; optional lifecycle filter."""
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         rows = _prompt_version_rows(conn, prompt_id)
@@ -474,7 +475,7 @@ def list_prompts(
     db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     """One summary per managed prompt: latest version, status, version count."""
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         names = [

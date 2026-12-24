@@ -208,11 +208,11 @@ def close_anchors() -> None:
         _anchors.clear()
 
 
-def _get_conn(db_path: Path | None) -> sqlite3.Connection:
-    from novafabric.registry.store import get_connection, get_db_path
+def _get_conn(db_path: Path | None, *, read: bool = False) -> sqlite3.Connection:
+    from novafabric.registry.store import get_connection, get_db_path, get_read_connection
 
     resolved = db_path or get_db_path()
-    conn = get_connection(resolved)
+    conn = get_read_connection(resolved) if read else get_connection(resolved)
     conn.row_factory = sqlite3.Row
     # WAL + synchronous=NORMAL for metering commits (connection-local; other
     # registry writers keep their own durability settings). Worst case under
@@ -222,18 +222,20 @@ def _get_conn(db_path: Path | None) -> sqlite3.Connection:
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(_DDL)
     conn.commit()
-    _ensure_anchor(resolved)
+    if resolved.exists():  # a read of an absent registry must not create it
+        _ensure_anchor(resolved)
     return conn
 
 
-def open_usage_db(db_path: Path | None = None) -> sqlite3.Connection:
+def open_usage_db(db_path: Path | None = None, *, read: bool = False) -> sqlite3.Connection:
     """Open the registry DB with the usage tables ensured (``sqlite3.Row`` rows).
 
     Public entry point for the ADR-0208 P2 admin surfaces
     (``usage_reconcile``, ``usage_export``). The caller owns the connection
-    and must close it.
+    and must close it. With *read*, a registry that does not exist reads as an empty
+    one and is not created.
     """
-    return _get_conn(db_path)
+    return _get_conn(db_path, read=read)
 
 
 def _utcnow() -> datetime:
@@ -776,7 +778,7 @@ def usage_for_period(period: str, *, db_path: Path | None = None) -> list[dict[s
     denormalized from the ledger). A period with no rows returns an empty
     list, never an error (spec).
     """
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         merged: dict[str, dict[str, Any]] = {}
         for row in conn.execute(
@@ -837,7 +839,7 @@ def all_time_totals(
     delete alone would take the figure below what the window holds, and loosen
     the quota.
     """
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         totals = _all_time_totals(conn, workspace)
         for row in conn.execute(
@@ -903,7 +905,7 @@ def lifetime_totals(
     read inside a caller-owned transaction.
     """
     own = conn is None
-    c = conn if conn is not None else _get_conn(db_path)
+    c = conn if conn is not None else _get_conn(db_path, read=True)
     try:
         totals = _all_time_totals(c, workspace)
         clause = " WHERE workspace = ?" if workspace is not None else ""
@@ -973,7 +975,7 @@ def workspace_org_map(db_path: Path | None) -> dict[str, str]:
     workspace table (pre-ADR-0178 registry) yields ``{}``; callers map unknown
     slugs to ``'default'``.
     """
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         rows = conn.execute(
             "SELECT w.slug AS ws, MIN(o.slug) AS org FROM workspaces w"
@@ -1131,7 +1133,7 @@ def org_for_workspace(slug: str, db_path: Path | None) -> str:
     store error resolves to ``'default'``.
     """
     try:
-        conn = _get_conn(db_path)
+        conn = _get_conn(db_path, read=True)
         try:
             row = conn.execute(
                 "SELECT o.slug AS org FROM workspaces w"

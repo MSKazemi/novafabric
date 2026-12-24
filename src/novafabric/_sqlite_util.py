@@ -20,9 +20,12 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TypeVar
+
+from novafabric._paths import looks_like_url
 
 _T = TypeVar("_T")
 
@@ -75,6 +78,51 @@ def refuse_database_in_sealed_capsule(db_path: str | Path) -> None:
         )
 
 
+class DatabaseUnusableError(sqlite3.OperationalError):
+    """The database file cannot be opened. The message names the file.
+
+    SQLite says only "unable to open database file", which does not tell the reader
+    what to change.
+    """
+
+
+@contextmanager
+def naming_database(db_path: str | Path) -> Iterator[None]:
+    """Turn SQLite's "cannot open or write" errors into :class:`DatabaseUnusableError`."""
+    try:
+        yield
+    except sqlite3.OperationalError as exc:
+        if not is_unusable_database(exc):
+            raise
+        shown = "(a URL, not shown: it may hold a password)"
+        if not looks_like_url(db_path):
+            shown = str(db_path)
+        raise DatabaseUnusableError(
+            f"cannot use the database {shown}: {exc}. Check that its folder exists and "
+            "that you may write to it."
+        ) from exc
+
+
+def is_unusable_database(exc: sqlite3.OperationalError) -> bool:
+    """Whether *exc* says the file cannot be opened or written (not that it is busy)."""
+    text = str(exc)
+    return "unable to open database file" in text or "readonly database" in text
+
+
+def database_is_absent(db_path: Path) -> bool:
+    """Whether *db_path* does not exist, so that a read has nothing to open.
+
+    Raises:
+        OSError: it cannot be told (a file where a folder is needed, no permission).
+            Answering "absent" would report an unusable home as an empty one.
+    """
+    try:
+        db_path.stat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
 def read_database(db_path: Path, query: Callable[[sqlite3.Connection], _T]) -> _T:
     """Run *query* on *db_path*; inside a sealed capsule, without writing anything.
 
@@ -108,7 +156,8 @@ def connect_sqlite(
     to set journal mode / synchronous afterwards.
     """
     refuse_database_in_sealed_capsule(db_path)
-    conn = sqlite3.connect(str(db_path), check_same_thread=check_same_thread)
+    with naming_database(db_path):
+        conn = sqlite3.connect(str(db_path), check_same_thread=check_same_thread)
     conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
     return conn
 

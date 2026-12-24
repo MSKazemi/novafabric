@@ -82,7 +82,7 @@ def insights_cmd(
 
     try:
         report = build_insights_report(
-            LineageStore(), top_n=top, cost_db=cost_db
+            LineageStore(read=True), top_n=top, cost_db=cost_db
         )
     except LineageGraphTooLargeError as exc:
         console.print(f"[red]x[/red] {safe(exc)}")

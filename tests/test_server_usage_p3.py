@@ -574,6 +574,6 @@ class TestReadOnly:
             def close(self) -> None:
                 return None
 
-        monkeypatch.setattr(usage, "open_usage_db", lambda _db=None: _Broken())
+        monkeypatch.setattr(usage, "open_usage_db", lambda _db=None, **_kw: _Broken())
         with pytest.raises(sqlite3.OperationalError):
             usage_export.chargeback_rows("2026-08", "2026-08", db_path=db_path)

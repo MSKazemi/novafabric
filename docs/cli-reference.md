@@ -2041,11 +2041,13 @@ the optional `fidelity.recorded_call_substitution_exercised` key of `replay_resu
 
 ```
 ✓ Replay written: /home/you/.novafabric/replays/01HXBM1Y3K2NGH9V0RD9P0ZDC4  (replay_id=01HXBM1Y3K2NGH9V0RD9P0ZDC4  mode=mocked)
+  capsule seal: verified
   model calls: 2 of 2 served from the capsule, 0 unmatched
   tool calls (MCP call_tool, record.tool, ADK, Agents SDK, LangChain): 2 of 2 served, 0 live, 0 unmatched; 0 recorded on surfaces replay does not intercept
   network: 0 connect attempts from the replayed Python process — observed, not blocked; counted: IPv4/IPv6 connect() on Python sockets and datagrams sent with sendto/sendmsg (also on a direct _socket), not native code (grpcio, uvloop), Unix sockets or DNS lookups
   fidelity: faithful
-    scope: the launched Python process and the Python children that reported in, the intercepted call surfaces, IPv4/IPv6 connect() on Python sockets, and the compared outputs; not proof that nothing else ran or was contacted
+    scope: the launched Python process and the Python children that reported in, the intercepted call surfaces, IPv4/IPv6 connect() on Python sockets, and the compared outputs (files those processes opened for writing, renamed or removed); not proof that nothing else ran, was contacted or changed
+    file effects: none (the complete record lists no file effect)
 ```
 
 ---
@@ -4791,7 +4793,8 @@ evidence.zip
 ├── attestations/                       # in-toto Statement v1, DSSE-enveloped
 │   ├── run.intoto.json
 │   ├── redaction.intoto.json
-│   └── lineage.intoto.json
+│   ├── lineage.intoto.json
+│   └── bundle.intoto.json
 ├── signatures/                         # raw signature + public key per envelope
 │   ├── *.sig    (raw ed25519 signature bytes)
 │   └── *.cert   (PEM public key)
@@ -5202,12 +5205,14 @@ NovaSeal verification: 01HXAY7M5JZ8R7K4P9DPBYK2WX
     Intent: authored
   ⊘ Timestamp (RFC 3161): NOT PRESENT (no tsa_url configured, or TSA unavailable) — no trusted time
   ✓ Merkle log inclusion: OK
+    checked against the local (sealer's) Merkle log
   ✓ Manifest binding (capsule.yaml == signed payload): OK
   ✓ Evidence binding (per-file sha256): OK
   Signer identity: SELF-ASSERTED local key (identity_trust=self-asserted)
     proves the holder of this key signed; the key is not bound to any person, organisation or machine by anything you trust
 
-signature_ok=True, timestamp_ok=None, log_integrity_ok=True, log_inclusion=local-log, ca_chain_ok=False, identity_trust=self-asserted, intent=authored
+signature_ok=True, timestamp_ok=None, timestamp_trust=absent, log_integrity_ok=True, log_inclusion=local-log, sealer_log=entry-found, ca_chain_ok=False, identity_trust=self-asserted, intent=authored
+  ⊘ Completeness: UNKNOWN — a seal does not show that every event of the run was recorded
 ```
 
 `timestamp_ok=None` means **absent**, not passed: until ADR-0301 this line printed
@@ -9499,7 +9504,7 @@ nova asset diff fraud-model@1.0.0 fraud-model@2.0.0 --output-format json
 Options:
 
 - `--unified, -U INT` — lines of context in unified diff output (default: `3`)
-- `--output-format unified|json` — `unified` (default) renders a coloured unified diff (any value other than `json` does the same); `json` returns a structured payload with `added`, `removed`, `changed` field maps and an `identical` boolean
+- `--output-format unified|json` — `unified` (default) renders a coloured unified diff (any value other than `json` does the same); `json` returns a structured payload with `added`, `removed`, `changed` field maps and the `has_changes` and `identical` booleans
 
 **JSON output shape:**
 
@@ -9507,6 +9512,7 @@ Options:
 {
   "ref_a": "fraud-model@1.0.0",
   "ref_b": "fraud-model@2.0.0",
+  "has_changes": true,
   "identical": false,
   "added":   { "dotted.field": "new-value" },
   "removed": { "dotted.field": "old-value" },
@@ -10828,6 +10834,11 @@ Environment variables consumed:
 - `NOVAFABRIC_HOME` — registry DB location (registry track, sqlite)
 - `NOVAFABRIC_POSTGRES_DSN` — Postgres DSN (registry track; never printed)
 
+With `--backend sqlite` the command creates the folder of the database when it does not exist
+(before this change `--track registry` failed on a new machine with `alembic upgrade failed
+(OperationalError)`). When it cannot create the folder or write the database, it prints one line
+that names it and exits `2`.
+
 The registry-track migration trees are packaged into the wheel
 (`novafabric/migrations/registry/`), so `--track registry` works from an
 installed package, not only a source checkout.
@@ -11791,6 +11802,15 @@ failed).
 ---
 
 ## Environment variables
+
+**A home that is missing or that you cannot write (works today).** `NOVAFABRIC_HOME` is created by
+the first command that stores something in it. A command that only reads, such as `nova list`,
+`nova report` or `nova incident list`, answers as for an empty home and creates nothing. The
+exceptions are `nova query` and `nova drift collect`: they keep a cache in
+`$NOVAFABRIC_HOME/query-index.db`. When a command cannot open or write its database, or the home
+is a file, it prints one `error:` line that names the path and exits `2`. `nova capture` exits `1`
+before the workload starts, and commands that report their own errors (`nova server api-key
+create`, for example) also exit `1`.
 
 | Variable | Default | Description |
 | --- | --- | --- |

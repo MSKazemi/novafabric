@@ -125,7 +125,7 @@ def _parse_edge_types(edge_type: str | None) -> set[str] | None:
 
 
 def _get_store() -> LineageStore:
-    return LineageStore()
+    return LineageStore(read=True)
 
 
 def _resolve_ref(store: LineageStore, ref: str, kind: str | None) -> str:
