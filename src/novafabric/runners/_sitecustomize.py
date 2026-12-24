@@ -31,6 +31,7 @@ import textwrap
 
 HOOK_LOADER: str = textwrap.dedent("""\
     import os as _os, sys as _sys
+    _before = frozenset(_sys.modules)
     _capsule_dir = _os.environ.get("NOVAFABRIC_CAPSULE_DIR", "")
     _span_id = _os.environ.get("NOVAFABRIC_SPAN_ID", "0" * 16)
     if _capsule_dir:
@@ -48,6 +49,10 @@ HOOK_LOADER: str = textwrap.dedent("""\
             else:
                 from novafabric.capture.hooks import install_all as _ia
             _ia(writer=_w, parent_span_id=_span_id, process_wide=True)
+            # The workload's folder is not on sys.path yet: what was imported for the
+            # hooks must not hide a module of the same name in it.
+            from novafabric.capture.hooks._own_modules import forget_hidden_modules as _fhm
+            _fhm(_before)
             # M14: this process's recorder is never finalized here; at exit,
             # hand its drop counts to the orchestrator via a capsule file,
             # which merges them into capture-health.json. Fail-open.

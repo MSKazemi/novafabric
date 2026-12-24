@@ -7,13 +7,17 @@ and check that a call is still recorded, once, however its library came to be im
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import importlib
 import importlib.machinery
 import importlib.util
 import json
+import signal
+import subprocess
 import sys
 import textwrap
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
@@ -64,23 +68,78 @@ def _models(capsule: Path) -> list[str]:
 
 
 @pytest.mark.parametrize("fast_emit", [False, True])
-def test_only_fast_emit_replaces_functions_of_importlib(tmp_path: Path, fast_emit: bool) -> None:
+def test_no_function_of_importlib_is_replaced(tmp_path: Path, fast_emit: bool) -> None:
     out = tmp_path / "replaced.json"
     capsule = _capture(
         tmp_path,
         f"""
-        import importlib, json
+        import importlib, json, sys
         import httpx
         call(httpx, 1)
         functions = (importlib._bootstrap._load_unlocked,
                      importlib._bootstrap_external._LoaderBasics.exec_module)
         with open({str(out)!r}, "w") as f:
-            json.dump([hasattr(function, "__wrapped__") for function in functions], f)
+            json.dump([[function.__globals__["__name__"] for function in functions],
+                       [sys.monitoring.get_tool(tool) for tool in range(6)]], f)
         """,
         fast_emit,
     )
-    assert json.loads(out.read_text()) == [fast_emit, fast_emit]
+    names, tools = json.loads(out.read_text())
+    assert names == ["importlib._bootstrap", "importlib._bootstrap_external"]
+    assert [tool for tool in tools if tool] == ["novafabric"] * fast_emit
     assert _models(capsule) == ["m1"]
+
+
+@pytest.mark.parametrize("fast_emit", [False, True])
+def test_a_chain_of_imports_can_be_as_long_as_without_capture(
+    tmp_path: Path, fast_emit: bool
+) -> None:
+    for n in range(200):
+        (tmp_path / f"link{n}.py").write_text(f"import link{n + 1}\n" if n < 199 else "")
+    out = tmp_path / "longest"
+    body = f"""
+        import bisect, importlib, sys
+        def works(length):
+            for name in [name for name in sys.modules if name.startswith("link")]:
+                del sys.modules[name]
+            try:
+                importlib.import_module(f"link{{200 - length}}")
+            except RecursionError:
+                return False
+            return True
+        with open({str(out)!r}, "w") as f:
+            f.write(str(bisect.bisect_left(range(200), True, key=lambda n: not works(n)) - 1))
+        """
+    _capture(tmp_path, body, fast_emit)
+    captured = int(out.read_text())
+    subprocess.run([sys.executable, str(tmp_path / "workload.py")], check=True, timeout=120)
+    assert captured == int(out.read_text())
+    assert 100 < captured < 200
+
+
+@pytest.mark.parametrize("fast_emit", [False, True])
+def test_a_module_of_the_workloads_own_is_imported_instead_of_an_sdk(
+    tmp_path: Path, fast_emit: bool
+) -> None:
+    """Also one that only an SDK needs (idna), and a package. A plain folder hides nothing."""
+    for name in ("requests", "idna"):
+        (tmp_path / f"{name}.py").write_text("OWN = True\n")
+    (tmp_path / "aiohttp").mkdir()
+    (tmp_path / "aiohttp" / "__init__.py").write_text("from aiohttp.part import OWN\n")
+    (tmp_path / "aiohttp" / "part.py").write_text("OWN = True\n")
+    (tmp_path / "httpx").mkdir()
+    capsule = _capture(
+        tmp_path,
+        """
+        import aiohttp, idna, requests
+        assert requests.OWN and idna.OWN and aiohttp.OWN
+        import httpx
+        call(httpx, 1)
+        """,
+        fast_emit,
+    )
+    assert _models(capsule) == ["m1"]
+    assert not (capsule / "capture-health.json").exists()
 
 
 def test_a_child_that_imports_nothing_loads_no_sdk(tmp_path: Path) -> None:
@@ -533,18 +592,210 @@ def test_two_copies_of_the_module_both_fire(sdk_dir: Path) -> None:
         second._reset_for_testing()
 
 
-def test_a_reset_gives_importlib_its_functions_back(sdk_dir: Path) -> None:
-    bootstrap: Any = importlib._bootstrap  # type: ignore[attr-defined]
-    before = bootstrap._load_unlocked
-    _wait_for("wait_reset")
-    assert bootstrap._load_unlocked is not before
-    _import_watch._reset_for_testing()
-    assert bootstrap._load_unlocked is before
-
-
 def test_imports_can_be_watched_on_this_python() -> None:
     """If this fails on a new Python, every SDK is imported at startup again."""
     assert _import_watch.can_watch()
+
+
+def test_watching_needs_a_free_tool_id_and_a_reset_gives_it_back() -> None:
+    _import_watch._reset_for_testing()
+    monitoring = sys.monitoring
+    taken = [tool for tool in _import_watch._TOOL_IDS if monitoring.get_tool(tool) is None]
+    assert taken
+    for tool in taken:
+        monitoring.use_tool_id(tool, "another tool")
+    try:
+        assert not _import_watch.can_watch()
+    finally:
+        for tool in taken:
+            monitoring.free_tool_id(tool)
+    assert _import_watch.can_watch()
+    assert "novafabric" in [monitoring.get_tool(tool) for tool in taken]
+    _import_watch._reset_for_testing()
+    assert [monitoring.get_tool(tool) for tool in taken] == [None] * len(taken)
+
+
+# --------------------------------------------------------------------------- #
+# The workload's own signal handlers
+# --------------------------------------------------------------------------- #
+
+
+class _Limit(Exception):
+    """What a workload's time limit raises: an ``Exception``, which hooks swallow."""
+
+
+@pytest.fixture
+def limit() -> Iterator[list[int]]:
+    """A SIGALRM handler that raises; the list has one item per call."""
+    calls: list[int] = []
+
+    def stop(number: int, _frame: object) -> None:
+        calls.append(number)
+        raise _Limit
+
+    before = signal.signal(signal.SIGALRM, stop)
+    yield calls
+    signal.signal(signal.SIGALRM, before)
+
+
+def test_a_time_limit_that_ends_during_a_callback_reaches_the_workload(
+    sdk_dir: Path, limit: list[int]
+) -> None:
+    (sdk_dir / "wait_limit.py").write_text("")
+    handler, order = signal.getsignal(signal.SIGALRM), []
+
+    def patch(_module: ModuleType) -> bool:
+        with contextlib.suppress(Exception):  # as a hook does, and the SDK it touches
+            signal.raise_signal(signal.SIGALRM)
+        order.append("patched")
+        return True
+
+    late: list[bool] = []
+    for _ in range(2):
+        _import_watch.register_post_import_hook(
+            "wait_limit", patch, once=False, late=lambda: late.append(True)
+        )
+    with pytest.raises(_Limit):
+        importlib.import_module("wait_limit")
+    # Both callbacks did their work first, and the limit was raised once for each.
+    assert (order, len(limit), late) == (["patched"] * 2, 2, [])
+    assert signal.getsignal(signal.SIGALRM) is handler
+
+
+def test_a_time_limit_that_ends_between_two_callbacks_reaches_the_workload(
+    sdk_dir: Path, limit: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (sdk_dir / "wait_between.py").write_text("")
+    fired = _wait_for("wait_between_target")
+    module = sys.modules["wait_between_target"] = ModuleType("wait_between_target")
+    module.__spec__ = importlib.machinery.ModuleSpec("wait_between_target", None)
+    real = _import_watch.loaded_module
+
+    def interrupted(*args: Any) -> ModuleType | None:
+        signal.raise_signal(signal.SIGALRM)
+        return real(*args)
+
+    monkeypatch.setattr(_import_watch, "loaded_module", interrupted)
+    with pytest.raises(_Limit):
+        importlib.import_module("wait_between")
+    assert (len(limit), fired) == (1, [])
+
+
+def test_a_signal_repeated_during_a_callback_is_let_through(
+    sdk_dir: Path, limit: list[int]
+) -> None:
+    """Ctrl-C pressed again must end a callback that hangs."""
+    (sdk_dir / "wait_again.py").write_text("")
+    seen: list[int] = []
+
+    def patch(_module: ModuleType) -> bool:
+        signal.raise_signal(signal.SIGALRM)
+        seen.append(len(limit))
+        signal.raise_signal(signal.SIGALRM)
+        seen.append(-1)
+        return True
+
+    _import_watch.register_post_import_hook("wait_again", patch)
+    with pytest.raises(_Limit):
+        importlib.import_module("wait_again")
+    assert (seen, len(limit)) == ([0], 2)
+
+
+def test_every_handler_is_given_back_when_two_of_them_raise(
+    sdk_dir: Path, limit: list[int]
+) -> None:
+    (sdk_dir / "wait_both.py").write_text("")
+    got: list[str] = []
+
+    def other(_number: int, _frame: object) -> None:
+        got.append("other")
+        raise KeyError
+
+    def chosen_by_the_callback(_number: int, _frame: object) -> None:
+        pass
+
+    before = {n: signal.getsignal(n) for n in (signal.SIGUSR1, signal.SIGUSR2)}
+
+    def patch(_module: ModuleType) -> bool:
+        signal.raise_signal(signal.SIGALRM)
+        signal.raise_signal(signal.SIGUSR1)
+        signal.signal(signal.SIGUSR2, chosen_by_the_callback)
+        return True
+
+    signal.signal(signal.SIGUSR1, other)
+    signal.signal(signal.SIGUSR2, other)
+    try:
+        _import_watch.register_post_import_hook("wait_both", patch)
+        with pytest.raises((_Limit, KeyError)):
+            importlib.import_module("wait_both")
+        assert (len(limit), got) == (1, ["other"])
+        assert signal.getsignal(signal.SIGUSR1) is other
+        assert signal.getsignal(signal.SIGUSR2) is chosen_by_the_callback
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+def test_a_callback_on_another_thread_leaves_the_handlers_alone(
+    sdk_dir: Path, limit: list[int]
+) -> None:
+    (sdk_dir / "wait_thread.py").write_text("")
+    handler, seen = signal.getsignal(signal.SIGALRM), []
+    _import_watch.register_post_import_hook(
+        "wait_thread", lambda _m: seen.append(signal.getsignal(signal.SIGALRM))
+    )
+    thread = threading.Thread(target=importlib.import_module, args=("wait_thread",))
+    thread.start()
+    thread.join()
+    assert seen == [handler]
+
+
+# --------------------------------------------------------------------------- #
+# What the workload can see of us
+# --------------------------------------------------------------------------- #
+
+
+def test_the_frames_of_an_import_are_those_without_us(sdk_dir: Path) -> None:
+    (sdk_dir / "wait_frames.py").write_text(
+        "import sys\nNAMES, frame = [], sys._getframe(1)\n"
+        "while frame:\n    NAMES.append(frame.f_globals['__name__'])\n    frame = frame.f_back\n"
+    )
+    _import_watch._reset_for_testing()
+    without = importlib.import_module("wait_frames").NAMES
+    del sys.modules["wait_frames"]
+    fired = _wait_for("wait_frames")
+    assert importlib.import_module("wait_frames").NAMES == without
+    assert len(fired) == 1
+
+
+def test_a_package_sees_its_submodule_set_once(sdk_dir: Path) -> None:
+    (sdk_dir / "wait_set").mkdir()
+    (sdk_dir / "wait_set" / "__init__.py").write_text(
+        "import sys, types\nSET = []\n"
+        "class Package(types.ModuleType):\n"
+        "    def __setattr__(self, name, value):\n"
+        "        SET.append(name)\n"
+        "        super().__setattr__(name, value)\n"
+        "sys.modules[__name__].__class__ = Package\n"
+    )
+    (sdk_dir / "wait_set" / "sub.py").write_text("")
+    fired = _wait_for("wait_set.sub")
+    importlib.import_module("wait_set.sub")
+    assert sys.modules["wait_set"].SET.count("sub") == len(fired) == 1
+
+
+def test_a_module_that_is_not_hashable_is_handled_once(sdk_dir: Path) -> None:
+    (sdk_dir / "wait_hash.py").write_text(
+        "import sys, types\n"
+        "class Module(types.ModuleType):\n"
+        "    def __eq__(self, other):\n        return True\n"
+        "sys.modules[__name__].__class__ = Module\n"
+    )
+    (sdk_dir / "wait_hash2.py").write_text("")
+    fired = _wait_for("wait_hash")
+    importlib.import_module("wait_hash")
+    importlib.import_module("wait_hash2")
+    assert len(fired) == 1
 
 
 def test_an_import_error_and_a_warning_look_as_they_do_without_us(sdk_dir: Path) -> None:

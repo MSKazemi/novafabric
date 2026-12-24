@@ -11,8 +11,11 @@ The fix is a **post-import hook**: a callback that runs *when the workload itsel
 has loaded the SDK* — and never runs (so the SDK is never imported) if the workload
 does not use it.
 
-Where it watches: the two functions of ``importlib`` that every load goes through,
-replaced by :func:`_watch` with a version that calls the original first.
+Where it watches: the return of the two functions of ``importlib`` that every load goes
+through. ``sys.monitoring`` (PEP 669) reports it for the code of these two functions only.
+Nothing is replaced and no stack frame is added to an import, so a chain of nested
+imports can be as deep as without us, and a traceback or a walk over the frames shows
+what it shows without us.
 
 * ``_LoaderBasics.exec_module`` runs the code of every module loaded from a file or a
   zip archive, whoever found it: another finder, a ``LazyLoader`` at first use, or a
@@ -22,19 +25,18 @@ replaced by :func:`_watch` with a version that calls the original first.
 
 A finder on ``sys.meta_path`` sees less: one in front of it answers first, a workload
 may replace the list, and wrapping the loader it returns breaks the unusual ones.
-Both names are private to ``importlib`` (the same in Python 3.12 to 3.14), so
-:func:`can_watch` says whether they are there; if not, the caller must import the SDKs
-at startup instead. Stdlib only (ADR-0024).
-
-Each load takes two more stack frames, so the longest possible chain of nested imports
-is shorter: 124 modules instead of 165 at the default recursion limit (measured, 3.12).
+Both names are private to ``importlib`` (the same in Python 3.12 to 3.15), and a process
+has six monitoring tool ids, of which we take one of the two that no kind of tool is
+meant to use. :func:`can_watch` says whether all this is there; if not, the caller must
+import the SDKs at startup instead. Stdlib only (ADR-0024).
 
 Safety invariants (never violated):
 
 * **Never block the workload.** A callback that raises is swallowed — a broken
-  hook must not break the workload's own import of its SDK. What the original raises
-  is raised unchanged; the added frames carry importlib's file name, so the interpreter
-  leaves them out of a traceback and of a warning's ``stacklevel`` as it does its own.
+  hook must not break the workload's own import of its SDK.
+* **Never lose the workload's signal.** What the workload's signal handler raises, such as
+  its time limit, must reach the workload, also if the signal arrives during a callback:
+  see :func:`_signals_held`.
 * **Used up only by success.** A callback that returns ``False`` or raises has not done
   its work: it runs again at the next load after the SDK's module gained a name.
 * **Once per module.** By default a callback is used up by the first load. With
@@ -49,14 +51,15 @@ Safety invariants (never violated):
 """
 from __future__ import annotations
 
-import functools
+import contextlib
 import importlib
 import logging
 import os
+import signal
 import sys
 import threading
 import weakref
-from types import FunctionType, ModuleType
+from types import CodeType, FrameType, FunctionType, ModuleType
 from typing import Any, Callable
 
 _log = logging.getLogger(__name__)
@@ -75,53 +78,47 @@ class _Target:
         self.once = once
         self.late = late
         self._callback = callback
-        self._done: weakref.WeakSet[ModuleType] = weakref.WeakSet()
-        #: How many names a module had when the callback last failed on it.
-        self._failed: weakref.WeakKeyDictionary[ModuleType, int] = weakref.WeakKeyDictionary()
+        #: The modules the callback had, each with how many names it had when the callback
+        #: failed on it, or None if it succeeded. Not a set: a module may not be hashable.
+        self._handled: list[tuple[weakref.ref[ModuleType], int | None]] = []
         #: Who runs the callback now, by process: a forked child inherits no claim.
         self._running: dict[int, object] = {}
 
     def waits_for(self, module: ModuleType) -> bool:
-        return module not in self._done and self._failed.get(module) != len(_names(module))
+        for handled, names in self._handled:
+            if handled() is module:
+                return names is not None and names != len(_names(module))
+        return True
 
     def run(self, module: ModuleType) -> bool:
-        """Run the callback; True if it is done.
-
-        A callback imports modules itself. What that loads waits until it has returned:
-        the hook of ``urllib.request`` cannot be made while its own module is importing it.
-        """
-        nested: list[tuple[_Target, ModuleType]] | None = getattr(_thread, "nested", None)
-        if nested is not None:
-            nested.append((self, module))
-            return False
+        """Run the callback; True if it is done. False too if another thread runs it now."""
         claim, pid = object(), os.getpid()
         if self._running.setdefault(pid, claim) is not claim:
             return False
-        nested = _thread.nested = []
         try:
             done = _fail_open(self._callback, module) is not False
-            if done:
-                self._done.add(module)
-                if self.once and self in _targets.get(self.name, ()):
-                    _targets[self.name].remove(self)
-            else:
-                self._failed[module] = len(_names(module))
+            self._handled = [
+                *(old for old in self._handled
+                  if (alive := old[0]()) is not None and alive is not module),
+                (weakref.ref(module), None if done else len(_names(module))),
+            ]
+            if done and self.once and self in _targets.get(self.name, ()):
+                _targets[self.name].remove(self)
         finally:
-            _thread.nested = None
             self._running.pop(pid, None)
-        for target, loaded in nested:
-            if target.waits_for(loaded):
-                target.run(loaded)
         return done
 
 
 _targets: dict[str, list[_Target]] = {}
-#: Targets whose code is running now, once per load: they are not ready to be patched.
-_loading: list[str] = []
-#: ``nested``: what was loaded while a callback runs on this thread, None if none does.
+#: ``busy``: whether this thread is running callbacks.
 _thread = threading.local()
-#: What :func:`_watch` replaced: owner, attribute, original, replacement.
-_watched: list[tuple[Any, str, Any, Any]] = []
+#: The monitoring tool id we hold, and the code we watch.
+_tool: int | None = None
+_watched: tuple[CodeType, ...] = ()
+#: How often to look for what the callbacks loaded; each may load what another waits for.
+_ROUNDS = 8
+#: 0, 1, 2 and 5 are meant for debuggers, coverage, profilers and optimizers.
+_TOOL_IDS = (4, 3)
 
 
 def _names(module: ModuleType) -> dict[str, Any]:
@@ -137,7 +134,89 @@ def _fail_open(callback: PostImportCallback, module: ModuleType) -> bool | None:
         return False
 
 
-def loaded_module(name: str) -> ModuleType | None:
+def _signals_held(step: Callable[[], None]) -> None:
+    """Run *step*; the workload's signal handlers run after it instead of inside it.
+
+    A handler can raise (a time limit does), and a callback, its hook, and the SDK that
+    the hook touches all have ``except Exception``. Blocking the signals is no way out:
+    the kernel then gives them to another thread, Python still runs the handler here, and
+    a process or thread started meanwhile would keep them blocked. So each Python handler
+    is replaced for the time of *step*. As with a blocked signal, one that arrives again
+    is handled once; but the second is let through at once, so that Ctrl-C pressed twice
+    still ends a step that hangs.
+
+    ``signal.signal`` undoes the workload's ``signal.siginterrupt(number, False)``.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        step()  # Python runs handlers on the main thread only
+        return
+    handlers: dict[int, Any] = {}
+    arrived: dict[int, None] = {}
+    holding = True
+
+    def hold(number: int, frame: Any) -> None:
+        if holding and number not in arrived:
+            arrived[number] = None
+        else:  # also when an exception kept us from giving the handler back
+            handlers[number](number, frame)
+
+    def give_back(number: int) -> None:
+        if signal.getsignal(number) is hold:
+            signal.signal(number, handlers[number])
+
+    def deliver(number: int) -> None:
+        handlers[number](number, sys._getframe())
+
+    raised: BaseException | None = None
+    try:
+        if _handlers_can_be_set():
+            for number in range(1, signal.NSIG):
+                handler = signal.getsignal(number)
+                if callable(handler):
+                    handlers[number] = handler
+                    signal.signal(number, hold)
+        step()
+    finally:
+        holding = False
+        # Any of these can raise what a handler raises; the others must still be done.
+        for finish, numbers in ((give_back, handlers), (deliver, arrived)):
+            for number in tuple(numbers):
+                try:
+                    finish(number)
+                except BaseException as exc:  # noqa: BLE001 -- raised again below
+                    raised = raised or exc
+        if raised is not None:
+            raise raised
+
+
+def _handlers_can_be_set() -> bool:
+    """False in a subinterpreter, where no signal handler runs either."""
+    try:
+        signal.signal(signal.SIGINT, None)  # changes nothing: not a handler
+    except TypeError:
+        return True
+    except ValueError:
+        return False
+    return True
+
+
+def _is_loading(name: str, module: ModuleType, ended: FrameType | None) -> bool:
+    """Whether a thread is in one of the two functions for it: their return is to come.
+
+    Not in *ended*, the call that returns right now.
+    """
+    for frame in sys._current_frames().values():
+        at: FrameType | None = frame
+        while at is not None:
+            if at is not ended and any(at.f_code is code for code in _watched):
+                loads = at.f_locals
+                if loads.get("module") is module or getattr(loads.get("spec"), "name", "") == name:
+                    return True
+            at = at.f_back
+    return False
+
+
+def loaded_module(name: str, ended: FrameType | None = None) -> ModuleType | None:
     """*name* from ``sys.modules`` if it is a module that has finished loading.
 
     Not a stand-in a test put there (it has no spec), nor a lazy module still unused.
@@ -146,110 +225,116 @@ def loaded_module(name: str) -> ModuleType | None:
     if not isinstance(module, ModuleType) or type(module).__name__ == "_LazyModule":
         return None
     spec = _names(module).get("__spec__")
-    if spec is None or name in _loading or getattr(spec, "_initializing", False):
+    if spec is None or getattr(spec, "_initializing", False) or _is_loading(
+        name, module, ended
+    ):
         return None
     return module
 
 
-def _after_exec(name: str) -> None:
-    """The code of target *name* has run: run its callbacks, before anyone can use it."""
+def _waiting(ended: FrameType | None) -> list[tuple[_Target, ModuleType]]:
+    """Every target that has been loaded and still waits, with its module."""
+    ready = []
+    for name, targets in tuple(_targets.items()):
+        there = sys.modules.get(name) if targets else None
+        if isinstance(there, ModuleType) and any(t.waits_for(there) for t in targets):
+            module = loaded_module(name, ended)
+            if module is not None:
+                ready += [(t, module) for t in tuple(targets) if t.waits_for(module)]
+    return ready
+
+
+def _run(
+    ready: list[tuple[_Target, ModuleType]],
+    late: list[tuple[_Target, ModuleType]],
+    ended: FrameType | None = None,
+) -> None:
+    """Run the callbacks of *ready*, then of *late*: these were loaded some time ago.
+
+    A callback imports modules itself, and Python does not report what happens during
+    one. So the targets that were loaded meanwhile come last. They are not late.
+    """
+    if not ready and not late:
+        return
+
+    def step() -> None:
+        seen: list[tuple[_Target, ModuleType]] = []
+        more = [*ready, *late]
+        for _ in range(_ROUNDS):
+            for target, module in more:
+                if target.run(module) and (target, module) in late and target.late is not None:
+                    with contextlib.suppress(Exception):  # never block the workload's import
+                        target.late()
+            seen += more
+            more = [pair for pair in _waiting(ended) if pair not in seen]
+
+    _thread.busy = True
+    try:
+        _signals_held(step)
+    finally:
+        _thread.busy = False
+
+
+def _on_return(code: CodeType, _offset: int, returned: object) -> None:
+    """One of the two functions returns. What this raises, the workload's import raises.
+
+    So nothing here catches: only a signal handler of the workload can raise. The
+    callbacks, which can fail, run under :func:`_signals_held`.
+    """
+    if getattr(_thread, "busy", False):
+        return  # _run looks for what its callbacks loaded
+    ended = sys._getframe(1)
+    if code.co_name != "exec_module":
+        if waiting := _waiting(ended):
+            ready = [pair for pair in waiting if pair[1] is returned]
+            _run(ready, [pair for pair in waiting if pair[1] is not returned], ended)
+        return
+    # The module's code has run: run its callbacks before anyone can use it.
+    name = _names(ended.f_locals["module"]).get("__name__", "")
+    if name not in _targets:
+        return
     module = sys.modules.get(name)
     if isinstance(module, ModuleType):
-        parent, _, child = name.rpartition(".")
+        parent = sys.modules.get(name.rpartition(".")[0])
         spec = _names(module).get("__spec__")
-        if parent in sys.modules and getattr(spec, "_initializing", False):
+        if isinstance(parent, ModuleType) and getattr(spec, "_initializing", False):
             # The import system does this next: too late for a hook that imports ``a.b``.
-            setattr(sys.modules[parent], child, module)
-        for target in tuple(_targets.get(name, ())):
-            target.run(module)
-
-
-def _after_load(name: str) -> None:
-    """Target *name* was imported: run the callbacks that :func:`_after_exec` did not."""
-    module = sys.modules.get(name)
-    if isinstance(module, ModuleType) and type(module).__name__ != "_LazyModule":
-        for target in tuple(_targets.get(name, ())):
-            if target.waits_for(module):
-                target.run(module)
-
-
-def _sweep() -> None:
-    """Run the callback of every target that is loaded and still waits."""
-    for name, waiting in tuple(_targets.items()):
-        if name not in sys.modules or not waiting:
-            continue
-        module = loaded_module(name)
-        if module is not None:
-            for target in tuple(waiting):
-                if target.waits_for(module) and target.run(module) and target.late is not None:
-                    target.late()
-
-
-def _seen(step: Callable[..., None], *args: Any) -> None:
-    try:
-        step(*args)
-    except Exception:  # noqa: BLE001 — never block the workload's import
-        pass
-
-
-def _watch(owner: Any, attribute: str, make: Callable[[Any], Any]) -> None:
-    original = getattr(owner, attribute)
-    replacement: Any = functools.wraps(original)(make(original))
-    replacement.__code__ = replacement.__code__.replace(
-        co_filename=original.__code__.co_filename
-    )
-    setattr(owner, attribute, replacement)
-    _watched.append((owner, attribute, original, replacement))
-
-
-def _watching_exec(original: Any) -> Any:
-    def exec_module(self: Any, module: Any) -> None:
-        name = module.__name__
-        if name not in _targets:
-            original(self, module)
-            return
-        _loading.append(name)
-        try:
-            original(self, module)
-            _seen(_after_exec, name)
-        finally:
-            _loading.remove(name)
-
-    return exec_module
-
-
-def _watching_load(original: Any) -> Any:
-    def _load_unlocked(spec: Any) -> Any:
-        name = spec.name
-        if name not in _targets:
-            module = original(spec)
-            _seen(_sweep)
-            return module
-        _loading.append(name)
-        try:
-            module = original(spec)
-            _seen(_after_load, name)
-            return module
-        finally:
-            _loading.remove(name)
-
-    return _load_unlocked
+            # Not with setattr: a package's own ``__setattr__`` must see it once.
+            _names(parent)[name.rpartition(".")[2]] = module
+        ready = [(target, module) for target in tuple(_targets[name])]
+        if ready:
+            _run(ready, [pair for pair in _waiting(ended) if pair not in ready], ended)
 
 
 def can_watch() -> bool:
-    """Start watching imports; False if this interpreter's ``importlib`` is not the known one."""
-    if _watched:
+    """Start watching imports; False if this interpreter's ``importlib`` is not the known one
+    or no monitoring tool id is free."""
+    global _tool, _watched
+    if _tool is not None:
         return True
-    bootstrap = getattr(importlib, "_bootstrap", None)
+    monitoring = getattr(sys, "monitoring", None)  # CPython 3.12 or later
+    load = getattr(getattr(importlib, "_bootstrap", None), "_load_unlocked", None)
     basics = getattr(getattr(importlib, "_bootstrap_external", None), "_LoaderBasics", None)
-    if not (
-        isinstance(getattr(bootstrap, "_load_unlocked", None), FunctionType)
-        and isinstance(getattr(basics, "exec_module", None), FunctionType)
+    execute = getattr(basics, "exec_module", None)
+    if (
+        monitoring is None
+        or not isinstance(load, FunctionType)
+        or not isinstance(execute, FunctionType)
+        or load.__code__.co_varnames[:1] != ("spec",)
+        or execute.__code__.co_varnames[:2] != ("self", "module")
     ):
         return False
-    _watch(basics, "exec_module", _watching_exec)
-    _watch(bootstrap, "_load_unlocked", _watching_load)
-    return True
+    for tool in _TOOL_IDS:
+        try:
+            monitoring.use_tool_id(tool, "novafabric")
+        except ValueError:  # taken
+            continue
+        _tool, _watched = tool, (load.__code__, execute.__code__)
+        monitoring.register_callback(tool, monitoring.events.PY_RETURN, _on_return)
+        for code in _watched:
+            monitoring.set_local_events(tool, code, monitoring.events.PY_RETURN)
+        return True
+    return False
 
 
 def register_post_import_hook(
@@ -274,13 +359,16 @@ def register_post_import_hook(
     # Listed first, then looked for: another thread's import cannot fall between the two.
     module = loaded_module(name)
     if module is not None:
-        target.run(module)
+        _run([(target, module)], [])
 
 
 def _reset_for_testing() -> None:
-    """Forget every callback and stop watching, unless someone replaced us (test isolation)."""
+    """Forget every callback and stop watching (test isolation)."""
+    global _tool, _watched
     _targets.clear()
-    for owner, attribute, original, replacement in _watched:
-        if getattr(owner, attribute) is replacement:
-            setattr(owner, attribute, original)
-    _watched.clear()
+    if _tool is not None:
+        for code in _watched:
+            sys.monitoring.set_local_events(_tool, code, 0)
+        sys.monitoring.register_callback(_tool, sys.monitoring.events.PY_RETURN, None)
+        sys.monitoring.free_tool_id(_tool)
+    _tool, _watched = None, ()
