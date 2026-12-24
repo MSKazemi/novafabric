@@ -365,6 +365,12 @@ def _start_input_problem(cfg: "ServerConfig", log_format: str) -> Optional[str]:
     )
 
 
+#: uvicorn kills a worker that does not answer within this time, and starts another. The time
+#: includes the start of the interpreter and the import of the app: with uvicorn's own 5 s, a
+#: busy or CPU-limited host killed every worker before it was up, for ever.
+_WORKER_ANSWER_SECONDS = 60
+
+
 def _launch_workers(
     uvicorn: object, cfg: object, config_path: "Optional[Path]", workers: int
 ) -> None:
@@ -405,6 +411,7 @@ def _launch_workers(
         host=cfg.host,  # type: ignore[attr-defined]
         port=cfg.port,  # type: ignore[attr-defined]
         workers=workers,
+        timeout_worker_healthcheck=_WORKER_ANSWER_SECONDS,
         ssl_certfile=_ssl_paths(cfg)[0],
         ssl_keyfile=_ssl_paths(cfg)[1],
     )

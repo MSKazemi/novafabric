@@ -98,6 +98,15 @@ fi
 echo "[nova] running schema migrations (nova db upgrade --backend postgres --revision ${NOVA_DB_REVISION})..."
 nova db upgrade --backend postgres --revision "$NOVA_DB_REVISION"
 
+# Up to v0.122.0 a capture run in the container went to the store under the home. The
+# dashboard reads one store only, so runs recorded there would be missing without a word.
+for older_capsule in /data/nova/capsules/*/capsule.yaml; do
+    if [ -e "$older_capsule" ] && ! [ /data/nova/capsules -ef /data/capsules ]; then
+        echo "[nova] notice: the dashboard reads /data/capsules. It does not list the capsules that are in /data/nova/capsules (docs/ops/upgrade-guide.md)."
+        break
+    fi
+done
+
 # Commands the dashboard starts inherit this; the flag below reaches only `nova serve`
 # itself. Not set in server mode, whose store is under NOVAFABRIC_HOME. `docker exec`
 # does not see an export: pass the variable there.

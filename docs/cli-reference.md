@@ -11491,8 +11491,10 @@ refused without `--force`. With `--force`, a pre-flight first refuses a schema
 that holds an extension or a dump script psql could run a command from, a safety
 dump is taken into the `.pre-restore-…/` directory, and the dump's schemas are
 replaced and the dump replayed in one `psql` transaction (needs `psql`); an empty
-target is restored with `pg_restore` in one transaction. Failure leaves the DB
-unchanged. Then alembic migrations, manifest-anchored
+target is restored with `pg_restore` in one transaction. Against a server older than 17,
+which does not know the `transaction_timeout` setting that `pg_restore` 17 and later send, the
+restore runs again through `psql` without it. Failure leaves the DB
+unchanged. The home in the set is restored by the same command, into `--home`. Then alembic migrations, manifest-anchored
 row counts, and RLS enforcement are verified. `manifest`-only sets verify
 every pinned chain head against the live bucket and rebuild the metadata DB
 from the chain.

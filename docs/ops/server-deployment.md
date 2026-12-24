@@ -569,7 +569,11 @@ pinned-below revision breaks the deploy.
 ### Container (Docker / Compose)
 
 Set `NOVA_MODE=server` on the image. It listens on `NOVA_PORT` (default `7433`)
-and, with `NOVA_WORKERS>1`, runs that many uvicorn workers (requires Postgres):
+and, with `NOVA_WORKERS>1`, runs that many uvicorn workers (requires Postgres).
+With the bundled `docker-compose.yml`, put `NOVA_MODE=server` in `deploy/docker/.env` and run
+`make dev-up`: the server answers on `127.0.0.1:4321`
+([variables](../operator-guide.md#76-deployment-mode-dashboard-or-server-nova_mode)). With
+`docker run`:
 
 The entrypoint waits for Postgres with `pg_isready` against `PGHOST` (default
 `postgres`) / `PGPORT` / `PGUSER`, then, in server mode, runs

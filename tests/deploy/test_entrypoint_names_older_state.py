@@ -127,3 +127,33 @@ def test_an_older_home_keyring_and_views_are_named(tmp_path: Path) -> None:
     assert f"-e NOVAFABRIC_HOME={home}" in said
     assert f"-e NOVAFABRIC_KEYRING_DIR={keyring}" in said
     assert f"-e NOVAFABRIC_VIEWS_DIR={views}" in said
+
+
+def _capsule(tmp_path: Path, store: str) -> None:
+    capsule = tmp_path / "data" / store / "01RUN"
+    capsule.mkdir(parents=True)
+    (capsule / "capsule.yaml").write_text("{}\n")
+
+
+def test_capsules_the_dashboard_does_not_list_are_named(tmp_path: Path) -> None:
+    _capsule(tmp_path, "nova/capsules")
+    said = _start(tmp_path, **_image_env(tmp_path))
+    data = tmp_path / "data"
+    assert f"the dashboard reads {data}/capsules." in said
+    assert f"does not list the capsules that are in {data}/nova/capsules" in said
+
+
+@pytest.mark.parametrize("case", ["served-store", "empty", "same-store", "server-mode"])
+def test_nothing_is_said_about_capsules_when_none_are_hidden(tmp_path: Path, case: str) -> None:
+    env = _image_env(tmp_path)
+    if case == "empty":
+        (tmp_path / "data" / "nova" / "capsules").mkdir(parents=True)
+    else:
+        _capsule(tmp_path, "capsules")
+    if case == "same-store":
+        (tmp_path / "data" / "nova").mkdir()
+        (tmp_path / "data" / "nova" / "capsules").symlink_to(tmp_path / "data" / "capsules")
+    if case == "server-mode":  # the server warns for itself, in its log
+        _capsule(tmp_path, "nova/capsules")
+        env["NOVA_MODE"] = "server"
+    assert _start(tmp_path, **env) == ""

@@ -407,17 +407,26 @@ rollback of this step. Note the capsule format overall is **experimental**
 (not frozen until the v1.0 schema freeze) — newer minors read older capsules;
 `migrate-schema` exists for the v0-era layout specifically.
 
-### 5.3 Switching a Compose or Helm deployment from dashboard to server mode
+### 5.3 Two capsule stores on one data volume
 
-**Status: works today** (both modes are experimental). The two modes keep capsules in different
-directories of the same data volume: dashboard mode (`NOVA_MODE=dashboard`, Helm
-`mode: dashboard`) passes `--capsule-dir /data/capsules`, while server mode leaves
-`NOVAFABRIC_CAPSULE_DIR` unset and uses `$NOVAFABRIC_HOME/capsules` (`/data/nova/capsules`).
-When you switch to server mode, set `NOVAFABRIC_CAPSULE_DIR=/data/capsules` (Compose: the
-`nova` service's `environment:`; Helm: `extraEnv`) so the server keeps using the capsules
-recorded so far. Nothing moves or re-points them for you. If capsules sit in the store the
-server does not use, `nova server start` logs a warning naming both paths, and
-`nova doctor --check-server` reports it as the `capsule-store` check (WARN).
+**Status: works today** (both modes are experimental). A data volume can hold capsules in
+`/data/capsules` and in `/data/nova/capsules` (`$NOVAFABRIC_HOME/capsules`). A running container
+uses one of them, and nothing moves or re-points the other for you:
+
+- **Dashboard mode** always reads `/data/capsules`. Up to v0.122.0, a capture run inside the
+  Compose container without `-o` went to `/data/nova/capsules`. At start, the container says so
+  when it finds capsules there (`[nova] notice:` in its log).
+- **Server mode** reads `NOVAFABRIC_CAPSULE_DIR`. The Compose files set it to `/data/capsules`. A
+  plain `docker run` and the Helm chart do not set it in server mode, so the server uses
+  `/data/nova/capsules`: when you switch such a deployment from dashboard to server mode, set
+  `NOVAFABRIC_CAPSULE_DIR=/data/capsules` (Helm: `extraEnv`) so it keeps using the capsules
+  recorded so far. If capsules sit in the store the server does not use, `nova server start` logs
+  a warning naming both paths, and `nova doctor --check-server` reports it as the `capsule-store`
+  check (WARN).
+
+To have the capsules of `/data/nova/capsules` listed too, stop the container and move their
+directories, each with everything in it, into `/data/capsules`. Do not overwrite a directory that is
+already there.
 
 ### 5.4 A container started with `docker run`: home, audit log and keyring
 

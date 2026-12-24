@@ -1974,6 +1974,15 @@ If the dashboard opens but tabs are empty, check:
    required-secret change, follow
    [Upgrading a stack created before this change](installation.md#upgrading-a-stack-created-before-this-change)
    instead: the Postgres volume keeps the password it was initialised with.
+5. **`make dev-up` ends with "does not answer"** — read the last lines of `make dev-logs`:
+   - `password authentication failed for user "nova"`: the password in `deploy/docker/.env` is not
+     the one the Postgres volume was created with. Put the old one back, or follow the
+     link in item 4.
+   - `Read-only file system` or `Permission denied` on `/data/nova`: the container user (uid 1000)
+     must be able to write `~/novafabric-data/nova` and `~/novafabric-data/capsules`.
+6. **The log repeats "database or disk is full"** — the data directory has no space left. The
+   container keeps running and its health check stays green, but new runs are not indexed. Free
+   space, then restart the container.
 
 ### 7.5 Remote access via SSH tunnel
 
@@ -2020,9 +2029,13 @@ postgres --revision ${NOVA_DB_REVISION:-head}`).
 | Variable | Default | Effect |
 |---|---|---|
 | `NOVA_MODE` | `dashboard` | Selects the process above. Exactly `dashboard` or `server` (lower case, no spaces); any other value makes the entrypoint exit `2` with an error naming it, before it waits for Postgres or runs anything |
-| `NOVA_PORT` | `4321` (dashboard) / `7433` (server) | Listen port. The bundled `docker-compose.yml` publishes only `127.0.0.1:4321`, so with `NOVA_MODE=server` also set `NOVA_PORT=4321` or add your own port mapping |
-| `NOVA_WORKERS` | `1` | `nova server start --workers N` — uvicorn worker processes (server mode only; needs Postgres) |
+| `NOVA_PORT` | `4321` (dashboard) / `7433` (server) | Listen port inside the container. The bundled `docker-compose.yml` uses `4321` in both modes and publishes it, whatever its number, as `127.0.0.1:4321` on the host |
+| `NOVA_WORKERS` | `1` | `nova server start --workers N` — uvicorn worker processes (server mode only; needs Postgres). A worker has 60 seconds to start and to answer; one that does not is replaced |
 | `NOVA_DB_REVISION` | `head` | Alembic revision to upgrade to. In server mode it pins the registry track (`p0001`…) and the MetadataStore track goes to its head. The server refuses to start when stamped behind head, so pinning below head breaks a server-mode deploy |
+
+With the bundled `docker-compose.yml`, put these variables in `deploy/docker/.env` and run
+`make dev-up` again; it prints the token of the selected mode. (Up to v0.122.0 that file did not
+pass them on to the container.) The Compose release bundle runs dashboard mode only.
 
 The Helm chart exposes the same switch as `mode: dashboard | server` with
 `server.workers` (see `deploy/helm/novafabric/values.yaml`). Unlike the Compose
