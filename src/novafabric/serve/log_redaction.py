@@ -20,6 +20,7 @@ from urllib.parse import unquote
 
 from novafabric.capture._url_params import (
     CODE_MIN_CHARS,
+    INNER_APOSTROPHE,
     NESTED_CREDENTIAL_PARAMS,
     RECORDED_CREDENTIAL_PARAMS,
     flat_name,
@@ -52,9 +53,15 @@ _OFTEN_PLAIN = {
     if name not in NESTED_CREDENTIAL_PARAMS
 }
 # A value runs to the next &, #, whitespace or quote; a parameter starts after one of
-# those, at the start of the text, or after ? or ;.
-_CHUNK_RE = re.compile(r"[^&#\s\"']+")
-_INNER_START_RE = re.compile(r"[?;]")
+# those, at the start of the text, or after ? or ;. An & may be written \\u0026, as some
+# JSON encoders do; it is a match of its own here, and names nothing.
+_JSON_AMPERSAND = r"\u0026"
+_CHUNK_RE = re.compile(
+    r"""\\u0026|(?:[^&#\s"'\\]|\\(?!u0026)|""" + INNER_APOSTROPHE + ")+"
+)
+#: Where a name can start inside a chunk. An apostrophe that belongs to a value (``it's-x``)
+#: cannot be told from one that opens a quoted text (``b'token=…'``) until a name is found.
+_INNER_START_RE = re.compile(r"[?;']")
 #: A URL in a URL is encoded once per level; decoding stops here.
 _MAX_DECODE_ROUNDS = 3
 
@@ -78,7 +85,8 @@ def _names_credential(name: str, value_chars: int, in_url: bool) -> bool:
 def _redact_named(chunk: str, in_url: bool = False) -> str:
     """*chunk* with all that follows its first credential-named ``name=`` redacted.
 
-    *in_url*: a separator stands before it, so its first name is a URL parameter too.
+    *in_url*: a separator stands before it, so its first name is a URL parameter too. One
+    after an apostrophe is none: a quoted text starts there.
     """
     start = 0
     while True:
@@ -87,16 +95,17 @@ def _redact_named(chunk: str, in_url: bool = False) -> str:
         equals = chunk.find("=", start, end)
         value_chars = len(chunk) - equals - 1
         if equals >= 0 and value_chars and _names_credential(
-            _decoded(chunk[start:equals]), value_chars, in_url or start > 0
+            _decoded(chunk[start:equals]), value_chars, in_url
         ):
             return chunk[: equals + 1] + REDACTED
         if inner is None:
             return chunk
         start = inner.end()
+        in_url = inner[0] != "'"
 
 
 def _after_separator(match: re.Match[str]) -> bool:
-    return match.start() > 0 and match.string[match.start() - 1] in "&#"
+    return match.string.endswith(("&", "#", _JSON_AMPERSAND), 0, match.start())
 
 
 def _holds_credential(text: str, in_url: bool = False) -> bool:
@@ -114,6 +123,8 @@ def _redact_chunk(match: re.Match[str]) -> str:
         return chunk
     # A parameter encoded inside a value (a URL in a URL), or behind an encoded "=".
     head, equals, value = chunk.partition("=")
+    if equals and _holds_credential(_decoded(head), in_url):
+        return REDACTED
     if _holds_credential(_decoded(chunk), in_url) or _holds_credential(_decoded(value)):
         return head + equals + REDACTED if equals else REDACTED
     return chunk

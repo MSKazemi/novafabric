@@ -12284,7 +12284,7 @@ computer only; nothing is uploaded. It contains ONLY allowlisted members:
 | `logs/*.log` | Redacted tails of `*.log` files modified within `--log-window-hours`, only if you keep logs in `NOVAFABRIC_LOG_DIR` or `$NOVAFABRIC_HOME/logs` (`logs/README.txt` says when none were found, and names any recent log left out because it could not be read or the 5 MiB log limit was used up) |
 | `manifest.json` | SHA-256 and size of every other member, the redaction ruleset version and the local scrub version |
 
-Two passes run on every member. **Redaction** (ruleset `v19`) replaces values
+Two passes run on every member. **Redaction** (ruleset `v20`) replaces values
 under secret-like keys (from `v8` a quoted value up to its closing quote), known credential shapes (from `v7` also Google API keys, GitLab
 tokens and Stripe live keys) and the password of a URL's
 userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them, plus
@@ -12325,6 +12325,14 @@ From `v18` (works today) the value of an `auth` URL parameter (`?auth=x`) is rep
 From `v19` (works today) a secret parameter inside a percent-encoded URL is replaced too
 (`?next=%2Fcb%3Fa%3D1%26token%3Dx`), also when the URL was encoded more than once. The value is taken to
 run to the next plain `&`, `#`, space or quote, so encoded parameters after it are replaced with it.
+From `v20` (works today) percent-encoded JSON is read by its keys (`?filter=%7B%22password%22%3A%22x%22%7D`), and the
+password of a percent-encoded URL is replaced (`postgresql%3A%2F%2Fnova%3Ax%40db`). A list or an object under a
+secret-like key is replaced together with what follows it in the parameter. In a line of plain text a list
+or an object under a secret-like key is replaced whole (`{"tokens": [REDACTED], "n": 1}`), and JSON inside a
+JSON string is read by its keys (`{\"password\": \"[REDACTED]\"}`). A credential shape right after an escape
+(`%2FAKIA…`) is recognised, and an apostrophe inside an unquoted value does not end it. JSON that a log
+prints over several lines is read one line at a time, so a list that starts on one line and holds a secret on the
+next is not recognised.
 Only regular `*.log` files are read; a symbolic link is skipped. Every
 archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v1`) replaces your home directory with `~`;
 the name after any home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped
