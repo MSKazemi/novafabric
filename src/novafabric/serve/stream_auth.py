@@ -303,7 +303,10 @@ class StreamAuth:
             return credential.is_active()
 
         async def close_when_inactive() -> None:
-            await self._guard.watch(still_active)
+            # A revocation since the socket was opened woke nobody here: ask before
+            # waiting. No await between this answer and watch() listening for wake-ups.
+            if credential.is_active():
+                await self._guard.watch(still_active)
             with contextlib.suppress(Exception):
                 await websocket.close(code=4401)
 
@@ -325,6 +328,12 @@ class StreamAuth:
 
         async def still_active() -> bool:
             return credential.is_active()
+
+        # The token was last checked at admission, and a revocation since then woke
+        # nobody here: ask before the first chunk, not one interval later. No await
+        # between this answer and the guard listening for wake-ups.
+        if not credential.is_active():
+            return
 
         # aclosing: closing this generator closes the guard, and its watcher, too.
         async with contextlib.aclosing(self._guard.guard(body, still_active)) as guarded:
