@@ -1,4 +1,4 @@
-# EU AI Act Art. 12 / Annex IV technical-documentation CAE skeleton (ADR-0095).
+# EU AI Act Annex IV technical-documentation CAE skeleton (ADR-0095).
 #
 # One top claim + one sub-claim per Annex IV element. The 15 element ids and titles
 # mirror the canonical compliance mapping in
@@ -14,7 +14,7 @@
 # captured facts (logging completeness, control bindings, performance evals,
 # re-performance) bind to resolvable kinds.
 template_id: eu-ai-act-annex-iv-v0
-title: EU AI Act Art. 12 / Annex IV technical documentation
+title: EU AI Act Annex IV technical documentation
 top_claim_id: C-root
 residual_risk:
   basis: not-quantified
@@ -26,8 +26,8 @@ claims:
   - id: C-root
     statement: >-
       Claim under assessment, not a compliance determination: the AI system's technical
-      documentation satisfies EU AI Act Annex IV and the
-      Art. 12 automatic-logging obligation.
+      documentation satisfies EU AI Act Annex IV. Whether the system records events
+      automatically (Art. 12) is a separate question that this case does not assess.
     claim_kind: compliance
     strategy:
       id: A-root

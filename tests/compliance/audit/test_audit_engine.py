@@ -446,3 +446,18 @@ def test_audit_bundle_creates_zip(tmp_path: Path) -> None:
     with zipfile.ZipFile(out_zip) as zf:
         names = zf.namelist()
     assert "audit-report.json" in names
+
+
+def test_the_ai_act_profile_separates_its_own_requirement_from_the_article() -> None:
+    controls = {c.id: c for c in load_profile("eu-ai-act-high-risk").controls}
+    record_keeping = controls["AIA-ART12-RECORD-KEEPING"]
+    seal = next(
+        r for r in record_keeping.evidence_requirements if r.evidence_type == "seal_signature"
+    )
+    # Still required: making it optional would let unsealed runs meet the control.
+    assert seal.required
+    assert "not by Art. 12" in seal.description
+    # Keeping the logs is another duty than recording them.
+    assert "Art. 19(1)" in record_keeping.description
+    assert "Art. 26(6)" in record_keeping.description
+    assert controls["AIA-ART15-4-CYBERSECURITY"].title.endswith("(Art. 15(5))")

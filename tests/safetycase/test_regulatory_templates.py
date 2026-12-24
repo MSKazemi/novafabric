@@ -45,6 +45,13 @@ class TestAnnexIVTemplate:
         tpl = load_template("eu-ai-act-annex-iv-v0")
         assert tpl.template_id == "eu-ai-act-annex-iv-v0"
 
+    def test_it_does_not_claim_the_logging_duty(self) -> None:
+        # No sub-claim is about Art. 12, so the top claim may not assert it either.
+        tpl = load_template("eu-ai-act-annex-iv-v0")
+        root = next(c for c in tpl.claims if c.id == tpl.top_claim_id)
+        assert "Art. 12" not in tpl.title
+        assert "(Art. 12) is a separate question that this case does not assess" in root.statement
+
     def test_has_one_leaf_per_annex_iv_element(self) -> None:
         tpl = load_template("eu-ai-act-annex-iv-v0")
         leaves = iter_leaf_claims(tpl)

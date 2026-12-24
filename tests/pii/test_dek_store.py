@@ -103,6 +103,9 @@ def test_erase_subject_deferred_within_retention_window(store: DEKStore) -> None
     assert result.retention_months == 6
     assert result.earliest_erasure_at > datetime.now(timezone.utc)
     assert "retention" in result.reason.lower() or "art.17" in result.reason.lower()
+    # Keeping logs is Art. 19(1) and Art. 26(6); Art. 12 is about recording them.
+    assert "Art.19(1)" in result.reason and "Art.26(6)" in result.reason
+    assert "Art.12" not in result.reason
 
 
 # ---------------------------------------------------------------------------
