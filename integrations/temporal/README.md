@@ -1,0 +1,45 @@
+# Record a history on a real Temporal server
+
+**Status: experimental.** The script has not been run against a server yet, so the tests that read
+its output are skipped.
+
+This folder holds a test tool, not an integration: installing NovaFabric does not install any of it.
+To import your own history, read
+[`nova capsule import-temporal`](../../docs/cli-reference.md#nova-capsule-import-temporal-source-experimental).
+
+`live/record.py` starts Temporal's development server, runs a small workflow of made-up data on it
+and exports its event history. One activity fails once and succeeds on its second attempt; another
+fails for good. The script exits 0 only if the exported history says so.
+
+## Run it
+
+Use a throwaway Linux machine (x86_64 or aarch64) with Python 3.12 or later and `python3-venv`.
+Docker is not needed. From a checkout of the repository:
+
+```bash
+python3 integrations/temporal/live/record.py
+```
+
+Then copy `history.json` and `MANIFEST.json` from `/tmp/nova-temporal-live/recorded/` to
+`tests/fixtures/temporal/recorded/`, unchanged: the manifest holds the digest of the history.
+
+`--work FOLDER` names another new or empty folder. Keep it outside your home folder: a failure's
+stack trace holds file paths, and the script refuses a history that names the machine or the home
+folder.
+
+## What it starts and what it leaves
+
+The server listens on a free port of loopback, without its web interface and with its version check
+off. It keeps its data in memory and is stopped at the end, also after a failure, Ctrl-C or `kill`.
+The work folder stays, with the downloads and the server's log; delete it when you are done.
+
+## Licences of what it downloads
+
+NovaFabric does not contain or redistribute any of this. The script downloads it from its
+publishers, to the machine you run it on.
+
+| Software | Licence |
+|---|---|
+| Temporal CLI 1.11.0, which contains the server; checked by SHA-256 | MIT |
+| Python package `temporalio` 1.38.0 | MIT |
+| its requirements `nexus-rpc`, `protobuf`, `types-protobuf` and `typing-extensions` | MIT, BSD-3-Clause, Apache-2.0 and PSF-2.0 |
