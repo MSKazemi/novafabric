@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import os
 import shutil
+import subprocess
 import sys
+import time
 from pathlib import Path
 from types import ModuleType
 
@@ -159,3 +162,33 @@ def test_require_seal_rejects_an_unsealed_capsule(
     outcome = nova_task.capture([sys.executable, AGENT], tmp_path, _attempt(), nova=nova)
     state = nova_task.check(outcome.capsule_dir, tmp_path, nova=nova, require_seal=True)
     assert state == nova_task.INVALID
+
+
+def test_a_timed_out_task_ends_the_agent_and_keeps_its_capsule(
+    tmp_path: Path, nova: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid_file = tmp_path / "pid"
+
+    class TimedOut(BaseException):
+        pass
+
+    class Popen(subprocess.Popen):  # type: ignore[type-arg]
+        def wait(self, timeout: float | None = None) -> int:
+            if timeout is None:
+                deadline = time.monotonic() + 120
+                while not (pid_file.exists() and pid_file.read_text()):
+                    assert time.monotonic() < deadline, "the agent did not start"
+                    time.sleep(0.05)
+                raise TimedOut
+            return super().wait(timeout)
+
+    monkeypatch.setattr(nova_task.subprocess, "Popen", Popen)
+    root = tmp_path / "capsules"
+    root.mkdir()
+    script = (f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid()));"
+              "time.sleep(300)")
+    with pytest.raises(TimedOut):
+        nova_task.capture([sys.executable, "-c", script], root, _attempt(), nova=nova)
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(pid_file.read_text()), 0)
+    assert len(list(root.rglob("capsule.yaml"))) == 1

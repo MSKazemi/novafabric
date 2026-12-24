@@ -7,6 +7,7 @@ import shutil
 import sys
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -277,3 +278,87 @@ def test_a_task_that_is_not_captured_is_ignored_only_without_a_capsule(
     run.add("gate", -1, 1)
     assert _reasons(run.evaluate(not_captured=ignore)) == {
         ("gate", -1, "unexpected_instance")}
+
+
+def test_loop_iterations_are_never_a_pass(tmp_path: Path) -> None:
+    """A task loop's iterations share map index and try, so a receipt cannot tell them apart."""
+    run = _Run(tmp_path)
+    run.add("plan", -1, 1, "second-iteration")
+    report = run.evaluate()
+    assert report.verdict == completeness.FAIL
+    assert ("plan", -1, "conflicting_capsules") in _reasons(report)
+
+    twice = [*run.states, run.states[0]]
+    assert ("plan", -1, "reported_twice") in _reasons(run.evaluate(twice))
+
+
+def _page(run: _Run, start: int, stop: int, **changes: Any) -> dict[str, Any]:
+    """An answer of Airflow's REST API, with the fields that are read."""
+    return {
+        "total_entries": len(run.states),
+        "task_instances": [
+            {"id": f"ti-{n}", "dag_id": "d", "dag_run_id": "r", "in_loop": False,
+             **vars(run.states[n]), **changes}
+            for n in range(start, stop)
+        ],
+    }
+
+
+def test_task_states_come_from_the_rest_pages(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    states = completeness.task_states([_page(run, 0, 2), _page(run, 2, 3)], **RUN)
+    assert states == tuple(run.states)
+    assert run.evaluate(states).verdict == completeness.PASS
+
+
+def test_an_incomplete_or_foreign_listing_is_unknown(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    whole = _page(run, 0, 3)
+    grown = {**_page(run, 2, 3), "total_entries": 4}
+    for pages in (
+        [], [_page(run, 0, 2)], [_page(run, 0, 2), _page(run, 1, 2)], [whole, whole],
+        [_page(run, 0, 2), grown], [{**whole, "total_entries": None}],
+        [_page(run, 0, 3, dag_id="x")], [_page(run, 0, 3, dag_run_id="x")],
+        [_page(run, 0, 3, try_number="1")], [_page(run, 0, 3, state=1)],
+        [{"detail": "Not authenticated"}],
+    ):
+        states = completeness.task_states(pages, **RUN)
+        assert states is None, pages
+    assert run.evaluate(None).verdict == completeness.UNKNOWN
+
+
+def test_the_gate_counts_only_its_own_deployment(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+
+    def evaluate(deployment: str | None) -> completeness.Report:
+        return completeness.evaluate(
+            completeness.Policy(expected=frozenset({("plan", -1)})),
+            [completeness.TaskState("plan", -1, 1, "success")],
+            str(run.capsules), str(run.store), nova=run.nova, deployment=deployment, **RUN)
+
+    shutil.rmtree(run.store)
+    run.store.mkdir()
+
+    def add(deployment: str | None) -> None:
+        attempt = evidence.Attempt("d", "r", "plan", -1, 1, deployment)
+        name = f"capsule-{deployment}"
+        capsule = run.capsules / attempt.directory_name() / name / name
+        capsule.mkdir(parents=True)
+        (capsule / "capsule.yaml").write_text(name, encoding="utf-8")
+        assert receipts.record(attempt, str(capsule), str(run.capsules), str(run.store))
+
+    add("a")
+    add("b")
+    for name in ("a", "b"):
+        report = evaluate(name)
+        assert report.verdict == completeness.PASS
+        assert [r.capsule_run_id for r in report.evidence] == [f"capsule-{name}"]
+        assert report.to_dict()["deployment"] == name
+    assert _reasons(evaluate("c")) == {("plan", -1, "missing_capsule")}
+    unnamed = evaluate(None)
+    assert unnamed.verdict == completeness.UNKNOWN
+    assert _reasons(unnamed) == {("plan", -1, "deployment_unknown")}
+
+    add(None)  # may be a second capsule of either
+    for asked in ("a", None, "c"):
+        assert evaluate(asked).verdict == completeness.UNKNOWN

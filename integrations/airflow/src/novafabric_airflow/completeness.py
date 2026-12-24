@@ -16,7 +16,7 @@ try; neither is signed.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -29,7 +29,7 @@ UNKNOWN = "UNKNOWN"
 #: Reasons that mean "it cannot be told". Every other reason is a failure.
 _UNKNOWN_REASONS = frozenset({
     "scheduler_unavailable", "receipt_store_unavailable", "unreadable_receipt",
-    "check_unavailable", "not_finished", "try_number_out_of_range",
+    "check_unavailable", "not_finished", "try_number_out_of_range", "deployment_unknown",
 })
 #: A task instance asks for one capsule per try; this bounds that work.
 _MAX_TRIES = 1000
@@ -104,10 +104,52 @@ class Report:
     evidence: tuple[Reference, ...]
     seal_checked: bool
     signer_pinned: bool
+    deployment: str | None = None
+    """As the caller named it; None means that it is not known."""
 
     def to_dict(self) -> dict[str, object]:
         """Fit for XCom or a task log."""
         return asdict(self)
+
+
+def task_states(
+    pages: Iterable[Mapping[str, object]], *, dag_id: str, dag_run_id: str
+) -> tuple[TaskState, ...] | None:
+    """``observed`` for :func:`evaluate`, from Airflow's REST API. No request is made here.
+
+    *pages* are the decoded answers of
+    ``GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances``, read with
+    ``limit`` and ``offset`` until all are there. ``None``, which :func:`evaluate`
+    reports as ``UNKNOWN``, if an answer is malformed, is about another run, or the
+    pages hold another number of task instances than ``total_entries`` says.
+    """
+    states: list[TaskState] = []
+    seen: set[object] = set()
+    totals: set[object] = set()
+    try:
+        for page in pages:
+            totals.add(page["total_entries"])
+            instances = page["task_instances"]
+            if not isinstance(instances, list):
+                return None
+            for item in instances:
+                if item["dag_id"] != dag_id or item["dag_run_id"] != dag_run_id:
+                    return None
+                task_id, state = item["task_id"], item["state"]
+                map_index, try_number = item["map_index"], item["try_number"]
+                if (type(task_id), type(map_index), type(try_number)) != (str, int, int):
+                    return None
+                if state is not None and not isinstance(state, str):
+                    return None
+                seen.add(item["id"])
+                states.append(TaskState(task_id, map_index, try_number, state))
+    except (KeyError, TypeError):
+        return None
+    # Offsets shift when rows change between requests: one is then read twice and another
+    # not at all, with the right number of rows.
+    if totals != {len(states)} or len(seen) != len(states):
+        return None
+    return tuple(states)
 
 
 def require_pass(report: Report) -> None:
@@ -125,12 +167,15 @@ def evaluate(
     *,
     dag_id: str,
     dag_run_id: str,
+    deployment: str | None = None,
     nova: str | None = None,
 ) -> Report:
     """Compare the expected set, the scheduler's view and the capsules on disk.
 
     Pass ``observed=None`` when the scheduler cannot be asked; the verdict is
     then ``UNKNOWN``. Every try up to the reported one needs exactly one capsule.
+    With *deployment*, only receipts that name it count. A receipt of this run is
+    ``deployment_unknown`` if only one of it and the caller names a deployment.
     """
     findings: list[Finding] = []
     passed: list[Reference] = []
@@ -140,15 +185,15 @@ def evaluate(
         verdict = FAIL if reasons - _UNKNOWN_REASONS else UNKNOWN if reasons else PASS
         return Report(
             dag_id, dag_run_id, verdict, tuple(findings), tuple(passed),
-            policy.require_seal, bool(policy.ca_bundle),
+            policy.require_seal, bool(policy.ca_bundle), deployment,
         )
 
     if observed is None:
         findings.append(Finding("scheduler_unavailable"))
         return report()
     try:
-        found, rejected = receipts.load_run(
-            receipt_root, dag_id=dag_id, dag_run_id=dag_run_id
+        found, unclear, rejected = receipts.scan_run(
+            receipt_root, dag_id=dag_id, dag_run_id=dag_run_id, deployment=deployment
         )
     except OSError:
         findings.append(Finding("receipt_store_unavailable"))
@@ -156,6 +201,10 @@ def evaluate(
     if rejected:
         # It could be the receipt of a child nobody expected.
         findings.append(Finding("unreadable_receipt"))
+
+    unclear_tries = {(r.task_id, r.map_index, r.try_number) for r in unclear}
+    for unclear_try in sorted(unclear_tries):
+        findings.append(Finding("deployment_unknown", *unclear_try))
 
     states: dict[_Instance, TaskState] = {}
     for state in observed:
@@ -202,6 +251,8 @@ def evaluate(
         else:
             findings.append(Finding("not_finished", *key))
         for number in sorted(tries.keys() | set(required)):
+            if (*key, number) in unclear_tries:
+                continue  # its capsule, or a second one: it cannot be told
             candidates = tries.get(number, [])
             reason: str | None
             if number > current.try_number:
@@ -233,7 +284,7 @@ def _check(
     if state != receipts.VERIFIED:
         return "capsule_changed" if state == receipts.MISMATCH else "capsule_unavailable"
     reference = {
-        **asdict(receipt.attempt),
+        **receipt.attempt.identity(),
         "capsule_dir": str(Path(capsule_root).resolve() / receipt.capsule_path),
     }
     checked = evidence.check(
@@ -243,6 +294,7 @@ def _check(
         dag_run_id=receipt.dag_run_id,
         task_id=receipt.task_id,
         map_index=receipt.map_index,
+        deployment=receipt.deployment,
         nova=nova,
         require_seal=policy.require_seal,
         ca_bundle=policy.ca_bundle,

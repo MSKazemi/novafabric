@@ -12,8 +12,12 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import shutil
+import signal
 import subprocess
+import threading
+import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
@@ -25,10 +29,16 @@ CAPTURED = "CAPTURED"
 UNAVAILABLE = "UNAVAILABLE"
 MISSING = "MISSING"
 MISMATCH = "MISMATCH"
+UNKNOWN = "UNKNOWN"
 INVALID = "INVALID"
 VALID = "VALID"
 
 _CHECK_TIMEOUT_S = 120
+#: How long an interrupted command may take to end before SIGKILL. ``nova capture`` gives the
+#: workload 10 s, then writes the capsule; Airflow gives a killed task 60 s by default.
+_STOP_GRACE_S = 45.0
+_KILL_WAIT_S = 5.0
+_POLL_S = 0.05
 
 
 @dataclass(frozen=True)
@@ -40,10 +50,16 @@ class Attempt:
     task_id: str
     map_index: int
     try_number: int
+    deployment: str | None = None
+    """A name the DAG author gives this Airflow deployment; None means unknown."""
+
+    def identity(self) -> dict[str, object]:
+        """The fields. An unknown deployment is left out, as before it existed."""
+        return {k: v for k, v in asdict(self).items() if k != "deployment" or v is not None}
 
     def directory_name(self) -> str:
         """A fixed-length path component. No scheduler string reaches the path."""
-        encoded = json.dumps(asdict(self), sort_keys=True).encode("utf-8")
+        encoded = json.dumps(self.identity(), sort_keys=True).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()[:32]
 
 
@@ -58,21 +74,91 @@ class Outcome:
 
     def reference(self, attempt: Attempt) -> dict[str, object]:
         """Small enough for XCom: identity, locator, statuses. No capsule content."""
-        return {**asdict(attempt), **asdict(self)}
+        return {**attempt.identity(), **asdict(self)}
 
 
-def _run_quiet(argv: list[str]) -> int:
-    # Output is discarded so nothing the workload prints reaches the task log.
-    # A captured run keeps a redacted copy in the capsule.
-    return subprocess.run(
-        argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, check=False,
-    ).returncode
+class Stopper:
+    """Runs one command, and ends it when the task is killed or times out.
+
+    ``nova capture`` gets a single SIGTERM: it passes it to the workload and still
+    writes the capsule, while a second one would cut that short.
+    """
+
+    def __init__(self) -> None:
+        self.interruption: BaseException | None = None
+        """What interrupted the wait, for the caller to raise again."""
+        self._process: subprocess.Popen[bytes] | None = None
+        self._status: list[int] = []
+        self._requested = False
+        self._signalled = False
+
+    def stop(self) -> None:
+        """Ask the command to end. Does not wait: Airflow calls it in a signal handler."""
+        self._requested = True
+        process = self._process
+        if process is None or self._signalled or self._status:
+            return
+        self._signalled = True
+        _signal_group(process, signal.SIGTERM)
+
+    def run(self, argv: list[str]) -> int:
+        """The exit status. After an interruption the command has ended too."""
+        if self._requested:
+            return -signal.SIGTERM  # killed before anything started
+        # Output is discarded so nothing the workload prints reaches the task log.
+        # A captured run keeps a redacted copy in the capsule. A session of its own:
+        # Airflow signals the task's process group, which would be a second SIGTERM.
+        process = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+        try:
+            self._process = process
+            # A handler that raises inside Popen.wait can leave its lock held, and the
+            # command could then never be waited for. So the main thread only sleeps.
+            threading.Thread(
+                target=lambda: self._status.append(process.wait()), daemon=True
+            ).start()
+            if self._requested:
+                self.stop()  # it arrived while the command was starting
+            self._wait(None)
+            return self._status[0]
+        except BaseException as exc:
+            self.interruption = exc
+            return self._end(process)
+        finally:
+            self._process = None
+
+    def _wait(self, timeout: float | None) -> bool:
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while not self._status:
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+            time.sleep(_POLL_S)
+        return True
+
+    def _end(self, process: subprocess.Popen[bytes]) -> int:
+        try:
+            self.stop()
+            if self._wait(_STOP_GRACE_S):
+                return self._status[0]
+        except BaseException as exc:  # interrupted again: do not wait any longer
+            self.interruption = exc
+        _signal_group(process, signal.SIGKILL)
+        # Bounded: a process stuck in a hung file system does not end on SIGKILL.
+        return self._status[0] if self._wait(_KILL_WAIT_S) else -signal.SIGKILL
 
 
-def _uncaptured(command: list[str], reason: str) -> Outcome:
+def _signal_group(process: subprocess.Popen[bytes], signum: int) -> None:
+    try:
+        os.killpg(process.pid, signum)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _uncaptured(command: list[str], reason: str, stopper: Stopper) -> Outcome:
     log.warning("capture unavailable, running uncaptured: %s", reason)
-    return Outcome(_run_quiet(command), UNAVAILABLE, None, reason)
+    return Outcome(stopper.run(command), UNAVAILABLE, None, reason)
 
 
 def capture(
@@ -81,27 +167,40 @@ def capture(
     attempt: Attempt,
     *,
     nova: str | None = None,
+    stopper: Stopper | None = None,
 ) -> Outcome:
     """Run *command* (argv, never a shell string) once, under ``nova capture``.
 
     *capsule_root* must already exist: creating it could silently put evidence on
     a disk that disappears with the worker. Each call gets a new directory, so a
     retry never overwrites an earlier capsule.
+
+    An exception during the wait, such as Airflow's execution timeout, first ends
+    the command and is then raised. With *stopper* it is kept in
+    ``stopper.interruption`` instead, so the caller can record the capsule first.
     """
     if not command:
         raise ValueError("command must not be empty")
+    if stopper is None:
+        stopper = Stopper()
+        outcome = capture(command, capsule_root, attempt, nova=nova, stopper=stopper)
+        if stopper.interruption is not None:
+            raise stopper.interruption
+        return outcome
     executable = shutil.which(nova or "nova")
     if executable is None:
-        return _uncaptured(command, "the nova command was not found")
+        return _uncaptured(command, "the nova command was not found", stopper)
     if not capsule_root or not Path(capsule_root).is_dir():
-        return _uncaptured(command, "the capsule root is not a directory")
+        return _uncaptured(command, "the capsule root is not a directory", stopper)
     out = Path(capsule_root).resolve() / attempt.directory_name() / uuid.uuid4().hex
     try:
         out.mkdir(parents=True)
     except OSError as exc:
-        return _uncaptured(command, f"cannot create the capsule directory: {exc.strerror}")
+        return _uncaptured(command, f"cannot create the capsule directory: {exc.strerror}", stopper)
 
-    exit_code = _run_quiet([executable, "capture", "--output-dir", str(out), "--", *command])
+    exit_code = stopper.run(
+        [executable, "capture", "--output-dir", str(out), "--", *command]
+    )
     capsules = [d for d in out.iterdir() if (d / "capsule.yaml").is_file()]
     if len(capsules) != 1:
         return Outcome(exit_code, UNAVAILABLE, None, "nova capture wrote no capsule")
@@ -116,16 +215,19 @@ def check(
     dag_run_id: str,
     task_id: str,
     map_index: int,
+    deployment: str | None = None,
     nova: str | None = None,
     require_seal: bool = False,
     ca_bundle: str | None = None,
 ) -> str:
     """State of the capsule a capture task referred to.
 
-    ``MISMATCH`` means the reference belongs to another DAG run, task or map
-    index. ``INVALID`` also covers a capsule directory other than one made for
-    the referenced attempt under *capsule_root*. ``VALID`` means ``nova validate`` accepted the
-    structure; it is not a tamper check. With *require_seal*, ``nova verify`` must pass too; without
+    ``MISMATCH`` means the reference belongs to another deployment, DAG run, task or
+    map index. ``UNKNOWN`` means that only one of the reference and *deployment* names
+    a deployment, so it cannot be told whether they are the same. ``INVALID`` also
+    covers a capsule directory other than one made for the referenced attempt under
+    *capsule_root*. ``VALID`` means ``nova validate`` accepted the structure; it is not
+    a tamper check. With *require_seal*, ``nova verify`` must pass too; without
     *ca_bundle* that accepts any signer, including a self-made key.
     """
     if not isinstance(reference, Mapping):
@@ -136,6 +238,11 @@ def check(
     }
     if any(reference.get(key) != value for key, value in expected.items()):
         return MISMATCH
+    named = reference.get("deployment")
+    if named != deployment:
+        return UNKNOWN if named is None or deployment is None else MISMATCH
+    if deployment == "":
+        return UNKNOWN  # a lost setting, not a name
     capsule_dir = reference.get("capsule_dir")
     if not isinstance(capsule_dir, str) or not capsule_dir:
         return MISSING
@@ -147,7 +254,7 @@ def check(
     try_number = reference.get("try_number")
     if not isinstance(try_number, int):
         return INVALID
-    attempt = Attempt(dag_id, dag_run_id, task_id, map_index, try_number)
+    attempt = Attempt(dag_id, dag_run_id, task_id, map_index, try_number, deployment)
     own = Path(capsule_root).resolve() / attempt.directory_name()
     if path.parent.parent != own:
         return INVALID

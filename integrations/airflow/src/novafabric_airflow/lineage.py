@@ -15,9 +15,11 @@ The join rests on receipts, which are unsigned and self-reported.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import tempfile
+import uuid
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -32,8 +34,43 @@ UNKNOWN = "UNKNOWN"
 
 FACET_KEY = "novafabric_airflow"
 _PRODUCER = "https://novafabric.io"
+_PARENT_SCHEMA_URL = "https://openlineage.io/spec/facets/1-0-0/ParentRunFacet.json"
 _SCHEMA_URL = "https://novafabric.dev/schemas/ol/NovaFabricAirflowRunFacet.json"
 _EXPORT_TIMEOUT_S = 120
+_REDACTED = "[REDACTED]"
+#: A DAG run id is free text chosen by whoever triggers the run, and the facet leaves
+#: this machine. Common shapes only; this is not NovaFabric's full secret scan.
+_SECRET_LIKE = re.compile(
+    r"(?:pass(?:word|wd)?|secret|token|api[_-]?key|authorization|credential)s?\s*[=:]"
+    r"|bearer\s+\S"
+    r"|://[^/\s:@]*:[^/\s@]+@"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY"
+    r"|\beyJ[\w-]{8,}\.[\w-]{8,}\."
+    r"|(?<![a-z0-9])(?:sk-|glpat-|xox[abeprs]-|AIza)(?=[\w-]*\d)[\w-]{16,}"
+    r"|(?<![a-z0-9])(?:gh[pousr]_|github_pat_|hf_)[a-z0-9]{20,}"
+    r"|(?<![a-z0-9])(?:AKIA|ASIA)[A-Z0-9]{16}(?![a-z0-9])",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class ParentRun:
+    """The Airflow run as its own OpenLineage events name it. Not checked, only copied."""
+
+    run_id: str
+    """The ``runId`` of those events, a UUID. Not Airflow's ``dag_run_id``."""
+    job_namespace: str
+    job_name: str
+
+    def __post_init__(self) -> None:
+        try:
+            canonical = str(uuid.UUID(self.run_id))
+        except (ValueError, AttributeError, TypeError):
+            canonical = None
+        if canonical is None or canonical != self.run_id.lower():
+            raise ValueError("the parent run id is not a UUID")
+        if not self.job_namespace or not self.job_name:
+            raise ValueError("the parent job needs a namespace and a name")
 
 
 @dataclass(frozen=True)
@@ -45,6 +82,8 @@ class Row:
     capsule_run_id: str | None
     openlineage_run_id: str | None
     events: tuple[dict[str, Any], ...]
+    parent_linked: bool = False
+    """Whether the events name the *parent* given to :func:`correlate`."""
 
 
 @dataclass(frozen=True)
@@ -63,6 +102,8 @@ def correlate(
     dag_run_id: str,
     task_id: str,
     map_index: int,
+    deployment: str | None = None,
+    parent: ParentRun | None = None,
     expected_tries: Iterable[int] = (),
     nova: str | None = None,
 ) -> Correlation:
@@ -73,19 +114,27 @@ def correlate(
     cannot be read or no longer has the receipt's digest, or it was not
     exported. A receipt that never arrived is only visible in *expected_tries*.
 
+    With *deployment*, only receipts that name it are joined. A try with a receipt of
+    an unknown deployment (see :func:`receipts.load`) is ``UNKNOWN``.
+
+    *parent* becomes the ``ParentRunFacet`` of the events, unless the capsule already
+    names another parent or *parent* is the capsule's own run.
+
     Raises:
+        ValueError: *deployment* is empty.
         OSError: *receipt_root*, or a directory in it, cannot be listed.
     """
     loaded = receipts.load(
         receipt_root, dag_id=dag_id, dag_run_id=dag_run_id,
-        task_id=task_id, map_index=map_index,
+        task_id=task_id, map_index=map_index, deployment=deployment,
     )
+    unclear = {r.try_number for r in loaded.unknown_deployment}
     claims = Counter(r.capsule_run_id for r in loaded.receipts)
     by_try = {r.try_number: r for r in loaded.receipts}
     rows = []
-    for number in sorted({*by_try, *expected_tries}):
+    for number in sorted({*by_try, *unclear, *expected_tries}):
         receipt = by_try.get(number)
-        if receipt is None:
+        if receipt is None or number in unclear:
             rows.append(Row(number, UNKNOWN, None, None, ()))
         elif (
             number in loaded.conflicting_tries
@@ -94,11 +143,13 @@ def correlate(
         ):
             rows.append(Row(number, AMBIGUOUS, None, None, ()))
         else:
-            rows.append(_join(receipt, capsule_root, nova))
+            rows.append(_join(receipt, capsule_root, parent, nova))
     return Correlation(tuple(rows), loaded.rejected)
 
 
-def _join(receipt: receipts.Receipt, capsule_root: str, nova: str | None) -> Row:
+def _join(
+    receipt: receipts.Receipt, capsule_root: str, parent: ParentRun | None, nova: str | None
+) -> Row:
     unknown = Row(receipt.try_number, UNKNOWN, None, None, ())
     if receipts.check_receipt(receipt, capsule_root) != receipts.VERIFIED:
         return unknown
@@ -107,11 +158,30 @@ def _join(receipt: receipts.Receipt, capsule_root: str, nova: str | None) -> Row
         (run_id,) = {str(event["run"]["runId"]) for event in events}
         for event in events:
             event["run"].setdefault("facets", {})[FACET_KEY] = _facet(receipt)
+        linked = parent is not None and _link(events, run_id, parent)
     except (KeyError, TypeError, ValueError, AttributeError):
         return unknown
     return Row(
-        receipt.try_number, MATCHED, receipt.capsule_run_id, run_id, tuple(events)
+        receipt.try_number, MATCHED, receipt.capsule_run_id, run_id, tuple(events),
+        linked,
     )
+
+
+def _link(events: list[Any], run_id: str, parent: ParentRun) -> bool:
+    if parent.run_id.lower() == run_id.lower() or any(
+        "parent" in event["run"]["facets"] for event in events
+    ):
+        return False
+    for event in events:
+        event["run"]["facets"]["parent"] = {
+            "_producer": _PRODUCER,
+            "_schemaURL": _PARENT_SCHEMA_URL,
+            "run": {"runId": parent.run_id},
+            "job": {
+                "namespace": _public(parent.job_namespace), "name": _public(parent.job_name),
+            },
+        }
+    return True
 
 
 def _export(capsule: Path, nova: str | None) -> list[Any]:
@@ -135,14 +205,22 @@ def _export(capsule: Path, nova: str | None) -> list[Any]:
         return []
 
 
+def _public(identifier: str) -> str:
+    """*identifier*, or a marker for the whole of it if part looks like a secret."""
+    return _REDACTED if _SECRET_LIKE.search(identifier) else identifier
+
+
 def _facet(receipt: receipts.Receipt) -> dict[str, object]:
     """Identifiers and the digest only: no command, argument, output or path."""
+    # Left out when unknown, so that no consumer takes two unknown ones for equal.
+    named = {} if receipt.deployment is None else {"deployment": _public(receipt.deployment)}
     return {
         "_producer": _PRODUCER,
         "_schemaURL": _SCHEMA_URL,
-        "dagId": receipt.dag_id,
-        "dagRunId": receipt.dag_run_id,
-        "taskId": receipt.task_id,
+        **named,
+        "dagId": _public(receipt.dag_id),
+        "dagRunId": _public(receipt.dag_run_id),
+        "taskId": _public(receipt.task_id),
         "mapIndex": receipt.map_index,
         "tryNumber": receipt.try_number,
         "capsuleDigest": receipt.capsule_digest,
