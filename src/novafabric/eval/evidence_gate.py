@@ -11,6 +11,7 @@ The report is advice. Nothing here writes, promotes or blocks.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
@@ -23,7 +24,13 @@ from novafabric.eval.experiment import Experiment, ExperimentError, load_experim
 from novafabric.eval.experiment_compare import _with_corrections, compare_experiments
 from novafabric.eval.registry import read_card
 from novafabric.eval.score_store import capsule_scores
-from novafabric.eval.scores import SCORES_FILENAME, ScoreSource, effective_scores, read_scores
+from novafabric.eval.scores import (
+    SCORES_FILENAME,
+    Score,
+    ScoreSource,
+    effective_scores,
+    read_scores,
+)
 
 #: Seal reasons that say the capsule was altered. Every other failure to verify says only
 #: that it could not be checked, which is UNKNOWN rather than FAIL.
@@ -85,10 +92,15 @@ def _check_side(
     *,
     metric: str,
     accept_unsigned_scores: bool,
+    verified: Callable[[Path], bool] | None,
     capsules: dict[str, str],
+    judged_for: dict[str, dict[tuple[str, int], tuple[str, str]]],
     findings: list[Finding],
 ) -> None:
-    """Add a finding for every way *experiment*'s capsules fall short as evidence."""
+    """Add a finding for every way *experiment*'s capsules fall short as evidence.
+
+    *judged_for* collects, for each score id, the runs it counts for (item id and capsule).
+    """
 
     def add(code: str, detail: str, ref: str, *, fail: bool = False) -> None:
         effect: Literal["fail", "unknown"] = "fail" if fail else "unknown"
@@ -100,7 +112,7 @@ def _check_side(
             "the record has no checked content hash",
             experiment.experiment_id,
         )
-    for run in experiment.runs:
+    for index, run in enumerate(experiment.runs):
         ref = run.capsule_ref
         directory = Path(ref)
         if run.status.value != "ok" or not run.score_ids:
@@ -126,24 +138,40 @@ def _check_side(
                 f"seal check: {seal.reason}",
                 ref,
             )
+        elif verified is not None and not verified(directory):
+            add("capsule_not_verified", "it does not verify with the trust anchors given", ref)
         if manifest_marks_incomplete(directory):
             add("capture_incomplete", "the capture stopped before it finished", ref)
         if not run.score_ids:
             continue
         scores = capsule_scores(directory)
-        wanted = _with_corrections(set(run.score_ids), scores)
-        judged = [
-            s for s in effective_scores(scores) if s.score_id in wanted and s.name == metric
-        ]
+        judged = _judged(set(run.score_ids), scores, metric)
         if not accept_unsigned_scores:
             log = read_scores(directory / SCORES_FILENAME, capsule_member=True)
-            sealed = {s.score_id for s in log}
-            if any(s.score_id not in sealed for s in judged):
-                add("score_unsigned", "the score is in the score store, which no seal covers", ref)
+            sealed = _judged(set(run.score_ids), log, metric)
+            # Whole records, both ways: a record in the store can reuse a sealed score's id,
+            # or withdraw one that is sealed.
+            if any(s not in sealed for s in judged) or any(s not in judged for s in sealed):
+                add(
+                    "score_unsigned",
+                    "the score rests on a record in the score store, which no seal covers",
+                    ref,
+                )
+        for score in judged:
+            judged_for.setdefault(score.score_id, {})[experiment.experiment_id, index] = (
+                run.item_id,
+                ref,
+            )
         for digest in sorted({s.eval_card_digest for s in judged if s.source is ScoreSource.JUDGE}):
             problem = _judge_card_problem(digest)
             if problem is not None:
                 add("judge_calibration_unknown", problem, ref)
+
+
+def _judged(score_ids: set[str], scores: list[Score], metric: str) -> list[Score]:
+    """The records of *scores* that give the *metric* result of a run with *score_ids*."""
+    wanted = _with_corrections(score_ids, scores)
+    return [s for s in effective_scores(scores) if s.score_id in wanted and s.name == metric]
 
 
 def _judge_card_problem(digest: str) -> str | None:
@@ -175,11 +203,14 @@ def evaluate_evidence_gate(
     alpha: float = 0.05,
     beta: float = 0.05,
     accept_unsigned_scores: bool = False,
+    verified: Callable[[Path], bool] | None = None,
 ) -> EvidenceGateReport:
     """Report PASS_CANDIDATE, FAIL or UNKNOWN for *candidate* against *baseline*.
 
     Never raises for bad or missing evidence: that is an UNKNOWN with a finding.
     Altered capsules give FAIL. Any other gap gives UNKNOWN whatever the scores say.
+    *verified* says whether a capsule verifies with the caller's own trust anchors; without
+    it, nothing says who sealed them.
     """
     findings: list[Finding] = []
     capsules: dict[str, str] = {}
@@ -195,14 +226,28 @@ def evaluate_evidence_gate(
                 sides.append(load_experiment(ref, experiments_dir))
             except ExperimentError as exc:
                 add(f"{label}_unavailable", str(exc))
+        judged_for: dict[str, dict[tuple[str, int], tuple[str, str]]] = {}
         for experiment in sides:
             _check_side(
                 experiment,
                 metric=metric,
                 accept_unsigned_scores=accept_unsigned_scores,
+                verified=verified,
                 capsules=capsules,
+                judged_for=judged_for,
                 findings=findings,
             )
+        for uses in judged_for.values():
+            # A capsule that is listed again, or a copy of it, is not another result.
+            if len(uses) > 1:
+                findings.extend(
+                    Finding(
+                        code="score_repeated",
+                        detail=f"the score of item {item!r} counts {len(uses)} times",
+                        evidence_ref=ref,
+                    )
+                    for item, ref in uses.values()
+                )
         if len(sides) == 2:
             base, cand = sides
             if base.experiment_id == cand.experiment_id:

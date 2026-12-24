@@ -20,6 +20,7 @@ from novafabric.eval.experiment import (
     ItemRun,
     TargetKind,
     finalize_experiment,
+    load_experiment,
     save_experiment,
 )
 from novafabric.eval.scores import (
@@ -74,6 +75,7 @@ def _sealed(
     model: str,
     scores: tuple[Score, ...] = (),
     records: dict[str, list[dict[str, Any]]] | None = None,
+    signer: str = "proposer",
 ) -> Path:
     capsule = tmp_path / run_id
     capsule.mkdir()
@@ -90,8 +92,8 @@ def _sealed(
     (capsule / "capsule.yaml").write_text(yaml.safe_dump(manifest))
     config = KeyConfig(
         profile="local",
-        key_path=str(FIXTURE_KEYS / "proposer.pem"),
-        cert_path=str(FIXTURE_KEYS / "proposer_cert.pem"),
+        key_path=str(FIXTURE_KEYS / f"{signer}.pem"),
+        cert_path=str(FIXTURE_KEYS / f"{signer}_cert.pem"),
     )
     with NovaSeal(config=config, tsa_url="", db_path=str(tmp_path / "log.db")) as sealer:
         bundle = sealer.seal(manifest)
@@ -210,12 +212,18 @@ RULES = "risk policy and tool behaviour rules"
 ITEMS = 12
 
 
-def _experiment(tmp_path: Path, tag: str, *, passes: bool = True) -> tuple[Path, str]:
-    """A finalized experiment of sealed, scored capsules: its first capsule and its record."""
+def _experiment(
+    tmp_path: Path, tag: str, *, passes: bool = True, foreign: int = 0
+) -> tuple[Path, str]:
+    """A finalized experiment of sealed, scored capsules: its first capsule and its record.
+
+    Another signer sealed the last *foreign* of them.
+    """
     runs = []
     for index in range(ITEMS):
         score = _score(passes)
-        capsule = _sealed(tmp_path, f"{tag}-{index}", tag, (score,))
+        signer = "approver" if index >= ITEMS - foreign else "proposer"
+        capsule = _sealed(tmp_path, f"{tag}-{index}", tag, (score,), signer=signer)
         runs.append(
             ItemRun(item_id=f"i{index}", capsule_ref=str(capsule), score_ids=[score.score_id])
         )
@@ -307,7 +315,7 @@ def test_scores_never_cover_for_another_capsule_an_alteration_or_a_regression(
     )
     assert unanchored.candidate.verification == "failed"
     assert unanchored.evaluation.status == "UNKNOWN"
-    assert unanchored.evaluation.counts == SignalCounts(passed=ITEMS - 1, unevaluable=1)
+    assert unanchored.evaluation.counts == SignalCounts(unevaluable=ITEMS)
     assert "evaluation results" in unanchored.not_assessed
 
     shutil.rmtree(tmp_path / "cand-5")
@@ -322,6 +330,55 @@ def test_scores_never_cover_for_another_capsule_an_alteration_or_a_regression(
     assert altered.evaluation.counts == SignalCounts(
         passed=ITEMS - 2, unevaluable=1, missing=1
     )
+
+
+@pytest.mark.parametrize("passes", [True, False])
+def test_every_item_is_held_to_the_callers_trust_anchors(tmp_path: Path, passes: bool) -> None:
+    _, base = _experiment(tmp_path, "base")
+    good, trusted = _experiment(tmp_path, "good", passes=passes)
+    candidate, mixed = _experiment(tmp_path, "mixed", passes=passes, foreign=ITEMS - 1)
+    anchor = FIXTURE_KEYS / "proposer_cert.pem"
+    outcome = "passed" if passes else "failed"
+
+    known = build_dossier(
+        good, trust=TRUST, ca_bundle=anchor, evaluation=_evaluation(base, trusted)
+    )
+    assert known.evaluation.status == ("PASS_CANDIDATE" if passes else "FAIL"), known.gaps
+    assert known.evaluation.counts == SignalCounts(**{outcome: ITEMS})
+
+    dossier = build_dossier(
+        candidate, trust=TRUST, ca_bundle=anchor, evaluation=_evaluation(base, mixed)
+    )
+    assert dossier.candidate.verification == "verified", dossier.candidate.errors
+    assert dossier.evaluation.status != "PASS_CANDIDATE"
+    assert "capsule_not_verified" in dossier.evaluation.findings
+    assert dossier.evaluation.counts == SignalCounts(
+        **{outcome: 1, "unevaluable": ITEMS - 1}
+    )
+    if passes:
+        assert "evaluation results" in dossier.not_assessed
+        assert "evaluation: UNKNOWN: capsule_not_verified" in dossier.gaps
+
+
+def test_a_score_listed_for_two_items_counts_for_neither(tmp_path: Path) -> None:
+    _, base = _experiment(tmp_path, "base")
+    candidate, cand = _experiment(tmp_path, "cand")
+    runs = load_experiment(cand).runs
+    copy = shutil.copytree(candidate, tmp_path / "copy")
+    runs[1] = runs[0].model_copy(update={"item_id": "i1", "capsule_ref": str(copy)})
+    record = Experiment(
+        dataset_ref=load_experiment(cand).dataset_ref,
+        target=ExperimentTarget(kind=TargetKind.AGENT, ref="agent@copied"),
+        runs=runs,
+        aggregate=[],
+        status="running",
+    )
+    path = save_experiment(finalize_experiment(record), tmp_path / "experiments")
+
+    dossier = build_dossier(candidate, trust=TRUST, evaluation=_evaluation(base, str(path)))
+    assert dossier.evaluation.status == "UNKNOWN"
+    assert dossier.evaluation.findings == ("score_repeated",)
+    assert dossier.evaluation.counts == SignalCounts(passed=ITEMS - 2, unevaluable=2)
 
 
 @pytest.mark.parametrize("case", ["absent", "other_version", "other_capsule", "other_key", "junk"])

@@ -8856,6 +8856,10 @@ policy forbids. For `lineage`, `passed` means that the two records agree, not th
 `model_version` and `human_review` have no counts: the first is one answer, and a human score does not
 say whether true is good.
 
+**Evaluation and your trust anchors.** Every capsule of both experiments is checked as the candidate
+is, with the `ca_bundle` and `tsa_ca_bundle` you pass. One that does not verify gives `UNKNOWN` instead
+of `PASS_CANDIDATE` (`capsule_not_verified`), and its item counts as `unevaluable`.
+
 Limits: `attested` is the signer's own statement, and the weights are not identified. The approval
 covers the candidate capsule, not the experiment's other items. Reviewer names are as recorded; the
 signatures of `nova annotate` are not checked, and text values are left out. Only `approval` says who
@@ -9073,7 +9077,12 @@ Options: `--metric` and `--direction higher-better|lower-better` (both required)
 
 **Unsigned scores.** A score added after a capsule was sealed, which includes what
 `nova experiment run` writes for a sealed capsule, is in the [score store](#score-store-experimental),
-which no seal covers. It gives `UNKNOWN` unless you pass `--accept-unsigned-scores`.
+which no seal covers. It gives `UNKNOWN` (`score_unsigned`) unless you pass
+`--accept-unsigned-scores`. The whole record must be in the sealed log: a store record that reuses the
+id of a sealed score, or withdraws a sealed score, gives `UNKNOWN` too.
+
+**One score, one result.** A score that counts for more than one item, or for both experiments, gives
+`UNKNOWN` (`score_repeated`). This includes a capsule that is listed twice and a copy of a capsule.
 
 **Scores from a judge** (experimental). A score whose source is `judge` gives `UNKNOWN`
 (`judge_calibration_unknown`) unless the [evaluator card](#nova-eval-card--nova-eval-score-experimental) it
@@ -9083,7 +9092,8 @@ does not say whether the calibration is good enough, and it does not check the c
 
 **Not covered:** only boolean, higher-is-better metrics are judged (anything else is `UNKNOWN`);
 experiment records are not signed; a seal is checked as `nova verify` checks it, so without a
-pinned CA it does not say who signed; the score's subject is not checked;
+pinned CA it does not say who signed (from Python, `evaluate_evidence_gate(..., verified=…)` takes your
+own check of each capsule: one it refuses gives `capsule_not_verified`); the score's subject is not checked;
 no MLflow call is made.
 
 ### nova eval cost \<document\>
