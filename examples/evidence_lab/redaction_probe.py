@@ -25,6 +25,8 @@ from typing import Any
 import evidence_scenario as lab
 import yaml
 
+from novafabric import _bounded_yaml
+
 #: Inputs whose text ``nova capture`` records: the secret must be gone and a redaction marker
 #: must stand in its place, which also proves that the recorder saw this input.
 RECORDED_INPUTS = ("system_prompt", "tool_metrics", "tool_logs", "model_reply", "command_argument")
@@ -77,7 +79,7 @@ def plant_scenario(source: Path, dest: Path, secrets: Mapping[str, str]) -> lab.
     reply["reason"] += f" Key: {secrets['model_reply']}"
     (dest / "model_response.json").write_text(json.dumps(reply), encoding="utf-8")
 
-    manifest = yaml.safe_load((dest / "scenario.yaml").read_text(encoding="utf-8"))
+    manifest = _bounded_yaml.safe_load((dest / "scenario.yaml").read_text(encoding="utf-8"))
     manifest["fixture_sha256"] = {
         name: lab.sha256_hex((dest / name).read_bytes()) for name in lab.FIXTURE_FILES
     }
