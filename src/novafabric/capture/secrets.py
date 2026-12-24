@@ -1090,7 +1090,7 @@ def _redact_named(name: str, value: str, strategy_for: Callable[[str], str]) -> 
 _FLAG_RULE: dict[str, Any] = {"id": "secret-flag-value", "severity": "high"}
 _SECRET_FLAG_RE = re.compile(
     r"--?[A-Za-z0-9_.\-]*?(?:password|passwd|passphrase|secret|token|secret[_-]?key"
-    r"|api[_-]?key|secret[_-]?access[_-]?key)",
+    r"|(?:api|access)[_-]?key)",
     re.IGNORECASE,
 )
 #: Names that end like a secret's and are not one: switches, counts, tokenizer markers.

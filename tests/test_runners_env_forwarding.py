@@ -76,6 +76,7 @@ class TestForwardableEnvHelper:
         "NOVAFABRIC_SERVER_TOKEN", "NOVAFABRIC_TOKEN", "NOVAFABRIC_API_KEY",
         "NOVAFABRIC_SCIM_TOKEN", "NOVAFABRIC_POSTGRES_DSN", "NOVAFABRIC_METADATA_DSN",
         "NOVAFABRIC_DB_URL", "NOVAFABRIC_SERVE_TOKEN", "NOVAFABRIC_SIGNING_KEY",
+        "NOVAFABRIC_KEY_PASSPHRASE", "NOVAFABRIC_DB_PWD", "NOVAFABRIC_ACCESS_KEY_ID",
     ])
     def test_a_novafabric_credential_is_not_forwarded(self, name: str) -> None:
         assert name not in forwardable_env({name: "secret"})
@@ -86,6 +87,7 @@ class TestForwardableEnvHelper:
     @pytest.mark.parametrize("name", [
         "NOVAFABRIC_CAPSULE_DIR", "NOVAFABRIC_SPAN_ID", "NOVAFABRIC_HOME",
         "NOVAFABRIC_SERVER_URL", "NOVAFABRIC_OFFLINE_KEY_PATH", "NOVAFABRIC_SESSION_ID",
+        "NOVAFABRIC_SIGNATURE", "NOVAFABRIC_EXIT_CODE",
     ])
     def test_what_capture_reads_in_the_job_is_still_forwarded(self, name: str) -> None:
         assert forwardable_env({name: "v"}) == {name: "v"}

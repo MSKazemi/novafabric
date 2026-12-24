@@ -643,3 +643,64 @@ def test_non_science_capsule_fixture_unchanged() -> None:
     capsule = _load("valid-non-science-capsule.json")
     assert lab_from_capsule(capsule) is None
     assert attach_lab(capsule, None) == capsule
+
+
+# ── Names of the shared credential list ───────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"passphrase": "x"},
+        {"passphrase_digest": digest_node("x")},  # not exempt, like private_key_digest
+        {"Pwd": "x"},
+        {"access_key": "x"},
+        {"meta": {"X-Amz-Signature": "x"}},
+        {"note": "user=a pwd=hunter2"},
+        {"note": "https://lab.example/run?access_key=x"},
+    ],
+)
+def test_shared_credential_names_are_refused(extra: dict[str, Any]) -> None:
+    with pytest.raises(InstrumentTelemetryError, match="credential"):
+        InstrumentRecord.model_validate({**_instrument().model_dump(mode="json"), **extra})
+    with pytest.raises(InstrumentTelemetryError, match="credential"):
+        LabExperiment.model_validate({**_experiment([]).model_dump(mode="json"), **extra})
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"signature": "MEUCIQ"},
+        {"sig": "MEUCIQ"},
+        {"signature_algorithm": "ed25519"},
+        {"key": "well-7"},
+        {"status_code": "ok"},
+        {"note": "design=box-behnken; stage=7"},
+    ],
+)
+def test_ordinary_names_near_the_shared_ones_are_accepted(extra: dict[str, Any]) -> None:
+    InstrumentRecord.model_validate({**_instrument().model_dump(mode="json"), **extra})
+
+
+def test_a_stored_lab_block_with_later_refused_names_still_reads_and_verifies() -> None:
+    stored = {"stored": True}
+    raw = {**_instrument().model_dump(mode="json"), "pwd": "/opt/hplc", "note": "pwd=/opt/hplc"}
+    draft = InstrumentRecord.model_validate(raw, context=stored)
+    instrument = draft.model_copy(update={"record_digest": draft.recompute_digest()})
+    exp = LabExperiment.model_validate(
+        {**_experiment([instrument]).model_dump(mode="json"), "access_key": "door-3"},
+        context=stored,
+    )
+    exp = exp.model_copy(update={"experiment_digest": exp.recompute_digest()})
+    capsule = json.loads(json.dumps(attach_lab({}, exp, [instrument])))
+    lab = lab_from_capsule(capsule)
+    assert lab is not None and lab.experiment is not None
+    assert lab.instruments[0].model_extra == {"pwd": "/opt/hplc", "note": "pwd=/opt/hplc"}
+    assert verify_lab(lab, capsule=capsule).ok
+
+
+def test_a_stored_lab_block_is_still_held_to_the_first_markers() -> None:
+    capsule = attach_lab({}, _experiment([]))
+    capsule["facets"][FACET_NAME][LAB_KEY]["api_key"] = "x"
+    with pytest.raises(InstrumentTelemetryError):
+        lab_from_capsule(capsule)

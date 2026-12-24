@@ -538,7 +538,7 @@ captured output.
 
 **Argument vectors.** The `command` (and any `argv`) recorded in `capsule.yaml`,
 the capture span in `trace.jsonl` and the OpenLineage events has the value after a
-`--password`, `--passwd`, `--passphrase`, `--token`, `--secret` or `--api-key` style
+`--password`, `--passwd`, `--passphrase`, `--token`, `--secret`, `--api-key` or `--access-key` style
 flag (also `--flag=value`, and inside the string of `sh -c`) recorded as
 `[REDACTED:secret-flag-value]`. The workload still receives the real value; a replay
 that would re-run a recorded command holding the marker is refused

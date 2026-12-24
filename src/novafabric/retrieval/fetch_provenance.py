@@ -47,7 +47,13 @@ from collections.abc import Iterable
 from typing import Any
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
+
+from novafabric.capture._credential_names import (
+    STORED_CONTEXT,
+    credential_name_in,
+    is_stored_read,
+)
 
 FACET_NAME = "fetch_provenance"
 SCHEMA_VERSION = "0.1.0"
@@ -81,7 +87,9 @@ _FORBIDDEN_EXTRA_KEYS = frozenset(
 #: names above are only the obvious spellings, and ``access_token``,
 #: ``session_cookie``, an ``Authorization`` header map or a hop's ``set_cookie`` got
 #: through them (review misc-2-05). The same normalise-and-substring walk the
-#: frontier-safety layer uses for the same evasion class.
+#: frontier-safety layer uses for the same evasion class. The names of the shared
+#: credential list (``passphrase``, ``access_key``, ``sig``) are refused as well, see
+#: :func:`~novafabric.capture._credential_names.credential_name_in`.
 _CREDENTIAL_MARKERS = (
     "token",
     "cookie",
@@ -97,12 +105,23 @@ _CREDENTIAL_MARKERS = (
 )
 
 
-def _refuse_credential_fields(extra: dict[str, Any] | None) -> None:
-    """Raise :class:`ForbiddenFetchFieldError` for a credential-shaped key in *extra*."""
+#: Shared credential names that are ordinary here: the signature of the fetched content or
+#: of the HTTP message is provenance. ``sig``, the parameter of a signed URL, is not.
+_ORDINARY_NAMES = frozenset({"signature"})
+
+
+def _refuse_credential_fields(extra: dict[str, Any] | None, *, stored: bool) -> None:
+    """Raise :class:`ForbiddenFetchFieldError` for a credential-shaped key in *extra*.
+
+    A *stored* record is held to this module's own names only, the ones it was written
+    under.
+    """
     if not extra:
         return
     from novafabric.frontier_safety._common import (  # noqa: PLC0415
         PayloadCaptureError,
+        _is_digest_reference,
+        _iter_items,
         find_marker_keys,
         normalise_key,
     )
@@ -110,6 +129,13 @@ def _refuse_credential_fields(extra: dict[str, Any] | None) -> None:
     exact = {normalise_key(k) for k in _FORBIDDEN_EXTRA_KEYS}
     try:
         marked = find_marker_keys(extra, _CREDENTIAL_MARKERS)
+        if not stored:
+            marked += [
+                key
+                for key, value in _iter_items(extra)
+                if credential_name_in(key, ordinary=_ORDINARY_NAMES)
+                and not _is_digest_reference(key, value)
+            ]
     except PayloadCaptureError as exc:
         raise ForbiddenFetchFieldError(
             f"fetch record extra fields nest too deeply to inspect ({exc}); fetch provenance "
@@ -185,10 +211,11 @@ class FetchProvenance(BaseModel):
     archival_ref: str | None = None
 
     @model_validator(mode="after")
-    def _guard_credentials(self) -> FetchProvenance:
-        _refuse_credential_fields(self.model_extra)
+    def _guard_credentials(self, info: ValidationInfo) -> FetchProvenance:
+        stored = is_stored_read(info.context)
+        _refuse_credential_fields(self.model_extra, stored=stored)
         for hop in self.redirect_chain:
-            _refuse_credential_fields(hop.model_extra)
+            _refuse_credential_fields(hop.model_extra, stored=stored)
         for url in (self.final_url, *(hop.url for hop in self.redirect_chain)):
             # A userinfo component (https://user:pass@host) IS a credential, and
             # unlike a query parameter it is unambiguously one. Query strings are
@@ -308,6 +335,19 @@ def attach_facet(
     facets[FACET_NAME] = facet.model_dump(exclude_none=True)
     out["facets"] = facets
     return out
+
+
+def facet_from_capsule(capsule: dict[str, Any]) -> FetchProvenanceFacet | None:
+    """Read the fetch-provenance facet of a capsule dict; None when it has none (I-3).
+
+    A record stored before a credential name joined the shared list stays readable;
+    building a :class:`FetchProvenance` directly applies the full list.
+    """
+    facets = capsule.get("facets")
+    block = facets.get(FACET_NAME) if isinstance(facets, dict) else None
+    if not isinstance(block, dict):
+        return None
+    return FetchProvenanceFacet.model_validate(block, context={STORED_CONTEXT: True})
 
 
 # ── Verification ──────────────────────────────────────────────────────────
