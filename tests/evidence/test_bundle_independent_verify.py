@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -540,3 +541,96 @@ def test_an_altered_derived_file_is_invalid(
     assert result.integrity == "INVALID"
     assert {"carried", "members"} <= result.failed
     assert ("artifact-digests" in result.failed) is not rehash
+
+
+# -- the commands printed in docs/verify-a-bundle-with-stock-tools.md ------------------
+
+_PAGE = Path(__file__).parents[2] / "docs" / "verify-a-bundle-with-stock-tools.md"
+_PASS, _FAIL, _UNKNOWN, _UNTRUSTED = 0, 1, 2, 3
+
+
+def _follow_the_page(bundle: Path, work: Path, signer: bytes) -> int:
+    """Run the page's two scripts as printed; its exit code is the first that is not 0."""
+    page = _PAGE.read_text(encoding="utf-8")
+    here = work / "reader"
+    here.mkdir()
+    (here / "signer.pub.pem").write_bytes(signer)
+    for name, pattern in (("check_layout.py", r"```python\n(.*?)```"),
+                          ("check_signatures.sh", r"```bash\n(#!.*?)```")):
+        block = re.search(pattern, page, re.DOTALL)
+        assert block is not None, f"the page no longer prints {name}"
+        (here / name).write_text(block[1], encoding="utf-8")
+    for argv in ([sys.executable, "-I", "check_layout.py", str(bundle), "checked"],
+                 ["bash", "check_signatures.sh", "checked", "signer.pub.pem"]):
+        code = subprocess.run(argv, cwd=here, capture_output=True, check=False).returncode
+        if code:
+            return code
+    return _PASS
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("intact", _PASS), ("member-edited", _FAIL), ("member-deleted", _FAIL),
+    ("file-added", _FAIL), ("signature-flipped-rehashed", _FAIL),
+    ("key-swapped-rehashed", _FAIL), ("manifest-edited-rehashed", _FAIL),
+    ("member-edited-rehashed", _FAIL), ("statement-stripped", _FAIL),
+])
+def test_the_page_commands_judge_a_bundle(
+    case: str, expected: int, produced: tuple[Path, str], tmp_path: Path
+) -> None:
+    files = _read(produced[0])
+    signer = files["signatures/run.cert"]
+    _mutate(case, files, tmp_path)
+    assert _follow_the_page(_write(tmp_path / "b.zip", files), tmp_path, signer) == expected
+
+
+def test_the_page_commands_refuse_a_foreign_signer(
+    produced: tuple[Path, str], tmp_path: Path
+) -> None:
+    other = _other_public_key(tmp_path)
+    assert _follow_the_page(produced[0], tmp_path, other) == _UNTRUSTED
+
+
+def test_the_page_commands_compare_the_members_statement_key(
+    produced: tuple[Path, str], tmp_path: Path
+) -> None:
+    """Nothing signs this statement's own entry, so only the key comparison sees it."""
+    files = _read(produced[0])
+    signer = files["signatures/run.cert"]
+    _re_sign(files, "bundle", _other_public_key(tmp_path), tmp_path)
+    assert _follow_the_page(
+        _write(tmp_path / "b.zip", files), tmp_path, signer) == _UNTRUSTED
+
+
+def test_the_page_commands_do_not_pass_an_unknown_schema(
+    produced: tuple[Path, str], tmp_path: Path
+) -> None:
+    files = _read(produced[0])
+    manifest = json.loads(files["manifest.json"])
+    manifest["schema_version"] = "9.0.0"
+    files["manifest.json"] = json.dumps(manifest).encode()
+    _edit_manifest(files, rehash=True)
+    assert _follow_the_page(
+        _write(tmp_path / "b.zip", files), tmp_path, files["signatures/run.cert"]) == _UNKNOWN
+
+
+@pytest.mark.parametrize("field", ["signer_identity", "signed_at"])
+def test_the_page_states_the_field_nothing_signs(
+    field: str, produced: tuple[Path, str], tmp_path: Path
+) -> None:
+    """A limit of the format that the page names. If this fails, correct the page."""
+    files = _read(produced[0])
+    manifest = json.loads(files["manifest.json"])
+    (entry,) = (s for s in manifest["signatures"] if s["envelope_path"] == _MEMBERS_ENVELOPE)
+    entry[field] = "2001-01-01T00:00:00Z"
+    files["manifest.json"] = json.dumps(manifest).encode()
+    _edit_manifest(files, rehash=True)
+    assert _follow_the_page(
+        _write(tmp_path / "b.zip", files), tmp_path, files["signatures/run.cert"]) == _PASS
+    assert f"`{field}`" in _PAGE.read_text(encoding="utf-8")
+
+
+def test_the_page_commands_accept_a_carried_derived_file(
+    carrying: tuple[Path, str], tmp_path: Path
+) -> None:
+    signer = _read(carrying[0])["signatures/run.cert"]
+    assert _follow_the_page(carrying[0], tmp_path, signer) == _PASS
