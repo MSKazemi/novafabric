@@ -305,6 +305,15 @@ def build_trend_report(
 
     candidates = {str(r["run_id"]) for r in call_rows}
     contributing = {run_id for run_id, _, _, _ in data}
+    if metric == "cost":
+        # A sum over some of a capsule's calls is a lower bound, not its cost.
+        in_sum = [r for r in call_rows if str(r["run_id"]) in contributing]
+        uncosted = [str(r["run_id"]) for r in in_sum if r["cost"] is None]
+        if uncosted:
+            warnings.append(
+                f"{len(uncosted)} of {len(in_sum)} call(s) have no recorded cost, so the cost of "
+                f"{len(set(uncosted))} capsule(s) is partial"
+            )
     missing = candidates - contributing
     if missing:
         skipped += len(missing)

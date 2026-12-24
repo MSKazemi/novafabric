@@ -339,6 +339,29 @@ def test_missing_metric_capsule_is_skipped_with_warning(
     assert report["series"][1]["value"] == pytest.approx(0.02)
 
 
+def test_capsule_with_some_uncosted_calls_is_reported_as_partial(
+    make_capsule: CapsuleFactory, capsule_dir: Path, model_call: RecordFactory
+) -> None:
+    make_capsule("run-a", created_at="2026-07-10T08:00:00Z",
+                 model_calls=[model_call(cost=0.02), model_call(cost=None)])
+    report = _build(capsule_dir, metric="cost", since=SINCE, until=UNTIL)
+    assert report["capsule_count"] == 1
+    assert report["skipped_count"] == 0  # its cost is in the sum
+    assert report["series"][1]["value"] == pytest.approx(0.02)
+    assert any("1 of 2 call(s) have no recorded cost" in w for w in report["warnings"])
+
+
+def test_fully_costed_capsules_give_no_partial_warning(
+    make_capsule: CapsuleFactory, capsule_dir: Path, model_call: RecordFactory
+) -> None:
+    make_capsule("run-a", created_at="2026-07-10T08:00:00Z",
+                 model_calls=[model_call(cost=0.02), model_call(cost=0.0)])
+    make_capsule("run-nc", created_at="2026-07-10T09:00:00Z",
+                 model_calls=[model_call(cost=None)])  # skipped, not partial
+    report = _build(capsule_dir, metric="cost", since=SINCE, until=UNTIL)
+    assert not any("is partial" in w for w in report["warnings"])
+
+
 def test_foreign_currency_capsule_skipped_never_converted(
     make_capsule: CapsuleFactory, capsule_dir: Path, model_call: RecordFactory
 ) -> None:

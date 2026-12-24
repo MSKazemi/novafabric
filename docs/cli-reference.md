@@ -2758,6 +2758,8 @@ nova trend --metric cost --view prod-summarizer
   `skipped_count` with a warning — the report is never aborted by one bad
   capsule. An empty directory, or a window no capsule falls in, succeeds with
   an empty series.
+- A capsule where only some calls have a recorded cost is counted, and a warning says how many
+  calls have none: its cost is then a lower bound.
 
 Exit codes: usage errors (unknown metric/group-by, `--stat` on a non-latency
 metric, unparsable or pathological window) exit 2; runtime errors (missing
