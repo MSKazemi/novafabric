@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect, useRef, type ComponentType } from 'react';
 import { ping, validateToken, setConnection, getConnection } from '../../lib/api';
 import { signInWithToken } from '../../lib/browserSession';
 import SupportHandoff from './SupportHandoff';
@@ -17,10 +17,50 @@ function defaultServer(): string {
   return import.meta.env.DEV ? 'http://127.0.0.1:4321' : window.location.origin;
 }
 
+const ROUTE_BUTTON =
+  'rounded border border-[var(--color-border-strong)] px-3 py-1.5 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-bg-sunken)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]';
+
 export default function ConnectPanel({ onConnected, bootError, setBootError }: ConnectPanelProps) {
   const [token, setToken] = useState('');
   const [base, setBase] = useState(defaultServer);
   const [busy, setBusy] = useState(false);
+
+  // The two ways in without a server. Each loads only when asked for, so the command registry
+  // and the sample records stay out of the first page load. Loaded by hand, not with lazy():
+  // the server may be the thing that is gone, and a failed load must leave the form in place.
+  const [Sample, setSample] = useState<ComponentType<{ onExit: () => void }> | null>(null);
+  const [Guide, setGuide] = useState<ComponentType | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [routeMessage, setRouteMessage] = useState('');
+  const sampleButton = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef(false);
+
+  // Leaving sample mode puts focus back on the control that entered it.
+  useEffect(() => {
+    if (Sample || !returnFocus.current) return;
+    returnFocus.current = false;
+    sampleButton.current?.focus();
+  }, [Sample]);
+
+  const load = async (open: () => Promise<void>) => {
+    setRouteMessage('');
+    try {
+      await open();
+    } catch {
+      setRouteMessage('This part of the dashboard could not be loaded. Check that nova serve is running, then reload the page.');
+    }
+  };
+  const openSample = () => load(async () => {
+    const view = (await import('./onboarding/sample/SampleExplorer')).default;
+    setSample(() => view);
+  });
+  const toggleGuide = () => load(async () => {
+    if (!Guide) {
+      const view = (await import('./onboarding/ConnectGuide')).default;
+      setGuide(() => view);
+    }
+    setGuideOpen((open) => !open);
+  });
 
   const onSubmit = useCallback(async (e: React.FormEvent) => {
     e.preventDefault();
@@ -44,6 +84,17 @@ export default function ConnectPanel({ onConnected, bootError, setBootError }: C
       setBusy(false);
     }
   }, [busy, token, base, onConnected, setBootError]);
+
+  if (Sample) {
+    return (
+      <main className="min-h-screen bg-[var(--color-bg)] p-4">
+        <div className="mx-auto max-w-5xl">
+          <h1 className="mb-3 text-lg font-medium text-[var(--color-text)]">NovaFabric sample data</h1>
+          <Sample onExit={() => { returnFocus.current = true; setSample(null); }} />
+        </div>
+      </main>
+    );
+  }
 
   return (
     // The connect screen's one landmark: without it the page had an h1 but no main region (#280).
@@ -124,6 +175,22 @@ export default function ConnectPanel({ onConnected, bootError, setBootError }: C
           <p className="sr-only" aria-live="polite">{busy ? 'Connecting to the server.' : ''}</p>
         </form>
         {bootError && <SupportHandoff context={bootError.kind ?? 'disconnected'} />}
+
+        <div className="mt-6 border-t border-[var(--color-border)] pt-4">
+          <p className="text-xs text-[var(--color-text-muted)]">
+            No server or no runs yet? Look around on synthetic sample runs, or copy a command that captures your own.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button ref={sampleButton} type="button" onClick={() => void openSample()} className={ROUTE_BUTTON}>
+              Explore sample data
+            </button>
+            <button type="button" aria-expanded={guideOpen} onClick={() => void toggleGuide()} className={ROUTE_BUTTON}>
+              Capture a run
+            </button>
+          </div>
+          <p role="status" className="mt-2 text-xs text-[var(--color-text-muted)]">{routeMessage}</p>
+          {guideOpen && Guide && <Guide />}
+        </div>
       </div>
     </main>
   );

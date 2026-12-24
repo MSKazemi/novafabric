@@ -181,4 +181,11 @@ describe('OnboardingPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Diff tab' }));
     expect(onNavigate.mock.calls).toEqual([['runs'], ['diff']]);
   });
+
+  it('gives the next steps for the directory this server reads, and the least access each needs', async () => {
+    render(<OnboardingPanel onRunsFound={() => {}} onNavigate={() => {}} />);
+    expect(await screen.findByRole('button', { name: `Copy nova verify ${CAPSULE_DIR}/RUN_ID` })).toBeTruthy();
+    expect(screen.getByRole('button', { name: `Copy nova diff ${CAPSULE_DIR}/RUN_A ${CAPSULE_DIR}/RUN_B` })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Copy nova serve --new-link --scope read' })).toBeTruthy();
+  });
 });
