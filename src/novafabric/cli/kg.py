@@ -107,9 +107,9 @@ def _store_is_built(ctx: typer.Context, path: str) -> bool:
 
 def _open_store(path: str) -> KGStore:
     """Open (or create) the store at *path*; exit 1 with the reason when it cannot be opened."""
-    from novafabric.kg.store import KGStore  # noqa: PLC0415
-
     try:
+        from novafabric.kg.store import KGStore  # noqa: PLC0415
+
         store = KGStore(path)
         store.init_schema()
     # The constructor imports kuzu; it is also what refuses a file or a locked database.
