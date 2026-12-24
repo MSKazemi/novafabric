@@ -933,7 +933,8 @@ refused with a `400`.
 - `active: false` (or `DELETE`) revokes **all** of the subject's
   `role_assignments` rows immediately — the same table `nova server
   assign-role` writes; the `userName` is the auth subject. Sending it again for an
-  inactive user revokes what was given since.
+  inactive user revokes what was given since. So does creating a user with
+  `active: false` whose `userName` already has roles.
 - It also removes **all** of the subject's workspace and organization
   memberships, each audited as `revoke_membership`. Reactivation does not put
   them back; grant them again. (**Experimental.**)
@@ -967,7 +968,8 @@ refused with a `400`.
   with a SCIM `409` and *nothing* is mutated — the user stays active and
   keeps its roles. The same holds for a Group `PATCH`, `PUT` or `DELETE` whose
   membership change would revoke the last admin: it is refused with `409`
-  before the group changes. A `PATCH` applies all of its operations or none.
+  before the group changes, and for creating the last admin as an inactive user.
+  A `PATCH` applies all of its operations or none.
   The admin role of a de-provisioned subject does not count as another admin, and
   revoking it is never refused.
 - Every mutation appends an event (`user.create` / `user.update` /
