@@ -46,8 +46,9 @@ _KUZU_TIMEOUT_S = 30.0
 #: Failures in a row after which a store is not tried again in this pass.
 _MAX_FAILURES = 3
 #: Deletes after which a batch purges. One KuzuDB worker, about two seconds, serves
-#: them all; a larger group would keep more audit entries waiting for its result.
-_GROUP = 200
+#: them all. Small, because a process killed during the purge loses the audit entries
+#: of the group.
+_GROUP = 20
 
 
 def kuzu_lineage_paths() -> list[Path]:

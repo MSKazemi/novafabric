@@ -8,5 +8,5 @@ section: Added
   under `not_erased` and never blocks the delete for long. Without the setting the PostgreSQL store
   is named as before. Both stores keep the run, and are named, when the manifest names another run
   than the directory or a legal hold or WORM lock covers the run. A bulk delete and
-  `nova retention apply` purge up to 200 capsules together. Capsule stores that share one of these
+  `nova retention apply` purge up to 20 capsules together. Capsule stores that share one of these
   stores are not compared: give each its own metadata tenant and lineage file.

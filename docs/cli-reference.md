@@ -12082,7 +12082,8 @@ and `ingest_tracker.db` aside, run `nova kg init` and ingest the remaining capsu
 for good, the same commands and routes also remove the run from these two. A failure or Ctrl-C
 there never brings the capsule back: the store is named under `not_erased` instead. After three
 failures in a row a store is not tried again in the same `retention apply` or bulk delete. Those
-two purge up to 200 deleted capsules together, and write the audit entries of the group after it.
+two purge up to 20 deleted capsules together, and write the audit entries of the group after it: a
+process that is killed (SIGKILL, power loss) at that moment loses those entries, not the deletes.
 
 - **Which runs go.** Both stores keep the run, and are named, when the capsule's manifest names
   another run than its directory, and when another capsule in the same store has or may have the
