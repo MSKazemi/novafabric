@@ -15,6 +15,8 @@ Time, order, tool names, arguments and tool results never create a link, so a
 result that claims an audit ID or an approval changes nothing. Whatever cannot
 be established is ``unknown``. That includes a call with an HTTP span that has no audit
 ID: it may be an API request that nothing here shows, or a request to something else.
+It also includes a call whose trace has a request that cannot be placed, below a call or
+outside it, because a span is missing.
 
 ``allowed`` means only that the API server recorded ``allow`` for the user it
 authenticated. It does not show that this user is the person or agent behind
@@ -178,13 +180,17 @@ def _run_id(capsule_dir: Path) -> str | None:
 
 def _attribute_spans(
     otlp: bytes, call_keys: set[SpanKey]
-) -> tuple[dict[SpanKey, set[str]], set[str], int, set[SpanKey]]:
+) -> tuple[dict[SpanKey, set[str]], set[str], int, set[SpanKey], set[SpanKey]]:
     """``{call span: audit IDs below it}``, the audit IDs also seen elsewhere, the
-    count of unusable audit-ID spans, and the calls with an HTTP span without one.
+    count of unusable audit-ID spans, the calls with an HTTP span without one, and the
+    calls that a request of their trace may belong to without being shown below them.
 
     Each audit-ID span goes to its nearest ancestor (or itself) that is a
     recorded tool call. An audit ID is one API request, so a span that carries it
     below no recorded call means the request may belong to someone else.
+
+    A request below no call is known to be made outside a call only when both lead up to
+    the same span. Otherwise a span between them was lost or cannot be followed.
     """
     parents: dict[SpanKey, set[str | None]] = {}
     conflicting = 0
@@ -213,18 +219,46 @@ def _attribute_spans(
             key = (key[0], above) if above else None
         return None
 
+    def top_of(key: SpanKey) -> SpanKey | None:
+        """The last span ID that can be reached upwards, exported or not. Every span has at
+        most one usable parent, so two ways up that meet end at the same one. ``None`` for
+        a cycle or a chain that is too deep."""
+        seen: set[SpanKey] = set()
+        while key not in seen and len(seen) < MAX_ANCESTOR_DEPTH:
+            seen.add(key)
+            found = parents.get(key, set())
+            above = next(iter(found)) if len(found) == 1 else None
+            if not above:
+                return key
+            key = (key[0], above)
+        return None
+
     links, ambiguous = k8s_audit._span_links(otlp)
     below: dict[SpanKey, set[str]] = {}
     outside: set[str] = set()
+    without_id: set[SpanKey] = set()
+    elsewhere: dict[str, set[SpanKey | None]] = {}
     for audit_id, spans in links.items():
         for link in spans:
-            call = call_of((link.trace_id.lower(), link.span_id.lower()))
+            span_key = (link.trace_id.lower(), link.span_id.lower())
+            call = call_of(span_key)
             if call is None:
                 outside.add(audit_id)
+                elsewhere.setdefault(span_key[0], set()).add(top_of(span_key))
             else:
                 below.setdefault(call, set()).add(audit_id)
-    without_id = {call for call in map(call_of, http_only) if call is not None}
-    return below, outside, ambiguous + conflicting, without_id
+    for span_key in http_only:
+        call = call_of(span_key)
+        if call is None:
+            elsewhere.setdefault(span_key[0], set()).add(top_of(span_key))
+        else:
+            without_id.add(call)
+    not_placed = {
+        call
+        for call in call_keys
+        if (tops := elsewhere.get(call[0])) and (None in tops or tops != {top_of(call)})
+    }
+    return below, outside, ambiguous + conflicting, without_id, not_placed
 
 
 def _judge(
@@ -288,6 +322,7 @@ def bind_tool_calls_to_k8s_audit(
     below: dict[SpanKey, set[str]] = {}
     outside: set[str] = set()
     without_id: set[SpanKey] = set()
+    not_placed: set[SpanKey] = set()
     blockers: list[str] = []
     unusable: str | None = None
     if (
@@ -308,7 +343,7 @@ def bind_tool_calls_to_k8s_audit(
             if k8s_audit._digest(otlp) != derivation.otlp_source:
                 unusable = "audit_evidence_not_verified"
             else:
-                below, outside, ambiguous, without_id = _attribute_spans(
+                below, outside, ambiguous, without_id, not_placed = _attribute_spans(
                     otlp, {k for k in keys if k}
                 )
                 if ambiguous or any(getattr(derivation.coverage, name) for name in _GAPS):
@@ -355,6 +390,8 @@ def bind_tool_calls_to_k8s_audit(
             call_blockers = list(blockers)
             if key in without_id:
                 call_blockers.append("request_without_audit_id")
+            if key in not_placed:
+                call_blockers.append("request_not_placed")
             stated = _stated_namespaces(record)
             if any(r.namespace != name for r in requests for name in stated):
                 call_blockers.append("namespace_mismatch")

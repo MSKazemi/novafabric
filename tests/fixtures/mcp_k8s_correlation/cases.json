@@ -382,7 +382,28 @@
   },
   {
    "name": "http-span-of-something-else",
-   "what": "The HTTP span without an audit ID is not below the call.",
+   "what": "The HTTP span without an audit ID is not below the call: both are below the same agent span.",
+   "expected_user": "system:serviceaccount:agents:mcp-server",
+   "tool_calls": [
+    {"schema_version": "0.1.0", "tool_call_id": "01JZZZZZZZZZZZZZZZZZZZZZ01", "parent_span_id": "ffffffffffffffff", "started_at": "2026-12-01T10:00:00Z", "finished_at": "2026-12-01T10:00:01Z", "duration_ms": 1000, "tool_name": "pods_get", "tool_version": "unknown", "tool_provider": "mcp://openshift", "transport": "mcp", "mutates": false, "mutation_class": "unknown", "arguments": {"namespace": "agents", "name": "web"}, "arguments_schema_ref": null, "result": {"content": [{"type": "text", "text": "pod web is running"}], "isError": false}, "result_schema_ref": null, "status": "success", "agent_call_id": null, "mcp": {"server_name": "openshift", "server_version": "synthetic", "method": "tools/call", "request_id": "1", "envelope": {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "pods_get", "arguments": {"namespace": "agents", "name": "web"}, "_meta": {"traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-1111111111111111-01"}}}, "response_envelope": {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "pod web is running"}], "isError": false}}}, "extensions": {"io.novafabric.capture_method": "proxy"}}
+   ],
+   "audit_events": [
+    {"kind": "Event", "apiVersion": "audit.k8s.io/v1", "level": "Metadata", "auditID": "a1111111-1111-4111-8111-111111111111", "stage": "ResponseComplete", "verb": "get", "user": {"username": "system:serviceaccount:agents:mcp-server"}, "objectRef": {"resource": "pods", "namespace": "agents", "name": "web", "apiVersion": "v1"}, "responseStatus": {"metadata": {}, "code": 200}, "annotations": {"authorization.k8s.io/decision": "allow"}}
+   ],
+   "spans": [
+    {"traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "9999999999999999", "name": "agent run"},
+    {"traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "1111111111111111", "name": "tools/call", "parentSpanId": "9999999999999999"},
+    {"traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "2222222222222222", "name": "mcp server", "parentSpanId": "1111111111111111"},
+    {"traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "3333333333333333", "name": "GET /api/v1/namespaces/agents/pods/web", "parentSpanId": "2222222222222222", "attributes": [{"key": "k8s.audit.id", "value": {"stringValue": "a1111111-1111-4111-8111-111111111111"}}]},
+    {"traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "4444444444444444", "name": "GET /healthz", "parentSpanId": "9999999999999999", "attributes": [{"key": "http.request.method", "value": {"stringValue": "GET"}}]}
+   ],
+   "expected": [
+    {"correlation": "linked", "identity": "observed", "api_user": "system:serviceaccount:agents:mcp-server", "authorization": "allowed", "reasons": [], "tool_status": "success"}
+   ]
+  },
+  {
+   "name": "request-whose-parent-span-is-missing",
+   "what": "A request without an audit ID is below a span that is not in the export, so it may be one of the call.",
    "expected_user": "system:serviceaccount:agents:mcp-server",
    "tool_calls": [
     {"schema_version": "0.1.0", "tool_call_id": "01JZZZZZZZZZZZZZZZZZZZZZ01", "parent_span_id": "ffffffffffffffff", "started_at": "2026-12-01T10:00:00Z", "finished_at": "2026-12-01T10:00:01Z", "duration_ms": 1000, "tool_name": "pods_get", "tool_version": "unknown", "tool_provider": "mcp://openshift", "transport": "mcp", "mutates": false, "mutation_class": "unknown", "arguments": {"namespace": "agents", "name": "web"}, "arguments_schema_ref": null, "result": {"content": [{"type": "text", "text": "pod web is running"}], "isError": false}, "result_schema_ref": null, "status": "success", "agent_call_id": null, "mcp": {"server_name": "openshift", "server_version": "synthetic", "method": "tools/call", "request_id": "1", "envelope": {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "pods_get", "arguments": {"namespace": "agents", "name": "web"}, "_meta": {"traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-1111111111111111-01"}}}, "response_envelope": {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "pod web is running"}], "isError": false}}}, "extensions": {"io.novafabric.capture_method": "proxy"}}
@@ -394,10 +415,31 @@
     {"traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "1111111111111111", "name": "tools/call"},
     {"traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "2222222222222222", "name": "mcp server", "parentSpanId": "1111111111111111"},
     {"traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "3333333333333333", "name": "GET /api/v1/namespaces/agents/pods/web", "parentSpanId": "2222222222222222", "attributes": [{"key": "k8s.audit.id", "value": {"stringValue": "a1111111-1111-4111-8111-111111111111"}}]},
-    {"traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "4444444444444444", "name": "GET /healthz", "parentSpanId": "9999999999999999", "attributes": [{"key": "http.request.method", "value": {"stringValue": "GET"}}]}
+    {"traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "4444444444444444", "name": "GET /api/v1/namespaces/agents/secrets/web", "parentSpanId": "9999999999999999", "attributes": [{"key": "http.request.method", "value": {"stringValue": "GET"}}]}
    ],
    "expected": [
-    {"correlation": "linked", "identity": "observed", "api_user": "system:serviceaccount:agents:mcp-server", "authorization": "allowed", "reasons": [], "tool_status": "success"}
+    {"correlation": "linked", "identity": "observed", "api_user": "system:serviceaccount:agents:mcp-server", "authorization": "unknown", "reasons": ["request_not_placed"], "tool_status": "success"}
+   ]
+  },
+  {
+   "name": "refused-request-whose-parent-span-is-missing",
+   "what": "A refused delete is in the audit log, but its span is below a span that is not in the export, so it may be one of the call.",
+   "expected_user": "system:serviceaccount:agents:mcp-server",
+   "tool_calls": [
+    {"schema_version": "0.1.0", "tool_call_id": "01JZZZZZZZZZZZZZZZZZZZZZ01", "parent_span_id": "ffffffffffffffff", "started_at": "2026-12-01T10:00:00Z", "finished_at": "2026-12-01T10:00:01Z", "duration_ms": 1000, "tool_name": "pods_get", "tool_version": "unknown", "tool_provider": "mcp://openshift", "transport": "mcp", "mutates": false, "mutation_class": "unknown", "arguments": {"namespace": "agents", "name": "web"}, "arguments_schema_ref": null, "result": {"content": [{"type": "text", "text": "pod web is running"}], "isError": false}, "result_schema_ref": null, "status": "success", "agent_call_id": null, "mcp": {"server_name": "openshift", "server_version": "synthetic", "method": "tools/call", "request_id": "1", "envelope": {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "pods_get", "arguments": {"namespace": "agents", "name": "web"}, "_meta": {"traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-1111111111111111-01"}}}, "response_envelope": {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "pod web is running"}], "isError": false}}}, "extensions": {"io.novafabric.capture_method": "proxy"}}
+   ],
+   "audit_events": [
+    {"kind": "Event", "apiVersion": "audit.k8s.io/v1", "level": "Metadata", "auditID": "a1111111-1111-4111-8111-111111111111", "stage": "ResponseComplete", "verb": "get", "user": {"username": "system:serviceaccount:agents:mcp-server"}, "objectRef": {"resource": "pods", "namespace": "agents", "name": "web", "apiVersion": "v1"}, "responseStatus": {"metadata": {}, "code": 200}, "annotations": {"authorization.k8s.io/decision": "allow"}},
+    {"kind": "Event", "apiVersion": "audit.k8s.io/v1", "level": "Metadata", "auditID": "b2222222-2222-4222-8222-222222222222", "stage": "ResponseComplete", "verb": "delete", "user": {"username": "system:serviceaccount:agents:mcp-server"}, "objectRef": {"resource": "pods", "namespace": "agents", "name": "web", "apiVersion": "v1"}, "responseStatus": {"metadata": {}, "code": 403}, "annotations": {"authorization.k8s.io/decision": "forbid"}}
+   ],
+   "spans": [
+    {"traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "1111111111111111", "name": "tools/call"},
+    {"traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "2222222222222222", "name": "mcp server", "parentSpanId": "1111111111111111"},
+    {"traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "3333333333333333", "name": "GET /api/v1/namespaces/agents/pods/web", "parentSpanId": "2222222222222222", "attributes": [{"key": "k8s.audit.id", "value": {"stringValue": "a1111111-1111-4111-8111-111111111111"}}]},
+    {"traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "spanId": "4444444444444444", "name": "DELETE /api/v1/namespaces/agents/pods/web", "parentSpanId": "9999999999999999", "attributes": [{"key": "k8s.audit.id", "value": {"stringValue": "b2222222-2222-4222-8222-222222222222"}}]}
+   ],
+   "expected": [
+    {"correlation": "linked", "identity": "observed", "api_user": "system:serviceaccount:agents:mcp-server", "authorization": "unknown", "reasons": ["request_not_placed"], "tool_status": "success"}
    ]
   }
  ]

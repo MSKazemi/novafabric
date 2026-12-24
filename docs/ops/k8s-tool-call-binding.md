@@ -51,7 +51,8 @@ audit ID has no record in the authorized namespaces.
 A linked call is not `allowed` when the user is missing or differs between requests, differs from
 `expected_user`, a request has no final stage, a request's namespace differs from a `namespace`
 argument of the call (as recorded or as sent), the call states no namespace and the envelope covers
-more than one, a span below the call has an `http.` attribute but no audit ID, the audit log had
+more than one, a span below the call has an `http.` attribute but no audit ID, the call's trace has a
+request that cannot be placed, the audit log had
 unusable lines or a truncated end, a span had no usable audit ID or two that differ, or
 `tool-calls.jsonl` has unreadable lines. Tool results are never read for IDs or approvals.
 
@@ -67,7 +68,14 @@ when the HTTP request between the MCP client and server has a span of its own. A
 `denied`. To get `allowed`, use an MCP server that asks only the API server and records the
 `Audit-ID` answer header on every request span, and do not trace the HTTP transport of MCP itself.
 
-[`cases.json`](../../tests/fixtures/mcp_k8s_correlation/cases.json) holds 20 made-up cases with the
+**A request that cannot be placed makes the calls of its trace `unknown`** (reason `request_not_placed`).
+A request here is a span with an audit ID or an `http.` attribute. It is known to be outside a call only
+when it and the call lead up to the same span, such as the agent's run. That fails when a span between them
+is not in the export, has no parent, has two parents, or is more than 128 levels deep. The request may then
+be one of the call, even one that was refused, so `reasons` names it but `requests` does not. To get
+`allowed`, export every span of the trace, from the agent's first span down.
+
+[`cases.json`](../../tests/fixtures/mcp_k8s_correlation/cases.json) holds 22 made-up cases with the
 calls, audit events, spans and expected result of each.
 
 ## What `allowed` does not mean
@@ -117,6 +125,8 @@ To keep tenants apart:
 | The ingester's signing key is misused, or one key signs for both tenants | Not detected: use one key per tenant | no |
 | Audit lines removed before the export | Not detected | no |
 | The server makes a request whose HTTP span has no audit ID | `unknown` | yes |
+| A request whose span cannot be placed below or outside the call, because a span of the trace was lost | `unknown`; a refused request is not reported as `denied` | yes |
+| The same, but the request is in another trace than the call | Not detected: the call can be `allowed` on its other requests | no |
 | The server makes a request without a span, or with one that has no audit ID and no `http.` attribute | Not detected: the call can be `allowed` on its other requests | no |
 | A gateway between client and server changes the request | Not detected: only the request the proxy saw is recorded | no |
 

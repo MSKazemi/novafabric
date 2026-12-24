@@ -94,6 +94,92 @@ def test_only_calls_with_nothing_missing_are_allowed() -> None:
     }
 
 
+# -- requests that cannot be placed in the trace -------------------------------------
+
+CALL, SERVER, LOST, EXTRA = "1" * 16, "2" * 16, "9" * 16, "4" * 16
+HTTP = {"key": "http.request.method", "value": {"stringValue": "DELETE"}}
+REFUSED = CASES["refused-request-whose-parent-span-is-missing"]
+REFUSED_ID = REFUSED["spans"][-1]["attributes"][0]
+
+
+def _span(span_id: str, parent: str | None, *attributes: dict[str, Any]) -> dict[str, Any]:
+    span = {"traceId": CONTROL["spans"][0]["traceId"], "spanId": span_id, "name": "s"}
+    return {**span, "attributes": list(attributes), **({"parentSpanId": parent} if parent else {})}
+
+
+def _below(top: str, levels: int, request: dict[str, Any]) -> list[dict[str, Any]]:
+    """A request *levels* spans below *top*."""
+    ids = [top, *(f"{n:016x}" for n in range(0xA00, 0xA00 + levels - 1)), EXTRA]
+    spans = [_span(ids[n], ids[n - 1]) for n in range(1, levels)]
+    return [*spans, _span(EXTRA, ids[-2], request)]
+
+
+def _authorization(
+    tmp_path: Path, extra: list[dict[str, Any]], call_parent: str | None = None
+) -> tuple[str, list[str]]:
+    call, *rest = REFUSED["spans"][:-1]
+    if call_parent:
+        call = {**call, "parentSpanId": call_parent}
+    (result,) = _bind(tmp_path, {**REFUSED, "spans": [call, *rest, *extra]}).calls
+    return result.authorization, result.reasons
+
+
+@pytest.mark.parametrize("request_attribute", [HTTP, REFUSED_ID], ids=["http", "refused"])
+@pytest.mark.parametrize(
+    "shape",
+    ["parent-missing", "no-parent", "two-parents", "cycle", "too-deep", "another-root"],
+)
+def test_a_request_that_cannot_be_placed_blocks_allowed(
+    tmp_path: Path, shape: str, request_attribute: dict[str, Any]
+) -> None:
+    extra = {
+        "parent-missing": [_span(EXTRA, LOST, request_attribute)],
+        "no-parent": [_span(EXTRA, None, request_attribute)],
+        "two-parents": [
+            _span(LOST, SERVER),
+            _span(LOST, CALL),
+            _span(EXTRA, LOST, request_attribute),
+        ],
+        "cycle": [_span(LOST, EXTRA), _span(EXTRA, LOST, request_attribute)],
+        "too-deep": _below(SERVER, 140, request_attribute),
+        "another-root": [_span(LOST, None), _span(EXTRA, LOST, request_attribute)],
+    }[shape]
+    assert _authorization(tmp_path, extra) == ("unknown", ["request_not_placed"])
+
+
+@pytest.mark.parametrize("request_attribute", [HTTP, REFUSED_ID], ids=["http", "refused"])
+@pytest.mark.parametrize("root_exported", [True, False])
+def test_a_request_beside_the_call_changes_nothing(
+    tmp_path: Path, root_exported: bool, request_attribute: dict[str, Any]
+) -> None:
+    """The agent's own request, for example to its model: not one of the call."""
+    root = [_span(LOST, None)] if root_exported else []
+    extra = [*root, _span(EXTRA, LOST, request_attribute)]
+    assert _authorization(tmp_path, extra, call_parent=LOST) == ("allowed", [])
+
+
+def test_the_http_request_that_started_the_agent_changes_nothing(tmp_path: Path) -> None:
+    extra = [_span(LOST, None, HTTP)]
+    assert _authorization(tmp_path, extra, call_parent=LOST) == ("allowed", [])
+
+
+def test_a_request_beside_the_call_does_not_hide_one_that_is_not_placed(tmp_path: Path) -> None:
+    extra = [_span(LOST, None), _span(EXTRA, LOST, HTTP), _span("5" * 16, "6" * 16, REFUSED_ID)]
+    assert _authorization(tmp_path, extra, call_parent=LOST) == ("unknown", ["request_not_placed"])
+
+
+def test_a_request_in_another_trace_changes_nothing(tmp_path: Path) -> None:
+    extra = [{**_span(EXTRA, LOST, HTTP), "traceId": "a" * 32}]
+    assert _authorization(tmp_path, extra) == ("allowed", [])
+
+
+def test_a_refused_call_stays_denied_beside_a_request_that_is_not_placed(tmp_path: Path) -> None:
+    case = CASES["refused-but-the-tool-reports-success"]
+    case = {**case, "spans": [*case["spans"], _span(EXTRA, LOST, HTTP)]}
+    (call,) = _bind(tmp_path, case).calls
+    assert (call.authorization, call.reasons) == ("denied", ["request_not_placed"])
+
+
 # -- records that do not hold the trace context ---------------------------------------
 
 
