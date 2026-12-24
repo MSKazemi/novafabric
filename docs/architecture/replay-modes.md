@@ -1005,7 +1005,7 @@ count such places. To see them, search the capsule for `[REDACTED:`.
 An older capsule is compared with the rules it was recorded with: `redaction-proof.json` states the version
 of the rule pack, and the rules added since are left out of the comparison on both sides. An argument or a
 result that such a capsule holds in clear is therefore still compared in full, with one exception. Some packs
-also changed what an existing rule reads, the last one 0.15.1, and the older reading cannot be repeated: a
+also changed what an existing rule reads, the last one 0.15.2, and the older reading cannot be repeated: a
 value that only the newer reading masks is masked on both sides, and a change of it is not reported.
 
 - In a capsule of a release up to v0.122.0 (pack 0.9.0 or older) this concerns, for example, a URL password
@@ -1018,13 +1018,15 @@ value that only the newer reading masks is masked on both sides, and a change of
   comparable, not as different.
 - For packs 0.14.1 and 0.15.0 the same holds for a provider key or a `Bearer` token directly after another escape
   of a string, such as `\0AKIA…` or `\v`, or after a colour code written as `\033[0m`.
+- For packs 0.14.0 to 0.15.1 the same holds for a value after a name and an arrow, `:=` or `==`
+  (`:password => "…"`), and for one in a PHP dump.
 
 A key of a known kind in a URL (`?token=ghp_…`, `https://user:ghp_…@host`) is named by its own rule on both sides
 from pack 0.15.0 (works today). In an older capsule that holds the arguments, the two sides name it differently: a
 mocked replay refuses the unchanged call as one *not with these arguments*. Capture the run again. A new capsule
 still has this when the value goes on after the key (`?token=ghp_…/rest`): the record keeps the rest, the replay hides it.
 
-When a capsule from before pack 0.15.1 holds only a
+When a capsule from before pack 0.15.2 holds only a
 digest, a rule masks something in the live arguments and no digest matches, the refused call says that the
 arguments *could not be compared*, not that they are others. When an older capsule was redacted again later,
 the newer version is the one its proof states, and an argument digest taken at capture may then not match.
