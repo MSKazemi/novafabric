@@ -8529,8 +8529,15 @@ def create_app(
                     "request": view,
                 },
             )
+        left: list[str] = []
+        if record.state == eq.STATE_COMPLETED:
+            from novafabric.retention.derived import not_erased  # noqa: PLC0415
+
+            left = not_erased()
         return {
             "ok": True,
+            # Destroying the key removes nothing from these stores.
+            **({"not_erased": left} if left else {}),
             # True only when the DEK was actually destroyed (or already was).
             # DEFERRED (retention window) is accepted but erases nothing yet.
             "erased": record.state == eq.STATE_COMPLETED,
@@ -9924,7 +9931,10 @@ def create_app(
         # — holds (always win, even with force), WORM, retention policy, NovaSeal
         # seal, then a recoverable capsule + runs-cache delete (see
         # capsule_delete.execute_delete).
-        from novafabric.retention.derived import drop_derived_rows  # noqa: PLC0415
+        from novafabric.retention.derived import (  # noqa: PLC0415
+            drop_derived_rows,
+            not_erased,
+        )
         from novafabric.server import capsule_delete, capsule_index  # noqa: PLC0415
 
         # One safe path segment, the same rule as DELETE /v0/capsules and every
@@ -10017,13 +10027,15 @@ def create_app(
             ) from exc
         finally:
             conn.close()
+        left = not_erased()
+        partly = {"not_erased": left} if left else {}
         audit.append(
             action="capsule_delete",
-            args={"run_id": run_id, "force": force},
+            args={"run_id": run_id, "force": force, **partly},
             cli_equivalent=f"nova capsule delete {run_id}" + (" --force" if force else ""),
             actor_token_fp=actor_fp,
         )
-        return {"ok": True, "run_id": run_id, "note": f"Capsule {run_id} deleted"}
+        return {"ok": True, "run_id": run_id, "note": f"Capsule {run_id} deleted", **partly}
 
     # ---------- v0.20.0: unregister, doctor, policy test/explain, audit extensions ----------
 
@@ -11360,8 +11372,14 @@ def create_app(
                     "retention window. Retry after earliest_erasure_at."
                 )
             )
+            left: list[str] = []
+            if erased:
+                from novafabric.retention.derived import not_erased  # noqa: PLC0415
+
+                left = not_erased()
             return {
                 "ok": True,
+                **({"not_erased": left} if left else {}),
                 "subject_id": subject_id,
                 "erased": erased,
                 "receipt": receipt.model_dump(mode="json"),

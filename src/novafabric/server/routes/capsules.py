@@ -45,7 +45,7 @@ from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, is_re
 from novafabric.eval.score_submission import (
     ScoreSubmissionRequest as _ScoreSubmissionRequest,
 )
-from novafabric.retention.derived import drop_derived_rows
+from novafabric.retention.derived import drop_derived_rows, not_erased
 from novafabric.serve.refusal_text import delete_refusal, path_refusal, score_refusal
 from novafabric.serve.safe_errors import client_error_text, withheld_text
 from novafabric.serve.seal_listing import SealListing
@@ -755,7 +755,7 @@ async def delete_capsule(
     store, tenant_id = _index_store(auth)
     conn = capsule_index.open_index(db_path)
     try:
-        capsule_delete.execute_delete(
+        outcome = capsule_delete.execute_delete(
             capsule_dir, run_id, conn,
             store=store, tenant_id=tenant_id, actor=auth.subject,
             drop_rows=partial(drop_derived_rows, run_id, capsule_dir / run_id, db_path),
@@ -779,13 +779,15 @@ async def delete_capsule(
     # ADR-0208 D3 (experimental): negative usage-ledger rows so workspace
     # budgets reflect the reclaimed storage. Fail-safe, never fails the delete.
     _record_usage_capsule_deleted(request, run_id, auth.subject)
+    left = not_erased(metadata_rows_removed=outcome.metadata_rows_removed)
+    partly = {"not_erased": left} if left else {}
     _audit_append(
         action="capsule_delete",
-        args={"run_id": run_id, "via": "api"},
+        args={"run_id": run_id, "via": "api", **partly},
         cli_equivalent=f"nova capsule delete {run_id}",
         actor_token_fp=auth.subject,
     )
-    return {"ok": True, "run_id": run_id, "audit": {"action": "capsule_delete"}}
+    return {"ok": True, "run_id": run_id, "audit": {"action": "capsule_delete"}, **partly}
 
 
 class BulkDeleteRequest(BaseModel):
@@ -836,6 +838,7 @@ async def bulk_delete_capsules(
     counts = {"deleted": 0, "held": 0, "not_found": 0, "errors": 0,
               "invalid_id": 0, "duplicate": 0}
     seen: set[str] = set()
+    left: dict[str, None] = {}  # ordered union over the items actually deleted
 
     store, tenant_id = _index_store(auth)
     refusals: list[dict[str, Any]] = []
@@ -900,7 +903,7 @@ async def bulk_delete_capsules(
                 counts["deleted"] += 1
                 continue
             try:
-                capsule_delete.execute_delete(
+                outcome = capsule_delete.execute_delete(
                     capsule_dir, run_id, conn,
                     store=store, tenant_id=tenant_id, actor=auth.subject,
                     drop_rows=partial(drop_derived_rows, run_id, capsule_dir / run_id, db_path),
@@ -913,13 +916,18 @@ async def bulk_delete_capsules(
                 })
                 counts["errors"] += 1
                 continue
+            kept = not_erased(metadata_rows_removed=outcome.metadata_rows_removed)
+            left.update(dict.fromkeys(kept))
             results.append({"run_id": run_id, "outcome": "deleted"})
             counts["deleted"] += 1
             # ADR-0208 D3: per-item negative usage rows (fail-safe).
             _record_usage_capsule_deleted(request, run_id, auth.subject)
             _audit_append(
                 action="capsule_delete",
-                args={"run_id": run_id, "via": "bulk", "bulk_id": bulk_id},
+                args={
+                    "run_id": run_id, "via": "bulk", "bulk_id": bulk_id,
+                    **({"not_erased": kept} if kept else {}),
+                },
                 cli_equivalent=f"nova capsule delete {run_id}",
                 actor_token_fp=auth.subject,
             )
@@ -949,11 +957,11 @@ async def bulk_delete_capsules(
     }
     _audit_append(
         action="capsule_bulk_delete",
-        args={"bulk_id": bulk_id, **summary},
+        args={"bulk_id": bulk_id, **summary, **({"not_erased": list(left)} if left else {})},
         cli_equivalent="nova capsule delete … (bulk)",
         actor_token_fp=auth.subject,
     )
-    return {"results": results, "summary": summary}
+    return {"results": results, "summary": summary, **({"not_erased": list(left)} if left else {})}
 
 
 # ---------- external score submission (ADR-0119, experimental) ----------

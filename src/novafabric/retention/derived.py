@@ -35,8 +35,12 @@ from novafabric.server import capsule_index
 log = logging.getLogger(__name__)
 
 
-def not_erased() -> list[str]:
+def not_erased(*, metadata_rows_removed: int = 0) -> list[str]:
     """Stores this environment is configured to use that a local purge leaves as they are.
+
+    *metadata_rows_removed* is what the delete itself removed from the metadata
+    store (a server delete with a tenant): a PostgreSQL store it did delete from
+    is then not named.
 
     Read from the settings and the files on this host; no connection is made, so
     a named store *may* hold rows of the run. An empty list is not proof of
@@ -45,7 +49,8 @@ def not_erased() -> list[str]:
     """
     env = os.environ
     left: list[str] = []
-    if env.get("NOVAFABRIC_METADATA_BACKEND", "").lower() == "postgres":
+    postgres = env.get("NOVAFABRIC_METADATA_BACKEND", "").lower() == "postgres"
+    if postgres and not metadata_rows_removed:
         left.append("postgresql-metadata-store")
     # The Postgres registry (a server's, or a `nova migrate-to-postgres` copy)
     # holds the lineage tables. A DSN alone counts: the copy outlives the setting.

@@ -458,6 +458,10 @@ registry schema change with no ROADMAP target).
   (`NOVAFABRIC_SERVER_BULK_MAX_ITEMS`, default 100, ceiling 1000);
   oversized batches are a 422 before any work. `dry_run: true` returns the
   identical report and deletes nothing.
+- **A delete can be partial** (experimental). Both routes, and `nova serve`'s
+  `DELETE /api/runs/{id}`, answer 200 with a `not_erased` list when a configured
+  store may still hold the run's rows. See
+  [what is not erased](../cli-reference.md#nova-capsule-delete-capsule-id).
 - **Legal holds always win:** any unreleased hold in any registry's
   `holds.jsonl` — the one hold store `nova hold` and `POST /api/holds` both write
   (`$NOVAFABRIC_HOME/registries/`), plus the pre-unification locations

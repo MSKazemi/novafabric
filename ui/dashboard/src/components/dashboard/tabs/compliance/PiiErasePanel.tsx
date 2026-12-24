@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import NotErasedNotice from '../../../ui/NotErasedNotice';
 import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
@@ -134,16 +135,17 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
             <span
               className="text-[10px] font-semibold px-1.5 py-0.5 rounded uppercase tracking-wider"
               style={{
-                color: result.erased ? 'var(--color-status-success)' : 'var(--color-status-warning)',
-                background: result.erased
+                color: result.erased && !result.not_erased?.length ? 'var(--color-status-success)' : 'var(--color-status-warning)',
+                background: result.erased && !result.not_erased?.length
                   ? 'color-mix(in oklab, var(--color-status-success) 12%, transparent)'
                   : 'color-mix(in oklab, var(--color-status-warning) 12%, transparent)',
               }}
             >
-              {result.erased ? 'Erased immediately' : 'Deferred'}
+              {!result.erased ? 'Deferred' : result.not_erased?.length ? 'Key destroyed, erasure incomplete' : 'Erased immediately'}
             </span>
             <CopyButton text={JSON.stringify(result.receipt, null, 2)} />
           </div>
+          <NotErasedNotice what="The data key was destroyed" stores={result.not_erased} />
           <div className="text-[10px] space-y-0.5 text-[var(--color-text-faint)]">
             {result.erased && receipt?.erased_at != null && (
               <div><span className="font-medium">Erased at:</span> <span className="font-mono">{String(receipt.erased_at)}</span></div>

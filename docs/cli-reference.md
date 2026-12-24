@@ -11935,7 +11935,12 @@ AGE has no setting at all), a KuzuDB file named with `--kuzu-path`, or a server 
 on another host cannot be seen from this command's environment.
 
 The server and dashboard delete routes remove the same local rows. They do not run `VACUUM`,
-so deleted text can remain on free pages of those databases.
+so deleted text can remain on free pages of those databases. Their responses carry the same
+names in an optional `not_erased` list (experimental): `DELETE /v0/capsules/{run_id}`,
+`POST /v0/capsules/bulk-delete` (top level, over the items deleted) and the dashboard's
+`DELETE /api/runs/{id}`. The field is absent when no such store is configured and on a bulk
+`dry_run`. `postgresql-metadata-store` is left out when a server delete removed the caller
+tenant's rows from it.
 
 Those routes and this command apply the **longest** retention window of **any** registry's
 policy (`retention_window_active`, experimental); the refusal names that registry. The routes
