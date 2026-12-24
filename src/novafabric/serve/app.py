@@ -1259,10 +1259,12 @@ def create_app(
     caller that mounts the site itself passes the directory it mounts, or the
     dashboard's inline scripts are blocked by the browser.
     """
-    # The capsule store as the operator wrote it. ``nova serve`` hands over a
-    # resolved ``capsule_dir``, which drops a store link, and the legal holds
-    # beside that link's target must still be found when its storage goes away.
-    hold_store = hold_store or capsule_dir
+    # *hold_store* is the capsule store as the operator wrote it. ``nova serve``
+    # hands over a resolved ``capsule_dir``, which drops a store link, and what lies
+    # beside either end of it binds every delete, also when its storage goes away.
+    from novafabric.retention.holds import HoldLocations  # noqa: PLC0415
+
+    hold_locations = HoldLocations(hold_store or capsule_dir, capsule_dir)
 
     _db_path = db_path  # capture for lifespan closure
 
@@ -4779,7 +4781,7 @@ def create_app(
     # The router carries the same paths/auth/behavior; serve injects its
     # shared-token dependency, server/ can mount it behind OIDC/RBAC.
 
-    app.include_router(build_holds_router(verify_token, capsule_dir=hold_store))
+    app.include_router(build_holds_router(verify_token, locations=hold_locations))
 
     # ---------- analytics summary (dashboard analytics slice) ----------
     # New route group per the ADR-0183 freeze: lands as a router, not inline.
@@ -4886,6 +4888,7 @@ def create_app(
         build_evidence_cart_router(
             verify_token,
             capsule_dir=capsule_dir,
+            hold_locations=hold_locations,
             resolve_capsule=_resolve_capsule,
             server_token_fp=server_token_fp,
             audit_append=audit.append,
@@ -8439,13 +8442,11 @@ def create_app(
                     reason=body.reason,
                     requested_by=actor_fp,
                 )
-            from novafabric.retention.holds import capsule_base_holds_roots
-
             record = eq.execute_request(
                 queue,
                 record,
                 home=home,
-                hold_roots=capsule_base_holds_roots(hold_store),
+                hold_roots=hold_locations,
             )
         finally:
             queue.close()
@@ -10017,7 +10018,10 @@ def create_app(
 
             try:
                 capsule_delete.check_deletable(
-                    capsule_dir, run_id, retention_window=not force
+                    capsule_dir,
+                    run_id,
+                    retention_window=not force,
+                    locations=hold_locations,
                 )
             except capsule_delete.DeleteBlockedError as exc:
                 audit.append(
@@ -11378,13 +11382,12 @@ def create_app(
             ) from exc
         try:
             from novafabric.pii.dek.store import ErasureHeldReceipt  # noqa: PLC0415
-            from novafabric.retention.holds import capsule_base_holds_roots  # noqa: PLC0415
 
             receipt = open_dek_store().erase_subject(
                 subject_id,
                 capsule_ids,
                 retention_months,
-                hold_roots=capsule_base_holds_roots(hold_store),
+                hold_roots=hold_locations,
             )
             # Every outcome is recorded, as `nova pii erase` does (review serve-04).
             # The DEK may already be gone, so a failed append is reported, not raised.

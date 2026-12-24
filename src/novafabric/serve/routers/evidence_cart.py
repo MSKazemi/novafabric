@@ -83,6 +83,7 @@ from pydantic import BaseModel, FailFast, Field
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import CapsuleEntryError, CapsuleLinkError
 from novafabric._safe_path import fsync_dir, fsync_file
+from novafabric.retention.holds import HoldLocations
 from novafabric.serve.safe_errors import client_error_text
 
 logger = logging.getLogger(__name__)
@@ -261,6 +262,7 @@ def build_evidence_cart_router(
     resolve_capsule: Callable[[str, Path], Path],
     server_token_fp: str,
     audit_append: Callable[..., dict[str, Any]],
+    hold_locations: HoldLocations | None = None,
 ) -> APIRouter:
     """Build the cart-export router.
 
@@ -269,6 +271,7 @@ def build_evidence_cart_router(
     ``server_token_fp`` lets the record say ``shared-token`` for the one shared
     credential and ``credential`` for an issued one (ADR-0231 D3) without this
     module seeing any token. ``audit_append`` is ``serve.audit.append``.
+    ``hold_locations`` is where serve looks for holds beside the capsule store.
     """
     router = APIRouter(tags=["evidence-cart"])
     single_flight = asyncio.Lock()
@@ -364,7 +367,7 @@ def build_evidence_cart_router(
             # per-run directory, whose parent would name no registry at all.
             if item.identity() not in dirs:
                 return ()
-            return capsule_holds(capsule_dir)
+            return capsule_holds(capsule_dir, locations=hold_locations)
 
         read_point = datetime.now(timezone.utc).isoformat()
         resolved = cart.resolve(

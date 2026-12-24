@@ -20,6 +20,7 @@ from novafabric.backup.restore import RestoreError, _not_before, _purged_ids
 from novafabric.cli.main import app
 from novafabric.pii.dek import DEKStore
 from novafabric.pii.dek.store import ErasureHeldReceipt, ErasureReceipt
+from novafabric.pii.erasure_audit import audit_erasure
 from novafabric.registry.store import get_connection, init_schema
 from novafabric.retention.holds import active_hold_ids, release_hold
 from novafabric.retention.models import PURGE_RESIDUE_REASON
@@ -175,6 +176,36 @@ def test_holds_that_cannot_be_read_keep_erasure_refused(home: Path, tmp_path: Pa
     assert isinstance(_erase(home), ErasureHeldReceipt)
     release_hold(hold_id, actor="test")
     assert active_hold_ids() == []
+
+
+@pytest.mark.parametrize("away", [False, True])
+def test_a_second_forced_restore_keeps_the_hold_and_the_held_key(
+    home: Path, tmp_path: Path, away: bool
+) -> None:
+    _capsule(home / "capsules", "run1")
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    receipt = _erase(home)  # each restore brings the key back and replays this erasure
+    assert isinstance(receipt, ErasureReceipt)
+    audit_erasure("subj", receipt, actor="test", via="nova pii erase")
+    disk = _link_the_store(home, tmp_path)
+    _ledger(disk / "registries", "hold-beside")
+    if away:
+        (tmp_path / "mnt").rename(tmp_path / "mnt-away")
+
+    in_force: list[list[str]] = []
+    for _ in range(2):
+        result = restore_backup(archive, home=home, force=True)
+        # The replay reports the held key instead of destroying it.
+        assert "crypto-shred-replay" in [s.name for s in result.steps if not s.ok]
+        in_force.append(sorted(active_hold_ids()))
+        assert isinstance(_erase(home), ErasureHeldReceipt)
+        deks = DEKStore(home / "dek.db")
+        assert deks.get_dek("subj") is not None
+        deks.close()
+
+    first, second = in_force
+    assert first == second  # neither lost nor placed twice
+    assert first[0].startswith("hold-unread-") if away else first == ["hold-beside"]
 
 
 def test_a_broken_external_store_link_refuses_before_anything_moves(
