@@ -325,7 +325,7 @@ class TestAccumulatorWrites:
         assert args[0] == "nova.lineage_edges"
         rows = args[1]
         assert rows[0][4] == json.dumps({"k": 1})  # meta serialized
-        assert rows[0][3] == "default"  # default tenant
+        assert rows[0][3] == "(unknown)"  # it names no tenant
         assert rows[1][3] == "t2"
 
     def test_ingest_events_empty(self) -> None:
@@ -351,7 +351,7 @@ class TestAccumulatorWrites:
         rows = args[1]
         assert rows[0][0] == "r1"
         assert rows[0][2] == "gpt-4o"
-        assert rows[0][4] == "default"
+        assert rows[0][4] == "(unknown)"  # it names no tenant
 
     def test_ingest_capsule_events_alias(self) -> None:
         client = _mock_ch_client()

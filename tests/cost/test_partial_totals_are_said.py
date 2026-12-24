@@ -127,8 +127,8 @@ def test_duckdb_zero_zero_event_is_unpriced() -> None:
     def report(tokens: int) -> dict[str, Any]:
         with DuckDBAccumulator(Path(tempfile.mkdtemp()) / "e.duckdb") as accumulator:
             accumulator.ingest_capsule_events(
-                [{"run_id": "x", "event_type": "model_call", "model": "gpt-4o",
-                  "tokens_in": tokens, "tokens_out": tokens}]
+                [{"run_id": "x", "event_type": "model_call", "tenant": "default",
+                  "model": "gpt-4o", "tokens_in": tokens, "tokens_out": tokens}]
             )
             now = datetime.now(timezone.utc).replace(tzinfo=None)
             day = timedelta(days=1)
@@ -185,11 +185,11 @@ def test_cost_report_marks_unpriced_calls() -> None:
 
 
 def test_insights_says_when_tokens_are_unknown() -> None:
-    def hotspot(**tokens: int) -> dict[str, Any]:
+    def hotspot(event_type: str = "model_call", **fields: Any) -> dict[str, Any]:
         path = Path(tempfile.mkdtemp()) / "e.duckdb"
         with DuckDBAccumulator(path) as accumulator:
             accumulator.ingest_capsule_events(
-                [{"run_id": "x", "event_type": "model_call", "model": "gpt-4o", **tokens}]
+                [{"run_id": "x", "event_type": event_type, "model": "gpt-4o", **fields}]
             )
         hotspots, _ = _cost_from_duckdb(path)
         assert hotspots is not None
@@ -197,3 +197,6 @@ def test_insights_says_when_tokens_are_unknown() -> None:
 
     assert hotspot(tokens_in=5, tokens_out=5)["calls_without_usage"] == 0
     assert hotspot()["calls_without_usage"] == 1
+    # What `nova capture --emit-spool` sends is a model call under another name.
+    captured = hotspot("ModelCallCompleted", payload={"input_tokens": 5, "output_tokens": 0})
+    assert (captured["estimated_tokens"], captured["calls_without_usage"]) == (5, 0)
