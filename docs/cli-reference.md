@@ -5401,6 +5401,7 @@ SLSA provenance). Gives the same verdict a third party gets from stock
 ```bash
 nova verify-envelope bundle.dsse.json --key seal.pub.pem      # public-key PEM
 nova verify-envelope capsule.intoto.json --key seal.key       # private-key PEM also accepted
+nova verify-envelope handover.json --key signer.pub.pem --bundle evidence.zip --format report
 ```
 
 Options:
@@ -5534,14 +5535,35 @@ The recipient needs no incident database and no network:
 
 ```bash
 nova verify-envelope handover.json --key signer.pub.pem --expected-key-id sha256:<id>
-sha256sum evidence.zip          # compare with the digest inside the handover
+nova verify-envelope handover.json --key signer.pub.pem --expected-key-id sha256:<id> \
+  --bundle evidence.zip                       # are these the files the signer named?
 nova verify evidence.zip --public-key signer.pub.pem
 ```
+
+`--bundle` (repeatable, one file each) compares the files you received with the ones the
+handover names, by SHA-256. The command exits 1 unless they are all of them and no other, and
+says for each file:
+
+| Shown | Meaning |
+|---|---|
+| `match` | The file the signer named. A file that was only renamed matches too, and its signed name is shown |
+| `changed` | A file with a signed name and other content |
+| `missing` | Named by the signer and not given, or no such file |
+| `not named` | Not in this handover: added later, a bundle of another incident, or given twice |
+| `link` | A symbolic link, which is not followed |
+| `unreadable` | A folder, a pipe, or a file that cannot be opened |
+
+Without `--bundle` it prints `bundle files: not checked` and the exit code says only whether the
+signature is valid. It never looks inside a bundle; `nova verify` does.
+
+`--format report` prints the handover as plain text instead: what is stated and by whom, that no
+cause is stated, what was checked now and what was not, and what all this does not prove. The
+limits are NovaFabric's own text, so a signer cannot leave them out. Both options need an incident
+handover; on another envelope they exit 1.
 
 The signature does **not** show why the incident happened, that the record is true or
 complete, that no other evidence exists, or when it was signed. Without
 `--expected-key-id`, obtained from the signer separately, it does not show who signed.
-`verify-envelope` checks the signature only; comparing the digests is the recipient's step.
 The `--public-key` line applies when one key signed both the bundle and the handover.
 
 #### nova evidence export-selection (experimental)

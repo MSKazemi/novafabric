@@ -23,10 +23,11 @@ DSSE verifier in :mod:`novafabric.evidence.intoto`.
 
 from __future__ import annotations
 
+import enum
 import json
 import re
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated, Any, Optional
 
 import typer
 from cryptography.hazmat.primitives import serialization
@@ -35,11 +36,24 @@ from rich.console import Console
 
 from novafabric._oneline import visible
 from novafabric.cli._markup import safe
-from novafabric.compliance.incident.handover import PREDICATE_HANDOVER
-from novafabric.evidence.intoto import binds_empty_input, dsse_verify
+from novafabric.compliance.incident.handover import HandoverError
+from novafabric.compliance.incident.handover_check import (
+    FileResult,
+    cause_line,
+    check_files,
+    is_handover,
+    render_report,
+)
+from novafabric.evidence.intoto import DSSE_PAYLOAD_TYPE, binds_empty_input, dsse_verify
 from novafabric.evidence.signing import signing_key_id
 
 console = Console()
+
+
+class OutputFormat(str, enum.Enum):
+    text = "text"
+    report = "report"
+
 
 _KEY_ID = re.compile(r"sha256:[0-9a-fA-F]{64}")
 
@@ -85,16 +99,11 @@ def _shape_error(env: object) -> str | None:
     return None
 
 
-def _print_handover_claims(statement: object) -> None:
+def _print_handover_claims(statement: dict[str, Any]) -> None:
     """Say whose words an incident handover holds, so a pass is not read as covering them."""
-    if not isinstance(statement, dict) or statement.get("predicateType") != PREDICATE_HANDOVER:
-        return
-    console.print(
-        "  this handover states no cause: a cause named in one of its fields is a claim of "
-        "the operator or of a bundle's signer, and was not checked",
-        soft_wrap=True,
-    )
     predicate = statement.get("predicate")
+    if isinstance(predicate, dict):
+        console.print(f"  {safe(cause_line(predicate))}", soft_wrap=True)
     links = predicate.get("links") if isinstance(predicate, dict) else None
     if not isinstance(links, list) or not links:
         return
@@ -111,6 +120,30 @@ def _print_handover_claims(statement: object) -> None:
             )
 
 
+def _print_files(files: list[FileResult] | None) -> None:
+    if files is None:
+        console.print(
+            "  bundle files: not checked (give each file with --bundle)", soft_wrap=True
+        )
+        return
+    for f in files:
+        console.print(
+            f"  bundle file {safe(f.status.value)}: {safe(visible(f.name))}: {safe(f.detail)}",
+            soft_wrap=True,
+        )
+    if all(f.ok for f in files):
+        console.print(
+            "  bundle files: all the files the signer named and no other; what is inside "
+            "them was not checked (run `nova verify` on each)",
+            soft_wrap=True,
+        )
+    else:
+        console.print(
+            "[red]✗ bundle check FAILED[/red]: these are not exactly the files the signer named",
+            soft_wrap=True,
+        )
+
+
 def verify_envelope_cmd(
     envelope: Annotated[Path, typer.Argument(help="Path to a DSSE envelope JSON file.")],
     key: Annotated[
@@ -124,12 +157,37 @@ def verify_envelope_cmd(
             "signer separately from the envelope and the key.",
         ),
     ] = None,
+    bundles: Annotated[
+        Optional[list[Path]],
+        typer.Option(
+            "--bundle",
+            help="With an incident handover: a bundle file you received (repeatable). "
+            "Fails unless these are exactly the files the signer named.",
+        ),
+    ] = None,
+    output_format: Annotated[
+        OutputFormat,
+        typer.Option(
+            "--format",
+            help="text, or report: an incident handover as plain text (what is stated, by "
+            "whom, what was checked, what it does not prove).",
+        ),
+    ] = OutputFormat.text,
 ) -> None:
     """Verify a DSSE envelope's Ed25519 signature (exit non-zero on failure).
 
     A run-capsule statement whose capsule digest is that of empty input fails too:
     it binds no capsule.yaml. Without --expected-key-id a pass does not say who
     holds the key.
+
+    For an incident handover, --bundle also compares the files you received with the
+    ones it names, by SHA-256. A missing, changed or additional file, a symbolic link
+    and a file that cannot be read each fail. Without --bundle it says "not checked".
+
+    \b
+    Examples:
+      nova verify-envelope handover.json --key signer.pub.pem \\
+        --expected-key-id sha256:ID --bundle evidence.zip --format report
     """
     if expected_key_id is not None and not _KEY_ID.fullmatch(expected_key_id):
         raise typer.BadParameter(
@@ -177,6 +235,33 @@ def verify_envelope_cmd(
         )
         raise typer.Exit(code=1)
 
+    files: list[FileResult] | None = None
+    # The type is signed too: the same bytes under another one are not this statement.
+    handover = env.get("payloadType") == DSSE_PAYLOAD_TYPE and is_handover(statement)
+    if not handover and (bundles or output_format is OutputFormat.report):
+        console.print(
+            "[red]✗ envelope check FAILED[/red]: --bundle and --format report need an incident "
+            "handover, and this envelope is not one (its signature is valid)",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1)
+    if bundles:
+        try:
+            files = check_files(statement, bundles)
+        except HandoverError as exc:
+            console.print(f"[red]✗ bundle check FAILED[/red]: {safe(exc)}", soft_wrap=True)
+            raise typer.Exit(code=1) from exc
+    failed = files is not None and not all(f.ok for f in files)
+    if output_format is OutputFormat.report:
+        report = render_report(
+            statement,
+            signer=public_key,
+            expected_key_id=expected_key_id is not None,
+            files=files,
+        )
+        typer.echo(report, nl=False)
+        raise typer.Exit(code=1 if failed else 0)
+
     keyid = env.get("signatures", [{}])[0].get("keyid", "?")
     console.print(
         f"[green]✓ verified[/green]  payloadType={safe(env.get('payloadType'))}  "
@@ -190,4 +275,8 @@ def verify_envelope_cmd(
             f"  signer key id matches the expected id {safe(expected_key_id.lower())}",
             soft_wrap=True,
         )
-    _print_handover_claims(statement)
+    if handover:
+        _print_handover_claims(statement)
+        _print_files(files)
+    if failed:
+        raise typer.Exit(code=1)
