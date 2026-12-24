@@ -128,8 +128,10 @@ def test_committed_contract_matches_regeneration() -> None:
         ("GET", "/api/seal/policy", True),
         ("GET", "/api/seal/policy", False),
         ("POST", "/api/seal/{capsule_id}/verify", False),
+        ("GET", "/api/policy/list", False),
+        ("POST", "/api/policy/sign", False),
     ],
-    ids=["policy-malformed", "policy-no-store", "verify-no-store"],
+    ids=["policy-malformed", "policy-no-store", "verify-no-store", "list-no-store", "sign-no-store"],
 )
 def test_a_promotion_policy_that_cannot_be_read_is_documented(
     method: str, path: str, malformed: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -147,9 +149,12 @@ def test_a_promotion_policy_that_cannot_be_read_is_documented(
     app = _load_generator().build_app()
 
     headers = HEADERS | {"Authorization": "Bearer contract-generation-token"}
-    answer = TestClient(app).request(method, path.format(capsule_id="run-1"), headers=headers)
+    body = {} if method == "POST" else None
+    url = path.format(capsule_id="run-1")
+    answer = TestClient(app).request(method, url, headers=headers, json=body)
 
     assert answer.status_code == 422, answer.text
+    assert isinstance(answer.json()["detail"], str)
     document = app.openapi()
     declared = document["paths"][path][method.lower()]["responses"]["422"]
     schema = declared["content"]["application/json"]["schema"]

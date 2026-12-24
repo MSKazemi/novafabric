@@ -115,13 +115,17 @@ def _fallback_dirs(data_dir: Path) -> tuple[Path, ...]:
 
 
 def _merkle_db_path() -> Path:
-    """Return the NovaSeal Merkle log DB path (used by PolicyStore)."""
-    from novafabric.trust.novaseal.config import SealConfigError, resolve_merkle_db_path
+    """The NovaSeal Merkle log file, which PolicyStore shares.
+
+    A 422 when there is no such file: the configuration cannot be used, or the log is in
+    Postgres.
+    """
+    from novafabric.promote.policy_location import PolicyDbLocationError, default_policy_db
 
     try:
-        return resolve_merkle_db_path()
-    except SealConfigError as exc:
-        # The message names a path of the server's: the log has it, the client does not.
+        return default_policy_db()
+    except PolicyDbLocationError as exc:
+        # The message names the server's path or database: the log has it, the client does not.
         logger.warning("seal_config_unusable", extra={"error": str(exc)})
         raise ValidationError(
             "The server's NovaSeal configuration cannot be used, so no policy was read."
