@@ -425,3 +425,47 @@ def test_other_tenants_evidence_file_binds_nothing(
     assert report.audit_evidence.status == "INVALID"
     assert report.calls[0].reasons == ["audit_evidence_not_verified"]
     assert report.calls[0].requests == []
+
+
+@pytest.mark.parametrize("approver", ["tenant-a-admin", "tenant-b-admin"])
+def test_an_approval_receipt_changes_nothing(
+    tmp_path: Path, signer: LocalSigner, approver: str
+) -> None:
+    """No receipt is read, a tenant's own or another's: a refused call stays refused."""
+    receipt = {"approved_by": approver, "decision": "allow", "audit_id": AUDIT_ID}
+    call = _call(approval=receipt, result={"approval": receipt})
+    call["mcp"]["envelope"]["params"]["_meta"]["approval"] = receipt
+    refused = _event(
+        responseStatus={"code": 403}, annotations={"authorization.k8s.io/decision": "forbid"}
+    )
+    (bound,) = _bind(tmp_path, signer, calls=[call], events=[refused]).calls
+    assert bound.authorization == "denied"
+    call["mcp"]["envelope"]["params"]["_meta"].pop("traceparent")
+    (bound,) = _bind(tmp_path, signer, calls=[call]).calls
+    assert (bound.authorization, bound.reasons) == ("unknown", ["no_trace_context"])
+
+
+def test_the_same_name_from_another_issuer_is_another_user(
+    tmp_path: Path, signer: LocalSigner
+) -> None:
+    """The API server's username prefix is all that tells two OIDC issuers apart."""
+    events = [_event(user={"username": "https://issuer-b.example#alice"})]
+    expected = "https://issuer-a.example#alice"
+    (call,) = _bind(tmp_path, signer, events=events, expected_user=expected).calls
+    assert (call.authorization, call.reasons) == ("unknown", ["unexpected_user"])
+
+
+def test_no_secret_of_the_sources_reaches_the_report(tmp_path: Path, signer: LocalSigner) -> None:
+    secret = "synthetic-" + "bearer-value"
+    event = _event(
+        requestURI=f"/api/v1/namespaces/agents/pods?token={secret}",
+        requestObject={"data": secret},
+        responseObject={"data": secret},
+        userAgent=secret,
+        user={"username": USER, "extra": {"authentication.kubernetes.io/credential-id": [secret]}},
+    )
+    call = _call(arguments={"namespace": "agents", "password": secret}, result={"content": secret})
+    call["mcp"]["envelope"]["params"]["_meta"]["authorization"] = f"Bearer {secret}"
+    report = _bind(tmp_path, signer, calls=[call], events=[event])
+    assert report.calls[0].authorization == "allowed"
+    assert secret not in report.model_dump_json()
