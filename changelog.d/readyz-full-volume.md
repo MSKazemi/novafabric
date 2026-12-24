@@ -14,7 +14,8 @@ section: Changed
 - **A volume that fills up no longer stops reads.** SQLite could not open the registry on a full volume, so
   the run list failed and every API key was refused. Both servers now keep the registry open while they run.
   Once it is idle they move its latest commits from `registry.db-wal` into `registry.db`, and they log an error when
-  the file is replaced under them. Still stop the server before you copy or replace `registry.db`, or use
+  the file, or a `-wal` or `-shm` file beside it, is replaced or deleted under them, and then leave it alone until
+  they are started again. Still stop the server before you copy or replace `registry.db`, or use
   `nova backup create`: the pages that said only "back up `registry.db`" now say so.
 - **A delete on a full server is refused clearly.** `DELETE /v0/capsules/{run_id}`, the bulk delete and the dashboard say
   `storage_full` (507) or `storage_not_writable` (503), and the capsule is kept. It was a bare 500. A delete needs a

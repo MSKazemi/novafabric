@@ -30,6 +30,14 @@ print(conn.execute("PRAGMA integrity_check").fetchone()[0],
       *(r[0] for r in conn.execute("SELECT DISTINCT substr(x, 1, 1) FROM t ORDER BY 1")))
 """
 
+_COMMIT = """
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.execute("INSERT INTO t VALUES (?)", (sys.argv[2],))
+conn.commit()
+conn.close()
+"""
+
 
 @pytest.fixture(autouse=True)
 def _quick(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -117,10 +125,9 @@ def test_a_saved_file_put_back_over_an_idle_registry_stays(
         _until(lambda: _wal_is_empty(db))
         put_back(saved, db)
         _until(lambda: bool(_errors(caplog)))
-        _until(lambda: _read(db) == "ok s")  # let go, then held again
-        _until(lambda: _side(db, "-shm").exists())
+        _until(lambda: _read(db) == "ok s")
         _put(db, "z")
-        _until(lambda: _wal_is_empty(db))  # and checkpoints work on the new file
+        assert not _side(db, "-wal").exists()  # not held again: each writer empties its own
     assert _read(db) == "ok s z"
     assert len(_errors(caplog)) == 1
     assert "Stop the server" in _errors(caplog)[0]
@@ -146,7 +153,7 @@ def test_the_old_content_is_not_written_over_a_new_file_at_shutdown(
     assert _read(db) == "ok s"
 
 
-def test_a_removed_registry_is_reported_and_held_again_when_it_is_back(
+def test_a_removed_registry_is_reported_and_usable_when_it_is_back(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     db = tmp_path / "registry.db"
@@ -160,8 +167,9 @@ def test_a_removed_registry_is_reported_and_held_again_when_it_is_back(
         for end in ("-wal", "-shm"):
             _side(db, end).unlink(missing_ok=True)
         (tmp_path / "away.db").rename(db)
-        _until(lambda: _side(db, "-shm").exists())
-        assert _read(db) == "ok a"
+        _put(db, "b")
+        time.sleep(0.3)
+    assert _read(db) == "ok a b"
     assert len(_errors(caplog)) == 1
     assert "was removed" in _errors(caplog)[0]
 
@@ -209,4 +217,76 @@ def test_ordinary_writes_are_never_taken_for_a_replacement(
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
             conn.close()
     assert _errors(caplog) == []
+    assert _read(db) == "ok a b"
+
+
+@pytest.mark.parametrize("poll", [0.05, 60], ids=["seen-while-running", "seen-at-the-stop"])
+def test_commits_after_the_side_files_were_deleted_are_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, poll: float
+) -> None:
+    db = tmp_path / "registry.db"
+    _put(db, "a")
+    with registry_held_open(db):
+        _until(lambda: _wal_is_empty(db))
+        monkeypatch.setattr(hold, "POLL_S", poll)
+        time.sleep(0.2)  # the wait that has begun still has the old length
+        for end in ("-wal", "-shm"):
+            _side(db, end).unlink()
+        if poll < 1:
+            _until(lambda: bool(_errors(caplog)))
+        for value in "bcde":  # as `nova` in a terminal does, with a new WAL of its own
+            subprocess.run([sys.executable, "-c", _COMMIT, str(db), value], check=True)
+    assert _read(db) == "ok a b c d e"
+    assert len(_errors(caplog)) == 1
+    assert "-wal or -shm file" in _errors(caplog)[0]
+
+
+def test_a_file_restored_after_the_side_files_were_deleted_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(hold, "POLL_S", 60)
+    db, saved = tmp_path / "registry.db", tmp_path / "saved.db"
+    _put(db, "a")
+    _put(saved, "s")
+    with registry_held_open(db):
+        _put(db, "b")
+        assert _side(db, "-wal").stat().st_size
+        for end in ("-wal", "-shm"):
+            _side(db, end).unlink()
+        shutil.copyfile(saved, db)
+    assert db.read_bytes() == saved.read_bytes()
+    assert _read(db) == "ok s"
+    assert len(_errors(caplog)) == 1
+
+
+def test_the_old_commits_are_not_written_into_a_new_file_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The hold does not open the new file: that would apply the old WAL to it."""
+    monkeypatch.setattr(hold, "POLL_S", 0.3)
+    db, saved = tmp_path / "registry.db", tmp_path / "saved.db"
+    _put(db, "a")
+    _put(saved, "s")
+    content = saved.read_bytes()
+    with registry_held_open(db):
+        _put(db, "b")
+        assert _side(db, "-wal").stat().st_size
+        shutil.move(saved, db)
+        _until(lambda: bool(_errors(caplog)))
+        time.sleep(1.5)  # five looks
+        assert db.read_bytes() == content
+    assert db.read_bytes() == content
+    assert len(_errors(caplog)) == 1
+
+
+def test_a_stop_right_after_a_commit_leaves_one_whole_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hold, "POLL_S", 60)
+    db = tmp_path / "registry.db"
+    _put(db, "a")
+    with registry_held_open(db):
+        _put(db, "b")
+        assert _side(db, "-wal").stat().st_size
+    assert not _side(db, "-wal").exists()
     assert _read(db) == "ok a b"

@@ -62,11 +62,19 @@ narrows the risk and does not remove it:
 | `cp saved.db registry.db` or `mv` | the saved content is served; until the server lets the old file go, about two seconds, requests can fail with "malformed" | **undone or mixed**: the old commits are applied over the saved file, also after the server stops |
 
 The server cannot prevent this. When it sees the file replaced, removed or written over, it logs an
-error, `the registry … was replaced while this server runs`, and does not write the old content over
-the new file itself. Then:
+error, `the registry … was replaced while this server runs`. From then until it is started again it does
+not hold the registry open, and does not write the old content over the new file itself. Then:
 stop the server, delete `registry.db-wal` and `registry.db-shm` if they are still there, put the saved
 file in place **again**, and start the server. A file overwritten with `cp` while commits were still in
-`registry.db-wal` cannot be told from normal work, so there is no error for it. After a crash
+`registry.db-wal` cannot be told from normal work, so there is no error for it.
+
+**Never delete `registry.db-wal` or `registry.db-shm` while the server runs.** Commits that are only in
+`registry.db-wal`, those of the last seconds, are lost, and for about a second requests that write can fail
+with "disk I/O error". The server then logs `the -wal or -shm file of the registry … was removed or
+replaced`; later commits are kept. Restart it.
+
+A normal stop moves every commit into `registry.db` and removes both files, unless one of these errors was
+logged or another program has the registry open. After a crash
 (not a normal stop), `registry.db-wal` can hold commits: copy it together with `registry.db`, or use
 `nova backup create`.
 

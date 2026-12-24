@@ -12,8 +12,14 @@ because SQLite reads the old WAL over it. The hold therefore does two more thing
 thread of its own:
 
 * once the registry is idle it empties the WAL into the database;
-* when ``registry.db`` was replaced or removed it logs an error and lets the old file go.
-  SQLite cannot make that safe under a running server: it only narrows the damage.
+* when ``registry.db`` or a file beside it was replaced or removed it logs an error and
+  lets go until the server is started again. It never folds the old WAL in then: that would
+  write old pages over a restored file. SQLite cannot make such a change safe under a
+  running server: this only narrows the damage.
+
+No code in the server process may open and close ``registry.db`` as a plain file: POSIX
+drops every lock a process has on a file when it closes any descriptor of it, the locks
+of this connection included.
 """
 
 from __future__ import annotations
@@ -65,6 +71,8 @@ class _Hold:
         self._held: _File | None = None
         self._seen: _File | None = None
         self._wal_seen: _File | None = None
+        self._sides: list[tuple[int, int] | None] = []
+        self._gone = False
         self._retry_at = 0.0
         self._said = ""
 
@@ -78,22 +86,33 @@ class _Hold:
             conn.execute("PRAGMA schema_version").fetchone()  # the open itself is lazy
             # Never wait for a lock: whoever holds it goes first.
             conn.execute("PRAGMA busy_timeout = 0")
+            # Closing the last connection folds the WAL it opened into the database and
+            # deletes whatever is at ``-wal``. Only close() may allow that, after a look.
+            conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
         except BaseException:
             conn.close()
             raise
         self._conn = conn
+        self._sides = self._side_files()
         now, wal, steady = self._files()
         self._seen, self._wal_seen = (now, wal) if steady else (None, None)
 
     def close(self) -> None:
-        # SQLite folds the WAL into the file here, but not into another one: it checks
-        # that the path still names the file this connection opened.
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        """Close, and leave one whole file when every file is still the one opened."""
+        if self._conn is None:
+            return
+        conn, self._conn = self._conn, None
+        try:
+            now = _look(str(self._path))
+            if now and self._held and now[:2] == self._held[:2] and self._is_whole():
+                conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, False)
+        finally:
+            conn.close()
 
     def look(self, *, closing: bool = False) -> None:
         """Empty an idle WAL, and let go of a registry file that was replaced."""
+        if self._gone:
+            return
         now, wal, steady = self._files()
         if self._conn is None:
             # Not before it stood still: it may be a copy in progress.
@@ -101,7 +120,17 @@ class _Hold:
                 self.open()
                 return
         elif now is None or self._held is None or now[:2] != self._held[:2]:
-            self._let_go("removed" if now is None else "replaced")
+            self._say("removed" if now is None else "replaced")
+            self._let_go()
+        elif not self._is_whole():
+            # New connections may already use new ones, so no advice to delete those.
+            logger.error(
+                "the -wal or -shm file of the registry %s was removed or replaced while this "
+                "server runs: changes that were only in it are lost. Restart the server. If "
+                "you also put another file in place, stop the server first and do it again.",
+                self._path,
+            )
+            self._let_go()
         elif wal is not None and wal.size:
             if not closing and wal == self._wal_seen and time.monotonic() >= self._retry_at:
                 self._empty_wal(self._conn)
@@ -110,7 +139,8 @@ class _Hold:
             # SQLite writes the database only while the WAL has content, so this was not
             # SQLite. Its shared memory still describes the old file: a larger one reads
             # as damaged, and after a write into a smaller one no checkpoint works.
-            self._let_go("written over")
+            self._say("written over")
+            self._let_go()
         self._seen, self._wal_seen = (now, wal) if steady else (None, None)
 
     def _files(self) -> tuple[_File | None, _File | None, bool]:
@@ -120,7 +150,16 @@ class _Hold:
         now = _look(str(self._path))
         return now, wal, _look(wal_path) == wal
 
-    def _let_go(self, what: str) -> None:
+    def _side_files(self) -> list[tuple[int, int] | None]:
+        """Which files ``-wal`` and ``-shm`` are. They stay the same while they are held."""
+        base = os.path.realpath(self._path)
+        found = [_look(f"{base}{end}") for end in ("-wal", "-shm")]
+        return [(file.device, file.inode) if file else None for file in found]
+
+    def _is_whole(self) -> bool:
+        return self._side_files() == self._sides
+
+    def _say(self, what: str) -> None:
         logger.error(
             "the registry %s was %s while this server runs: changes made since the file "
             "was saved can come back or damage it. Stop the server, delete %s-wal and "
@@ -128,13 +167,21 @@ class _Hold:
             "server. `nova backup create` copies a registry in use.",
             self._path, what, self._path.name, self._path.name,
         )  # fmt: skip
-        self.close()
+
+    def _let_go(self) -> None:
+        """Close without folding the WAL in, and do not open whatever is there now."""
+        self._gone = True  # opening it would apply the old WAL to the new file
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
 
     def _empty_wal(self, conn: sqlite3.Connection) -> None:
         try:
-            # PASSIVE copies without the write lock; TRUNCATE then holds it for a moment.
-            # Either gives up at once when a reader or a writer is in the way.
-            conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+            # Not after a PASSIVE one, which would keep writers waiting for less time: two
+            # checkpoints in a row with a writer between them is how SQLite before 3.51.3
+            # can damage the file (sqlite.org/wal.html, "WAL-reset bug"). Writers wait for
+            # this one: SQLite's own checkpoints keep the WAL near 4 MB, unless a long
+            # reader stops them. It gives up at once when a reader or writer is in the way.
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         except sqlite3.Error as exc:
             self._retry_at = time.monotonic() + RETRY_S
