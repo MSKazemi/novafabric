@@ -10,6 +10,7 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { mockApi, gotoDashboard, tabButton } from './fixtures/dashboard';
+import { keepPictures } from './fixtures/pictures';
 import { capsuleRoutes, WIDE_VIEWS, WIDE_VIEW_ROUTES } from './fixtures/wide-views';
 import { DOCTOR_MISSING_EXTRA, OTLP_INSTALL, VIEWS, VIEW_ROUTES } from './fixtures/views';
 
@@ -358,7 +359,7 @@ test('forced colors: the support handoff keeps visible control borders (#312)', 
   expect(await seriousViolations(page)).toEqual([]);
 });
 
-test('support handoff: opened from the keyboard, takes focus, Escape returns it to the trigger (#312)', async ({ page }) => {
+test('support handoff: opened from the keyboard, takes focus, Escape returns it to the trigger (#312)', async ({ page }, testInfo) => {
   await mockApi(page, {
     '/api/admin/tokens': { body: { tokens: [], session_token_fingerprint: 'fp-test' } },
     '/api/admin/roles': { body: { server_mode: false, roles: [], message: 'Roles are not configured in local mode.' } },
@@ -375,6 +376,7 @@ test('support handoff: opened from the keyboard, takes focus, Escape returns it 
   const help = page.getByRole('region', { name: 'Local troubleshooting' });
   await expect(help.getByRole('heading', { name: 'Troubleshoot locally' })).toBeFocused();
   await expect(help).toContainText('not a failed check');
+  await keepPictures(page, testInfo, 'missing-extra');
 
   // Tab reaches the panel's own copy-only controls, with a visible focus ring.
   await page.keyboard.press('Tab');

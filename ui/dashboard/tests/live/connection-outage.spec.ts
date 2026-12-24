@@ -12,6 +12,7 @@
 import { join } from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
 import { expectVisibleStop, readFocus, tabTo } from '../e2e/fixtures/keyboard';
+import { keepPictures } from '../e2e/fixtures/pictures';
 import { skipReason, startServer, type LiveServer } from './serve-fixture';
 
 let server: LiveServer;
@@ -55,12 +56,13 @@ test.describe('connection to a live nova serve', () => {
     await server?.stop();
   });
 
-  test('a wrong token is refused with its reason, and the right one connects', async ({ page }) => {
+  test('a wrong token is refused with its reason, and the right one connects', async ({ page }, testInfo) => {
     await page.goto(`${server.base}/dashboard`);
     await connectWith(page, 'not-the-token');
     await expect(page.getByRole('alert')).toContainText('token rejected');
     await expect(help(page)).toContainText('did not accept this session token');
     await expect(connectButton(page)).toBeFocused();
+    await keepPictures(page, testInfo, 'live-denied-401', server.token);
 
     await connectWith(page, server.token, { again: true });
     await expect(connection(page)).toHaveText('connected');
@@ -68,7 +70,7 @@ test.describe('connection to a live nova serve', () => {
     await expectTokenNotKept(page, server.token);
   });
 
-  test('the doctor report on screen is the one the server gave', async ({ page }) => {
+  test('the doctor report on screen is the one the server gave', async ({ page }, testInfo) => {
     await page.goto(`${server.base}/dashboard?tab=admin`);
     await connectWith(page, server.token);
     const trigger = page.getByRole('button', { name: 'nova doctor', exact: true });
@@ -89,11 +91,12 @@ test.describe('connection to a live nova serve', () => {
     }
     await expect(help(page).getByRole('heading', { name: 'Troubleshoot locally' })).toBeFocused();
     await expect(help(page)).toContainText('A health check failed or could not complete');
+    await keepPictures(page, testInfo, 'live-failed-check', server.token);
     await page.keyboard.press('Escape');
     await expect(trigger).toBeFocused();
   });
 
-  test('the server goes away and comes back while the dashboard is open', async ({ page }) => {
+  test('the server goes away and comes back while the dashboard is open', async ({ page }, testInfo) => {
     test.setTimeout(300_000);
     await page.goto(`${server.base}/dashboard?tab=admin`);
     await connectWith(page, server.token);
@@ -108,6 +111,7 @@ test.describe('connection to a live nova serve', () => {
     await page.keyboard.press('Enter');
     await expect(help(page)).toContainText('A health check failed or could not complete');
     await expect(trigger).toBeVisible(); // the view stays: an outage is not a sign-out
+    await keepPictures(page, testInfo, 'live-server-gone', server.token);
 
     await server.resume();
     // Asked less often while it fails, so this takes longer than the first notice.
@@ -124,7 +128,7 @@ test.describe('connection to a live nova serve', () => {
     await expectTokenNotKept(page, server.token);
   });
 
-  test('a connect while the server is down fails with its reason, and Enter retries it', async ({ page }) => {
+  test('a connect while the server is down fails with its reason, and Enter retries it', async ({ page }, testInfo) => {
     test.setTimeout(240_000);
     await page.goto(`${server.base}/dashboard`);
     await expect(page.getByLabel('Session token')).toBeVisible();
@@ -134,6 +138,7 @@ test.describe('connection to a live nova serve', () => {
     await expect(help(page)).toContainText('The dashboard is not connected');
     await expect(connectButton(page)).toBeFocused();
     expectVisibleStop(await readFocus(page), 'connect: after the failure');
+    await keepPictures(page, testInfo, 'live-disconnected', server.token);
 
     await server.resume();
     await page.keyboard.press('Enter');
