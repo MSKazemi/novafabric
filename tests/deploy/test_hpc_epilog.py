@@ -286,6 +286,17 @@ def test_the_drain_runs_the_forwarder_on_the_job_spool_with_its_limits(
     assert (node["spool"] / "4242").is_dir()  # the epilog never deletes the spool
 
 
+@pytest.mark.parametrize("name", ["1.7.ab.jsonl.staged", "1.7.jsonl.tmp", "checkpoint.json.tmp"])
+def test_an_uncommitted_event_is_named_though_the_forwarder_reports_success(
+    node: dict[str, Path], shell: list[str], name: str
+) -> None:
+    fwd_log = _forwarder(node)  # exits 0, as forwarders up to v0.123.0 do
+    (node["spool"] / "4242" / name).write_text("event")
+    assert _run(node, shell, FWD_ARGV_LOG=str(fwd_log)).returncode == 0
+    assert ("can be unsent events" in _log(node)) == (".jsonl." in name)
+    assert (node["spool"] / "4242" / name).read_text() == "event"
+
+
 def test_a_drain_stopped_at_its_limit_keeps_the_spool(node: dict[str, Path], shell: list[str]) -> None:
     fwd_log = _forwarder(node)
     result = _run(node, shell, FWD_ARGV_LOG=str(fwd_log), FAKE_FWD_RC="3")

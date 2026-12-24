@@ -316,7 +316,9 @@ drain saves its position about once a second, so a drain killed at the limit is 
 next one goes on from there and sends at most about the last second again. Run the forwarder on it
 again before the directory is cleared (`/tmp` is cleared on reboot); it is drained when the
 forwarder exits `0`. A job killed while it wrote an event can leave a `*.jsonl.staged` file, which a
-drain sends only once the file is 5 minutes old; until then the forwarder exits `3`. An `.unreadable` file
+drain sends only once the file is 5 minutes old; until then the forwarder exits `3`. A forwarder
+up to v0.123.0 exits `0` and does not send that file, so do not clear a directory that holds a
+`*.jsonl.staged` or `*.jsonl.tmp` file; `epilog.log` names this case. An `.unreadable` file
 holds events that were **not** sent (see §2e): do not clear it with the directory.
 
 One forwarder drains a spool directory at a time. Keep `NOVAFABRIC_SPOOL_BASE` on a disk local to

@@ -154,7 +154,10 @@ else
         >> "${LOG_FILE}" 2>&1; } 2>/dev/null
     rc=$?
     case "${rc}" in
-        0) log "spool ${SPOOL_DIR} drained" ;;
+        0) log "spool ${SPOOL_DIR} drained"
+           # A forwarder up to v0.123.0 exits 0 without a word about these.
+           ls "${SPOOL_DIR}" | grep -Eq '\.jsonl\.(staged|tmp)$' &&
+               log "but it holds *.jsonl.staged or *.jsonl.tmp files, which can be unsent events; kept" ;;
         3) log "spool ${SPOOL_DIR} not empty after the drain limits; kept for a later drain (or it holds *.unreadable or *.jsonl.staged files)" ;;
         4) log "another forwarder is draining spool ${SPOOL_DIR}; not drained here, kept" ;;
         124|143|137) log "spool drain gave up after ${DRAIN_TIMEOUT} s; spool ${SPOOL_DIR} kept" ;;

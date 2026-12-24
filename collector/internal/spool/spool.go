@@ -218,7 +218,7 @@ func NewSpool(dir string, maxBytes int64, metrics SpoolMetrics) (*Spool, error) 
 		}
 	}
 
-	return &Spool{
+	s := &Spool{
 		dir:          dir,
 		maxBytes:     maxBytes,
 		seqNum:       seqNum,
@@ -227,7 +227,13 @@ func NewSpool(dir string, maxBytes int64, metrics SpoolMetrics) (*Spool, error) 
 		readSegments: segments,
 		readIdx:      readIdx,
 		readOffset:   readOffset,
-	}, nil
+	}
+	// A process killed between saving the checkpoint and removing what it covers left those
+	// segments. Commit removes them only after the next event, which a full disk cannot take.
+	if cp.HasAcked() {
+		s.reclaimAcknowledgedLocked(position{seq: cp.LastAckSeq(), segmentEnd: true})
+	}
+	return s, nil
 }
 
 // SetDLQ attaches a dead-letter queue (A-3) to the spool.  When set, events
@@ -500,7 +506,7 @@ func (s *Spool) Commit(n int) error {
 	}
 	pos := s.pending[n-1]
 	err := s.checkpoint.Advance(pos.seq, pos.offset)
-	if diskFull(err) {
+	if DiskFull(err) {
 		// The acknowledged segments may be what fills the disk, and they were kept because
 		// the checkpoint could not be written. The destination has their events, so they can
 		// go first. The segment pos is in stays: a writer numbers its next event above the
@@ -517,8 +523,8 @@ func (s *Spool) Commit(n int) error {
 	return nil
 }
 
-// diskFull reports whether err is a write refused for lack of space or quota.
-func diskFull(err error) bool {
+// DiskFull reports whether err is a write refused for lack of space or quota.
+func DiskFull(err error) bool {
 	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
 }
 

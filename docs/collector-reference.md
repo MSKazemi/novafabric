@@ -206,7 +206,9 @@ never calls that code, so the variable has no effect on it. The same is true of
   space. If there is none, the forwarder deletes the older segments the stream has already
   acknowledged and tries once more. If that does not help (the acknowledged events are all in
   one segment, or something else takes the space), it exits `1`, and each restart sends the last
-  events again until there is space. No unacknowledged event is deleted.
+  events again until there is space. No unacknowledged event is deleted. A forwarder that starts
+  on a full disk needs no space for its lock, and first deletes the acknowledged segments an
+  earlier one left.
 - A segment it cannot open or read (permissions, a failing disk) is left as it is: the
   forwarder delivers what comes before it and exits `1`, on every restart until the file can be
   read. A segment that cannot be renamed aside stops it the same way.
@@ -240,7 +242,7 @@ never calls that code, so the variable has no effect on it. The same is true of
 | `<seq>.<pid>.<random>.jsonl.staged` | the spool writers | An event being written. A writer that is killed leaves it, and no other writer touches it. When the forwarder starts, a staged file older than 5 minutes is committed if its header says the write completed (under the next free `<seq>` if its own is taken), and deleted if the write did not complete. One the forwarder cannot read or commit is kept, with a warning. Forwarders up to v0.123.0 do not know this name: they neither send nor delete the file, and a newer one sends it |
 | `<seq>[.<pid>].jsonl.tmp` | spool writers up to v0.123.0 | The same, under the old name. The forwarder still recovers it |
 | `checkpoint.json` | the forwarder | The last acknowledged sequence and offset |
-| `forwarder.lock` | the forwarder | Empty. The running forwarder holds a lock on it; it stays when the forwarder ends. Do not delete it while one runs: a second one could then start |
+| `forwarder.lock` | the forwarder | Empty. The running forwarder holds a lock on it and on the spool directory; it stays when the forwarder ends. If the disk has no room for the file, the lock on the directory is the only one (over NFS that one does not hold between nodes). Do not delete it while one runs: a second one could then start |
 | `<seq>.jsonl.<unix-nanos>.unreadable` | the forwarder | A committed segment whose content it cannot take (unknown header version, unfinished header, a line over 1 MiB). It is renamed aside with a warning that names it, and **its events are not forwarded**. Nothing deletes it, and its bytes count toward the spool's size bound, so enough of them make writers drop new events. To re-send one after fixing it, move it into an **empty** spool directory as `<seq>.jsonl`; renamed back in place after the checkpoint has passed it, it counts as acknowledged and is deleted unsent |
 
 ---
