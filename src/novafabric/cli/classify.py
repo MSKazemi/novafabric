@@ -34,6 +34,7 @@ from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_local_path
 from novafabric.governance import AISystemRecord, ClassificationResult, RiskTierClassifier
 from novafabric.governance.capsule_record import CapsuleSystemError, record_from_manifest
 from novafabric.governance.classifier import _DEFAULT_VOCAB_DIR
@@ -344,6 +345,7 @@ def from_capsule(
       nova classify from-capsule 01HXAY7M5JZ8R7K4P9DPBYK2WX
       nova classify from-capsule path/to/my-capsule/
     """
+    require_local_path(data_dir, "--data-dir")
     capsule_dir = _resolve_capsule(capsule_id, data_dir)
     if not capsule_dir.exists():
         console.print(

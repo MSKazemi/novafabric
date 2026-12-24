@@ -22,7 +22,7 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._path_arg import require_directory, require_sqlite_database
+from novafabric.cli._path_arg import require_directory, require_local_path, require_sqlite_database
 
 if TYPE_CHECKING:
     from novafabric.compliance.export.finance.model_independence import MakerCheckerRecord
@@ -91,6 +91,7 @@ def export_model_independence_cmd(
       nova export-model-independence --model credit-scorer --json
       nova export-model-independence --model credit-scorer --capsule-id <capsule-id>
     """
+    require_local_path(db, "--db")
     from novafabric._paths import registry_db_path, seal_data_dir, seal_fallback_data_dirs
     from novafabric.compliance.export.finance.model_independence import (
         build_model_independence_file,

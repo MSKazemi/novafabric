@@ -27,6 +27,7 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._markup import safe
+from novafabric.cli._path_arg import require_local_path
 
 app = typer.Typer(name="rebuild-metadata-db", add_completion=False)
 console = Console()
@@ -82,6 +83,8 @@ def rebuild_metadata_db(
       # One tenant from MinIO
       nova rebuild-metadata-db --backend minio --prefix acme --target-db acme.db
     """
+    require_local_path(data_dir, "--data-dir")
+    require_local_path(target_db, "--target-db")
     from novafabric.object_capsule_store.backend_router import make_adapter
     from novafabric.object_capsule_store.rebuild import (
         RebuildSourceError,

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Annotated, Optional
 import typer
 
 from novafabric._oneline import one_line
+from novafabric.cli._path_arg import require_local_path
 
 if TYPE_CHECKING:
     from novafabric.eval.evidence_gate import EvidenceGateReport
@@ -52,6 +53,7 @@ def evidence_gate_cmd(
     parse, or (after the report) a baseline or candidate that cannot be loaded or
     evaluated.
     """
+    require_local_path(experiments_dir, "--experiments-dir")
     from novafabric.eval.evidence_gate import evaluate_evidence_gate
 
     report = evaluate_evidence_gate(

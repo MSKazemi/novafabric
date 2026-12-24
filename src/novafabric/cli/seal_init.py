@@ -15,6 +15,7 @@ from rich.console import Console
 
 from novafabric._paths import nova_home
 from novafabric.cli._markup import safe
+from novafabric.cli._path_arg import require_local_path
 
 console = Console()
 err_console = Console(stderr=True)
@@ -83,6 +84,7 @@ def seal_init_cmd(
       # Custom home directory
       nova seal init --home /data/novafabric
     """
+    require_local_path(home, "--home")
     from novafabric.trust.novaseal.local_identity import (  # noqa: PLC0415
         LocalIdentityError,
         init_local_identity,

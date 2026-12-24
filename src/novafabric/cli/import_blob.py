@@ -18,6 +18,7 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_local_path
 
 if TYPE_CHECKING:
     from novafabric.import_blob.service import ImportOutcome
@@ -122,6 +123,7 @@ def import_cmd(
       # Air-gap courier archive
       nova import batch.tar.gz --public-key export.pub.pem
     """
+    require_local_path(capsule_dir, "--capsule-dir")
     import json as json_mod
 
     from novafabric.import_blob.service import (

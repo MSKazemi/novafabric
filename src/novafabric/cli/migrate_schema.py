@@ -36,6 +36,7 @@ from novafabric._capsule_fs import find_capsule_links
 from novafabric._safe_path import atomic_write_bytes, fsync_dir, is_reserved_store_name
 from novafabric.capsule._manifest_write import is_sealed
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_directory
 
 console = Console()
 
@@ -302,8 +303,6 @@ def migrate_schema_cmd(
         Path | None,
         typer.Option(
             "--capsule-dir",
-            exists=True,
-            file_okay=False,
             help=(
                 "Root directory that contains one sub-directory per capsule. "
                 "Default: where `nova capture` writes — $NOVAFABRIC_CAPSULE_DIR, "
@@ -350,6 +349,7 @@ def migrate_schema_cmd(
       # Apply with backup copies preserved
       nova migrate-schema --backup --capsule-dir capsules/
     """
+    require_directory(capsule_dir, "--capsule-dir", must_exist=True)
     if capsule_dir is None:
         capsule_dir = _nf_paths.default_capsule_dir()
     if dry_run:

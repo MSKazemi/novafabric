@@ -13,6 +13,7 @@ from rich.table import Table
 from novafabric._paths import default_capsule_dir
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
+from novafabric.cli._path_arg import require_local_path
 from novafabric.diagnose import CapsuleNotFoundError, attribute_failure
 from novafabric.diagnose.verify import HypothesisVerification, RootCauseSearch
 
@@ -158,6 +159,7 @@ def diagnose_cmd(
       # Search for the decisive root cause across ranked candidates (experimental)
       nova diagnose run-xyz --search-root-cause --max-interventions 5
     """
+    require_local_path(capsule_dir, "--capsule-dir")
     if replay_dir is not None and not (intervene or search_root_cause_flag):
         console.print(
             "[red]--replay-dir only applies with --intervene or "

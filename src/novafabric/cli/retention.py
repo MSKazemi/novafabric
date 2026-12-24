@@ -39,6 +39,7 @@ from rich.table import Table
 from novafabric import _paths as _nf_paths
 from novafabric.audit import AuditLog, resolve_audit_log_path
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_directory, require_local_path
 from novafabric.pii.dek import DEKStore, open_dek_store
 from novafabric.retention.actions import SweepExecutor, bounded_names
 from novafabric.retention.holds import (
@@ -580,8 +581,6 @@ def plan_cmd(
     capsule_dir: Optional[Path] = typer.Option(  # noqa: UP045
         None,
         "--capsule-dir",
-        exists=True,
-        file_okay=False,
         help="Capsule directory to sweep (default: where `nova capture` writes — "
         "$NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
     ),
@@ -608,6 +607,8 @@ def plan_cmd(
       nova retention plan --registry my-registry
       nova retention plan --registry my-registry --json
     """
+    require_directory(capsule_dir, "--capsule-dir", must_exist=True)
+    require_local_path(worm_db, "--worm-db")
     resolved_dir = capsule_dir if capsule_dir is not None else _default_capsule_dir()
     sweep = _build_plan(registry, resolved_dir, worm_db, action)
     records = sweep.preview(registry, sweep.acted)
@@ -624,8 +625,6 @@ def apply_cmd(
     capsule_dir: Optional[Path] = typer.Option(  # noqa: UP045
         None,
         "--capsule-dir",
-        exists=True,
-        file_okay=False,
         help="Capsule directory to sweep (default: where `nova capture` writes — "
         "$NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
     ),
@@ -726,6 +725,8 @@ def apply_cmd(
       nova retention apply -r my-registry --action crypto-shred --limit 100 --yes
       nova retention apply -r my-registry --action purge --include-sealed --dry-run
     """
+    require_directory(capsule_dir, "--capsule-dir", must_exist=True)
+    require_local_path(worm_db, "--worm-db")
     resolved_dir = capsule_dir if capsule_dir is not None else _default_capsule_dir()
     sweep = _build_plan(
         registry, resolved_dir, worm_db, action, include_sealed=include_sealed
@@ -853,8 +854,6 @@ def status_cmd(
     capsule_dir: Optional[Path] = typer.Option(  # noqa: UP045
         None,
         "--capsule-dir",
-        exists=True,
-        file_okay=False,
         help="Capsule directory to sweep (default: where `nova capture` writes — "
         "$NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
     ),
@@ -872,6 +871,8 @@ def status_cmd(
       nova retention status --registry my-registry
       nova retention status --registry my-registry --json
     """
+    require_directory(capsule_dir, "--capsule-dir", must_exist=True)
+    require_local_path(worm_db, "--worm-db")
     resolved_dir = capsule_dir if capsule_dir is not None else _default_capsule_dir()
     sweep = _build_plan(registry, resolved_dir, worm_db, None)
     now = datetime.now(tz=timezone.utc)
@@ -974,6 +975,8 @@ def explain_cmd(
     Examples:
       nova retention explain <capsule-id> --registry my-registry
     """
+    require_local_path(capsule_dir, "--capsule-dir")
+    require_local_path(worm_db, "--worm-db")
     resolved_dir = capsule_dir if capsule_dir is not None else _default_capsule_dir()
     locations = HoldLocations(resolved_dir)
     files = _resolve_registry_files(registry, locations, worm_db)

@@ -350,6 +350,13 @@ runs on a damaged capsule. A sealed capsule is judged by the seal check, not by 
 directory and exits 1. Both still exit 0 on a directory that holds no capsule, unless it holds a
 `lineage.jsonl` with no `capsule.yaml`.
 
+**A URL where a local path is expected** (works today). An option that names a capsule store, a
+NovaFabric home, another local store or a database file refuses a URL: exit `2`, no part of the
+value is printed (it may hold a password) and nothing is created. Two options also take a Postgres
+DSN and keep doing so: `nova seal log verify --db` and `nova ledger verify --merkle-db`. Output
+files and directories, key files, `--bundle-dir`, `--root`, `--replay-dir`, `--crl-dir`, positional
+arguments and most path environment variables are not checked this way.
+
 ## Setup (v0.38)
 
 ### nova init

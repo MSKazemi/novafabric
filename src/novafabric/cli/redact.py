@@ -39,6 +39,7 @@ from novafabric.capture.secrets import (
     recompute_chain_hash,
 )
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_local_path
 
 console = Console()
 err_console = Console(stderr=True)
@@ -101,6 +102,7 @@ def subject_proof_cmd(
     Examples:
       NOVA_PII_PEPPER=secret nova subject-proof user@example.com --output proof.json
     """
+    require_local_path(db_path, "--db")
     try:
         from novafabric.compliance.pii.index import RedactionSubjectIndex
     except ImportError as exc:

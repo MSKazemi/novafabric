@@ -10,7 +10,7 @@ from rich.table import Table
 
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
-from novafabric.cli._path_arg import require_directory
+from novafabric.cli._path_arg import require_directory, require_local_path
 from novafabric.policy._opa_engine import _get_bundle_default
 
 console = Console()
@@ -197,6 +197,7 @@ def policy_sign(
         --proposer-subjects "alice" \\
         --approver-subjects "bob,carol"
     """
+    require_local_path(db_path, "--db")
     if not (1 <= bypass_valid_hours <= 168):
         err_console.print(
             f"[red]Error:[/red] --bypass-valid-hours must be between 1 and 168 "
@@ -281,6 +282,7 @@ def policy_list(
       nova policy list
       nova policy list --namespace production
     """
+    require_local_path(db, "--db")
     from novafabric.promote.policy_location import legacy_policy_db
     from novafabric.promote.policy_store import PolicyStore
 

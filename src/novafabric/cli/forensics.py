@@ -20,6 +20,7 @@ from rich.console import Console
 
 from novafabric._oneline import printable
 from novafabric.cli._markup import safe
+from novafabric.cli._path_arg import require_local_path
 
 forensics_app = typer.Typer(help="Read-only incident forensics over sealed evidence (ADR-0155).")
 console = Console()
@@ -65,6 +66,7 @@ def timeline_cmd(
       nova forensics timeline incident-evidence.json --json
       nova forensics timeline incident-evidence.json --capsule-root ~/.novafabric/capsules
     """
+    require_local_path(capsule_root, "--capsule-root")
     from novafabric.forensics.source_check import (
         UNVERIFIED_STATUSES,
         check_sources,

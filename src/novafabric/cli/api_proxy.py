@@ -32,6 +32,7 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from novafabric.cli._path_arg import require_local_path
 from novafabric.proxy._url import redacted_url, upstream_url_error
 from novafabric.proxy.api_proxy import ApiProxy
 from novafabric.serve.allowed_hosts import AllowedHostError, resolve_allowed_hosts
@@ -139,6 +140,7 @@ def api_proxy_cmd(
       # Use a custom port
       nova api-proxy --upstream-url https://api.openai.com --listen 127.0.0.1:9090
     """
+    require_local_path(capsule_dir, "--capsule-dir")
     if not upstream_url:
         raise typer.BadParameter(
             "--upstream-url is required (e.g. https://api.openai.com).",
