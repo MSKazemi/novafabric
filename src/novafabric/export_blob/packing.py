@@ -37,6 +37,7 @@ from pathlib import Path
 import yaml
 
 from novafabric import _bounded_yaml, _capsule_fs
+from novafabric._bounded_tar import bounded_tarinfo
 from novafabric._capsule_fs import (
     CapsuleLinkError,
     read_capsule_file,
@@ -82,9 +83,16 @@ SEAL_COVERAGE_HEADER = "NOVAFABRIC.seal_coverage"
 
 
 def member_statement(data: bytes) -> dict[str, str]:
-    """The ``NOVAFABRIC.*`` global headers of a member, or ``{}``."""
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
-        tf.getmembers()
+    """The ``NOVAFABRIC.*`` global headers of a member, or ``{}``.
+
+    Raises:
+        tarfile.TarError: not a tar archive, or its headers are over the import bounds.
+    """
+    with tarfile.open(
+        fileobj=io.BytesIO(data), mode="r:*", tarinfo=bounded_tarinfo()
+    ) as tf:
+        for _ in tf:
+            tf.members = []  # type: ignore[attr-defined]  # each would keep its headers until the archive is closed
         return {k: v for k, v in tf.pax_headers.items() if k.startswith("NOVAFABRIC.")}
 
 

@@ -1309,8 +1309,8 @@ Env overrides: `NOVAFABRIC_SERVER_INGEST_MAX_UPLOAD_BYTES`,
   `a/./x`), a member used as both a file and a directory (`a` and `a/x`), and a
   name too long for the filesystem are `422 unsafe_member_name`: nothing is
   silently overwritten. A member that is encrypted, corrupt (CRC mismatch, bad
-  compressed data) or in a compression method this Python cannot read is `400`,
-  naming the member. In every case nothing is stored.
+  compressed data) or compressed with anything but deflate (stored members are
+  accepted) is `400`, naming the member. In every case nothing is stored.
 - Uploads larger than 256 MiB now require explicit operator config — raise
   `max_upload_bytes`, or set any key to `0` to disable that limit
   (escape hatch, discouraged).
