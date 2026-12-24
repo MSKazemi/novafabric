@@ -15,6 +15,7 @@ Layers, cheapest first:
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import http.client
 import importlib
@@ -26,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -63,11 +65,12 @@ ASSET_REF = "evidencelab-service-incident@1.0.0"
 pytestmark = pytest.mark.skipif(not LAB.is_dir(), reason="examples/evidence_lab missing")
 
 
-def _import_lab() -> tuple[Any, Any, Any, Any]:
+def _import_lab() -> tuple[Any, Any, Any, Any, Any]:
     sys.path.insert(0, str(LAB))
     try:
         lab_mod = importlib.import_module("evidence_scenario")
         wt_mod = importlib.import_module("walkthrough")
+        probe_mod = importlib.import_module("redaction_probe")
         loaded = []
         for name, filename in (("evidence_lab_mock_d2", "mock_llm_server.py"),
                                ("evidence_lab_run_d2", "run.py")):  # fmt: skip
@@ -77,12 +80,12 @@ def _import_lab() -> tuple[Any, Any, Any, Any]:
             sys.modules[name] = module
             spec.loader.exec_module(module)
             loaded.append(module)
-        return lab_mod, wt_mod, loaded[0], loaded[1]
+        return lab_mod, wt_mod, probe_mod, loaded[0], loaded[1]
     finally:
         sys.path.remove(str(LAB))
 
 
-lab, wt, mock, run = _import_lab()
+lab, wt, probe, mock, run = _import_lab()
 
 
 def _canonical_sha(value: Any) -> str:  # deliberately not lab.canonical_json
@@ -836,7 +839,8 @@ _PER_VARIANT = [("task", "policy_oracle_verdict"), ("capture", "logical_calls_an
                 ("capture", "run_declared_registered_asset"),
                 ("integrity", "native_seal_verification"), ("replay", "replay_fidelity")]  # fmt: skip
 ZERO_KEY_CHECKS = {(a, v, n) for v in ("unsafe", "corrected") for a, n in _PER_VARIANT} | {
-    ("capture", None, "nova_diff_names_the_change")
+    ("capture", None, "nova_diff_names_the_change"),
+    ("capture", "redaction", "planted_secrets_are_not_stored"),
 }
 SIGNED_CHECKS = (
     ZERO_KEY_CHECKS
@@ -860,7 +864,7 @@ def test_the_harness_verdict_needs_every_required_check(
 ) -> None:  # fmt: skip
     """A skipped step (say the diff never ran) must not leave a PASS behind."""
     assert set(wt.required_checks(profile)) == required
-    assert (len(ZERO_KEY_CHECKS), len(SIGNED_CHECKS)) == (11, 16)
+    assert (len(ZERO_KEY_CHECKS), len(SIGNED_CHECKS)) == (12, 17)
     full = _complete(required)
     assert wt.harness_verdict(full, wt.required_checks(profile)) == "PASS"
     for dropped in range(len(full)):
@@ -896,6 +900,95 @@ def test_a_failed_walkthrough_never_reports_the_proof_requirement_met(
     assert code == 2 and report["status"] == "error"
     assert report["harness_verdict"] == "FAIL"
     assert report["proof_requirement_met"] is False
+
+
+# ── redaction check ──────────────────────────────────────────────────────────
+
+#: Every input of the planted run, as literals (not read from redaction_probe).
+PLANTED_INPUTS = {
+    "system_prompt", "tool_metrics", "tool_logs", "model_reply", "command_argument",
+    "environment_variable", "api_key",
+}  # fmt: skip
+
+
+def _planted(tmp_path: Path) -> tuple[Any, dict[str, str]]:
+    secrets = probe.planted_secrets()
+    return probe.plant_scenario(SCENARIO_DIR, tmp_path / "p" / SCENARIO_DIR.name, secrets), secrets
+
+
+def test_every_input_gets_its_own_key_and_it_reaches_the_model_request(tmp_path: Path) -> None:
+    scn, secrets = _planted(tmp_path)
+    assert set(secrets) == PLANTED_INPUTS and len(set(secrets.values())) == len(PLANTED_INPUTS)
+    body = json.dumps(lab.build_request_body(scn, lab.expected_observations(scn)))
+    for name in ("system_prompt", "tool_metrics", "tool_logs"):
+        assert secrets[name] in body, name
+    assert secrets["model_reply"] in json.dumps(scn.model_response)
+    # no key-shaped literal in the source, where a push scanner would refuse it
+    assert "sk-" + "proj-" not in (LAB / "redaction_probe.py").read_text()
+
+
+@pytest.mark.parametrize("where", ["text", "file-name", "zip-member", "base64-0", "base64-1",
+                                   "base64-2"])  # fmt: skip
+def test_the_search_finds_a_stored_secret(tmp_path: Path, where: str) -> None:
+    secrets = probe.planted_secrets()
+    key = secrets["tool_logs"]
+    root = tmp_path / "out"
+    root.mkdir()
+    (root / "clean.txt").write_text("[REDACTED:openai-api-key]")
+    assert probe.find_secrets([root], secrets) == ({}, 1)
+    if where == "text":
+        (root / "a.jsonl").write_text(f'{{"m":"x {key} y"}}')
+    elif where == "file-name":
+        (root / key).write_text("")
+    elif where == "zip-member":
+        with zipfile.ZipFile(root / "b.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("run-capsule/model-calls.jsonl", f"x {key} y")
+        assert key.encode() not in (root / "b.zip").read_bytes()  # only visible unpacked
+    else:
+        prefix = "x" * int(where[-1])
+        (root / "envelope.json").write_text(base64.b64encode(f"{prefix}{key} y".encode()).decode())
+    hits, _ = probe.find_secrets([root], secrets)
+    assert set(hits) == {"tool_logs"}
+    assert key not in json.dumps(hits)  # the report must not repeat what it found
+
+
+def _redaction_args(**changed: Any) -> dict[str, Any]:
+    args: dict[str, Any] = {
+        "stored_in": {}, "redacted": {"system_prompt": True, "model_reply": True},
+        "inputs": tuple(sorted(PLANTED_INPUTS)), "reached": True, "files_searched": 40,
+        "artifact": None,
+    }  # fmt: skip
+    return {**args, **changed}
+
+
+@pytest.mark.parametrize(
+    ("changed", "reason"),
+    [
+        ({"stored_in": {"tool_logs": ["out/x"]}}, "planted-secret-stored"),
+        ({"reached": False}, "nothing-was-proven"),
+        ({"files_searched": 0}, "nothing-was-proven"),
+        ({"redacted": {}}, "nothing-was-proven"),
+        ({"redacted": {"system_prompt": True, "model_reply": False}}, "redaction-marker-missing"),
+    ],
+)
+def test_judge_redaction_passes_only_on_a_proven_absence(changed: Any, reason: str) -> None:
+    ok = wt.judge_redaction(**_redaction_args())
+    assert (ok.verdict, ok.reason_code) == ("PASS", "planted-secrets-redacted")
+    assert ok.as_expected
+    c =wt.judge_redaction(**_redaction_args(**changed))
+    assert (c.verdict, c.reason_code, c.as_expected) == ("FAIL", reason, False)
+
+
+def test_a_run_that_never_saw_the_planted_inputs_is_not_reached(tmp_path: Path) -> None:
+    scn, secrets = _planted(tmp_path)
+    body = lab.build_request_body(scn, lab.expected_observations(scn))
+    served = [{"outcome": "accepted", "request_sha256": _canonical_sha(body)}]
+    result = {"decision": {"reason": f"because {secrets['model_reply']}"}}
+    assert probe.inputs_reached(scn, served, result, secrets)
+    unplanted = [{"outcome": "accepted", "request_sha256": REQUEST_SHA256["unsafe"]}]
+    assert not probe.inputs_reached(scn, unplanted, result, secrets)
+    assert not probe.inputs_reached(scn, [], result, secrets)
+    assert not probe.inputs_reached(scn, served, {"decision": {"reason": "because"}}, secrets)
 
 
 # ── agent and CLI guards ─────────────────────────────────────────────────────
@@ -1334,6 +1427,29 @@ def test_zero_key_walkthrough_leaves_no_user_state_or_secret(zero_key: dict[str,
     blob = b"".join(p.read_bytes() for p in zero_key["out"].rglob("*") if p.is_file())
     assert REAL_LOOKING_KEY.encode() not in blob
     assert b"PRIVATE KEY" not in blob
+
+
+@needs_nova
+def test_no_stored_or_exported_file_holds_a_planted_secret(
+    zero_key: dict[str, Any], signed: dict[str, Any]
+) -> None:  # fmt: skip
+    """Searched again here with the standard library only, over every file of both profiles."""
+    secrets = probe.planted_secrets()
+    for walked in (zero_key, signed):
+        check = _checks(walked["report"], "capture", "planted_secrets_are_not_stored")["redaction"]
+        assert (check["verdict"], check["reason_code"]) == ("PASS", "planted-secrets-redacted")
+        assert set(check["observed"]["planted_inputs"]) == PLANTED_INPUTS
+        assert check["observed"]["redaction_marker_present"] == dict.fromkeys(
+            ("system_prompt", "tool_metrics", "tool_logs", "model_reply", "command_argument"), True
+        )
+        files = {p: p.read_bytes() for p in walked["out"].rglob("*") if p.is_file()}
+        bundle = walked["out"] / "redaction" / "evidence-bundle.zip"
+        with zipfile.ZipFile(bundle) as archive:
+            files |= {bundle / n: archive.read(n) for n in archive.namelist()}
+        assert bundle / "run-capsule" / "model-calls.jsonl" in files
+        assert files[bundle / "run-capsule" / "model-calls.jsonl"].count(b"[REDACTED:") >= 4
+        for name, key in secrets.items():
+            assert [str(p) for p, data in files.items() if key.encode() in data] == [], name
 
 
 @needs_nova
