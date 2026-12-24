@@ -11,6 +11,7 @@ from typing import Any
 
 from novafabric._capsule_fs import open_capsule_member_for_write
 from novafabric._paths import default_capsule_dir
+from novafabric._stored_record import reading_stored_record
 from novafabric.adapters.git import get_head_sha
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.capture._line_append import append_line
@@ -71,6 +72,12 @@ _AGENT_GATE_STATUSES = {AssetStatus.staging, AssetStatus.production}
 #: `promote_direct` policy allow (ADR-0312 D1). Maker-checker (propose + approve) is the
 #: default way in. A NoopEngine "allow" (no OPA configured) is not an explicit allow.
 PROTECTED_STAGES: frozenset[AssetStatus] = frozenset({AssetStatus.production})
+
+
+def _stored_status(text: Any, name: str, version: str) -> AssetStatus:
+    """The status a row holds. Raises ``StoredRecordError`` when it is not a known one."""
+    with reading_stored_record("a stored asset", f"{name}@{version}"):
+        return AssetStatus(text)
 
 
 #: The one lifecycle status a new registration may declare. Every other status is
@@ -1060,7 +1067,7 @@ def _check_promote_gates(
         PromotionBlockedError: a gate refused and *force* does not override it.
     """
     name, version = row["name"], row["version"]
-    current_status = AssetStatus(row["status"])
+    current_status = _stored_status(row["status"], name, version)
     if to_status not in _VALID_TRANSITIONS[current_status]:
         raise InvalidLifecycleTransitionError(
             f"Cannot transition '{name}@{version}' from "
@@ -1266,7 +1273,7 @@ def promote_asset_direct(
             conn.close()
         if not row:
             raise AssetNotFoundError(f"Asset '{name}@{version}' not found.")
-        current_status = AssetStatus(row["status"])
+        current_status = _stored_status(row["status"], name, version)
         if to_status not in _VALID_TRANSITIONS[current_status]:
             # An impossible move is reported as such, not as a policy refusal.
             raise InvalidLifecycleTransitionError(
@@ -2004,7 +2011,7 @@ def unregister_asset(
             if not row:
                 raise AssetNotFoundError(f"Asset '{name}@{version}' not found.")
 
-            current_status = AssetStatus(row["status"])
+            current_status = _stored_status(row["status"], name, version)
             if current_status in _UNREGISTER_BLOCKED_STATUSES and not force:
                 raise UnregisterBlockedError(
                     f"Cannot unregister '{name}@{version}': asset is in "
@@ -2327,7 +2334,7 @@ def propose_promotion(
         if not row:
             raise AssetNotFoundError(f"Asset '{name}@{version}' not found.")
 
-        current_status = AssetStatus(row["status"])
+        current_status = _stored_status(row["status"], name, version)
         if to_status not in _VALID_TRANSITIONS[current_status]:
             raise InvalidLifecycleTransitionError(
                 f"Cannot transition '{name}@{version}' from "
@@ -2357,7 +2364,10 @@ def propose_promotion(
             # leaving it open would block the asset forever.
             if proposal_verification(existing) != "verified":
                 superseded_reason = "unverified"
-            elif AssetStatus(existing["to_status"]) not in _VALID_TRANSITIONS[current_status]:
+            elif (
+                _stored_status(existing["to_status"], name, version)
+                not in _VALID_TRANSITIONS[current_status]
+            ):
                 superseded_reason = "unreachable"
             else:
                 raise SoDViolationError(

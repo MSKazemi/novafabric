@@ -1,4 +1,4 @@
-"""A stored record that cannot be read is refused by the ``nova serve`` GET routes, not a 500.
+"""A stored record that cannot be read is refused by the ``nova serve`` routes, not a 500.
 
 The answer is a fixed text with an error reference. It never repeats what is stored; the server
 log names the record. A field that already had a fallback for text that is not JSON has the same
@@ -59,6 +59,10 @@ class Stores:
 
     def get(self, path: str) -> Any:
         return self.client.get(path, headers=HEADERS)
+
+    def send(self, method: str, path: str, body: Any = None, token: str = TOKEN) -> Any:
+        headers = {**HEADERS, "Authorization": f"Bearer {token}"}
+        return self.client.request(method, path, headers=headers, json=body)
 
 
 @pytest.fixture
@@ -250,6 +254,159 @@ def test_a_malformed_record_is_refused_with_a_fixed_text(
         schemas = entry["content"]["application/json"]["schema"]["anyOf"]
         texts = [s for s in schemas if s.get("properties", {}).get("detail") == {"type": "string"}]
         assert texts, f"{template} does not document the 422 text"
+
+
+CONFIRMED = {"confirmed": True}
+STAGING = {**CONFIRMED, "to_status": "staging"}
+WRITES: list[tuple[str, str, Any, str, str, str]] = [
+    ("POST", "/api/assets/{asset_id}/promote", STAGING, "status", MARKER, "a stored asset"),
+    ("POST", "/api/assets/{name}/{version}/promote", STAGING, "status", MARKER, "a stored asset"),
+    ("DELETE", "/api/assets/{name}/{version}", None, "status", MARKER, "a stored asset"),
+    ("POST", "/api/assets/{asset_id}/eval", CONFIRMED, "spec_json", NOT_JSON, "a stored asset spec"),
+    ("POST", "/api/assets/{name}/{version}/eval", CONFIRMED, "spec_json", "[]", "a stored asset spec"),
+]
+
+
+def _refused_with_a_text(stores: Stores, answer: Any, method: str, template: str, what: str) -> None:
+    assert answer.status_code == 422, answer.text
+    assert re.match(REFUSED.format(what), answer.json()["detail"]), answer.text
+    assert MARKER not in answer.text
+    entry = stores.app.openapi()["paths"][template][method.lower()]["responses"]["422"]
+    schemas = entry["content"]["application/json"]["schema"]["anyOf"]
+    texts = [s for s in schemas if s.get("properties", {}).get("detail") == {"type": "string"}]
+    assert texts, f"{method} {template} does not document the 422 text"
+
+
+@pytest.mark.parametrize(("method", "template", "body", "column", "stored", "what"), WRITES)
+def test_a_write_on_a_malformed_asset_is_refused_and_changes_nothing(
+    stores: Stores, method: str, template: str, body: Any, column: str, stored: str, what: str
+) -> None:
+    seeded = _asset(stores)
+    _damage(seeded, column, stored)
+
+    def rows() -> list[Any]:
+        connection = sqlite3.connect(stores.registry)
+        try:
+            return connection.execute("SELECT * FROM assets ORDER BY version").fetchall()
+        finally:
+            connection.close()
+
+    before = rows()
+    connection = sqlite3.connect(stores.registry)
+    (asset_id,) = connection.execute("SELECT id FROM assets WHERE version = '1.1.0'").fetchone()
+    connection.close()
+    path = template.format(asset_id=asset_id, name="stored-model", version="1.1.0")
+    _refused_with_a_text(stores, stores.send(method, path, body), method, template, what)
+    assert rows() == before
+    failed = [e for e in stores.get("/api/audit").json()["entries"] if e.get("result") == "error"]
+    assert failed, "the refusal is not in the audit log"
+
+
+def test_a_rollback_to_a_malformed_version_is_refused_and_changes_nothing(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.registry import service
+
+    # The policy answers first, and allows no rollback to a version that was never in production.
+    monkeypatch.setattr(service, "_require_direct_allow", lambda *_, **__: None)
+    seeded = _asset(stores)
+    _damage((*seeded[:3], "1.0.0"), "status", "production")
+    _damage(seeded, "status", MARKER)
+    template = "/api/assets/{name}/rollback"
+    body = {**CONFIRMED, "to_version": "1.1.0"}
+    answer = stores.send("POST", template.format(name="stored-model"), body)
+    _refused_with_a_text(stores, answer, "POST", template, "a stored asset")
+    connection = sqlite3.connect(stores.registry)
+    found = connection.execute("SELECT status FROM assets ORDER BY version").fetchall()
+    connection.close()
+    assert found == [("production",), (MARKER,)]
+
+
+@pytest.mark.parametrize("stored", [NOT_JSON, f'"{MARKER}'])
+def test_a_run_history_csv_is_refused_before_it_starts(stores: Stores, stored: str) -> None:
+    """It is sent page by page, so an error on a later page could only cut the download off."""
+    csv = "/api/reports/run-history?format=csv"
+    seeded = _run(stores)
+    good = stores.get(csv)
+    assert good.status_code == 200 and RUN_ID in good.text
+    _damage(seeded, "command_json", stored)
+
+    template = "/api/reports/run-history"
+    for query in ("", "&status=success", "&from=2026-06-01"):
+        answer = stores.get(csv + query)
+        _refused_with_a_text(stores, answer, "GET", template, "a run in the runs index")
+    left_out = stores.get(f"{csv}&status=failed")
+    assert left_out.status_code == 200 and RUN_ID not in left_out.text
+
+
+def test_a_subject_key_with_a_malformed_time_is_kept(stores: Stores, tmp_path: Path) -> None:
+    from novafabric.pii.dek import DEKStore
+
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    keys = DEKStore(home / "dek.db")
+    keys.get_or_create_dek("subject")
+    keys.close()
+    _damage((home / "dek.db", "data_subject_deks", "subject_id", "subject"), "created_at", MARKER)
+
+    body = {"subject_id": "subject", "capsule_ids": [RUN_ID], "confirmed": True}
+    template = "/api/compliance/pii/erase"
+    answer = stores.send("POST", template, body)
+    _refused_with_a_text(stores, answer, "POST", template, "a stored subject key")
+
+    recorded = stores.send("POST", "/api/compliance/erasure/request", body)
+    assert recorded.json()["erased"] is False
+    assert MARKER not in recorded.text
+    connection = sqlite3.connect(home / "dek.db")
+    assert connection.execute("SELECT count(*) FROM data_subject_deks").fetchone() == (1,)
+    connection.close()
+
+
+def test_one_damaged_line_does_not_refuse_the_other_issued_tokens(
+    stores: Stores, tmp_path: Path
+) -> None:
+    def issue(label: str) -> dict[str, Any]:
+        answer = stores.send("POST", "/api/admin/tokens", {**CONFIRMED, "label": label})
+        assert answer.status_code == 200, answer.text
+        return dict(answer.json())
+
+    first, second = issue("first"), issue("second")
+    path = tmp_path / "home" / "tokens.jsonl"
+    damaged = b'{"fingerprint": "0123456789abcdef", "label": "\xff"}\n'
+    path.write_bytes(damaged + path.read_bytes())
+
+    assert stores.send("GET", "/api/runs", token=first["token"]).status_code == 200
+    assert stores.get("/api/admin/tokens").status_code == 200
+    gone = stores.send("DELETE", f"/api/admin/tokens/{first['fingerprint']}")
+    assert gone.status_code == 200, gone.text
+    assert stores.send("GET", "/api/runs", token=first["token"]).status_code == 401
+    assert stores.send("GET", "/api/runs", token=second["token"]).status_code == 200
+    third = issue("third")
+    assert stores.send("GET", "/api/runs", token=third["token"]).status_code == 200
+    assert path.read_bytes().startswith(damaged), "the damaged line was changed"
+
+
+def test_one_damaged_hold_ledger_does_not_block_a_release_in_another(
+    stores: Stores, tmp_path: Path
+) -> None:
+    def place(registry: str) -> str:
+        answer = stores.send("POST", "/api/holds", {"registry": registry, "reason": "r"})
+        assert answer.status_code == 200, answer.text
+        return str(answer.json()["hold_id"])
+
+    lost, kept = place("alpha"), place("beta")
+    (ledger,) = (tmp_path / "home").rglob("alpha/holds.jsonl")
+    ledger.write_bytes(ledger.read_bytes() + b"\xff\n")
+    before = ledger.read_bytes()
+
+    template = "/api/holds/{hold_id}/release"
+    released = stores.send("POST", template.format(hold_id=kept))
+    assert released.status_code == 200, released.text
+    assert released.json()["registry"] == "beta"
+    answer = stores.send("POST", template.format(hold_id=lost))
+    _refused_with_a_text(stores, answer, "POST", template, "a hold ledger")
+    assert ledger.read_bytes() == before
+    assert stores.get("/api/holds").json()["total_active"] >= 1
 
 
 def test_a_run_only_the_index_still_has_is_refused_too(stores: Stores) -> None:

@@ -514,7 +514,8 @@ def verify_key(
             # Equalize work for unknown key_ids; the result is always a reject.
             hmac.compare_digest(presented, presented)
             return None
-        if not hmac.compare_digest(presented, row["secret_sha256"]):
+        # As bytes: compare_digest raises on text that is not ASCII, which a damaged row can hold.
+        if not hmac.compare_digest(presented.encode(), str(row["secret_sha256"]).encode()):
             return None
         if row["revoked_at"] is not None:
             return None

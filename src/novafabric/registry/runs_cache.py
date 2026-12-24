@@ -589,6 +589,27 @@ def query_runs_page(
     return [_row_summary(row) for row in rows]
 
 
+def check_commands(
+    conn: sqlite3.Connection,
+    *,
+    since: str | None = None,
+    until: str | None = None,
+    status: str | None = None,
+    agent: str | None = None,
+) -> None:
+    """Raise ``StoredRecordError`` when a run the filters match holds a command that is not JSON.
+
+    For a caller that sends its answer page by page, and cannot refuse once it has started.
+    """
+    where, params = _run_filters(conn, since, until, status, None, agent)
+    for row in conn.execute(
+        f"SELECT run_id, command_json FROM runs_cache WHERE {where}"
+        " AND command_json <> '' AND NOT json_valid(command_json)",
+        params,
+    ):
+        _row_summary(row)  # json.loads takes a few texts that SQLite does not, as NaN
+
+
 def _row_summary(row: sqlite3.Row) -> dict[str, Any]:
     """The summary a row holds. Raises ``StoredRecordError`` when its command is not JSON."""
     d = dict(row)

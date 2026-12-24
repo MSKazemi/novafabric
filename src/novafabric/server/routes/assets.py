@@ -254,7 +254,7 @@ async def get_asset(
     openapi_extra=request_body(PromoteAssetRequest),
     responses={
         200: {"model": AssetDetail, "description": "The promoted asset."},
-        **error_responses(400, 401, 403, 404, 409, 412),
+        **error_responses(400, 401, 403, 404, 409, 412, 422),
     },
 )
 async def promote_asset(

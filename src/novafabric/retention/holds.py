@@ -63,6 +63,7 @@ from typing import Any
 from novafabric import _paths
 from novafabric._lines import cut_text, split_lines
 from novafabric._safe_path import atomic_write_bytes
+from novafabric._stored_record import StoredRecordError
 from novafabric.capture._line_append import append_line
 from novafabric.capture.key_notice import Warn, credential_warning, log_warning
 
@@ -931,17 +932,30 @@ def release_hold(
     Raises:
         InvalidRegistryNameError: *hold_id* contains a path separator or ``..``.
         HoldNotFoundError: no active hold with this id exists anywhere.
+        StoredRecordError: no ledger that can be read holds it, and one is not UTF-8
+            text, so whether the hold exists is not known. Nothing was released.
     """
     if not hold_id or any(ch in hold_id for ch in ("/", "\\", "\x00")) or ".." in hold_id:
         raise InvalidRegistryNameError(f"invalid hold id {hold_id!r}")
     released_at = datetime.now(tz=timezone.utc).isoformat()
     registries: list[str] = []
+    unread: StoredRecordError | None = None
     for registry, path, error in _ledgers(None, extra_roots):
         # Only a readable ledger can carry a release; an unreadable one stays a hold.
         if error or not _readable_file(path):
             continue
-        if _release_in(path, hold_id, released_at) and registry not in registries:
+        try:
+            released = _release_in(path, hold_id, released_at)
+        except UnicodeDecodeError as exc:
+            # It protects as before, and must not block a release in another registry.
+            unread = StoredRecordError("a hold ledger cannot be read")
+            unread.add_note(f"the ledger is {str(path)!r}")
+            unread.__cause__ = exc
+            continue
+        if released and registry not in registries:
             registries.append(registry)
+    if not registries and unread is not None:
+        raise unread
     if not registries:
         raise HoldNotFoundError(f"Hold not found or already released: {hold_id}")
     for registry in registries:
