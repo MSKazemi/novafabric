@@ -457,13 +457,13 @@ def kg_ingest_cmd(
         )
         if skipped:
             console.print(
-                f"Skipped {skipped} event(s) that add no KG edge: another event type (a run "
+                f"Skipped {escape(skipped)} event(s) that add no KG edge: another event type (a run "
                 "start or end, for example), or no agent, model, tool or endpoint named.",
                 highlight=False,
             )
         if consumer.unusable_messages:
             console.print(
-                f"[yellow]Warning:[/yellow] {consumer.unusable_messages} message(s) held no "
+                f"[yellow]Warning:[/yellow] {escape(consumer.unusable_messages)} message(s) held no "
                 "JSON event object and will not be delivered again; the stream still has them.",
                 highlight=False,
             )
