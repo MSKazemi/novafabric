@@ -15310,8 +15310,8 @@ nova kg alias register ALIAS CANONICAL [--type model|agent|tool|endpoint|mcp_ser
 |---|---|---|
 | `ALIAS` | _(required)_ | Alias form seen in capsule event payloads |
 | `CANONICAL` | _(required)_ | Canonical entity name to map to |
-| `--type`, `-t` | `model` | Entity type: `model`, `agent`, `tool`, `endpoint`, or `mcp_server` |
-| `--confidence`, `-c` | `1.0` | Confidence score (0.0–1.0) |
+| `--type`, `-t` | `model` | Entity type: `model`, `agent`, `tool`, `endpoint`, or `mcp_server`; any other value exits `2` |
+| `--confidence`, `-c` | `1.0` | Confidence score (0.0–1.0); a value outside it exits `2` |
 | `--alias-db` | `.nova/kg/alias.db` | SQLite path for the alias table |
 
 ```bash
