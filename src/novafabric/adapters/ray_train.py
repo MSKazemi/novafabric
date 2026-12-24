@@ -166,7 +166,8 @@ def record_checkpoint(
     """Add one checkpoint reference to the current worker's capsule. Never raises.
 
     *path* is a local file or directory to hash. *ref* is where the checkpoint lives, as you
-    name it; userinfo, query and fragment are removed from a URL. *digest* is
+    name it; userinfo, query and fragment are removed from a URL, and one that cannot be
+    parsed is left out (``ref_rejected``). *digest* is
     ``sha256:<hex>`` from elsewhere. Returns the recorded entry, or ``None`` outside a
     captured worker.
     """
@@ -195,7 +196,10 @@ def _checkpoint_entry(
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {}
     if ref is not None:
-        entry["ref"] = _clean_ref(ref)
+        try:
+            entry["ref"] = _clean_ref(ref)
+        except ValueError:  # e.g. an unclosed IPv6 bracket; the digest is still recorded
+            entry["ref_rejected"] = "not a parsable URL"
     claimed = digest if isinstance(digest, str) and _DIGEST.fullmatch(digest) else None
     if digest is not None and claimed is None:
         entry["self_reported_digest_rejected"] = "not sha256:<64 hex>"
@@ -307,7 +311,8 @@ def _clean(text: str) -> str:
 
 def _clean_ref(ref: str) -> str:
     parts = urlsplit(ref)
-    if parts.scheme and parts.netloc:
+    # Also ``file:///x?token=`` (no host) and ``//user@host/x`` (no scheme).
+    if parts.netloc or (parts.scheme and parts.path.startswith("/")):
         host = parts.netloc.rpartition("@")[2]
         ref = urlunsplit((parts.scheme, host, parts.path, "", ""))
     return _clean(ref)
