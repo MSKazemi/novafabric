@@ -212,6 +212,37 @@ def test_the_checks_stop_asking_a_store_that_only_answers_with_errors(
     assert "the object store failed" in steps["verify-capsule-sample"].detail
 
 
+@pytest.mark.parametrize("payloads_per_run", [1, 3])
+@pytest.mark.parametrize("fault", ["server-error", "no-answer"])
+def test_the_spot_check_stops_when_only_the_payloads_fail(
+    monkeypatch: pytest.MonkeyPatch, fault: str, payloads_per_run: int
+) -> None:
+    """The chain of each run can be read, which says nothing about its payloads."""
+    from novafabric.backup.object_store_manifest import ObjectStoreListing
+    from novafabric.backup.restore_manifest import _sample_capsules
+
+    store = InMemoryWormAdapter()
+    writer = ManifestChainWriter(store)
+    for run in ("run-1", "run-2", "run-3"):
+        for n in range(payloads_per_run):
+            writer.append("acme", run, capsule_uri=f"capsules/{run}/{n}", capsule_sha256="0" * 64)
+    runs = [SimpleNamespace(run_id=f"run-{n}") for n in (1, 2, 3)]
+    listing = ObjectStoreListing.model_construct(tenants=[SimpleNamespace(tenant="acme", runs=runs)])
+    error = _answers("SlowDown", 503) if fault == "server-error" else ConnectionError("gone")
+    real, asked = store.get_object, []
+
+    def get_object(key: str) -> bytes:
+        if not key.startswith("capsules/"):
+            return real(key)
+        asked.append(key)
+        raise error
+
+    monkeypatch.setattr(store, "get_object", get_object)
+    step = _sample_capsules(store, listing, 9)
+    assert not step.ok and step.detail.startswith("the object store failed")
+    assert len(asked) == 2
+
+
 def test_a_good_read_between_two_unanswered_ones_keeps_the_checks_going(
     archive: Path, store: InMemoryWormAdapter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

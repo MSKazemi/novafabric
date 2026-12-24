@@ -418,7 +418,10 @@ def _sample_capsules(
 
     writer = ManifestChainWriter(adapter)
     checked = 0
-    unanswered = 0  # reads in a row
+    # Reads in a row. A chain that can be read says nothing about the payloads, and each run
+    # starts with one, so it does not reset their number.
+    unanswered = 0
+    payloads_unanswered = 0
     failures: list[str] = []
     for tenant in listing.tenants:
         for run in tenant.runs:
@@ -436,7 +439,7 @@ def _sample_capsules(
                 continue
             except Exception as exc:  # noqa: BLE001 — network, auth: SDK-specific types
                 unanswered = unanswered + 1 if store_is_failing(exc) else 0
-                if unanswered == NO_ANSWERS_TO_STOP:
+                if unanswered + payloads_unanswered == NO_ANSWERS_TO_STOP:
                     lost = f"{_store_lost(exc)}; {checked} read(s) tried before that"
                     return _sample_failed([lost, *failures])
                 checked += 1  # or a sample of one would go through all runs
@@ -449,8 +452,8 @@ def _sample_capsules(
                 if commit.operation != "put":
                     continue
                 result = verify_capsule(adapter, commit.capsule_uri, commit.capsule_sha256)
-                unanswered = unanswered + 1 if result.no_answer else 0
-                if unanswered == NO_ANSWERS_TO_STOP:
+                payloads_unanswered = payloads_unanswered + 1 if result.no_answer else 0
+                if payloads_unanswered == NO_ANSWERS_TO_STOP:
                     lost = (
                         f"the object store failed: {commit.capsule_uri}: {result.error}; "
                         f"{checked} read(s) tried before that"

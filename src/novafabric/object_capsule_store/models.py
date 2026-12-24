@@ -129,7 +129,7 @@ class IntegrityResult(BaseModel):
     expected_sha256: str | None = None
     observed_sha256: str | None = None
     error: str | None = None
-    #: The store did not answer: nothing is known about the capsule.
+    #: No answer, or a server error (5xx): nothing is known about the capsule.
     no_answer: bool = False
 
 

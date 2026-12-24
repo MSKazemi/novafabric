@@ -29,6 +29,7 @@ from novafabric.object_capsule_store._failure import (
     NO_ANSWERS_TO_STOP,
     store_failure_text,
     store_gave_no_answer,
+    store_is_failing,
 )
 from novafabric.object_capsule_store.cas import compute_sha256
 from novafabric.object_capsule_store.checkpoint import CheckpointCompactor
@@ -449,7 +450,7 @@ def verify_capsule(
             ok=False,
             expected_sha256=expected_sha256,
             error=f"Failed to download: {store_failure_text(exc)}",
-            no_answer=store_gave_no_answer(exc),
+            no_answer=store_is_failing(exc),
         )
 
     observed = compute_sha256(data)
