@@ -55,7 +55,7 @@ export default function FlushJwksCachePanel() {
           </div>
         )}
         {err && <p className="text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
-        <CliRefRow cmd="nova server flush-jwks-cache --server-url <url>" label="CLI reference" />
+        <CliRefRow cmd="nova server flush-jwks-cache --server <url>" label="CLI reference" />
       </div>
     </Panel>
   );

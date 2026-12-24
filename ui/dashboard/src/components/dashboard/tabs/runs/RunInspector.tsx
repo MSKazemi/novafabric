@@ -525,7 +525,7 @@ function ValidateDistributedBlock({
       )}
 
       <p className="text-2xs font-mono text-[var(--color-text-faint)]">
-        CLI: <code>nova validate-distributed {runId}</code>
+        CLI: <code>nova run validate-distributed {'<capsule-dir>'}</code>
       </p>
     </div>
   );

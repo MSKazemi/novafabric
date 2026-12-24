@@ -1148,7 +1148,7 @@ stays 0. The same bytes delivered twice are not a conflict.
 
 The command writes files only. It does not touch a DuckDB or ClickHouse database; to fill a new
 one from the files, see
-[Events stored up to v0.123.0](collector-reference.md#events-stored-up-to-v01230).
+[Events stored up to v0.122.0](collector-reference.md#events-stored-up-to-v01220).
 
 Events without a parseable `run_id` are routed to the `_unattributed`
 partition, never dropped. A `run_id` comes from whoever published the event, so it
@@ -12603,8 +12603,8 @@ delete still answers 200: a capsule that was deleted without its entry reports `
   directory until the forwarder or the size limit reclaims them.
 - **DuckDB evidence store** (experimental). Rows in `evidence.duckdb` or
   `NOVA_EVIDENCE_DUCKDB_PATH` are not deleted, so delete the run's rows there, by `run_id`:
-  rows of captured events stored up to v0.123.0 have
-  [the wrong tenant and time](collector-reference.md#events-stored-up-to-v01230).
+  rows of captured events stored up to v0.122.0 have
+  [the wrong tenant and time](collector-reference.md#events-stored-up-to-v01220).
 - **ClickHouse evidence store** (experimental). Rows in the database at `NOVA_CLICKHOUSE_URL`
   are not deleted, so delete the run's rows there, by `run_id` for the same reason.
 - **Replay output** (experimental). Replay capsules, and the output of `nova replay` and of the

@@ -47,7 +47,7 @@ export default function ApprovalsDialog({
               Approvals — {asset.name}@{asset.version}
             </h2>
             <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
-              CLI equivalent: <code className="font-mono">nova approve {asset.name}@{asset.version} --role &lt;role&gt;</code>
+              CLI equivalent: <code className="font-mono">nova approve {asset.name}@{asset.version}</code>
             </p>
           </div>
           <button

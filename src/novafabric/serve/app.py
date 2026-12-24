@@ -2572,8 +2572,9 @@ def create_app(
                     ),
                     remedy=(
                         "set NOVA_CLICKHOUSE_URL to a reachable ClickHouse instance "
-                        "and run `nova cost ingest`, or read per-run cost from the "
-                        "capsule's cost facet instead"
+                        "and restart `nova serve`, which then copies the costs there "
+                        "every two minutes, or read per-run cost from the capsule's "
+                        "cost facet instead"
                     ),
                 ).as_dict(),
             }
@@ -9287,7 +9288,7 @@ def create_app(
                     apart = {
                         note: sum(int(v["calls"]) for v in found[tenant].values())
                         for note, tenant in (
-                            # Up to v0.123.0 every event without a tenant went here.
+                            # Up to v0.122.0 every event without a tenant went here.
                             ("default_tenant_calls", DEFAULT_TENANT),
                             ("unknown_tenant_calls", UNKNOWN_TENANT),
                         )
@@ -9351,7 +9352,8 @@ def create_app(
                         ),
                         remedy=(
                             "choose a shorter window or one run id, or set "
-                            "NOVA_CLICKHOUSE_URL and run `nova cost ingest`"
+                            "NOVA_CLICKHOUSE_URL and restart `nova serve`, which then "
+                            "copies the costs there every two minutes"
                         ),
                         capsules=exc.capsules,
                         limit=exc.limit,
@@ -9432,7 +9434,7 @@ def create_app(
                 ),
                 remedy=(
                     "those calls can belong to another tenant, so they are not added; check "
-                    "NOVA_COLLECTOR_TENANT, and see 'Events stored up to v0.123.0' in the "
+                    "NOVA_COLLECTOR_TENANT, and see 'Events stored up to v0.122.0' in the "
                     "collector reference"
                 ),
                 backend=_backend,
