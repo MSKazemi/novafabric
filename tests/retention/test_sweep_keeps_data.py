@@ -226,3 +226,36 @@ def _index_rows(conn: sqlite3.Connection) -> int:
         conn.execute(f"SELECT COUNT(*) FROM {table} WHERE run_id = 'cap-old'").fetchone()[0]  # noqa: S608
         for table in ("runs_cache", "capsule_docs")
     )
+
+
+@pytest.mark.parametrize(
+    ("action", "method"),
+    [("expire-metadata", "_apply_expire"), ("crypto-shred", "_apply_crypto_shred")],
+)
+def test_a_failed_action_fails_the_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str, method: str
+) -> None:
+    """Only a failed purge exited 1: a cron job read a failed erasure as done."""
+    binding = f"  - {{id: b, match: {{tag: trade}}, window: P90D, action: {action}}}\n"
+    _setup(tmp_path, monkeypatch, binding)
+
+    def fails(*_args: object) -> None:
+        raise OSError("disk is full")
+
+    monkeypatch.setattr(f"novafabric.retention.actions.SweepExecutor.{method}", fails)
+
+    out = _apply(code=1)
+
+    assert [r["outcome"] for r in out["held"]] == ["error"]
+
+
+def test_a_sweep_whose_actions_succeed_exits_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binding = "  - {id: b, match: {tag: trade}, window: P90D, action: expire-metadata}\n"
+    capsule = _setup(tmp_path, monkeypatch, binding)
+
+    out = _apply()
+
+    assert [r["outcome"] for r in out["due"]] == ["applied"]
+    assert (capsule / "retention-expired.json").is_file()

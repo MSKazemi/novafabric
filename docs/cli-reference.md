@@ -12238,7 +12238,10 @@ unexpired `retention_days` (`retention_window`) or unreadable policy or `worm.db
 It then deletes as they do: the capsule is moved to `<capsule-dir>/../.deleting/`, its index
 rows are dropped, then its bytes. A failure to drop the rows puts the capsule back. If the
 bytes cannot be removed, the record is `error` and names where they are. A failed purge
-exits with code 1. A purge killed
+exits with code 1, and so does any other action that fails (an `error` record with reason
+`backend_error: …`, from `expire-metadata`, `archive`, `anonymize` or `crypto-shred`; works
+today). An item held because two bindings are ambiguous is `error` but still exits `0`.
+A purge killed
 midway leaves the capsule in `.deleting/`, where the sweep no longer lists it: `apply` warns
 with the path, and with the `nova capsule delete` command that finishes it when one can
 (a capsule with a `capsule.yaml`, its id not stored again); otherwise it says to check the
