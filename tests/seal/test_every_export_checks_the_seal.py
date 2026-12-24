@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 pytest.importorskip("fastapi")
 
@@ -52,6 +53,13 @@ def _session(capsule: Path, tmp: Path) -> str:
     add_member(manifest, capsule, root=root)
     save_session(manifest, root=root)
     return manifest.session_id
+
+
+def _scope(capsule: Path, tmp: Path) -> str:
+    path = tmp / "runs.txt"
+    run_id = yaml.safe_load((capsule / "capsule.yaml").read_text())["run_id"]
+    path.write_text(f"{run_id}\nrun-left-out\n")
+    return str(path)
 
 
 def _data_root(capsule: Path, tmp: Path) -> str:
@@ -103,6 +111,9 @@ EXPORTS: dict[str, Argv] = {
         "-o", str(o / "bind.json")],
     "evidence bind-custody": lambda c, o, t: [
         "evidence", "bind-custody", str(c), "--key", str(_key(t)), "-o", str(o / "custody.json")],
+    "evidence export-selection": lambda c, o, t: [
+        "evidence", "export-selection", str(c), "--population", _scope(c, t),
+        "--key", str(_key(t)), "-o", str(o / "handover.zip")],
     "evidence attest-replay": lambda c, o, t: [
         "evidence", "attest-replay", str(c), "--key", str(_key(t)), "-o", str(o / "replay.json"),
         "--output-dir", str(t / "replays")],
