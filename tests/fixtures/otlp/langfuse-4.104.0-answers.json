@@ -1,0 +1,360 @@
+{
+ "about": "What POST /api/public/otel/v1/traces of Langfuse answers. Written by hand from Langfuse's source at the commit below, not recorded from a server. A case with a request can be compared with a real one: integrations/langfuse/live/check.py does so.",
+ "langfuse_version": "4.104.0",
+ "commit": "55d27b274ff35580877c2d347d397d5f3c4f88bb",
+ "repository": "https://github.com/langfuse/langfuse",
+ "licence": "MIT",
+ "path": "/api/public/otel/v1/traces",
+ "cases": [
+  {
+   "id": "accepted",
+   "when": "the spans were stored as a file and queued for the worker",
+   "status": 200,
+   "headers": {},
+   "body": {
+    "name": "otel-ingestion-job",
+    "data": {
+     "payload": {
+      "data": {
+       "publicKey": "a-public-key"
+      },
+      "authCheck": {
+       "validKey": true,
+       "scope": {
+        "projectId": "a-project"
+       }
+      },
+      "ingestionVersion": "4"
+     }
+    }
+   },
+   "source": [
+    "web/src/server/otel/processOtelIngestion.ts",
+    "packages/shared/src/server/otel/OtelIngestionProcessor.ts"
+   ],
+   "cloud_only": false,
+   "request": null,
+   "note": "Langfuse answers with its queue's job, not with an OTLP reply. The real body has more fields."
+  },
+  {
+   "id": "accepted-nothing",
+   "when": "a request without spans",
+   "status": 200,
+   "headers": {},
+   "body": {},
+   "source": [
+    "web/src/server/otel/processOtelIngestion.ts",
+    "web/src/pages/api/public/otel/v1/traces/index.ts"
+   ],
+   "cloud_only": false,
+   "request": {
+    "method": "POST",
+    "sign_in": "own",
+    "headers": {
+     "content-type": "application/json"
+    },
+    "body": "{\"resourceSpans\":[]}"
+   }
+  },
+  {
+   "id": "bad-content-type",
+   "when": "neither JSON nor protobuf",
+   "status": 400,
+   "headers": {},
+   "body": {
+    "error": "Invalid content type"
+   },
+   "source": [
+    "web/src/server/otel/processOtelIngestion.ts"
+   ],
+   "cloud_only": false,
+   "request": {
+    "method": "POST",
+    "sign_in": "own",
+    "headers": {
+     "content-type": "text/plain"
+    },
+    "body": "{}"
+   }
+  },
+  {
+   "id": "bad-json",
+   "when": "the body is not JSON",
+   "status": 400,
+   "headers": {},
+   "body": {
+    "error": "Failed to parse OTel JSON Trace"
+   },
+   "source": [
+    "web/src/server/otel/processOtelIngestion.ts"
+   ],
+   "cloud_only": false,
+   "request": {
+    "method": "POST",
+    "sign_in": "own",
+    "headers": {
+     "content-type": "application/json"
+    },
+    "body": "{"
+   }
+  },
+  {
+   "id": "bad-protobuf",
+   "when": "the body is not protobuf",
+   "status": 400,
+   "headers": {},
+   "body": {
+    "error": "Failed to parse OTel Protobuf Trace"
+   },
+   "source": [
+    "web/src/server/otel/processOtelIngestion.ts"
+   ],
+   "cloud_only": false,
+   "request": {
+    "method": "POST",
+    "sign_in": "own",
+    "headers": {
+     "content-type": "application/x-protobuf"
+    },
+    "body": "\n\u0005"
+   }
+  },
+  {
+   "id": "span-without-ids",
+   "when": "one span has no trace id and no span id: the whole request is refused",
+   "status": 400,
+   "headers": {},
+   "body": {
+    "error": "Invalid OTLP trace export: 1 of 1 span(s) cannot be processed (traceId:absent, spanId:absent). traceId and spanId are required on every span, and each must be a string or a byte array. The entire export was rejected and no spans were ingested. Instrumentation scopes: probe. This endpoint accepts OpenTelemetry traces only — if you are exporting OpenTelemetry logs, point your log exporter elsewhere."
+   },
+   "source": [
+    "web/src/server/otel/processOtelIngestion.ts",
+    "packages/shared/src/server/otel/utils.ts"
+   ],
+   "cloud_only": false,
+   "request": {
+    "method": "POST",
+    "sign_in": "own",
+    "headers": {
+     "content-type": "application/json"
+    },
+    "body": "{\"resourceSpans\": [{\"scopeSpans\": [{\"scope\": {\"name\": \"probe\"}, \"spans\": [{\"name\": \"probe\"}]}]}]}"
+   }
+  },
+  {
+   "id": "newer-ingestion-version",
+   "when": "the version header asks for more than the server knows",
+   "status": 400,
+   "headers": {},
+   "body": {
+    "error": "Unsupported x-langfuse-ingestion-version: \"5\". Maximum supported: \"4\"."
+   },
+   "source": [
+    "web/src/server/otel/processOtelIngestion.ts"
+   ],
+   "cloud_only": false,
+   "request": {
+    "method": "POST",
+    "sign_in": "own",
+    "headers": {
+     "content-type": "application/json",
+     "x-langfuse-ingestion-version": "5"
+    },
+    "body": "{\"resourceSpans\": [{\"scopeSpans\": [{\"scope\": {\"name\": \"probe\"}, \"spans\": [{\"name\": \"probe\", \"traceId\": \"11111111111111111111111111111111\", \"spanId\": \"2222222222222222\"}]}]}]}"
+   }
+  },
+  {
+   "id": "wrong-key",
+   "when": "an unknown key",
+   "status": 401,
+   "headers": {},
+   "body": {
+    "message": "Invalid credentials. Confirm that you've configured the correct host.",
+    "error": "UnauthorizedError"
+   },
+   "source": [
+    "web/src/features/apiKey/verifier.ts",
+    "packages/shared/src/errors/UnauthorizedError.ts"
+   ],
+   "cloud_only": false,
+   "request": {
+    "method": "POST",
+    "sign_in": "wrong-key",
+    "headers": {
+     "content-type": "application/json"
+    },
+    "body": "{}"
+   }
+  },
+  {
+   "id": "other-project",
+   "when": "the key belongs to another project than the user name",
+   "status": 403,
+   "headers": {},
+   "body": {
+    "message": "The API Key is not authorized to access project 'a-project-of-someone-else'",
+    "error": "ForbiddenError"
+   },
+   "source": [
+    "web/src/features/public-api/server/enforceAuth.ts",
+    "packages/shared/src/errors/ForbiddenError.ts"
+   ],
+   "cloud_only": false,
+   "request": {
+    "method": "POST",
+    "sign_in": "other-project",
+    "headers": {
+     "content-type": "application/json"
+    },
+    "body": "{}"
+   }
+  },
+  {
+   "id": "usage-limit",
+   "when": "the plan's usage limit is reached",
+   "status": 403,
+   "headers": {},
+   "body": {
+    "message": "Ingestion suspended: Usage threshold exceeded. Please upgrade your plan.",
+    "error": "ForbiddenError"
+   },
+   "source": [
+    "web/src/pages/api/public/otel/v1/traces/index.ts",
+    "packages/shared/src/errors/ForbiddenError.ts"
+   ],
+   "cloud_only": true,
+   "request": null
+  },
+  {
+   "id": "project-not-found",
+   "when": "a key of an organization names a project it does not own",
+   "status": 404,
+   "headers": {},
+   "body": {
+    "message": "Project not found or you don't have access to it",
+    "error": "LangfuseNotFoundError"
+   },
+   "source": [
+    "web/src/features/public-api/server/enforceAuth.ts",
+    "packages/shared/src/errors/NotFoundError.ts"
+   ],
+   "cloud_only": false,
+   "request": null
+  },
+  {
+   "id": "wrong-method",
+   "when": "GET instead of POST",
+   "status": 405,
+   "headers": {},
+   "body": {
+    "message": "Method not allowed",
+    "error": "MethodNotAllowedError"
+   },
+   "source": [
+    "web/src/features/public-api/server/withMiddlewares.ts",
+    "packages/shared/src/errors/MethodNotAllowedError.ts"
+   ],
+   "cloud_only": false,
+   "request": {
+    "method": "GET",
+    "sign_in": "own",
+    "headers": {},
+    "body": ""
+   }
+  },
+  {
+   "id": "too-large",
+   "when": "the body is over the server's limit, 512 MiB unless it is set lower",
+   "status": 413,
+   "headers": {
+    "Connection": "close"
+   },
+   "body": {
+    "error": "OTel request body exceeds the 512 MiB limit"
+   },
+   "source": [
+    "web/src/server/otel/otelRequestBody.ts",
+    "web/src/env.mjs"
+   ],
+   "cloud_only": false,
+   "request": null
+  },
+  {
+   "id": "rate-limited",
+   "when": "the organization's requests of this minute are used up",
+   "status": 429,
+   "headers": {
+    "Retry-After": "17",
+    "X-RateLimit-Limit": "1000",
+    "X-RateLimit-Remaining": "0",
+    "X-RateLimit-Reset": "1796119217"
+   },
+   "body": {
+    "message": "Rate limit exceeded",
+    "code": "rate_limited",
+    "details": {
+     "retryAfterSeconds": 17,
+     "limit": 1000,
+     "remaining": 0,
+     "resetAt": "2026-12-01T10:00:17.000Z"
+    }
+   },
+   "source": [
+    "web/src/features/public-api/server/RateLimitService.ts",
+    "web/src/features/public-api/server/structuredPublicApiErrorContract.ts"
+   ],
+   "cloud_only": true,
+   "request": null
+  },
+  {
+   "id": "server-error",
+   "when": "an error the server did not expect, such as a queue it cannot set up",
+   "status": 500,
+   "headers": {},
+   "body": {
+    "message": "Internal Server Error",
+    "error": "An unknown error occurred"
+   },
+   "source": [
+    "web/src/features/public-api/server/withMiddlewares.ts"
+   ],
+   "cloud_only": false,
+   "request": null,
+   "note": "For most such errors, error holds the text of the server's own exception instead."
+  },
+  {
+   "id": "database-down",
+   "when": "the key cannot be looked up",
+   "status": 503,
+   "headers": {},
+   "body": {
+    "message": "Service Temporarily Unavailable",
+    "error": "ServiceUnavailableError"
+   },
+   "source": [
+    "web/src/features/auth/policy/infrastructureError.ts",
+    "packages/shared/src/errors/ServiceUnavailableError.ts"
+   ],
+   "cloud_only": false,
+   "request": null
+  },
+  {
+   "id": "storage-throttled",
+   "when": "the object store asks the server to slow down",
+   "status": 503,
+   "headers": {
+    "Retry-After": "2"
+   },
+   "body": {
+    "message": "Blob storage is throttling uploads, please retry",
+    "error": "ServiceUnavailableError"
+   },
+   "source": [
+    "packages/shared/src/server/services/s3ThrottleError.ts",
+    "web/src/features/public-api/server/writeError.ts"
+   ],
+   "cloud_only": false,
+   "request": null
+  }
+ ]
+}
