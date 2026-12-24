@@ -5246,6 +5246,7 @@ def create_app(
         )
         from novafabric.spec.validator import SpecValidationError, validate_spec
 
+        warnings: list[str] = []
         # Write the YAML to a tmp file so the existing validator (which expects a Path) can read it.
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as tmp:
             tmp.write(body.spec_yaml)
@@ -5268,7 +5269,11 @@ def create_app(
 
             try:
                 result = register_asset(
-                    spec, tmp_path, db_path=db_path, actor=f"serve:{actor_fp}"
+                    spec,
+                    tmp_path,
+                    db_path=db_path,
+                    actor=f"serve:{actor_fp}",
+                    warn=warnings.append,
                 )
             except (DuplicateAssetError, RegistrationStatusError) as e:
                 # A declared non-development status is refused, never downgraded
@@ -5299,7 +5304,8 @@ def create_app(
             actor_token_fp=actor_fp,
             extra={"asset_id": result.get("id")},
         )
-        return {"ok": True, "asset": _strip_spec(result)}
+        registered: dict[str, Any] = {"ok": True, "asset": _strip_spec(result)}
+        return {**registered, "warnings": warnings} if warnings else registered
 
     @app.post("/api/assets/register-from-yaml")
     async def register_asset_from_yaml_endpoint(
@@ -5342,6 +5348,7 @@ def create_app(
             return result
 
         args: dict[str, Any] = {"spec_yaml_len": len(spec_yaml)}
+        warnings: list[str] = []
         try:
             with _tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
                 f.write(spec_yaml)
@@ -5350,9 +5357,16 @@ def create_app(
                 spec = validate_spec(tmp)
                 args = {"name": spec.name, "version": spec.version}
                 register_asset(
-                    spec, spec_path=tmp, db_path=db_path, actor=f"serve:{actor_fp}"
+                    spec,
+                    spec_path=tmp,
+                    db_path=db_path,
+                    actor=f"serve:{actor_fp}",
+                    warn=warnings.append,
                 )
-                return _audited({"ok": True, "name": spec.name}, args)
+                registered: dict[str, Any] = {"ok": True, "name": spec.name}
+                if warnings:
+                    registered["warnings"] = warnings
+                return _audited(registered, args)
             finally:
                 tmp.unlink(missing_ok=True)
         except SpecValidationError as exc:
@@ -5947,6 +5961,7 @@ def create_app(
             raise refused(404, f"Asset '{asset_id}' not found.", asset_id)
 
         name, version = row["name"], row["version"]
+        warnings: list[str] = []
 
         try:
             result = approve_asset(
@@ -5958,6 +5973,7 @@ def create_app(
                 # body.actor is a label anyone with the token can choose; the
                 # evidence entry names the credential (review serve-07).
                 authenticated_as=f"serve:{actor_fp}",
+                warn=warnings.append,
             )
         except AssetNotFoundError as e:
             raise refused(404, str(e), f"{name}@{version}") from e
@@ -5970,7 +5986,8 @@ def create_app(
             cli_equivalent=f"nova approve {name}@{version} --role {body.role}",
             actor_token_fp=actor_fp,
         )
-        return {"ok": True, "asset_id": asset_id, "role": body.role, "result": result}
+        approved = {"ok": True, "asset_id": asset_id, "role": body.role, "result": result}
+        return {**approved, "warnings": warnings} if warnings else approved
 
     # ---------- Layer B: Forensic replay ----------
 
