@@ -745,10 +745,17 @@ nova storage validate --endpoint https://s3.amazonaws.com --bucket nova-capsules
 nova storage inspect --run-id run_xyz --json
 
 # Capture with per-subject encryption, then erase the subject (ADR-0314, experimental)
-NOVA_PII_PEPPER=... nova capture --pii-subject <subject_id> -- python agent.py
+export NOVA_PII_PEPPER=...    # the same secret for all three commands
+nova capture --pii-subject <subject_id> -- python agent.py
 nova pii erase <subject_id>
 nova pii status <capsule-id-or-path>
 ```
+
+On a new capsule, `nova pii erase` prints `Erasure deferred` and destroys nothing: by default the
+key is kept until 6 months after it was created (the retention window of GDPR Art. 17(3)(b)). To see
+the erasure itself while you try this out, add `--retention-months 0`; `nova pii status` then shows the
+subject as `erased`. A subject whose runs held no detected PII has no key, and `erase` exits `1`
+with `No DEK found`.
 
 Status — **experimental** (ADR-0314; per-subject encryption and `nova pii erase` are a
 separate capability from the cap-003 split and do not read `NOVA_CAP003_ENABLED`). For a
