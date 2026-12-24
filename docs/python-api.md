@@ -370,8 +370,9 @@ written, at every capture level; the asset's content is not.
   `$NOVAFABRIC_HOME/registry.db`). It does not know which text your code then
   sent to the model: it records what the registry resolved when you called it.
 - MCP servers and skills are not registry asset types, so this does not cover
-  them (for a skill's text, see [`record.skill`](#recordskillref-path)). An MCP tool call records the `serverInfo` version when the server sends
-  one, and `"unknown"` otherwise.
+  them (for a skill's text, see [`record.skill`](#recordskillref-path)). An MCP tool call records the server's name and version when the server sends
+  them, and `"unknown"` otherwise, and a digest of the tool's definition
+  ([details](cli-reference.md#nova-mcp-proxy-experimental-v05x)).
 
 ### `record.skill(ref, path)`
 

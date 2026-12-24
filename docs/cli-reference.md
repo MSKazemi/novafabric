@@ -1083,6 +1083,16 @@ and `extensions["io.novafabric.mcp_protocol_version"]` (sniffed from the
 upstream's `initialize` response). Verbatim JSON-RPC envelopes — request and
 response — are recorded; the proxy never rewrites bytes.
 
+**Which definition the tool had (experimental).** MCP gives a tool no version, so `tool_version`
+is `"unknown"` for every MCP call. `extensions["io.novafabric.mcp_tool_definition_digest"]`, from
+the hook and from both proxy transports, is a `sha256:` digest of the definition (name, description,
+schemas and every other field) from the last `tools/list` asked for before the call. A server that
+changes a tool under the same name changes the digest. It is `"unknown"` when no listing before the
+call offered the tool, or when the listing was over the proxy's recording limit. The description and
+schemas are not stored, and secrets are redacted before the digest is taken. In HTTP mode the proxy
+keeps one list for all its clients, so if the server offers them different definitions, the digest
+is that of the last one offered to any of them. `nova diff` and replay do not compare it yet.
+
 **Status: experimental.** `resources/read`, `prompts/get`, and
 `sampling/createMessage` are forwarded but not recorded. Multi-upstream routing and
 config files are out of scope — one proxy invocation per upstream server.

@@ -9,6 +9,9 @@ Design (per ADR-0015): client-wrapper is the primary capture position. Envelope
 fields are built from the boundary inputs (`name`, `arguments`); fully-verbatim
 wire capture is the proxy path's job and lives outside this hook.
 
+``list_tools`` is wrapped too, only to digest the definitions it returns: each call
+record names the one its tool had when the call was sent (``capture/_mcp_offer``).
+
 Fail-open (ADR-0021): the hooked `call_tool` returns — or raises — exactly what
 the un-hooked call would have. A failure to build or persist the record is
 never raised into the workload; it is counted (`MCPHook.dropped_records`, and
@@ -31,7 +34,17 @@ from pydantic import BaseModel
 
 from novafabric.capture._jsonable import json_default
 from novafabric.capture._locks import CaptureLock
-from novafabric.capture._tool_codec import MCP_UNKNOWN_RESULT_TYPE, UNKNOWN_RESULT_TYPE_REASON
+from novafabric.capture._mcp_offer import (
+    UNKNOWN_DEFINITION,
+    ToolOffers,
+    offered_digests,
+    server_identity,
+)
+from novafabric.capture._tool_codec import (
+    MCP_TOOL_DEFINITION_EXT,
+    MCP_UNKNOWN_RESULT_TYPE,
+    UNKNOWN_RESULT_TYPE_REASON,
+)
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_recorder, get_current_writer
 from novafabric.capture.hooks._fail_open import exception_text
@@ -93,6 +106,48 @@ def _serialize_response(response: Any) -> dict[str, Any]:
         out["isError"] = bool(is_error)
     return out
 
+
+
+def _note_identity(session: Any, result: Any) -> None:
+    """Remember on *session* the name and version a wire-form *result* gives."""
+    name, version = server_identity(result)
+    if name is not None:
+        session._nova_server_name = name
+    if version is not None:
+        session._nova_server_version = version
+
+
+def _offers(session: Any) -> ToolOffers | None:
+    """The offers seen on *session*; ``None`` for one that takes no attribute."""
+    try:
+        held = getattr(session, "_nova_tool_offers", None)
+        if not isinstance(held, ToolOffers):
+            held = session._nova_tool_offers = ToolOffers()
+        return held
+    except Exception:  # noqa: BLE001 -- the workload's request goes out regardless
+        return None
+
+
+def _note_offer(session: Any, offers: ToolOffers, ticket: int, result: Any) -> None:
+    """Remember the digest of each definition in a ``list_tools`` *result*, fail-open.
+
+    Dumped with the fields the server sent only (``exclude_unset``), so the optional
+    ones the SDK model adds do not make this differ from what the proxy digests.
+    """
+    digests: dict[str, str] | None = None
+    try:
+        if isinstance(result, BaseModel):
+            wire = result.model_dump(mode="json", by_alias=True, exclude_unset=True)
+            digests = offered_digests(wire)
+            _note_identity(session, wire)
+    except Exception as exc:  # noqa: BLE001 -- the workload gets its listing regardless
+        logger.warning(
+            "capture: the MCP tool definitions could not be digested (%s)",
+            type(exc).__name__,
+            extra={"nova_event": "capture.mcp_tool_offer_unreadable",
+                   "error_type": type(exc).__name__},
+        )
+    offers.note(ticket, digests)
 
 
 #: ``error.type`` of a tool call the MCP server answered with ``isError: true``.
@@ -203,6 +258,7 @@ class MCPHook:
         self._parent_span_id = parent_span_id
         self._original_call_tool: Any = None
         self._original_initialize: Any = None
+        self._original_list_tools: Any = None
         self._patched_class: Any = None
         #: Tool-call records this hook could not persist (fail-open loss count).
         self.dropped_records = 0
@@ -223,6 +279,8 @@ class MCPHook:
             hook_self = self
             original_call_tool = self._original_call_tool
             original_initialize = self._original_initialize
+            original_list_tools = getattr(target, "list_tools", None)
+            self._original_list_tools = original_list_tools
 
             if original_initialize is not None:
                 @functools.wraps(original_initialize)
@@ -243,6 +301,18 @@ class MCPHook:
 
                 target.initialize = patched_initialize
 
+            if original_list_tools is not None:
+                @functools.wraps(original_list_tools)
+                async def patched_list_tools(inner_self: Any, *args: Any, **kwargs: Any) -> Any:
+                    offers = _offers(inner_self)
+                    ticket = offers.ticket() if offers is not None else 0
+                    result = await original_list_tools(inner_self, *args, **kwargs)
+                    if offers is not None:
+                        _note_offer(inner_self, offers, ticket, result)
+                    return result
+
+                target.list_tools = patched_list_tools
+
             @functools.wraps(original_call_tool)
             @tracked(TOOL_CALLS)
             async def patched_call_tool(
@@ -256,6 +326,12 @@ class MCPHook:
                 t0 = time.monotonic()
                 request_id = new_ulid()
                 retry_params = _retry_params(kwargs)
+                # Now, not when it is recorded: a later listing does not describe it.
+                offers = _offers(inner_self)
+                definition = (
+                    offers.digest(name, before=offers.ticket())
+                    if offers is not None else UNKNOWN_DEFINITION
+                )
                 # Only the tool call itself sits inside this try: an exception
                 # here is the user's, recorded and re-raised unchanged. Recording
                 # runs outside it and is fail-open (_record_safely), so a writer
@@ -276,6 +352,7 @@ class MCPHook:
                         arguments=arguments,
                         exc=exc,
                         retry_params=retry_params,
+                        definition=definition,
                         request_id=request_id,
                         started=started,
                         finished=_now(),
@@ -291,6 +368,7 @@ class MCPHook:
                     arguments=arguments,
                     response=response,
                     retry_params=retry_params,
+                    definition=definition,
                     request_id=request_id,
                     started=started,
                     finished=_now(),
@@ -306,16 +384,20 @@ class MCPHook:
         if self._patched_class is None:
             self._original_call_tool = None
             self._original_initialize = None
+            self._original_list_tools = None
             return
         try:
             if self._original_call_tool is not None:
                 self._patched_class.call_tool = self._original_call_tool
             if self._original_initialize is not None:
                 self._patched_class.initialize = self._original_initialize
+            if self._original_list_tools is not None:
+                self._patched_class.list_tools = self._original_list_tools
         finally:
             self._patched_class = None
             self._original_call_tool = None
             self._original_initialize = None
+            self._original_list_tools = None
 
     def _record_safely(
         self, tool_name: str, record: Callable[..., None], **fields: Any
@@ -415,6 +497,12 @@ class MCPHook:
         nova_val = getattr(inner_self, f"_nova_{attr}", None)
         if isinstance(nova_val, str) and nova_val:
             return nova_val
+        # An ``mcp`` 2.x session holds the identity itself, handshake or not.
+        held = getattr(
+            getattr(inner_self, "server_info", None), attr.removeprefix("server_"), None
+        )
+        if isinstance(held, str) and held:
+            return held
         value = getattr(inner_self, attr, None)
         if isinstance(value, str) and value:
             return value
@@ -429,6 +517,7 @@ class MCPHook:
         started: str,
         finished: str,
         duration_ms: int,
+        definition: str,
     ) -> dict[str, Any]:
         return {
             "schema_version": "0.1.0",
@@ -438,6 +527,7 @@ class MCPHook:
             "finished_at": finished,
             "duration_ms": duration_ms,
             "tool_name": name,
+            # MCP gives a tool no version: the definition digest below identifies it.
             "tool_version": "unknown",
             "tool_provider": f"mcp://{self._server_attr(inner_self, 'server_name', 'unknown')}",
             "transport": "mcp",
@@ -449,6 +539,7 @@ class MCPHook:
             "result_schema_ref": None,
             "status": "success",
             "agent_call_id": None,
+            "extensions": {MCP_TOOL_DEFINITION_EXT: definition},
         }
 
     def _record_success(
@@ -463,7 +554,10 @@ class MCPHook:
         finished: str,
         duration_ms: int,
         retry_params: dict[str, Any] | None = None,
+        definition: str = UNKNOWN_DEFINITION,
     ) -> None:
+        result_obj = _serialize_response(response)
+        _note_identity(inner_self, result_obj)
         record = self._base_record(
             inner_self=inner_self,
             name=name,
@@ -471,8 +565,8 @@ class MCPHook:
             started=started,
             finished=finished,
             duration_ms=duration_ms,
+            definition=definition,
         )
-        result_obj = _serialize_response(response)
         record["result"] = result_obj if result_obj else None
         tool_error = mcp_tool_error(result_obj)
         if tool_error is not None:
@@ -505,6 +599,7 @@ class MCPHook:
         finished: str,
         duration_ms: int,
         retry_params: dict[str, Any] | None = None,
+        definition: str = UNKNOWN_DEFINITION,
     ) -> None:
         record = self._base_record(
             inner_self=inner_self,
@@ -513,6 +608,7 @@ class MCPHook:
             started=started,
             finished=finished,
             duration_ms=duration_ms,
+            definition=definition,
         )
         envelope = self._build_envelope(name, arguments, request_id, retry_params)
         stored = omit_typed_values(envelope)
