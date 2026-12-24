@@ -1609,7 +1609,7 @@ What did this run (or asset, or artifact) depend on? Walks ancestors.
 
 ```bash
 nova lineage provenance <run-id>
-nova lineage provenance registry:my-dataset@1.0.0
+nova lineage provenance local:my-dataset@1.0.0
 nova lineage provenance <run-id> --depth 3
 nova lineage provenance <run-id> --output json
 ```
@@ -1662,7 +1662,7 @@ reconstructing what was known at a point in time, for audits or incident reviews
 
 ```bash
 nova lineage time-travel <run-id> --asof 2026-05-01T00:00:00Z
-nova lineage time-travel registry:my-dataset@1.0.0 --asof 2026-04-15T12:00:00Z
+nova lineage time-travel local:my-dataset@1.0.0 --asof 2026-04-15T12:00:00Z
 ```
 
 `--asof` is an ISO-8601 timestamp, compared as an instant: any offset works, and a value without

@@ -10,6 +10,7 @@ ADR-0303), or workflow-command annotations, and the gate is unchanged.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -69,6 +70,24 @@ def test_json_has_the_same_keys_as_nova_asset_diff_json(
     assert set(ours) - {"has_changes"} == set(theirs)
     for key in ("added", "removed", "changed", "identical"):
         assert ours[key] == theirs[key], key
+
+
+def test_the_reference_shows_the_keys_nova_asset_diff_prints(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reference promised a ``has_changes`` key; a CI step reading it got nothing."""
+    import novafabric.cli.asset as asset_cli
+
+    monkeypatch.setattr(asset_cli, "get_asset", diff_cli.get_asset)
+    printed = runner.invoke(
+        app, ["asset", "diff", "agent@1", "agent@2", "--output-format", "json"]
+    ).stdout
+    reference = Path(__file__).resolve().parents[1] / "docs" / "cli-reference.md"
+    section = reference.read_text(encoding="utf-8").split("\n### nova asset diff ")[1]
+    section = section.split("\n### ")[0]
+    shown = section.split("```json\n")[1].split("```")[0]
+    assert list(json.loads(shown)) == list(json.loads(printed))
+    assert "has_changes" not in section
 
 
 def test_json_identical_specs() -> None:
