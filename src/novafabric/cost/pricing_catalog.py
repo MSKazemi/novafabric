@@ -536,54 +536,37 @@ def measured_tokens(record: Mapping[str, Any]) -> tuple[int | None, int | None]:
     return count("input_tokens"), count("output_tokens")
 
 
-def _unreported_zero(record: Mapping[str, Any]) -> bool:
-    """Whether a ``gen_ai.usage.*`` 0 on the record stands for "not reported"."""
-    return any(
-        value is None and _as_count(record.get(f"gen_ai.usage.{name}")) == 0
-        for name, value in zip(("input_tokens", "output_tokens"), measured_tokens(record))
-    )
+def _has_no_output(record: Mapping[str, Any]) -> bool:
+    """Whether a missing output count is what this call returns, not a gap.
+
+    An embeddings call has no output tokens: a source names the operation, or the
+    reply's ``total_tokens`` equals its input.
+    """
+    if record.get("gen_ai.operation.name") == "embeddings":
+        return True
+    block = record.get("nova.usage")
+    total = _as_count(block.get("total_tokens")) if isinstance(block, Mapping) else None
+    return total is not None and total == measured_tokens(record)[0]
 
 
 def usage_incomplete(record: Mapping[str, Any]) -> bool:
     """Whether a record's token counts are not the whole of what the call used.
 
-    True for a stream capture marked cut, whose counts stop where it did; for
-    ``input_tokens`` with no output count at all (a cut wire stream; an embeddings
-    reply is complete, its ``total_tokens`` equals the input); and for a 0 the
-    capture hooks wrote because the provider did not report that count
-    (:func:`measured_tokens`).
+    True for a stream capture marked cut, whose counts stop where it did, and when
+    the input or the output count was not reported (:func:`measured_tokens`): a sum
+    or a price of the rest is short. Only an embeddings call may lack its output.
     """
     extensions = record.get("extensions")
     if isinstance(extensions, Mapping) and (
         extensions.get("io.novafabric.stream_complete") is False
     ):
         return True
-    block = record.get("nova.usage")
-    if isinstance(block, Mapping) and usage_counts_from_block(block):
-        input_tokens = _as_count(block.get("input_tokens"))
-        return _unreported_zero(record) or (
-            input_tokens is not None
-            and _as_count(block.get("output_tokens")) is None
-            and _as_count(block.get("total_tokens")) != input_tokens
-        )
-    return _unreported_zero(record)
+    input_tokens, output_tokens = measured_tokens(record)
+    return input_tokens is None or (output_tokens is None and not _has_no_output(record))
 
 
-def tokens_incomplete(record: Mapping[str, Any]) -> bool:
-    """Whether a sum of this record's input and output tokens would be short."""
-    if usage_incomplete(record):
-        return True
-    block = record.get("nova.usage")
-    block = block if isinstance(block, Mapping) else {}
-    missing = [
-        name
-        for name in ("input_tokens", "output_tokens")
-        if _as_count(block.get(name)) is None
-        and _as_count(record.get(f"gen_ai.usage.{name}")) is None
-    ]
-    total = _as_count(block.get("total_tokens"))
-    # An embeddings reply has no output count: its total is its input.
-    return bool(missing) and (total is None or total != _as_count(block.get("input_tokens")))
+#: The same question, asked of a sum of tokens instead of a price.
+tokens_incomplete = usage_incomplete
 
 
 def recorded_cost(record: Mapping[str, Any]) -> tuple[int | float, str] | None:
@@ -706,14 +689,15 @@ def cost_for_model_call_record(
         return None  # a price of part of the call is not its price
     block = record.get("nova.usage")
     counts = usage_counts_from_block(block) if isinstance(block, Mapping) else {}
-    if not counts:
-        for key, usage_type in (
-            ("gen_ai.usage.input_tokens", "input"),
-            ("gen_ai.usage.output_tokens", "output"),
-        ):
-            count = _as_count(record.get(key))
-            if count is not None:
-                counts[usage_type] = count
+    from_block = bool(counts)
+    for key, usage_type in (
+        ("gen_ai.usage.input_tokens", "input"),
+        ("gen_ai.usage.output_tokens", "output"),
+    ):
+        count = _as_count(record.get(key))
+        # A block may leave out what the record states beside it, but not a 0.
+        if usage_type not in counts and (count or (count == 0 and not from_block)):
+            counts[usage_type] = count
     if not counts:
         return None
 

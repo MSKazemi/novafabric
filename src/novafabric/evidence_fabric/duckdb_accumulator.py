@@ -291,9 +291,8 @@ class DuckDBAccumulator:
             rows["ts"].append(fields.time.replace(tzinfo=None) if fields.time else now)
             rows["tokens_in"].append(fields.tokens_in or 0)
             rows["tokens_out"].append(fields.tokens_out or 0)
-            cached = _cached_tokens(ev)
-            rows["cached_tokens"].append(cached)
-            rows["usage_reported"].append(cached is not None or fields.usage_reported)
+            rows["cached_tokens"].append(_cached_tokens(ev))
+            rows["usage_reported"].append(fields.usage_reported)
             recorded = recorded_cost(ev) is not None
             rows["cost_recorded"].append(recorded)
             usd = None
@@ -363,9 +362,15 @@ class DuckDBAccumulator:
                 COUNT(*) FILTER (
                     WHERE cost_recorded IS NOT TRUE AND usage_reported IS NOT FALSE
                 ) AS to_estimate,
-                SUM(tokens_in) FILTER (WHERE cost_recorded IS NOT TRUE) AS est_in,
-                SUM(tokens_out) FILTER (WHERE cost_recorded IS NOT TRUE) AS est_out,
-                SUM(cached_tokens) FILTER (WHERE cost_recorded IS NOT TRUE) AS est_cached,
+                SUM(tokens_in) FILTER (
+                    WHERE cost_recorded IS NOT TRUE AND usage_reported IS NOT FALSE
+                ) AS est_in,
+                SUM(tokens_out) FILTER (
+                    WHERE cost_recorded IS NOT TRUE AND usage_reported IS NOT FALSE
+                ) AS est_out,
+                SUM(cached_tokens) FILTER (
+                    WHERE cost_recorded IS NOT TRUE AND usage_reported IS NOT FALSE
+                ) AS est_cached,
                 COUNT(*) FILTER (WHERE usage_reported IS FALSE) AS without_tokens
             FROM capsule_events
             WHERE tenant = ?

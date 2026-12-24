@@ -35,6 +35,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
                     "tenant": "default",
                     "model": "gpt-4o",
                     "tokens_in": tokens,
+                    "tokens_out": 0,
                 }
                 for run, tokens in (("run-a", 1000), ("run-b", 3000))
             ]
