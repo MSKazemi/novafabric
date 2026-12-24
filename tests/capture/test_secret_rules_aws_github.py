@@ -57,7 +57,7 @@ def test_fixture_shapes() -> None:
 
 
 def test_pack_version_and_new_rule_ids() -> None:
-    assert PACK_VERSION == "0.12.4"
+    assert PACK_VERSION == "0.12.5"
     assert {
         "aws-access-key-id",
         "aws-secret-access-key",
@@ -109,6 +109,17 @@ def test_prefixed_credentials_are_redacted_in_full(secret: str, rule_id: str) ->
         "('aws_secret_access_key' = '{v}')",
         '{{"text": "aws_secret_access_key:\\n  {v}"}}',  # a line break in a JSON line
         '{{"text": "{{\\"t\\": \\"AWS_SECRET_ACCESS_KEY=\\\\t{v}\\"}}"}}',  # escaped twice
+        # Before pack 0.12.5 these kept the value in clear.
+        "<SecretAccessKey>{v}</SecretAccessKey>",  # XML
+        "<SecretAccessKey>\n    {v}\n  </SecretAccessKey>",
+        "'aws_secret_access_key' => '{v}'",  # PHP, Ruby, Perl
+        "aws_secret_access_key -> {v}",
+        "| aws_secret_access_key | {v} |",  # Markdown table
+        "| AWS_SECRET_ACCESS_KEY |\n|---|\n| `{v}` |",
+        "`aws_secret_access_key`: `{v}`",  # code spans
+        "**AWS_SECRET_ACCESS_KEY:** {v}",
+        '{{"xml": "\\u003cSecretAccessKey\\u003e{v}\\u003c/SecretAccessKey\\u003e"}}',
+        '{{"t": "{{\\\\\\"aws_secret_access_key\\\\u0022\\\\u003d\\\\u0027{v}"}}',
     ],
 )
 def test_aws_secret_key_is_redacted_when_its_key_name_anchors_it(template: str) -> None:
@@ -134,6 +145,9 @@ def test_aws_secret_key_is_redacted_when_its_key_name_anchors_it(template: str) 
         "aws_secret_access_key=(" + AWS_SECRET,  # another character in between
         "aws_secret_access_key/" + AWS_SECRET[1:] + "/x",  # a path
         "aws_secret_access_key=\\n" + AWS_SECRET + "x",
+        "<SecretAccessKey>" + AWS_SECRET + "x</SecretAccessKey>",
+        "| aws_secret_access_key | rotated in | " + AWS_SECRET + " |",
+        "if secret_access_key > limit or " + AWS_SECRET,
         "XAKIA" + "QZ7XK2M4PZT3W6RN",  # embedded in a longer token
         "akia" + "qz7xk2m4pzt3w6rn",  # lowercase is not an access key id
         "ghp" + "_" + "short",  # under the 36-char body
@@ -176,6 +190,40 @@ def test_binary_carrying_a_new_credential_is_dropped(tmp_path: Path, secret: str
     assert proof["findings"] and all(f["redaction_strategy"] == "drop" for f in proof["findings"])
 
 
+@pytest.mark.parametrize("gap", [b"\n", b"=\n", b":\r\n  ", b"\t", b"</k>\n<v>", b"\0"])
+@pytest.mark.parametrize("large", [False, True])
+def test_a_binary_with_the_name_and_the_value_on_two_lines_is_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gap: bytes, large: bool
+) -> None:
+    """Only a gap of the rule counts: a tag or a NUL between the two is not one."""
+    if large:
+        monkeypatch.setattr(secrets_mod, "MAX_ARTIFACT_SCAN_BYTES", 64)
+    out = tmp_path / "outputs" / "core.bin"
+    out.parent.mkdir()
+    body = b"\x00\xff\x01AWS_SECRET_ACCESS_KEY" + gap + AWS_SECRET.encode() + b"\x00" * 80
+    out.write_bytes(body)
+
+    proof = SecretScannerV0(capsule_dir=tmp_path, run_id=RUN_ID).scan_and_redact()
+
+    dropped = gap not in (b"</k>\n<v>", b"\0")
+    assert out.exists() is not dropped
+    assert [(f["rule_id"], f["byte_offset"]) for f in proof["findings"]] == (
+        [("aws-secret-access-key", body.index(AWS_SECRET.encode()))] if dropped else []
+    )
+
+
+def test_a_match_on_one_line_of_a_binary_is_reported_once(tmp_path: Path) -> None:
+    out = tmp_path / "outputs" / "core.bin"
+    out.parent.mkdir()
+    line = f"AWS_SECRET_ACCESS_KEY={AWS_SECRET}\n".encode()
+    out.write_bytes(b"\x00\xff\x01" + line * 2 + b"\x00")
+
+    proof = SecretScannerV0(capsule_dir=tmp_path, run_id=RUN_ID).scan_and_redact()
+
+    assert not out.exists()
+    assert len(proof["findings"]) == 2
+
+
 def test_drop_eligible_rules_are_exactly_the_anchored_ones() -> None:
     """Adding a rule forces a decision on whether it may delete a binary."""
     assert _BINARY_EXCLUDED_RULES == {"cohere-api-key", "together-api-key", "mistral-api-key"}
@@ -198,3 +246,6 @@ def test_drop_eligible_rules_never_fire_on_random_binary_noise() -> None:
         text = run.group().decode("ascii")
         for rule in _DROP_RULES:
             assert rule["pattern"].search(text) is None, (rule["id"], text)
+    for run in secrets_mod._BINARY_BLOCK_RE.finditer(blob):
+        for rule in secrets_mod._BINARY_BLOCK_RULES:
+            assert rule["pattern"].search(run.group().decode("ascii")) is None

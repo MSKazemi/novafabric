@@ -444,7 +444,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.12.4 (31 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.12.5 (31 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; Cohere,
@@ -453,7 +453,10 @@ or 32-character alphanumeric token), which is also why those three rules never
 cause a binary file to be dropped; AWS access key IDs (`AKIA`, `ASIA`, `ABIA`, `ACCA`, `A3T…`); an AWS secret access
 key *when its key name is next to it* (`AWS_SECRET_ACCESS_KEY=…`,
 `"SecretAccessKey": "…"`; from pack 0.12.4 (works today) after any mix of whitespace (also
-escaped, as in a JSON line), quotes and `: = , -`, such as `${AWS_SECRET_ACCESS_KEY:-…}` or `aws_secret_access_key,…`); GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
+escaped, as in a JSON line), quotes and `: = , -`, such as `${AWS_SECRET_ACCESS_KEY:-…}` or `aws_secret_access_key,…`,
+and from pack 0.12.5 (works today) also `>`, `|`, a backtick and `*`, as in XML
+(`<SecretAccessKey>…`), `=>` and Markdown tables, code spans and bold names; in a binary file
+the name and the value may be on two lines); GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
 `github_pat_`); NovaFabric's own API keys and webhook secrets; the password in a
 `scheme://user:password@host` URL (only the password is replaced, and the proof's
 `match_hash` for it is keyed, so it is not a plain SHA-256 of the password), and from pack
@@ -478,7 +481,7 @@ pack 0.12.3 (works today) more names, such as `passwd`, `password_confirmation`,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 
-**Not detected** by the default pack (checked against pack 0.12.4):
+**Not detected** by the default pack (checked against pack 0.12.5):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
@@ -523,8 +526,8 @@ listed under "Not detected".
   value;
 - an AWS secret access key joined to its key name by hyphens only
   (`aws-secret-access-key-…`), which reads as one identifier;
-- an AWS secret access key with any other character between the name and the value, as in XML
-  (`<SecretAccessKey>…`), a Markdown table or code span, or `=>`;
+- an AWS secret access key with any other character between the name and the value, such as a
+  parenthesis, a word, an XML attribute or `CDATA` marker, or an HTML entity (`&gt;`, `&quot;`);
 - generic high-entropy strings (there is no entropy rule);
 - personal data such as email addresses, names or phone numbers. The opt-in
   `novafabric-email` masker (ADR-0135, experimental) masks email addresses when
@@ -583,8 +586,8 @@ the whitespace around it stays, and the redaction proof carries a finding with t
 `scan-limit`. Nothing past a limit is passed on unscanned.
 
 The same holds for an AWS secret access key name followed by more than 4096 characters
-that can only be the gap (whitespace, quotes, `: = , -`, control sequences, which count
-as one each): what follows the name, the gap and the word after it, is replaced by the
+that can only be the gap (whitespace, quotes, `: = , - > | *`, a backtick, control
+sequences, which count as one each): what follows the name, the gap and the word after it, is replaced by the
 same marker, so a long gap does not keep the value in clear. The name may itself be split
 by control sequences. The refused word ends before another key name, so a second name
 and its value are read as usual, and the word that is replaced may be longer than the
