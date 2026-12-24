@@ -68,7 +68,8 @@ PACK_NAME = "gitleaks-core-v0"
 #        (XML, `=>`, Markdown), and `\u003e`, `\u003d` and the like in a JSON line.
 #        In a binary file it and `private-key` also read several lines. `private-key`
 #        reads a body with an escaped `/` in its first 16 characters.
-PACK_VERSION = "0.12.5"
+# 0.13.0: `together-prefixed-key` (`tgp_v1_`, `tgo_v1_`), the keys Together issues now.
+PACK_VERSION = "0.13.0"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -342,6 +343,9 @@ _RULES: list[dict[str, Any]] = [
      "pattern": re.compile(r"gsk_[A-Za-z0-9]{40,}")},
     {"id": "perplexity-api-key", "severity": "high",
      "pattern": re.compile(r"pplx-[A-Za-z0-9]{40,}")},
+    # Project and organization keys. The vendor documents these prefixes and no length.
+    {"id": "together-prefixed-key", "severity": "high",
+     "pattern": re.compile(r"tg[po]_v1_[A-Za-z0-9_\-]{40,}")},
     {"id": "langfuse-key", "severity": "medium",
      "pattern": re.compile(r"[ps]k-lf-[A-Za-z0-9\-]{30,50}")},
     {"id": "langsmith-key", "severity": "medium",
@@ -410,6 +414,10 @@ _RULES: list[dict[str, Any]] = [
     # a capsule content address — prefixed "sha256:" (Artifact/MediaPart
     # content_hash) or "outputs/" (content-addressed blob ref) — is NOT a
     # Together API key. Real keys never carry those prefixes.
+    # Kept for a bare value although current Together keys have a prefix (their own rule
+    # above): `openssl rand -hex 32`, which our deployment guides use for passwords, prints
+    # exactly this shape with no name beside it, and no other rule reads that. The cost is
+    # that a bare SHA-256 is masked; write it as `sha256:<hex>`.
     {"id": "together-api-key", "severity": "high",
      "token": ("[0-9a-f]", 64), "body": re.compile(_TOGETHER), "shape_only": True,
      "pattern": _guarded("[0-9a-f]{64}", "[0-9a-f]", _TOGETHER + r"(?![0-9a-f])")},
