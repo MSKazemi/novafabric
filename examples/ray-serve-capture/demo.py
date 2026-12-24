@@ -157,6 +157,10 @@ class Demo:
     def read(self) -> list[Receipt]:
         return read_receipts(self.receipts, self.seen)
 
+    def started(self) -> bool:
+        self.read()
+        return any(r["request_id"] == START_ID for r in self.seen.values())
+
     def with_id(self, prefix: str) -> list[Receipt]:
         return [r for r in self.read() if r["request_id"].startswith(prefix)]
 
@@ -281,10 +285,11 @@ class Demo:
             self.ask("/receipts/v1", "synthetic-ok", f"last-{n}")
         server.send_signal(signal.SIGINT)
         try:
-            server.wait(90)
+            code = server.wait(90)
         except subprocess.TimeoutExpired:
-            self.check("the server stopped", False)
+            self.check("the server stopped", False, "still running after 90 s")
             return
+        self.check("the server stopped", code == 0, f"exit {code}")
         self.check("receipts of the last requests survive a normal stop",
                    len(self.with_id("last-")) == 10, len(self.with_id("last-")))
 
@@ -334,6 +339,8 @@ def main() -> int:
             )
             demo.check("the endpoint is up", up and server.poll() is None)
             if demo.check.passed:
+                demo.check("the request that found it up has a receipt",
+                           wait_for(demo.started, 60))
                 demo.client_scenarios()
                 demo.routing()
                 demo.crash_and_retry()
@@ -346,6 +353,8 @@ def main() -> int:
                 server.wait()
     if not demo.check.passed:
         text = (out / "server.log").read_text(encoding="utf-8", errors="replace")
+        ours = [line[:300] for line in text.splitlines() if "novafabric:" in line]
+        print("---- NovaFabric in server.log ----", *ours[-40:], sep="\n")
         print("---- the end of server.log ----", text[-4000:], sep="\n")
     if samples:
         print(f"\nA loopback request to a synthetic endpoint, {args.requests} per repeat, one at a "

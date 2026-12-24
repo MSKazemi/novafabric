@@ -15,5 +15,5 @@ cd "$work"
 
 # Only the loopback device exists in the new namespace: no request can leave the machine.
 sudo unshare --net -- bash -c '
-  ip link set lo up; echo "network devices:" $(ls /sys/class/net); exec sudo -u "$0" -- "$@"
+  ip link set lo up; echo "network devices:"; ip -brief link; exec sudo -u "$0" -- "$@"
 ' "$(id -un)" env -u PYTHONPATH "$work/venv/bin/python" "$work/demo/demo.py" --out "$out" "$@"

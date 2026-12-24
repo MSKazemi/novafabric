@@ -1,9 +1,11 @@
 """Tests for examples/ray-serve-capture (experimental). Loopback only; Ray is optional."""
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -11,7 +13,7 @@ import time
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -222,6 +224,75 @@ def test_the_demo_says_that_ray_is_missing(tmp_path: Path) -> None:
     assert result.returncode == 77, result.stdout + result.stderr
     assert "Ray Serve is not installed" in result.stdout
     assert not (tmp_path / "out").exists()
+
+
+def _ray_stub(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The three calls that build_app makes; the deployment's class is handed back."""
+    def deployment(**_: Any) -> Any:
+        return lambda cls: SimpleNamespace(bind=lambda: cls)
+
+    serve = SimpleNamespace(deployment=deployment)
+    monkeypatch.setitem(sys.modules, "ray", SimpleNamespace(serve=serve))
+    monkeypatch.syspath_prepend(str(EXAMPLE))
+
+
+def _status(app: Any, path: str) -> int:
+    from starlette.requests import Request
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": json.dumps(client.request_body("synthetic-ok"))
+                .encode()}
+
+    scope = {
+        "type": "http", "method": "POST", "path": path, "headers": [], "query_string": b"",
+        "server": ("127.0.0.1", 8100), "scheme": "http",
+    }
+    return int(asyncio.run(app()(Request(scope, receive))).status_code)
+
+
+def test_only_the_application_with_receipts_answers_under_receipts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ray Serve sends /receipts/... to "/" until its proxy knows the route: a 200 from
+    there told the demo that the receipts were ready, and its first requests had none."""
+    pytest.importorskip("starlette")
+    _ray_stub(monkeypatch)
+    server = _load("server")
+    path = "/v1/chat/completions"
+    plain, receipts = server.build_app(), server.build_app(tmp_path / "receipts")
+    assert (_status(plain, path), _status(plain, f"/receipts{path}")) == (200, 404)
+    assert _status(receipts, f"/receipts{path}") == 200
+    from novafabric.adapters.ray_serve import flush
+
+    assert flush(60)
+    assert len(list((tmp_path / "receipts").glob("*/capsule.yaml"))) == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_the_server_stops_on_sigint_when_it_was_started_with_it_ignored(tmp_path: Path) -> None:
+    """As a background shell starts it."""
+    code = (
+        "import runpy, signal, sys, types; signal.signal(signal.SIGINT, signal.SIG_IGN); "
+        "done = lambda **k: None; "
+        "serve = types.SimpleNamespace(start=done, run=lambda app, **k: None, "
+        "shutdown=lambda: print('serve shut down', flush=True), "
+        "deployment=lambda **k: lambda cls: types.SimpleNamespace(bind=lambda: cls)); "
+        "sys.modules['ray'] = types.SimpleNamespace(init=done, shutdown=done, serve=serve); "
+        f"sys.argv = ['server.py']; runpy.run_path({str(EXAMPLE / 'server.py')!r}, "
+        "run_name='__main__')"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, cwd=tmp_path
+    )
+    try:
+        assert process.stdout is not None
+        assert "synthetic endpoint on" in process.stdout.readline()
+        process.send_signal(signal.SIGINT)
+        output, _ = process.communicate(timeout=60)
+    finally:
+        process.kill()
+        process.wait()
+    assert (process.returncode, output) == (0, "serve shut down\n")
 
 
 def test_server_skips_cleanly_without_ray(tmp_path: Path) -> None:

@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import signal
 import sys
 import time
 from collections.abc import AsyncIterator
@@ -39,7 +40,11 @@ def build_app(receipts: Path | None = None, replicas: int = 1) -> Any:
 
     class SyntheticChat:
         async def __call__(self, request: Request) -> Any:
-            path = request.url.path.removeprefix("/receipts")
+            path = request.url.path
+            if receipts is not None:
+                path = path.removeprefix("/receipts")
+            # The plain application, at "/", also gets /receipts/... until Ray Serve's proxy
+            # knows that route. It has to refuse: its answer would be one without a receipt.
             if path != "/v1/chat/completions" or request.method != "POST":
                 return JSONResponse({"error": {"type": "not_found"}}, status_code=404)
             try:
@@ -110,6 +115,8 @@ def main() -> int:
         if args.receipts is not None:
             app = build_app(args.receipts.resolve(), args.replicas)
             serve.run(app, name="receipts", route_prefix="/receipts")
+        # A background shell starts its children with SIGINT ignored, and Python keeps that.
+        signal.signal(signal.SIGINT, signal.default_int_handler)
         print(f"synthetic endpoint on http://127.0.0.1:{args.port}/v1 (Ctrl-C to stop)", flush=True)
         while True:
             time.sleep(3600)

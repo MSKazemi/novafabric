@@ -72,6 +72,7 @@ The registry file keeps every default provider pattern and adds one for
 
 `demo.py` runs [`bench.py`](bench.py) several times in three modes, in a rotated order: no capture,
 `nova capture` on the client, and receipts in the replica. It prints the median of the repeats of
-p50 and p95 with their range, and how many receipts were kept. Requests go one at a time to a
+p50 and p95 with their range, and how many receipts were kept: expect many to be dropped, see
+[the limits](../../docs/integrations/ray-serve.md#cost-and-limits). Requests go one at a time to a
 synthetic endpoint, so the figures are not model latency or throughput, and they hold for that
 machine only. No figures are published here.
