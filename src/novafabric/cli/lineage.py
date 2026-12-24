@@ -448,6 +448,12 @@ def _print_import_result(r: ImportResult) -> None:
         f"({r.edges_indexed} edges, {r.nodes_indexed} nodes)",
         soft_wrap=True,
     )
+    if r.edges_dropped:
+        typer.echo(
+            f"Warning: {r.edges_dropped} edge(s) that the index had for "
+            f"{printable(r.capsule_run_id)} are not in this capsule and were removed.",
+            err=True,
+        )
     if r.run_id_from_folder:
         typer.echo(
             f"Note: the capsule.yaml of {printable(r.folder)} names no run_id; "

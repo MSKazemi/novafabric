@@ -14,7 +14,8 @@ section: Fixed
   `nova evidence check-admissibility` answers `incomplete` (exit `3`). Check it with this release.
 
   **Blocks already written** still pass, with a note when they were bound by a folder name that
-  is not the run id. A custody block bound by a release up to 0.122.0 may hold a rewrite event
-  of another run whose folder had the same name; bind the capsule again to replace it. For a
-  renamed capsule, rewrites recorded by earlier releases are unattributed, so a new block can
-  read `requires-foundation` where the old one read `self-authenticating`.
+  is not the run id. A custody block bound by a release up to 0.122.0 may hold an event of
+  another run whose folder had the same name, for example an export policy decision; bind the
+  capsule again to replace it. A block with an event that names another run does not pass. For a
+  renamed capsule, entries that earlier releases filed under the folder name are unattributed, so
+  a new block can read `requires-foundation` where the old one read `self-authenticating`.
