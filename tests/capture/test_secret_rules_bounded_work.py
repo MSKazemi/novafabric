@@ -142,15 +142,15 @@ def test_the_ids_of_pieces_are_those_of_the_whole_text(small_limits: None) -> No
     rng = random.Random(5)
     text, _ = _soup(rng, 12_000)
     # A rule that yields is not reported where a more specific one masks the value.
-    masked_by = {_key(match)[2] for match in secrets._piece_matches(text, _RULES)}
     whole = [
         str(rule["id"])
         for rule in _RULES
-        if (not rule.get("yields") or rule["id"] in masked_by)
-        and (
+        if (
             rule["pattern"].search(text)
             or next(secrets._view_spans(rule, secrets.View(text)), None) is not None
         )
+        # A rule that yields is reported only for what no other rule names.
+        and (not rule.get("yields") or f"[REDACTED:{rule['id']}]" in _whole(text))
     ]
     assert scan_text_rule_ids(text) == whole
 

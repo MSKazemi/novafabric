@@ -251,7 +251,7 @@ class CanonicalCall:
         return None if self.arguments is None else normalized_arg_hash(self.arguments)
 
 
-def redact_for_digest(value: Any) -> Any:
+def redact_for_digest(value: Any, *, pack: str | None = None) -> Any:
     """*value* with every ADR-0009 rule match masked as ``[REDACTED:<rule>]``.
 
     Same rule pack and placeholder as the capsule scanner
@@ -261,20 +261,23 @@ def redact_for_digest(value: Any) -> Any:
     and a detected secret must contribute only its placeholder. Applying it to an
     already-redacted value changes nothing, so capture and replay agree whether or
     not the capsule was sealed.
+
+    *pack* is for replay only: the version of the rules the capsule was recorded with
+    (``replay/_recorded_pack.py``). A digest made with it is compared, never written.
     """
     from novafabric.capture.secrets import redact_json_strings
 
-    return redact_json_strings(value)
+    return redact_json_strings(value, pack=pack)
 
 
-def redacted_arguments_digest(arguments: Any) -> str:
+def redacted_arguments_digest(arguments: Any, *, pack: str | None = None) -> str:
     """``normalized_arg_hash`` over :func:`redact_for_digest` of *arguments*.
 
     Used for the python surface on both sides: the payloads-off
     ``io.novafabric.arguments_digest`` at capture, and the live call and every
     stored record at replay (redact-then-hash, ADR-0306 D12.3, python surface).
     """
-    return normalized_arg_hash(redact_for_digest(arguments))
+    return normalized_arg_hash(redact_for_digest(arguments, pack=pack))
 
 
 def legacy_nested_reason(nested: int) -> str:
@@ -325,7 +328,7 @@ LEGACY_NOT_WRAPPED_REASON = (
 )
 
 
-def echo_digest(value: Any) -> str:
+def echo_digest(value: Any, *, pack: str | None = None) -> str:
     """``sha256:`` over the canonical JSON of a secret-redacted tool-result echo.
 
     Used by the D10 echo check on both sides -- the recorded request message and
@@ -336,7 +339,7 @@ def echo_digest(value: Any) -> str:
     """
     return _digest(
         json.dumps(
-            redact_for_digest(_plain(value)), sort_keys=True, separators=(",", ":"),
+            redact_for_digest(_plain(value), pack=pack), sort_keys=True, separators=(",", ":"),
             ensure_ascii=False, default=str,
         )
     )
@@ -435,16 +438,19 @@ def _digest(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
 
-def _redacted_digest(value: Any) -> str:
+def _redacted_digest(value: Any, pack: str | None = None) -> str:
     """``sha256:`` over the canonical JSON of the secret-redacted value (NF-166)."""
     return _digest(
         json.dumps(
-            redact_for_digest(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            redact_for_digest(value, pack=pack),
+            sort_keys=True, separators=(",", ":"), ensure_ascii=False,
         )
     )
 
 
-def encode_result(value: Any, *, keep_value: bool) -> EncodedResult:
+def encode_result(
+    value: Any, *, keep_value: bool, pack: str | None = None
+) -> EncodedResult:
     """Encode a tool's return value: JSON only, bounded by the size cap.
 
     A non-JSON-native value is recorded as not servable, with why. The digest is
@@ -452,7 +458,8 @@ def encode_result(value: Any, *, keep_value: bool) -> EncodedResult:
     stands in for a value that is not kept -- payload capture off. When the value
     is kept it is the evidence (and the capsule scanner redacts it at seal), so no
     digest is computed; over the size cap neither is kept, because redacting an
-    unbounded result just to digest it is unbounded work in the workload.
+    unbounded result just to digest it is unbounded work in the workload. *pack* as for
+    :func:`redact_for_digest`.
     """
     try:
         json_native(value, "the result")
@@ -477,7 +484,7 @@ def encode_result(value: Any, *, keep_value: bool) -> EncodedResult:
     if not keep_value:
         # Redaction costs ~150 us per KiB in the workload (the ADR-0009 pack), so
         # the stand-in digest is bounded: a larger result keeps no digest at all.
-        digest = _redacted_digest(value) if size <= RESULT_DIGEST_MAX_BYTES else None
+        digest = _redacted_digest(value, pack) if size <= RESULT_DIGEST_MAX_BYTES else None
         return EncodedResult(result=None, codec=CODEC_NOT_SERVABLE, reason=None, digest=digest)
     return EncodedResult(result={"value": value}, codec=CODEC_JSON, reason=None, digest=None)
 
