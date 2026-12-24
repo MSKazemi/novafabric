@@ -59,7 +59,8 @@ PACK_NAME = "gitleaks-core-v0"
 # 0.12.2: no new rule; `url-credential` reads a nested parameter by its innermost name
 #        (`?user[password]=`), also with percent-encoded brackets.
 # 0.12.3: no new rule; `url-credential` reads more password, token and key names
-#        (`passwd`, `password_confirmation`, `session_token`, `secret_key`, ...).
+#        (`passwd`, `password_confirmation`, `session_token`, `secret_key`, ...) and
+#        `x-goog-credential`.
 PACK_VERSION = "0.12.3"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 

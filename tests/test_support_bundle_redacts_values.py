@@ -138,6 +138,46 @@ def test_every_name_a_capsule_masks_is_redacted(name: str) -> None:
             assert "tail" not in shown, form
 
 
+@pytest.mark.parametrize("before", ["#", "/cb#a=1&", r"/x?a=1\u0026", r"/x\u0026", "/x?a[b]=/cb?",
+                                    r"/x?filter[a]=1\u0026"])
+@pytest.mark.parametrize("name", [
+    "client_assertion", "sig", "auth[token]", "user[password]", "user%5Bpassword%5D", "token[]",
+    "token%5B%5D", "pass%77ord", "user%5bpass%77ord%5d",
+])
+def test_a_parameter_after_any_separator_is_redacted(before: str, name: str) -> None:
+    shown = redact_line(f"see {before}{name}={_PW} 200")
+    assert _PW not in shown and shown.startswith(f"see {before}") and shown.endswith(" 200")
+    assert redact_line(shown) == shown
+
+
+@pytest.mark.parametrize("name", [
+    "user%5Bpassword%5D", "auth%5btoken%5d", "a%5B0%5D%5Bsig%5D%5B%5D", "user%5Bpass%77ord%5D",
+])
+def test_the_first_parameter_of_an_encoded_body_is_redacted(name: str) -> None:
+    assert redact_line(f"{name}={_PW}&page=2") == f"{name}={REDACTED}&page=2"
+
+
+@pytest.mark.parametrize("line", [
+    "token_filter%5Bstatus%5D=active&ids%5B0%5D=8",
+    "see #token_filter[status]=active",
+    "environ[token] == value",
+    r"/x?a=1\u0026code=IT\u0026lang=en-US-and-more",
+])
+def test_what_names_no_secret_after_the_new_separators_is_kept(line: str) -> None:
+    assert redact_line(line) == line
+
+
+@pytest.mark.parametrize("run", [
+    "#" + "a[" * 100_000, "#a[b]" * 40_000, r"\u0026" * 30_000, r"\u0026a[b]" * 20_000,
+    r"\u0026a%" * 25_000, "%5B0%5D" * 30_000, "%5Ba%5D" * 30_000, "%5B" * 60_000,
+    "%5Btoken%5D%5B0%5D" * 10_000, "\\" * 200_000,
+])
+def test_a_long_run_of_the_new_forms_is_read_in_linear_time(run: str) -> None:
+    started = time.perf_counter()
+    assert redact_line(run) == run
+    assert time.perf_counter() - started < 5.0
+
+
 @pytest.mark.parametrize("line", [
     "GET /x?client=nova&assertion_type=jwt-bearer-value",
     "GET /x?design=abcdefgh12&significant=abcdefgh12",

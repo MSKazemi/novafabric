@@ -79,6 +79,16 @@ def test_token_values_are_redacted(text: str, expected: str) -> None:
     assert SECRET not in redact_token_query(text)
 
 
+@pytest.mark.parametrize("name", [
+    "user[password]", "user%5Bpassword%5D", "auth[token]", "token[]", "token%5B0%5D",
+    "a[b][client_secret]", "user%5bpass%77ord%5d", "user[session_token][0]",
+])
+def test_a_nested_name_goes_by_its_innermost_part(name: str) -> None:
+    for before in ("/x?a=1&", "/x#", ""):
+        assert redact_token_query(f"{before}{name}={SECRET}&b=2") == f"{before}{name}={REDACTED}&b=2"
+    assert SECRET not in redact_token_query(f"/x?next=%2Fy%3Fuser%5Bpassword%5D%3D{SECRET}")
+
+
 @pytest.mark.parametrize("name", NESTED_CREDENTIAL_PARAMS)
 def test_every_name_a_capsule_masks_is_redacted(name: str) -> None:
     assert redact_token_query(f"/x?a=1&{name}={SECRET}&b=2") == f"/x?a=1&{name}={REDACTED}&b=2"
@@ -92,6 +102,8 @@ def test_every_name_a_capsule_masks_is_redacted(name: str) -> None:
         "/x?key=1",
         "/x?secretary=1",
         "/x?code=404",
+        "/x?token_filter[status]=active",
+        "/x?token_filter%5Bstatus%5D=active&filter[key]=name&ids[]=7",
         "/x?design=1&signature_count=2",
         "token=",
         "no query at all",

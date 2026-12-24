@@ -471,8 +471,9 @@ prefixes), Stripe live keys (`sk_live_`, `rk_live_`), the value of an
 [credential query parameters](../faq.md#what-does-the-secret-scan-not-catch) (`?api-key=`,
 `&client_secret=` and so on, rule `url-credential`; 8 characters or more, and `code` 16 or
 more), in any text such as an exception message, and from pack 0.12.2 (works today) the value
-of a nested one by its innermost name (`?user[password]=`, `user%5Bpassword%5D=`), and from pack 0.12.3 (works today) more names,
-such as `passwd`, `password_confirmation`, `session_token` and `secret_key`. Colour,
+of a nested one by its innermost name (`?user[password]=`, `user%5Bpassword%5D=`), and from
+pack 0.12.3 (works today) more names, such as `passwd`, `password_confirmation`,
+`session_token`, `secret_key` and `x-goog-credential`. Colour,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 

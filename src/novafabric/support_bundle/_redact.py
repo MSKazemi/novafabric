@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import unquote
 
 from novafabric._percent_names import decode_parameter_names
 from novafabric.capture._url_params import NESTED_CREDENTIAL_PARAMS, innermost_name
@@ -51,7 +52,8 @@ from novafabric.capture._url_params import NESTED_CREDENTIAL_PARAMS, innermost_n
 #: is a secret one (``?user[password]=``).
 #: v15 takes the URL-query names from the list a capsule is masked by, which adds
 #: ``client_assertion``, and masks the value of each up to the next parameter, not
-#: only to a ``,``.
+#: only to a ``,``. It reads a parameter after ``#`` and a JSON-escaped ``&``
+#: (``\u0026``) too, and a nested one with percent-encoded brackets wherever it stands.
 REDACTION_RULESET_VERSION = "v15"
 
 #: Placeholder written in place of any redacted value.
@@ -135,26 +137,35 @@ _HEADER_SECRET_RE = re.compile(
 #: Azure SAS (``sig``) and the generic ``signature``/``token``/``access_token``;
 #: v6 adds ``ticket`` (``nova serve``'s single-use download ticket); from v15 every
 #: name of the capsule scanner's list. ``key`` is not here: the key rule above has it.
-#: Only after ``?``, ``&`` or ``;``, so prose like "sig=" in a sentence is kept;
-#: the value runs to the next ``&``, ``#``, space or quote, so the other
+#: Only after ``?``, ``&``, ``;``, ``#`` or ``\u0026``, so prose like "sig=" in a
+#: sentence is kept; the value runs to the next ``&``, ``#``, space or quote, so the other
 #: parameters stay readable. ``code`` (v12) counts from 16 characters only: shorter
 #: ones are status, country or error codes.
-_QUERY_SECRET_NAMES = (
-    "x-goog-credential|ticket|" + "|".join(re.escape(name) for name in NESTED_CREDENTIAL_PARAMS)
-)
+_QUERY_SECRET_NAMES = "ticket|" + "|".join(re.escape(name) for name in NESTED_CREDENTIAL_PARAMS)
+_PARAM_START = r"(?:[?&;#]|\\u0026)"
 _QUERY_SECRET_RE = re.compile(
-    r"([?&;](?:"
+    rf"({_PARAM_START}(?:"
     + _QUERY_SECRET_NAMES
-    + r"""|code(?==[^&#\s"']{16}))=)[^&#\s"']+""",
+    + r"""|code(?==(?:[^&#\s"'\\]|\\(?!u0026)){16}))=)[^&#\s"']+""",
     re.IGNORECASE,
 )
 _QUERY_SECRET_NAME_RE = re.compile(_QUERY_SECRET_NAMES + "|code", re.IGNORECASE)
 
 #: Ruleset v14 — a nested query parameter (``user[password]=``, ``token[]=``), which
 #: the rules above miss because ``]`` stands between the name and its ``=``. The run is
-#: possessive and cannot hold the ``?``, ``&`` or ``;`` it starts after, so the scan is
-#: linear.
-_NESTED_PARAM_RE = re.compile(r"""([?&;]([^?&;=#\s"']*+)(?<=\])=)[^&#\s"']+""")
+#: possessive and cannot hold a separator it starts after, so the scan is linear.
+_NESTED_PARAM_RE = re.compile(
+    _PARAM_START + r"""((?:[^?&;=#\s"'\\]++|\\(?!u0026))*+)(?<=\])="""
+)
+#: Ruleset v15 — the innermost part of a nested name with percent-encoded brackets, up to
+#: its ``=``: it can only be a query or a form body, so no separator is asked for and the
+#: first parameter of a body is read too. ``x[token]=`` without one may be code. A part
+#: that is an index starts no match, or a run of them would be read once per index.
+_ENCODED_NESTED_RE = re.compile(
+    r"""(%5[Bb](?![0-9]*+%5[Dd])(?:[^%?&;=#\s"'\\\[\]]|%(?!5[BbDd]))*+%5[Dd]"""
+    r"""(?:%5[Bb][0-9]*+%5[Dd])*+)="""
+)
+_NESTED_VALUE_RE = re.compile(r"""(?:[^&#\s"'\\]|\\(?!u0026))++""")
 
 #: Ruleset v5 — the password of ``curl -u user:password`` (also ``--user``,
 #: ``--proxy-user``, ``--user=``). The user name stays; ``-u user`` without a
@@ -326,6 +337,23 @@ def _nested_name_is_secret(name: str) -> bool:
     )
 
 
+def _mask_nested(line: str, pattern: re.Pattern[str]) -> str:
+    """*line* with the value after each secret nested name *pattern* finds replaced.
+
+    A value under another name is not skipped: it may hold a URL with a secret of its own.
+    """
+    pieces: list[str] = []
+    done = 0
+    for match in pattern.finditer(line):
+        if match.start() < done or not _nested_name_is_secret(unquote(match[1])):
+            continue
+        value = _NESTED_VALUE_RE.match(line, match.end())
+        if value is not None:
+            pieces += (line[done : match.end()], REDACTED)
+            done = value.end()
+    return "".join(pieces) + line[done:]
+
+
 def _names_a_secret(name: str) -> bool:
     """Whether a rule here goes by *name*; never a name that would break the line."""
     return name.isprintable() and bool(
@@ -403,10 +431,8 @@ def redact_line(line: str) -> str:
     line = _BEARER_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _BASIC_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _QUERY_SECRET_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
-    line = _NESTED_PARAM_RE.sub(
-        lambda m: f"{m.group(1)}{REDACTED}" if _nested_name_is_secret(m.group(2)) else m.group(0),
-        line,
-    )
+    line = _mask_nested(line, _NESTED_PARAM_RE)
+    line = _mask_nested(line, _ENCODED_NESTED_RE)
     line = _CLI_USER_PASSWORD_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _FLAG_VALUE_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
     line = _LINE_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", line)

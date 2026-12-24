@@ -11504,7 +11504,9 @@ nested parameter whose innermost name is a secret one, with its brackets escaped
 (`?user[password]=`, `?user%5Bpassword%5D=`, `?token[]=`).
 From `v15` (works today) the URL query parameters include every name on the
 [capsule scanner's list](faq.md#what-does-the-secret-scan-not-catch), which adds `client_assertion`;
-`code` still counts from 16 characters only.
+`code` still counts from 16 characters only. They are also read after `#` and a JSON-escaped `&`
+(`\u0026`), and a nested name with percent-encoded brackets also as the first parameter of a form
+body (`user%5Bpassword%5D=`).
 Only regular `*.log` files are read; a symbolic link is skipped. Every
 archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v1`) replaces your home directory with `~`;
 the name after any home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped

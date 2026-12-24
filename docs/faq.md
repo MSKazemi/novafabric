@@ -310,8 +310,9 @@ shape (works today). The names, in any letter case, are `key`, `api_key`, `apike
 `secret`, from pack 0.12.3 `session_token`, `client_assertion`, `passwd`, `pwd`,
 `passphrase`, `password_confirmation`, `confirm_password`, `current_password`,
 `new_password`, `old_password`, `private_key` and `secret_key`, then `sig`, `signature`,
-`x-amz-credential`, `x-amz-security-token`, `x-amz-signature`, `x-goog-signature`, and `code` when its value is 16 characters or more (a shorter `code` is
-usually a status or country code, and is kept). A name is also read after an HTML or XML
+`x-amz-credential`, `x-amz-security-token`, `x-amz-signature`, `x-goog-signature`, from pack
+0.12.3 `x-goog-credential`, and `code` when its value is 16 characters or more (a shorter `code`
+is usually a status or country code, and is kept). A name is also read after an HTML or XML
 `&amp;` separator. A nested parameter counts by its innermost name (works today):
 `user[password]`, `auth[token]` and `token[]` are masked, `token_filter[status]` is kept. A
 nested `key` or `code` (`filter[key]`) is kept too, as it usually holds a plain name.

@@ -41,7 +41,7 @@ RUN_ID = "01HXTEST000000000000000000"
 BODY = b'{"model":"m","messages":[]}'
 
 
-#: Values under parameter names no mask lists, and one it does.
+#: Values a scan may not name: a server-chosen query is dropped whole.
 _UNLISTED = ("one-time" + "-ticket-value", "scoped" + "-credential-value")
 _SENT_QUERY = (
     f"?ticket={_UNLISTED[0]}&x-goog-credential={_UNLISTED[1]}&sig=abc#state={_UNLISTED[0]}"
