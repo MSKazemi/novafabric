@@ -421,6 +421,6 @@ def check_receipt(receipt: Receipt, capsule_root: str) -> str:
         if not capsule.is_relative_to(root) or capsule.name != receipt.capsule_run_id:
             return UNAVAILABLE
         actual = capsule_digest(capsule)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):  # RuntimeError: a loop of links, Python 3.12
         return UNAVAILABLE
     return VERIFIED if actual == receipt.capsule_digest else MISMATCH

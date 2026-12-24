@@ -26,6 +26,14 @@ SLEEPER = (
     "open(p + '.new', 'w').write(str(os.getpid())); os.replace(p + '.new', p);"
     "time.sleep(600)"
 )
+# Both leave what they got outside the capsule: the first as it is, the second as digests.
+ECHO = "import json, sys; open(sys.argv[1], 'w').write(json.dumps(sys.argv[2:]))"
+TOKEN_USER = (
+    "import hashlib, json, os, sys; got = sys.argv[2:];"
+    "open(sys.argv[1], 'w').write(json.dumps("
+    "[hashlib.sha256(a.encode()).hexdigest() for a in got]));"
+    "print(got[0], got[3], os.environ['AIRFLOW_CONN_NOVA_LIVE'])"
+)
 
 STORES: dict[str, Any] = {
     "capsule_root": str(ROOT / "capsules"), "receipt_root": str(ROOT / "receipts"),
@@ -79,6 +87,20 @@ with DAG("nova_live_interrupt", schedule=None, catchup=False):
             task_id=name, command=[PYTHON, "-c", SLEEPER, str(ROOT / f"{name}.pid")],
             execution_timeout=limit, **CAPTURE,
         )
+
+with DAG("nova_live_security", schedule=None, catchup=False, params={"text": "default"}):
+    NovaCaptureOperator(
+        task_id="hostile", command=[PYTHON, "-c", ECHO, str(ROOT / "hostile.json")],
+        arguments=["{{ dag_run.conf['text'] }}", "{{ params.text }}", "{{ run_id }}",
+                   "{{ dag_run.conf['option'] }}"],
+        **CAPTURE,
+    )
+    NovaCaptureOperator(
+        task_id="tokens", command=[PYTHON, "-c", TOKEN_USER, str(ROOT / "tokens.json")],
+        arguments=["{{ dag_run.conf['token'] }}", "--password", "{{ conn.nova_live.password }}",
+                   "{{ dag_run.conf | tojson }}"],
+        **CAPTURE,
+    )
 
 # The same task in a run started by hand and in the runs of a backfill.
 with DAG("nova_live_daily", schedule="@daily", start_date=datetime(2026, 1, 1, tzinfo=UTC),

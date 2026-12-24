@@ -77,8 +77,11 @@ def _inside(capsule_dir: str, capsule_root: str) -> tuple[Path, Path]:
     """Both paths resolved; the capsule must exist below the root."""
     if not capsule_dir or not capsule_root:
         raise ValueError("no capsule or no capsule root")
-    root = Path(capsule_root).resolve(strict=True)
-    capsule = Path(capsule_dir).resolve(strict=True)
+    try:
+        root = Path(capsule_root).resolve(strict=True)
+        capsule = Path(capsule_dir).resolve(strict=True)
+    except RuntimeError as exc:  # a loop of links, on Python 3.12
+        raise ValueError("the path is a loop of links") from exc
     if root not in capsule.parents or not capsule.is_dir():
         raise ValueError("the capsule is not a directory below the capsule root")
     return root, capsule

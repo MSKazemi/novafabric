@@ -16,6 +16,7 @@ leave the machine. Standard library only.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import secrets
@@ -47,6 +48,8 @@ CONSTRAINTS = (
 )
 # Made up, and in two pieces so that no secret scanner reports this file.
 FAKE_TOKEN = "sk-" + "ant-" + "A1b2C3d4" * 5
+CONF_TOKEN = "glpat-" + "aB3dE5gH7jK9mN1pQ2rS"
+CONNECTION_PASSWORD = "Pw" + "9xK2mQ7vL4"
 SECRET_RUN_ID = "rerun-" + "ghp" + "_" + "a1B2" * 9
 ENVIRONMENTS = ("nova-venv", "airflow-venv", "mlflow-venv")
 START_TIMEOUT_S = 240
@@ -133,6 +136,7 @@ class Live:
             "NOVA_DEMO_NOVA": self.nova,
             "NOVA_DEMO_CAPSULE_ROOT": str(self.root / "demo-capsules"),
             "DEMO_FAKE_TOKEN": FAKE_TOKEN,
+            "AIRFLOW_CONN_NOVA_LIVE": f"postgres://demo:{CONNECTION_PASSWORD}@127.0.0.1:9/x",
             "MLFLOW_DISABLE_TELEMETRY": "true",
             "MLFLOW_DISABLE_AGENT_HINT": "1",
         })
@@ -179,7 +183,7 @@ class Live:
             stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
         )
         wanted = ("nova_live_operators", "nova_live_interrupt", "nova_live_gate",
-                  "nova_live_daily", "novafabric_synthetic_agent")
+                  "nova_live_daily", "nova_live_security", "novafabric_synthetic_agent")
 
         def ready() -> bool:
             assert self.server is not None
@@ -281,9 +285,9 @@ class Live:
         actual = {task: states.get((task, -1), ("absent", 0))[0] for task in wanted}
         expect(actual, wanted, f"task states of {name}")
 
-    def reference(self, task_id: str) -> dict[str, Any]:
+    def reference(self, task_id: str, name: str = "operators") -> dict[str, Any]:
         value = self.call(
-            "GET", f"{self.runs['operators']}/taskInstances/{task_id}"
+            "GET", f"{self.runs[name]}/taskInstances/{task_id}"
             "/xcomEntries/nova_evidence")["value"]
         decoded = json.loads(value) if isinstance(value, str) else value
         assert isinstance(decoded, dict)
@@ -482,6 +486,48 @@ def _(live: Live) -> None:
         raise AssertionError("no agent printed the token, so this checks nothing")
     leaks = [str(p) for p in files if FAKE_TOKEN.encode() in p.read_bytes()]
     expect(leaks, [], "files with the token")
+
+
+@check("hostile-values", "conf, params and a run id with shell text or a dash stay one argument")
+def _(live: Live) -> None:
+    marker = live.root / "hostile-ran"
+    text = (f"--output-dir=/nowhere; touch {marker} $(touch {marker}) `touch {marker}`"
+            f"\ntouch {marker}\n{{{{ 7 * 7 }}}} '\"")
+    live.trigger("security", "nova_live_security", "--help",
+                 {"text": text, "option": "--", "token": CONF_TOKEN})
+    _until(lambda: live.call("GET", live.runs["security"])["state"] in ("success", "failed"),
+           RUN_TIMEOUT_S, "the end of the security run")
+    live.expect_states("security", {"hostile": "success"})
+    received = json.loads((live.root / "hostile.json").read_text(encoding="utf-8"))
+    expect(received, [text, text, "--help", "--"], "arguments of the command")
+    expect(marker.exists(), False, "a shell ran one of the values")
+    expect(live.nova_ok("validate", str(live.capsule_of("security", "hostile"))), True,
+           "nova validate")
+
+
+@check("token-routes", "tokens from conf and a connection reach the command and no evidence")
+def _(live: Live) -> None:
+    live.expect_states("security", {"tokens": "success"})
+    received = json.loads((live.root / "tokens.json").read_text(encoding="utf-8"))
+    expect((len(received), received[0], received[2]),
+           (4, *(hashlib.sha256(t.encode()).hexdigest()
+                 for t in (CONF_TOKEN, CONNECTION_PASSWORD))), "what the command got")
+    capsule = live.capsule_of("security", "tokens")
+    if "[REDACTED" not in (capsule / "outputs" / "stdout.txt").read_text(encoding="utf-8"):
+        raise AssertionError("the command printed no token, so this checks nothing")
+    dag_id, run_id = live.ids("security")
+    (row,) = lineage.correlate(
+        str(live.root / "receipts"), str(live.root / "capsules"), dag_id=dag_id,
+        dag_run_id=run_id, task_id="tokens", map_index=-1, nova=live.nova).rows
+    expect(row.state, lineage.MATCHED, "lineage")
+    texts = {"events": json.dumps(row.events),
+             "xcom": json.dumps(live.reference("tokens", "security"))}
+    for folder in (live.root, live.work / "airflow-home" / "logs"):
+        texts |= {str(p): p.read_bytes().decode("utf-8", "replace")
+                  for p in folder.rglob("*") if p.is_file()}
+    leaks = sorted(where for where, text in texts.items()
+                   if CONF_TOKEN in text or CONNECTION_PASSWORD in text)
+    expect(leaks, [], "places with a token")
 
 
 # -- checks: interruption ------------------------------------------------------
