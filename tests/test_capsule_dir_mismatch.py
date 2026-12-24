@@ -133,7 +133,8 @@ class _CountingScandir:
 
     class _Entry:
         def __init__(self, n: int) -> None:
-            self.path = f"/nonexistent/entry-{n}"
+            self.name = f"entry-{n}"
+            self.path = f"/nonexistent/{self.name}"
 
         def is_dir(self, *, follow_symlinks: bool = True) -> bool:
             return False
