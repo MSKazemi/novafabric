@@ -15,7 +15,7 @@ the generated tables, 15 in the hand-maintained
 `nova serve` can mount across its flags. Some are conditional: `GET /` exists only when no dashboard
 is mounted; `--topology` adds `/api/topology/*`, `/topology/*`, `GET /metrics/stream` and
 `WS /topology/stream`; `--topology` or `--tv5` adds `/api/tv5/*`. The authorization table
-classifies all 231 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-tenant `nova server` API is specified separately in `api/openapi.yaml`.
+classifies all 231 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-user `nova server` API is specified separately in `api/openapi.yaml`.
 
 ## Authorization (ADR-0228, experimental)
 
@@ -465,7 +465,8 @@ the read path, whether it is `aware`, `agnostic`, or `unsafe`, plus a `blocking`
 unsafe today — the runs index, the knowledge graph, and the lineage store — so **multi-tenant
 mode is refused at startup** (`NOVAFABRIC_SERVE_TENANCY=multi` makes `nova serve` exit 2 rather
 than serve cross-tenant reads). Every endpoint below therefore answers for a single tenant.
-For multi-tenant deployments use `nova server` (`api/openapi.yaml`).
+`nova server` (`api/openapi.yaml`) is multi-user, but it is single-tenant today too
+([server admin guide §4](ops/server-admin-guide.md#4-tenancy-and-isolation)).
 
 A route absent from the table is **denied to everyone**, including the server token and callers
 that send no credential at all — a CI guard fails on the first unclassified route, so this should
@@ -1476,7 +1477,7 @@ document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
 
 - This document covers the **local, experimental** `nova serve --experimental` HTTP surface —
   a read-first (Layer A) dashboard over capsules on your own machine. The separate
-  multi-tenant `nova server` API is specified in `api/openapi.yaml`.
+  multi-user `nova server` API is specified in `api/openapi.yaml`.
 - **`api/openapi.yaml` is a hand-curated spec, not a generated one — but is now essentially
   complete.** As of this pass it documents 76 operations, matching all 76 always-mounted
   `nova server` routes (the resource routers under `/v0` plus the `/scim/v2/*` surface;

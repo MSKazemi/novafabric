@@ -252,6 +252,14 @@ made through the same process.
 
 **Status: experimental** (Postgres backend only).
 
+**`nova server` does not fill these tables today.** `POST /v0/capsules` registers a
+run only when the caller carries a tenant, and no credential the server accepts
+(local token, API key, offline token, OIDC token) carries one, so an upload adds no
+row. Row-level security protects rows written through the metadata store; it does
+not limit which capsules a REST caller can list or read. Run `nova server` for a
+single tenant. Where the server should take the tenant from is not decided
+([ADR-0271](../decisions.md), proposed).
+
 With the Postgres metadata store, tenant isolation is enforced **in the
 database**, not in application code: `FORCE ROW LEVEL SECURITY` with a
 `tenant_isolation` policy on `runs`, `capsules`, `signatures`, and
@@ -355,6 +363,8 @@ specified in the maintainers' internal design notes and is not published.
 
 **Ingest indexing failures (experimental):** after a capsule ZIP has been
 published, metadata registration and the runs-cache update are best-effort.
+Metadata registration is skipped for every credential the server accepts today
+([§4](#4-tenancy-and-isolation)).
 Failure does **not** roll back a valid upload. Server logs now emit
 `capsule_metadata_index_failed` or `capsule_runs_cache_index_failed` with the
 run ID and exception *type* (never exception text, tokens or SQL). A

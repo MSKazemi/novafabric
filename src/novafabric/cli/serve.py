@@ -297,8 +297,8 @@ def serve_cmd(
     (NOVAFABRIC_SERVE_TENANCY=multi) is refused while the runs index, the
     knowledge graph or the lineage store cannot answer a tenant-scoped
     question -- serving them would return one tenant's evidence to another.
-    Use `nova server` for multi-tenant deployments. `GET /api/doctor` reports
-    the posture of every store.
+    `nova server` is single-tenant today too: run a separate deployment for
+    each tenant. `GET /api/doctor` reports the posture of every store.
 
     Scope: run-time (long-running server process).
 
