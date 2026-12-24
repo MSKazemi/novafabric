@@ -18,4 +18,10 @@ section: Fixed
   longer as "no config" when the log is looked up.
 - **An unknown top-level key in `novaseal.yaml`, such as `merkel_db`, is named in a warning on
   stderr** when the log is looked up, and by `nova doctor --troubleshoot`, which called the file OK
-  (works today). The lookup still ignores the key and does not refuse; captures stay unsealed.
+  (works today). The lookup still ignores the key; captures stay unsealed. When `merkle_db` is not
+  set, `nova verify` and `nova assure` say that a removed seal was not checked.
+- **Exports refuse every capsule without a seal while the NovaSeal configuration does not load**
+  (works today), with reason `seal_config_unusable`: an unknown key, a missing key file or any other
+  error. With a misspelt `merkle_db`, a capsule whose seal had been removed could be exported.
+  **What may change for you:** on such a host capsules that were never sealed are refused too, because
+  nothing tells the two apart. Correct `novaseal.yaml` first. Hosts without one are not affected.

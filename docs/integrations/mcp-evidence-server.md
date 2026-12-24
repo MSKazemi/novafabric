@@ -277,7 +277,7 @@ not copied from that file, and from the same read whose signature was checked.
 | `signed` | the signature over this manifest verifies | given |
 | `not_sealed` | the capsule has no seal | `null` |
 | `seal_removed` | no seal, and no record explains its absence | `null` |
-| `removal_not_checked` | no seal, and the NovaSeal log configured on this host, which could show that one was removed, was not read: it is in Postgres, or it cannot be opened or read, or the `novaseal.yaml` that names it cannot be used, or one of its entries cannot be, or `capsule.yaml` names no run to look for | `null` |
+| `removal_not_checked` | no seal, and the NovaSeal log configured on this host, which could show that one was removed, was not read: it is in Postgres, or it cannot be opened or read, or the `novaseal.yaml` that names it cannot be used or may misspell `merkle_db`, or one of its entries cannot be, or `capsule.yaml` names no run to look for | `null` |
 | `seal_invalid` | there is a `.seal`, but no signed manifest whose signature verifies | `null` |
 | `changed_during_check` | the seal was replaced while it was being checked; `valid` is `false`, so check again | `null` |
 

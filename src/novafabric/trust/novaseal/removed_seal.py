@@ -243,12 +243,24 @@ def removed_seal_not_checked(
     For a capsule with no ``.seal/`` and no finding: a caller that then says "not sealed"
     says this too. :data:`LOG_NOT_CHECKED` for a log in Postgres; :data:`LOG_NOT_READ` for
     one that cannot be read, or that has an entry that cannot be: that entry may be this
-    run's; :data:`CONFIG_NOT_USABLE` when the log's place is unknown; :data:`RUN_NOT_NAMED`
-    when the capsule names no run to look for. None when the capsule itself explains the
+    run's; :data:`CONFIG_NOT_USABLE` when the log's place is unknown, also because
+    ``merkle_db`` may be misspelt; :data:`RUN_NOT_NAMED` when the capsule names no run to
+    look for. None when the capsule itself explains the
     removal, or there is no log. *shared* is the one given to
     :func:`removed_seal_finding_here`.
     """
-    return _look_in_log(capsule_dir, shared)[1]
+    from novafabric.trust.novaseal.config import (  # noqa: PLC0415
+        SealConfigError,
+        log_place_is_a_guess,
+    )
+
+    finding, reason = _look_in_log(capsule_dir, shared)
+    if finding is not None or reason is not None or _explained(capsule_dir):
+        return reason
+    try:
+        return CONFIG_NOT_USABLE if log_place_is_a_guess() else None
+    except SealConfigError:  # the file changed since the log was looked up
+        return CONFIG_NOT_USABLE
 
 
 def removed_seal_finding_here(
@@ -271,7 +283,7 @@ def removed_seal_log_not_read(capsule_dir: Path, shared: ConfiguredLog | None = 
     For a capsule with no ``.seal/`` and no finding. Not a finding: it says only what was not
     checked.
     """
-    return _look_in_log(capsule_dir, shared)[1] is not None
+    return removed_seal_not_checked(capsule_dir, shared) is not None
 
 
 def _look_in_log(

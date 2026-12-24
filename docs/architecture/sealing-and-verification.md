@@ -290,14 +290,15 @@ is reported the same way, because nothing tells whether it was sealed.
 user.** `nova verify` (also in `--json`, as
 `removed_seal_not_checked`), `nova assure`, `nova forensics timeline` and
 `POST /api/runs/{run_id}/verify` then say that the log was not checked and that a removed seal
-cannot be ruled out. They say so too when the log cannot be opened or read, when
-`novaseal.yaml` is there and cannot be used or `NOVAFABRIC_SEAL_CONFIG` names a missing file (the
-log's place is then unknown), when the log holds an entry that cannot be read and none for this run (the damaged entry may be this run's), and when `capsule.yaml`
-is missing or has no `run_id` while the log names any run. It is not a finding: the verdict and the
-exit code stay those of a capsule without a seal. Where there is no log file, nothing is said. The
+cannot be ruled out. They say so too when the log cannot be opened or read, when its place is
+unknown (`novaseal.yaml` is there and cannot be used, `NOVAFABRIC_SEAL_CONFIG` names a missing file,
+or the file has an unknown key and no `merkle_db`, which may be misspelt), when the log holds an entry
+that cannot be read and none for this run (the damaged entry may be this run's), and when
+`capsule.yaml` is missing or has no `run_id` while the log names any run. It is not a finding: the verdict and the
+exit code stay those of a capsule without a seal. Where the log's place is known and no file is there, nothing is said. The
 [MCP evidence server](../integrations/mcp-evidence-server.md#the-digest-to-quote) answers with the
-status `removal_not_checked` in the same cases. An export refuses in these two config cases
-(`seal_config_unusable`). In the other cases exports do not say it, and regulatory reports and the
+status `removal_not_checked` in the same cases. An export refuses every capsule without a seal
+when the NovaSeal config does not load, for these or any other reason (`seal_config_unusable`). In the other cases exports do not say it, and regulatory reports and the
 trust radar never do: there such a capsule reads as not sealed.
 
 A seal **renamed** away (a `.seal.unsealed-*` directory that no unseal record names, or a record
