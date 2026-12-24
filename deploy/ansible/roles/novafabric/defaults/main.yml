@@ -83,9 +83,10 @@ novafabric_proxy_tls_key_path: ""     # private key (PEM) on the target: root, 0
 # Strict-Transport-Security (one year, this host name only). Off: browsers remember it, so
 # turn it on only once clients trust your certificate. The role does not judge that.
 novafabric_proxy_hsts_enabled: false
-# nginx refuses larger request bodies. 256m is the server's default capsule upload bound
-# (ingest.max_upload_bytes); raise both together.
-novafabric_proxy_max_body_size: 256m
+# nginx refuses larger request bodies with an HTML page. The server's own bound is 256 MiB
+# (ingest.max_upload_bytes); 257m lets it answer an upload just over that with its JSON
+# error. Raise both together.
+novafabric_proxy_max_body_size: 257m
 # Written and removed by this role only: do not put a hand-written site at this path.
 novafabric_proxy_conf_path: "/etc/nginx/conf.d/{{ novafabric_service_name }}-ansible.conf"
 # How the role tells an nginx it installed (stopped again with the proxy) from yours.

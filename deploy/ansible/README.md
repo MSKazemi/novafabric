@@ -188,8 +188,10 @@ and set `novafabric_pip_find_links` to it. The role then installs with
 ## TLS reverse proxy (opt-in)
 
 **Status: experimental.** Off by default; without it the server listens on loopback only.
-The role's tests render the site and evaluate its input checks, but the site has not yet
-been loaded by a real nginx: try it on a test host first.
+On 2026-12-24 the rendered site passed [a check by hand](#checking-the-proxy-site) in one real
+nginx (the official 1.30 container image) in front of one `nova server` on SQLite. The play
+itself has not been run with the proxy on, nor with a distribution's nginx package: try it on
+a test host first.
 
 Put the certificate chain and key on the target, then:
 
@@ -222,6 +224,15 @@ it is exposed. The role therefore refuses to enable the proxy with `insecure_no_
 other than `127.0.0.1`. Those checks cover `server.yaml`; do not set the matching
 `NOVAFABRIC_SERVER_*` variables on the unit by hand.
 
+Plain HTTP on the proxy port is refused by nginx (`400`). An upload over the server's limit of
+256 MiB gets the server's `413 payload_too_large`; past `novafabric_proxy_max_body_size` (257m)
+nginx answers `413` itself, with an HTML page.
+
+Requests are logged to `/var/log/nginx/access.log` with the path only: no query string, no
+Referer and no `Authorization` header, because a client may put a token there by mistake. The
+nginx **error** log cannot be limited this way: when a request fails in nginx, its line holds
+the whole request line, query string included. Send tokens in the `Authorization` header only.
+
 Not handled by the role:
 
 - **Certificates.** It never requests or renews one. After replacing the files, run
@@ -235,6 +246,22 @@ role's site. If the role installed nginx (it records that in
 `/etc/nginx/novafabric-installed-nginx`), it also stops and disables it, so nothing is left
 listening; delete that file first if you have since added your own sites. An nginx that was
 there before the role is only reloaded. nginx stays installed either way.
+
+### Checking the proxy site
+
+`ci/proxy_check.py` (**experimental**, started by hand, Linux) renders the role's site with its
+defaults, makes a throwaway certificate, and runs a pinned nginx container in front of a real
+`nova server`. From the repository root, with Docker and `openssl`:
+
+```bash
+uv run python deploy/ansible/ci/proxy_check.py
+```
+
+It checks `nginx -t`, TLS versions, health, uploads at and above the limit, replay event
+streams, redirects, that a client cannot choose its own address for rate limits, the audit
+actor, plain HTTP, that the server port answers on loopback only, and that no token is in the
+access log. It needs about 1.5 GB of free disk for a short time and removes what it started.
+`NGINX_IMAGE` selects another image. It does not run the playbook.
 
 ## Backups
 
