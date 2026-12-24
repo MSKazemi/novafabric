@@ -12,10 +12,9 @@ once you are capturing, replaying, diffing, and auditing real runs.
   [Run Capsule](concepts.md) — with no changes to your application code.
 - How to **inspect and validate** a capsule, and how to gate CI on capsule
   integrity and on the secret scanner's findings.
-- How to **replay** a captured run, and how to run the checks that execute nothing
-  (`forensic`, `semantic`, `exact`, `mocked`, and the experimental
-  `intervention`) and **diff** two runs
-  structurally as a regression gate.
+- How to **replay** a captured run (`mocked`, and the experimental `intervention`), how to
+  run the checks that execute nothing (`forensic`, `semantic`, `exact`), and how to
+  **diff** two runs structurally as a regression gate.
 - How to query the **lineage graph** — provenance, blast-radius, replay-chain,
   time-travel — and emit OpenLineage events to a data catalog.
 - How to use the **trust layer** — redaction and signed Evidence Bundles an
@@ -1470,8 +1469,8 @@ nova diff --significance --baseline base/ --candidate cand/ --metric task_pass
 change, replay it in `mocked` mode (which fails closed if the new code makes a
 model or MCP call the recording does not hold), then capture the changed run and
 diff that capture against the baseline under `--assert-no-regressions`. A
-`mocked` replay writes a report, not a capsule, so it is not itself a diff
-input; an `intervention` replay's counterfactual capsule is.
+`mocked` or `intervention` replay also writes a capsule next to its report, so you can
+diff that against the original too.
 
 ---
 
