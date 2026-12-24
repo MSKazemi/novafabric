@@ -180,9 +180,9 @@ Langfuse prompt movie-critic, version 3 (stated by the source, not checked)
   attributes, or a `generation` or `embedding` of the Langfuse SDK. On any other span the prompt is
   not kept.
 - From the SDK's own spans the import takes the type (`generation`, `embedding` or `tool`), the
-  model, the input and output token counts and the outcome. Input and output are withheld like any
-  message content. Model parameters, cost and other usage counts are not imported, and spans that
-  only group calls are skipped.
+  model, the input and output token counts (numbers only) and the outcome. Input and output are
+  withheld like any message content. Model parameters, cost and other usage counts are not
+  imported, and spans that only group calls are skipped.
 - A run captured with `nova capture` does not get it: capture does not read Langfuse's objects.
 - A name over 256 characters is withheld like message content. A credential in the name is
   redacted by the [usual scan](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental).
@@ -210,6 +210,14 @@ curl --fail --user "$LANGFUSE_PUBLIC_KEY:$LANGFUSE_SECRET_KEY" --output scores.j
 is reported as `no_target`. A page holds at most 100 scores; if `more_pages` is true, ask for the
 next one with `&cursor=` and the `meta.cursor` of this one, and import each file.
 
+**Say which project the file is from.** A run that you exported to two Langfuse projects has the
+same trace id in both, and score ids are unique within one project only. With
+`project_id="..."`, `read_langfuse_scores` does not map a record of another project
+(`other_project`) or one that names none (`project_not_stated`). Without it, a file that names more
+than one project is refused, and `result.project_id` is the project the file names. The project is
+not kept in the score log: if you import the files of two projects into one capsule in turn, a score
+id they share is `already_imported` or a `conflict`.
+
 A Langfuse score does not say which NovaFabric span or capsule it is about, or which evaluator
 and eval card produced it. You supply those; nothing is guessed:
 
@@ -223,6 +231,7 @@ from novafabric.interop.langfuse_scores import (
 
 result = read_langfuse_scores(
     "scores.json",
+    project_id="your-langfuse-project-id",
     # ("observation" or "trace", Langfuse id) -> digest of your span or capsule
     subjects={("observation", "obs-1"): "sha256:" + "a" * 64},
     # (score name, Langfuse source) -> who scored it
@@ -266,6 +275,10 @@ apart by subject.
 - Comments, metadata, author ids, `TEXT` scores and corrections are not kept. `not_carried`
   lists the names of dropped fields, not their content.
 - Session and dataset-run (experiment) scores are not mapped.
+- A score id that the [secret rules](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental)
+  take for a key is not kept: the reason is `id_looks_like_a_secret`, and only `index` says which
+  record it is. The ids Langfuse makes pass; an id of your own with 64 hexadecimal digits, or 40
+  random letters and digits, does not.
 - `more_pages` is true when the file is an API page that says more pages exist.
 - The file is limited to 8 MiB and 10,000 records.
 - The `score_id` depends only on the subject and the Langfuse score id, and `external_ref` is
