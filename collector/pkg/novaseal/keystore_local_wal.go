@@ -21,8 +21,9 @@ import (
 // generates an Ed25519 keypair on first use and persists it to a local PEM
 // file.  It is NOT suitable for production use.
 //
-// By default the key is stored under ~/.novafabric/dev-keys/<keyID>.pem with
-// file mode 0400. Supply DevKeysDir in [LocalWALConfig] to override this
+// By default the key is stored in ~/.novafabric/dev-keys/dev-key.pem with file
+// mode 0400; its key ID is in the PEM header. Earlier versions named the file
+// <keyID>.pem, and such a file is still used. Supply DevKeysDir in [LocalWALConfig] to override this
 // location (useful in tests).
 //
 // LocalWALKeystore implements the same surface as [Keystore] so that
@@ -60,7 +61,7 @@ func NewLocalWALKeystore(cfg LocalWALConfig) *LocalWALKeystore {
 // GetActiveSigner returns a [Signer] backed by the local dev key.
 //
 // On first call it generates a new Ed25519 keypair, writes the private key
-// to DevKeysDir/<uuid>.pem (mode 0400), and caches the signer. Subsequent
+// to DevKeysDir/dev-key.pem (mode 0400), and caches the signer. Subsequent
 // calls return the same signer without re-reading the file.
 //
 // Returns an error if NOVAFABRIC_ENV is set to "production", in any letter case and with
@@ -164,8 +165,15 @@ func (lw *LocalWALKeystore) loadExisting(dir string) (*Ed25519Signer, string, er
 	return loadPEMSigner(pemFiles[0])
 }
 
+// devKeyFile is the name of a generated key file. It is the same for every
+// process, so that only one of several that start together can create it. Under a
+// name with the key ID in it each created its own, and every later start then
+// failed because the directory held more than one key.
+const devKeyFile = "dev-key.pem"
+
 // generateAndPersist generates a new Ed25519 keypair, persists it, and
-// returns the signer. Must be called with lw.mu held.
+// returns the signer. If another process created the key file first, that key is
+// loaded instead. Must be called with lw.mu held.
 func (lw *LocalWALKeystore) generateAndPersist(dir string) (*Ed25519Signer, error) {
 	keyID := uuid.New().String()
 
@@ -174,8 +182,16 @@ func (lw *LocalWALKeystore) generateAndPersist(dir string) (*Ed25519Signer, erro
 		return nil, err
 	}
 
-	pemPath := filepath.Join(dir, keyID+".pem")
-	if err := writePEM(pemPath, keyID, priv); err != nil {
+	pemPath := filepath.Join(dir, devKeyFile)
+	if err := writePEM(pemPath, keyID, priv); errors.Is(err, os.ErrExist) {
+		signer, existingID, err := loadPEMSigner(pemPath)
+		if err != nil {
+			return nil, err
+		}
+		lw.signer = signer
+		lw.keyID = existingID
+		return signer, nil
+	} else if err != nil {
 		return nil, err
 	}
 

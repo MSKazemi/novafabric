@@ -395,8 +395,9 @@ Ordinary key IDs are printed unchanged.
 `--local-wal` (verifier) and `local_wal: true` (processor) use the same local key store,
 `collector/pkg/novaseal/keystore_local_wal.go`. It is meant for development only.
 
-- The key lives in `$HOME/.novafabric/dev-keys/<key-id>.pem` (directory mode 0700, file
-  mode 0400). Exactly one `*.pem` file may be there; with more than one, both tools fail.
+- The key lives in `$HOME/.novafabric/dev-keys/dev-key.pem` (directory mode 0700, file
+  mode 0400); its key ID is in the `Nova-Key-ID` PEM header. A `<key-id>.pem` from an earlier
+  version is still used. Exactly one `*.pem` file may be there; with more than one, both tools fail.
 - If the directory holds no key, **a new one is generated**. For the verifier that means
   the check runs against a fresh key and prints `INVALID`. Verify on the machine, and
   under the same `HOME`, that signed the batch.
