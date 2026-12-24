@@ -23,9 +23,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import re
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Union
 
@@ -76,15 +78,44 @@ _FULL_RECHECK_INTERVAL_S = 1.0
 _FULL_WARNING_INTERVAL_S = 60.0
 
 
+#: The RFC 3339 form of a time, the one the schema's ``date-time`` and Go's reader take.
+_RFC3339_RE = re.compile(
+    r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)", re.ASCII
+)
+
+
 def _recorded_time(value: Any) -> str | None:
-    """*value* when it is an ISO-8601 time with a zone, else ``None``."""
+    """*value* as an RFC 3339 time when it is an ISO 8601 time with a zone, else ``None``.
+
+    ISO 8601 has more forms than RFC 3339 (``20260512T090000+0000``). Python reads them,
+    but the Go reader refuses the whole event, so they are written in UTC.
+    """
     if not isinstance(value, str) or "T" not in value:
         return None
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+        if parsed.tzinfo is None:
+            return None
+        if _RFC3339_RE.fullmatch(value):
+            return value
+        return parsed.astimezone(timezone.utc).isoformat()
+    except (ValueError, OverflowError):  # Overflow: year 1 or 9999, moved to UTC
         return None
-    return value if parsed.tzinfo is not None else None
+
+
+def _finite(value: Any) -> Any:
+    """*value* with ``NaN`` and infinities as ``None``: JSON has no such numbers.
+
+    ``json.dumps`` writes them as bare words, and then no other reader can parse the
+    event; the forwarder could not even find its ``run_id``.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {key: _finite(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite(item) for item in value]
+    return value
 
 
 def _new_trace_id() -> str:
@@ -93,8 +124,8 @@ def _new_trace_id() -> str:
 
 
 def _utc_now() -> str:
-    """Return an RFC 3339 / ISO-8601 UTC timestamp (schema ``date-time``)."""
-    return time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+    """Return an RFC 3339 UTC timestamp with milliseconds, as the envelope spec says."""
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
 class SpoolSink:
@@ -274,7 +305,7 @@ class SpoolSink:
                 "cluster_id": cluster_id,
                 "tenant_id": tenant_id,
                 "started_at": started_at or _utc_now(),
-                "payload": payload,
+                "payload": _finite(payload),
                 "payload_hash": None,
             }
             data = json.dumps(envelope, separators=(",", ":")).encode()

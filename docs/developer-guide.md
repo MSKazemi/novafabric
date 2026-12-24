@@ -1425,13 +1425,24 @@ Python↔Go interop holds over the same topic):
 | `parent_run_id` / `cluster_id` / `tenant_id` / `emitter_node_id` / `payload_hash` | `novaparentrun` / `novacluster` / `novatenant` / `novaemitter` / `novapayloadhash` (omitted when null) |
 | `nova.batch.signature` / `nova.batch.signing_key_id` | `novabatchsig` / `novabatchkid` |
 | `payload` | `data` |
+| `cloudevents_extensions` | every other extension, and a producer's `subject`, `dataschema`, `datacontenttype` |
+
+Both mappers keep an extension attribute they do not know and send it again (works today). A
+`null` attribute counts as unset, and an entry in `cloudevents_extensions` never sets an attribute
+that has an envelope field. The Go writer returns `ErrInvalidExtension` for a value CloudEvents has
+no type for (a fraction, an object, an integer beyond 32 bits). In JSON, both languages also keep
+top-level envelope fields they do not know; in Go they are in `EventEnvelope.UnknownFields`. The
+inputs both languages are tested on are in
+`collector/pkg/envelope/testdata/envelope_parity_cases.json`. The TypeScript SDK is not part of
+this: it neither writes nor reads envelopes.
 
 Both readers (Python `from_cloudevents()` and Go `FromCloudEvent`) refuse a `specversion`
 other than `1.0`, and Python also one that is absent. Python reads the payload from `data` or
 from `data_base64` (what the Go writer produces; at most 4 MiB of base64 holding a JSON object)
 and refuses an event with both. Both readers refuse an event missing
 `id`, `source`, `type`, `time`, `novarunglobal` or `novarun`, and read `traceparent` only
-when it is a valid W3C version-00 value (lowercase hex ids); a malformed one is ignored. The
+when it is a valid W3C version-00 value (lowercase hex ids). Without a valid one, Python refuses
+the event, because the envelope requires `trace_id`, and Go returns an envelope with empty ids. The
 Go writer emits `traceparent` only for well-formed ids.
 
 `payload_hash` covers the payload's value (sorted keys, no whitespace), not the bytes on the wire, which
