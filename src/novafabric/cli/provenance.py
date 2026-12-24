@@ -336,7 +336,8 @@ def verify(
         typer.Option(
             "--strict",
             help="Exit 1 when any binding is not established or the capsule's seal does "
-            "not verify. Off by default: this command reports, it does not gate.",
+            "not verify or could not be checked. Off by default: this command reports, it "
+            "does not gate.",
         ),
     ] = False,
     json_out: Annotated[

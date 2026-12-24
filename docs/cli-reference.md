@@ -358,6 +358,9 @@ take a capsule, `energy attest`, `eval inter-rater`, `eval contamination-check`,
   the JSON on stdout. Commands whose exit code is a verdict do not pass such a capsule:
   `energy verify` exits `3`, `eval contamination-check` exits `4` and `provenance verify --strict`
   exits `1`.
+- **The seal could not be checked**, for example because this host's `novaseal.yaml` has a misspelt
+  key: stderr says `Finding: the seal of … could not be checked` with the problem, and that it is not
+  known whether the capsule was changed. The exit codes are those of a seal that does not verify.
 - **`.seal/` holds no signed manifest**: `capsule.yaml` is read, a warning says that no seal vouches
   for it, and the finding above follows. `nova query` and the other readers of the manifest log the
   same warning once for each capsule.
@@ -3717,7 +3720,7 @@ Key options:
 - `--write` changes nothing while a legal hold or WORM lock covers the capsule (exit `1`,
   experimental), and leaves one audit entry; see
   [Commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml)
-- `--strict` (`verify` only) — exit `1` when any binding is not established or the capsule's seal does not verify
+- `--strict` (`verify` only) — exit `1` when any binding is not established or the capsule's seal does not verify or could not be checked
 - `--json` — emit as JSON, including on the empty path
 
 **`cert_chain_ok` is always `unknown`, and never inferred from a signature.** The signer's

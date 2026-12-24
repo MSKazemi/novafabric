@@ -203,3 +203,49 @@ def test_a_contaminated_dataset_stays_flagged_over_a_broken_seal(capsule: Path) 
     result = _run("eval contamination-check {cap}", capsule)
     assert result.exit_code == 4, result.output
     assert "does not verify" in _said(result)
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["intact", "edited"])
+@pytest.mark.parametrize(
+    ("command", "code"),
+    [
+        ("energy verify {cap}", 3),
+        ("eval contamination-check {cap}", 4),
+        ("provenance verify --capsule {cap} --strict", 1),
+        ("evidence completeness {cap}", 0),
+        ("cost estimate {cap}", 0),
+    ],
+)
+def test_a_seal_config_that_cannot_be_used_does_not_blame_the_capsule(
+    capsule: Path, command: str, code: int, edited: bool
+) -> None:
+    config = capsule.parent.parent / "home" / "novaseal.yaml"
+    config.write_text(config.read_text().replace("merkle_db:", "merkel_db:"))
+    if edited:
+        _edit(capsule)
+    result = _run(command, capsule)
+    assert result.exit_code == code, result.output
+    said = _said(result)
+    assert said.count("the seal of cap could not be checked") == 1
+    assert "unknown key" in said and "merkel_db" in said and "nova verify" in said
+    # Only the evidence reports compare the files with the seal's digests themselves.
+    differ = edited and command.startswith("evidence")
+    assert ("Files differ from the digests it lists." in said) is differ
+    assert ("may have been changed" in result.output) is differ
+    assert ("Whether the capsule was changed is not known." in said) is not differ
+    assert "does not verify" not in result.output
+
+
+def test_a_check_that_stops_with_an_error_is_not_a_pass(
+    capsule: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.trust.novaseal import capsule_verify
+
+    def _stop(*_args: object, **_kw: object) -> None:
+        raise RuntimeError("private detail")
+
+    monkeypatch.setattr(capsule_verify, "verify_capsule", _stop)
+    result = _run("energy verify {cap}", capsule)
+    assert result.exit_code == 3, result.output
+    assert "could not be checked (reason: verification_error)" in _said(result)
+    assert "configuration" not in result.stderr and "private detail" not in result.output

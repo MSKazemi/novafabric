@@ -156,7 +156,9 @@ def _say_broken_seal(capsule_dir: Path) -> ReportSeal:
     """What an unsigned report says about a seal that does not verify, also on stderr."""
     seal = broken_seal(capsule_dir)
     if seal.broken:
-        say_seal_finding(capsule_dir, seal.reason)
+        say_seal_finding(
+            capsule_dir, seal.reason, files_differ=seal.status == "digest_mismatch"
+        )
     return seal
 
 
