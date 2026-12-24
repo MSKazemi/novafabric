@@ -54,10 +54,15 @@ processes and `nova doctor --check-server` apply the same checks:
 | `tls.cert_path` / `tls.key_path` (or `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`) without `tls.enabled` | refused, exit `2`: the listener would serve plain HTTP |
 | `step_up.max_age_seconds` without `step_up.enabled` | refused, exit `2` |
 | an unknown variable that starts with `NOVA_TLS_`, `NOVAFABRIC_SERVER_TLS_`, `NOVAFABRIC_SERVER_STEP_UP_` or `NOVAFABRIC_SERVER_API_KEYS_`, or is one slip from a real one (`NOVAFABRIC_SERVER_STEPUP_ENABLED`) | refused, exit `2`, naming the closest variable |
-| any other unknown `NOVAFABRIC_SERVER_*` variable (not the ones Kubernetes sets for a Service) | warning |
+| any other unknown `NOVAFABRIC_SERVER_*` variable | warning |
 | `rate_limits` settings or quotas without `rate_limits.enabled` | warning |
 | the server token file, the `NOVAFABRIC_OFFLINE_KEY_PATH` private key or the `NOVAFABRIC_WEBHOOKS_KEK_PATH` file open to group or others | warning (`FAIL` in `nova doctor`) |
 | `NOVA_API_KEY_ROTATE_OVERLAP_S` that is not a whole number of 0 or more | warning at start; a rotation is refused, so the old key does not stay valid for the default 24 hours |
+
+The variables Kubernetes sets in a pod for each Service of its namespace are not settings and are
+skipped. For a Service called `nova-tls` they are `NOVA_TLS_PORT=tcp://…`, `NOVA_TLS_SERVICE_HOST`,
+`NOVA_TLS_SERVICE_PORT…` and `NOVA_TLS_PORT_443_TCP…`. A Service called `novafabric-server` sets
+`NOVAFABRIC_SERVER_PORT=tcp://…`: the server then keeps the port of its file, or the default.
 
 Write `enabled: false` to keep a block's settings with the protection off. See [Server Deployment Guide — Scenario 2](server-deployment.md) for the
 Postgres backend and migration from SQLite.

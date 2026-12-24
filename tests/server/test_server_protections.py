@@ -69,15 +69,6 @@ def test_start_refuses_a_protection_that_is_not_on(
         ("tls: {enabled: false, cert_path: /a}\nstep_up: {enabled: false, max_age_seconds: 9}", {}),
         ("step_up: {max_age_seconds: 60}", {"NOVAFABRIC_SERVER_STEP_UP_ENABLED": "1"}),
         ("rate_limits: {enabled: false, quota: {max_bytes_hard: 5}}", {}),
-        # Kubernetes sets these for a Service called novafabric-server.
-        (
-            "",
-            {
-                "NOVAFABRIC_SERVER_SERVICE_HOST": "10.0.0.1",
-                "NOVAFABRIC_SERVER_SERVICE_PORT_HTTP": "7433",
-                "NOVAFABRIC_SERVER_PORT_7433_TCP_ADDR": "10.0.0.1",
-            },
-        ),
     ],
 )
 def test_a_stated_choice_is_accepted_quietly(
@@ -92,6 +83,57 @@ def test_a_stated_choice_is_accepted_quietly(
     with caplog.at_level(logging.WARNING):
         factory.resolve_config(_write(tmp_path, text))
     assert [r for r in caplog.records if r.name == prot.logger.name] == []
+
+
+@pytest.mark.parametrize("proto", ["tcp", "udp", "sctp"])
+@pytest.mark.parametrize(
+    "service",
+    [
+        "NOVAFABRIC_SERVER",
+        "NOVA_TLS",
+        "NOVA_TLS_ENABLED",
+        "NOVAFABRIC_SERVER_TLS",
+        "NOVAFABRIC_SERVER_STEP_UP",
+        "NOVAFABRIC_SERVER_API_KEYS",
+        "NOVAFABRIC_SERVER_WEBHOOKS",
+    ],
+)
+def test_the_variables_of_a_kubernetes_service_are_not_settings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    service: str,
+    proto: str,
+) -> None:
+    """Kubernetes sets these in every pod of the namespace, from the Service's name."""
+    link = f"{service}_PORT_443_{proto.upper()}"
+    for name, value in {
+        f"{service}_SERVICE_HOST": "10.0.0.1",
+        f"{service}_SERVICE_PORT": "443",
+        f"{service}_SERVICE_PORT_HTTPS": "443",
+        f"{service}_PORT": f"{proto}://10.0.0.1:443",
+        link: f"{proto}://10.0.0.1:443",
+        f"{link}_PROTO": proto,
+        f"{link}_PORT": "443",
+        f"{link}_ADDR": "10.0.0.1",
+    }.items():
+        monkeypatch.setenv(name, value)
+    with caplog.at_level(logging.WARNING):
+        config = factory.resolve_config(_write(tmp_path, "port: 8123"))
+    assert config.port == 8123
+    assert [r for r in caplog.records if r.name == prot.logger.name] == []
+
+
+def test_a_port_variable_that_is_not_a_service_address_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVA_TLS_PORT", "8443")
+    with pytest.raises(prot.UnprotectedStartError, match="NOVA_TLS_PORT"):
+        factory.resolve_config(_write(tmp_path, ""))
+    monkeypatch.delenv("NOVA_TLS_PORT")
+    monkeypatch.setenv("NOVAFABRIC_SERVER_PORT", "http")
+    with pytest.raises(ValueError, match="http"):
+        factory.resolve_config(_write(tmp_path, ""))
 
 
 @pytest.mark.parametrize(
