@@ -91,6 +91,16 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
+### 0.123.0
+
+- **Server replay** of a mocked run is sandboxed with bubblewrap, gets no server environment, reads only what its
+  program needs and no longer reads an adapter entry file.
+- **`nova verify`** fails a sealed capsule or Evidence Bundle whose capture stopped part way, and an in-process capsule
+  whose secret scan did not complete is no longer taken as scanned.
+- **Replay results** hold keyed digests instead of compared content, the MCP evidence server no longer presents
+  tampered or incomplete evidence as good, and browser headers, sign-out and log redaction are stricter.
+- Details: the CHANGELOG `[0.123.0]` section and the [release note](docs/releases/v0.123.0.md).
+
 ### 0.122.0
 
 - **Redaction** masks PEM private keys, JWTs, bearer tokens, more vendor tokens and secret-flag values in recorded

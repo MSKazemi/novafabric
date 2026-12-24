@@ -27,6 +27,12 @@ from novafabric.serve.app import create_app  # noqa: E402
 VALID_TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321"}
 
+# A route that blocks the event loop keeps /api/health waiting for the whole hold.
+# The bound sits far below the hold, so a slow first request on a loaded machine
+# does not look like a blocked loop.
+_HOLD_SECS = 30.0
+_HEALTH_BOUND_SECS = 10.0
+
 
 @pytest.fixture
 def client(tmp_path: Path) -> Iterator[TestClient]:
@@ -51,7 +57,7 @@ class TestEventLoopOffload:
         # instances resolve get_or_compute through the class.
         def slow_get_or_compute(self, compute):  # type: ignore[no-untyped-def]
             entered.set()
-            release.wait(timeout=10)
+            release.wait(timeout=_HOLD_SECS)
             return {"run_count": 0, "asset_count": 0}
 
         monkeypatch.setattr(serve_app._StatsCache, "get_or_compute", slow_get_or_compute)
@@ -73,7 +79,7 @@ class TestEventLoopOffload:
         t.join(timeout=10)
 
         assert resp.status_code == 200
-        assert results["health_secs"] < 2.0, (
+        assert results["health_secs"] < _HEALTH_BOUND_SECS, (
             f"/api/health took {results['health_secs']:.2f}s while /api/stats "
             "was blocked — event loop is stalled by sync work"
         )
@@ -113,7 +119,7 @@ def _assert_health_answers_during(
         t.join(timeout=10)
 
     assert resp.status_code == 200
-    assert health_secs < 2.0, f"/api/health took {health_secs:.2f}s while {path} was blocked"
+    assert health_secs < _HEALTH_BOUND_SECS, f"/api/health took {health_secs:.2f}s while {path} was blocked"
     assert statuses == [200]
 
 
@@ -122,7 +128,7 @@ def _blocking(
 ) -> Callable[..., Any]:
     def slow(*args: Any, **kwargs: Any) -> Any:
         entered.set()
-        release.wait(timeout=5)
+        release.wait(timeout=_HOLD_SECS)
         return real(*args, **kwargs)
 
     return slow

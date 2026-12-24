@@ -561,13 +561,17 @@ export interface paths {
          *
          *     Legal holds always win: any unreleased hold in any registry refuses with
          *     409 ``legal_hold_active`` (holds are registry-global today — documented
-         *     limit), and there is no force override. An unexpired WORM lock refuses
+         *     limit), and there is no force override. A capsule inside any registry's
+         *     retention window refuses with 409 ``retention_window_active`` (``nova
+         *     capsule delete --force`` skips that check). An unexpired WORM lock refuses
          *     with 409 ``worm_hold``; a NovaSeal-sealed capsule with 409
          *     ``sealed_capsule`` (unless ``NOVAFABRIC_ALLOW_SEALED_DELETE=1``). Capsule
          *     and index rows are removed in a recoverable order (see
          *     ``capsule_delete.execute_delete``); a failure midway restores the capsule
-         *     (500). Deleting an already-deleted id is a 404 (delete is evidenced,
-         *     not idempotent-silent).
+         *     (500). A delete whose process was killed is finished by calling this again,
+         *     after the same checks and under the same lock as ``nova capsule delete``.
+         *     Deleting an already-deleted id is a 404 (delete is evidenced, not
+         *     idempotent-silent).
          */
         delete: operations["delete_capsule_v0_capsules__run_id__delete"];
         options?: never;
