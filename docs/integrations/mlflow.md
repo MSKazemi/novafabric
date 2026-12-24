@@ -81,7 +81,8 @@ While the server cannot be reached, MLflow's client tries again for some minutes
 here returns. `MLFLOW_HTTP_REQUEST_MAX_RETRIES` and `MLFLOW_HTTP_REQUEST_TIMEOUT` bound that.
 
 To see these calls without an MLflow server, run the
-[offline demo](../../examples/mlflow-demo/README.md). It uses a simulated MLflow.
+[offline demo](../../examples/mlflow-demo/README.md). It uses a simulated MLflow, as does
+[from a failing trace to a replayed fix](../../examples/mlflow-trace-to-fix/README.md).
 
 ### What leaves the machine
 
