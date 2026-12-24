@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from novafabric.capture._url_params import CREDENTIAL_PARAMS
 from novafabric.support_bundle._redact import (
     REDACTED,
     REDACTION_RULESET_VERSION,
@@ -80,7 +81,7 @@ def test_a_url_without_a_password_is_unchanged() -> None:
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v14"
+    assert REDACTION_RULESET_VERSION == "v15"
 
 
 @pytest.mark.parametrize(("line", "expected"), [
@@ -122,6 +123,37 @@ def test_a_nested_secret_parameter_is_redacted(name: str, shown: str) -> None:
     assert redact_line(line) == expected
     assert redact_line(expected) == expected
     assert redact_value({"u": line}) == {"u": expected}
+
+
+@pytest.mark.parametrize("name", CREDENTIAL_PARAMS)
+def test_every_name_a_capsule_masks_is_redacted(name: str) -> None:
+    value = _PW * 2 + ",tail"  # over the 16 characters ``code`` needs
+    forms = [name, name.upper()]
+    if name != "code":  # nested, it usually holds a plain code
+        forms += [f"user[{name}]", f"user%5B{name}%5D"]
+    for form in forms:
+        shown = redact_line(f"GET /x?n=1&{form}={value} 200")
+        assert _PW not in shown and shown.endswith(" 200"), form
+        if name != "key":  # the key rule ends its value at a comma
+            assert "tail" not in shown, form
+
+
+@pytest.mark.parametrize("line", [
+    "GET /x?client=nova&assertion_type=jwt-bearer-value",
+    "GET /x?design=abcdefgh12&significant=abcdefgh12",
+    "GET /x?code=short",
+])
+def test_a_name_that_only_holds_a_listed_one_is_kept(line: str) -> None:
+    assert redact_line(line) == line
+
+
+@pytest.mark.parametrize("run", [
+    "?" + "client_assertion" * 12_000, "&client_assertion" * 12_000, "?sig" * 50_000,
+])
+def test_a_long_run_of_listed_names_is_read_in_linear_time(run: str) -> None:
+    started = time.perf_counter()
+    assert redact_line(run) == run
+    assert time.perf_counter() - started < 5.0
 
 
 @pytest.mark.parametrize("line", [

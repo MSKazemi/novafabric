@@ -11484,7 +11484,7 @@ computer only; nothing is uploaded. It contains ONLY allowlisted members:
 | `logs/*.log` | Redacted tails of `*.log` files modified within `--log-window-hours`, only if you keep logs in `NOVAFABRIC_LOG_DIR` or `$NOVAFABRIC_HOME/logs` (`logs/README.txt` says when none were found, and names any recent log left out because it could not be read or the 5 MiB log limit was used up) |
 | `manifest.json` | SHA-256 and size of every other member, the redaction ruleset version and the local scrub version |
 
-Two passes run on every member. **Redaction** (ruleset `v14`) replaces values
+Two passes run on every member. **Redaction** (ruleset `v15`) replaces values
 under secret-like keys (from `v8` a quoted value up to its closing quote), known credential shapes (from `v7` also Google API keys, GitLab
 tokens and Stripe live keys) and the password of a URL's
 userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them, plus
@@ -11502,6 +11502,9 @@ From `v14` (works today) a secret parameter name written with percent escapes
 (`?pass%77ord=`) is read as written out, so its value is replaced too. So is the value of a
 nested parameter whose innermost name is a secret one, with its brackets escaped or not
 (`?user[password]=`, `?user%5Bpassword%5D=`, `?token[]=`).
+From `v15` (works today) the URL query parameters include every name on the
+[capsule scanner's list](faq.md#what-does-the-secret-scan-not-catch), which adds `client_assertion`;
+`code` still counts from 16 characters only.
 Only regular `*.log` files are read; a symbolic link is skipped. Every
 archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v1`) replaces your home directory with `~`;
 the name after any home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped

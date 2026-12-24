@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 import pytest
 
+from novafabric.capture._url_params import NESTED_CREDENTIAL_PARAMS
 from novafabric.serve.log_redaction import (
     REDACTED,
     UVICORN_LOGGERS,
@@ -78,6 +79,11 @@ def test_token_values_are_redacted(text: str, expected: str) -> None:
     assert SECRET not in redact_token_query(text)
 
 
+@pytest.mark.parametrize("name", NESTED_CREDENTIAL_PARAMS)
+def test_every_name_a_capsule_masks_is_redacted(name: str) -> None:
+    assert redact_token_query(f"/x?a=1&{name}={SECRET}&b=2") == f"/x?a=1&{name}={REDACTED}&b=2"
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -85,6 +91,8 @@ def test_token_values_are_redacted(text: str, expected: str) -> None:
         "/x?tok=1",
         "/x?key=1",
         "/x?secretary=1",
+        "/x?code=404",
+        "/x?design=1&signature_count=2",
         "token=",
         "no query at all",
         "/x?to%6Ben=",

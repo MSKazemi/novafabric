@@ -18,6 +18,8 @@ import re
 from collections.abc import Iterable, Mapping
 from urllib.parse import unquote
 
+from novafabric.capture._url_params import NESTED_CREDENTIAL_PARAMS
+
 #: What a redacted value is replaced with.
 REDACTED = "[REDACTED]"
 
@@ -26,10 +28,13 @@ UVICORN_LOGGERS: tuple[str, ...] = ("uvicorn", "uvicorn.error", "uvicorn.access"
 
 # A query/form parameter is named like a credential when its name, percent-decoded, ends
 # in "token" (token, access_token, id_token, …), "secret" or "password", or is an API key,
-# the page key or a ``ticket``. The server accepts none of the added names as a URL
-# credential; a client that sends one anyway must not have its value logged.
+# the page key, a ``ticket`` or a name on the capsule scanner's list (``sig``, ``passwd``;
+# ``key`` and ``code`` are left out, as they are often plain). The server accepts none of
+# the added names as a URL credential; a client that sends one anyway must not have its
+# value logged.
 _CREDENTIAL_NAME_RE = re.compile(
-    r"[A-Za-z0-9_.-]*(?:token|secret|password|api[_-]?key)|page_key|ticket",
+    r"[A-Za-z0-9_.-]*(?:token|secret|password|api[_-]?key)|page_key|ticket|"
+    + "|".join(re.escape(name) for name in NESTED_CREDENTIAL_PARAMS),
     re.IGNORECASE,
 )
 # A value runs to the next &, #, whitespace or quote; a parameter starts after one of
