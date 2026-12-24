@@ -251,6 +251,60 @@ def test_a_path_others_use_needs_a_body_that_names_a_model(path: str) -> None:
     assert not note_unlisted_model_call("t", "POST", url, lambda: b'{"input": "x"}')
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/messages/count_tokens",
+        "/v1/messages/count_tokens?beta=true",
+        "/v1/responses/input_tokens",
+        "/tokenize",
+        "/v1/Detokenize/",
+    ],
+)
+def test_counting_or_splitting_tokens_is_not_a_model_call(path: str) -> None:
+    body = json.dumps({**MODEL, "prompt": "x", "input": "x"}).encode()
+    assert not note_unlisted_model_call("t", "POST", f"https://h{path}", lambda: body)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/v1/messages", "/v1/messages?next=/tokenize", "/tokenize/v1/messages", "/v1/pretokenize"],
+)
+def test_a_model_call_beside_a_tokenizer_path_still_counts(path: str) -> None:
+    body = json.dumps(MODEL).encode()
+    assert note_unlisted_model_call("t", "POST", f"https://h{path}", lambda: body)
+
+
+FINISHED = {"model": "m", "input": "q", "output": "a", "latency_ms": 3}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        FINISHED,
+        {"model": "m", "prompt": "q", "completion": "a", "usage": {"total_tokens": 2}},
+        {**MODEL, "response": {"role": "assistant", "content": "a"}, "latency": 0},
+    ],
+)
+def test_an_upload_of_a_finished_call_is_not_a_model_call(body: dict[str, Any]) -> None:
+    for given in (body, json.dumps(body).encode()):
+        assert not note_unlisted_model_call("t", "POST", "https://h/api/log", lambda: given)
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/api/log", {"model": "m", "input": "q", "output": "mp3"}),  # may be a format
+        ("/api/run", {"model": "m", "input": "q", "usage": {"include": True}}),
+        ("/api/run", {**FINISHED, "output": ""}),
+        ("/v1/responses", FINISHED),  # a path of a model API
+        ("/v1/chat/completions", FINISHED),
+    ],
+)
+def test_a_request_that_may_be_a_model_call_counts(path: str, body: dict[str, Any]) -> None:
+    assert note_unlisted_model_call("t", "POST", f"https://h{path}", lambda: body)
+
+
 def test_nova_capture_and_completeness_say_a_call_is_missing(base: str, tmp_path: Path) -> None:
     """The whole path: workload hook, hand-off, capture-health.json, what a user reads."""
     agent = tmp_path / "agent.py"

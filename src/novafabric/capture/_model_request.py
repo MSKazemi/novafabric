@@ -20,6 +20,7 @@ __all__ = [
     "asks_a_model",
     "is_model_request_body",
     "model_api_path",
+    "model_request_in",
 ]
 
 #: The largest body parsed to see whether it is a model request. A larger one is not
@@ -67,15 +68,20 @@ def is_model_request_body(body: Any) -> bool:
     holds what to ask it, in the shape a model API takes. ``model`` alone is far too
     common (a device, a car, a database table), and so is ``model`` with a ``message``:
     each input is held to its type, and Cohere v1's ``message`` to a field beside it."""
+    return model_request_in(body) is not None
+
+
+def model_request_in(body: Any) -> dict[str, Any] | None:
+    """The parsed *body* when :func:`is_model_request_body`, else ``None``."""
     if isinstance(body, memoryview):
         body = bytes(body)
     if not isinstance(body, (bytes, bytearray, str)) or len(body) > MAX_JUDGED_BODY:
-        return False
+        return None
     try:
         asked = json.loads(body)
     except (ValueError, RecursionError):
-        return False
-    return asks_a_model(asked)
+        return None
+    return asked if asks_a_model(asked) else None
 
 
 def asks_a_model(asked: Any) -> bool:

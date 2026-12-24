@@ -14,7 +14,13 @@ path counts alone only when nothing but a model API uses it, and one that other 
 use too (``/messages``, ``/responses``) counts only with a body that names a model and
 its input.
 
-Not counted: a body that cannot be read without consuming it, that is not JSON or that
+Two kinds of request have such a body and ask no model for an answer, so they are not
+counted: one to a token counter or a tokenizer (:data:`_TOKENIZER_PATHS`), and, on a path
+no model API uses, an upload of a finished call to a log or an observability service
+(:func:`_reports_a_finished_call`). Both rules are narrow on purpose: when in doubt the
+request counts.
+
+Also not counted: a body that cannot be read without consuming it, that is not JSON or that
 is over :data:`~novafabric.capture._model_request.MAX_JUDGED_BODY`, on any other path; a
 request with no model in its body on a path not listed here; any method but ``POST``; a
 websocket or gRPC; ``http.client`` used directly; a program that is not Python.
@@ -27,8 +33,8 @@ from typing import Any
 
 from novafabric.capture._model_request import (
     asks_a_model,
-    is_model_request_body,
     model_api_path,
+    model_request_in,
 )
 from novafabric.capture.event_recorder import get_current_recorder
 from novafabric.capture.hooks._fail_open import MODEL_CALLS_STREAM, fail_open
@@ -42,31 +48,64 @@ _MODEL_ONLY_PATHS = frozenset(
 _GOOGLE_METHODS = (
     ":embedcontent", ":batchembedcontents", ":rawpredict", ":streamrawpredict",
 )
+#: Endpoints that count or split the tokens of a prompt; nothing is generated. Anthropic's
+#: and OpenAI's counters, and the tokenizer routes of vLLM and other model servers.
+_TOKENIZER_PATHS = (
+    "/messages/count_tokens", "/responses/input_tokens", "/tokenize", "/detokenize",
+)
+#: Where an upload of a finished call holds the answer, and what was measured of the call.
+_ANSWER_KEYS = ("output", "completion", "response")
+_MEASURED_KEYS = ("usage", "latency", "latency_ms", "duration_ms", "end_time")
 
 
 def _names_a_model_method(url: str) -> bool:
     known = model_api_path(url)
     if known is not None:
         return known in _MODEL_ONLY_PATHS or known.startswith("/model/")
+    return _path_ends_in(url, _GOOGLE_METHODS)
+
+
+def _path_ends_in(url: str, endings: tuple[str, ...]) -> bool:
     path = url.split("?", 1)[0].split("#", 1)[0]
-    return path.lower().rstrip("/").endswith(_GOOGLE_METHODS)
+    return path.lower().rstrip("/").endswith(endings)
 
 
-def _body_asks_a_model(read_body: Callable[[], Any]) -> bool:
+def _reports_a_finished_call(body: dict[str, Any]) -> bool:
+    """*body* holds the answer and a measurement of the call beside the model and its input.
+
+    Both are asked for: a request may well have an ``output`` (a format, say) or a
+    ``usage`` (a request to report it), but not the two together.
+    """
+    return any(body.get(key) for key in _ANSWER_KEYS) and any(
+        body.get(key) is not None for key in _MEASURED_KEYS
+    )
+
+
+def _body_asks_a_model(url: str, read_body: Callable[[], Any]) -> bool:
+    if _path_ends_in(url, _TOKENIZER_PATHS):
+        return False
+    asked = _model_request(read_body)
+    if asked is None:
+        return False
+    return model_api_path(url) is not None or not _reports_a_finished_call(asked)
+
+
+def _model_request(read_body: Callable[[], Any]) -> dict[str, Any] | None:
+    """The body as an object when it names a model and its input, else ``None``."""
     try:
         body = read_body()
     except Exception:  # noqa: BLE001 -- e.g. a streaming body, which is never consumed
-        return False
+        return None
     if isinstance(body, dict):
-        return asks_a_model(body)
+        return body if asks_a_model(body) else None
     if isinstance(body, str):
         maybe = '"model' in body
     elif isinstance(body, (bytes, bytearray)):
         maybe = b'"model' in body
     else:
-        return False
+        return None
     # Most bodies name no model: do not parse them in the workload's own call.
-    return maybe and is_model_request_body(body)
+    return model_request_in(body) if maybe else None
 
 
 def note_unlisted_model_call(
@@ -81,7 +120,7 @@ def note_unlisted_model_call(
     with fail_open(library, MODEL_CALLS_STREAM):
         # Inside an SDK call scope the SDK hook writes the record (ADR-0305).
         if current_sdk_call_id() is None and str(method).upper() == "POST":
-            if _names_a_model_method(url) or _body_asks_a_model(read_body):
+            if _names_a_model_method(url) or _body_asks_a_model(url, read_body):
                 counted = True
                 recorder = get_current_recorder()
                 if recorder is not None:
