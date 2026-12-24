@@ -16,6 +16,8 @@ from __future__ import annotations
 import json
 from typing import Any, Final
 
+from novafabric.otel.openinference import finite_or_text
+
 #: The level at which an observation says that it failed.
 LEVEL_KEY: Final[str] = "langfuse.observation.level"
 
@@ -71,7 +73,7 @@ def _usage(raw: Any) -> dict[str, Any]:
         return {}
     try:
         # NaN/Infinity stay text: the bare literals are not JSON in a capsule.
-        parsed = json.loads(raw, parse_constant=str)
+        parsed = json.loads(raw, parse_constant=str, parse_float=finite_or_text)
     except (ValueError, RecursionError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
