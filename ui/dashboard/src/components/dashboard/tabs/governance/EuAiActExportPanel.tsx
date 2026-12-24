@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { api } from '../../../../lib/api';
 import CopyButton from '../../../ui/CopyButton';
+import Badge from '../../../ui/primitives/Badge';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 export default function EuAiActExportPanel() {
@@ -19,14 +20,19 @@ export default function EuAiActExportPanel() {
       logging_event_type?: string[];
       not_examined?: string[];
       manifest_error?: string;
+      capture_incomplete?: string;
     }>;
     incomplete_records?: number;
+    skipped_directories?: { count: number; names: string[]; reason: string };
     count: number;
     retention_months: number;
     log_retention_floor_months?: number;
     documentation_retention_months?: number | null;
     mode: string;
   } | null>(null);
+
+  const skipped = result?.skipped_directories;
+  const skippedUnnamed = skipped ? skipped.count - skipped.names.length : 0;
 
   function handleExport() {
     setLoading(true);
@@ -110,6 +116,18 @@ export default function EuAiActExportPanel() {
             </div>
           )}
 
+          {skipped && skipped.count > 0 && (
+            <div
+              role="alert"
+              className="text-xs text-[var(--color-status-failure)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2 break-all"
+            >
+              {skipped.count} director{skipped.count !== 1 ? 'ies were' : 'y was'} skipped and{' '}
+              {skipped.count !== 1 ? 'are' : 'is'} not in this export ({skipped.reason}):{' '}
+              {skipped.names.join(', ')}
+              {skippedUnnamed > 0 && ` and ${skippedUnnamed} more`}
+            </div>
+          )}
+
           {result.records.length > 0 && (
             <div className="overflow-x-auto">
               <table className="w-full text-[10px] font-mono border-collapse">
@@ -126,10 +144,15 @@ export default function EuAiActExportPanel() {
                     <tr key={i} className="border-b border-[var(--color-border)] border-opacity-50 hover:bg-[var(--color-bg-sunken)]">
                       <td className="py-1 pr-3 text-[var(--color-text)]">{rec.run_id.slice(0, 24)}</td>
                       <td className="py-1 pr-3 text-[var(--color-text-faint)]">{rec.created_at}</td>
-                      <td className="py-1 pr-3 text-[var(--color-text)]">{rec.status}</td>
+                      <td className="py-1 pr-3 text-[var(--color-text)]">
+                        {rec.status}
+                        {rec.capture_incomplete && (
+                          <Badge tone="danger" className="ml-1">incomplete capture</Badge>
+                        )}
+                      </td>
                       <td className="py-1 text-[var(--color-text-faint)]">
                         {rec.logging_event_type?.join(', ')}
-                        {[rec.manifest_error, ...(rec.not_examined ?? [])].filter(Boolean).map(note => (
+                        {[rec.capture_incomplete, rec.manifest_error, ...(rec.not_examined ?? [])].filter(Boolean).map(note => (
                           <div key={note} className="text-[var(--color-status-failure)]">{note}</div>
                         ))}
                       </td>

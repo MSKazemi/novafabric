@@ -10,7 +10,11 @@ from rich.table import Table
 
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
-from novafabric.cli._path_arg import require_directory
+from novafabric.cli._path_arg import (
+    policy_db_to_read,
+    policy_db_to_write,
+    require_directory,
+)
 from novafabric.policy._opa_engine import _get_bundle_default
 
 console = Console()
@@ -174,6 +178,8 @@ def policy_sign(
     db_path: Optional[Path] = typer.Option(
         None,
         "--db",
+        parser=policy_db_to_write,
+        metavar="PATH",
         help=(
             "Promotion-policy SQLite DB. Default: the NovaSeal Merkle log — "
             "NOVAFABRIC_SEAL_DB_PATH, then merkle_db in novaseal.yaml, then "
@@ -254,6 +260,8 @@ def policy_list(
     db: Optional[Path] = typer.Option(
         None,
         "--db",
+        parser=policy_db_to_read,
+        metavar="PATH",
         help=(
             "Promotion-policy SQLite DB. Default: the NovaSeal Merkle log — "
             "NOVAFABRIC_SEAL_DB_PATH, then merkle_db in novaseal.yaml, then "

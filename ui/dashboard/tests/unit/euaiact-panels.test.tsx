@@ -115,3 +115,34 @@ describe('EuAiActExportPanel incomplete answers', () => {
     expect(text()).toContain('capsule.yaml is not a readable YAML mapping');
   });
 });
+
+describe('EuAiActExportPanel gaps in the export', () => {
+  async function runExport(body: Record<string, unknown>) {
+    exportLogs.mockResolvedValue({
+      ok: true, mode: 'deployer', count: 1, log_retention_floor_months: 6,
+      records: [{ run_id: 'run-a', status: 'success' }], ...body,
+    });
+    render(<EuAiActExportPanel />);
+    fireEvent.click(screen.getByRole('button', { name: 'Export' }));
+    await screen.findByText('run-a');
+  }
+
+  it('marks an incomplete capture and names the skipped directories', async () => {
+    await runExport({
+      records: [{ run_id: 'run-a', status: 'success', capture_incomplete: 'capture stopped early' }],
+      skipped_directories: { count: 22, names: ['dir-1', 'dir-2'], reason: 'no capsule.yaml' },
+    });
+    expect(screen.getByText('incomplete capture')).toBeTruthy();
+    expect(text()).toContain('capture stopped early');
+    expect(screen.getByRole('alert').textContent).toContain(
+      '22 directories were skipped and are not in this export (no capsule.yaml): dir-1, dir-2 and 20 more',
+    );
+  });
+
+  it('shows nothing extra when an older server sends neither field', async () => {
+    await runExport({});
+    expect(screen.queryByText('incomplete capture')).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(text()).not.toContain('skipped');
+  });
+});

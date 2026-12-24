@@ -27,6 +27,30 @@ def non_empty_path(value: str | Path) -> Path:
     return Path(value)
 
 
+def policy_db_to_write(value: str | Path) -> Path:
+    """Typer ``parser=`` for a policy ``--db`` that is written.
+
+    Refuses ``user:password@host`` with no scheme, as the Merkle log does. It
+    reads the text as typed: ``Path`` drops the ``./`` that marks a file name.
+    """
+    from novafabric.trust.novaseal.log_location import (  # noqa: PLC0415
+        MerkleLocationError,
+        refuse_address_without_scheme,
+    )
+
+    path = non_empty_path(value)
+    try:
+        refuse_address_without_scheme(value)
+    except MerkleLocationError as exc:
+        raise typer.BadParameter(str(exc).replace("merkle_db", "the database", 1)) from None
+    return path
+
+
+def policy_db_to_read(value: str | Path) -> Path:
+    """As :func:`policy_db_to_write`, but an existing file of that name is read."""
+    return non_empty_path(value) if Path(value).is_file() else policy_db_to_write(value)
+
+
 def require_local_path(path: Path | None, what: str) -> None:
     """Exit 2 when a URL was given as *what*. Taken for a path it would be created,
     or printed, as a directory named after it, password included."""

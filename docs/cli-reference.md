@@ -7862,7 +7862,7 @@ Options:
 - `--from DATE` — start date or datetime, ISO 8601, inclusive (default: no lower bound)
 - `--to DATE` — end date or datetime, ISO 8601, inclusive (default: now). A date without a
   time covers the whole day. A value without an offset is UTC; an offset such as `+02:00` is
-  converted. The HTTP endpoint (`POST /api/compliance/euaiact/export`) does not do either yet
+  converted. The HTTP endpoint (`POST /api/compliance/euaiact/export`) reads both bounds the same way
 - `--capsules-dir PATH` — capsule root (default: `$NOVAFABRIC_CAPSULE_DIR` or `$NOVAFABRIC_HOME/capsules`).
   A path given here that is not a directory is an error (exit 1)
 - `--output, -o PATH` — output file (default: stdout as JSON). When the range holds no runs
@@ -11916,6 +11916,9 @@ nova policy list --db ~/.local/share/novafabric/merkle.db   # a store signed bef
 Options:
 - `--bundle PATH` — Rego bundle directory to scan (default: built-in bundle; also: `NOVAFABRIC_POLICY_BUNDLE_PATH`)
 - `--db PATH` — PolicyStore SQLite DB path (default: the NovaSeal Merkle log — `NOVAFABRIC_SEAL_DB_PATH`, then `merkle_db` in `novaseal.yaml`, then `$NOVAFABRIC_HOME/novaseal-merkle.db`, the store `nova policy sign` writes and the dashboard reads; up to v0.106.0 the default was `$NOVAFABRIC_HOME/promote/policy.db`, falling back to `~/.local/share/novafabric/merkle.db` — the command names that old file when it holds a store and the default does not)
+  A value that reads as `user:password@host` with no scheme is refused (exit `2`) here and by
+  `nova policy sign` and `nova seal propose`/`verify`/`bypass`; an existing file of that name is
+  still read (not by `sign`), and `./` marks a new file name.
 - `--namespace / -n TEXT` — filter signed policies to this namespace (default: show all namespaces)
 
 Output has two sections:
