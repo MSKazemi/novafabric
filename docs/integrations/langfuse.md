@@ -131,6 +131,26 @@ call open longer.
 A header value with leading or trailing spaces or tabs is refused, so strip a key you read from a
 file.
 
+## How a capsule and a Langfuse trace relate
+
+**Status: experimental.** Nothing joins the two automatically, in either direction.
+
+- **Exported to Langfuse:** the trace and span ids are computed from the run id, so sending the same
+  capsule again gives the same ids. To find the capsule of a trace, read `gen_ai.agent.id` in the
+  metadata of its root observation: it is the run id.
+- **Imported from Langfuse's SDK:** the capsule does not keep the Langfuse trace, span or session
+  id. Exported again, it is a new trace with ids of its own.
+- **One trace in several requests** is one capsule per request. A later one never changes an earlier
+  capsule, sealed or not, so its seal stays valid. A request that holds only spans that group calls
+  makes no capsule.
+- **The same trace id from two senders** proves nothing about them. In separate requests they are
+  separate capsules. In one request they are one capsule that names both senders in
+  `metadata.otlp.producers`.
+- **Several traces of one Langfuse session** are not linked to each other.
+
+The [user guide](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental) lists what the
+import does with repeated spans, missing parents and mixed traces.
+
 ## Which Langfuse prompt a run used
 
 **Status: experimental; ships in the next release.** Tested with spans recorded from Langfuse's
