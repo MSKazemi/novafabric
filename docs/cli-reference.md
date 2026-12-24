@@ -8961,7 +8961,9 @@ would never be checked), a facet that is a symlink, a FIFO or a device, a facet 
 `extensions/` directory that is a symlink. Facet files match `*.json` case-insensitively (`m.JSON` is read).
 
 **Exit codes:** `4` when any dataset is contaminated, superseded, or `invalid` (CI-gateable), `0` when all are
-current/unknown, `2` on a usage error.
+current/unknown, `2` on a usage error. A `--registry` file with neither a `contaminated` nor a `superseded`
+key is a usage error (experimental): a misspelled key would otherwise load as an empty registry and report
+every dataset clean. One list on its own, empty or not, is enough.
 
 ### nova eval import-inspect / export-inspect (experimental)
 
@@ -12255,7 +12257,10 @@ unexpired `retention_days` (`retention_window`) or unreadable policy or `worm.db
 It then deletes as they do: the capsule is moved to `<capsule-dir>/../.deleting/`, its index
 rows are dropped, then its bytes. A failure to drop the rows puts the capsule back. If the
 bytes cannot be removed, the record is `error` and names where they are. A failed purge
-exits with code 1. A purge killed
+exits with code 1, and so does any other action that fails (an `error` record with reason
+`backend_error: …`, from `expire-metadata`, `archive`, `anonymize` or `crypto-shred`; works
+today). An item held because two bindings are ambiguous is `error` but still exits `0`.
+A purge killed
 midway leaves the capsule in `.deleting/`, where the sweep no longer lists it: `apply` warns
 with the path, and with the `nova capsule delete` command that finishes it when one can
 (a capsule with a `capsule.yaml`, its id not stored again); otherwise it says to check the
@@ -13857,7 +13862,8 @@ Supported event types (read from `model-calls.jsonl`, `tool-calls.jsonl`, or `ev
 | `EndpointRouted` | `ROUTES_TO` (Agent → InferenceEndpoint); the endpoint node id is the URL without `user:password@`, query string or fragment |
 
 `nova serve` automatically ingests new capsules at the interval set by
-`NOVA_KG_INGEST_INTERVAL` (default `60` seconds) without requiring manual
+`NOVA_KG_INGEST_INTERVAL` (default `60` seconds; a value that is not a positive
+number is logged and `60` is used) without requiring manual
 `nova kg ingest` calls.  Use `nova kg ingest --all` (or the dashboard
 **Re-ingest All** button) to trigger an immediate bulk ingest without waiting
 for the next auto-ingest tick.  Already-ingested directories are tracked in a
