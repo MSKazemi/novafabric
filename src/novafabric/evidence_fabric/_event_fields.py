@@ -204,6 +204,7 @@ def analytic_fields(event: Mapping[str, Any]) -> AnalyticFields:
             and tokens_out is not None
             and call.get("usage_incomplete") is not True
         )
+        summed = usage_reported  # part of a call's tokens is not its total
     else:
         # The rule of a capsule record: a flat 0/0 is how "no usage" is written, and one
         # count without the other is only part of what the call used.
@@ -214,7 +215,8 @@ def analytic_fields(event: Mapping[str, Any]) -> AnalyticFields:
                 "nova.usage": event.get("nova.usage"),
             }
         )
-    if total is None and not (tokens_in is None and tokens_out is None):
+        summed = tokens_in is not None or tokens_out is not None
+    if total is None and summed:
         total = (tokens_in or 0) + (tokens_out or 0)
     when = event.get("ts")
     if when is None:

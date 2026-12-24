@@ -548,7 +548,7 @@ def test_gemini_records_name_the_model_and_usage(gemini_run: Run) -> None:
         assert record["nova.usage"] == {
             "input_tokens": 7, "output_tokens": 3, "total_tokens": 10}
     # The 429 and the 500 reported no usage.
-    assert "nova.usage" not in records[3] and "nova.usage" not in records[5]
+    assert records[3]["nova.usage"] == records[5]["nova.usage"] == {}
 
 
 def test_gemini_on_an_unregistered_base_url_is_never_reported_faithful(

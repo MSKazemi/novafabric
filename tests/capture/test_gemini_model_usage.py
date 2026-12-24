@@ -141,10 +141,10 @@ def test_a_count_the_reply_does_not_report_is_absent(capsule: Path) -> None:
     assert _record(capsule)["nova.usage"] == {"input_tokens": 7}
 
 
-def test_a_reply_without_usage_has_no_usage_block(capsule: Path) -> None:
+def test_a_reply_without_usage_has_an_empty_usage_block(capsule: Path) -> None:
     _post(httpx.Response(200, json=_reply("hi", version=None)))
     record = _record(capsule)
-    assert "nova.usage" not in record
+    assert record["nova.usage"] == {}
     assert record["gen_ai.response.model"] == "gemini-fx"  # nothing else named one
 
 

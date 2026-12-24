@@ -73,8 +73,8 @@ function callLabel(bar: CallBar): string {
 function barTitle(bar: CallBar): string {
   if (bar.kind === 'model') {
     const m = bar.data;
-    const tokens = m.inputTokens != null
-      ? ` | ${m.inputTokens}↑ ${m.outputTokens ?? '?'}↓ tok`
+    const tokens = m.inputTokens != null || m.outputTokens != null
+      ? ` | ${m.inputTokens ?? '?'}↑ ${m.outputTokens ?? '?'}↓ tok`
       : '';
     return `[${m.agent ?? 'root'}] ${m.model} — ${durationText(m.raw)}${tokens} — ${m.status}`;
   }

@@ -58,7 +58,7 @@ from novafabric._capsule_manifest import (
     read_capsule_manifest,
 )
 from novafabric.capture.record_roles import logical_model_calls
-from novafabric.cost.pricing_catalog import measured_tokens
+from novafabric.cost.pricing_catalog import measured_tokens, usage_incomplete
 from novafabric.eval.score_store import capsule_scores
 from novafabric.eval.scores import (
     SCORES_FILENAME,
@@ -394,8 +394,8 @@ def _model_call_rows(capsule_dir: Path, dims: dict[str, Any]) -> list[CallRow]:
             prompt = _opt_num(prompt_count)
             completion = _opt_num(completion_count)
             total: float | None
-            if prompt is None and completion is None:
-                total = None
+            if (prompt is None and completion is None) or usage_incomplete(record):
+                total = None  # part of a call's tokens is not its total
             else:
                 total = (prompt or 0.0) + (completion or 0.0)
             cost_block = record.get("nova.cost")

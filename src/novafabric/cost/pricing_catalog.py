@@ -506,14 +506,14 @@ def measured_tokens(record: Mapping[str, Any]) -> tuple[int | None, int | None]:
     """A record's ``(input, output)`` token counts; ``None`` for one not reported.
 
     ``gen_ai.usage.*`` is required by the schema, so the capture hooks write 0
-    when the provider sent nothing. A 0 is read as a measurement only when
-    ``nova.usage`` states it too, when the reply's total equals its input, or,
-    on a record with no ``nova.usage`` counts, for the output of a call that
-    reported input. Use this wherever a count is shown, sent on or summed.
+    when the provider sent nothing. ``nova.usage`` says which: a 0 it does not state
+    was not reported, unless the reply's total equals its input. A record without the
+    block is from an older version; there the output 0 of a call that reported input
+    is read as a measurement. Use this wherever a count is shown, sent on or summed.
     """
-    block = record.get("nova.usage")
-    if not (isinstance(block, Mapping) and usage_counts_from_block(block)):
-        block = {}
+    found = record.get("nova.usage")
+    has_block = isinstance(found, Mapping)
+    block: Mapping[str, Any] = found if isinstance(found, Mapping) else {}
     extensions = record.get("extensions")
     cut = isinstance(extensions, Mapping) and (
         extensions.get("io.novafabric.stream_complete") is False
@@ -527,9 +527,10 @@ def measured_tokens(record: Mapping[str, Any]) -> tuple[int | None, int | None]:
         if scalar is None or stated is not None:
             return stated
         if name == "output_tokens" and not cut:
-            if block:
+            if has_block:
                 total = _as_count(block.get("total_tokens"))
-                return 0 if total == _as_count(block.get("input_tokens")) else None
+                same = total is not None and total == _as_count(block.get("input_tokens"))
+                return 0 if same else None
             return 0 if _as_count(record.get("gen_ai.usage.input_tokens")) else None
         return None  # a model call has input: this 0 is the writer's filler
 

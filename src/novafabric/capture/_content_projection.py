@@ -593,6 +593,10 @@ def _skeleton(record: Any, policy: RunContentPolicy) -> dict[str, Any]:
     for key in _REQUIRED_NUMBERS:
         value = source.get(key)
         out[key] = value if isinstance(value, int) and not isinstance(value, bool) else 0
+    usage = source.get("nova.usage")
+    # Without a block the record's own 0s would read as they do in an older capsule.
+    if isinstance(usage, dict):
+        out["nova.usage"] = _usage(usage)
     out[_MESSAGES] = []
     out[_CHOICES] = []
     if out["status"] not in ("success", "error"):

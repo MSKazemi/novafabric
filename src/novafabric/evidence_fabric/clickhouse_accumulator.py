@@ -297,7 +297,9 @@ class ClickHouseAccumulator:
 
         Returns:
             List of dicts: ``[{"model_id": str, "call_count": int,
-            "tokens": int}, ...]`` ordered by ``call_count`` descending.
+            "tokens": int, "calls_without_tokens": int}, ...]`` ordered by
+            ``call_count`` descending. A non-zero ``calls_without_tokens`` makes
+            ``tokens`` a lower bound.
         """
         self._ensure_schema()
         client = self._get_client()
@@ -315,7 +317,8 @@ class ClickHouseAccumulator:
             SELECT
                 model_id,
                 COUNT(*)              AS call_count,
-                SUM(tokens_total)     AS tokens
+                SUM(tokens_total)     AS tokens,
+                countIf(tokens_total IS NULL) AS calls_without_tokens
             FROM {self._db}.capsule_events
             WHERE ts >= toDateTime({{since_iso:String}})
               AND model_id IS NOT NULL{of_tenant}
@@ -330,6 +333,7 @@ class ClickHouseAccumulator:
                     "model_id": row[0],
                     "call_count": int(row[1]),
                     "tokens": int(row[2] or 0),
+                    "calls_without_tokens": int(row[3]),
                 }
             )
         return rows

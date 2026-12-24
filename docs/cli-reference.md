@@ -889,6 +889,8 @@ Subcommands:
   session-wide cost ceiling.*
   `cost_unpriced_calls` counts the members' model calls with no recorded cost; when it
   is not zero the cost total is marked `partial` (works today).
+  `calls_without_total_tokens` does the same for the token total, which adds up the totals
+  that providers state; Anthropic, for one, states none (works today).
   `cost_unreadable_members` counts the turns whose `model-calls.jsonl` is present but is a
   link, is not a regular file or cannot be read; when it is not zero the cost total is marked
   `incomplete`. A turn with no `model-calls.jsonl` is not counted (works today).
@@ -2602,6 +2604,11 @@ A `cost` aggregate over calls recorded in more than one currency is `null` (noth
 converted); the table warns on stderr and the JSON adds `mixed_currency_aggregates`
 (`alias`, `group`, `currencies`). Group or filter so each group holds one currency to
 get figures (works today). A cost with no currency is read as USD.
+
+A sum of `prompt_tokens`, `completion_tokens` or `total_tokens` leaves out the model calls
+that did not report that count: the table warns on stderr and the JSON adds
+`partial_token_aggregates` (`alias`, `group`, `calls_without_tokens`). A call with only one
+of its two counts has no `total_tokens` (works today).
 - `--since 7d|24h|P30D|<RFC 3339>` / `--until <RFC 3339>` — time window over the
   capsule `created_at` (since inclusive, until exclusive; default: all history → now).
   A window whose `since` is not before its `until` is refused (exit 1, "empty time
@@ -14047,7 +14054,7 @@ with no `model-calls.jsonl` made
 
 **Token usage-type accounting (ADR-0132 — works today).** `nova capture`
 automatically records the full provider-reported token usage breakdown on each
-model-call record as an additive, optional `nova.usage` block — `cached_tokens`
+model-call record as an additive `nova.usage` block — `cached_tokens`
 (prompt-cache read), `cache_write_tokens`, `reasoning_tokens`,
 `audio_input_tokens`/`audio_output_tokens`, `image_input_tokens`/`image_output_tokens`,
 `total_tokens`, plus an open `extra` map for provider usage types NovaFabric does
@@ -14055,12 +14062,15 @@ not yet name. Values are copied verbatim from the provider payload (never
 re-tokenized locally); an absent field means *not reported*, never zero. The
 older `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens` fields differ:
 a captured call's record always holds them, so they read 0 when the provider sent
-nothing, while `nova.usage` omits the count. The Ollama and Bedrock hooks write no
-`nova.usage`, so on their records the record alone does not show whether a 0 was
-sent. Readers treat such a 0 as unknown (works today): the capsule viewer, the
-`nova query` index, the OTel GenAI and OTLP export, the spool events, the AIBOM,
-cost and budgets. A 0 counts as measured only when `nova.usage` states it, when the
-reply's total equals its input, or as the output of a call that reported input. At
+nothing, while `nova.usage` omits the count. Every new record has the block (works
+today): `{}` means that no count was reported. That holds for the SDK and HTTP hooks,
+Ollama and Bedrock included, `nova api-proxy` and OTLP ingest; a third-party hook plugin
+writes its own record and may leave it out. Readers treat a 0 that the block does not
+state as unknown (works today): the capsule viewer, the dashboard's token fields, the
+`nova query` index, the OTel GenAI and OTLP export, the spool events, the AIBOM, cost and
+budgets. The one exception is a reply whose total equals its input: its output is 0.
+A record with no block is from an older version and reads as before: a 0 output beside
+a reported input counts as measured. At
 capsule finalize the per-type sums are rolled up into an optional `usage_totals`
 block in `capsule.yaml` — all offline, no server required. A `model-calls.jsonl`
 line that is not valid JSON, or a count that is negative, not an integer or past the
@@ -14143,8 +14153,8 @@ captured`, `cache counters not captured` (Anthropic without `nova.usage`),
 `contradictory token counts` and `unrecognised usage types`. It is a token count,
 not a billable quantity. `nova cost usage-breakdown` and its API read the
 provider-less `usage_totals` aggregate, so they cannot report it. Calls captured
-through the OpenAI Responses API carry input and output counts only, so their
-cached and reasoning tokens do not appear in the lists above.
+through the OpenAI Responses API by an older version, which wrote no `nova.usage` for
+them, carry input and output counts only, so their cached and reasoning tokens do not appear in the lists above.
 
 The output carries the merged catalog's `sha256:` digest so the estimated
 figures are reproducible against the exact pricing that produced them.

@@ -88,6 +88,15 @@ def _mixed_currency_note(result: dict[str, Any]) -> str | None:
     )
 
 
+def _partial_tokens_note(result: dict[str, Any]) -> str | None:
+    """Which token sums are lower bounds, or ``None`` when every call reported its tokens."""
+    partial = result.get("partial_token_aggregates")
+    if not partial:
+        return None
+    names = ", ".join(sorted({entry["alias"] for entry in partial}))
+    return f"{names} leaves out model calls that did not report that count, so it is a lower bound"
+
+
 def _unusable_note(result: dict[str, Any]) -> str | None:
     """Which capsules the answer left out, or ``None`` when it read them all."""
     block = result.get("unusable_capsules")
@@ -272,6 +281,7 @@ def query_cmd(
     for note in (
         _incomplete_tree_note(result),
         _mixed_currency_note(result),
+        _partial_tokens_note(result),
         _unusable_note(result),
     ):
         if note is not None:

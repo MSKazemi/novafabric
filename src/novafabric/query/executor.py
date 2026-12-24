@@ -84,6 +84,9 @@ def _percentile(values: Iterable[float], p: int) -> float:
     return ordered[low] + (ordered[high] - ordered[low]) * (rank - low)
 
 
+_TOKEN_METRICS: Final = frozenset({"prompt_tokens", "completion_tokens", "total_tokens"})
+
+
 def _aggregate_values(func: str, values: Sequence[float]) -> float | None:
     if not values:
         return None
@@ -140,6 +143,10 @@ class _Groups:
         self._currencies: dict[tuple[Any, ...], set[str]] = {}
         #: Cost figures left null by :meth:`rows` because they mix currencies.
         self.mixed_currency: list[dict[str, Any]] = []
+        #: Per group and token metric, the model calls that did not report it.
+        self._unreported: dict[tuple[Any, ...], dict[str, int]] = {}
+        #: Token sums of :meth:`rows` that leave such calls out.
+        self.partial_tokens: list[dict[str, Any]] = []
 
     def _key(self, row: dict[str, Any]) -> tuple[Any, ...]:
         return tuple(row[dim] for dim in self._plan.group_by)
@@ -167,6 +174,10 @@ class _Groups:
             value = row.get(agg.metric or "")
             if value is not None:
                 bucket.setdefault(agg.alias, array("d")).append(float(value))
+            elif agg.func == "sum" and agg.metric in _TOKEN_METRICS and row.get("model"):
+                # No model: the row that stands for a capsule without model calls.
+                missing = self._unreported.setdefault(key, {})
+                missing[agg.alias] = missing.get(agg.alias, 0) + 1
 
     def add_score_row(self, row: dict[str, Any], score_aggs: list[Aggregate]) -> None:
         matching = [agg for agg in score_aggs if agg.score_name == row["name"]]
@@ -190,6 +201,15 @@ class _Groups:
                     row[agg.alias] = len(self._run_ids[key])
                 else:
                     row[agg.alias] = _aggregate_values(agg.func, bucket.get(agg.alias, array("d")))
+                unreported = self._unreported.get(key, {}).get(agg.alias)
+                if unreported:
+                    self.partial_tokens.append(
+                        {
+                            "alias": agg.alias,
+                            "group": {dim: row[dim] for dim in plan.group_by},
+                            "calls_without_tokens": unreported,
+                        }
+                    )
                 currencies = self._currencies.get(key, set())
                 if agg.metric == "cost" and len(currencies) > 1:
                     # No rate to convert with, so there is no figure (never a sum
@@ -511,6 +531,12 @@ def run_query(
         **(
             {"mixed_currency_aggregates": groups.mixed_currency}
             if groups.mixed_currency
+            else {}
+        ),
+        # Additive: present only when a token sum leaves out calls that reported none.
+        **(
+            {"partial_token_aggregates": groups.partial_tokens}
+            if groups.partial_tokens
             else {}
         ),
         "index": {
