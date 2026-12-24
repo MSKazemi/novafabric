@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -254,7 +255,9 @@ def _check_headers(headers: Mapping[str, str]) -> None:
         if not _HEADER_NAME.fullmatch(name):
             raise OtlpExportError("a header name is not valid")
         # The value is often a secret, so it is never part of the message.
-        if not _HEADER_VALUE.fullmatch(value):
+        # The HTTP library rejects outer whitespace only while sending, which would
+        # read as "unconfirmed", that is, as possibly delivered.
+        if not _HEADER_VALUE.fullmatch(value) or value != value.strip(" \t"):
             raise OtlpExportError(f"the value of header {name} cannot be sent")
 
 
@@ -293,9 +296,11 @@ def _post(endpoint: str, headers: Mapping[str, str], body: bytes, timeout_s: flo
             if status != 200:
                 return _Reply("rejected", status)
             reply = b""
+            # The client's timeout is per read, so a slow drip would never end.
+            deadline = time.monotonic() + timeout_s
             for chunk in response.iter_raw():
                 reply += chunk
-                if len(reply) > _MAX_REPLY_BYTES:
+                if len(reply) > _MAX_REPLY_BYTES or time.monotonic() > deadline:
                     return _Reply("unconfirmed", status)
     except (httpx.ConnectError, httpx.ConnectTimeout):
         return _Reply("unreachable", None)

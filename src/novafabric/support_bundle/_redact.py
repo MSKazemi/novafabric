@@ -41,7 +41,9 @@ from typing import Any
 #: Azure Functions key).
 #: v13 masks a URL password after a user name holding ``@``, and the password of a
 #: database URL holding an unescaped ``/``, ``?`` or ``#``.
-REDACTION_RULESET_VERSION = "v13"
+#: v14 matches Langfuse secret keys and OpenAI project, service and admin keys,
+#: and Anthropic keys of any length, as the capture rule pack does.
+REDACTION_RULESET_VERSION = "v14"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -236,13 +238,16 @@ _VALUE_SECRET_PATTERNS: tuple[tuple[str, str], ...] = (
     ("novafabric-api-key", r"nvfk_[A-Za-z0-9\-_]{8}_[A-Za-z0-9\-_]{30,60}"),
     # ADR-0205: webhook signing secret — same first-party posture as nvfk_.
     ("novafabric-webhook-secret", r"nvwh_[A-Za-z0-9\-_]{8}_[A-Za-z0-9\-_]{30,60}"),
-    ("anthropic-api-key", r"sk-ant-[A-Za-z0-9\-_]{20,80}"),
-    ("openai-api-key", r"sk-(?!ant-)[A-Za-z0-9]{20,60}"),
+    ("anthropic-api-key", r"sk-ant-[A-Za-z0-9\-_]{20,}"),
+    (
+        "openai-api-key",
+        r"sk-(?:proj|svcacct|admin)-[A-Za-z0-9\-_]{20,}|sk-(?!ant-)[A-Za-z0-9]{20,}",
+    ),
     ("huggingface-token", r"hf_[A-Za-z0-9]{34,50}"),
     ("replicate-api-key", r"r8_[A-Za-z0-9]{37}"),
     ("groq-api-key", r"gsk_[A-Za-z0-9]{40,}"),
     ("perplexity-api-key", r"pplx-[A-Za-z0-9]{40,}"),
-    ("langfuse-key", r"pk-lf-[A-Za-z0-9\-]{30,50}"),
+    ("langfuse-key", r"[ps]k-lf-[A-Za-z0-9\-]{30,50}"),
     ("langsmith-key", r"ls__[A-Za-z0-9]{40,60}"),
     ("weaviate-api-key", r"wcs_[A-Za-z0-9]{30,50}"),
     ("qdrant-api-key", r"qdrant_[A-Za-z0-9]{30,50}"),
