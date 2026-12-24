@@ -101,6 +101,7 @@ Task- and workflow-oriented references for day-to-day use.
 | [Trust surfaces](trust-surfaces.md) | `nova merkle-tree`, `nova trust-radar`, `nova redaction-xray`, `nova passport` (experimental) — human-readable projections of a capsule's trust evidence |
 | [Drift detection](drift-gate.md) | `nova drift` (experimental) — collects samples from sealed capsules, then offline two-sample drift, silent-failure flags, root-cause correlation and behavioral fingerprints over them |
 | [Assurance cases](assurance-cases.md) | `nova assure-case` / `nova assure-coverage` (experimental) — machine-checkable argument graphs bound to sealed evidence |
+| [Verifier challenge cases](verifier-challenge-cases.md) | Self-run test cases that alter a valid capsule and Evidence Bundle and require the verifiers to refuse them, with what they do not prove |
 | [Frontier-safety evidence](frontier-safety.md) | `nova safety control show` / `nova safety tripwire list` (experimental) — external AI-control decisions and fired framework tripwires, recorded by reference, never enforced |
 | [Human-oversight evidence](human-oversight.md) | `nova hitl thread` / `context` / `override` / `rationale` (experimental) — what a human was shown when deciding, their overrides, and the agent's surfaced rationale, digest-only and record-only |
 | [Veritas Acta receipts](acta-receipts.md) | Library API (experimental) that signs a reference to an Evidence Bundle in an IETF Internet-Draft receipt format, and what it is not |

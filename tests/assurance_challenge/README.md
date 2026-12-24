@@ -8,6 +8,9 @@ nothing from NovaFabric.
 This is verification evidence for this repository's own claims. It is **not** an
 audit, a certification (AIUC or any other), or an independent auditor's opinion.
 
+The six basic alterations against `nova verify` and `nova assure` are in
+`test_tamper_matrix.py`: [how to run them](../../docs/verifier-challenge-cases.md).
+
 ## The six axes
 
 Each is reported on its own. One never stands in for another.
