@@ -11869,7 +11869,7 @@ create`, for example) also exit `1`.
 | `NOVAFABRIC_HUB_ADDRESS` | — | NATS hub address (e.g. `tls://hub:7422`, the leaf node listener of the shipped hub config) for HPC hub binary |
 | `NOVASEAL_KMS_ENDPOINT` | — | NovaSeal KMS endpoint URL for collector batch signing |
 | `NOVAFABRIC_KMS_LOCAL_WAL` | `0` | Set to `1` to use local dev key (dev only; never in production) |
-| `NOVAFABRIC_ENV` | — | Set to `production` to block LocalWAL key usage |
+| `NOVAFABRIC_ENV` | — | Go collector only. `production` or `prod` (any case) blocks the LocalWAL dev key |
 | `NOVAFABRIC_SPOOL_BASE` | `/tmp/novafabric` | Base directory for per-job HPC spool (Slurm Prolog) |
 | `NOVAFABRIC_SPOOL_DIR` | `$NOVAFABRIC_HOME/spool` | Local event spool drained by `novafabric-spool-forwarder`; written by `nova capture --emit-spool` (ADR-0092 slice C, experimental). Inside a sealed capsule it is skipped with a warning and the run goes on |
 | `NOVAFABRIC_SPOOL_MAX_MB` | `256` | Byte bound (MiB, minimum 16) on the spool `nova capture --emit-spool` writes; full of unforwarded events → the new event is dropped, counted and logged, never blocking (experimental, see `--emit-spool`) |
@@ -11907,7 +11907,7 @@ create`, for example) also exit `1`.
 | `NOVA_COLLECTOR_TOKEN` | — | Token the Python cluster collector (`collector_app`, `POST /capsule`) requires in the `X-Nova-Token` header from every caller, loopback included; compared in constant time. **Unset = local mode:** only a loopback caller with a `localhost`/`127.0.0.1`/`[::1]` `Host` header and no proxy header (`Forwarded`, `X-Forwarded-For`, `X-Real-IP`) is served, everyone else gets `403`, and a warning is logged at startup. Set it before the collector is reachable from a network. |
 | `NOVA_COLLECTOR_TENANT` | `default` | The tenant the collector's caller is authenticated as (the token, or the local-mode caller). Every ingested event is stored under it; a request `tenant_id` or event `tenant` naming another tenant is refused with `403`. One collector and token per tenant. |
 | `NOVA_COLLECTOR_HEALTH_FILE` | — (then `$NOVAFABRIC_HOME/collector-health.json`, then `/tmp/novafabric-collector-health.json`) | Collector health-check file that `nova serve` reads for the dashboard's collector status; when set, it is tried first. **Nothing in NovaFabric writes this file** (the shipped collector binary does not): the dashboard shows a collector only when an external writer puts a JSON object with `spool_lag`, `signing_p99_ms`, `events_per_sec`, `last_heartbeat` and `version` there. `NOVA_COLLECTOR_METRICS_URL` is deprecated and ignored (it logs one warning per process; the collector exports no metrics endpoint). |
-| `NOVA_CAP003_ENABLED` | `false` | Set to `true` to activate the dual-object-store erasure path (cap-003 compliance). Requires S3 GOVERNANCE Object Lock. |
+| `NOVA_CAP003_ENABLED` | `false` | Set to `true` (`1` or `yes` leaves it off, with a warning in the log) to activate the dual-object-store erasure path (cap-003 compliance). Requires S3 GOVERNANCE Object Lock. |
 | `NOVA_DLQ_DIR` | — | Directory the Go spool package opens as a dead-letter queue, for an event a spool *write* refuses because the spool is full. `novafabric-spool-forwarder` creates the directory and never writes to it, and no other shipped program reads the variable. An event the destination refuses for its size is kept in the spool directory instead ([collector reference](collector-reference.md)). |
 | `NOVA_LIBSPOOL_PATH` | — | Absolute path to `libspool.so` for the CFFI collector spool. Auto-discovered from `NOVA_LIBSPOOL_PATH`; falls back to the bundled .so. |
 | `NOVAFABRIC_REPLAY_QUEUE_PATH` | — | JSON file holding the capsule's model-call records, read by the replay dispatcher inside the replayed process. Set automatically by `nova replay --mode mocked\|intervention`; not meant to be set by hand. |
@@ -13096,7 +13096,7 @@ service:
 | `fail_open` | `false` | `false` = fail-closed: with no signer the collector **refuses to start**, and a batch that fails to sign is dropped; `true` = forward without a signature (logged as `forwarding batches UNSIGNED`) |
 | `cache_ttl` | `5m` | Accepted, no effect yet |
 | `key_rotation_interval` | `1h` | Accepted, no effect yet |
-| `local_wal` | `false` | **Dev only.** Use a local Ed25519 key from `~/.novafabric/dev-keys/`. Emits a WARN on every signing call. Refuses when `NOVAFABRIC_ENV=production`. |
+| `local_wal` | `false` | **Dev only.** Use a local Ed25519 key from `~/.novafabric/dev-keys/`. Emits a WARN on every signing call. Refuses to start when `NOVAFABRIC_ENV` is `production` or `prod`. |
 
 Today the only working signer is `local_wal: true`. Releases up to v0.107.0 built **no** signer from
 the config in any build: every batch was forwarded unsigned, also with `fail_open: false`.

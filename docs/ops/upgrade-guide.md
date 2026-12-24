@@ -529,6 +529,14 @@ set.
 server request limits and OTLP content capture also changed; see the release
 note.
 
+### After v0.124.0 — a protection that is configured but not on stops the start
+
+- **`nova server start`** exits 2 on TLS paths without `tls.enabled`, a step-up age without `step_up.enabled`, a misspelt
+  TLS, step-up or API-key variable, or a repeated `tls`, `step_up` or `api_keys` block; Helm refuses unknown keys in
+  `networkPolicy` and `externalDatabase`. Run `nova doctor --check-server` before restarting.
+- **Go collector** with `local_wal: true` does not start when `NOVAFABRIC_ENV` is `prod` or `production`, and
+  **the Ansible role** stops on a `novafabric_` variable it does not have, your own helpers included.
+
 ### v0.124.0 — sandboxed server replay and stricter verification
 
 These changes were prepared as 0.123.0, which was never tagged or published. Read the
