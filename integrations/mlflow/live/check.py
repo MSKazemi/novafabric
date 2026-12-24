@@ -291,8 +291,8 @@ class Live:
         self.capsules: dict[str, Path] = {}
         self.sealed: dict[str, dict[str, str]] = {}
         self.unsealed = Path()
-        #: The capsule that "import" made, and the export it was made from.
-        self.imported: tuple[Path, bytes] | None = None
+        #: The capsule that "import" made.
+        self.imported: Path | None = None
         self.experiment = ""
         self.secrets: list[str] = []
         door = _serve(ClosedDoor)
@@ -863,7 +863,8 @@ def _start_nova_serve(live: Live) -> tuple[Relay, str]:
     return Relay(port), token
 
 
-@check("import", "MLflow's OTLP exporter makes one capsule of the calls, without their content")
+@check("import", "MLflow's OTLP exporter makes one capsule of the calls, without their content, "
+       "that names the trace")
 def _(live: Live) -> None:
     relay, token = _start_nova_serve(live)
     folder = live.work / "imported"
@@ -906,7 +907,14 @@ def _(live: Live) -> None:
     with _OPENER.open(again, timeout=60) as answer:
         expect(json.loads(answer.read())["capsule_id"], capsule.name, "the same export again")
     expect(capsules(), [capsule], "capsules after the same export again")
-    live.imported = (capsule, body)
+    # The capsule names the trace that MLflow kept, and no other of this program's traces.
+    kept = [line["extensions"]["io.novafabric.mlflow"] for line in (call, tool)]
+    expect(kept, [{"trace_id": kept[0]["trace_id"]}] * 2, "the MLflow trace of the calls")
+    if bytes.fromhex(kept[0]["trace_id"].removeprefix("tr-")) not in body:
+        raise AssertionError("the capsule names a trace that is not in the export")
+    names = {span["name"] for span in live.trace(kept[0]["trace_id"])["spans"]}
+    expect({"synthetic-chat", "synthetic_tool"} <= names, True, "the spans of that trace")
+    live.imported = capsule
 
 
 # -- checks: issues ----------------------------------------------------------------
@@ -987,7 +995,7 @@ def _follow(live: Live, trace_id: str, links: dict[str, dict[str, Any]]) -> str 
 def _(live: Live) -> None:
     if live.imported is None:
         raise AssertionError('"import" failed, so there is no imported capsule to try')
-    imported, export = live.imported
+    imported = live.imported
     doors, models, requests = len(ClosedDoor.asked), len(ModelStandIn.asked), len(live.relay.seen)
     cases = [
         Refund(live, "refund-wrong", "agent.py", "agent_fixed.py", "no-second-refund.schema.json"),
@@ -1004,8 +1012,9 @@ def _(live: Live) -> None:
     # MLflow's own exporter sent this one; the import is all that NovaFabric knows of it.
     other = live.api("GET", "2.0/mlflow/experiments/get-by-name?experiment_name="
                      "synthetic-experiment")["experiment"]["experiment_id"]
-    (exported,) = [t for t in live.traces(other)
-                   if bytes.fromhex(t.removeprefix("tr-")) in export]
+    exported = _lines(imported / "tool-calls.jsonl")[0]["extensions"]["io.novafabric.mlflow"][
+        "trace_id"]
+    expect(live.traces(other).count(exported), 1, "the imported trace in MLflow")
 
     # An issue belongs to one experiment.
     wanted = [(live.experiment, "Refunds an order twice", sorted([wrong, stray, loose])),

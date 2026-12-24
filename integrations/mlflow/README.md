@@ -27,7 +27,8 @@ REST API. It prints `PASS` or `FAIL` per check and exits 0 only if every check p
   pass, and a scored run that was left out is counted
 - score receipts of an MLflow evaluation with a deterministic scorer, and a score changed later
 - trace import: MLflow's own OTLP exporter to `nova serve`, with and without the GenAI attributes,
-  with a wrong token, and the same request twice
+  with a wrong token, and the same request twice; the id that the capsule keeps opens the trace in MLflow
+  (added later, **not run yet**)
 - MLflow issues made by hand, never by a detector: from an issue to its traces and on to the capsules.
   Two bugs, a wrong answer and a tool error that the agent ignored, are replayed with the old and the
   fixed code of the [trace-to-fix example](../../examples/mlflow-trace-to-fix/README.md); a trace known
