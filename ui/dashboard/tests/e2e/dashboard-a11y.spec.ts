@@ -168,6 +168,49 @@ for (const width of [390, 640] as const) {
       expect(field.x + field.width).toBeLessThanOrEqual(card.x + card.width);
     });
 
+    test('Diff: a pair and a recent run show the short id, and do not leave their card', async ({ page }) => {
+      await gotoDashboard(page, 'tab=diff');
+      const recent = page.getByRole('button', { name: /^A: use .+ run-002 as run A$/ }).locator('xpath=..');
+      await expect(recent).toContainText('run-002');
+      await expect(recent).toContainText(/Jul/);
+      const b = await boxOf(recent);
+      expect(b.x + b.width).toBeLessThanOrEqual(width);
+      const main = page.locator('#main-content');
+      expect(await main.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    });
+
+    test('Analytics: a chart is drawn at its own size, so its axis text is not scaled down', async ({ page }) => {
+      const bucket = (day: number) => ({
+        bucket: `2026-07-0${day}`, run_count: 8, failed_count: 1, model_call_count: 4, tool_call_count: 1,
+        duration_ms_p50: 900, duration_ms_p95: 2400, duration_ms_max: 4100,
+      });
+      await mockApi(page, {
+        ...VIEW_ROUTES,
+        '/api/analytics/summary': {
+          body: {
+            buckets: [bucket(1), bucket(2)], since: '2026-07-01', until: null,
+            totals: { run_count: 16, failed_count: 2, model_call_count: 8, tool_call_count: 2 },
+          },
+        },
+      });
+      await gotoDashboard(page, 'tab=analytics');
+      const chart = page.getByRole('img', { name: 'Runs per day' });
+      await expect(chart).toBeVisible();
+      await expect.poll(() => chart.evaluate((el) => (el as SVGSVGElement).getScreenCTM()!.a)).toBeGreaterThan(0.95);
+    });
+
+    test('Home: the cards of one row start at the same height', async ({ page }) => {
+      await gotoDashboard(page);
+      const cards = page.locator('button:has(h2)');
+      await expect(cards.nth(2)).toBeVisible();
+      const tops = await cards.evaluateAll((els) => els.map((c) => {
+        const [card, title] = [c.getBoundingClientRect(), c.querySelector('h2')!.getBoundingClientRect()];
+        return Math.round(title.top - card.top);
+      }));
+      expect(tops.length).toBeGreaterThan(2);
+      expect(new Set(tops).size, JSON.stringify(tops)).toBe(1);
+    });
+
     // A screen-reader-only label in a table is positioned against the page unless its scroll
     // box is positioned, and then widens the page.
     test('the views with data do not scroll sideways', async ({ page }) => {
@@ -185,6 +228,34 @@ for (const width of [390, 640] as const) {
       const logo = await boxOf(page.getByLabel('Dashboard navigation').getByLabel('NovaFabric'));
       expect(logo.x).toBeGreaterThanOrEqual(0);
     });
+  });
+}
+
+// The canvas is dark in both themes: the light theme's accent is under 3:1 on it, and React
+// Flow's stylesheet removes the outline of a focused node.
+for (const theme of ['light', 'dark'] as const) {
+  test(`Lineage, ${theme} theme: a focused node shows a ring that stands out from the canvas`, async ({ page }) => {
+    await page.addInitScript((t) => {
+      try { localStorage.setItem('novafabric.theme', t); } catch { /* storage unavailable */ }
+    }, theme);
+    await mockApi(page, VIEW_ROUTES);
+    await gotoDashboard(page, 'tab=lineage');
+    const node = page.locator('.react-flow__node').first();
+    await expect(node).toBeVisible();
+    // The keyboard was used last, so focus is shown.
+    await page.keyboard.press('Tab');
+    await node.focus();
+    const seen = await node.evaluate((el) => {
+      const lum = (c: string) => {
+        const [r, g, b] = c.match(/[\d.]+/g)!.map(Number).map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const [ring, canvas] = [getComputedStyle(el), getComputedStyle(el.closest('.react-flow')!)];
+      const [a, b] = [lum(ring.outlineColor), lum(canvas.backgroundColor)].sort((x, y) => y - x);
+      return { style: ring.outlineStyle, ratio: (a + 0.05) / (b + 0.05), canvas: canvas.backgroundColor };
+    });
+    expect(seen.style).toBe('solid');
+    expect(seen.ratio, JSON.stringify(seen)).toBeGreaterThanOrEqual(3);
   });
 }
 

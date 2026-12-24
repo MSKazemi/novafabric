@@ -17,6 +17,9 @@
   --color-accent-hover: #d4f5be;
   --color-accent-fg: #0a0a0c;
 
+  /* Focus on the lineage canvas, which is dark in both themes. */
+  --color-focus-canvas: #c4f0a8;
+
   --color-edge-consumed: #6ea8fe;
   --color-edge-produced-by: #c4f0a8;
   --color-edge-replayed-from: #f0c4a8;

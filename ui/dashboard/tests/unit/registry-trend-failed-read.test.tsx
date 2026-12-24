@@ -42,7 +42,7 @@ describe('AssetList trend cell', () => {
       hasMore={false} loadingMore={false} loadMore={() => {}} {...over}
     />,
   );
-  const retry = () => screen.queryByRole('button', { name: /^Eval trend of my-agent/ });
+  const retry = () => screen.queryByRole('button', { name: /retry: eval trend of my-agent/ });
 
   beforeEach(() => {
     // The table is virtualized: give the scroller and rows a size in jsdom.
