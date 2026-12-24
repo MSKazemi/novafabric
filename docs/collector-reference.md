@@ -38,7 +38,7 @@ release tag for the `collector/` module yet; you build them from a checkout.
                                 checkpoint.json                              subjects nova.evidence.<run_id>
                                                                                     │
                                     consumers (experimental) ◄──────────────────────┘
-                                    · nova collector rebuild --stream NOVA_EVIDENCE
+                                    · nova collector rebuild --target DIR
                                     · novafabric.evidence_fabric.NATSJetStreamConsumer
 
  OTLP logs ─► novafabric-collector [novaseal_batch_signer] ─► exporter      (cannot run today)

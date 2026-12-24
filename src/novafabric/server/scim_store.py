@@ -43,6 +43,8 @@ API keys kept working. Re-creating a User with the same ``userName`` clears it.
 from __future__ import annotations
 
 import json
+import logging
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -50,6 +52,10 @@ from pathlib import Path
 from typing import Any
 
 from novafabric.capture._ulid import new_ulid
+
+logger = logging.getLogger(__name__)
+
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS scim_users (
@@ -136,6 +142,27 @@ def _get_conn(db_path: Path | None) -> sqlite3.Connection:
     return conn
 
 
+def _stored_emails(user_id: str, stored: str | None) -> list[dict[str, Any]]:
+    """The emails of a row, with U+FFFD for each lone surrogate.
+
+    Earlier versions stored such a character. It cannot be encoded, so one row failed
+    every list that reached it. The row itself is left as it is.
+    """
+    if not stored:
+        return []
+    text, damaged = _LONE_SURROGATE.subn(
+        "\ufffd", json.dumps(json.loads(stored), ensure_ascii=False)
+    )
+    if damaged:
+        logger.warning(
+            "SCIM user %s: an email holds a character that cannot be encoded; "
+            "it is answered as U+FFFD until the user is provisioned again",
+            user_id,
+        )
+    emails: list[dict[str, Any]] = json.loads(text)
+    return emails
+
+
 def _row_to_user(row: sqlite3.Row) -> ScimUser:
     return ScimUser(
         id=row["id"],
@@ -143,7 +170,7 @@ def _row_to_user(row: sqlite3.Row) -> ScimUser:
         active=bool(row["active"]),
         external_id=row["external_id"],
         display_name=row["display_name"],
-        emails=json.loads(row["emails"]) if row["emails"] else [],
+        emails=_stored_emails(row["id"], row["emails"]),
         created=row["created"],
         last_modified=row["last_modified"],
     )

@@ -936,9 +936,13 @@ nova api-proxy \
   --capsule-dir .novafabric/runs/<run-id>
 
 # Terminal 2 — point the client at it
-export OPENAI_BASE_URL=http://127.0.0.1:8765
-claude ...   # or cursor, or any LLM client that respects BASE_URL
+export OPENAI_BASE_URL=http://127.0.0.1:8765/v1
+node my_agent.js   # any LLM client that reads OPENAI_BASE_URL
 ```
+
+The proxy forwards the request path as it is. OpenAI clients expect the `/v1` in the base
+URL; Anthropic clients, Claude Code included, add it themselves, so with
+`--upstream-url https://api.anthropic.com` set `ANTHROPIC_BASE_URL=http://127.0.0.1:8765`.
 
 Options:
 - `--allowed-host NAME` — also answer requests addressed to this host name; repeatable. Other `Host` values and cross-origin requests get 403, as in `nova mcp-proxy` HTTP mode below
@@ -12766,7 +12770,7 @@ Start the experimental local dashboard. Read-only browsing of capsules, registry
 - **Infra tab** — 10 Phase 0–6 cluster-scale component status cards (NovaSeal, Collector, Object Store, Metadata DB, Lineage at Scale, Parent/Child, Server Mode, Eval Suites, Policy Gates, Run Capsule) with `shipped / partial / placeholder / planned` badges.
 - **Commands tab (35 builders)** — expanded from 13 to 35 command builders across 4 journey tracks (Debug & Replay, Govern & Approve, Audit & Lineage, Infrastructure & Scaling). Live preview + copy for every builder.
 - **Lineage QueryPanel** — interactive provenance / blast-radius / replay-chain query panel in the Lineage tab. Live CLI equivalent preview.
-- **Context-aware autocomplete** — every database-reference input (Lineage ref, Diff run A/B, Holds registry, Policy resource ref) shows live-filtered suggestions from loaded data. Extended in v0.30.3 to full 100% coverage: `deploymentId` / `incidentId` (localStorage MRU via `useLocalMru`); `subjectId` panels; `runId` in AssurancePanel and StorageOpsCard (live-fetched).
+- **Context-aware autocomplete** — every database-reference input (Lineage ref, Diff run A/B, Holds registry, Policy resource ref) shows live-filtered suggestions from loaded data. Extended in v0.30.3 to full 100% coverage: `deploymentId` / `incidentId` (values entered earlier on this page, via `useLocalMru`; in memory only, never stored); `subjectId` panels; `runId` in AssurancePanel and StorageOpsCard (live-fetched).
 - **`Makefile` `bundle` target** — `make bundle` rebuilds the web dashboard and rsyncs to `src/novafabric/serve/static/`. `make serve-local` rebuilds and starts the server.
 - **`Makefile` `serve-topology-only` target** — `make serve-topology-only` starts `nova serve --experimental --topology` without rebuilding the SPA; useful on remote servers without npm/Node installed. Use `make serve-topology` on dev machines that need to rebuild the SPA first.
 

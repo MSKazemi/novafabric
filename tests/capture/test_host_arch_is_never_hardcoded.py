@@ -111,7 +111,7 @@ def test_an_adapter_capsule_records_the_main_capture_paths_arch(
 def test_an_sdk_agent_capsule_records_the_main_capture_paths_arch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from novafabric.sdk import agent
+    from novafabric.sdk.agent import agent
 
     monkeypatch.setattr(platform, "machine", lambda: "aarch64")
 

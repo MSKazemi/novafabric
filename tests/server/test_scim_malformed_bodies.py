@@ -21,6 +21,7 @@ neither could any later list of users.
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -94,3 +95,31 @@ def test_a_user_change_whose_path_is_not_text_is_refused(client: TestClient) -> 
     body = {"schemas": PATCH, "Operations": [{"op": "replace", "path": ["active"], "value": True}]}
     _refused(client, "PATCH", f"/scim/v2/Users/{user['id']}", body)
     assert client.get(f"/scim/v2/Users/{user['id']}").json() == user
+
+
+def test_a_damaged_row_does_not_break_the_list(
+    client: TestClient, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Earlier versions stored such an email; the row is answered and named in the log."""
+    whole = [{"value": "sound-\U0001f600@example.org"}]
+    sound = client.post("/scim/v2/Users", json={**USER, "userName": "bob", "emails": whole}).json()
+    damaged = client.post("/scim/v2/Users", json=USER).json()["id"]
+    stored = json.dumps([{"value": "ann\ud83d@example.org", "primary": True}])
+    connection = sqlite3.connect(tmp_path / "registry.db")
+    with connection:
+        connection.execute("UPDATE scim_users SET emails = ? WHERE id = ?", (stored, damaged))
+
+    listed = client.get("/scim/v2/Users")
+    assert listed.status_code == 200
+    emails = {user["id"]: user["emails"][0]["value"] for user in listed.json()["Resources"]}
+    assert emails == {sound["id"]: whole[0]["value"], damaged: "ann\ufffd@example.org"}
+    assert client.get(f"/scim/v2/Users/{damaged}").status_code == 200
+
+    warned = [r.getMessage() for r in caplog.records if r.name == "novafabric.server.scim_store"]
+    assert len(warned) == 2  # the list and the single read, and never for the sound row
+    assert all(damaged in line and "example.org" not in line for line in warned)
+    # Reading changes nothing in the store.
+    assert connection.execute(
+        "SELECT emails FROM scim_users WHERE id = ?", (damaged,)
+    ).fetchone() == (stored,)
+    connection.close()
