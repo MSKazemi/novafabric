@@ -603,7 +603,7 @@ class TestAttributeNamesInAnyLetterCase:
         assert resp.status_code == 200, resp.text
         assert (resp.json()["displayName"], resp.json()["externalId"]) == ("Alice", "e-2")
 
-    @pytest.mark.parametrize("key", [f"{USER_URN}:active", "active ", "isActive"])
+    @pytest.mark.parametrize("key", ["urn:example:2.0:User:active", "active ", "isActive"])
     def test_create_refuses_a_misspelt_active(self, client: TestClient, key: str) -> None:
         """It was ignored, and the user was active."""
         resp = client.post(
@@ -636,3 +636,78 @@ class TestAttributeNamesInAnyLetterCase:
             assert "'active'" in resp.json()["detail"]
         listed = client.get("/scim/v2/Users", headers=_hdrs()).json()["Resources"]
         assert [u["userName"] for u in listed] == ["alice@example.com"]
+
+    @pytest.mark.parametrize("key", ["inactive", "isInactive"])
+    def test_the_refusal_does_not_ask_to_rename_the_key(self, client: TestClient, key: str) -> None:
+        """It said "write it as 'active'": ``inactive: true`` renamed so creates an active user."""
+        resp = client.post(
+            "/scim/v2/Users",
+            json={"schemas": [USER_URN], "userName": "alice@example.com", key: True},
+            headers=_hdrs(),
+        )
+
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["detail"] == (
+            f"unknown attribute {key!r}, and 'active' is missing: send 'active' as true or false"
+        )
+
+
+class TestFullAttributeNames:
+    """RFC 7644 §3.10: ``urn:ietf:params:scim:schemas:core:2.0:User:active`` is ``active``."""
+
+    @pytest.mark.parametrize("key", [f"{USER_URN}:active", f"{USER_URN}:active".upper()])
+    def test_create_reads_it(self, client: TestClient, key: str) -> None:
+        resp = client.post(
+            "/scim/v2/Users",
+            json={"schemas": [USER_URN], f"{USER_URN}:userName": "alice@example.com", key: False},
+            headers=_hdrs(),
+        )
+
+        assert resp.status_code == 201, resp.text
+        assert (resp.json()["userName"], resp.json()["active"]) == ("alice@example.com", False)
+
+    @pytest.mark.parametrize("extra", [
+        {"active": True, f"{USER_URN}:active": False},
+        {USER_URN: {"Active": False}},
+        {"active": True, USER_URN: {"active": False}},
+    ], ids=["both-names", "nested", "nested-and-top-level"])
+    def test_create_never_ignores_a_deactivation(
+        self, client: TestClient, extra: dict[str, Any]
+    ) -> None:
+        resp = client.post(
+            "/scim/v2/Users",
+            json={"schemas": [USER_URN], "userName": "alice@example.com", **extra},
+            headers=_hdrs(),
+        )
+
+        assert (resp.status_code, resp.json().get("scimType")) == (400, "invalidSyntax"), resp.text
+        assert client.get("/scim/v2/Users", headers=_hdrs()).json()["totalResults"] == 0
+
+    @pytest.mark.parametrize("operation", [
+        {"op": "replace", "path": f"{USER_URN}:active", "value": False},
+        {"op": "replace", "value": {f"{USER_URN}:active": False}},
+    ], ids=["path", "no-path"])
+    def test_patch_deactivates(self, client: TestClient, operation: dict[str, Any]) -> None:
+        user = _create_user(client)
+
+        resp = client.patch(
+            f"/scim/v2/Users/{user['id']}",
+            json={"schemas": [PATCH_OP_URN], "Operations": [operation]},
+            headers=_hdrs(),
+        )
+
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["active"] is False
+
+    def test_what_is_not_stored_is_still_ignored(self, client: TestClient) -> None:
+        user = _create_user(
+            client,
+            **{
+                "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User": {"active": False},
+                f"{USER_URN}:title": "Engineer",
+                USER_URN: {"nickName": "Al"},
+            },
+        )
+
+        assert user["active"] is True
+        assert "title" not in user

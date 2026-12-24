@@ -589,7 +589,7 @@ def test_put_refuses_members_in_two_spellings(client: TestClient) -> None:
     assert "writer" in rbac_store.get_roles("alice@example.com")
 
 
-@pytest.mark.parametrize("key", [f"{GROUP_URN}:members", "members ", "\u00a0Members", "groupMembers"])
+@pytest.mark.parametrize("key", ["urn:example:2.0:Group:members", "members ", "\u00a0Members", "groupMembers"])
 def test_a_misspelt_members_key_is_refused(client: TestClient, key: str) -> None:
     """It was ignored: a PUT then emptied the group, a create left it empty."""
     alice = _create_user(client, "alice@example.com")
@@ -631,3 +631,33 @@ def test_put_without_any_members_key_empties_the_group(client: TestClient) -> No
     resp = _put_raw(client, group["id"], displayName="Engineering", externalId="e-1")
 
     assert (resp.status_code, resp.json()["members"]) == (200, []), resp.text
+
+
+def test_put_reads_the_full_name_of_members(client: TestClient) -> None:
+    """RFC 7644 §3.10: ``urn:ietf:params:scim:schemas:core:2.0:Group:members`` is ``members``."""
+    alice = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [])
+
+    resp = _put_raw(
+        client, group["id"], displayName="Engineering",
+        **{f"{GROUP_URN}:members": [{"value": alice["id"]}]},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert [m["value"] for m in resp.json()["members"]] == [alice["id"]]
+
+
+@pytest.mark.parametrize("own", [{}, {"members": []}], ids=["alone", "beside-members"])
+def test_members_below_the_schema_name_are_refused(client: TestClient, own: dict[str, Any]) -> None:
+    """They were ignored, and the PUT emptied the group."""
+    alice = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [alice["id"]])
+
+    resp = _put_raw(
+        client, group["id"], displayName="Engineering", **own,
+        **{GROUP_URN: {"members": [{"value": alice["id"]}]}},
+    )
+
+    assert (resp.status_code, resp.json().get("scimType")) == (400, "invalidSyntax"), resp.text
+    assert "top level" in resp.json()["detail"]
+    assert "writer" in rbac_store.get_roles("alice@example.com")
