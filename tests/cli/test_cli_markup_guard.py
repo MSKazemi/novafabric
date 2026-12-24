@@ -37,6 +37,12 @@ offender; it warns when a file's total goes down so the baseline can be lowered 
 hand in the same change. The function column says where to look; it is not enforced,
 so renaming or moving a function does not trip the guard.
 
+**Caught exceptions have no baseline.** An error message is where the loss hurts most:
+``pip install 'novafabric[serve]'`` printed as ``pip install 'novafabric'``. So a name
+bound by ``except ... as exc``, or assigned from it inside that handler, may reach a
+markup-parsed console call only through ``safe()`` or a helper of the same module whose
+every return is an escape call. That holds for each positional argument, f-string or not.
+
 Regenerate the baseline (only to lower it, or to calibrate it)::
 
     .venv/bin/python tests/cli/test_cli_markup_guard.py > tests/cli/cli_markup_baseline.txt
@@ -238,6 +244,80 @@ def find_offenders(source: str, path: str = "<string>") -> list[Offender]:
     """Unescaped f-string fields in markup-parsed console calls in *source*."""
     tree = ast.parse(source, filename=path)
     scanner = _Scanner(path, _console_aliases(tree))
+    scanner.visit(tree)
+    return scanner.offenders
+
+
+def _escaping_helpers(tree: ast.Module) -> set[str]:
+    """Module functions whose every ``return`` is an escape call."""
+    helpers: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            returns = [n.value for n in ast.walk(node) if isinstance(n, ast.Return)]
+            if returns and all(v is not None and _is_escape_call(v) for v in returns):
+                helpers.add(node.name)
+    return helpers
+
+
+class _ErrorScanner(ast.NodeVisitor):
+    """Caught exceptions printed as Rich markup without an escape."""
+
+    def __init__(self, path: str, tree: ast.Module) -> None:
+        self.path = path
+        self.aliases = _console_aliases(tree)
+        self.helpers = _escaping_helpers(tree)
+        self.caught: frozenset[str] = frozenset()
+        self.function = _MODULE
+        self.offenders: list[Offender] = []
+
+    def _leaks(self, node: ast.AST) -> bool:
+        if isinstance(node, ast.Name):
+            return node.id in self.caught
+        if isinstance(node, ast.expr) and _is_escape_call(node):
+            return False
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in self.helpers | {"type", "isinstance"}:
+                return False
+        return any(self._leaks(child) for child in ast.iter_child_nodes(node))
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        outer, self.function = self.function, node.name
+        self.generic_visit(node)
+        self.function = outer
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        outer = self.caught
+        if node.name:
+            self.caught = outer | {node.name}
+        self.generic_visit(node)
+        self.caught = outer
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self.generic_visit(node)
+        if self._leaks(node.value):
+            names = {t.id for t in node.targets if isinstance(t, ast.Name)}
+            self.caught = self.caught | names
+
+    def visit_Call(self, node: ast.Call) -> None:
+        func = node.func
+        if (
+            isinstance(func, ast.Attribute)
+            and func.attr in _CONSOLE_METHODS
+            and _is_console_expr(func.value, self.aliases)
+            and not _markup_disabled(node)
+        ):
+            self.offenders.extend(
+                Offender(self.path, self.function, node.lineno, ast.unparse(arg))
+                for arg in node.args
+                if self._leaks(arg)
+            )
+        self.generic_visit(node)
+
+
+def find_unescaped_errors(source: str, path: str = "<string>") -> list[Offender]:
+    """Console calls in *source* that print a caught exception as markup."""
+    tree = ast.parse(source, filename=path)
+    scanner = _ErrorScanner(path, tree)
     scanner.visit(tree)
     return scanner.offenders
 
@@ -548,7 +628,54 @@ def test_compare_is_quiet_when_unchanged() -> None:
     assert compare_to_baseline(counts, dict(counts)) == ([], [])
 
 
+def _handler(body: str) -> str:
+    return f"try:\n    f()\nexcept ValueError as exc:\n    {body}\n"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'console.print(f"[red]Error:[/red] {exc}")',
+        'err_console.print(f"{exc.reason}")',
+        "console.print(str(exc))",
+        'console.print("[red]" + str(exc))',
+        'console.print("[red]Error:[/red]", exc)',
+        'msg = f"failed: {exc}"; console.print(f"[red]{msg}[/red]")',
+    ],
+)
+def test_a_caught_exception_printed_as_markup_is_flagged(body: str) -> None:
+    assert len(find_unescaped_errors(_handler(body))) == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'console.print(f"[red]Error:[/red] {safe(exc)}")',
+        "console.print(str(exc), markup=False)",
+        "typer.echo(str(exc))",
+        'console.print(f"{type(exc).__name__}")',
+        'msg = safe(exc); console.print(f"[red]{msg}[/red]")',
+        'console.print(f"[red]{shown(exc)}[/red]")',
+    ],
+)
+def test_an_escaped_or_plain_exception_is_not_flagged(body: str) -> None:
+    source = "def shown(value):\n    return safe(value)\n" + _handler(body)
+    assert find_unescaped_errors(source) == []
+
+
 # --------------------------------------------------------------------------- the guard
+
+
+def test_no_cli_error_message_is_parsed_as_markup() -> None:
+    """No baseline: an unescaped exception loses ``[extra]`` from an install hint."""
+    found = [
+        f"{o.path}:{o.line} ({o.function}): {o.expr}"
+        for file in sorted(CLI_ROOT.rglob("*.py"))
+        for o in find_unescaped_errors(
+            file.read_text(encoding="utf-8"), file.relative_to(REPO_ROOT).as_posix()
+        )
+    ]
+    assert not found, "wrap the exception in novafabric.cli._markup.safe():\n  " + "\n  ".join(found)
 
 
 def test_cli_markup_offenders_do_not_grow() -> None:

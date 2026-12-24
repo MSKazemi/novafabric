@@ -116,10 +116,10 @@ def migrate_to_postgres_cmd(
             log_path=log,
         )
     except ConnectionError as exc:
-        console.print(f"[red]Connection error:[/red] {exc}")
+        console.print(f"[red]Connection error:[/red] {safe(exc)}")
         raise typer.Exit(code=2) from exc
     except RuntimeError as exc:
-        console.print(f"[red]Error:[/red] {exc}")
+        console.print(f"[red]Error:[/red] {safe(exc)}")
         raise typer.Exit(code=2) from exc
 
     _print_summary(summary)

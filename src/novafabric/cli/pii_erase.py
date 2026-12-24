@@ -203,7 +203,7 @@ def erase_cmd(
     try:
         dek_store = open_dek_store(nova_home)
     except Exception as exc:
-        err_console.print(f"[red]✗[/red] Failed to open DEK store: {exc}")
+        err_console.print(f"[red]✗[/red] Failed to open DEK store: {escape(exc)}")
         raise typer.Exit(code=1) from exc
 
     from novafabric.pii.erasure_queue import retention_months_from_env
@@ -224,10 +224,10 @@ def erase_cmd(
             hold_roots=locations,
         )
     except KeyError as exc:
-        err_console.print(f"[red]✗[/red] {exc}")
+        err_console.print(f"[red]✗[/red] {escape(exc)}")
         raise typer.Exit(code=1) from exc
     except Exception as exc:
-        err_console.print(f"[red]✗[/red] Erasure failed: {exc}")
+        err_console.print(f"[red]✗[/red] Erasure failed: {escape(exc)}")
         raise typer.Exit(code=1) from exc
     finally:
         dek_store.close()
@@ -363,7 +363,7 @@ def status_cmd(
     try:
         report = build_pii_status(capsule, capsule_dir=capsule_dir)
     except PIIStatusError as exc:
-        console.print(f"[red]✗[/red] {exc}")
+        console.print(f"[red]✗[/red] {escape(exc)}")
         raise typer.Exit(code=1) from exc
 
     if report.capsule_dir:

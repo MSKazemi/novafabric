@@ -94,12 +94,12 @@ def _load_case(case_file: Path) -> SafetyCase:
         console.print("[red]Malformed safety-case JSON:[/red] nested too deeply")
         raise typer.Exit(code=1) from exc
     except json.JSONDecodeError as exc:
-        console.print(f"[red]Malformed safety-case JSON:[/red] {exc}")
+        console.print(f"[red]Malformed safety-case JSON:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
     try:
         return SafetyCase.model_validate(data)
     except ValueError as exc:
-        console.print(f"[red]Invalid safety case:[/red] {exc}")
+        console.print(f"[red]Invalid safety case:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
 
@@ -149,10 +149,10 @@ def build_cmd(
     try:
         case = SafetyCaseCompiler(replay_public_keys=keys).build(capsule_dir, template)
     except TemplateError as exc:
-        console.print(f"[red]Template error:[/red] {exc}")
+        console.print(f"[red]Template error:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
     except NotACapsuleError as exc:
-        console.print(f"[red]Not a capsule:[/red] {exc}")
+        console.print(f"[red]Not a capsule:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
     payload = json.dumps(case.to_record(), indent=2)
     if output:

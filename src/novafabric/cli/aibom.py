@@ -192,7 +192,8 @@ def aibom_generate_cmd(
 
     if tlp is not None and tlp not in TLP_MARKERS:
         console.print(
-            f"[red]✗[/red] Invalid --tlp {tlp!r}; expected one of {sorted(TLP_MARKERS)}."
+            f"[red]✗[/red] Invalid --tlp {safe(repr(tlp))}; "
+            f"expected one of {safe(sorted(TLP_MARKERS))}."
         )
         raise typer.Exit(code=2)
 
@@ -226,7 +227,7 @@ def aibom_generate_cmd(
     if all_capsules:
         resolved_dir = (capsules_dir or default_capsule_dir()).resolve()
         if not resolved_dir.is_dir():
-            console.print(f"[red]✗[/red] Capsules directory not found: {resolved_dir}")
+            console.print(f"[red]✗[/red] Capsules directory not found: {safe(resolved_dir)}")
             raise typer.Exit(code=1)
         written = 0
         skipped = 0
@@ -250,7 +251,7 @@ def aibom_generate_cmd(
                 console.print(f"[yellow]⚠[/yellow] {safe(entry.name)}: sealed, not written")
             except Exception as exc:  # noqa: BLE001
                 failed += 1
-                console.print(f"[yellow]⚠[/yellow] {entry.name}: {exc}")
+                console.print(f"[yellow]⚠[/yellow] {safe(entry.name)}: {safe(exc)}")
         console.print(
             f"[green]✓[/green] AI-SBOM generate: "
             f"{written} written, {skipped} skipped (already present), "
@@ -268,7 +269,7 @@ def aibom_generate_cmd(
     # Single capsule path.
     cap = capsule_dir.resolve()  # type: ignore[union-attr]
     if not (cap / "capsule.yaml").exists():
-        console.print(f"[red]✗[/red] Not a valid capsule directory: {cap}")
+        console.print(f"[red]✗[/red] Not a valid capsule directory: {safe(cap)}")
         raise typer.Exit(code=1)
     require_readable_capsule(cap, "nova aibom generate")
     try:
@@ -276,7 +277,7 @@ def aibom_generate_cmd(
     except typer.BadParameter:
         raise
     except Exception as exc:
-        console.print(f"[red]✗[/red] AI-SBOM generation failed: {exc}")
+        console.print(f"[red]✗[/red] AI-SBOM generation failed: {safe(exc)}")
         raise typer.Exit(code=1) from exc
     if wrote:
         console.print(f"[green]✓[/green] AI-SBOM written: {cap / _AIBOM_FILENAME}")
@@ -321,7 +322,7 @@ def aibom_status_cmd(
     """
     require_local_path(capsules_dir, "--capsules-dir")
     if capsules_dir is not None and not capsules_dir.is_dir():
-        console.print(f"[red]✗[/red] Capsules directory not found: {capsules_dir}")
+        console.print(f"[red]✗[/red] Capsules directory not found: {safe(capsules_dir)}")
         raise typer.Exit(code=1)
     resolved_dir = (capsules_dir or default_capsule_dir()).resolve()
     total, covered, invalid, sealed = _count_capsule_coverage(resolved_dir)
@@ -401,12 +402,12 @@ def aibom_validate_cmd(
     from novafabric.compliance.export.aibom import AIBOMExporter
 
     if not bom_file.is_file():
-        console.print(f"[red]✗[/red] Not a file: {bom_file}")
+        console.print(f"[red]✗[/red] Not a file: {safe(bom_file)}")
         raise typer.Exit(code=2)
     try:
         payload = _json.loads(bom_file.read_text(encoding="utf-8"))
     except (ValueError, OSError) as exc:
-        console.print(f"[red]✗[/red] Could not parse BOM JSON: {exc}")
+        console.print(f"[red]✗[/red] Could not parse BOM JSON: {safe(exc)}")
         raise typer.Exit(code=2) from exc
     if not isinstance(payload, dict):
         console.print("[red]✗[/red] BOM must be a JSON object.")
@@ -418,7 +419,7 @@ def aibom_validate_cmd(
     elif errors:
         console.print(f"[red]✗[/red] {len(errors)} validation error(s):")
         for err in errors:
-            console.print(f"  [red]•[/red] {err}")
+            console.print(f"  [red]•[/red] {safe(err)}")
     else:
         console.print(f"[green]✓[/green] Valid CycloneDX 1.7 AI-BOM: {bom_file}")
     if errors:
