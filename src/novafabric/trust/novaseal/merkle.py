@@ -1205,6 +1205,8 @@ class MerkleLog:
         self._db_path = db_path
         #: Set for a read-only log; the read methods go through it (:func:`_one_state`).
         self._reader: NoWriteReader | None = None
+        #: The leaf hashes last read, and the connection they are the leaves of.
+        self._leaves: tuple[sqlite3.Connection, list[str]] | None = None
         #: Set by a bulk run, so its checks of one log share a tree.
         self.trees: MerkleTrees | None = None
         if read_only:
@@ -1381,12 +1383,22 @@ class MerkleLog:
             self._conn.close()
 
     def _all_leaf_hashes(self) -> list[str]:
-        return [
+        """Every leaf hash; not to be changed by the caller.
+
+        Read once per connection of a read-only log that keeps one state: the reader
+        opens another when the log changed, and :func:`_one_state` then asks again.
+        """
+        if self._leaves is not None and self._leaves[0] is self._conn:
+            return self._leaves[1]
+        leaves = [
             r[0]
             for r in self._conn.execute(
                 f"SELECT {_SQLITE_LEAF_HASH} FROM leaves ORDER BY leaf_index"  # noqa: S608
             ).fetchall()
         ]
+        if self._reader is not None and self._reader.keeps_one_state:
+            self._leaves = (self._conn, leaves)
+        return leaves
 
     # ------------------------------------------------------------------
     # Append

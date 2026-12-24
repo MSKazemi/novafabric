@@ -276,8 +276,13 @@ class NoWriteReader:
     def _open(self) -> None:
         #: The file as it was when opened in place; ``None`` when reads need no check.
         self._in_place: _IdleState | None = None
+        #: Whether :attr:`connection` shows one state for as long as it is the connection:
+        #: a copy, or a file that :meth:`read` checks. Then what a read got from it still
+        #: holds in a later read, whose own check finds a change since.
+        self.keeps_one_state = True
         uri = f"{self._db.as_uri()}?mode=ro"
         if not _in_wal_mode(self._db):
+            self.keeps_one_state = False
             self.connection = sqlite3.connect(uri, uri=True, check_same_thread=False)
             return
         state = _idle_state(self._db) if self._overtaken < _IDLE_ATTEMPTS else None
