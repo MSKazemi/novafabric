@@ -19,8 +19,8 @@ def non_empty_path(value: str | Path) -> Path:
     return Path(value)
 
 
-def sqlite_file_problem(path: Path) -> str | None:
-    """Why *path* cannot be the registry database, or None.
+def sqlite_file_problem(path: Path, what: str = "registry database") -> str | None:
+    """Why *path* cannot be the *what*, or None.
 
     A missing or empty file is no problem: SQLite creates the database there.
     """
@@ -30,15 +30,24 @@ def sqlite_file_problem(path: Path) -> str | None:
     except FileNotFoundError:
         return None
     except OSError as exc:
-        return f"the registry database {path} cannot be read ({exc.strerror})."
+        return f"the {what} {path} cannot be read ({exc.strerror})."
     if header and header != b"SQLite format 3\x00":
-        return f"the registry database {path} is not a SQLite database."
+        return f"the {what} {path} is not a SQLite database."
     return None
 
 
-def require_sqlite_database(path: Path | None) -> None:
-    """Exit 2 when *path* (default: the registry) is something SQLite cannot open."""
-    problem = sqlite_file_problem(path or registry_db_path())
+def require_sqlite_database(
+    path: Path | None, *, named_by: str | None = None, what: str = "registry database"
+) -> None:
+    """Exit 2 when *path* (default: the registry) is something SQLite cannot open.
+
+    With *named_by* (what gave *path*), a missing file is refused too:
+    the command only reads it, and creating it would answer for a mistyped path.
+    """
+    if named_by is not None and path is not None and not path.exists():
+        typer.echo(f"error: {named_by} does not exist: {path}", err=True)
+        raise typer.Exit(code=2)
+    problem = sqlite_file_problem(path or registry_db_path(), what)
     if problem is not None:
         typer.echo(f"error: {problem}", err=True)
         raise typer.Exit(code=2)

@@ -24,6 +24,7 @@ from novafabric._paths import default_capsule_dir
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_sqlite_database
 
 console = Console()
 
@@ -376,6 +377,9 @@ def serve_cmd(
     except AllowedHostError as exc:
         console.print(f"[red]error:[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=2) from None
+
+    # Before a token is minted: an unusable registry fails every page of a started server.
+    require_sqlite_database(db_path)
 
     # Lazy import: FastAPI/uvicorn live in the [serve] extra. If they aren't
     # installed, give a clear instruction rather than a stack trace.

@@ -15,6 +15,7 @@ from novafabric.lineage._store import LineageGraphTooLargeError, LineageStore
 from novafabric.lineage.analytics.insights import (
     InsightsReport,
     build_insights_report,
+    cost_source_problem,
 )
 
 console = Console()
@@ -47,7 +48,7 @@ def insights_cmd(
         typer.Option(
             "--cost-db",
             help="Optional evidence-fabric DuckDB accumulator to aggregate "
-            "cost hotspots from (best-effort).",
+            "cost hotspots from. A file that cannot be read is an error.",
         ),
     ] = None,
 ) -> None:
@@ -71,6 +72,12 @@ def insights_cmd(
       # Machine-readable
       nova insights --output json
     """
+    if cost_db is not None:
+        problem = cost_source_problem(cost_db)
+        if problem is not None:
+            typer.echo(f"error: --cost-db: {problem}", err=True)
+            raise typer.Exit(code=2)
+
     try:
         report = build_insights_report(
             LineageStore(), top_n=top, cost_db=cost_db

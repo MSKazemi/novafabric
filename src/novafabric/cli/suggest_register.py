@@ -24,6 +24,7 @@ from rich.table import Table
 
 from novafabric._paths import default_capsule_dir
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_directory
 from novafabric.cli._sealed_output import refuse_chosen_directory
 from novafabric.registry.suggestion_engine import RegistrationSuggestion, SuggestionEngine
 
@@ -96,6 +97,7 @@ def suggest_register_cmd(
     """
     from novafabric.registry.store import get_db_path
 
+    require_directory(runs_dir, "--runs-dir", must_exist=True)
     db_path = get_db_path()
     base_dir = runs_dir or default_capsule_dir()
     skip_set = {t.strip() for t in (skip_types or "").split(",") if t.strip()}

@@ -2674,8 +2674,9 @@ Subcommands:
   is incomplete, or a skipped capsule prints a `Warning:` line on stderr for each
   (stdout stays clean CSV).
 - `nova view list` — list saved views (`view_id`, name, description, tags);
-  `--json` adds `view_hash` per view. An empty or missing views directory
-  prints `(no views)`, exit 0. Corrupt view files are skipped with a warning —
+  `--json` adds `view_hash` per view. An empty views directory, or a default one that
+  does not exist yet, prints `(no views)`, exit 0. A `--views-dir` that does not exist
+  exits `2` (works today). Corrupt view files are skipped with a warning —
   a broken view never blocks any other operation.
 - `nova view show NAME` — print the stored view without executing it (YAML,
   with `view_hash` and path as trailing comments; `--json` for machine output).
@@ -3247,7 +3248,8 @@ Options:
 - `--commutable NAME` / `--idempotent NAME` — repeatable; passed through to the C3 canonicalizer
 - `--kind KIND` — provenance kind to compare; repeatable (`--emit root-cause`)
 - `--depth N` — lineage walk depth, default `5`; recorded in the document because a walk too shallow to reach the change looks exactly like no change (`--emit root-cause`)
-- `--lineage-db PATH` — lineage store to read; the default store when omitted (`--emit root-cause`)
+- `--lineage-db PATH` — lineage store to read; the default store when omitted (`--emit root-cause`).
+  A named store must exist.
 - `--baseline-id ID` — optional pinned-baseline id to record
 - `--no-cache` — authoritative full scan, ignoring the ADR-0225 row cache
 - `--json` — emit the document (the form the detectors read)
@@ -3264,6 +3266,8 @@ ancestor list on both sides diffs to `no_change`, which would report "nothing
 changed" from missing data.
 
 Exit codes: `0` (document rendered), `2` (bad input, unknown dimension, missing policy flag, an empty sample, or a capsule whose manifest or `tool-calls.jsonl` cannot be read; a linked `tool-calls.jsonl` is refused, never followed).
+
+A `--lineage-db` that does not exist or is not a SQLite database exits `2` (works today).
 
 ---
 
@@ -3805,6 +3809,8 @@ node payloads, or a `--cost-db` evidence-fabric DuckDB aggregate). Unavailable d
 sources are reported as unavailable, never fabricated. A payload cost counts only when it
 is a finite number (`NaN`, infinities and out-of-range integers are skipped).
 `--output markdown -o FILE` produces a shareable weekly artifact.
+
+A `--cost-db` that does not exist or cannot be read as an accumulator exits `2` (works today).
 
 ### nova lineage emit-openlineage
 
@@ -6454,7 +6460,8 @@ only from the environment: `NOVAFABRIC_PROMOTE_CA_BUNDLE=<pem>`, or for local de
 `NOVAFABRIC_PROMOTE_INSECURE_SELF_SIGNED=1`. It has no `--ca-bundle` or `--insecure-self-signed`
 flag; with neither variable set the record is `missing`, and its reason names the two variables.
 
-Exit codes: `0` (rendered, including `missing` fields), `2` (unreadable registry or malformed model id).
+Exit codes: `0` (rendered, including `missing` fields), `2` (unreadable registry or malformed model id,
+or a named `--data-dir` or `--policy-db` that does not exist; works today).
 
 ---
 
@@ -7979,6 +7986,8 @@ nova suggest-register --auto --min-confidence 0.8 --skip-types agent
 
 **Dashboard equivalent:** Registry tab → Suggest Register panel (live suggestions table with one-click Register).
 
+A `--runs-dir` that is not an existing directory exits `2` (works today).
+
 ### nova list [--type TYPE] [--status STATUS] [--stale] [--stale-days N]
 
 List registered assets. Optional filters by asset type (`model`, `agent`, `prompt`, etc.) or
@@ -8637,8 +8646,9 @@ name (`nova verify --strict` does).
 A **report-only** verdict on whether a candidate
 [experiment](#nova-experiment-run--list--show--compare-experimental-adr-0120) may be considered,
 given the evidence under its scores. It blocks and writes nothing, and **exits `0` for every
-verdict** (`2` only for a command line it cannot parse), so a CI step that runs it never fails on
-the result.
+verdict it could work out**, so a CI step that runs it never fails on the result. It exits `2` for
+a command line it cannot parse, and, after printing the report, when a baseline or candidate cannot
+be loaded or evaluated (works today).
 
 ```bash
 nova eval evidence-gate <baseline_id> <candidate_id> \
@@ -9284,7 +9294,7 @@ nova experiment run --dataset items.jsonl --target my-agent@1.2.0 -- \
     python agent.py --question "{input}"
 
 # read side
-nova experiment list [--json]
+nova experiment list [--json]      # exit 2 when a named --experiments-dir does not exist
 nova experiment show <experiment_id> [--json]
 
 # A/B diff: exit 3 on a statistically significant regression (ADR-0080, verbatim)
@@ -10956,6 +10966,8 @@ Options:
 - `--json` — emit the events as a JSON array for tooling
 - `--db-path PATH` — SQLite database path (overrides default)
 
+A `--db-path` that does not exist exits `2` and nothing is created (works today).
+
 ---
 
 ### nova server flush-jwks-cache
@@ -11046,6 +11058,8 @@ nova server api-key list --json
 Options:
 - `--json` — emit a JSON array for tooling
 - `--db-path PATH` — SQLite database path (overrides default)
+
+A `--db-path` that does not exist exits `2` and nothing is created (works today).
 
 ---
 
@@ -11181,6 +11195,9 @@ Exit codes:
 - `0` — success (an empty range prints the header only)
 - `2` — invalid `--format`, malformed / inverted / over-wide period range, or
   invalid server config
+
+For `export` and `reconcile`, a `--db-path` (or configured `db_path`) that does not exist exits `2`
+and nothing is created (works today).
 
 ---
 
@@ -11879,6 +11896,9 @@ Output has two sections:
 
 1. **Rego Bundle** — table of `.rego` files with file name (relative to bundle root) and size.
 2. **Signed Promotion Policies** — table of stored policy versions with version number, namespace, and creation timestamp. If no DB exists yet, a note is printed and the command exits cleanly.
+
+A `--bundle` that is not an existing directory exits `2`; an empty directory is listed as holding
+no Rego files (works today).
 
 ---
 
@@ -12612,6 +12632,9 @@ SHA-256, not the secret) and the token file; read the token from that file and p
 the dashboard's connect form.
 
 The CLI is the canonical interface. Every dashboard action surfaces the equivalent `nova` command and writes to `~/.novafabric/dashboard-audit.jsonl`.
+
+A `--db-path` (or default registry) that is not a SQLite database exits `2` before the server
+starts (works today).
 
 ---
 
@@ -14329,6 +14352,8 @@ nova kg audit --output json
 ```
 
 Exit code 0 = no issues.  Exit code 1 = issues detected.
+
+A store that cannot be read (an empty file, for example) also exits `1` (works today).
 
 ### GET /api/kg/topology (dashboard API)
 

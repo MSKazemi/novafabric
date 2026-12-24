@@ -634,6 +634,8 @@ def kg_audit_cmd(
         color = "green" if health == "ok" else "red"
         console.print(f"[{color}]KG store health:[/{color}] {health}")
         console.print(f"  db_path: {audit.get('db_path')}")
+        if "error" in audit:
+            console.print(f"  error: {escape(str(audit['error']))}", soft_wrap=True)
         for key, val in audit.items():
             if key.startswith("node_") or key.startswith("edge_"):
                 console.print(f"  {key}: {val}")
@@ -643,9 +645,11 @@ def kg_audit_cmd(
             for issue in issues:
                 console.print(f"  [yellow]•[/yellow] {issue}")
         else:
-            console.print("\n[green]No issues detected.[/green]")
+            if health == "ok":
+                console.print("\n[green]No issues detected.[/green]")
 
-    if audit.get("issues"):
+    # A store that could not be read has no "issues" list, and is not healthy.
+    if audit.get("issues") or audit.get("store_health") != "ok":
         raise typer.Exit(1)
 
 

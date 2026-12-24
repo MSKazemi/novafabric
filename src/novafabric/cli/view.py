@@ -22,6 +22,7 @@ import typer
 import yaml
 
 from novafabric._paths import default_capsule_dir
+from novafabric.cli._path_arg import require_directory
 from novafabric.cli.query import _format_table, _unusable_note
 from novafabric.query import (
     QueryError,
@@ -370,7 +371,15 @@ def list_cmd(
     ] = False,
     views_dir: Annotated[Optional[Path], _VIEWS_DIR_OPTION] = None,
 ) -> None:
-    """List saved views in the project (empty when none — never an error)."""
+    """List saved views in the project (empty when none is not an error).
+
+    A --views-dir that does not exist is an error (exit 2).
+    """
+    require_directory(
+        views_dir if views_dir is not None else default_views_dir(),
+        "--views-dir" if views_dir is not None else "NOVAFABRIC_VIEWS_DIR",
+        must_exist=views_dir is not None,
+    )
     views, warnings = list_views(views_dir)
     for warning in warnings:
         typer.echo(f"Warning: skipped unreadable view: {warning}", err=True)

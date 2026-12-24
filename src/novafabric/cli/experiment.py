@@ -33,6 +33,7 @@ from rich.table import Table
 
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_directory
 from novafabric.eval.experiment import TargetKind
 
 if TYPE_CHECKING:
@@ -345,8 +346,18 @@ def experiment_list_cmd(
     as_json: Annotated[bool, typer.Option("--json", help="Emit JSON.")] = False,
 ) -> None:
     """List stored experiments (oldest first)."""
-    from novafabric.eval.experiment import ExperimentError, list_experiments
+    from novafabric.eval.experiment import (
+        ExperimentError,
+        default_experiments_dir,
+        list_experiments,
+    )
 
+    # A named store must exist; the default one is only created by the first run.
+    require_directory(
+        experiments_dir if experiments_dir is not None else default_experiments_dir(),
+        "--experiments-dir" if experiments_dir is not None else "NOVAFABRIC_EXPERIMENTS_DIR",
+        must_exist=experiments_dir is not None,
+    )
     try:
         experiments = list_experiments(experiments_dir)
     except ExperimentError as exc:

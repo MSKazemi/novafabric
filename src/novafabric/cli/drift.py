@@ -23,6 +23,7 @@ from rich.console import Console
 
 from novafabric.assure._honesty import HONESTY_LINE
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_sqlite_database
 
 app = typer.Typer(
     name="drift",
@@ -585,6 +586,8 @@ def collect(
             "runs | detect | silent-failure | fingerprint | root-cause."
         )
         raise typer.Exit(2)
+    if lineage_db is not None:
+        require_sqlite_database(lineage_db, named_by="--lineage-db", what="lineage store")
     if emit != "root-cause" and not capsules.is_dir():
         # root-cause reads the lineage store, not the capsule tree, so it must not fail on a
         # capsule directory it never opens.

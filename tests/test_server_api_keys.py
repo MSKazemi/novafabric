@@ -711,6 +711,7 @@ class TestCli:
     def test_list_empty_store(self, db: Path) -> None:
         from novafabric.cli.main import app
 
+        db.touch()  # an empty store that is there
         result = runner.invoke(app, ["server", "api-key", "list", "--db-path", str(db)])
         assert result.exit_code == 0, result.output
         assert "no api keys" in result.output.lower()
