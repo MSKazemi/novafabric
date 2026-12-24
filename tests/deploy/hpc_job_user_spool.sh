@@ -27,6 +27,9 @@ hook() { # hook <prolog|epilog> <job> <uid> [NAME=value...]
 }
 log_of() { cat "$BASE/$1.epilog.log" 2>/dev/null; }
 
+# Seconds a command takes; what it prints goes to $OUT.
+timed() { t0=$(date +%s); OUT=$("$@"); echo $(($(date +%s) - t0)) > /tmp/took; }
+
 rm -rf /srv/* /opt/nf
 mkdir -p /opt/nf
 id alice >/dev/null 2>&1 || { useradd -u $ALICE -m alice; useradd -u $BOB -m bob
@@ -105,10 +108,12 @@ printf '#!/bin/sh\necho "args: $*"\nexit 2\n' > /opt/nf/old
 chmod 755 /opt/nf/old
 hook prolog 7 $ALICE
 hook epilog 7 $ALICE NOVAFABRIC_SPOOL_FORWARDER=old
-has "user and groups" "$(log_of 7)" "args: --spool $BASE/7 --run-as $ALICE:$ALICE,2100 --drain-until-empty"
+has "user and groups" "$(log_of 7)" "args: --spool $BASE/7 --run-as $ALICE:$ALICE,2100 --max-drain-bytes 268435456 --drain-until-empty"
 has "older forwarder" "$(log_of 7)" "spool drain failed: exit 2; spool $BASE/7 kept"
 hook epilog 5 4001 NOVAFABRIC_SPOOL_FORWARDER=old
 has "removed user's groups" "$(log_of 5)" "--run-as 4001:65534 "
+hook epilog 7 $ALICE NOVAFABRIC_SPOOL_FORWARDER=old NOVAFABRIC_EPILOG_DRAIN_MAX_BYTES=5
+has "byte limit" "$(log_of 7)" "--max-drain-bytes 5 "
 hook epilog 6 0 NOVAFABRIC_SPOOL_FORWARDER=old
 has "root's job is not another user" "$(log_of 6)" "args: --spool $BASE/6 --drain-until-empty"
 if [ "$FORWARDER" != /usr/bin/true ]; then
@@ -130,6 +135,86 @@ BASE=/srv/b5; ln -s /etc $BASE;                       refused "link" "symbolic l
 mkdir -m 0777 /srv/p; mkdir -m 0755 /srv/p/b;
 BASE=/srv/p/b;                                        refused "open parent" "other users can write to /srv/p"
 ok "/etc is unchanged" "$(ls -d /etc/8* 2>/dev/null) $(meta /etc)" " 0 755"
+
+# The base is made in a directory where a user has put a link in the way. Nothing is made
+# behind it.
+mkdir -m 1777 /srv/t; mkdir /srv/bob; chown $BOB /srv/bob
+for dir in /srv/t /srv/bob; do
+    as $BOB ln -s /etc $dir/x
+    BASE=$dir/x/nf
+    has "link above a new base" "$(hook prolog 8 $ALICE)" "$BASE is not used: $dir/x "
+    ok "nothing made behind the link" "$(ls -d /etc/nf 2>/dev/null)" ""
+done
+as $BOB ln -s /etc/nf /srv/t/y
+BASE=/srv/t/y
+has "link in place of a new base" "$(hook prolog 8 $ALICE)" "runs without a NovaFabric spool"
+ok "nothing made through the link" "$(ls -d /etc/nf 2>/dev/null)" ""
+BASE=/srv/new/a/b
+ok "new parents" "$(hook prolog 8 $ALICE)" ""
+ok "new parents, modes" "$(meta /srv/new), $(meta /srv/new/a), $(meta $BASE), $(meta $BASE/8)" \
+    "0 755, 0 755, 0 711, $ALICE 700"
+BASE=srv/relative
+has "relative base" "$(hook prolog 8 $ALICE)" "not an absolute path"
+
+# A base, or a directory above it, that keeps the user out.
+BASE=/srv/closed; mkdir -m 0700 $BASE
+has "closed base" "$(hook prolog 8 $ALICE)" "$BASE is closed to other users"
+ok "closed base is used" "$(meta $BASE/8)" "$ALICE 700"
+ok "closed base, job of root" "$(hook prolog 9 0)" ""
+mkdir -m 0711 $BASE/b; BASE=$BASE/b
+has "closed parent" "$(hook prolog 8 $ALICE)" "/srv/closed is closed to other users"
+
+# A user whose name is another user's number.
+echo "$ALICE:x:$BOB:$BOB::/:/bin/sh" >> /etc/passwd
+BASE=/srv/spool
+hook prolog 12 $ALICE
+ok "numeric name, owner" "$(meta $BASE/12)" "$ALICE 700"
+hook epilog 12 $ALICE NOVAFABRIC_SPOOL_FORWARDER=old
+has "numeric name, groups" "$(log_of 12)" "--run-as $ALICE:$ALICE,2100 "
+sed -i '$d' /etc/passwd
+
+# Something mounted on the job's directory can name any owner (the test mounts a tmpfs).
+BASE=/mnt/spool
+ok "the mount names the user" "$(meta $BASE/9)" "$ALICE 700"
+has "mount, prolog" "$(hook prolog 9 $ALICE)" "another filesystem is mounted on it"
+hook epilog 9 $ALICE
+has "mount, epilog" "$(log_of 9)" "another filesystem is mounted on it; not drained, kept"
+ok "mount, no forwarder" "$(ls -A $BASE/9)" ""
+
+# It can also never answer. The kernel then keeps the asking process, with its end of the
+# pipe, even after SIGKILL: here a process in a session of its own stands for that.
+BASE=/srv/spool
+cat > /opt/nf/stat <<'EOS'
+#!/bin/sh
+case "$*" in
+    */11) setsid sleep 40 & sleep 40 ;;
+    *) exec /usr/bin/stat "$@" ;;
+esac
+EOS
+chmod 755 /opt/nf/stat
+mkdir -m 0700 $BASE/11; chown $ALICE $BASE/11
+timed hook prolog 11 $ALICE
+has "no answer, prolog" "$OUT" "it did not answer within 5 s"
+[ "$(cat /tmp/took)" -lt 15 ] || ok "no answer, prolog time" "$(cat /tmp/took) s" "about 6 s"
+timed hook epilog 11 $ALICE
+has "no answer, epilog" "$(log_of 11)" "it did not answer within 5 s; not drained, kept"
+[ "$(cat /tmp/took)" -lt 15 ] || ok "no answer, epilog time" "$(cat /tmp/took) s" "about 6 s"
+rm /opt/nf/stat
+
+# The same can happen to the forwarder, after which `timeout` is gone and it is not.
+printf '#!/bin/sh\nexec sleep 20\n' > /opt/nf/stuck
+cat > /opt/nf/timeout <<'EOS'
+#!/bin/sh
+case "$*" in
+    *stuck*) shift 3; "$@" & sleep 1; exit 137 ;;
+    *) exec /usr/bin/timeout "$@" ;;
+esac
+EOS
+chmod 755 /opt/nf/stuck /opt/nf/timeout
+hook epilog 7 $ALICE NOVAFABRIC_SPOOL_FORWARDER=stuck
+has "survivor" "$(log_of 7)" "is still running, state S (sleeping): SIGKILL did not end it"
+rm /opt/nf/timeout
+
 BASE=/tmp/nf-base
 hook prolog 8 $ALICE
 ok "under /tmp" "$(meta $BASE) $(meta $BASE/8)" "0 711 $ALICE 700"

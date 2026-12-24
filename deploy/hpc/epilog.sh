@@ -45,6 +45,9 @@
 #                                    position about once a second, so a killed drain keeps
 #                                    what it sent.
 #   NOVAFABRIC_EPILOG_DRAIN_PASSES   Most drain passes (default: 100).
+#   NOVAFABRIC_EPILOG_DRAIN_MAX_BYTES  Most bytes of events sent for one job on one node
+#                                    (default: 268435456, 256 MiB; 0: no limit). All users
+#                                    share the hub's stream. Not applied to root's jobs.
 #   NOVAFABRIC_SPOOL_FORWARDER       Forwarder binary (default: novafabric-spool-forwarder).
 #   NOVA_NATS_URL, NOVAFABRIC_SPOOL_NATS_CA, _STREAM, _SUBJECT, _HUB_DOMAIN and
 #   _CREATE_STREAM                   The forwarder's settings. The job's user must be able to
@@ -53,7 +56,7 @@
 # Exit codes: ALWAYS 0. A non-zero epilog exit causes Slurm to mark the node
 # as failed (slurmctld drain), which is never the right response to a missing or
 # slow evidence stream. The epilog can take up to NOVAFABRIC_EPILOG_FLUSH_TIMEOUT +
-# NOVAFABRIC_EPILOG_DRAIN_TIMEOUT + 25 s (115 s with the defaults), so keep that sum
+# NOVAFABRIC_EPILOG_DRAIN_TIMEOUT + 31 s (121 s with the defaults), so keep that sum
 # below Slurm's EpilogTimeout (or PrologEpilogTimeout): an epilog that times out
 # drains the node too.
 
@@ -83,17 +86,26 @@ is_number() {
     case "$1" in ''|*[!0-9]*) return 1 ;; esac
 }
 
-# Go to the spool base and stay there, or say why not in WHY. Only this script's user (root)
-# may be able to create, rename or replace anything in it, or in the path that leads to it:
-# otherwise a user could put another directory, or a link, in the place of a job's spool.
-enter_base() {
-    cd "${BASE}" 2>/dev/null || { WHY="it cannot be opened"; return 1; }
-    if [ "$(pwd -P)" != "${BASE}" ]; then
-        WHY="it is not an absolute path free of symbolic links (it is $(pwd -P))"
+# Every command that touches a job's directory runs under this limit: its user can mount a
+# filesystem there that never answers (FUSE).
+LIMIT=""
+if command -v timeout > /dev/null 2>&1; then
+    LIMIT="timeout -k 1 5"
+fi
+
+# Go to directory $1, the spool base or one above it, and stay there, or say why not in WHY.
+# Only this script's user (root) may be able to create, rename or replace anything in the
+# base, or in the path that leads to it: otherwise a user could put another directory, or a
+# link, in the place of a job's spool. CLOSED names a directory that keeps users out.
+enter() {
+    cd "$1" 2>/dev/null || { WHY="$1 cannot be opened"; return 1; }
+    if [ "$(pwd -P)" != "$1" ]; then
+        WHY="$1 is not an absolute path free of symbolic links (it is $(pwd -P))"
         return 1
     fi
-    at="${BASE}"
+    at="$1"
     entry=.
+    CLOSED=""
     while :; do
         meta=$(stat -c '%u %a' "${entry}" 2>/dev/null) || { WHY="${at} cannot be checked"; return 1; }
         case "${meta%% *}" in
@@ -104,17 +116,43 @@ enter_base() {
             *[2367]?|*[2367])
                 # In a sticky directory such as /tmp others cannot rename our entry. In the
                 # base itself they could still create a job's directory before we do.
-                case "${entry}:${meta#* }" in
-                    .:*) WHY="other users can write to it"; return 1 ;;
+                case "${at}:${meta#* }" in
+                    "${BASE}":*) WHY="other users can write to it"; return 1 ;;
                     *:[1357]???) ;;
                     *) WHY="other users can write to ${at}"; return 1 ;;
                 esac ;;
+        esac
+        case "${meta}" in
+            *[02468]) CLOSED="${at}" ;;
         esac
         [ "${at}" != / ] || return 0
         at="${at%/*}"
         at="${at:-/}"
         entry="${at}"
     done
+}
+
+# Look at a job's directory, from inside the base. FOUND is "nothing", "directory", "file" (or
+# a link, or any other thing) or a phrase that says why it is not to be touched; OWNER is the
+# user it belongs to. On another device than the base it is a mount, which can report any
+# owner it likes. The pipe ends with the `rc` line: a stat that hangs in the kernel outlives
+# its SIGKILL and would keep a plain $(stat ...) waiting.
+look() {
+    # shellcheck disable=SC2046  # split into words: mode, owner, device, "rc", status
+    set -- $({ LC_ALL=C ${LIMIT} stat -c '%f %u %d' "$1" 2>&1; echo "rc $?"; } | sed '/^rc /q')
+    OWNER=""
+    case "$*" in
+        "$1 $2 $(stat -c %d .) rc 0")
+            OWNER="$2"
+            case "$1" in
+                4???) FOUND="directory" ;;
+                *) FOUND="file" ;;
+            esac ;;
+        *" rc 0") FOUND="another filesystem is mounted on it" ;;
+        *"No such file or directory rc 1") FOUND="nothing" ;;
+        *" rc 1") FOUND="it cannot be read" ;;
+        *) FOUND="it did not answer within 5 s" ;;
+    esac
 }
 # --- end of the common part ---
 
@@ -127,7 +165,7 @@ if ! is_number "${SLURM_JOB_ID}" || ! is_number "${JOB_UID}"; then
     exit 0
 fi
 [ -d "${BASE}" ] || exit 0  # the prolog made no spool on this node
-if ! enter_base; then
+if ! enter "${BASE}"; then
     echo "[epilog] ${BASE} is not used: ${WHY}; the spool of job ${SLURM_JOB_ID} was not drained" >&2
     exit 0
 fi
@@ -135,11 +173,11 @@ fi
 # From here on every path is relative to the base, in which only root can change an entry.
 JOB="./${SLURM_JOB_ID}"
 LOG_FILE="${JOB}.epilog.log"
-OWNER=""
-if [ -d "${JOB}" ] && [ ! -L "${JOB}" ]; then
-    OWNER=$(stat -c %u "${JOB}")
-fi
-LOG_OK="${OWNER}"
+look "${JOB}"
+LOG_OK=1
+case "${FOUND}" in
+    nothing|file) LOG_OK="" ;;  # no spool, no log
+esac
 
 log() {
     [ -n "${LOG_OK}" ] || return 0
@@ -187,6 +225,7 @@ is_hub() {
 # Bounded by passes and a wall-clock limit; the forwarder never deletes the spool.
 DRAIN_TIMEOUT="${NOVAFABRIC_EPILOG_DRAIN_TIMEOUT:-40}"
 DRAIN_PASSES="${NOVAFABRIC_EPILOG_DRAIN_PASSES:-100}"
+DRAIN_MAX_BYTES="${NOVAFABRIC_EPILOG_DRAIN_MAX_BYTES:-268435456}"
 FORWARDER="${NOVAFABRIC_SPOOL_FORWARDER:-novafabric-spool-forwarder}"
 # A value such as "40s" or "08" in the arithmetic below ends a POSIX shell with a
 # non-zero status: the drain never runs and Slurm drains the node.
@@ -205,12 +244,14 @@ fi
 AS_USER=""
 if [ "${JOB_UID}" != "${SELF}" ]; then
     # A user who has been removed since the job started has no groups to look up.
-    IDS=$(${CAP:+timeout -k 1 1} id -G "${JOB_UID}" 2>/dev/null | tr ' ' ',')
-    AS_USER="--run-as ${JOB_UID}:${IDS:-65534}"
+    IDS=$(${CAP:+timeout -k 1 1} id -G "+${JOB_UID}" 2>/dev/null | tr ' ' ',')
+    AS_USER="--run-as ${JOB_UID}:${IDS:-65534} --max-drain-bytes ${DRAIN_MAX_BYTES}"
 fi
 
-if [ -z "${OWNER}" ]; then
+if [ -z "${LOG_OK}" ]; then
     :  # no spool
+elif [ "${FOUND}" != directory ]; then
+    log "spool ${SPOOL_DIR} is not used: ${FOUND}; not drained, kept"
 elif [ "${OWNER}" != "${JOB_UID}" ]; then
     log "spool ${SPOOL_DIR} belongs to user ${OWNER}, not to the job's user ${JOB_UID}; not drained, kept"
 elif [ -z "${FWD}" ]; then
@@ -219,8 +260,9 @@ elif [ -n "${AS_USER}" ] && [ -z "${CAP}" ]; then
     # The user can stop the forwarder; an epilog that then never ends drains the node.
     log "timeout (coreutils) not found; the spool at ${SPOOL_DIR} was not drained (kept)"
 else
-    # Its own stderr (slog) goes to the log; the forwarder never deletes the spool.
-    { ${CAP} "${FWD}" --spool "${SPOOL_DIR}" ${AS_USER} --drain-until-empty \
+    # Its own stderr (slog) goes to the log; the forwarder never deletes the spool. The shell
+    # writes its PID there and then becomes the forwarder.
+    { ${CAP} /bin/sh -c 'echo "forwarder pid $$"; exec "$@"' sh "${FWD}" --spool "${SPOOL_DIR}" ${AS_USER} --drain-until-empty \
         --max-passes "${DRAIN_PASSES}" --drain-timeout "${DRAIN_TIMEOUT}s" \
         >> "${LOG_FILE}" 2>&1; } 2>/dev/null
     rc=$?
@@ -233,7 +275,16 @@ else
                log "but it holds *.jsonl.staged or *.jsonl.tmp files, which can be unsent events; kept" ;;
         3) log "spool ${SPOOL_DIR} not empty after the drain limits; kept for a later drain (or it holds *.unreadable or *.jsonl.staged files)" ;;
         4) log "another forwarder is draining spool ${SPOOL_DIR}; not drained here, kept" ;;
-        124|143|137) log "spool drain gave up after ${DRAIN_TIMEOUT} s; spool ${SPOOL_DIR} kept" ;;
+        124|143|137)
+            log "spool drain gave up after ${DRAIN_TIMEOUT} s; spool ${SPOOL_DIR} kept"
+            # A process that waits for a filesystem inside the kernel outlives its SIGKILL.
+            PID=$(sed -n 's/^forwarder pid \([0-9][0-9]*\)$/\1/p' "${LOG_FILE}" | tail -n 1)
+            [ ! -d "/proc/${PID:-none}" ] || sleep 1
+            STATE=$(sed -n 's/^State:[^A-Z]*//p' "/proc/${PID:-none}/status" 2>/dev/null)
+            case "${STATE}" in
+                ''|Z*|X*) ;;
+                *) log "forwarder ${PID} is still running, state ${STATE}: SIGKILL did not end it" ;;
+            esac ;;
         *) log "spool drain failed: exit ${rc}; spool ${SPOOL_DIR} kept" ;;
     esac
 fi

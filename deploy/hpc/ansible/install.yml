@@ -70,7 +70,8 @@
         group: root
 
     # prolog.sh and epilog.sh source this file, so the values are shell-quoted.
-    # No secrets go in it.
+    # No secrets go in it. The spool base was /tmp/novafabric up to v0.123.0: before you run
+    # this on such a node, see "Moving an existing install out of /tmp" in ../README.md.
     - name: Write environment variable configuration to /etc/novafabric/env
       ansible.builtin.copy:
         dest: "{{ novafabric_etc_dir }}/env"
@@ -78,7 +79,7 @@
         owner: root
         group: root
         content: |
-          NOVAFABRIC_SPOOL_BASE=/tmp/novafabric
+          NOVAFABRIC_SPOOL_BASE=/var/spool/novafabric-jobs
           NOVAFABRIC_HUB_ADDRESS={{ novafabric_hub_address | default('localhost:7422') | quote }}
           NOVAFABRIC_CLUSTER_ID={{ novafabric_cluster_id | default('local') | quote }}
           NOVAFABRIC_ENV=hpc

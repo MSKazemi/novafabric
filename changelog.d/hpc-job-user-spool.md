@@ -7,5 +7,12 @@ section: Fixed
   the epilog's drain runs as that user, with the new `novafabric-spool-forwarder --run-as`, and the user cannot read
   the NATS password from it. The files of the prolog and epilog moved from the spool to `<base>/<job id>.*`.
   **When upgrading,** replace both scripts and the forwarder together; spools an earlier prolog made are kept and not
-  drained. A spool base that others can write to is no longer used, and the epilog can take up to 115 s (was 105 s)
-  with the defaults: keep that below `EpilogTimeout`. See `deploy/hpc/README.md`.
+  drained. A spool base that others can write to is no longer used, and the epilog can take up to 121 s (was 105 s)
+  with the defaults: keep that below `EpilogTimeout`. The epilog sends at most 256 MiB of events per job and node
+  (`NOVAFABRIC_EPILOG_DRAIN_MAX_BYTES`; the new forwarder flag is `--max-drain-bytes`); the rest stays in the spool.
+  The Ansible playbook now sets the base to `/var/spool/novafabric-jobs`, not `/tmp/novafabric`: before you run it on
+  an existing install, read "Moving an existing install out of `/tmp`" in `deploy/hpc/README.md`.
+- **The spool forwarder no longer trusts the files in a spool (experimental).** It followed links, waited on a FIFO,
+  and read a segment or `checkpoint.json` of any size into memory. It now opens regular files only, and reads at most
+  16 MiB of events at a time; a larger segment is sent in parts. A link in place of a segment, the checkpoint or the
+  lock file is an error (exit `1`), and the file is kept.

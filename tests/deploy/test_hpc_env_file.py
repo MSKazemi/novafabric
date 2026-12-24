@@ -82,6 +82,8 @@ def test_playbook_writes_the_env_file_without_a_missing_template() -> None:
     ]
     assert len(written) == 1
     assert "NOVAFABRIC_HUB_ADDRESS=" in written[0]["content"]
+    # Any user can create a name in /tmp before the prolog does.
+    assert "NOVAFABRIC_SPOOL_BASE=/var/spool/novafabric-jobs\n" in written[0]["content"]
 
 
 def test_readme_epilog_wrapper_runs_the_installed_script() -> None:

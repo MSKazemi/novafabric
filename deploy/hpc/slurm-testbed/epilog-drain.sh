@@ -91,11 +91,18 @@ PY
 ctl sh -c "cat > $P/spy.py" <<'PY'
 import os, time
 
+# A process that is just ending has given up its memory: its files then open, and are empty.
+def has_data(fh):
+    try:
+        return bool(fh.read(1))
+    except OSError:  # nothing is mapped at address 0 of "mem"
+        return True
+
 def look(pid):
     for name in ("environ", "mem", "maps", "fd/0"):
         try:
-            with open(f"/proc/{pid}/{name}", "rb"):
-                yield f"{name}=open"
+            with open(f"/proc/{pid}/{name}", "rb", buffering=0) as fh:
+                yield f"{name}=open" if name == "fd/0" or has_data(fh) else f"{name}=empty"
         except PermissionError:
             yield f"{name}=refused"
 
