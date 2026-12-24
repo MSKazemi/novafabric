@@ -81,7 +81,15 @@ PACK_NAME = "gitleaks-core-v0"
 #        `api_key=`, `password:` or `client_secret=` in plain text. `url-credential` and
 #        `url-access-token` read a name with an index (`key[]=`) or percent-encoded letters
 #        (`k%65y=`), or after a `;` (`?a=1;key=`); `url-credential` also reads `auth=`.
-PACK_VERSION = "0.14.0"
+# 0.14.1: no new rule; the provider-key rules that go by a prefix (AWS key ids, GitHub, JWT,
+#        Slack, Google, GitLab, Stripe) read a key right after a percent escape (`%2FAKIA…`,
+#        encoded up to three times) or a `\xNN` escape.
+# 0.15.0: `encoded-url-credential` and `encoded-url-password`, the same two things in a URL
+#        whose own punctuation is percent-encoded, up to three times (`?next=%2Fcb%26token%3D…`,
+#        `postgresql%3A%2F%2Fuser%3A…%40host`), or only a part of it (`?token[]%3D…`,
+#        `https://user:…%40host`). A known key in a URL has the same name in a structure
+#        as in the stored line.
+PACK_VERSION = "0.15.0"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -99,17 +107,16 @@ _AFTER_ESCAPE = "|".join(
 )
 
 
+# A percent escape (`%2F`), itself encoded up to twice more, or `\xNN` (the repr of bytes).
+# Only for a rule with a prefix of its own: encoded text is full of ids and digests right
+# after a `%2F` or `%3A`, and the rules that go by shape alone would mask them.
+_AFTER_HEX_ESCAPE = "|".join(
+    rf"(?<={start}[0-9a-fA-F]{{2}})" for start in ("%", "%25", "%2525", r"\\x")
+)
+
+
 def _not_inside(token_class: str) -> str:
     return f"(?:(?<!{token_class})|{_AFTER_ESCAPE})"
-
-
-def _token(first: str, token_class: str, body: str) -> re.Pattern[str]:
-    """*body* bounded on the left, for a body that starts with one of *first*.
-
-    The look-ahead comes first so that the look-behinds are tried only where a token
-    could start, not at every position of a capsule.
-    """
-    return re.compile(f"(?=[{first}])" + _not_inside(token_class) + body)
 
 
 def _guarded(start: str, token_class: str, body: str) -> re.Pattern[str]:
@@ -120,6 +127,11 @@ def _guarded(start: str, token_class: str, body: str) -> re.Pattern[str]:
     a capsule, which was most of the time a scan took.
     """
     return re.compile(f"(?={start})" + _not_inside(token_class) + body)
+
+
+def _prefixed(prefix: str, token_class: str, body: str) -> re.Pattern[str]:
+    """:func:`_guarded` for a key known by its *prefix*, also right after a hex escape."""
+    return re.compile(f"(?={prefix})(?:{_not_inside(token_class)}|{_AFTER_HEX_ESCAPE}){body}")
 
 
 # Where control sequences were removed, a word may have been joined to the token,
@@ -344,6 +356,62 @@ _URL_CREDENTIAL = (
     r"([^&#\s\"'\\<>\[\]{}$*][^&#\s\"'\\<>]{7,})"
 )
 
+# A credential parameter and a password in a URL that is itself a value, so its punctuation is
+# percent-encoded: `?next=%2Fcb%26token%3Dx`. How often it is encoded (group 1: nothing,
+# `25` or `2525`) decides where a value ends: at a character that ends a plain one, encoded
+# as often as the URL, or once, for the text around it. What is encoded more often belongs
+# to the value. A whole text can be encoded too, and its spaces and quotes must end a value
+# as they do in the plain text, or prose about `?token=` is masked.
+# `quote(url, safe="[]")` and the like leave some of the punctuation as it is.
+_ENCODED_INDEX = r"(?:%(?:25){0,2}5[bB][0-9]*+%(?:25){0,2}5[dD]|\[[0-9]*+\])*+"
+_ENCODED_EQUALS = r"(?:=|%(?:25){0,2}3[dD])"
+_ENCODED_SPACE = "0[9a-dA-D]|20"
+# A character of a value, encoded or not. One outside ASCII is several escapes.
+_ENCODED_CHAR = (
+    rf"(?>(?!%(?:LEVEL)?(?:{_ENCODED_SPACE}|2[2367]|3[cCeE]|5[cC]))"
+    r"(?:%(?:LEVEL)?[0-9a-fA-F]{2}(?:%(?:LEVEL)?[89abAB][0-9a-fA-F])*+|[^&#\s\"'\\<>]))"
+)
+_ENCODED_NAMES = "|".join(re.escape(n) for n in RECORDED_CREDENTIAL_PARAMS if n != "code")
+_ENCODED_NESTED = (
+    r"[A-Za-z0-9_.\-]{1,64}+(?:OPEN(?!(?i:NAMES)CLOSE)[A-Za-z0-9_.\-]{0,64}+CLOSE){0,8}+"
+    r"OPEN(?i:NAMES)CLOSE"
+).replace("OPEN", r"(?:%LEVEL(?:5[bB])|\[)").replace("CLOSE", r"(?:%LEVEL(?:5[dD])|\])").replace(
+    "NAMES", _NESTED_NAMES
+)
+_ENCODED_URL_CREDENTIAL = (
+    r"(?=[%?&#=\\])(?:%((?:25){0,2})(?:3[fF]|26|23)"
+    rf"(?:(?i:{_ENCODED_NAMES}|code(?={_ENCODED_INDEX}{_ENCODED_EQUALS}"
+    + _ENCODED_CHAR.replace("LEVEL", r"\1") + rf"{{{CODE_MIN_CHARS}}}))"
+    "|" + _ENCODED_NESTED.replace("LEVEL", r"\1") + rf"){_ENCODED_INDEX}{_ENCODED_EQUALS}"
+    # The first parameter of an encoded body (`=user%5Bpassword%5D%3Dx`), or a name of
+    # which only the `=` is encoded (`?token%3Dx`). Group 3 is how often.
+    r"|(?:[?&#]|\\u0026|(=))(?:amp;)?(?=[A-Za-z0-9_.\-]{1,64}+(?:\[[A-Za-z0-9_.\-]{0,64}+\]){0,9}+"
+    r"%((?:25){0,2})(?:3[dD]|5[bB]))"
+    "(?:" + _ENCODED_NESTED.replace("LEVEL", r"\3") + rf"|(?(2)(?!)|(?i:{_ENCODED_NAMES})))"
+    rf"{_ENCODED_INDEX}%\3(?:3[dD]))"
+    # Not a placeholder: `{`, `}`, `[`, `]`, `$`, `*`, `<` or `>`.
+    r"(?![\[\]{}$*]|%(?:(?(1)\1|\3))?(?:7[bBdD]|5[bBdD]|24|2[aA]|3[cCeE]))"
+    "(" + _ENCODED_CHAR.replace("LEVEL", r"(?(1)\1|\3)") + "{8,}+)"
+)
+# The password, up to the last `@` before the path, as `url-password` reads a plain web URL.
+# The scheme, the colon or the `@` can be left as it is (`quote(url, safe=":/")`); with all of
+# them plain it is a plain URL, for `url-password`. Group 1 is unset after a plain scheme.
+_ENCODED_URL_PASSWORD = (
+    # A scheme before it, not another escape (`%7D%3A%2F%2F`).
+    r"(?:%(?=(?:25){0,2}3[aA])(?<=[A-Za-z0-9+.\-]%)(?<!%[0-9a-fA-F]{2}%)(?<!%25[0-9a-fA-F]{2}%)"
+    r"(?<!%2525[0-9a-fA-F]{2}%)((?:25){0,2})3[aA](?:%\1(?:2[fF])|/){2}"
+    rf"(?:(?!%\1(?:{_ENCODED_SPACE}|2[23fF]|3[acefACEF]|40|5[bcBC]))[^\s\"<>\\&#/?:@\[]"
+    r"|\[REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\])*+(?:%\1(?:3[aA])|:)"
+    r"|://(?<=[A-Za-z0-9+.\-]://)(?:[^\s\"<>\\&#/?:@\[]"
+    r"|\[REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\])*+:"
+    # With a plain `@` further on, `%40` is a character of a plain URL's password.
+    r"(?![^\s\"<>\\/?#@]*+@))"
+    r"(?!(?:\[REDACTED|%(?(1)\1)(?:5[bB])REDACTED|(?:\*|%(?(1)\1)(?:2[aA]))+(?:%(?(1)\1)(?:40)|@)))"
+    rf"((?:(?!%(?(1)\1)(?:{_ENCODED_SPACE}|2[23fF]|3[cefCEF]|5[cC]))[^\s\"<>\\&#/?])+)"
+    # `docker://name:tag@sha256:<hex>` is a reference.
+    r"(?=(?:%(?(1)\1|(?:25){0,2})(?:40)|(?(1)@|(?!)))(?!sha\d{3}[%:]))"
+)
+
 
 # The `url-password` rule reads most URLs further than web ones: the password in a
 # database, cache or broker URL may hold `/`, `?` or `#` unescaped (base64 does). In a web
@@ -511,7 +579,7 @@ _RULES: list[dict[str, Any]] = [
     # account and is half of the credential pair.
     {"id": "aws-access-key-id", "severity": "high",
      "token": ("[A-Za-z0-9]", 20), "body": re.compile(_AWS_KEY_ID),
-     "pattern": _guarded(
+     "pattern": _prefixed(
          "A[3KSBC]", "[A-Za-z0-9]", _AWS_KEY_ID + r"(?![A-Za-z0-9])"
      )},
     # The secret access key has no prefix: alone it is any 40-char base64 run, so a
@@ -528,31 +596,33 @@ _RULES: list[dict[str, Any]] = [
     # for the reason given above the Anthropic rule.
     {"id": "github-token", "severity": "critical",
      "body": re.compile(_GITHUB_TOKEN),
-     "pattern": _guarded("gh[pousr]_", "[A-Za-z0-9_]", _GITHUB_TOKEN)},
+     "pattern": _prefixed("gh[pousr]_", "[A-Za-z0-9_]", _GITHUB_TOKEN)},
     {"id": "github-fine-grained-pat", "severity": "critical",
      "body": re.compile(_GITHUB_PAT),
-     "pattern": _guarded("github_pat_", "[A-Za-z0-9_]", _GITHUB_PAT)},
+     "pattern": _prefixed("github_pat_", "[A-Za-z0-9_]", _GITHUB_PAT)},
     # Pack 0.9.0. All of these stand before the shape-only rules below: a 32-, 40- or
     # 64-character run inside a key body or a token would be masked first, and the
     # rule for the whole value would then no longer match what is left.
     {"id": "private-key", "severity": "critical", "secret_group": 1,
      "pattern": re.compile(_PRIVATE_KEY)},
     {"id": "jwt", "severity": "high",
-     "pattern": _token("e", "[A-Za-z0-9_-]", _JWT)},
+     "pattern": _prefixed("eyJ", "[A-Za-z0-9_-]", _JWT)},
     {"id": "slack-token", "severity": "high",
-     "pattern": _token("x", "[A-Za-z0-9]", _SLACK)},
+     "pattern": _prefixed("x(?:ox|app)", "[A-Za-z0-9]", _SLACK)},
     {"id": "google-api-key", "severity": "high",
-     "pattern": _token("A", "[A-Za-z0-9_-]", _GOOGLE)},
+     "pattern": _prefixed("AIza", "[A-Za-z0-9_-]", _GOOGLE)},
     {"id": "gitlab-token", "severity": "critical",
-     "pattern": _token("g", "[A-Za-z0-9]", _GITLAB)},
+     "pattern": _prefixed("gl[a-z]", "[A-Za-z0-9]", _GITLAB)},
     {"id": "stripe-live-key", "severity": "critical",
-     "pattern": _token("sr", "[A-Za-z0-9_]", _STRIPE)},
+     "pattern": _prefixed("[sr]k_live_", "[A-Za-z0-9_]", _STRIPE)},
     {"id": "bearer-token", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_BEARER)},
     {"id": "url-access-token", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_URL_ACCESS_TOKEN)},
     {"id": "url-credential", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_URL_CREDENTIAL)},
+    {"id": "encoded-url-credential", "severity": "high", "secret_group": 4,
+     "pattern": re.compile(_ENCODED_URL_CREDENTIAL)},
     # False-positive guard (pack 0.5.0, ADR-0261): a bare 40-character token that
     # is entirely lowercase hex is a SHA-1 -- a git commit id, a blob digest --
     # not a Cohere key. `git rev-parse HEAD` is an ordinary coding-agent tool
@@ -631,6 +701,8 @@ _RULES: list[dict[str, Any]] = [
          r"(?=[A-Za-z_\-]{0,511}[0-9])(?=[0-9_\-]{0,511}[A-Za-z])"
          r"([A-Za-z0-9_\-]{20,512})(?=@)"
      )},
+    {"id": "encoded-url-password", "severity": "high", "secret_group": 2,
+     "pattern": re.compile(_ENCODED_URL_PASSWORD)},
     # Last: it reads a name only, so any rule that knows the value names it better.
     {"id": "named-secret-value", "severity": "medium",
      "secret_group": 1, "yields": True,
@@ -656,10 +728,11 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
     "url-credential": (0, 12, 0),
     "together-prefixed-key": (0, 13, 0),
     "named-secret-value": (0, 14, 0),
+    **dict.fromkeys(("encoded-url-credential", "encoded-url-password"), (0, 15, 0)),
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.
-_LAST_CHANGED_RULE = (0, 14, 0)
+_LAST_CHANGED_RULE = (0, 14, 1)
 
 
 def _pack_number(version: object) -> tuple[int, ...] | None:
@@ -790,7 +863,7 @@ def _sha256(data: bytes) -> str:
 #: kept in the proof or in a ``hash`` replacement, would let a reader try candidates.
 _GUESSABLE_RULES = frozenset(
     {"url-password", "url-token-userinfo", "url-credential", "secret-flag-value",
-     "named-secret-value"}
+     "named-secret-value", "encoded-url-credential", "encoded-url-password"}
 )
 
 
@@ -1407,10 +1480,11 @@ def _redact_named(
 
     A rule that ``yields`` hides the whole value here, but leaves its marker to a rule that
     knows the value: that one names it in the stored line, and a digest over the structure
-    has to agree with that line.
+    has to agree with that line. Another rule that goes by a place, such as a URL's, stands
+    after the rules that know a shape: there too the earlier one names the value.
     """
     offset = len(name) + 1
-    for rule in _RULES:
+    for index, rule in enumerate(_RULES):
         if "secret_group" not in rule or rule["id"] in without:
             continue
         # Rebuilt per rule: an earlier rule's replacement changes the length of
@@ -1422,13 +1496,27 @@ def _redact_named(
             # control sequence splits.
             known = _matches(joined, _known_rules(without))
             found += _after_a_taken_name(rule, joined, found + known)
+        earlier: list[_Match] | None = None
+        # Last match first, and joined once: a copy of *value* for each match is quadratic.
+        pieces: list[str] = []
+        kept_from = len(value)
         for start, end, matched, secret in sorted(found, key=lambda m: m[0], reverse=True):
             if start >= offset:
                 replaced_by = str(matched["id"])  # the rule's, or the scan limit's
                 marker = _replacement(replaced_by, strategy_for(replaced_by), secret)
                 if matched.get("yields"):
-                    marker = _known_marker(secret, strategy_for, without) or marker
-                value = value[: start - offset] + marker + value[end - offset :]
+                    marker = _known_marker(secret, strategy_for, _known_rules(without)) or marker
+                elif matched is rule and _NAMED_BY_PLACE_BEFORE not in without:
+                    if earlier is None:
+                        before = [r for r in _RULES[:index] if r["id"] not in without]
+                        earlier = sorted(_matches(joined, before), key=lambda m: m[0])
+                    known_here = _rules_inside(earlier, start, end)
+                    marker = _known_marker(secret, strategy_for, known_here) or marker
+                pieces += (value[end - offset : kept_from], marker)
+                kept_from = start - offset
+        if pieces:
+            pieces.append(value[:kept_from])
+            value = "".join(reversed(pieces))
         if rule.get("yields") and "[REDACTED:" in value:
             value = _mask_marked_values(rule, joined[:offset] + value, strategy_for)[offset:]
     return value
@@ -1463,11 +1551,31 @@ def _known_rules(without: frozenset[str]) -> list[dict[str, Any]]:
     return [r for r in _RULES if not r.get("yields") and r["id"] not in without]
 
 
+#: A pack without this rule named a known key in a URL by its place in a structure, and took
+#: the digests of arguments over that name. For a comparison with such a capsule it is kept.
+_NAMED_BY_PLACE_BEFORE = "encoded-url-credential"
+
+
+def _rules_inside(found: list[_Match], start: int, end: int) -> list[dict[str, Any]]:
+    """The rules, in pack order, of the matches in *found* (by start) within the span.
+
+    Not every rule that matches a value alone: a key known by its shape only is not read
+    directly after a percent escape, so the stored line does not name it.
+    """
+    at = bisect.bisect_left(found, start, key=lambda m: m[0])
+    ids = set()
+    while at < len(found) and found[at][0] < end:
+        if found[at][1] <= end:
+            ids.add(found[at][2]["id"])
+        at += 1
+    return [rule for rule in _RULES if rule["id"] in ids]
+
+
 def _known_marker(
-    secret: str, strategy_for: Callable[[str], str], without: frozenset[str]
+    secret: str, strategy_for: Callable[[str], str], rules: list[dict[str, Any]]
 ) -> str | None:
-    """*secret* as the rules that know a shape mask it; None if a letter or digit is left."""
-    masked = _redact(secret, _known_rules(without), strategy_for)
+    """*secret* as *rules* mask it; None if a letter or digit is left."""
+    masked = _redact(secret, rules, strategy_for)
     return masked if _is_masked(masked) else None
 
 

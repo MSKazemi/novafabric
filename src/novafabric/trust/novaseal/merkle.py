@@ -538,6 +538,69 @@ def _fold_subtrees(stack: list[tuple[int, str]], version: int) -> str:
 
 
 # ---------------------------------------------------------------------------
+# One tree for many checks
+# ---------------------------------------------------------------------------
+
+class MerkleTrees:
+    """The last tree built from each log, for the many capsules of one bulk run.
+
+    It saves hashing, not reading: a check still reads every leaf hash and the stored head
+    from the log, and a tree serves only while the leaves just read are, one by one, the
+    ones it was built from. A log that was edited, cut off, replaced or appended to since
+    gets a new tree. Make one per run and drop it: it holds about two hashes per entry.
+    """
+
+    def __init__(self) -> None:
+        self._kept: dict[Path, tuple[int, list[list[str]]]] = {}
+
+    def __len__(self) -> int:
+        return len(self._kept)
+
+    def kept(self, log: Path, leaf_hashes: list[str]) -> list[list[str]] | None:
+        """The layers built from exactly *leaf_hashes*, under either root version."""
+        _, layers = self._kept.get(log, (0, [[]]))
+        return layers if layers[0] and layers[0] == leaf_hashes else None
+
+    def layers(self, log: Path, leaf_hashes: list[str], root_version: int) -> list[list[str]]:
+        """The layers of *leaf_hashes* under *root_version*, built when they are not kept."""
+        layers = self.kept(log, leaf_hashes)
+        if layers is None or self._kept[log][0] != root_version:
+            layers = merkle_layers(_readable(leaf_hashes), root_version=root_version)
+            self._kept[log] = (root_version, layers)
+        return layers
+
+
+def _path_in_layers(leaf_index: int, layers: list[list[str]], root_version: int) -> list[str]:
+    """:func:`_compute_inclusion_proof`, read from the tree's :func:`merkle_layers`."""
+    proof = []
+    for height, nodes in enumerate(layers[:-1]):
+        own = leaf_index >> height
+        if own ^ 1 < len(nodes):
+            proof.append(nodes[own ^ 1])
+        elif root_version == ROOT_VERSION_V1:
+            proof.append(nodes[own])  # the padding duplicate
+    return proof
+
+
+def _root_in_layers(size: int, layers: list[list[str]], root_version: int) -> str:
+    """:func:`compute_root` of the first *size* leaves, read from a tree of at least as many.
+
+    Only full subtrees are taken from the layers: those hold no padding, so they are the
+    same in both root versions. The rest is folded under *root_version*.
+    """
+    version = _check_root_version(root_version)
+    if size == 0:
+        return _empty_hash()
+    stack: list[tuple[int, str]] = []
+    start = 0
+    for height in range(size.bit_length() - 1, -1, -1):
+        if size >> height & 1:
+            stack.append((height, layers[height][start >> height]))
+            start += 1 << height
+    return _fold_subtrees(stack, version)
+
+
+# ---------------------------------------------------------------------------
 # Inclusion proof
 # ---------------------------------------------------------------------------
 
@@ -1142,6 +1205,10 @@ class MerkleLog:
         self._db_path = db_path
         #: Set for a read-only log; the read methods go through it (:func:`_one_state`).
         self._reader: NoWriteReader | None = None
+        #: The leaf hashes last read, and the connection they are the leaves of.
+        self._leaves: tuple[sqlite3.Connection, list[str]] | None = None
+        #: Set by a bulk run, so its checks of one log share a tree.
+        self.trees: MerkleTrees | None = None
         if read_only:
             self._open_read_only(db_path, root_version)
             return
@@ -1316,12 +1383,22 @@ class MerkleLog:
             self._conn.close()
 
     def _all_leaf_hashes(self) -> list[str]:
-        return [
+        """Every leaf hash; not to be changed by the caller.
+
+        Read once per connection of a read-only log that keeps one state: the reader
+        opens another when the log changed, and :func:`_one_state` then asks again.
+        """
+        if self._leaves is not None and self._leaves[0] is self._conn:
+            return self._leaves[1]
+        leaves = [
             r[0]
             for r in self._conn.execute(
                 f"SELECT {_SQLITE_LEAF_HASH} FROM leaves ORDER BY leaf_index"  # noqa: S608
             ).fetchall()
         ]
+        if self._reader is not None and self._reader.keeps_one_state:
+            self._leaves = (self._conn, leaves)
+        return leaves
 
     # ------------------------------------------------------------------
     # Append
@@ -1489,11 +1566,15 @@ class MerkleLog:
         if root is None:
             return False
 
-        proof = _compute_inclusion_proof(leaf_index, _readable(all_hashes), self._root_version)
+        version = self._root_version
+        if self.trees is None:
+            proof = _compute_inclusion_proof(leaf_index, _readable(all_hashes), version)
+        else:
+            layers = self.trees.layers(self._db_path, all_hashes, version)
+            proof = _path_in_layers(leaf_index, layers, version)
         leaf_hash = all_hashes[leaf_index]
         return verify_inclusion_proof(
-            leaf_hash, leaf_index, proof, root, len(all_hashes),
-            root_version=self._root_version,
+            leaf_hash, leaf_index, proof, root, len(all_hashes), root_version=version
         )
 
     @_one_state
@@ -1510,6 +1591,10 @@ class MerkleLog:
         all_hashes = self._all_leaf_hashes()
         if not _is_size(tree_size) or tree_size > len(all_hashes):
             return None
+        if self.trees is not None:
+            layers = self.trees.kept(self._db_path, all_hashes)
+            if layers is not None:
+                return _root_in_layers(tree_size, layers, version)
         return compute_root(_readable(all_hashes[:tree_size]), root_version=version)
 
     @_one_state

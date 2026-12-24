@@ -101,6 +101,10 @@ EXPORTS: dict[str, Argv] = {
         "export-examiner", "bagit", c.name, "-o", str(o), "-d", str(c)],
     "lineage export-prov": lambda c, o, t: [
         "lineage", "export-prov", str(c), "--output", str(o / "prov.json")],
+    "lineage emit-openlineage": lambda c, o, t: [
+        "lineage", "emit-openlineage", str(c), "--output", str(o / "events.ndjson")],
+    "energy attest": lambda c, o, t: [
+        "energy", "attest", str(c), "--rapl-base", str(t / "none"), "-o", str(o / "e.jsonl")],
     "eval export-inspect": lambda c, o, t: [
         "eval", "export-inspect", str(c), "-o", str(o / "inspect.json")],
     "evidence completeness": lambda c, o, t: [

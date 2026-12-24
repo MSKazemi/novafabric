@@ -403,6 +403,12 @@ HTTP 201 as proof that all derived indexes were updated successfully.
   O(page) against a derived runs-cache index (lazily backfilled from the
   capsule directory, which stays the source of truth) instead of re-parsing
   every `capsule.yaml`.
+- When the index cannot be written (another worker holds its lock for more than
+  5 seconds, or the disk is full or read-only), the list still answers, with every
+  stored capsule and the right `total`: the request brings a private copy of the
+  index up to date in memory. It is slower, and the log says
+  `capsule_list_index_not_written`. If the index cannot be read either, every
+  manifest is read, and the log adds `capsule_list_index_not_read`.
 - `total` appears on first-page (and legacy-cursor) responses only; cursor
   pages omit it by design.
 - A corrupted/tampered cursor is now a **400 `invalid_cursor`** — it no

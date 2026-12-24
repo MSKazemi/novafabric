@@ -1325,6 +1325,12 @@ class EvidenceScope:
             reason = "a link, special file, over-size or not a mapping"
             if isinstance(exc.__cause__, YamlLimitError):
                 reason = str(exc.__cause__)  # names the limit, never a path or a value
+            elif isinstance(exc.__cause__, PermissionError):
+                what = "seal" if exc.rel == SEALED_ENVELOPE else "manifest"
+                raise EvidenceToolError(
+                    CAPSULE_UNREADABLE,
+                    f"the capsule's {what} cannot be read: no permission to read {exc.rel}",
+                ) from None
             raise EvidenceToolError(
                 CAPSULE_UNREADABLE,
                 f"the capsule manifest {exc.rel} is present but cannot be used ({reason})",
@@ -1558,8 +1564,10 @@ class EvidenceScope:
             directory / ".seal"
         ):
             seal = {"state": "invalid"}  # emptied or linked: nothing is opened through it
+            refused = True
         else:
             seal = read_capsule_seal(directory).as_dict()
+            refused = read_capsule_seal(directory, serving=True).state == "invalid"
         flags: dict[str, bool] = {}
         skipped: dict[str, int] = {}
         try:
@@ -1567,7 +1575,7 @@ class EvidenceScope:
             manifest = _replay_mapping(directory, "capsule.yaml")
             if manifest is not None:
                 flags = _capture_flags(manifest)
-            modes, skipped = _replay_modes(directory, seal["state"] == "invalid")
+            modes, skipped = _replay_modes(directory, refused)
         except _ReplayInput as exc:
             status = "unknown" if exc.code == "input_too_large" else "blocked"
             modes = {

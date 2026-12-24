@@ -17,6 +17,8 @@ from novafabric.cli._capsule_check import (
     capsule_problem,
     echo_skipped_lines,
     require_readable_capsule,
+    say_broken_seal,
+    unusable_seal_problem,
     warn_skipped_lines,
 )
 from novafabric.cli._lineage_args import check_node_kind
@@ -414,6 +416,9 @@ def import_cmd(
         _refuse_capsule_without_manifest(path, "nova lineage import")
         console.print("[yellow]![/yellow] No capsule directories found.")
         return
+    from novafabric.trust.novaseal.removed_seal import ConfiguredLog  # noqa: PLC0415
+
+    seal_log = ConfiguredLog()
     failed = False
     for capsule_dir in capsule_dirs:
         problem = capsule_problem(capsule_dir, "nova lineage import")
@@ -421,6 +426,7 @@ def import_cmd(
             typer.echo(f"error: {problem}", err=True)
             failed = True
             continue
+        say_broken_seal(capsule_dir, run_log=seal_log)
         result = index_capsule_lineage(capsule_dir)
         _print_import_result(result)
         failed = failed or result.invalid
@@ -533,6 +539,24 @@ def export_prov_cmd(
     console.print(f"[green]✓[/green] {label} written to {out_path}")
 
 
+def _refuse_failed_seals(capsule_dirs: list[Path]) -> None:
+    """Exit 2, naming each, when the seal of any capsule was removed or does not verify."""
+    from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+        CapsuleSealInvalidError,
+        seal_is_valid_or_refuse,
+    )
+
+    refused = False
+    for capsule_dir in capsule_dirs:
+        try:
+            seal_is_valid_or_refuse(capsule_dir)
+        except CapsuleSealInvalidError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            refused = True
+    if refused:
+        raise typer.Exit(code=2)
+
+
 @lineage_app.command("emit-openlineage")
 def emit_openlineage_cmd(
     path: Annotated[
@@ -563,7 +587,8 @@ def emit_openlineage_cmd(
     """Emit OpenLineage events from capsules to stdout, a file, or an HTTP endpoint.
 
     Scope: single capsule or a directory of capsules. Exits 1 and emits nothing
-    when any of them has a damaged capsule.yaml.
+    when any of them has a damaged capsule.yaml, and 2 when the seal of any was
+    removed or does not verify.
 
     A line of lineage.jsonl that cannot be read is left out and counted in a
     warning on stderr; the exit code stays 0.
@@ -610,8 +635,13 @@ def emit_openlineage_cmd(
     damaged = [(d, why) for d in capsule_dirs if (why := unexportable_reason(d))]
     for capsule_dir, why in damaged:
         typer.echo(f"error: damaged capsule: {why}: {capsule_dir}", err=True)
-    if damaged:
+    unread = [why for d in capsule_dirs if (why := unusable_seal_problem(d))]
+    for why in unread:
+        typer.echo(f"error: {why}", err=True)
+    if damaged or unread:
         raise typer.Exit(code=1)
+    _refuse_failed_seals(capsule_dirs)
+    from novafabric.compliance.export._seal_guard import sealed_view  # noqa: PLC0415
 
     # Resolve effective target
     if output is not None:
@@ -638,12 +668,14 @@ def emit_openlineage_cmd(
     delivered = 0
     for capsule_dir in capsule_dirs:
         skipped: dict[str, int] = {}
-        events = build_events_from_capsule(
-            capsule_dir,
-            with_facets=effective_facets,
-            with_otel_correlation=otel_correlation,
-            skipped=skipped,
-        )
+        # Without a file the seal does not cover, which a note then names.
+        with sealed_view(capsule_dir) as view:
+            events = build_events_from_capsule(
+                view,
+                with_facets=effective_facets,
+                with_otel_correlation=otel_correlation,
+                skipped=skipped,
+            )
         echo_skipped_lines(capsule_dir, skipped, OPENLINEAGE_EVENTS)
         try:
             emit_to(events, target)

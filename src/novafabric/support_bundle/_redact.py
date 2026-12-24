@@ -12,6 +12,7 @@ redaction rules were in force when the bundle was cut (ADR-0187 D4).
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import unquote
@@ -19,6 +20,7 @@ from urllib.parse import unquote
 from novafabric._percent_names import decode_parameter_names
 from novafabric.capture._url_params import (
     CODE_MIN_CHARS,
+    INNER_APOSTROPHE,
     NESTED_CREDENTIAL_PARAMS,
     RECORDED_CREDENTIAL_PARAMS,
     flat_name,
@@ -71,7 +73,14 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: ``code[0]=``) as the plain name, as the capsule scanner does.
 #: v19 reads a secret parameter whose ``=``, or the separator before it, is percent-encoded
 #: once or more: a URL in the parameter of another (``?next=%2Fcb%26token%3Dx``).
-REDACTION_RULESET_VERSION = "v19"
+#: v20 reads percent-encoded JSON (``%22password%22%3A%22x%22``) by its keys, and masks
+#: the password of a URL whose own punctuation is percent-encoded
+#: (``postgresql%3A%2F%2Fu%3Ax%40h``). It masks a list or an object under a secret-like key
+#: in a line of text whole, reads JSON inside a JSON string (``{\\"password\\": \\"x\\"}``),
+#: knows a credential shape, ``Bearer`` or ``Basic`` right after an escape (``%2FAKIA…``,
+#: ``\\nAKIA…``, ``\\x00AKIA…``) or a terminal colour code, and takes an apostrophe inside an
+#: unquoted value (``?token=it's-x``) as part of it.
+REDACTION_RULESET_VERSION = "v20"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -90,6 +99,27 @@ _DENY_FRAGMENTS = (
 #: are redacted wholesale. Mirrors the secret classes of ADR-0187 D2 and
 #: the env-only secret precedent of ``novafabric.server.config``.
 DENY_KEY_PATTERN = re.compile(f"({_DENY_FRAGMENTS})", re.IGNORECASE)
+
+def _inner_apostrophe(ends: str = "") -> str:
+    """An apostrophe that belongs to an unquoted value, which also ends at one of *ends*.
+
+    When the name of another secret and its separator follow (``token=x'secret": "y"``), the
+    second value goes too: the first one takes the name with it, and nothing else would say
+    that the second is a secret. No run passes an apostrophe outside a string, so a text full
+    of them is read once.
+    """
+    name = rf"""[^\s"',;:=\\{ends}]"""
+    return (
+        rf"(?:'(?={name}*?(?:{_DENY_FRAGMENTS})){name}*+"
+        r"""(?:\\*+["'])?\s*+[:=]\s*+"""
+        r"""(?:\\++["']|"(?:[^"\\\r\n]|\\.)*+"?|'(?:[^'\\\r\n]|\\.)*+'?|(?=[^\s"',;]))|"""
+        rf"{INNER_APOSTROPHE})"
+    )
+
+
+#: The start of a parameter whose value is quoted (``&password="x"``). A quote after the
+#: ``=`` that ends the text around it looks the same, and costs nothing but a shorter value.
+_QUOTED_PARAM = r"""(?:&|\\u0026|%(?:25)*+26)[A-Za-z0-9_.\-]{1,64}+=\\*+["']"""
 
 #: Ruleset v2 — line-level form of the same deny classes, for free-text log
 #: lines: any ``<something-token/secret/…> = value`` or ``…: value`` pair has
@@ -112,15 +142,32 @@ _LINE_SECRET_RE = re.compile(
     + _DENY_FRAGMENTS
     + r"""))                                   # ... that contains a deny fragment
         [A-Za-z0-9_.\-]*+                      # the whole key
-        ["']?\s*[=:]\s*                        # separator
+        (?:\\*+["'])?\s*[=:]\s*                 # separator; v20: the quote may be escaped
     )(["'](?=[^\s,;"'])|)                      # group 2: the opening quote, or empty
     (?:                                        # a quoted value runs to its closing
         (?<=")(?:[^"\\\r\n]|\\.)++              # quote (or the end of the line when
       | (?<=')(?:[^'\\\r\n]|\\.)++              # it was cut off), a bare one to the
-      | [^\s"',;]++                             # first space or delimiter
+      | (?!\\++["'])[^\s"',;]                 # first space or delimiter, or to a
+        (?:[^\s"',;&%\\]|(?!"""                # parameter with a quoted value
+    + _QUOTED_PARAM
+    + r""")[^\s"',;]|"""
+    + _inner_apostrophe()
+    + r""")*+
     )""",
     re.IGNORECASE | re.VERBOSE,
 )
+
+#: Ruleset v20 — a secret-like key whose value is a list, an object, a tuple or a string with
+#: escaped quotes; :func:`_structure_end` finds where that value ends. After a quoted key and
+#: ``:`` any string counts, also one that starts with a space, a comma or a quote.
+_SECRET_STRUCTURE_RE = re.compile(
+    r"(?<![A-Za-z0-9_.\-])(?=[A-Za-z0-9_.\-]*?(?:" + _DENY_FRAGMENTS + r"))[A-Za-z0-9_.\-]*+"
+    r"""(?:(?:\\*+["'])?\s*[=:]\s*(?=\\++["']|[\[({])|\\*+["']\s*:\s*(?=["']))"""
+    r"""(?P<quote>\\*+["'])?""",
+    re.IGNORECASE,
+)
+_STRUCTURE_PART_RE = re.compile(r"""(?P<slashes>\\*+)(?P<quote>["'])|[\[({]|[\])}]|\\++|[\r\n]""")
+_AFTER_STRING = ("", ",", ":", "]", "}", ")", '"')
 
 #: Ruleset v5 — an HTTP credential header. Its value is a scheme *and* a
 #: credential (``Bearer <x>``, ``Basic <x>``) or a list of cookies
@@ -167,9 +214,13 @@ _QUERY_SECRET_NAMES = "ticket|" + "|".join(
 )
 _PARAM_START = r"(?:[?&;#]|\\u0026)"
 _QUERY_SECRET_RE = re.compile(
-    rf"((?:{_PARAM_START}|(?<![A-Za-z0-9_.\-])(?=client_assertion=))(?:"  # v17: or first in a body
+    rf"((?:{_PARAM_START}|(?<![A-Za-z0-9_.\-])(?=client_assertion=)"  # v17: or first in a body
+    # v20: a ``code`` that opens a quoted one, with a digit: ``CONNECTION_REFUSED`` is none
+    + r"""|(?<=["'])(?=code=[^&#\s"'\\0-9]*+[0-9]))(?:"""
     + _QUERY_SECRET_NAMES
-    + r"""|code(?==(?:[^&#\s"'\\]|\\(?!u0026)){16}))=)[^&#\s"']+""",
+    + r"""|code(?==(?:[^&#\s"'\\]|\\(?!u0026)){16}))=)(?!\\++["'])[^&#\s"'](?:[^&#\s"']|"""
+    + _inner_apostrophe("&#")
+    + ")*+",
     re.IGNORECASE,
 )
 _NAMED_SECRET_RE = re.compile(_NAMED_SECRET)
@@ -195,24 +246,44 @@ _BODY_NAME_RE = re.compile(
     r"""(?<![^\s"'=:,(>])([A-Za-z0-9_.\-]++(?:\[[^\[\]\s"'&=]*+\])++)="""
 )
 _NEXT_PARAM_RE = re.compile(r"(?:&(?:amp;)?|\\u0026)[A-Za-z0-9_.%\[\]\-]{1,128}+=(?!=)")
-_NESTED_VALUE_RE = re.compile(r"""(?:[^&#\s"'\\]|\\(?!u0026))++""")
+_NESTED_VALUE_RE = re.compile(
+    r"""(?!')(?:[^&#\s"'\\]|\\(?!u0026)|""" + _inner_apostrophe("&#") + ")++"
+)
 
 #: Ruleset v19 — the parts of percent-encoded text, each escape encoded any number of times
 #: (``%26``, ``%2526``): a parameter separator, or a run of name characters and the ``=``
 #: after it, or any other escape. Every alternative takes all it can and none is read
-#: twice, so the scan is linear.
+#: twice, so the scan is linear. Since v20 the name may also be a JSON key: a quote, then
+#: ``:``. A browser leaves that ``:`` as it is, and a form writes a space as ``+``.
 _ESC = "%(?:25)*+"
+_ENCODED_SPACE = rf"(?:\+|{_ESC}(?:2[0Bb]|0[9AaDd]))*+"
 _ENCODED_SEPARATOR = rf"{_ESC}(?:3[Ff]|26|3[Bb]|23)"
 _ENCODED_PART_RE = re.compile(
     rf"(?P<separator>\\u0026|{_ENCODED_SEPARATOR})"
     r"|(?P<name>(?:[A-Za-z0-9_.\-\[\]]"
     rf"|{_ESC}(?:[46][1-9A-Fa-f]|[57][0-9Aa]|5[BbDdFf]|3[0-9]|2[DdEe]))++)"
-    rf"(?P<equals>=|{_ESC}3[Dd])?"
+    rf"(?:(?P<equals>=|{_ESC}3[Dd])"
+    rf"|(?P<colon>(?:{_ESC}5[Cc])*+{_ESC}2[27]{_ENCODED_SPACE}(?::|{_ESC}3[Aa]){_ENCODED_SPACE}))?"
     rf"|{_ESC}[0-9A-Fa-f]{{2}}"
 )
 #: One parameter value in such text, up to the next separator, plain or encoded.
 _ENCODED_VALUE_RE = re.compile(
     rf"""(?:[^?&;#\s"'\\%]|\\(?!u0026)|(?!{_ENCODED_SEPARATOR})%)*+"""
+)
+#: Ruleset v20 — a value in percent-encoded JSON: a string up to its closing quote, which is
+#: encoded as often as the opening one and has no backslash before it, or a number or a word
+#: up to the next ``,``, ``}`` or ``]``. Anything else (a list, an object, JSON inside a
+#: JSON string) runs to the end of the plain parameter, as does a string that was cut off.
+#: ``'`` ends none of them: ``encodeURIComponent`` leaves it as it is.
+_ENCODED_JSON_VALUE_RE = re.compile(
+    rf"""\[REDACTED\](?={_ESC}(?:2[Cc]|7[Dd]|5[Dd])|[&#\s"',\]}}]|\Z)  # masked before
+       | (?P<quote>{_ESC}2[27])
+         (?:{_ESC}5[Cc](?:{_ESC}[0-9A-Fa-f]{{2}}|[^%&#\s"])|(?!(?P=quote))[^&#\s"])*+
+         (?:(?P=quote))?
+       | (?![%\[{{])
+         (?:(?!{_ESC}(?:2[Cc]|7[Dd]|5[Dd]))[^&#\s"',\]}}])++
+       | [^&#\s"]++""",
+    re.VERBOSE,
 )
 _REPEATED_ESCAPE_RE = re.compile(r"%(?:25)++(?=[0-9A-Fa-f]{2})")
 
@@ -221,7 +292,9 @@ _REPEATED_ESCAPE_RE = re.compile(r"%(?:25)++(?=[0-9A-Fa-f]{2})")
 #: colon carries no password and is left alone. Not ``-U``: other tools use it
 #: for a plain user name (``psql -U nova``).
 _CLI_USER_PASSWORD_RE = re.compile(
-    r"""((?<!\S)(?:-u|--user|--proxy-user)(?:\s+|=)["']?[^\s:"']+:)[^\s"']+"""
+    r"""((?<!\S)(?:-u|--user|--proxy-user)(?:\s+|=)["']?[^\s:"']+:)[^\s"'](?:[^\s"']|"""
+    + _inner_apostrophe()
+    + ")*+"
 )
 
 #: Ruleset v9 — a command-line flag whose *name ends* in a secret word, up to the
@@ -236,7 +309,9 @@ _SECRET_FLAG_RE = re.compile(_SECRET_FLAG, re.IGNORECASE)
 #: A bare value needs four characters and does not start the next flag.
 _FLAG_VALUE_RE = re.compile(
     "(" + _SECRET_FLAG + r"""(?:["']\s*,\s*|[ \t]+))"""
-    r"""(?:(["'])(?:(?<=")[^"\r\n]+|(?<=')[^'\r\n]+)|(?![-\[<"'])[^\s"',;]{4,})""",
+    r"""(?:(["'])(?:(?<=")[^"\r\n]+|(?<=')[^'\r\n]+)|(?![-\[<"'])(?:[^\s"',;]|"""
+    + _inner_apostrophe()
+    + "){4,})",
     re.IGNORECASE,
 )
 
@@ -248,15 +323,45 @@ _WEBHOOK_URL_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: Ruleset v20 — what may stand right before a credential although it ends in a letter or a
+#: digit: a percent escape, encoded up to three times, an escape of a JSON, Python, C or shell
+#: string (``\\n``, ``\\x00``, ``\\033``), or a terminal sequence (``ESC[32m``), raw or as such a
+#: string writes it. A look-behind has a fixed width, hence one per length.
+_AFTER_ESCAPE = "|".join(
+    rf"(?<={escape})"
+    for escape in (
+        *(rf"{percent}[0-9A-Fa-f]{{2}}" for percent in ("%", "%25", "%2525", r"\\x")),
+        r"\\[abfnrtv]",
+        r"\\u[0-9A-Fa-f]{4}",
+        r"\\U[0-9A-Fa-f]{8}",
+        *(rf"\\[0-7]{{{digits}}}" for digits in (1, 2, 3)),
+        *(
+            rf"{esc}\[[0-9;?]{{{width}}}[A-Za-z]"
+            for esc in (r"\x1b", r"\\u001[bB]", r"\\x1[bB]", r"\\033", r"\\e")
+            for width in range(12)
+        ),
+    )
+)
+
+
+def _unjoined(start: str, token_class: str) -> str:
+    """The left boundary of a credential that begins with *start*: no *token_class* before it,
+    unless that is the end of an escape. *start* comes first, so that the look-behinds are not
+    tried at every position of a line."""
+    return rf"(?={start})(?:(?<!{token_class})|{_AFTER_ESCAPE})"
+
+
 #: Ruleset v5 — ``Bearer <token>`` outside a header (``curl -H``, an error message).
-_BEARER_RE = re.compile(r"(?<![A-Za-z0-9_])(bearer\s+)[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE)
+_BEARER_RE = re.compile(
+    _unjoined("bearer", "[A-Za-z0-9_]") + r"(bearer\s+)[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE
+)
 
 #: Ruleset v5 — ``Basic <base64>`` outside a recognised header (an escaped or
 #: tuple-shaped header dump, a list of header pairs). The credential must hold a
 #: digit, ``+``, ``/``, ``=`` or an upper-case letter after its first character, so
 #: prose such as "basic authentication" is left alone.
 _BASIC_RE = re.compile(
-    r"(?<![A-Za-z0-9_])((?i:basic)\s+)"
+    _unjoined("(?i:basic)", "[A-Za-z0-9_]") + r"((?i:basic)\s+)"
     r"(?=[A-Za-z0-9+/][A-Za-z0-9+/]*[0-9+/=A-Z])"
     r"[A-Za-z0-9+/]{8,}={0,2}(?![A-Za-z0-9+/=])"
 )
@@ -265,7 +370,8 @@ _BASIC_RE = re.compile(
 #: which start with ``eyJ`` (an encoded ``{"``). The double prefix keeps a
 #: false positive on hashes or ids out of reach.
 _JWT_RE = re.compile(
-    r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+    _unjoined("eyJ", "[A-Za-z0-9_-]")
+    + r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
 )
 
 #: Ruleset v5 — a PEM private-key block in one string (a config value, a
@@ -334,19 +440,29 @@ _VALUE_SECRET_PATTERNS: tuple[tuple[str, str], ...] = (
     ("qdrant-api-key", r"qdrant_[A-Za-z0-9]{30,50}"),
     ("github-token", r"gh[pousr]_[A-Za-z0-9]{16,80}"),
     ("github-fine-grained-pat", r"github_pat_[A-Za-z0-9_]{22,}"),
-    ("aws-access-key-id", r"(?<![A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])"),
+    (
+        "aws-access-key-id",
+        _unjoined("A[KS]IA", "[A-Za-z0-9]") + r"(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])",
+    ),
     (
         "aws-secret-access-key",
         r"(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?secret[_-]?key)"
         r"(?:[\s\\\"']*[:=]+[\s\\\"']*|\s+)[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])",
     ),
     ("slack-token", r"xox[baprs]-[A-Za-z0-9\-]{10,80}"),
-    ("google-api-key", r"(?<![A-Za-z0-9_\-])AIza[A-Za-z0-9_\-]{35}(?![A-Za-z0-9_\-])"),
+    (
+        "google-api-key",
+        _unjoined("AIza", r"[A-Za-z0-9_\-]") + r"AIza[A-Za-z0-9_\-]{35}(?![A-Za-z0-9_\-])",
+    ),
     (
         "gitlab-token",
-        r"(?<![A-Za-z0-9])gl(?:pat|dt|rt|ptt|ft|soat|cbt|imt|oas|agent)-[A-Za-z0-9_\-]{20,}",
+        _unjoined("gl[a-z]", "[A-Za-z0-9]")
+        + r"gl(?:pat|dt|rt|ptt|ft|soat|cbt|imt|oas|agent)-[A-Za-z0-9_\-]{20,}",
     ),
-    ("stripe-live-key", r"(?<![A-Za-z0-9_])(?:sk|rk)_live_[A-Za-z0-9]{16,}"),
+    (
+        "stripe-live-key",
+        _unjoined("[sr]k_live_", "[A-Za-z0-9_]") + r"(?:sk|rk)_live_[A-Za-z0-9]{16,}",
+    ),
 )
 
 _VALUE_SECRET_RE = re.compile(
@@ -364,6 +480,13 @@ _URL_USER_RE = re.compile(r"""://[^\s:"']*+:""")
 _WEB_SCHEMES = ("http", "https", "ws", "wss")
 #: How far a web URL runs: to a space, or to a quote that looks like a closing one.
 _WEB_URL_RE = re.compile(r"""(?:[^\s"']|["'](?![\s,:;}\])>]|\Z))*+""")
+#: Ruleset v20 — the same start of a URL with any of its punctuation percent-encoded, how far
+#: such a URL runs, and the end of its password.
+_ENCODED_URL_USER_RE = re.compile(
+    rf"""(?::|{_ESC}3[Aa])(?:/|{_ESC}2[Ff]){{2}}(?:[^\s:"'&#%]|(?!{_ESC}3[Aa])%)*+(?::|{_ESC}3[Aa])"""
+)
+_ENCODED_URL_RE = re.compile(r"""(?:[^\s"'&#]|'(?![\s,:;}\])>]|\Z))*+""")
+_ENCODED_AT_RE = re.compile(rf"@|{_ESC}40")
 _END_OF_LINE_RE = re.compile(r"[\r\n]|\Z")
 #: Ruleset v10 — a token alone as http(s) userinfo: 20+ characters mixing letters
 #: and digits, so a plain user name (``git@``, ``alice@``) stays.
@@ -478,6 +601,57 @@ def redact_value(value: Any) -> Any:
     return value
 
 
+def _structure_end(text: str, start: int, opening: str = "") -> int:
+    """Where the list, object or tuple that starts at *start* ends, or the string if *opening*.
+
+    *opening* is the quote before *start* with its backslashes. Brackets inside a string do
+    not count. Inside a JSON string each quote has backslashes of its own, and more of them
+    when it belongs to the text of a value; fewer end the text around it. One that was cut
+    off ends with the text, a string with the line.
+    """
+    depth = 0
+    quote, level = opening[-1:], len(opening) - 1
+    for part in _STRUCTURE_PART_RE.finditer(text, start):
+        found = part["quote"]
+        if found is None:
+            if opening and part[0] in "\r\n":
+                return part.start()
+            if quote or part[0][0] in "\\\r\n":
+                continue
+            depth += 1 if part[0] in "[({" else -1
+            if depth <= 0:
+                return part.end()
+            continue
+        slashes = len(part["slashes"])
+        if not quote:
+            # In plain text an apostrophe after a letter opens nothing.
+            if found == '"' or not text[max(0, part.start() - 1)].isalnum():
+                quote, level = found, slashes
+        elif slashes < level and found == '"':
+            return part.start()
+        elif found == quote and slashes % (2 * (level + 1)) == level:
+            after = text[part.end() : part.end() + 1]
+            if found == "'" and slashes > level and after not in _AFTER_STRING:
+                continue  # an escaped apostrophe of a Python dict inside a JSON string
+            if opening:
+                return part.end() - 1 - level
+            quote = ""
+    return len(text)
+
+
+def _secret_structure_spans(text: str) -> list[tuple[int, int]]:
+    """Where the lists, objects and escaped strings under the secret-like keys of *text* are."""
+    spans: list[tuple[int, int]] = []
+    masked = -1
+    for found in _SECRET_STRUCTURE_RE.finditer(text):
+        start = found.end()
+        if start > masked:
+            masked = _structure_end(text, start, found["quote"] or "")
+            if masked > start:
+                spans.append((start, masked))
+    return spans
+
+
 def _url_password_spans(text: str) -> list[tuple[int, int]]:
     """Where the URL passwords of *text* are, in order and apart from each other.
 
@@ -512,6 +686,31 @@ def _url_password_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
+def _encoded_url_password_spans(text: str) -> list[tuple[int, int]]:
+    """:func:`_url_password_spans` for a URL whose own punctuation is percent-encoded.
+
+    Such a URL is the value of a parameter, so its password is taken to run to the last
+    ``@`` before the next plain ``&``, ``#``, space or closing quote.
+    """
+    spans: list[tuple[int, int]] = []
+    if "%" not in text:
+        return spans
+    ends = [found.start() for found in _ENCODED_AT_RE.finditer(text)]
+    run_end = masked = -1
+    for found in _ENCODED_URL_USER_RE.finditer(text):
+        start = found.end()
+        if start <= masked:
+            continue
+        if start > run_end:
+            run = _ENCODED_URL_RE.match(text, start)
+            run_end = run.end() if run else start
+        last = bisect_left(ends, run_end) - 1
+        if last >= 0 and ends[last] > start:
+            masked = ends[last]
+            spans.append((start, masked))
+    return spans
+
+
 def _decode_fully(text: str) -> str:
     """*text* percent-decoded, however many times each of its escapes was encoded."""
     return unquote(_REPEATED_ESCAPE_RE.sub("%", text))
@@ -525,6 +724,9 @@ def _encoded_parameter_spans(text: str) -> list[tuple[int, int]]:
 
     A value is taken to run to the next plain ``&``, ``#``, space or quote. An encoded
     ``&`` in it may be part of the secret, so the encoded parameters after it go too.
+
+    A key of percent-encoded JSON counts by the names a mapping key goes by, and its value
+    ends where the JSON value does.
     """
     spans: list[tuple[int, int]] = []
     if "%" not in text:
@@ -536,6 +738,15 @@ def _encoded_parameter_spans(text: str) -> list[tuple[int, int]]:
             continue
         if part["separator"]:
             separator_end = part.end() if part[0][0] == "%" else -1
+            continue
+        if part["colon"]:
+            # The name first: an open string runs to the end of the text, once per key.
+            if not DENY_KEY_PATTERN.search(_decode_fully(part["name"])):
+                continue
+            value = _ENCODED_JSON_VALUE_RE.match(text, part.end())
+            if value is not None:
+                masked = value.end()
+                spans.append(value.span())
             continue
         if not part["equals"] or (part["equals"] == "=" and start != separator_end):
             continue
@@ -604,6 +815,8 @@ def redact_line(line: str) -> str:
     ``postgresql://h:5432/x?pwd=a@b``) and would leave the rest of it in clear. Ruleset
     v17: a nested parameter that opens a form body. Ruleset v19: a secret parameter in a
     percent-encoded URL, found and masked together with those of v16 for the same reason.
+    Ruleset v20: the same for percent-encoded JSON and for the password of such a URL, and
+    for a list, an object or an escaped string under a secret-like key.
     """
     line = redact_private_key_blocks(line)
     line = decode_parameter_names(line, _names_a_secret)
@@ -617,7 +830,9 @@ def redact_line(line: str) -> str:
     line = _CLI_USER_PASSWORD_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _FLAG_VALUE_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
     named = [(m.end(2), m.end()) for m in _LINE_SECRET_RE.finditer(line)]
-    line = _mask_spans(line, named + _encoded_parameter_spans(line) + _url_password_spans(line))
+    named += _secret_structure_spans(line) + _encoded_parameter_spans(line)
+    named += _encoded_url_password_spans(line) + _url_password_spans(line)
+    line = _mask_spans(line, named)
     line = _WEBHOOK_URL_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _URL_TOKEN_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)

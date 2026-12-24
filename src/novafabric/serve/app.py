@@ -226,6 +226,8 @@ from novafabric.serve.seal_listing import (
 from novafabric.serve.shown_paths import (
     full_paths,
     shown_fields,
+    shown_manifest,
+    shown_manifest_text,
     shown_path,
     shown_record,
     shown_text,
@@ -401,6 +403,20 @@ def _profile_refusal_text(exc: ValueError) -> str:
         exc,
         where="control profile",
         message="unknown or unusable control profile; name a packaged one or a valid file",
+    )
+
+
+def _unfinalized_text(capsule_id: str, reason: str) -> str:
+    """The client text for an ingested capsule that was left unsealed.
+
+    *reason* quotes the exception: an OS error, or a seal configuration or timestamp
+    server that failed. The log gets it with the redaction ``metadata.finalization_error``
+    has, which knows secret shapes that the log's own rules do not.
+    """
+    from novafabric.capture.secrets import redact_secrets_in_text  # noqa: PLC0415
+
+    return withheld_text(
+        redact_secrets_in_text(reason), where=f"finalizing capsule {capsule_id}"
     )
 
 
@@ -3165,7 +3181,9 @@ def create_app(
         findings = await asyncio.to_thread(seal_findings, cdir)
         if findings:  # the records are still returned, never without saying this
             detail["findings"] = findings
-        detail = shown_fields(detail, "capsule_path", full=full_paths(request))
+        full = full_paths(request)
+        detail = shown_fields(detail, "capsule_path", full=full)
+        detail["manifest"] = shown_manifest(detail["manifest"], full=full)
         # Sent in chunks: a long run's records are tens of megabytes (#270).
         return await streamed_json_response(detail)
 
@@ -3174,7 +3192,7 @@ def create_app(
         dependencies=[Depends(verify_token)],
         response_model=None,
     )
-    async def get_run_file(run_id: str, filepath: str) -> Any:
+    async def get_run_file(request: Request, run_id: str, filepath: str) -> Any:
         parts = filepath.split("/")
         if len(parts) == 1:
             if ".." in parts[0] or parts[0].startswith("."):
@@ -3201,6 +3219,11 @@ def create_app(
 
         with handle:
             body = _file_response(filepath, handle, _max_file_response_bytes())
+        if filepath == "capsule.yaml":
+            # Parsed off the event loop: a manifest can be megabytes long.
+            body["content"] = await asyncio.to_thread(
+                shown_manifest_text, body["content"], full=full_paths(request)
+            )
         seal = await asyncio.to_thread(broken_seal, cdir)
         return {**body, **seal.fields()}
 
@@ -4619,8 +4642,8 @@ def create_app(
         await _hold_lineage_to_limits(cdir, request, manifest=True)
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
 
-        # A read answer that sends nothing, so it says so beside the events.
-        seal = await asyncio.to_thread(broken_seal, cdir)
+        # A read answer that sends nothing, so what the command refuses is said beside the events.
+        seal = await asyncio.to_thread(broken_seal, cdir, exported=True)
         skipped: dict[str, int] = {}
         try:
             from novafabric.lineage._openlineage import (  # noqa: PLC0415
@@ -4815,7 +4838,11 @@ def create_app(
                         )
                         error = (manifest.get("metadata") or {}).get("finalization_error")
                         if error:
-                            finalization_errors.append(str(error))
+                            finalization_errors.append(
+                                await asyncio.to_thread(
+                                    _unfinalized_text, cdir.name, str(error)
+                                )
+                            )
                         continue
                 # Scan + digest + optional seal (a TSA round trip) off the event loop.
                 # The id is chosen here so a write that raises is still audited by
@@ -4860,14 +4887,9 @@ def create_app(
                     _otlp_capsule_entry(cdir.name, finalized.manifest, result, finalized.sealed)
                 )
                 if finalized.unsealed_reason is not None:
-                    from novafabric.capture.secrets import (  # noqa: PLC0415
-                        redact_secrets_in_text,
-                    )
-
-                    # The same redacted reason metadata.finalization_error records.
                     finalization_errors.append(
                         await asyncio.to_thread(
-                            redact_secrets_in_text, finalized.unsealed_reason
+                            _unfinalized_text, cdir.name, finalized.unsealed_reason
                         )
                     )
             if first_failure is not None and not stored:
@@ -7796,17 +7818,10 @@ def create_app(
     async def seal_list_proposals_endpoint(capsule_id: str) -> list[dict[str, Any]]:
         """List all proposals for a capsule with their approval status."""
         capsule_id = _require_path_segment(capsule_id, "capsule_id")
-        import json as _json
 
         from novafabric.promote.bundle_store import PromoteBundleStore
-        from novafabric.promote.exceptions import BundleNotFoundError
-        from novafabric.promote.predicates import (
-            PROPOSAL_PAYLOAD_TYPE,
-            EnvelopeError,
-            verify_promote_envelope,
-        )
         from novafabric.promote.service_data_dir import service_seal_data_dir
-        from novafabric.promote.verifier import stored_decision
+        from novafabric.promote.verifier import stored_decision, stored_proposal
 
         data_dir = service_seal_data_dir()
         bundle_store = PromoteBundleStore(
@@ -7817,30 +7832,17 @@ def create_app(
         proposal_uuids = bundle_store.list_proposals(capsule_id)
         _whole_or_413(proposal_uuids, "proposals")
         for proposal_uuid in proposal_uuids:
-            proposer_subject = justification = timestamp = policy_version = ""
-
-            try:
-                payload_bytes, ps = verify_promote_envelope(
-                    bundle_store.get_proposal(capsule_id, proposal_uuid), PROPOSAL_PAYLOAD_TYPE
-                )
-                proposer_subject = ps
-                pred = _json.loads(payload_bytes)
-                justification = pred.get("justification", "")
-                timestamp = pred.get("timestamp", "")
-                policy_version = str(pred.get("policy_version", ""))
-            except (BundleNotFoundError, EnvelopeError, ValueError):  # pragma: no cover
-                pass
-
+            proposal = stored_proposal(capsule_id, proposal_uuid, bundle_store)
             # A signed "rejected" is stored in the same place and is not an approval.
             stored = stored_decision(capsule_id, proposal_uuid, bundle_store)
 
             summaries.append({
                 "uuid": proposal_uuid,
                 "capsule_id": capsule_id,
-                "proposer_subject": proposer_subject,
-                "justification": justification,
-                "timestamp": timestamp,
-                "policy_version": policy_version,
+                "proposer_subject": proposal.proposer_subject,
+                "justification": proposal.justification,
+                "timestamp": proposal.timestamp,
+                "policy_version": proposal.policy_version,
                 "has_approval": stored.decision == "approved",
                 "approver_subject": stored.approver_subject,
                 "approval_timestamp": stored.timestamp,
@@ -8168,6 +8170,13 @@ def create_app(
 
         flags = await asyncio.to_thread(capsule_trust_flags, cdir)
         problems = flags.problems()
+        error = result.error
+        if result.public_error is not None:
+            error = withheld_text(
+                error or "no reason given",
+                where=f"Sigstore verification of capsule {capsule_id!r}",
+                message=result.public_error,
+            )
         return {
             "ok": True,
             "capsule_id": capsule_id,
@@ -8177,7 +8186,7 @@ def create_app(
             **flags.fields(),
             "identity": result.identity,
             "rekor_log_index": result.rekor_log_index,
-            "error": "; ".join([result.error] if result.error else problems) or None,
+            "error": "; ".join([error] if error else problems) or None,
         }
 
     @app.post("/api/seal/{capsule_id}/verify", dependencies=[Depends(verify_token)])
@@ -8202,6 +8211,14 @@ def create_app(
         finally:
             policy_store.close()
 
+        message = result.message
+        if result.public_message is not None:
+            message = withheld_text(
+                result.message,
+                where=f"approval check of capsule {capsule_id!r}",
+                message=result.public_message,
+            )
+
         check_results: list[dict[str, Any]]
         if result.bypass_used:
             check_results = []  # the five checks did not run
@@ -8224,7 +8241,7 @@ def create_app(
                             "check": i + 1,
                             "name": name,
                             "passed": False,
-                            "message": result.message,
+                            "message": message,
                         }
                     )
                 else:
@@ -8234,7 +8251,7 @@ def create_app(
             "capsule_id": capsule_id,
             "passed": result.passed,
             "exit_code": result.exit_code,
-            "message": result.message,
+            "message": message,
             # True when an active bypass decided `passed`; no check ran.
             "bypass_used": result.bypass_used,
             "check_results": check_results,
@@ -8418,7 +8435,7 @@ def create_app(
                 authorized_by=authorized_by,
             )
         except BypassRefusedError as exc:
-            # Audit log unwritable, or the bundle could not be stored (then a
+            # Audit log unwritable or damaged, or the bundle could not be stored (then a
             # seal.bypass.abort entry withdraws the create, review r8). Either way
             # nothing was stored: record the attempt and answer 503.
             _record_bypass_attempt(audit_args, cli_equivalent, actor_fp, error=str(exc))
@@ -11355,6 +11372,8 @@ def create_app(
         """
         import json as _json
 
+        from pydantic import ValidationError as _PydanticValidationError  # noqa: PLC0415
+
         try:
             from novafabric.compliance.audit.models import AuditReport
         except ImportError as exc:
@@ -11390,11 +11409,14 @@ def create_app(
                 "note": note,
                 "errors": [],
             }
+        except _PydanticValidationError as exc:  # what is wrong in the caller's own report
+            problem = str(exc)
         except Exception as exc:  # noqa: BLE001
-            return {
-                "ok": False, "valid": False, "checked": "schema", "note": note,
-                "errors": [str(exc)],
-            }
+            problem = client_error_text(exc, where="audit report check")
+        return {
+            "ok": False, "valid": False, "checked": "schema", "note": note,
+            "errors": [problem],
+        }
 
     # ---------- Assurance — OWASP LLM evidence report (E-10 / nova assure) ----------
 
@@ -11818,11 +11840,17 @@ def create_app(
                 detail = rocrate_too_large_detail(bounds[1], size)
                 raise HTTPException(status_code=413, detail=detail)
 
+        full = full_paths(request)
+
         def build_zip() -> tuple[str, int]:
             """The crate in base64 and its size. Blocking: runs off the event loop."""
             with tempfile.TemporaryDirectory() as tmp:
                 zip_path = Path(tmp) / f"{cap_dir.name}.rocrate.zip"
-                export_ro_crate(cap_dir, zip_path)
+                export_ro_crate(
+                    cap_dir,
+                    zip_path,
+                    shown_manifest=functools.partial(shown_manifest_text, full=full),
+                )
                 zip_bytes = zip_path.read_bytes()
             return base64.b64encode(zip_bytes).decode(), len(zip_bytes)
 

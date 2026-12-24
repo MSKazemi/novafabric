@@ -55,11 +55,19 @@ logger = logging.getLogger(__name__)
 
 
 class ScoreStoreError(ValueError):
-    """The store cannot take this capsule's scores; nothing is written."""
+    """The store cannot take this capsule's scores; nothing is written.
+
+    ``public_message`` is what an HTTP route answers with: the message itself, unless it
+    quotes a path or an error from below, which only the CLI and logs show.
+    """
+
+    def __init__(self, message: str, *, public_message: str | None = None) -> None:
+        super().__init__(message)
+        self.public_message = public_message or message
 
 
 class ScoreSealBrokenError(ScoreStoreError):
-    """The capsule carries a ``.seal`` that does not verify, so it takes no score.
+    """The capsule's seal does not verify or could not be checked, so it takes no score.
 
     The message names the capsule directory and the reason code only, so it can go to a
     caller of the API as it is.
@@ -79,6 +87,26 @@ def broken_seal_message(capsule_dir: Path) -> str | None:
         return None
     name = Path(capsule_dir).resolve().name
     return f"capsule {name}: seal verification failed (reason: {verdict.reason})"
+
+
+def _score_refusal(capsule_dir: Path) -> str | None:
+    """Why *capsule_dir* takes no new score, as :func:`broken_seal_message` words it.
+
+    Also for a seal, or its removal, that this host's NovaSeal configuration keeps from being
+    checked: a reader shows such a capsule, a writer does not add to it.
+    """
+    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+
+    verdict = seal_verdict(capsule_dir)
+    if verdict.coverage != "invalid":
+        return None
+    failed = "seal verification failed"
+    if verdict.reason == "seal_config_unusable":
+        failed = (
+            "its seal, or whether one was removed, could not be checked: the NovaSeal "
+            "configuration here cannot be used"
+        )
+    return f"capsule {capsule_dir.resolve().name}: {failed} (reason: {verdict.reason})"
 
 
 def seal_findings(capsule_dir: Path) -> list[dict[str, str]]:
@@ -335,14 +363,14 @@ def score_target(
     *store_checked* says that the caller has read the stored scores as they are now.
 
     Raises:
-        ScoreSealBrokenError: the capsule's seal does not verify.
+        ScoreSealBrokenError: the capsule's seal does not verify, or could not be checked.
         ScoreStoreError: the seal names no run, or the store already holds the capsule's
             scores in a place that cannot be used.
     """
     capsule_dir = Path(capsule_dir)
     store = score_store(data_dir)
     # Asked before is_sealed: a removed seal is broken too, and leaves no .seal/.
-    broken = broken_seal_message(capsule_dir)
+    broken = _score_refusal(capsule_dir)
     if broken is not None:
         raise ScoreSealBrokenError(
             f"{broken}; nothing was written. Run `nova verify` on the capsule to list the problem."
@@ -359,7 +387,13 @@ def score_target(
         if not store_checked:
             store.read(key)  # a linked or unreadable place is refused before any work
     except ValueError as exc:
-        raise ScoreStoreError(f"{exc}. Nothing was written.") from exc
+        raise ScoreStoreError(
+            f"{exc}. Nothing was written.",
+            public_message=(
+                f"the stored scores of sealed capsule {capsule_dir.name} cannot be read; "
+                "nothing was written"
+            ),
+        ) from exc
     return ScoreTarget(None, store, key)
 
 

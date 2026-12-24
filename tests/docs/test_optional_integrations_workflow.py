@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,13 @@ def test_every_file_that_needs_one_of_the_libraries_is_run() -> None:
         )
     }
     assert needing | OTHER_MAJOR == {path for row in _matrix() for path in row["path"].split()}
+
+
+def test_the_ray_rows_install_the_release_the_ray_page_names() -> None:
+    page = (REPO / "docs" / "integrations" / "ray-core.md").read_text(encoding="utf-8")
+    (tested,) = re.findall(r"\*\*Tested with Ray (\d+\.\d+\.\d+)\*\*", page)
+    packages = {row["suite"]: row["package"] for row in _matrix() if "ray" in row["suite"]}
+    assert packages == {"ray": f"ray=={tested}", "ray-train": f"ray[train]=={tested}"}
 
 
 def test_exactly_the_by_design_real_agent_skips_are_deselected() -> None:

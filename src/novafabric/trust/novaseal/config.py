@@ -321,18 +321,22 @@ def previous_merkle_db_uris() -> list[str]:
 
 
 def log_place_is_a_guess() -> bool:
-    """Whether the default log is used while the config has a key that nothing reads.
+    """Whether the config has a key that nothing reads, which may name a log.
 
-    That key may be a misspelt ``merkle_db``. What the default log does not hold then
-    proves nothing about the log this host seals into.
+    It may be a misspelt ``merkle_db`` or ``previous_merkle_dbs``, also with the current log
+    known. What the known logs do not hold then proves nothing about the log it names. Every
+    unknown key counts, as for the exports: ``merkel_path`` is as close to ``key_path``.
+    The key is named on stderr here too: with ``NOVAFABRIC_SEAL_DB_PATH`` set, looking the
+    log up does not read the file.
 
     Raises:
-        SealConfigError: as :func:`resolve_merkle_db_uri`.
+        SealConfigError: the config cannot be used.
     """
-    if os.environ.get("NOVAFABRIC_SEAL_DB_PATH"):
+    config_path, raw = _discovered_config()
+    if raw is None or not (unknown := describe_unknown_keys(raw)):
         return False
-    _, raw = _discovered_config()
-    return raw is not None and not raw.get("merkle_db") and bool(unknown_seal_keys(raw))
+    _warn_unknown_keys(config_path, unknown)
+    return True
 
 
 def resolve_merkle_db_path() -> Path:

@@ -270,7 +270,7 @@ class TestRoCrateExport:
 
         monkeypatch.setattr(
             "novafabric.compliance.export.ro_crate.export_ro_crate",
-            lambda capsule_dir, output_path: _write_minimal_zip(output_path),
+            lambda capsule_dir, output_path, **_: _write_minimal_zip(output_path),
         )
         res = client.post(
             "/api/compliance/export/rocrate",

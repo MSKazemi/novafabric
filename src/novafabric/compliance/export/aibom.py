@@ -118,6 +118,17 @@ def _as_strings(value: Any) -> list[str]:
 BOM_STREAMS = ("model-calls.jsonl", "tool-calls.jsonl")
 
 
+def _objects(value: Any, where: str, errors: list[str]) -> list[dict[str, Any]]:
+    """The objects in the list *value*; anything of another type is added to *errors*."""
+    if not isinstance(value, list):
+        errors.append(f"{where} must be a list")
+        return []
+    errors.extend(
+        f"{where}[{i}] must be an object" for i, v in enumerate(value) if not isinstance(v, dict)
+    )
+    return [v for v in value if isinstance(v, dict)]
+
+
 class AIBOMExporter:
     """Generates a CycloneDX 1.7 AI-SBOM (ML-BOM) from a capsule directory.
 
@@ -614,9 +625,16 @@ class AIBOMExporter:
             errors.append("serialNumber must be a 'urn:uuid:' URN")
 
         # TLP marker validity (R5).
-        for prop in payload.get("metadata", {}).get("properties", []):
-            if prop.get("name") == "novafabric:tlp" and prop.get("value") not in TLP_MARKERS:
-                errors.append(f"invalid novafabric:tlp marker {prop.get('value')!r}")
+        metadata = payload.get("metadata", {})
+        if not isinstance(metadata, dict):
+            errors.append("metadata must be an object")
+            metadata = {}
+        for prop in _objects(metadata.get("properties", []), "metadata.properties", errors):
+            marker = prop.get("value")
+            if prop.get("name") == "novafabric:tlp" and (
+                not isinstance(marker, str) or marker not in TLP_MARKERS
+            ):
+                errors.append(f"invalid novafabric:tlp marker {marker!r}")
 
         components = payload.get("components", [])
         if not isinstance(components, list):
@@ -624,16 +642,21 @@ class AIBOMExporter:
             return errors
 
         for i, comp in enumerate(components):
+            if not isinstance(comp, dict):
+                errors.append(f"components[{i}] must be an object")
+                continue
             ref = comp.get("bom-ref") or f"#{i}"
             if not comp.get("name"):
                 errors.append(f"component {ref}: missing name")
             if not comp.get("bom-ref"):
                 errors.append(f"component {ref}: missing bom-ref")
             if comp.get("type") == "machine-learning-model":
-                for h in comp.get("hashes", []):
-                    if h.get("alg") not in {"SHA-256", "SHA-512", "SHA-384"}:
+                for h in _objects(comp.get("hashes", []), f"component {ref}: hashes", errors):
+                    if h.get("alg") not in ("SHA-256", "SHA-512", "SHA-384"):
                         errors.append(f"component {ref}: unsupported hash alg {h.get('alg')!r}")
-            for external in comp.get("externalReferences", []):
+            for external in _objects(
+                comp.get("externalReferences", []), f"component {ref}: externalReferences", errors
+            ):
                 if (
                     external.get("type") == "evidence"
                     and str(external.get("url", "")).startswith("capsule://")

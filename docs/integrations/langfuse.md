@@ -56,6 +56,27 @@ out; if yours holds something private, raise the level of the `httpx` logger.
 Do not point it at a project that already receives the same run from Langfuse's own
 instrumentation, or each call appears twice.
 
+## Versions
+
+Tested means: [the live check](../../integrations/langfuse/README.md) passed with it on 2026-12-24.
+The third column is what Langfuse says, read on the same day in its
+[self-hosted compatibility matrix](https://langfuse.com/self-hosting/upgrade/versioning#sdk-server), its
+[Cloud compatibility page](https://langfuse.com/docs/compatibility) and its
+[OpenTelemetry guide](https://langfuse.com/integrations/native/opentelemetry). We did not test it.
+
+| Part | Tested | What Langfuse says |
+|---|---|---|
+| Langfuse, self-hosted | 4.104.0 | v3 takes OTLP traces from 3.22.0 and gets security patches until 2027-01-31 |
+| Langfuse Cloud | not tested | v4 only since 2026-11-16 |
+| Trace export, OTLP/HTTP JSON with `x-langfuse-ingestion-version: 4` | yes | also takes protobuf, not gRPC; without the header a trace can show up to 15 minutes late |
+| Read-back, `/api/public/v2/observations` | yes | v4 only; the older read endpoints are gone from v4 |
+| Scores, `/api/public/v3/scores` | yes | on v3 and v4 |
+| Langfuse's Python SDK | 5.3.0 | v5 needs Python 3.11 and a self-hosted 4.59.0 or later; v4 works with both servers |
+| Langfuse's JS/TS SDK | not tested | v6 needs Node.js 22 and a self-hosted 4.59.0 or later |
+
+The exporter needs none of the SDKs. Langfuse releases often: 4.105.0 came out on the day of our test
+and was not tried.
+
 ## Retry, queue and receipt
 
 `novafabric.interop.otlp_delivery` sends the same request under the same refusals, retries it and
@@ -142,11 +163,13 @@ Each `export_capsule` call sends one request. It retries, queues and writes noth
 | `unreachable` | Nothing was sent: no connection was made, or this computer had no thread or file handle left for it. |
 | `unconfirmed` | Sent, or partly sent, with no usable answer. It may or may not have arrived. |
 
-`skipped_lines` is the number of lines of the capsule's record streams that could not be read: no
-span was sent for them, and `accepted` says nothing about them.
+`skipped_lines` is the number of lines of the capsule's record streams that could not be read, or
+are longer than 16 MiB: no span was sent for them, and `accepted` says nothing about them.
 
 An unusable capsule, endpoint or header, or a request over 10,000 spans or 4 MiB, raises
-`OtlpExportError` before anything is sent. The timeout (`timeout_s`, 10 s by default) applies to
+`OtlpExportError` before anything is sent. So does a capsule of which more than 128 MiB would have
+to be held in memory, without its prompts and results, which are read past, and one with a record
+stream that is there but cannot be read, such as a link or a file without read permission. The timeout (`timeout_s`, 10 s by default) applies to
 each network step. An attempt that has connected is cut after four times that, also when the receiver
 answers a byte at a time, and its status is `unconfirmed`. With the defaults, a delivery with retries
 therefore ends within about three minutes: three attempts of at most 40 s and two waits of at most
@@ -154,6 +177,30 @@ therefore ends within about three minutes: three attempts of at most 40 s and tw
 
 A header value with leading or trailing spaces or tabs is refused, so strip a key you read from a
 file.
+
+### What Langfuse answers
+
+This is how Langfuse 4.104.0 answers an export, and what you see here:
+
+| Answer | When | `status` | Sent again |
+|---|---|---|---|
+| 200 | stored as a file and queued; its worker makes the trace later | `accepted` | no |
+| 400 | not readable, a span without ids, or a version header above 4; the whole request is refused | `rejected` | no |
+| 401 | unknown key | `rejected` | no |
+| 403 | key of another project; on Cloud also a used-up plan | `rejected` | no |
+| 404, 405 | project not found, not a `POST` | `rejected` | no |
+| 413 | over the server's limit, 512 MiB by default | `rejected` | no |
+| 429 | Cloud only: too many requests in this minute | `retryable` | after `Retry-After` |
+| 500 | an error the server did not expect; the request may have been stored | `rejected` | no |
+| 503 | its database is down, or its object store asks it to slow down (`Retry-After: 2`) | `retryable` | yes |
+
+"Sent again" is for `ExportQueue` and `deliver_capsule`. A proxy in front of Langfuse can give other
+answers, such as 502 or 504. NovaFabric keeps the number of an answer, never its text, so for the
+reason of a 400 look in Langfuse's own log, which has most of them.
+
+The table is read from Langfuse's source at that version, and our offline tests use answers written from
+it. From a running Langfuse we have seen the 200, the 401 and the 403 for another project only. Langfuse
+does not use `partial` here: one bad span refuses the whole request.
 
 ## How a capsule and a Langfuse trace relate
 
@@ -202,7 +249,8 @@ Langfuse prompt movie-critic, version 3 (stated by the source, not checked)
   not kept.
 - From the SDK's own spans the import takes the type (`generation`, `embedding` or `tool`), the
   model, the input and output token counts (numbers only) and the outcome. Input and output are
-  withheld like any message content. Model parameters, cost and other usage counts are not
+  withheld like any other content: those of a `tool` as the arguments and result of the call, the
+  others as messages. Model parameters, cost and other usage counts are not
   imported, and spans that only group calls are skipped.
 - A run captured with `nova capture` does not get it: capture does not read Langfuse's objects.
 - A name over 256 characters is withheld like message content. A credential in the name is

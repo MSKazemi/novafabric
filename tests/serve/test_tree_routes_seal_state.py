@@ -191,6 +191,29 @@ def test_run_lineage_says_when_the_asked_run_is_broken(client: TestClient) -> No
 # -- emit-openlineage ---------------------------------------------------------
 
 
+@pytest.mark.parametrize("how", ["misspelt", "missing"])
+def test_emit_openlineage_says_that_the_seal_config_is_unusable(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """``nova lineage emit-openlineage`` refuses these: a removed seal cannot be ruled out."""
+    before = {run: _get(client, f"/api/lineage/{run}/emit-openlineage") for run in (PLAIN, OK)}
+    assert not any("seal_status" in body for body in before.values())
+    config = tmp_path / "home" / "novaseal.yaml"
+    if how == "misspelt":
+        config.write_text(config.read_text().replace("merkle_db:", "merkel_db:"))
+    else:
+        monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(tmp_path / "nowhere.yaml"))
+
+    for run, sound in before.items():
+        body = _get(client, f"/api/lineage/{run}/emit-openlineage")
+        flag = {"seal_status": "invalid", "seal_reason": "seal_config_unusable"}
+        assert {k: v for k, v in body.items() if k not in sound} == flag  # no new field
+        assert body["event_count"] == sound["event_count"] and body["ok"] is True
+        assert "novaseal.yaml" not in json.dumps(body) and "nowhere" not in json.dumps(body)
+    # A page that only shows the run does not call it broken.
+    assert "seal_status" not in _get(client, f"/api/runs/{PLAIN}/children")
+
+
 def test_emit_openlineage_flags_a_broken_seal_and_keeps_the_events(
     client: TestClient,
 ) -> None:

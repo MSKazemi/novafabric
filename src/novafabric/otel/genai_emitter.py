@@ -47,15 +47,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO, TypeVar
 
 from novafabric import _bounded_yaml
-from novafabric._capsule_fs import read_capsule_member_or_none
-from novafabric._lines import split_lines
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    open_capsule_file,
+    open_capsule_member_or_none,
+    read_capsule_member_or_none,
+)
 from novafabric.capture.log_level import InvalidLogLevelError, to_otel_severity
-from novafabric.capture.record_roles import logical_model_calls
+from novafabric.capture.record_roles import classify_model_calls, role_projection
 from novafabric.cost.pricing_catalog import measured_tokens
 from novafabric.otel.content_bridge import bridge_messages
 
@@ -70,6 +76,9 @@ SEVERITY_TEXT_ATTR = "novafabric.severity_text"
 _MATURITY_STABLE = "stable"
 _MATURITY_DEV = "development"
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_READ_BYTES = 64 * 1024
+
+_Kept = TypeVar("_Kept")
 
 
 def _hex(seed: str, n: int) -> str:
@@ -97,38 +106,162 @@ def _unix_nano(ts: Any) -> int:
     return (since.days * 86_400 + since.seconds) * 1_000_000_000 + since.microseconds * 1000
 
 
-def _read_jsonl(path: Path, skipped: dict[str, int] | None = None) -> list[dict[str, Any]]:
-    """The JSON-object records of capsule stream *path* (``<capsule>/<name>``).
+class StreamUnreadableError(Exception):
+    """A record stream is there, but it cannot be opened or read to its end."""
 
-    Opened without following a link and refused if it is not a regular file, the same
-    as ``capsule.yaml`` above and :mod:`novafabric.capture.record_roles`: the emitter
-    runs after the post-workload sweep, so a link or FIFO planted at the name by a
-    process the workload left running would otherwise be read into the sealed span
-    file (or block the capture forever). A refused stream reads as no records and is
-    logged by :func:`read_capsule_member_or_none`. A line that is not a JSON object
-    is skipped like a malformed one: it is not a call record. *skipped* gets the number
-    of those lines under the stream's name, when there are any.
+
+class EmitLimitError(Exception):
+    """The spans of a capsule need more than the caller's :class:`EmitLimits`."""
+
+
+@dataclass(frozen=True)
+class EmitLimits:
+    """What :func:`emit_spans` may hold. The streams can have any size.
+
+    With limits, a stream that is there but cannot be read is an error, not an empty one:
+    who gets the spans has no log to see it in.
     """
-    text = read_capsule_member_or_none(path, operation="GenAI emitter")
-    if text is None:
-        return []
-    out: list[dict[str, Any]] = []
-    unread = 0
-    for line in split_lines(text):
-        line = line.strip()
-        if not line:
-            continue
+
+    #: Spans emitted, the root included.
+    spans: int
+    #: Longest line parsed. A longer one is left out and counted as skipped.
+    line_bytes: int
+    #: Estimated memory of what is kept from the records of all streams together.
+    held_bytes: int
+
+
+class _Streams:
+    """The record streams of one capsule, read a line at a time within *limits*."""
+
+    def __init__(
+        self, capsule_dir: Path, limits: EmitLimits | None, skipped: dict[str, int] | None
+    ) -> None:
+        self._capsule_dir = capsule_dir
+        self._limits = limits
+        self._skipped = skipped
+        self._held = 0
+
+    def check_spans(self, count: int) -> None:
+        if self._limits is not None and count > self._limits.spans:
+            raise EmitLimitError(f"it makes more than {self._limits.spans} spans")
+
+    def records(self, name: str, keep: Callable[[dict[str, Any]], _Kept]) -> Iterator[_Kept]:
+        """What *keep* takes from each JSON-object record of stream *name*.
+
+        Opened without following a link and refused if it is not a regular file, the same
+        as ``capsule.yaml`` and :mod:`novafabric.capture.record_roles`: the emitter
+        runs after the post-workload sweep, so a link or FIFO planted at the name by a
+        process the workload left running would otherwise be read into the sealed span
+        file (or block the capture forever). A refused stream reads as no records and is
+        logged by :func:`open_capsule_member_or_none`; with limits it raises
+        :class:`StreamUnreadableError`. A line that is not a JSON object
+        is skipped like a malformed one: it is not a call record. *skipped* gets the number
+        of those lines under the stream's name, when there are any.
+        """
+        handle = self._open(name)
+        if handle is None:
+            return
+        unread = 0
+        with handle:
+            for line in self._lines_of(name, handle):
+                if line is not None and not line.strip():
+                    continue
+                try:
+                    record = None if line is None else json.loads(line.strip())
+                except ValueError:
+                    record = None
+                if isinstance(record, dict):
+                    kept = keep(record)
+                    self._hold(name, kept)
+                    yield kept
+                else:
+                    unread += 1
+        if unread and self._skipped is not None:
+            self._skipped[name] = unread
+
+    def _open(self, name: str) -> BinaryIO | None:
+        if self._limits is None:
+            return open_capsule_member_or_none(self._capsule_dir / name, operation="GenAI emitter")
         try:
-            record = json.loads(line)
-        except ValueError:
-            record = None
-        if isinstance(record, dict):
-            out.append(record)
-        else:
-            unread += 1
-    if unread and skipped is not None:
-        skipped[path.name] = unread
-    return out
+            return open_capsule_file(self._capsule_dir, name, operation="GenAI emitter")
+        except FileNotFoundError:
+            return None
+        except (OSError, CapsuleEntryError) as exc:
+            raise StreamUnreadableError(f"{name} cannot be opened: {exc}") from exc
+
+    def _lines_of(self, name: str, handle: BinaryIO) -> Iterator[str | None]:
+        if self._limits is None:
+            yield from _lines(handle, None)
+            return
+        try:
+            yield from _lines(handle, self._limits.line_bytes)
+        except OSError as exc:
+            raise StreamUnreadableError(f"{name} cannot be read to its end: {exc}") from exc
+
+    def _hold(self, name: str, kept: object) -> None:
+        if self._limits is None:
+            return
+        text = json.dumps(kept)
+        # An empty list or a short string takes about this much more than its JSON text.
+        values = text.count(",") + text.count("[") + text.count("{")
+        self._held += len(text) + 64 * values
+        if self._held > self._limits.held_bytes:
+            raise EmitLimitError(
+                f"its records, up to those of {name}, need more than "
+                f"{self._limits.held_bytes} bytes of memory"
+            )
+
+
+def _lines(handle: BinaryIO, most: int | None) -> Iterator[str | None]:
+    """The lines of *handle*, one at a time; ``None`` for one over *most* bytes.
+
+    ``\\n``, ``\\r\\n`` and ``\\r`` end a line, as in :func:`novafabric._lines.split_lines`.
+    A ``\\r\\n`` cut by the read size gives an empty line more, which no reader here counts.
+    """
+    line = bytearray()
+    over = False  # the rest of a line over *most* is read past without holding it
+    while piece := handle.readline(_READ_BYTES):
+        *ended, rest = piece.replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n")
+        for text in ended:
+            line += text
+            over = over or (most is not None and len(line) > most)
+            yield None if over else line.decode("utf-8", errors="replace")
+            line.clear()
+            over = False
+        line += rest
+        if over or (most is not None and len(line) > most):
+            over = True
+            line.clear()
+    if line or over:
+        yield None if over else line.decode("utf-8", errors="replace")
+
+
+def _pick(record: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+    return {key: record[key] for key in keys if key in record}
+
+
+#: Read from every call record. What a stream holds besides, such as the prompts and the
+#: results, is dropped line by line.
+_CALL_KEYS = ("parent_span_id", "started_at", "finished_at", "status", "log_level")
+_MODEL_ATTRIBUTES = (
+    "gen_ai.system",
+    "gen_ai.operation.name",
+    "gen_ai.request.model",
+    "gen_ai.response.model",
+    "gen_ai.response.finish_reasons",
+)
+
+
+def _trace_fields(record: dict[str, Any]) -> dict[str, Any]:
+    return _pick(record, ("span_id", "name", *_CALL_KEYS))
+
+
+def _tool_fields(record: dict[str, Any]) -> dict[str, Any]:
+    return _pick(record, ("tool_name", *_CALL_KEYS))
+
+
+def _model_fields(record: dict[str, Any]) -> dict[str, Any]:
+    return _pick(record, (*_MODEL_ATTRIBUTES, *_CALL_KEYS)) | {"tokens": measured_tokens(record)}
 
 
 def _severity_attributes(record: dict[str, Any]) -> dict[str, Any]:
@@ -220,8 +353,8 @@ class _ParentSpans:
     """
 
     def __init__(
-        self, records: list[dict[str, Any]], *, run_id: str, root: Any,
-        trace_id: str, agent_span_id: str,
+        self, records: Iterable[dict[str, Any]], *, run_id: str, root: Any,
+        trace_id: str, agent_span_id: str, check_spans: Callable[[int], None],
     ) -> None:
         self._recorded: dict[str, dict[str, Any]] = {
             rec["span_id"]: rec
@@ -233,6 +366,7 @@ class _ParentSpans:
         self._run_id = run_id
         self._trace_id = trace_id
         self._agent_span_id = agent_span_id
+        self._check_spans = check_spans
         self._ids: dict[str, str] = {}
         self.spans: list[dict[str, Any]] = []
 
@@ -263,6 +397,7 @@ class _ParentSpans:
             )
             span.update(_status_fields(rec.get("status"), ("error",)))
             self.spans.append(span)
+            self._check_spans(len(self.spans))
             above = self._ids[recorded_id] = span["spanId"]
         return above
 
@@ -272,6 +407,7 @@ def emit_spans(
     *,
     capture_content: bool = False,
     skipped: dict[str, int] | None = None,
+    limits: EmitLimits | None = None,
 ) -> list[dict[str, Any]]:
     """Emit OTLP-shaped OTel GenAI spans for a stored capsule (NF-032).
 
@@ -288,8 +424,18 @@ def emit_spans(
 
     *skipped*, when given, gets per record stream the number of lines that are not a JSON
     object and so have no span (a stream read completely is not listed).
+
+    The streams are read a line at a time and only what a span needs is kept. *limits*
+    also bounds that, for a caller that sends the spans on: a line over its limit is
+    left out and counted in *skipped*.
+
+    Raises:
+        EmitLimitError: the spans, or what is kept for them, are over *limits*.
+        StreamUnreadableError: *limits* is given, and a stream that is there cannot be opened
+            or read to its end.
     """
     capsule_dir = Path(capsule_dir)
+    streams = _Streams(capsule_dir, limits, skipped)
     manifest: dict[str, Any] = {}
     manifest_path = capsule_dir / "capsule.yaml"
     if manifest_path.exists():
@@ -330,30 +476,30 @@ def emit_spans(
     spans[0]["attributes"].update(_outcome_attributes(manifest.get("status")))
 
     parents = _ParentSpans(
-        _read_jsonl(capsule_dir / "trace.jsonl", skipped),
+        streams.records("trace.jsonl", _trace_fields),
         run_id=run_id,
         root=manifest.get("trace_root_span_id"),
         trace_id=trace_id,
         agent_span_id=agent_span_id,
+        check_spans=streams.check_spans,
     )
 
     # LLM client spans (Stable semconv) from model-calls.jsonl -- one span per
     # logical call (ADR-0305: transport records are wire attempts, not calls).
-    model_calls = logical_model_calls(_read_jsonl(capsule_dir / "model-calls.jsonl", skipped))
+    content = ("gen_ai.request.messages",) if capture_content else ()
+    read = list(
+        streams.records(
+            "model-calls.jsonl",
+            lambda rec: (role_projection(rec), _model_fields(rec) | _pick(rec, content)),
+        )
+    )
+    roles = classify_model_calls([projection for projection, _ in read])
+    model_calls = [rec for (_, rec), role in zip(read, roles) if role.counts]
+    streams.check_spans(len(spans) + len(model_calls))
     for i, rec in enumerate(model_calls):
-        attrs: dict[str, Any] = {
-            key: rec[key]
-            for key in (
-                "gen_ai.system",
-                "gen_ai.operation.name",
-                "gen_ai.request.model",
-                "gen_ai.response.model",
-                "gen_ai.response.finish_reasons",
-            )
-            if key in rec
-        }
+        attrs = _pick(rec, _MODEL_ATTRIBUTES)
         # Omitted when unreported: a receiver would read 0 as a measurement.
-        for name, count in zip(("input_tokens", "output_tokens"), measured_tokens(rec)):
+        for name, count in zip(("input_tokens", "output_tokens"), rec["tokens"]):
             if count is not None:
                 attrs[f"gen_ai.usage.{name}"] = count
         attrs.setdefault("gen_ai.operation.name", "chat")
@@ -378,7 +524,8 @@ def emit_spans(
         spans[-1].update(_status_fields(rec.get("status"), _CALL_FAILURES))
 
     # Tool/framework spans (Development semconv) from tool-calls.jsonl.
-    for i, rec in enumerate(_read_jsonl(capsule_dir / "tool-calls.jsonl", skipped)):
+    for i, rec in enumerate(streams.records("tool-calls.jsonl", _tool_fields)):
+        streams.check_spans(len(spans) + 1)
         tool_name = str(rec.get("tool_name", "tool"))
         spans.append(
             _span(
@@ -401,6 +548,7 @@ def emit_spans(
         spans[-1].update(_status_fields(rec.get("status"), _CALL_FAILURES))
 
     spans.extend(parents.spans)
+    streams.check_spans(len(spans))
     capture_mode = manifest.get("capture_mode")
     if capture_mode is not None and capture_mode not in _OWN_CAPTURE_MODES:
         for span in spans:

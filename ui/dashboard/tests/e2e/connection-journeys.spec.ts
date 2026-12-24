@@ -16,6 +16,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { TOKEN, gotoDashboard, mockApi, nav } from './fixtures/dashboard';
 import { expectVisibleStop, readFocus, tabTo } from './fixtures/keyboard';
 import { pageLevelOverflow } from './fixtures/overflow';
+import { keepPictures } from './fixtures/pictures';
 
 const WIDTHS = [390, 768, 1440] as const;
 const THEMES = ['light', 'dark'] as const;
@@ -102,24 +103,24 @@ async function copyTwice(page: Page, button: Locator, command: string): Promise<
 }
 
 /** Every way the connect form can fail, what it says, and what the help says. */
-const FAILURES: Array<{ name: string; mode: Mode; message: RegExp; guidance: string }> = [
-  { name: 'disconnected', mode: 'gone', message: /Could not connect: /, guidance: 'The dashboard is not connected' },
-  { name: 'denied (401)', mode: 401, message: /token rejected/, guidance: 'did not accept this session token' },
-  { name: 'refused (403)', mode: 403, message: /validation failed/, guidance: 'refused this request (HTTP 403)' },
-  { name: 'timeout', mode: 'silent', message: /did not answer within 30 s/, guidance: 'did not answer in time' },
+const FAILURES: Array<{ name: string; picture: string; mode: Mode; message: RegExp; guidance: string }> = [
+  { name: 'disconnected', picture: 'disconnected', mode: 'gone', message: /Could not connect: /, guidance: 'The dashboard is not connected' },
+  { name: 'denied (401)', picture: 'denied-401', mode: 401, message: /token rejected/, guidance: 'did not accept this session token' },
+  { name: 'refused (403)', picture: 'refused-403', mode: 403, message: /validation failed/, guidance: 'refused this request (HTTP 403)' },
+  { name: 'timeout', picture: 'timeout', mode: 'silent', message: /did not answer within 30 s/, guidance: 'did not answer in time' },
 ];
 
 for (const width of WIDTHS) {
   for (const theme of THEMES) {
     const cell = `${width}px ${theme}`;
 
-    test(`connect fails, help, retry with the keyboard only: ${cell}`, async ({ page }) => {
+    test(`connect fails, help, retry with the keyboard only: ${cell}`, async ({ page }, testInfo) => {
       test.setTimeout(120_000);
       await setCell(page, width, theme);
       await page.clock.install();
       const server = await mockServer(page);
 
-      for (const { name, mode, message, guidance } of FAILURES) {
+      for (const { name, picture, mode, message, guidance } of FAILURES) {
         await test.step(name, async () => {
           server.mode = 'up';
           await page.goto('/dashboard');
@@ -152,6 +153,7 @@ for (const width of WIDTHS) {
           await expect(connect).toBeFocused();
           expectVisibleStop(await readFocus(page), `${name}: after the failure`);
           await expectReadable(page, theme, `${name} at ${cell}`);
+          await keepPictures(page, testInfo, `${picture}-${width}-${theme}`);
 
           const copy = help(page).getByRole('button', { name: 'Copy nova doctor', exact: true });
           await tabTo(page, copy, `${name}: Copy nova doctor`, { max: 1 });
@@ -166,7 +168,7 @@ for (const width of WIDTHS) {
       }
     });
 
-    test(`a failing doctor report, then a healthy one, with the keyboard only: ${cell}`, async ({ page }) => {
+    test(`a failing doctor report, then a healthy one, with the keyboard only: ${cell}`, async ({ page }, testInfo) => {
       await setCell(page, width, theme);
       const server = await mockServer(page);
       await gotoDashboard(page, 'tab=admin');
@@ -183,6 +185,7 @@ for (const width of WIDTHS) {
       await expect(help(page)).toContainText('A health check failed or could not complete');
       await expect(page.getByRole('alert')).toContainText('overall diagnostic check reported a failure');
       await expect(page.getByText('Diagnostics finished: 1 of 2 checks ok. Failed: opa_binary.')).toBeAttached();
+      await keepPictures(page, testInfo, `failed-check-${width}-${theme}`);
 
       const copy = help(page).getByRole('button', { name: 'Copy nova doctor', exact: true });
       await tabTo(page, copy, 'help: Copy nova doctor', { max: 1 });

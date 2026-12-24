@@ -29,7 +29,7 @@ import stat
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from novafabric._capsule_fs import (
     CapsuleEntryError,
@@ -44,6 +44,7 @@ from novafabric._capsule_incomplete import (
 )
 from novafabric._capsule_manifest import (
     MANIFEST_NAMES,
+    entry_exists,
     parse_manifest_bytes,
     sealed_manifest_name,
 )
@@ -55,6 +56,9 @@ from novafabric.trust.novaseal import (
     verify_seal_dir,
 )
 from novafabric.trust.novaseal.envelope import SEAL_METADATA_KEY, extract_payload
+
+if TYPE_CHECKING:
+    from novafabric.trust.novaseal.merkle import MerkleTrees
 
 __all__ = [
     "AnchorCheck",
@@ -416,7 +420,7 @@ class _ManifestCheck:
 
 def _compare_manifest_file(capsule_dir: Path, name: str, signed: dict[str, Any]) -> _ManifestCheck:
     """Compare manifest file *name* structurally with the signed payload (ADR-0251 §2)."""
-    if not _entry_exists(capsule_dir, name):
+    if not entry_exists(capsule_dir, name):
         return _ManifestCheck(name, exists=False)
     import yaml  # noqa: PLC0415
 
@@ -445,11 +449,6 @@ def _compare_manifest_file(capsule_dir: Path, name: str, signed: dict[str, Any])
         )
     )
     return _ManifestCheck(name, exists=True, differing=differing)
-
-
-def _entry_exists(capsule_dir: Path, rel: str) -> bool:
-    path = capsule_dir / rel
-    return path.exists() or path.is_symlink()
 
 
 @dataclass(frozen=True)
@@ -544,7 +543,7 @@ def _unsealed_refs(
         target = _ref_target(signed[key]) if key.endswith("_ref") else None
         if target is None or target in digests or target in MANIFEST_NAMES:
             continue
-        if _entry_exists(capsule_dir, target) and target not in unsealed:
+        if entry_exists(capsule_dir, target) and target not in unsealed:
             unsealed.append(target)
             reasons.append(
                 f"{target} is named by the signed manifest ({key}) but was not covered "
@@ -948,15 +947,21 @@ def tsa_chain_check(
     )
 
 
-def _open_logs(profile: Any) -> tuple[Any, list[Any]]:
+def _open_logs(profile: Any, trees: MerkleTrees | None = None) -> tuple[Any, list[Any]]:
     """The configured Merkle log and ``previous_merkle_dbs``, only if they exist."""
     from novafabric.trust.novaseal.log_location import is_postgres_dsn  # noqa: PLC0415
-    from novafabric.trust.novaseal.merkle import open_existing_merkle_log  # noqa: PLC0415
+    from novafabric.trust.novaseal.merkle import (  # noqa: PLC0415
+        MerkleLog,
+        open_existing_merkle_log,
+    )
 
     def _open(location: Any) -> Any:
         # A SQLite log is opened mode=ro: verification never migrates or writes
         # it (ADR-0297 S2). A Postgres log is opened as before.
-        return open_existing_merkle_log(location, read_only=not is_postgres_dsn(location))
+        log = open_existing_merkle_log(location, read_only=not is_postgres_dsn(location))
+        if isinstance(log, MerkleLog):
+            log.trees = trees
+        return log
 
     if profile is None:
         return None, []
@@ -984,6 +989,7 @@ def verify_capsule(
     crl_dir: Path | None = None,
     crl_strict: bool = False,
     tsa_ca_bundle: Path | None = None,
+    trees: MerkleTrees | None = None,
 ) -> CapsuleVerification:
     """Verify the sealed capsule at *capsule_dir* the way ``nova verify`` does.
 
@@ -991,7 +997,8 @@ def verify_capsule(
     from the capsule alone, ADR-0297 S2). Explicit arguments override the
     profile's ``ca_bundle`` / ``crl_dir`` / ``crl_strict`` / ``tsa_ca_certs``.
     Never creates a log. Raises nothing for a malformed capsule; every failure
-    is in the returned report.
+    is in the returned report. *trees* is one object for the capsules of a bulk run,
+    which then hash a log once.
     """
     from novafabric.trust.novaseal.identity_trust import (  # noqa: PLC0415
         anchored_identity_trust,
@@ -1013,7 +1020,7 @@ def verify_capsule(
         # verify_seal_dir reads it again and says why; here it only has to fail.
         read_errors.append("the seal cannot be read")
 
-    merkle_log, previous_logs = _open_logs(profile)
+    merkle_log, previous_logs = _open_logs(profile, trees)
     try:
         result = verify_seal_dir(seal_dir, merkle_log=merkle_log, previous_logs=previous_logs)
     finally:
@@ -1199,6 +1206,7 @@ def capsule_seal_verdict(
     *,
     must_cover: Sequence[str] = (),
     profile_loader: Callable[[], Any] | None = None,
+    trees: MerkleTrees | None = None,
 ) -> SealVerdict:
     """:func:`capsule_seal_coverage` with a machine-readable reason. Never raises.
 
@@ -1210,7 +1218,7 @@ def capsule_seal_verdict(
 
     With *profile_loader*, the capsule is verified against the profile it returns
     (the signer's CA pin included). A profile that cannot be loaded leaves the seal
-    unverified, never verified without the pin.
+    unverified, never verified without the pin. *trees* as in :func:`verify_capsule`.
     """
     try:
         mode = os.lstat(capsule_dir / ".seal").st_mode
@@ -1224,7 +1232,9 @@ def capsule_seal_verdict(
     if not stat.S_ISDIR(mode):
         return SealVerdict("invalid", "seal_not_a_directory")
     try:
-        result = verify_capsule(capsule_dir, profile_loader() if profile_loader else None)
+        result = verify_capsule(
+            capsule_dir, profile_loader() if profile_loader else None, trees=trees
+        )
         if not result.seal_valid:
             errors = result.all_errors()
             return SealVerdict("invalid", _failure_reason(result), errors[0] if errors else "")

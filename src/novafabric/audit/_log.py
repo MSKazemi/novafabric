@@ -97,7 +97,7 @@ def _entry_hash_of(line: bytes) -> tuple[bool, str | None]:
     """``(is_entry, entry_hash)`` for one log line; corrupt lines are not entries."""
     try:
         d = json.loads(line)
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except (ValueError, RecursionError):  # not UTF-8, not JSON, or past a decoder limit
         log.warning("audit log: skipping corrupt line while finding the tail: %r", line[:200])
         return False, None
     if not isinstance(d, dict):
@@ -344,7 +344,7 @@ class AuditLog:
 
                 try:
                     d = json.loads(raw_line)
-                except json.JSONDecodeError as exc:
+                except (ValueError, RecursionError) as exc:
                     errors.append(f"line {lineno}: invalid JSON — {exc}")
                     continue
                 if not isinstance(d, dict):
@@ -404,7 +404,7 @@ class AuditLog:
                     continue
                 try:
                     d = json.loads(raw_line)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     continue
                 if not isinstance(d, dict) or d.get("event_type") not in wanted:
                     continue

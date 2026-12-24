@@ -178,3 +178,42 @@ def test_the_keyword_overrides_the_environment(
         CAPSULE, _policy(pki, ["alice"]), store, trust=_trust(pki), require_bypass_audit=True
     )
     assert not result.bypass_used
+
+
+#: A plain broken line, one nested past the JSON decoder's limit, one that is no object,
+#: and one that is not UTF-8.
+UNREADABLE = [b"{broken", b"[" * 100_000, b"[1, 2]", b"\xff\xfe"]
+
+
+@pytest.mark.parametrize("line", UNREADABLE, ids=["broken", "deep", "list", "not-utf8"])
+def test_a_withdrawn_bypass_stays_withdrawn_when_its_abort_entry_is_damaged(
+    pki: Pki, line: bytes
+) -> None:
+    envelope, until = _envelope(pki)
+    store = PromoteBundleStore(pki.tmp / "bundles")
+    bypass_uuid = _plant(store, envelope, until)
+    _audit(AuditEventType.SEAL_BYPASS_CREATE, bypass_uuid, envelope)
+    _audit(AuditEventType.SEAL_BYPASS_ABORT, bypass_uuid, envelope)
+    log = resolve_audit_log_path()
+    create, _abort = log.read_bytes().splitlines()
+    log.write_bytes(create + b"\n" + line + b"\n")
+
+    assert not _verify(pki, store).bypass_used  # type: ignore[attr-defined]
+
+
+def test_a_bypass_does_not_count_when_the_audit_chain_is_broken(
+    pki: Pki, caplog: pytest.LogCaptureFixture
+) -> None:
+    envelope, until = _envelope(pki)
+    store = PromoteBundleStore(pki.tmp / "bundles")
+    bypass_uuid = _plant(store, envelope, until)
+    _audit(AuditEventType.SEAL_BYPASS_CREATE, bypass_uuid, envelope)
+    assert _verify(pki, store).bypass_used  # type: ignore[attr-defined]
+    _audit(AuditEventType.SEAL_BYPASS_ABORT, bypass_uuid, envelope)
+    _audit(AuditEventType.SEAL_BYPASS_NOTIFY, bypass_uuid, envelope)
+    log = resolve_audit_log_path()
+    create, _abort, notify = log.read_bytes().splitlines()
+    log.write_bytes(create + b"\n" + notify + b"\n")  # the abort entry is cut out
+
+    assert not _verify(pki, store).bypass_used  # type: ignore[attr-defined]
+    assert "the audit log does not verify (1 problem(s), the first on line 2)" in caplog.text

@@ -30,7 +30,11 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from novafabric.cli._capsule_check import require_readable_capsule
+from novafabric.cli._capsule_check import (
+    require_readable_capsule,
+    require_readable_seal,
+    say_broken_seal,
+)
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 
@@ -65,7 +69,8 @@ def contamination_check_cmd(
 
     Exits 4 when any dataset is contaminated or superseded, or when a facet
     cannot be read or validated (reported as invalid, with a reason: the
-    check fails closed); 0 when all are current/unknown; 2 on a usage error.
+    check fails closed), or when the capsule's seal does not verify; 0 when all
+    are current/unknown; 2 on a usage error or a seal that cannot be read.
 
     Hashes compare as sha256:<lowercase hex> (case, prefix and whitespace are
     normalised). Invalid too: a duplicate JSON key, a subdirectory in the facet
@@ -101,12 +106,17 @@ def contamination_check_cmd(
             raise typer.BadParameter(f"could not parse registry: {exc}") from exc
 
     results = check_contamination(capsule, reg)
-    if not results:  # a flagged facet keeps its exit 4, even beside a damaged manifest
-        require_readable_capsule(
+    if is_flagged(results):  # keeps its exit 4, even beside a damaged manifest or seal
+        sound = not say_broken_seal(capsule, deciding=True)
+    elif results:
+        sound = require_readable_seal(capsule, code=2, deciding=True)
+    else:
+        sound = require_readable_capsule(
             capsule,
             "nova eval contamination-check",
             code=2,
             records=(FACET_DIRNAME.as_posix(),),
+            deciding=True,
         )
 
     if as_json:
@@ -136,5 +146,5 @@ def contamination_check_cmd(
             table.add_row(*row)
         console.print(table)
 
-    if is_flagged(results):
+    if is_flagged(results) or not sound:
         raise typer.Exit(code=4)

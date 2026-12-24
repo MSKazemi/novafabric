@@ -15,7 +15,7 @@ from typing import Any
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import iter_capsule_dirs, read_capsule_text_or_none
-from novafabric._lines import split_lines
+from novafabric._lines import parse_jsonl_text, split_lines
 from novafabric.capture.record_roles import read_logical_model_calls
 
 _SEMVER_RE = re.compile(
@@ -195,13 +195,7 @@ class SuggestionEngine:
             return []
 
         info: dict[str, dict[str, Any]] = {}
-        for line in split_lines(_read_stream(capsule_dir, "tool-calls.jsonl")):
-            if not line.strip():
-                continue
-            try:
-                r = json.loads(line)
-            except json.JSONDecodeError:
-                continue
+        for _, r in parse_jsonl_text(_read_stream(capsule_dir, "tool-calls.jsonl"))[0]:
             name = r.get("tool_name", "")
             if not name:
                 continue
@@ -298,16 +292,10 @@ class SuggestionEngine:
         if not path.exists():
             return []
         names: set[str] = set()
-        for line in split_lines(_read_stream(capsule_dir, "tool-calls.jsonl")):
-            if not line.strip():
-                continue
-            try:
-                r = json.loads(line)
-                n = r.get("tool_name", "")
-                if n:
-                    names.add(n)
-            except json.JSONDecodeError:
-                pass
+        for _, r in parse_jsonl_text(_read_stream(capsule_dir, "tool-calls.jsonl"))[0]:
+            n = r.get("tool_name", "")
+            if n:
+                names.add(n)
         return sorted(names)
 
     def _is_registered(self, name: str, asset_type: str, db_path: Path) -> bool:

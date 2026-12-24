@@ -38,7 +38,13 @@ def test_a_stale_spec_version_is_rejected(tmp_path: Path) -> None:
 
 
 def test_generator_ignores_the_installed_version(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(importlib.metadata, "version", lambda _name: "0.0.0")
+    # Only this package: other dependencies read their own versions while importing.
+    installed = importlib.metadata.version
+    monkeypatch.setattr(
+        importlib.metadata,
+        "version",
+        lambda name: "0.0.0" if name == "novafabric" else installed(name),
+    )
     spec = importlib.util.spec_from_file_location(
         "gen_openapi", REPO_ROOT / "scripts" / "gen_openapi.py"
     )

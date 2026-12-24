@@ -383,7 +383,9 @@ def test_one_unsealed_capsule_makes_sealed_false_and_the_first_error_is_reported
     body = _post(client, _export(*[_span(_trace(n), n, f"m{n}") for n in (1, 2, 3)]))
     assert body["sealed"] is False
     assert [e["sealed"] for e in body["capsules"]] == [True, False, False]
-    assert "disk on fire 2" in body["finalization_error"]
+    assert body["finalization_error"].startswith(
+        f"finalizing capsule {body['capsules'][1]['capsule_id']} failed"
+    )
 
 
 # ── failed writes ────────────────────────────────────────────────────────────

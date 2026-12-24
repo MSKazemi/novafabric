@@ -26,6 +26,8 @@ record-facade paths consult:
   description of their shape (type, item count, roles, finish reasons, part
   types, tool-call ids and names, character counts) and a keyed digest
   (:func:`ContentDigester.block`). The values are not written anywhere.
+  Of tool arguments and results (:data:`TOOL_CONTENT_KEYS`) only type, item count,
+  character count and digest are kept, and a number or a boolean is withheld too.
 - ``forensic`` or ``air_gapped``: :attr:`ContentMode.FULL`. Values are stored as
   sent, after the usual credential scan at finalization (ADR-0009), and the
   same fields also get a keyed digest, under :data:`DIGESTS_RECORD_KEY`.
@@ -88,6 +90,7 @@ __all__ = [
     "MAX_SUMMARY_ITEMS",
     "STATUS_MESSAGE_FIELD",
     "STRUCTURAL_KEYS",
+    "TOOL_CONTENT_KEYS",
     "WITHHELD_ERROR_MESSAGE",
     "WITHHELD_RECORD_KEY",
     "ContentDigester",
@@ -190,6 +193,15 @@ STRUCTURAL_KEYS: Final[frozenset[str]] = frozenset(
         "novafabric.severity_text",
     }
 )
+
+#: The arguments and the result of a tool call. The tool decides what is in them, so a
+#: ``role`` or a number there is data, not a label or a measurement.
+TOOL_CONTENT_KEYS: Final[frozenset[str]] = frozenset(
+    {"gen_ai.tool.call.arguments", "gen_ai.tool.call.result"}
+)
+
+#: What :func:`describe` keeps of the shape of a :data:`TOOL_CONTENT_KEYS` value.
+_SIZE_KEYS: Final[tuple[str, ...]] = ("type", "count", "chars", "encoding")
 
 #: Key prefixes treated like :data:`STRUCTURAL_KEYS` (token counts and the like).
 _STRUCTURAL_PREFIXES: Final[tuple[str, ...]] = ("gen_ai.usage.",)
@@ -395,12 +407,15 @@ def _is_short_structural(value: Any) -> bool:
 def keeps_value(key: str, value: Any) -> bool:
     """True when the value of an attribute with no typed field is kept by default.
 
-    Fail closed: a number, a boolean or null is kept; a value under a structural
+    Fail closed: a :data:`TOOL_CONTENT_KEYS` value is never kept. Of the others, a
+    number, a boolean or null is kept; a value under a structural
     key (:data:`STRUCTURAL_KEYS`, :data:`SOURCE_PROMPT_KEYS`, ``gen_ai.usage.*``) is
     kept when it is a short string or a short list of short strings. Every other
     string, array or map is withheld, so a content attribute this mapping does not
     know yet is not stored by default.
     """
+    if key in TOOL_CONTENT_KEYS:
+        return False
     if _is_number_or_flag(value):
         return True
     if key in STRUCTURAL_KEYS | SOURCE_PROMPT_KEYS or key.startswith(_STRUCTURAL_PREFIXES):
@@ -558,5 +573,12 @@ def summarize(value: Any) -> dict[str, Any]:
 
 
 def describe(name: str, value: Any, digester: ContentDigester) -> dict[str, Any]:
-    """What a record keeps of a withheld value: its shape and its digest block."""
-    return {**summarize(value), "digest": digester.block(name, value)}
+    """What a record keeps of a withheld value: its shape and its digest block.
+
+    The labels :func:`summarize` finds are those of a message. A tool payload has
+    none, so of a :data:`TOOL_CONTENT_KEYS` value only type and size are kept.
+    """
+    shape = summarize(value)
+    if name in TOOL_CONTENT_KEYS:
+        shape = {key: shape[key] for key in _SIZE_KEYS if key in shape}
+    return {**shape, "digest": digester.block(name, value)}

@@ -118,12 +118,19 @@ def client_error_text(
     return f"{subject}{message} (details in the server log, error ref {ref})"
 
 
-def withheld_text(detail: str, *, where: str) -> str:
+def withheld_text(detail: str, *, where: str, message: str | None = None) -> str:
     """Log *detail*, an error text built elsewhere, and return a safe replacement.
 
     For a failure reported as a string by code that already caught the
     exception (no traceback is left to log). *detail* is redacted in the log.
+    *message* is the caller's own sentence for a refusal, as in
+    :func:`client_error_text`.
     """
     ref = _reference()
-    logger.error("nova serve: %s failed [error ref %s]: %s", where, ref, _redact(detail))
-    return f"{where} failed (details in the server log, error ref {ref})"
+    level, outcome = (
+        (logging.ERROR, "failed") if message is None else (logging.WARNING, "refused")
+    )
+    logger.log(
+        level, "nova serve: %s %s [error ref %s]: %s", where, outcome, ref, _redact(detail)
+    )
+    return f"{message or f'{where} failed'} (details in the server log, error ref {ref})"

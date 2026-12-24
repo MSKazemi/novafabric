@@ -119,6 +119,34 @@ def test_a_parameter_of_an_encoded_url_is_redacted(before: str, name: str, round
     assert redact_token_query(f"GET {url} 200") == f"GET {REDACTED} 200"
 
 
+@pytest.mark.parametrize("name", [
+    "token", "access_token", "key", "auth", "code", "key[]", "user[password]", "to%6Ben",
+])
+@pytest.mark.parametrize("before", [r"/x?a=1\u0026", r"/x?a=1\u0026b=2\u0026", r"\u0026"])
+def test_a_parameter_after_a_json_escaped_ampersand_is_redacted(before: str, name: str) -> None:
+    for head, tail in (('{"u":"', r'\u0026b=2"}'), ("", ""), ("", "&c=3")):
+        shown = redact_token_query(f"{head}{before}{name}={SECRET}{tail}")
+        assert shown == f"{head}{before}{name}={REDACTED}{tail}"
+
+
+def test_a_value_ends_at_a_json_escaped_ampersand() -> None:
+    kept = r"\u0026code=short\u0026page=a-long-page-name"
+    assert redact_token_query(f"/x?token={SECRET}{kept}") == f"/x?token={REDACTED}{kept}"
+    assert redact_token_query(rf"/x?a=1\u0026n=%2Fcb%26auth%3D{SECRET}") == rf"/x?a=1\u0026n={REDACTED}"
+    # another escape does not
+    assert redact_token_query(rf"/x?token=a\u0027\n{SECRET}") == f"/x?token={REDACTED}"
+
+
+@pytest.mark.parametrize(("line", "expected"), [
+    ("/x?token=it's-%s&b=2", "/x?token=%s&b=2"),
+    ("/x?next=%%2Fcb%%26auth%%3Dit's-%s&b=2", "/x?next=%s&b=2"),
+    ("'/x?token=%s' 200", "'/x?token=%s' 200"),
+    ("{'u': '/x?token=%s', 'n': 1}", "{'u': '/x?token=%s', 'n': 1}"),
+])
+def test_an_apostrophe_does_not_end_a_value(line: str, expected: str) -> None:
+    assert redact_token_query(line % SECRET) == expected % REDACTED
+
+
 @pytest.mark.parametrize("name", ["key", "auth", "code"])
 @pytest.mark.parametrize("before", ["/x?a=1&", "/x#"])
 def test_an_encoded_equals_sign_does_not_hide_a_parameter(before: str, name: str) -> None:
@@ -181,6 +209,43 @@ def _capture(name: str) -> tuple[logging.Logger, list[str]]:
     return target, lines
 
 
+@pytest.mark.parametrize("name", ["token", "access_token", "client_secret", "password"])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("body '", "'"), ("['", "']"), ("b'", "'"), ("('", "', 1)"), ("'", "&grant_type=x'"),
+        ("data='", "'"), ("data=b'", "'"), ("'grant=1&", "'"), ("it's '", "'"), ("''", "'"),
+        ("%27", "%27"), ("'/a?x=1;", "'"),
+    ],
+)
+def test_a_parameter_after_an_opening_quote_is_redacted(before: str, after: str, name: str) -> None:
+    """The ``repr`` of a form body: the apostrophe opens it and is no part of the name."""
+    out = redact_token_query(f"{before}{name}=Zx9kQ2mNp7Lw{after}")
+    assert "Zx9k" not in out and "Q2mNp7Lw" not in out
+    assert out.startswith(f"{before}{name}=[REDACTED]")
+
+
+def test_an_encoded_parameter_before_an_apostrophe_and_a_plain_one_is_redacted() -> None:
+    for text in ("#auth%3DZx9kQ2mNp7Lw@h'body=v", ";password%253DZx9kQ2mNp7Lw's/b=b'x'"):
+        assert "Zx9k" not in redact_token_query(text)
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("b'", "'"), ("'", "&grant_type=x'"), ('"', '"'), ("data='", "'"), ("%27", "%27"),
+])
+def test_an_oauth_code_that_opens_a_quoted_form_body_is_redacted(before: str, after: str) -> None:
+    out = redact_token_query(f"{before}code=Zx9kQ2mNp7LwZx9kQ2mN{after}")
+    assert out.startswith(f"{before}code=[REDACTED]") and "Zx9k" not in out
+
+
+def test_an_often_plain_name_after_an_opening_quote_is_kept() -> None:
+    """``key`` and ``auth`` count only as a URL parameter, a ``code`` when it is long and
+    holds a digit: ``CONNECTION_REFUSED`` is none."""
+    for text in ("b'code=E1234'", "'code=CONNECTION_REFUSED'", "x code=Zx9kQ2mNp7LwZx9kQ2mN",
+                 "'key=tenant-settings'", "x='key=tenant-settings'", "b'auth=basic'"):
+        assert redact_token_query(text) == text
+
+
 def test_an_access_log_line_is_written_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
     name = "novafabric.tests.access-redaction"
     target, lines = _capture(name)
@@ -215,10 +280,11 @@ def test_an_access_log_line_with_an_encoded_name_is_written_redacted(
 def test_a_long_query_is_redacted_in_linear_time() -> None:
     # A request line is the client's to choose: many parameters must not make
     # the filter quadratic. Generous bound; the quadratic form takes far longer.
-    text = "/x?" + "a%41=%41;" * 40_000 + f"&to%6Ben={SECRET}"
-    started = time.perf_counter()
-    assert SECRET not in redact_token_query(text)
-    assert time.perf_counter() - started < 5
+    for run in ("a%41=%41;" * 40_000, r"\u0026" * 60_000, "\\" * 200_000, "a'" * 100_000):
+        text = f"/x?{run}&to%6Ben={SECRET}"
+        started = time.perf_counter()
+        assert SECRET not in redact_token_query(text)
+        assert time.perf_counter() - started < 5
 
 
 def test_the_message_and_mapping_args_are_redacted_too() -> None:

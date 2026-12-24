@@ -32,7 +32,7 @@ are the part of the system that must keep working offline in five years.
 |---|---|---|---|---|
 | **in-toto Attestation / DSSE** | DSSE envelope, ECDSA P-256 or Ed25519 | Signs Evidence Bundles, and seals capsules when sealing is configured (opt-in: `novaseal.yaml` + your key), as DSSE envelopes | `nova verify <capsule-dir>` · `nova verify-envelope <file>` | works today (Evidence Bundles); experimental (capsule seals) |
 | **RFC 3161** | Time-Stamp Protocol | Adds a trusted timestamp to a seal when a `tsa_url` is configured (opt-in since v0.103.0); CRL caching so verification works air-gapped | `nova verify <capsule-dir>` | experimental (opt-in, part of capsule sealing) |
-| **RFC 8785** | JSON Canonicalization Scheme | Canonicalization of the promotion proposal envelope, so `proposal_digest` is reproducible by any JCS implementation (other digests use sorted-key JSON, not JCS) | inspect `proposal_digest` in the approval written by `nova seal approve` (`nova promote approve` writes none) | experimental |
+| **RFC 8785** | JSON Canonicalization Scheme | Canonicalization in two places: the promotion proposal envelope, so `proposal_digest` is reproducible by any JCS implementation, and the payload of an [Acta receipt](acta-receipts.md), whose signature is over the RFC 8785 bytes. Other digests and signatures over JSON do not use JCS; most use sorted-key JSON | inspect `proposal_digest` in the approval written by `nova seal approve` (`nova promote approve` writes none); check a receipt with `verify_receipt` | experimental |
 | **JSON Schema** | draft 2020-12 | The packaged schemas in `src/novafabric/schemas/` describe the emitted artefacts; `run-capsule.schema.json` there is the capsule manifest schema in force (the file of the same name in `schemas/` is the v1.0 target, not in force) | `nova validate <run-id>` checks `capsule.yaml`, `env.lock` and `redaction-proof.json`, not every emitted file — or use any 2020-12 validator | works today |
 | **Merkle inclusion proofs** | RFC 6962 / 9162 tree hash | NovaSeal Merkle log: RFC 6962 for logs created since ADR-0313 (root v2); legacy v1 roots duplicate the last odd node and verify only with their `tree_size` | `nova merkle-tree <tree.json>` renders the proof tree from a document of leaf hashes | experimental (part of capsule sealing) |
 | **SLSA** | provenance for released artefacts | Build provenance and signed release artefacts in the publish pipeline | release attestations on the GitHub release | works today |
@@ -97,7 +97,8 @@ the capsule's files stay readable in its directory.
 
 - `nova export-evidence` and capsule sets, `export-blob`, `export-rocrate`,
   `export-rocrate-science`, `export-adverse-action`, `export-cat`, `export --html`,
-  `lineage export-prov`, `eval export-inspect`, `session export`, `audit bundle`,
+  `lineage export-prov`, `lineage emit-openlineage`, `energy attest`, `eval export-inspect`,
+  `session export`, `audit bundle`,
   `evidence bind --key`, `evidence bind-custody`, `evidence completeness --key`,
   `evidence attest-replay`.
 - `nova export-c2pa`, `export-system-card`, `export-aibom` and `aibom generate`.

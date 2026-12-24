@@ -1,7 +1,8 @@
 # Check the trace export on a real Langfuse
 
-**Status: experimental.** Tested on 2026-12-24: all 18 checks passed
-against a self-hosted Langfuse 4.104.0 on one Linux machine.
+**Status: experimental.** Tested on 2026-12-24: the 18 checks it had then all passed
+against a self-hosted Langfuse 4.104.0 on one Linux machine. The check `answers` was added after
+that run and has not been run against a real Langfuse yet.
 
 This folder holds a test, not an integration: installing NovaFabric does not install any of it.
 To send your own runs, read the [Langfuse export guide](../../docs/integrations/langfuse.md).
@@ -18,6 +19,9 @@ public API. It prints `PASS` or `FAIL` per check and exits 0 only if every check
 - an export while Langfuse is down, then a second one: the run is there once
 - an answer that is lost, so that the same request is sent twice: one trace
 - the delivery receipts, and a wrong key
+- the answers (`answers`): bad requests, a wrong key and a wrong method get the status and text that our
+  offline tests use. Those were written from Langfuse's source; a rate limit, a request that is too
+  large and server errors are not tried here
 - the other direction (`prompt-link`): Langfuse's own SDK makes two generations linked to a prompt
   version, and the same export, imported by NovaFabric, states that prompt and version
 - scores (`scores`): numeric, categorical and boolean scores are made through Langfuse's public

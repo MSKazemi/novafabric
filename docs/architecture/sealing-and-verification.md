@@ -294,7 +294,7 @@ user.** `nova verify` (also in `--json`, as
 `POST /api/runs/{run_id}/verify` then say that the log was not checked and that a removed seal
 cannot be ruled out. They say so too when the log cannot be opened or read, when its place is
 unknown (`novaseal.yaml` is there and cannot be used, `NOVAFABRIC_SEAL_CONFIG` names a missing file,
-the file has an unknown key and no `merkle_db`, which may be misspelt, or a log listed under
+the file has an unknown key, which may be a misspelt `merkle_db` or `previous_merkle_dbs`, or a log listed under
 `previous_merkle_dbs` is not there), when the log holds an entry
 that cannot be read and none for this run (the damaged entry may be this run's), and when
 `capsule.yaml` is missing or has no `run_id` while the log names any run. It is not a finding: the verdict and the
@@ -306,10 +306,13 @@ not read does not stop the others from giving a finding.
 
 When the NovaSeal config does not load, for these or any other reason, the evidence, archive, standard-format and
 most compliance exports refuse every capsule without a seal (`seal_config_unusable`), and `nova eval run` does not
-pass it. [When the config does not load](../novaseal-configuration.md#when-the-config-does-not-load) names each
-command that refuses and those that do not. When the config loads and a log could not be read, exports go on and do
-not say it: `nova verify` and `nova assure` do. The other regulatory reports, `nova evidence completeness`,
-`nova diff`, the trust radar, run lists and pages say it in neither case: there such a capsule reads as not sealed.
+pass it; nor do a replay that serves recorded responses, a new score and three verdict commands.
+[When the config does not load](../novaseal-configuration.md#when-the-config-does-not-load) names each
+command that refuses and those that do not. When the config loads and a log could not be read, those exports go on
+and the `nova` command says it in a `note:` on stderr; the HTTP routes do not say it. The other regulatory reports,
+`nova evidence completeness`, `nova audit map`, `nova diff` and the reports that name a broken seal are written and
+say it in the same way in both cases. The trust radar, run lists and pages say it in neither: there such a capsule
+reads as not sealed.
 
 A seal **renamed** away (a `.seal.unsealed-*` directory that no unseal record names, or a record
 that cannot be used) needs no log. `nova verify` reports `UNSEALED` and exits `1`; `nova assure`,

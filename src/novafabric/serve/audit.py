@@ -369,9 +369,10 @@ def read_recent_tail(
             oldest = off
             try:
                 rec = json.loads(raw.decode("utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                continue
+            except (ValueError, RecursionError):  # not UTF-8, not JSON, or past a decoder limit
+                rec = None
             if not isinstance(rec, dict):
+                logger.warning("dashboard audit log: unreadable line at byte %d", off)
                 continue
             if action is not None and rec.get("action") != action:
                 continue

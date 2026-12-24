@@ -20,9 +20,12 @@ valid one. Capture still runs; the capsule is left unsealed with that message. A
 looks up the log does not stop: it ignores the key, prints a warning on stderr that names it, and
 goes on (works today). `nova doctor --troubleshoot` names the key too.
 
-A misspelt `merkle_db` means that the default log is looked up, not the one you seal into. So with an
-unknown key and no `merkle_db`, `nova verify` does not say that a capsule was never sealed, but that
-a removed seal was not checked, and `nova assure` fails it (exit `1`, `unverifiable`).
+A misspelt `merkle_db` means that the default log is looked up, not the one you seal into, and a misspelt
+`previous_merkle_dbs` that an earlier log is not. So with any unknown key, `nova verify` does not say that a
+capsule was never sealed, but that a removed seal was not checked, and `nova assure` fails it (exit `1`,
+`unverifiable`). That is so for every unknown key, `crl_strct` too, and also when `merkle_db` or
+`NOVAFABRIC_SEAL_DB_PATH` names the log (works today). Both name the key in the warning on stderr. The logs
+that are named are still searched.
 
 <a id="when-the-config-does-not-load"></a>
 **When the config does not load**, for an unknown key or another reason such as a missing key file or a
@@ -32,20 +35,25 @@ missing log under `previous_merkle_dbs`, these refuse **every capsule without a 
 - evidence and archives: `nova export-evidence`, `export-blob`, `export-cat`, `export --html`, `export-examiner`,
   `evidence export-selection` and `evidence bind-custody`;
 - standard formats: `nova export-c2pa`, `export-aibom`, `aibom generate`, `export-rocrate`,
-  `export-rocrate-science`, `lineage export-prov` and `eval export-inspect`;
+  `export-rocrate-science`, `lineage export-prov`, `lineage emit-openlineage` and `eval export-inspect`;
+- energy receipts: `nova energy attest`;
 - compliance: `nova export-nist-rmf`, `export-ropa`, `export-system-card`, `export-adverse-action`,
   `export-compliance genai-profile`, `export-compliance iso42001 --capsule`, and the Python function
   `build_art12_report`;
 - the OTLP export and the MLflow link.
 
 `nova eval run` and `POST /api/eval/run` do not pass such a capsule. The evidence gate, a Ray report and the
-promotion of a failure to a regression case do not accept it.
+promotion of a failure to a regression case do not accept it. A `mocked` or `intervention` replay refuses it, and
+it takes no new score. `nova energy verify` (exit `3`), `nova eval contamination-check` (exit `4`) and
+`nova provenance verify --strict` (exit `1`) fail it.
 
-The rest does not refuse it. `nova export-nis2`, `export-annex-iv`, `export-hipaa-proof`, `nova euaiact export`
-and `nova evidence completeness` are written. `nova lineage emit-openlineage` and `nova energy attest` do not
-check for a removed seal, with any config. A mocked replay, a new score, `nova diff` and run lists take the
-capsule as not sealed unless the log shows that its seal was removed. None of these is a statement that the
-capsule was never sealed: ask `nova verify`, which says what was not checked.
+The rest does not refuse it. `nova export-nis2`, `export-annex-iv`, `export-hipaa-proof`, `nova euaiact export`,
+`nova evidence completeness`, `nova audit map`, `nova diff` and the other
+[reports that name a broken seal](cli-reference.md#empty-or-damaged-capsules-works-today) are written, and
+a `note:` on stderr says that it cannot be ruled out that a seal was removed. Run lists and pages show the capsule as
+not sealed unless the log shows that its seal was removed, and do not say it.
+`GET /api/lineage/{run_id}/emit-openlineage` answers and says it (`seal_reason: seal_config_unusable`).
+None of these is a statement that the capsule was never sealed: ask `nova verify`, which says what was not checked.
 
 Both the refusals and the failure of `nova assure` include capsules that were never sealed: nothing
 tells them from one whose seal was removed.
@@ -487,7 +495,8 @@ previous_merkle_dbs:
 
 The search for [a removed seal](architecture/sealing-and-verification.md#a-removed-seal) reads the previous
 logs too: a capsule whose seal was deleted is reported when any of them holds its run. One that cannot be
-read, or is in Postgres, is reported as not checked by `nova verify` and `nova assure`.
+read, or is in Postgres, is reported as not checked by `nova verify` and `nova assure`, and in a `note:`
+on stderr by the `nova` commands that export.
 
 Verification only — nothing is ever appended to a previous log. Entries are SQLite
 paths or Postgres DSNs; a listed SQLite file that does not exist, a non-list value,
@@ -629,7 +638,35 @@ This is on top of ADR-0315's checks (trusted signer, policy approver, this capsu
 unexpired). A bypass file planted in the store without `nova seal bypass` — so with
 no audit entry and no notification — does not count, and neither does one whose
 envelope was swapped after it was audited. An unreadable audit log vouches for
-nothing.
+nothing, and neither does one with an unreadable line or a broken chain: the damaged
+or missing entry may have been the `seal.bypass.abort`. `nova audit-log export` then
+exits 3 and names the lines. Entries cut off the end of the log leave no such trace.
+
+<a id="recover-from-a-damaged-audit-log"></a>
+**With a damaged audit log no bypass can be created (works today).** A crash during a
+write can leave a torn line, and later entries do not repair the log. `nova seal bypass`
+then exits 1 and the route answers `503`; both name the first damaged line, and nothing
+is stored, audited or announced. To get a working bypass:
+
+1. Find out what happened. `nova audit-log export --source audit` names the damaged
+   lines. A torn line after a crash and a deliberate edit look the same to the chain.
+2. Keep the damaged log. It is evidence: do not delete it and do not repair it in place.
+   Move it aside under a new name in a safe place, for example
+   `mv -n audit.jsonl "audit.damaged-$(date -u +%Y%m%dT%H%M%SZ).jsonl"`. `-n` never
+   overwrites an earlier damaged log; check that `audit.jsonl` is gone, or nothing was
+   moved. The next entry starts a new log.
+   Or point `NOVAFABRIC_AUDIT_LOG_PATH` at a new file, for every process that writes or
+   verifies.
+3. Create the bypass again. Bypasses recorded only in the old log no longer count, so
+   create again each one you still need.
+
+The new log does not hold the old entries. `nova backup create` does not put the moved
+log into a backup set and does not say so: keep your own copy of it. A later
+`nova restore` then does not fail on the missing entries, so a key destroyed by an erasure
+recorded only there can come back without an error. `nova restore` replays logged erasures and
+crypto-shreds only from the logs it reads, so note where the old log is, and after a later
+restore re-apply by hand what only the old log records
+([a broken decision log](ops/backup-restore.md#decision-log-chain-breaks)).
 
 | Variable | Effect |
 |---|---|

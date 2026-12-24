@@ -7,7 +7,6 @@ signed variants use the same local Ed25519 key as ``nova export-evidence``.
 from __future__ import annotations
 
 import json
-import shlex
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
@@ -25,7 +24,7 @@ from novafabric._oneline import printable
 from novafabric._paths import default_capsule_dir, default_replays_dir
 from novafabric.audit import resolve_audit_log_path
 from novafabric.capsule._manifest_write import sealed_capsule_containing
-from novafabric.cli._capsule_check import require_readable_capsule
+from novafabric.cli._capsule_check import require_readable_capsule, say_seal_finding
 from novafabric.cli._capsule_ref import (
     CapsuleRefError,
     UnfinishedCapsuleRefError,
@@ -39,6 +38,7 @@ from novafabric.compliance.export._seal_guard import (
     ReportSeal,
     StrictCoverageError,
     broken_seal,
+    note_removed_seal_not_checked,
     refuse_uncovered,
 )
 from novafabric.evidence.admissibility import (
@@ -157,12 +157,11 @@ def _say_broken_seal(capsule_dir: Path) -> ReportSeal:
     """What an unsigned report says about a seal that does not verify, also on stderr."""
     seal = broken_seal(capsule_dir)
     if seal.broken:
-        typer.echo(
-            f"Finding: the seal of {printable(capsule_dir.name)} does not verify (reason: "
-            f"{seal.reason}), so what this report counts may have been changed. Run "
-            f"`nova verify {printable(shlex.quote(str(capsule_dir)))}` for the reasons.",
-            err=True,
+        say_seal_finding(
+            capsule_dir, seal.reason, files_differ=seal.status == "digest_mismatch"
         )
+    else:
+        note_removed_seal_not_checked(capsule_dir)
     return seal
 
 

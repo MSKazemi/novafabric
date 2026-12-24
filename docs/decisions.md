@@ -29,7 +29,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | **rejected** | Considered and declined; kept as provenance. |
 
 
-**369 decisions recorded** — **325** accepted · **41** proposed · **3** superseded.
+**391 decisions recorded** — **331** accepted · **57** proposed · **3** superseded.
 
 | ADR | Title | Status | Date |
 |---|---|---|---|
@@ -346,6 +346,8 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0329` | Evidence server diff and lineage tools | accepted | 2026-12-07 |
 | `ADR-0330` | Helm chart keeps its data volumes on uninstall | accepted | 2026-12-07 |
 | `ADR-0331` | Console frontend stays on Astro + React | proposed | 2026-12-11 |
+| `ADR-0332` | Replay checks the capsule seal; faithful compares model requests | accepted | 2026-12-11 |
+| `ADR-0333` | Server config unknown keys: warn, then refuse | accepted | 2026-12-11 |
 | `ADR-0336` | nova assure verdicts: no pass on presence, opt-in --require, seal and completeness checks | accepted | 2026-12-12 |
 | `ADR-0337` | Request size bounds for nova server | accepted | 2026-12-15 |
 | `ADR-0338` | Redaction of a sealed capsule: refused unless the seal is removed on the record | accepted | 2026-12-18 |
@@ -396,9 +398,29 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0385` | Keep source trace ids and a keyed request digest, and report repeats | proposed | 2026-12-23 |
 | `ADR-0386` | Signed audit sample index over Evidence Bundles | proposed | 2026-12-23 |
 | `ADR-0387` | Airflow detached correlation receipts | proposed | 2026-12-23 |
-| `ADR-0388` | Ray Train and Ray Serve receipts | proposed | 2026-12-23 |
+| `ADR-0388` | Ray Core, Ray Train and Ray Serve receipts | proposed | 2026-12-23 |
 | `ADR-0389` | LangGraph wrapper is a Runnable; interrupted runs are partial | proposed | 2026-12-23 |
 | `ADR-0390` | Record stream limit for CLI readers | proposed | 2026-12-23 |
 | `ADR-0391` | Report and export commands refuse an empty or damaged capsule | proposed | 2026-12-23 |
 | `ADR-0392` | An offline proof card is a pointer to verification, not evidence | accepted | 2026-12-23 |
 | `ADR-0393` | A receipt binds the scores of an MLflow trace to a capsule digest | accepted | 2026-12-23 |
+| `ADR-0394` | A limit that cannot limit is refused | accepted | 2026-12-24 |
+| `ADR-0395` | Compare two assessment cycles with `nova diff --cycles` | proposed | 2026-12-24 |
+| `ADR-0396` | `nova server start --backend postgres` keeps its registry data in Postgres | proposed | 2026-12-24 |
+| `ADR-0397` | The MLflow reference demo is isolated, simulated and says what it did not run | proposed | 2026-12-24 |
+| `ADR-0398` | The `git` object of a capsule is opt-in | proposed | 2026-12-24 |
+| `ADR-0399` | An unfinished capture names its call | proposed | 2026-12-24 |
+| `ADR-0400` | Experiment tracking for batch jobs is a separate, explicit publish after the job | proposed | 2026-12-24 |
+| `ADR-0401` | An experimental A2A Agent Card extension that points at an Evidence Bundle | proposed | 2026-12-24 |
+| `ADR-0402` | Keep a delegation token's record with its run, in one bundle | proposed | 2026-12-24 |
+| `ADR-0403` | How the Annex IV document names its elements | proposed | 2026-12-24 |
+| `ADR-0404` | MLflow versions: claim only what was run | proposed | 2026-12-24 |
+| `ADR-0405` | An MLflow issue is a pointer to evidence, never evidence | proposed | 2026-12-24 |
+| `ADR-0406` | The promotion dossier joins existing records and gives no verdict | proposed | 2026-12-24 |
+| `ADR-0407` | Imported MLflow feedback is a mutable claim, recorded and never edited | proposed | 2026-12-24 |
+| `ADR-0408` | Tool calls are bound to Kubernetes API requests through audit IDs only | proposed | 2026-12-24 |
+| `ADR-0409` | A reviewer can state that captured text may enter a regression case | proposed | 2026-12-24 |
+| `ADR-0411` | Langfuse import and export: optional, and what comes from Langfuse stays a claim | proposed | 2026-12-24 |
+| `ADR-0412` | The members statement's own manifest entries are checked, not signed | accepted | 2026-12-24 |
+| `ADR-0413` | A start of nova serve reads only changed manifests | accepted | 2026-12-24 |
+| `ADR-0414` | Whatever changes a stored capsule follows holds and WORM locks | accepted | 2026-12-24 |

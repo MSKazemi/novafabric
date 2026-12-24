@@ -8,9 +8,15 @@ from typing import Any
 
 import pytest
 
-from novafabric.otel.genai_ingest import ingest_otlp_json, write_ingest_capsule
+from novafabric.otel.genai_ingest import (
+    ingest_otlp_json,
+    ingest_otlp_protobuf,
+    write_ingest_capsule,
+)
 
 LF = "langfuse.observation."
+SDK_RUN = Path(__file__).parents[1] / "fixtures/otlp/langfuse-sdk-5.3.0/run.pb"
+ARGUMENTS, RESULT = "gen_ai.tool.call.arguments", "gen_ai.tool.call.result"
 CALL = {f"{LF}type": "generation", f"{LF}model.name": "m"}
 
 
@@ -62,3 +68,107 @@ def test_an_observation_that_is_no_known_call_is_counted_and_not_guessed(kind: A
     # Its failure is still part of what the export says about the run.
     assert result.model_calls[0]["status"] == "success"
     assert result.status_reasons == ["span_error"]
+
+
+def test_a_tool_of_the_sdk_keeps_a_digest_of_its_input_and_output(tmp_path: Path) -> None:
+    """The same shape and digest as a tool span that has the ``gen_ai.*`` names."""
+    result = ingest_otlp_protobuf(SDK_RUN.read_bytes())
+    [call] = result.tool_calls
+    withheld = call["otlp.content_withheld"]
+    assert withheld.keys() == {ARGUMENTS, RESULT}
+    assert all(field["digest"]["digest"] for field in withheld.values())
+    assert "otlp.unmapped" not in call
+    assert {ARGUMENTS, RESULT} <= set(result.withheld_keys)
+
+    native = {
+        "gen_ai.tool.name": "lookup",
+        ARGUMENTS: '{"q": "CANARY-ARGUMENT"}',
+        RESULT: "CANARY-RESULT",
+    }
+    [other] = ingest_otlp_json(_export(native)).tool_calls
+    assert other["otlp.content_withheld"] == withheld
+
+    capsule = write_ingest_capsule(result, tmp_path)
+    for path in capsule.rglob("*"):
+        assert not path.is_file() or b"CANARY" not in path.read_bytes(), path.name
+
+
+@pytest.mark.parametrize(
+    ("level", "kept"),
+    [("standard", False), ("minimal", False), ("forensic", True), ("air_gapped", True)],
+)
+def test_the_text_of_a_tool_is_kept_only_where_the_level_keeps_content(
+    level: str, kept: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", level)
+    [call] = ingest_otlp_protobuf(SDK_RUN.read_bytes()).tool_calls
+
+    text = {ARGUMENTS: '{"q": "CANARY-ARGUMENT"}', RESULT: "CANARY-RESULT"}
+    assert call.get("otlp.unmapped") == (text if kept else None)
+    # Digests are recorded beside kept text, too.
+    assert call["otlp.content_digests" if kept else "otlp.content_withheld"].keys() == text.keys()
+
+
+@pytest.mark.parametrize("level", ["standard", "forensic"])
+def test_a_key_in_the_input_or_output_of_a_tool_is_masked(
+    level: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", level)
+    key = "sk-lf-" + "0a1b2c3d-1111-2222-3333-444455556666"
+    tool = {f"{LF}type": "tool", f"{LF}input": f'{{"k": "{key}"}}', f"{LF}output": key}
+    capsule = write_ingest_capsule(ingest_otlp_json(_export(tool)), tmp_path / "out")
+
+    assert (capsule / "tool-calls.jsonl").read_text()
+    for path in capsule.rglob("*"):
+        assert not path.is_file() or key.encode() not in path.read_bytes(), path.name
+
+
+def test_a_tool_without_input_or_output_says_nothing_about_them() -> None:
+    [call] = ingest_otlp_json(_export({f"{LF}type": "tool"})).tool_calls
+    assert "otlp.content_withheld" not in call and "otlp.unmapped" not in call
+
+
+@pytest.mark.parametrize("names", [(f"{LF}input", f"{LF}output"), (ARGUMENTS, RESULT)])
+@pytest.mark.parametrize(
+    ("value", "shape"),
+    [
+        ({"role": "CANARY"}, {"type": "object", "chars": 6}),
+        ([{"role": "CANARY"}], {"type": "array", "count": 1, "chars": 6}),
+        ({"message": {"role": "CANARY"}}, {"type": "object", "chars": 6}),
+        ({"finish_reason": "CANARY"}, {"type": "object", "chars": 6}),
+        ({"parts": [{"type": "CANARY"}]}, {"type": "object", "chars": 6}),
+        ({"tool_calls": [{"id": "CANARY", "name": "CANARY"}]}, {"type": "object", "chars": 12}),
+        ("CANARY", {"type": "string", "chars": 6}),
+        (918273, {"type": "number", "chars": 0}),
+        (91.8273, {"type": "number", "chars": 0}),
+        (True, {"type": "boolean", "chars": 0}),
+    ],
+)
+def test_nothing_of_a_tool_payload_is_kept_as_a_label_or_a_number(
+    names: tuple[str, str], value: Any, shape: dict[str, Any], tmp_path: Path
+) -> None:
+    """A message has labels, such as its role; in a tool payload the same key is data."""
+    span = {f"{LF}type": "tool"} if names[0].startswith(LF) else {"gen_ai.tool.name": "t"}
+    sent = [(value, shape)]
+    if isinstance(value, (dict, list)):
+        sent.append((json.dumps(value), {**shape, "encoding": "json"}))
+    for number, (payload, expected) in enumerate(sent):
+        result = ingest_otlp_json(_export(span | dict.fromkeys(names, payload)))
+        [call] = result.tool_calls
+        assert "otlp.unmapped" not in call
+        withheld = call["otlp.content_withheld"]
+        assert withheld.keys() == {ARGUMENTS, RESULT}
+        for block in withheld.values():
+            assert block.pop("digest")["digest"]
+            assert block == expected
+
+        records = write_ingest_capsule(result, tmp_path / str(number)) / "tool-calls.jsonl"
+        assert not any(text in records.read_text() for text in ("CANARY", "918273", "91.8273"))
+
+
+def test_a_number_a_tool_returned_is_kept_with_its_digest_where_content_is_kept() -> None:
+    [call] = ingest_otlp_json(
+        _export({"gen_ai.tool.name": "t", RESULT: 918273}), content="full"
+    ).tool_calls
+    assert call["otlp.unmapped"] == {RESULT: 918273}
+    assert call["otlp.content_digests"].keys() == {RESULT}

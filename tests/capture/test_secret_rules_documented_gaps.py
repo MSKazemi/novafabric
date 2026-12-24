@@ -59,6 +59,33 @@ UNDETECTED: dict[str, tuple[str, str]] = {
     "url-user-only": ("https://" + "S3cretPassw0rd" + "@git.example.com/r.git", "https://token@host"),
     "nested-password-assignment": ("user[password]=" + "hunter2Correct!", "user[password]=…"),
     "nested-key-parameter": ("/v1?filter[key]=" + "hunter2Correct!", "filter[key]=…"),
+    "encoded-bearer": ("Bearer%20" + "hunter2Correct99xyz", "`Bearer%20…`"),
+    "encoded-named-value": ("password%3A%20" + "hunter2Correct", "`password%3A%20…`"),
+    "encoded-token-user": (
+        "https%3A%2F%2F" + "S3cretPassw0rd" + "%40git.example.com", "`https%3A%2F%2F<token>%40host`"
+    ),
+    "encoded-url-with-letters-of-the-name-encoded": (
+        "n=%26k%2565y%3D" + "hunter2Correct", "whose name is itself partly encoded"
+    ),
+    "encoded-url-after-a-semicolon": (
+        "n=%3Fa%3D1%3Bkey%3D" + "hunter2Correct", "or that follows a `;`"
+    ),
+    "url-with-only-the-login-colon-encoded": (
+        "https://nova%3A" + "hunter2Correct" + "@git.example.com/r", "`https://user%3A<password>@host`"
+    ),
+    "url-with-only-the-login-encoded": (
+        "https://nova%3A" + "hunter2Correct" + "%40git.example.com/r", "(also with `%40`)"
+    ),
+    "url-with-only-the-slashes-encoded": (
+        "https:%2F%2Fnova:" + "hunter2Correct" + "@git.example.com/r",
+        "`https:%2F%2Fuser:<password>@host`",
+    ),
+    "url-with-only-the-first-colon-plain": (
+        "https:%2F%2Fnova%3A" + "hunter2Correct" + "%40git.example.com%2Fr", "or fully encoded after it"
+    ),
+    "encoded-database-password-with-a-slash": (
+        "postgres%3A%2F%2Fnova%3Aab%2F" + "hunter2pw" + "%40db%2Fnova", "before the\n  URL was encoded"
+    ),
     "stripe-test-key": ("sk_" + "test_" + "4eC39HqLyjWDarjtT1zdp7dc", "Stripe test"),
     "bearer-without-a-digit": ("Bearer " + "abcdefGHIJKLmnopqrSTUVwx", "without a digit"),
     "azure-openai-hex32": ("0123456789abcdef" * 2, "Azure"),

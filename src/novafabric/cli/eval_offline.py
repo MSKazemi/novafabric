@@ -41,6 +41,7 @@ from rich.console import Console
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_incomplete import is_unfinished_capture
+from novafabric.cli._capsule_check import require_readable_seal
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 from novafabric.eval.offline import (
@@ -127,6 +128,7 @@ def offline_cmd(
             score_target(capsule)  # refuse before the check runs
         except ScoreStoreError as exc:
             raise typer.BadParameter(str(exc)) from exc
+    require_readable_seal(capsule, code=2)
 
     try:
         if check is OfflineCheck.coverage:

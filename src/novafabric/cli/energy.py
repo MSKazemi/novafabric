@@ -93,6 +93,7 @@ def attest(
 
     Job-level receipts already in the capsule (the SLURM runner's) are kept.
     A sealed capsule takes no new file: give --output a path outside it.
+    A capsule whose seal was removed or does not verify is refused (exit 2).
     ``energy verify`` and ``energy report`` read only the file in the capsule.
     """
     if not capsule_dir.is_dir():
@@ -103,22 +104,38 @@ def attest(
         "nova energy attest",
         code=2,
         records=_ATTEST_STREAMS,
+        seal_checked=True,
     )
+    from novafabric.compliance.export._seal_guard import sealed_view  # noqa: PLC0415
+
+    # Receipts are statements about the run: none over a seal that was removed or fails,
+    # and none from a file the seal does not cover, which a note then names.
+    with sealed_view(capsule_dir) as view:
+        _attest(capsule_dir, view, node_id=node_id, rapl_base=rapl_base, output=output)
+
+
+def _attest(
+    capsule_dir: Path,
+    view: Path,
+    *,
+    node_id: str | None,
+    rapl_base: Path | None,
+    output: Path | None,
+) -> None:
+    """Write the receipts of *view*, which is what the seal of *capsule_dir* covers of it."""
     if output is None:  # a named --output is checked for every command
         refuse_default_in_sealed_capsule(capsule_dir, "energy-receipts.jsonl")
     base = rapl_base or Path("/sys/class/powercap")
     try:
-        receipts = attest_capsule(capsule_dir, rapl_base=base, node_id=node_id)
+        receipts = attest_capsule(view, rapl_base=base, node_id=node_id)
     except EnergySamplesError as exc:
         typer.echo(f"error: {exc}; no receipts written", err=True)
         raise typer.Exit(code=2) from exc
-    warn_skipped_lines(capsule_dir, _ATTEST_STREAMS, "the energy receipts")
+    warn_skipped_lines(view, _ATTEST_STREAMS, "the energy receipts")
     try:
         if output is not None:
             output.parent.mkdir(parents=True, exist_ok=True)
-        path = write_receipts(
-            capsule_dir, [*job_receipts(capsule_dir), *receipts], output=output
-        )
+        path = write_receipts(capsule_dir, [*job_receipts(view), *receipts], output=output)
     except SealedCapsuleError as exc:
         raise typer.BadParameter(str(exc)) from exc
     except ValueError as exc:
@@ -134,16 +151,22 @@ def attest(
     typer.echo(f"wrote {len(receipts)} energy receipt(s) to {path}")
 
 
-def _read_all_receipts(capsule_dir: Path, command: str) -> list[EnergyReceipt]:
-    """The capsule's receipts for ``verify`` and ``report``; exits when any is unreadable."""
+def _read_all_receipts(
+    capsule_dir: Path, command: str, *, deciding: bool = False
+) -> tuple[list[EnergyReceipt], bool]:
+    """The capsule's receipts for ``verify`` and ``report``; exits when any is unreadable.
+
+    The second is False when the capsule's seal does not verify or could not be checked,
+    which stderr then says.
+    """
     if not capsule_dir.is_dir():
         typer.echo(f"error: not a capsule directory: {capsule_dir}", err=True)
         raise typer.Exit(code=2)
-    require_readable_capsule(
-        capsule_dir, command, code=2, records=("energy-receipts.jsonl",)
+    sound = require_readable_capsule(
+        capsule_dir, command, code=2, records=("energy-receipts.jsonl",), deciding=deciding
     )
     try:
-        return load_receipts_strict(capsule_dir)
+        return load_receipts_strict(capsule_dir), sound
     except (ValueError, CapsuleEntryError) as exc:
         # A line cut short or edited out of shape is an integrity failure.
         typer.echo(f"FAIL: receipt does not conform to the EnergyReceipt schema: {exc}")
@@ -157,9 +180,13 @@ def verify(
     """Verify receipt integrity + energy conservation (forgery-guard exit codes).
 
     Every non-blank line of energy-receipts.jsonl must be a readable receipt, or
-    the check fails (exit 3). A path that is not a directory exits 2.
+    the check fails (exit 3). A seal that does not verify, or could not be checked,
+    fails it too. A path that is not a directory exits 2.
     """
-    receipts = _read_all_receipts(capsule_dir, "nova energy verify")
+    receipts, sound = _read_all_receipts(capsule_dir, "nova energy verify", deciding=True)
+    if not sound:
+        typer.echo("FAIL: the capsule's seal was not verified; its receipts are not checked")
+        raise typer.Exit(_EXIT_INTEGRITY)
     if not receipts:
         typer.echo("no energy-receipts.jsonl found")
         raise typer.Exit(_EXIT_OK)
@@ -196,7 +223,7 @@ def report(
 
     Exits 3 when a line cannot be read, so the listing is never partial.
     """
-    receipts = _read_all_receipts(capsule_dir, "nova energy report")
+    receipts, _ = _read_all_receipts(capsule_dir, "nova energy report")
     if output_format == "json":
         typer.echo(json.dumps([r.to_record() for r in receipts], indent=2))
         return

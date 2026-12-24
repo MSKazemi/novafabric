@@ -313,6 +313,10 @@ class ExportResult:
 
     entries_exported: int
     chain_errors: list[str] = field(default_factory=list)
+    #: Lines left out because they are not a JSON object in UTF-8, and the first of them.
+    #: The dashboard log has no chain, so nothing else reports such a line.
+    unreadable_count: int = 0
+    unreadable_lines: list[int] = field(default_factory=list)
 
 
 # --- canonical hashing (mirror of audit._log; keep in sync) ----------------
@@ -348,7 +352,7 @@ def _last_object_line(data: bytes) -> str | None:
             continue
         try:
             parsed: Any = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(parsed, dict):
             return line
@@ -716,6 +720,10 @@ def render_record(record: dict[str, Any], *, source: str, fmt: str) -> str:
 MAX_RETAINED_CHAIN_ERRORS: Final[int] = 100
 
 
+#: Line numbers of unreadable lines kept for the message; the count stays exact.
+MAX_RETAINED_UNREADABLE_LINES: Final[int] = 20
+
+
 class _ChainVerifier:
     """Streaming hash-chain walk, shared by export and follow.
 
@@ -730,6 +738,16 @@ class _ChainVerifier:
         self._prev_recomputed: str | None = None
         self.errors: list[str] = []
         self.error_count = 0
+        self.unreadable_count = 0
+        self.unreadable_lines: list[int] = []
+
+    def _record_unreadable(self, lineno: int, reason: str) -> None:
+        """Count a line that holds no record; with a chain it is a chain error too."""
+        self.unreadable_count += 1
+        if len(self.unreadable_lines) < MAX_RETAINED_UNREADABLE_LINES:
+            self.unreadable_lines.append(lineno)
+        if self._enabled:
+            self._record_error(f"line {lineno}: {reason}")
 
     def _record_error(self, message: str) -> None:
         self.error_count += 1
@@ -754,7 +772,7 @@ class _ChainVerifier:
             return
         try:
             parsed: Any = json.loads(raw_line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             return
         if isinstance(parsed, dict):
             self._prev_recomputed = _recompute_entry_hash(parsed)
@@ -781,8 +799,7 @@ class _ChainVerifier:
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
-            if self._enabled:
-                self._record_error(f"line {lineno}: not valid UTF-8 — {exc}")
+            self._record_unreadable(lineno, f"not valid UTF-8 — {exc}")
             return None
         return self.consume(text, lineno)
 
@@ -794,14 +811,12 @@ class _ChainVerifier:
             return None
         try:
             parsed: Any = json.loads(stripped)
-        except json.JSONDecodeError as exc:
-            if self._enabled:
-                self._record_error(f"line {lineno}: invalid JSON — {exc}")
+        except (ValueError, RecursionError) as exc:
+            self._record_unreadable(lineno, f"invalid JSON — {exc}")
             return None
         if not isinstance(parsed, dict):
             # Review compliance-privacy-21: a chain error, never a traceback.
-            if self._enabled:
-                self._record_error(f"line {lineno}: not a JSON object")
+            self._record_unreadable(lineno, "not a JSON object")
             return None
         record: dict[str, Any] = parsed
 
@@ -910,7 +925,12 @@ def export_entries(
             out.write(render_record(record, source=source, fmt=fmt) + "\n")
             exported += 1
 
-    return ExportResult(entries_exported=exported, chain_errors=verifier.errors)
+    return ExportResult(
+        entries_exported=exported,
+        chain_errors=verifier.errors,
+        unreadable_count=verifier.unreadable_count,
+        unreadable_lines=verifier.unreadable_lines,
+    )
 
 
 # --- follow mode (ADR-0191 D3, stdout sink) -----------------------------------
@@ -924,6 +944,11 @@ class FollowResult:
     chain_errors: list[str] = field(default_factory=list)
     chain_error_count: int = 0
     rotations: int = 0
+    #: As in :class:`ExportResult`. Line numbers restart when the log is rotated.
+    unreadable_count: int = 0
+    unreadable_lines: list[int] = field(default_factory=list)
+    #: The last line, when it has no line ending yet: held back, not streamed.
+    unterminated_line: int | None = None
 
 
 class _TailReader:
@@ -944,7 +969,8 @@ class _TailReader:
       ``logrotate`` does by default) has no such ambiguity;
     - **partial lines** — a line without a trailing newline is a half-written
       record; it is held in a buffer and completed on a later cycle instead
-      of being parsed as corrupt.
+      of being parsed as corrupt. When the file is rotated or truncated first,
+      it is handed over as it is, so the consumer streams it or reports it.
 
     The file is read as bytes and each line is returned undecoded, so a line
     that is not UTF-8 is the consumer's chain error on that line, never an
@@ -1017,6 +1043,14 @@ class _TailReader:
                 self._pending = b""
         return lines
 
+    def _take_held_back(self) -> list[tuple[int, bytes]]:
+        """The line without a line ending, once its file is left and none can arrive."""
+        if not self._pending:
+            return []
+        self.lineno += 1
+        line, self._pending = self._pending, b""
+        return [(self.lineno, line)]
+
     def read_available(
         self,
     ) -> tuple[list[tuple[int, bytes]], bool, list[tuple[int, bytes]]]:
@@ -1037,7 +1071,7 @@ class _TailReader:
         current = self._identity_of(self._path)
         if current is not None and current != self._identity:
             # Renamed/replaced: drain the old handle, then follow the new file.
-            lines += self._drain()
+            lines += self._drain() + self._take_held_back()
             self.close()
             self._open(from_start=True)
             self.rotations += 1
@@ -1045,6 +1079,7 @@ class _TailReader:
         try:
             size = self._path.stat().st_size
             if self._fh is not None and size < self._fh.tell():
+                lines += self._take_held_back()
                 self.close()
                 self._open(from_start=True)
                 self.rotations += 1
@@ -1052,6 +1087,11 @@ class _TailReader:
         except OSError:
             pass
         return lines, False, []
+
+    @property
+    def unterminated_line(self) -> int | None:
+        """The number of the line held back because it has no line ending yet."""
+        return self.lineno + 1 if self._pending.strip() else None
 
     def close(self) -> None:
         if self._fh is not None:
@@ -1069,6 +1109,7 @@ def follow_entries(
     poll_interval: float = 1.0,
     stop: Callable[[], bool] | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    on_unreadable: Callable[[int], None] | None = None,
 ) -> FollowResult:
     """Continuously render new entries from *source* to *out* (ADR-0191 D3).
 
@@ -1088,6 +1129,9 @@ def follow_entries(
     *stop* is polled each cycle so a caller (or a test) can end the loop;
     *sleep* is injectable for the same reason. Both default to "run until
     interrupted".
+
+    *on_unreadable* gets the number of each line that cannot be read, when it is
+    met: a follower that is killed never returns its result.
     """
     _check_source(source)
     if fmt not in ("jsonl", "ocsf", "cef"):
@@ -1119,8 +1163,11 @@ def follow_entries(
                 if i == 1:  # the old file's tail is consumed before the restart
                     verifier.reset(f"{src_path.name} rotated or truncated")
                 for lineno, raw_line in batch:
+                    unreadable_before = verifier.unreadable_count
                     record = verifier.consume_bytes(raw_line, lineno)
                     if record is None:
+                        if on_unreadable and verifier.unreadable_count > unreadable_before:
+                            on_unreadable(lineno)
                         continue
                     out.write(render_record(record, source=source, fmt=fmt) + "\n")
                     emitted += 1
@@ -1138,4 +1185,7 @@ def follow_entries(
         chain_errors=verifier.errors,
         chain_error_count=verifier.error_count,
         rotations=reader.rotations,
+        unreadable_count=verifier.unreadable_count,
+        unreadable_lines=verifier.unreadable_lines,
+        unterminated_line=reader.unterminated_line,
     )

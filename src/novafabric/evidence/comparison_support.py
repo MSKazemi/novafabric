@@ -258,7 +258,8 @@ def binding_problems(
 
     The replay capsule is required: its run id, ``capsule.yaml`` digest, mode, ``replay_of_run_id``
     and evidence digests are re-derived, and a seal that does not verify is refused. Mocked replay
-    capsules are sealed only on request, so an unsealed one is allowed; its evidence digests
+    capsules are sealed only on request, so an unsealed one is allowed, except while the NovaSeal
+    configuration cannot be used to look for a removed seal; its evidence digests
     already bind the files this comparison read. When *original_capsule* is given, the binding's
     original run id and ``capsule.yaml`` digest must be that capsule's; when it is not, they are
     checked only against the record's own ``run_id`` and ``capsule_hash``.
@@ -274,7 +275,8 @@ def binding_problems(
     except UnsupportedEquivalenceError as exc:
         return [str(exc)]
     problems = _evidence_problems(replay_capsule, replay)
-    seal = read_capsule_seal(replay_capsule)
+    # As for a replay that serves recordings: a seal that may have been removed is a problem.
+    seal = read_capsule_seal(replay_capsule, serving=True)
     if seal.state == "invalid":
         problems.append(f"the replay capsule's seal does not verify (reason: {seal.reason})")
     expected = {

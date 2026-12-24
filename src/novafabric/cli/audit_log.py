@@ -43,6 +43,28 @@ app = typer.Typer(
 err_console = Console(stderr=True)
 
 
+def _say_unreadable(count: int, first: list[int], left_out_of: str) -> None:
+    """Say how many lines were left out, and which; the dashboard log has no chain to break."""
+    if not count:
+        return
+    lines = ", ".join(map(str, first))
+    more = ", …" if count > len(first) else ""
+    err_console.print(
+        f"[yellow]![/yellow] {escape(count)} line(s) could not be read and "
+        f"are not in the {escape(left_out_of)}: line(s) {escape(lines)}{escape(more)}",
+        highlight=False,
+        soft_wrap=True,
+    )
+
+
+def _say_unreadable_now(lineno: int) -> None:
+    err_console.print(
+        f"[yellow]![/yellow] line {escape(lineno)} could not be read and is not in the stream",
+        highlight=False,
+        soft_wrap=True,
+    )
+
+
 def _parse_cli_ts(value: str, flag: str) -> datetime:
     try:
         ts = datetime.fromisoformat(value)
@@ -103,7 +125,8 @@ def export_cmd(
 
     For the chained source the whole chain is verified during the walk;
     verification failure exits 3 but the export is still written, so
-    pipelines can alert on the tamper evidence itself.
+    pipelines can alert on the tamper evidence itself. A line that cannot be
+    read is left out, and stderr gives the count and the line numbers.
 
     \b
     Examples:
@@ -149,6 +172,7 @@ def export_cmd(
         f"{'y' if result.entries_exported == 1 else 'ies'} "
         f"(source={source}, format={fmt})[/dim]"
     )
+    _say_unreadable(result.unreadable_count, result.unreadable_lines, "export")
 
     if result.chain_errors:
         for error in result.chain_errors:
@@ -258,6 +282,9 @@ def tail_cmd(
     hash is gone with the old file), so a restart is reported rather than
     passed off as an unbroken chain.
 
+    A line that cannot be read is left out, and stderr gives the count and the
+    line numbers; with --follow it also names each one when it is met.
+
     \b
     Examples:
       nova audit-log tail --follow | your-shipper
@@ -306,6 +333,8 @@ def tail_cmd(
                 from_start=from_start or not follow,
                 poll_interval=poll_interval,
                 stop=stop,
+                # A follower is usually killed, so it cannot wait for the summary.
+                on_unreadable=_say_unreadable_now if follow else None,
             )
         finally:
             if sink is not None:
@@ -328,6 +357,14 @@ def tail_cmd(
         f"(source={source}, format={fmt}"
         f"{f', {result.rotations} rotation(s)' if result.rotations else ''})[/dim]"
     )
+    _say_unreadable(result.unreadable_count, result.unreadable_lines, "stream")
+    if result.unterminated_line is not None:
+        err_console.print(
+            f"[yellow]![/yellow] line {escape(result.unterminated_line)} has no line ending yet "
+            "and is not in the stream",
+            highlight=False,
+            soft_wrap=True,
+        )
 
     if result.chain_errors:
         for error in result.chain_errors:

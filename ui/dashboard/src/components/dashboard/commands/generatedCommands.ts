@@ -1842,7 +1842,7 @@ const COMPACT: readonly CompactCommand[] = [
   ]],
   ["provenance verify", "infra", "Report ``active_manifest_ok`` / ``hard_binding_ok`` / ``cert_chain_ok`` per entry.", [
     ["--capsule", "Capsule directory.", {"required": true}],
-    ["--strict", "Exit 1 when any binding is not established. Off by default: this command reports, it does not gate.", {"type": "toggle"}],
+    ["--strict", "Exit 1 when any binding is not established or the capsule's seal does not verify or could not be checked. Off by default: this command reports, it does not gate.", {"type": "toggle"}],
     ["--json", "Emit the verdicts as JSON.", {"type": "toggle"}],
     ["--manifest", "Manifest that was bound with bind --manifest, named <sha256-hex>.c2pa.json. Repeatable. (repeatable — add more in your terminal)"],
   ]],
