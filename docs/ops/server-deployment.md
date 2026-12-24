@@ -857,12 +857,12 @@ to the `/v0/` API, capsules, assets, lineage, or evidence.
 |---|---|---|
 | `POST` | `/scim/v2/Users` | Provision a user (409 `uniqueness` on duplicate `userName`). |
 | `GET` | `/scim/v2/Users/{id}` | Read one user. |
-| `GET` | `/scim/v2/Users?filter=…` | List; `eq` filter on `userName`/`externalId`/`active`; `startIndex`/`count` pagination. |
+| `GET` | `/scim/v2/Users?filter=…` | List; `eq` filter on `userName`/`externalId`/`active`; `startIndex`/`count` paging, at most 200 per page. |
 | `PATCH` | `/scim/v2/Users/{id}` | Partial update — `active: false` **de-provisions** (Okta and Entra ID PATCH dialects accepted). |
 | `DELETE` | `/scim/v2/Users/{id}` | Hard delete (discouraged; prefer deactivate — it preserves the trail). Leaves a tombstone that keeps the `userName` blocked. |
 | `POST` | `/scim/v2/Groups` | Provision a group (group→role mapping applied via `nova server scim-map-group`). |
 | `GET` | `/scim/v2/Groups/{id}` | Read one group. |
-| `GET` | `/scim/v2/Groups?filter=…` | List groups. |
+| `GET` | `/scim/v2/Groups?filter=…` | List; `eq` filter on `displayName`/`externalId`; paged like Users. |
 | `PATCH` | `/scim/v2/Groups/{id}` | Partial update (membership add/remove). |
 | `PUT` | `/scim/v2/Groups/{id}` | Full-replace update. |
 | `DELETE` | `/scim/v2/Groups/{id}` | Delete a group. |

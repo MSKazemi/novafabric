@@ -518,7 +518,7 @@ def verify_cmd(
         if not_checked:
             console.print(
                 f"[yellow]No .seal/ directory found in {escape(str(capsule_dir))}[/yellow]\n"
-                f"Not checked: {not_checked}.",
+                f"Not checked: {safe(not_checked)}.",
                 soft_wrap=True,
             )
             raise typer.Exit(code=1)

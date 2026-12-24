@@ -64,7 +64,7 @@ async def create_org(
     * the filesystem store: a second organization needs
       ``i_accept_shared_capsule_store`` (409 ``shared_capsule_store_not_acknowledged``).
     """
-    if workspace_store.list_orgs(db_path=db_path):
+    if workspace_store.list_orgs(db_path=db_path, limit=1):
         if config.capsule_store.backend != "filesystem":
             raise UnsupportedWithObjectStoreError(
                 "an organization already exists, and an object-store capsule store serves "

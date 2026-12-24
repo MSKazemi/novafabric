@@ -267,5 +267,4 @@ src/novafabric/cli/verify.py:_verify_evidence_bundle:19
 src/novafabric/cli/verify.py:_verify_export_manifest_cli:3
 src/novafabric/cli/verify.py:_verify_redaction_seal:1
 src/novafabric/cli/verify.py:_verify_sigstore:3
-src/novafabric/cli/verify.py:verify_cmd:1
 src/novafabric/cli/verify_envelope.py:verify_envelope_cmd:1

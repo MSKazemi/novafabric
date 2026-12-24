@@ -1250,8 +1250,8 @@ async def submit_score(
     from pydantic import ValidationError as _PydanticValidationError
 
     from novafabric.eval.score_config import ScoreConfigViolation
+    from novafabric.eval.score_store import stored_score_files
     from novafabric.eval.score_submission import (
-        EVIDENCE_GLOBS,
         RETRY_AFTER_S,
         CapsuleNotFoundError,
         CapsuleSealBrokenError,
@@ -1262,6 +1262,7 @@ async def submit_score(
         SubjectNotFoundError,
         SubmissionInvalidError,
         SupersedesNotFoundError,
+        evidence_files,
         submit_request,
     )
     from novafabric.serve import audit
@@ -1288,12 +1289,10 @@ async def submit_score(
         raise BadRequestError(f"malformed score submission: {exc}")
 
     try:
-        # Each top-level evidence file is read whole for the digests it records.
-        await run_in_threadpool(
-            lambda: hold_files(
-                cdir, sorted({p.name for g in EVIDENCE_GLOBS for p in cdir.glob(g)})
-            )
-        )
+        # Each is read whole: the evidence files for the digests they record, and the
+        # scores of a sealed capsule, which are kept outside it.
+        await run_in_threadpool(lambda: hold_files(cdir, evidence_files(cdir)))
+        await run_in_threadpool(lambda: hold_files(*stored_score_files(cdir)))
     except PayloadTooLargeError as exc:
         _audit("error", str(exc))
         raise

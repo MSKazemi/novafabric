@@ -464,6 +464,10 @@ _SCAN_TARGETS = [
 # ``iter_artifact_targets``) -- and the content index bounds its corpus by it.
 SCAN_TARGETS: list[tuple[str, str]] = _SCAN_TARGETS
 
+#: What a scan loads whole at any size, for a caller with a read limit. Any other file
+#: over :data:`MAX_ARTIFACT_SCAN_BYTES` is read in windows.
+STREAMS_READ_WHOLE = [name for name, _kind in _SCAN_TARGETS]
+
 # ADR-0009 "Scanning targets": every byte written to the capsule is scanned, not
 # only the structured streams above. These are the remaining files the ADR names.
 # Kept separate from SCAN_TARGETS because that list is the content-index corpus

@@ -32,6 +32,7 @@ from novafabric.eval.score_store import (
     append_capsule_score,
     capsule_scores,
     score_store,
+    stored_score_files,
 )
 from novafabric.eval.scores import (
     SCORES_FILENAME,
@@ -125,6 +126,12 @@ def test_a_cached_query_sees_a_score_stored_later(tmp_path: Path) -> None:
     append_score(_log_of(tmp_path, capsule), _score(False))  # an append to it
     assert sorted(cached()) == [0.0, 1.0]
     assert sorted(cached()) == [0.0, 1.0]  # and from the refreshed row
+
+
+def test_the_files_of_a_capsules_stored_scores_are_named(tmp_path: Path) -> None:
+    capsule = _stored(tmp_path, _score())
+    home, names = stored_score_files(capsule)
+    assert [home / name for name in names] == [_log_of(tmp_path, capsule)]
 
 
 def test_another_seal_of_the_same_run_id_has_its_own_scores(tmp_path: Path) -> None:

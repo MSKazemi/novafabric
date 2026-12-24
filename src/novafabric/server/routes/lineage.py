@@ -282,13 +282,14 @@ async def replay_chain(
     from novafabric.lineage._store import LineageStore
 
     store = LineageStore(db_path=db_path)
-    results = store.replay_chain(run_id)
-    nodes = _to_nodes(results)
+    results = store.replay_chain(run_id, limit=MAX_LIST_ROWS + 1)
+    more = len(results) > MAX_LIST_ROWS
+    nodes = _to_nodes(results[:MAX_LIST_ROWS])
     return {
         "run_id": run_id,
         "known": _known(store, run_id, "run", nodes, _auth, db_path),
         "chain": nodes,
-        "truncated": store.replay_chain_cut(run_id),
+        "truncated": more or store.replay_chain_cut(run_id, limit=MAX_LIST_ROWS + 1),
     }
 
 

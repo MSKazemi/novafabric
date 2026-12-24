@@ -46,7 +46,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Groups */
+        /**
+         * List Groups
+         * @description One page of groups, by displayName.
+         *
+         *     A page may hold fewer than ``count`` groups (:data:`MAX_PAGE_MEMBERS`): the next
+         *     one starts at ``startIndex`` + ``itemsPerPage``.
+         */
         get: operations["list_groups_scim_v2_Groups_get"];
         put?: never;
         /** Create Group */
@@ -1243,6 +1249,8 @@ export interface paths {
         /**
          * Get Workspace
          * @description Fetch one workspace with its memberships (admin only).
+         *
+         *     At most 10,000 memberships; ``memberships_truncated`` says some are left out.
          */
         get: operations["get_workspace_v0_workspaces__ws_id__get"];
         put?: never;
@@ -1834,6 +1842,11 @@ export interface components {
             depth: number;
             /** Kind */
             kind: string | null;
+            /**
+             * Known
+             * @description Whether the graph holds what was asked for: false when it does not, null for a caller limited to a workspace when the answer is empty.
+             */
+            known: boolean | null;
             /** Nodes */
             nodes: components["schemas"]["LineageNode"][];
             /**
@@ -2019,6 +2032,11 @@ export interface components {
         ReplayChainResponse: {
             /** Chain */
             chain: components["schemas"]["LineageNode"][];
+            /**
+             * Known
+             * @description Whether the graph holds what was asked for: false when it does not, null for a caller limited to a workspace when the answer is empty.
+             */
+            known: boolean | null;
             /** Run Id */
             run_id: string;
             /** Truncated */
@@ -2498,6 +2516,11 @@ export interface components {
         WorkspaceResponse: {
             /** Memberships */
             memberships: components["schemas"]["Membership"][];
+            /**
+             * Memberships Truncated
+             * @description True when there are more rows than the 10,000 this route returns.
+             */
+            memberships_truncated: boolean;
             workspace: components["schemas"]["Workspace"];
         };
         /** WorkspaceUsage */

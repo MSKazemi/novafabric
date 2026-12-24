@@ -613,7 +613,8 @@ paged with an old offset cursor.
 `POST /v0/capsules/{run_id}/scores` and `GET /v0/runs/suggest-register` load capsule files whole, so
 they answer **413** `capsule_file_too_large` for a run over the
 [limits of a shared `nova serve`](#long-runs-paging-and-the-comparison-limits), and nothing is written.
-The message names the environment variable to raise (`NOVA_SERVE_MAX_DIFF_BYTES`, for example);
+A score submission also counts the stored scores of a sealed capsule, which are kept outside it. The
+message names the environment variable to raise (`NOVA_SERVE_MAX_DIFF_BYTES`, for example);
 `nova server` has no option for them. The `nova` command line has no such limit.
 
 **Unknown lineage refs** *(works today)*. `GET /v0/lineage/provenance` and `/blast-radius` take a
@@ -625,9 +626,17 @@ workspace-bound API key, or a user whose role is only a membership): lineage rec
 
 **Rows left out** *(works today)*. `GET /v0/lineage/blast-radius` and `/provenance` return at most
 10,000 nodes: over that `nodes_truncated` and `truncated` are true (`truncated` alone means the depth
-limit). The lists of organizations, workspaces, service accounts, roles, API keys and webhooks return
+limit). `GET /v0/lineage/replay-chain` returns at most 10,000 rows, then `truncated` is true. The lists
+of organizations, workspaces, service accounts, roles, API keys and webhooks return
 at most 10,000 rows and say so in `truncated`; `total`, where present, counts the rows returned.
-`GET /scim/v2/Groups` is not bounded.
+`GET /v0/workspaces/{ws_id}` returns at most 10,000 `memberships` and says so in
+`memberships_truncated`.
+
+**SCIM lists** *(works today)*. `GET /scim/v2/Users` and `/scim/v2/Groups` are paged with `startIndex`
+(from 1) and `count` (RFC 7644, section 3.4.2.4). One answer holds at most 200 resources, also when
+`count` is larger or absent; `totalResults` is the whole number, and `count=0` returns only that. A
+page of groups also ends early when its groups have over 100,000 members together, so ask for the next
+page from `startIndex` + `itemsPerPage`. One group is always returned with all its members.
 
 ## Writes into a sealed capsule (works today)
 
@@ -847,16 +856,28 @@ one is answered **413**, naming the file and the limit, and no report is built f
 - `GET /api/compliance/annex-iv`, `GET /api/compliance/nis2`, `GET /api/governance/classify`
 - `POST /api/compliance/export/{ropa,nist-rmf,hipaa-proof}`
 - `POST /api/compliance/examiner/{bagit,pccp}`; `pccp` holds the baseline run too. `iso42001` reads
-  every run's `capsule.yaml` and leaves out one over the manifest limit, named in `omitted_capsules`
+  every run's `capsule.yaml` and leaves out one over the manifest limit, named in `omitted_capsules`;
+  it keeps the run id and asset name of each run in the period, and answers 413 when those are over
+  the byte limit together
 - `GET /api/runs/suggest-register` (`capsule.yaml`, `model-calls.jsonl` and `tool-calls.jsonl` of each
   recent run; the answer names the run), `POST /api/evidence/{run_id}/bind`
-- `POST /api/runs/{run_id}/redact` (`capsule.yaml` and the earlier `redaction-proof.json`). The scan
-  itself reads each file of the run, whatever its size
+- `POST /api/runs/{run_id}/redact` (`capsule.yaml`, the `.jsonl` record streams it scans and the
+  earlier `redaction-proof.json`). Any other file is scanned at most 64 MiB at a time
+- `POST /api/runs/{run_id}/scores` (the top-level `.jsonl`, `.json`, `.yaml` and `.lock` files, and
+  the stored scores of a sealed capsule)
+- `POST /api/runs/{run_id}/validate-distributed` (the parent's `capsule.json`)
+- `POST /api/kg/ingest` (`capsule.yaml` and the event files). `POST /api/kg/ingest-all` counts a run
+  over a limit in `failed` and ingests the others
 
 Two routes answer and say what they left out: `POST /api/topology/seed` names in `errors` a run whose
 `capsule.yaml` is over the manifest limit (its status is then unknown), and
 `POST /api/runs/{run_id}/replay/dry-run` gives `dry_run_report_omitted` in place of a report text over
 the byte limit, or of one that is not UTF-8. The `nova` command line has no such limit.
+
+**Lineage graph routes** *(works today)*. `GET /api/lineage/provenance/{ref}` and `/blast-radius/{ref}`
+return at most 10,000 nodes: over that `nodes_truncated` and `truncated` are true (`truncated` alone
+means the depth limit). `/api/lineage/replay-chain/{run_id}` and `GET /api/admin/roles` return at most
+10,000 rows and say so in `truncated`.
 
 **Lineage routes** *(works today)*. `POST /api/kg/{detect,attack-path,blast-radius}` and
 `GET /api/lineage/{run_id}/emit-openlineage` load one run's `lineage.jsonl` whole. On a shared

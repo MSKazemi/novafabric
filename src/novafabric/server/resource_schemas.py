@@ -253,6 +253,7 @@ class WorkspaceCreated(BaseModel):
 class WorkspaceResponse(BaseModel):
     workspace: Workspace
     memberships: list[Membership]
+    memberships_truncated: bool = Field(description=_TRUNCATED)
 
 
 class WorkspaceListResponse(BaseModel):
@@ -343,6 +344,10 @@ class LineageWalkResponse(BaseModel):
     ref: str
     kind: str | None
     depth: int
+    known: bool | None = Field(
+        description="Whether the graph holds what was asked for: false when it does not, null "
+        "for a caller limited to a workspace when the answer is empty."
+    )
     nodes: list[LineageNode]
     truncated: bool = Field(description="More nodes exist past the depth or the row limit.")
     nodes_truncated: bool = Field(
@@ -352,6 +357,10 @@ class LineageWalkResponse(BaseModel):
 
 class ReplayChainResponse(BaseModel):
     run_id: str
+    known: bool | None = Field(
+        description="Whether the graph holds what was asked for: false when it does not, null "
+        "for a caller limited to a workspace when the answer is empty."
+    )
     chain: list[LineageNode]
     truncated: bool
 

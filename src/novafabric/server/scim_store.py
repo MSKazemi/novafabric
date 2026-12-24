@@ -99,6 +99,8 @@ CREATE TABLE IF NOT EXISTS scim_user_tombstones (
 
 #: The only attributes persisted for a filter query (least-surface subset).
 FILTERABLE_ATTRIBUTES = ("userName", "externalId", "active")
+#: The same for a group.
+GROUP_FILTERABLE_ATTRIBUTES = ("displayName", "externalId")
 
 
 class DuplicateUserNameError(Exception):
@@ -504,19 +506,47 @@ def get_group(group_id: str, *, db_path: Path | None = None) -> ScimGroup | None
     )
 
 
-def list_groups(*, db_path: Path | None = None) -> list[ScimGroup]:
+def list_groups(
+    *,
+    where: tuple[str, str | bool] | None = None,
+    start_index: int = 1,
+    count: int | None = None,
+    max_members: int | None = None,
+    db_path: Path | None = None,
+) -> tuple[int, list[ScimGroup]]:
+    """``(total_results, page)`` of the groups, by displayName; :func:`list_users` for groups.
+
+    *where* is an ``eq`` filter on one of GROUP_FILTERABLE_ATTRIBUTES (caller-validated).
+    The page ends before the group that takes it over *max_members*, never before its first.
+    """
+    clause = ""
+    params: list[Any] = []
+    if where is not None:
+        column = {"displayName": "display_name", "externalId": "external_id"}[where[0]]
+        clause = f" WHERE {column} = ?"
+        params.append(where[1])
     conn = _get_conn(db_path)
     try:
+        total = conn.execute(
+            f"SELECT COUNT(*) AS c FROM scim_groups{clause}", params  # noqa: S608
+        ).fetchone()["c"]
         rows = conn.execute(
-            "SELECT * FROM scim_groups ORDER BY display_name"
+            f"SELECT *, (SELECT COUNT(*) FROM scim_group_members m"  # noqa: S608
+            f" WHERE m.group_id = scim_groups.id) AS size FROM scim_groups{clause}"
+            " ORDER BY display_name, id LIMIT ? OFFSET ?",
+            [*params, -1 if count is None else max(count, 0), max(start_index - 1, 0)],
         ).fetchall()
-        return [
-            ScimGroup(
+        page: list[ScimGroup] = []
+        members = 0
+        for r in rows:
+            members += r["size"]
+            if page and max_members is not None and members > max_members:
+                break
+            page.append(ScimGroup(
                 r["id"], r["display_name"], r["external_id"],
                 _group_member_ids(conn, r["id"]), r["created"], r["last_modified"],
-            )
-            for r in rows
-        ]
+            ))
+        return total, page
     finally:
         conn.close()
 

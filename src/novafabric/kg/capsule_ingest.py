@@ -83,6 +83,11 @@ def capsule_event_files(capsule_dir: Path) -> list[str]:
     return [FALLBACK_EVENT_FILE] if fallback.is_symlink() or fallback.exists() else []
 
 
+def files_read_whole(capsule_dir: Path) -> list[str]:
+    """What an ingest of *capsule_dir* loads whole, for a caller with a read limit."""
+    return ["capsule.yaml", *capsule_event_files(capsule_dir)]
+
+
 def _manifest(capsule_dir: Path) -> object:
     """The parsed ``capsule.yaml``; None when it is missing or cannot be read."""
     try:
