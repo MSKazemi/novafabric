@@ -311,6 +311,26 @@ def test_a_resigned_index_that_misstates_a_run_is_reported(tmp_path: Path, chang
     )
 
 
+@pytest.mark.parametrize(
+    "recorded", [{"started_at": "2020\nVALID  'run-b'\x1b[2J"}, "not a mapping"]
+)
+def test_fields_no_capsule_was_compared_with_are_not_shown(tmp_path: Path, recorded: Any) -> None:
+    key, pub = _key(tmp_path)
+    bundle, run_id = _bundle(tmp_path, key, "a.zip")
+    built = _index(tmp_path, key, [run_id], "--select", run_id, "--bundle", str(bundle))
+    assert built.exit_code == 0, built.output
+    statement = _statement(tmp_path / "index.json")
+    statement["predicate"]["samples"][0]["recorded"] = recorded
+    (tmp_path / "index.json").write_text(json.dumps(dsse_sign(statement, LocalSigner(key))))
+    bundle.unlink()
+
+    result = _verify(pub)
+
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit)
+    assert "MISSING" in result.output and "NOT PASSED" in result.output
+    assert "2020" not in result.output and "run-b" not in result.output
+
+
 def test_the_index_holds_no_content_of_the_run(tmp_path: Path) -> None:
     key, _ = _key(tmp_path)
     run = CaptureOrchestrator(base_dir=tmp_path / "runs").run(

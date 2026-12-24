@@ -197,3 +197,20 @@ def test_a_fifo_at_the_lock_name_does_not_hang_a_reader(tmp_path: Path) -> None:
     (tmp_path / RUN).mkdir()
     os.mkfifo(_run_lock.lock_path(tmp_path, RUN))
     assert unfinished_call(tmp_path / RUN) is None
+
+
+def test_a_fifo_at_the_lock_name_does_not_hang_recovery(tmp_path: Path) -> None:
+    capsule = tmp_path / RUN
+    capsule.mkdir()
+    (capsule / "model-calls.jsonl").write_text("{}\n")
+    lock = _run_lock.lock_path(tmp_path, RUN)
+    os.mkfifo(lock)
+    # A process of its own: where the probe waits for a writer, only a kill ends it.
+    probe = "import sys; from pathlib import Path; from novafabric.capture import _run_lock;"
+    done = subprocess.run(
+        [sys.executable, "-c", probe + "print(_run_lock.is_held(Path(sys.argv[1])))", str(lock)],
+        capture_output=True, text=True, timeout=60,
+    )
+    # Not a lock that nova wrote, so the run is not known to be dead and is left alone.
+    assert done.stdout.strip() == "True", done.stderr
+    assert [o.status for o in recover.recover_capsules(tmp_path)] == ["running"]

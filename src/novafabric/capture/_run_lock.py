@@ -38,6 +38,7 @@ import logging
 import os
 import re
 import socket
+import stat
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -293,10 +294,13 @@ def is_held(path: Path) -> bool:
     if fcntl is None:
         return True  # cannot tell: treat as alive, never rewrite
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        # O_NONBLOCK: a FIFO planted at the name must not hang the probe.
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return False
     try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return True  # not a lock file of ours: cannot tell, never rewrite
         try:
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
