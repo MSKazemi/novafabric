@@ -155,6 +155,17 @@ for (const width of [390, 640] as const) {
       expect(dur.x + dur.width).toBeLessThanOrEqual(width);
     });
 
+    test('Run files: the list of runs to compare with is not cut off', async ({ page }) => {
+      await mockApi(page, { ...VIEW_ROUTES, ...WIDE_VIEW_ROUTES, ...capsuleRoutes('run-001') });
+      await gotoDashboard(page, 'tab=runs&run=run-001');
+      const open = page.getByRole('button', { name: 'Compare against…' });
+      await open.click();
+      const card = await boxOf(page.locator('section').filter({ has: open }).last());
+      const field = await boxOf(page.getByRole('searchbox', { name: 'Filter runs to compare against' }));
+      expect(field.x).toBeGreaterThanOrEqual(card.x);
+      expect(field.x + field.width).toBeLessThanOrEqual(card.x + card.width);
+    });
+
     // A screen-reader-only label in a table is positioned against the page unless its scroll
     // box is positioned, and then widens the page.
     test('the views with data do not scroll sideways', async ({ page }) => {
