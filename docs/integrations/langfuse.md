@@ -16,11 +16,17 @@ by NovaFabric can also be seen in Langfuse. Nothing is sent unless you call it: 
 setting or environment variable that turns it on.
 
 ```python
+import base64
 import os
 
 from novafabric.interop.otlp_export import build_trace_request, export_capsule
 
 capsule = "path/to/capsule"
+sign_in = f"{os.environ['LANGFUSE_PROJECT_ID']}:{os.environ['LANGFUSE_SECRET_KEY']}"
+headers = {
+    "Authorization": "Basic " + base64.b64encode(sign_in.encode()).decode(),
+    "x-langfuse-ingestion-version": "4",
+}
 
 # Look at exactly what would be sent. No network.
 request = build_trace_request(capsule)
@@ -28,36 +34,21 @@ request = build_trace_request(capsule)
 result = export_capsule(
     capsule,
     "https://cloud.langfuse.com/api/public/otel/v1/traces",  # the full URL; nothing is appended
-    headers={
-        "Authorization": f"Bearer {os.environ['LANGFUSE_SECRET_KEY']}",
-        "langfuse-project-id": os.environ["LANGFUSE_PROJECT_ID"],
-        "x-langfuse-ingestion-version": "4",
-    },
+    headers=headers,
 )
 print(result.status, result.spans_sent)
 ```
 
-The endpoint and headers above follow Langfuse's
+The endpoint and the version header follow Langfuse's
 [OpenTelemetry guide](https://langfuse.com/integrations/native/opentelemetry) as read on
 2026-12-22. Check it for your region and version. The exporter adds no authentication of its own;
 it sends the headers you pass.
 
-**The key decides the project.** Beside a key that belongs to one project, Langfuse 4.104.0 ignores
-`langfuse-project-id` (read in its source code): with the wrong key, the export is accepted into the
-other project. To have Langfuse refuse a key of another project with 403, send the project id as the
-user name of HTTP basic authentication instead of the first two headers; the exporter reports
-`rejected` and does not retry. The [live check](../../integrations/langfuse/README.md) passed for
-this on 2026-12-24, on a self-hosted Langfuse 4.104.0.
-
-```python
-import base64
-
-pair = f"{os.environ['LANGFUSE_PROJECT_ID']}:{os.environ['LANGFUSE_SECRET_KEY']}"
-headers = {
-    "Authorization": "Basic " + base64.b64encode(pair.encode()).decode(),
-    "x-langfuse-ingestion-version": "4",
-}
-```
+**The key decides the project.** With the project id as the user name, as above, Langfuse answers 403
+to a key of another project; the exporter reports `rejected` and does not retry. Do not send the key as
+`Bearer` with a `langfuse-project-id` header instead: Langfuse 4.104.0 ignores that header beside a
+project's key, so with the wrong key it accepts the export into the other project. The
+[live check](../../integrations/langfuse/README.md) tested both on 2026-12-24.
 
 The HTTP library writes the full endpoint URL to its log at level `INFO`. The receipt leaves the path
 out; if yours holds something private, raise the level of the `httpx` logger.
@@ -117,6 +108,12 @@ One trace: a root `invoke_agent` span, one span per recorded model call and one 
 Sent: provider, operation, model names, agent name, run id, tool names, token counts, finish
 reasons, severity, recorded outcome, start and end times, span ids, and the NovaFabric version,
 mapping version and convention maturity labels.
+
+A capsule that NovaFabric did not capture itself says so on every span, in
+`novafabric.capture_mode`: `otel-import` for one made from imported spans, `manual` for one put
+together by hand or from a report. Those spans repeat what another tool claimed; NovaFabric did not see the
+calls. A span without the attribute is from a capsule NovaFabric captured, from one that names no
+mode, or from an older NovaFabric version that did not mark imports. This was checked on the request, not on a running Langfuse.
 
 Not sent, at every capture level: prompts, responses, tool arguments, tool results, error text,
 files, environment or seal material. Names are passed through the secret rules and cut to 256
@@ -238,9 +235,8 @@ next one with `&cursor=` and the `meta.cursor` of this one, and import each file
 same trace id in both, and score ids are unique within one project only. With
 `project_id="..."`, `read_langfuse_scores` does not map a record of another project
 (`other_project`) or one that names none (`project_not_stated`). Without it, a file that names more
-than one project is refused, and `result.project_id` is the project the file names. The project is
-not kept in the score log: if you import the files of two projects into one capsule in turn, a score
-id they share is `already_imported` or a `conflict`.
+than one project is refused, and `result.project_id` is the project the file names. The score log does
+not name the project, but a score id that two projects share is imported as two scores.
 
 A Langfuse score does not say which NovaFabric span or capsule it is about, or which evaluator
 and eval card produced it. You supply those; nothing is guessed:
@@ -319,4 +315,10 @@ apart by subject.
 Every imported score has the grade `imported_unverified`. A record is a statement taken from your
 file and your bindings, not evidence that the evaluation ran or was correct. The grade is in the
 result only; in the score log, `external_ref` shows where a score came from.
+
+An imported annotation is not a recorded human review. The
+[promotion dossier](../cli-reference.md#nova-seal-verify-capsule-id---offline) shows it with
+`"imported": true`, and keeps human review under `not_assessed` unless a review was also recorded
+here. `nova eval inter-rater`, `nova eval suite-chain verify` and `nova eval score list` name
+imported scores too.
 

@@ -18,6 +18,7 @@ import tarfile
 from pathlib import Path
 from typing import Optional
 
+from novafabric._decode_error import without_document
 from novafabric.backup.models import (
     RestoreResult,
     RestoreStepResult,
@@ -214,7 +215,7 @@ def _read_listing(set_path: Path) -> ObjectStoreListing:
         raise RestoreError(
             f"{OBJECT_STORE_MANIFEST_NAME} is not a valid object-store listing: "
             f"{type(exc).__name__}: {exc}"
-        ) from exc
+        ) from without_document(exc)
 
 
 def _live_fingerprint(

@@ -112,7 +112,8 @@ Some routes take a server-side filesystem path in the request body. Each one is
 confined by `serve/paths.py:confine` to an allowlist of roots. The path is
 resolved (`~` expanded, every symlink followed) before the check, and any `..`
 segment is refused outright. A path outside the roots gets **403**. An empty
-path, a NUL byte, or a path that cannot be resolved gets **400**.
+path, a NUL byte, or a path that cannot be resolved gets **400**. So does a
+folder where the route writes a file (every write field but capsule-migrate `output`).
 
 | Kind | Roots | Fields |
 |---|---|---|

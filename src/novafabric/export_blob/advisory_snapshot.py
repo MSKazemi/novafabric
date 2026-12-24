@@ -25,6 +25,8 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from novafabric._decode_error import without_document
+
 SCHEMA = "novafabric-advisory-snapshot/0.1"
 #: Any 0.x snapshot loads: minor versions only add optional fields.
 SCHEMA_FAMILY = "novafabric-advisory-snapshot/0."
@@ -172,7 +174,7 @@ def load_snapshot(path: Path) -> AdvisorySnapshot:
         # JSONDecodeError and UnicodeDecodeError are ValueErrors, and so is an
         # integer literal past Python's digit limit, which json.loads raises as a
         # plain ValueError.
-        raise AdvisorySnapshotError(f"{path} is not valid JSON: {exc}") from exc
+        raise AdvisorySnapshotError(f"{path} is not valid JSON: {exc}") from without_document(exc)
     except RecursionError as exc:
         raise AdvisorySnapshotError(f"{path} is nested too deeply to read as JSON") from exc
     if not isinstance(doc, dict):

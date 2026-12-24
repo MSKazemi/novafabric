@@ -88,6 +88,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, FailFast, Field, ValidationError, field_validator
 
+from novafabric._decode_error import without_document
 from novafabric._token_env import read_token_env
 from novafabric.evidence_fabric._event_fields import invalid_fields
 from novafabric.evidence_fabric._ingest_tenant import deployment_tenant
@@ -212,7 +213,7 @@ def _parse_ingestion_body(raw: bytes, content_type: str | None) -> CapsuleIngest
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="There was an error parsing the body",
-        ) from exc
+        ) from without_document(exc)
     try:
         return CapsuleIngestionRequest.model_validate(data)
     except ValidationError as exc:

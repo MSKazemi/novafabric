@@ -653,6 +653,11 @@ own copy); signing keys unless `--include-keys`; and legal holds kept in the leg
 `$NOVAFABRIC_HOME/registries/`). `config.yaml` travels only as the secret-redacted
 `config.redacted.yaml`, which restore does not rename back.
 
+**Backups of v0.122.0 and earlier hold no `registries/`** and do not say so: no legal hold, WORM
+lock or retention policy is in them. `nova restore` prints a warning on stderr for such a set and goes
+on. A capsule on hold in the old home is then on hold only if the target home's `registries/` has
+that hold. Copy `registries/` and `sessions/` from the old home before you delete anything.
+
 **Also not in a set, and named only when present (works today):** `sessions/`,
 `evidence/` (other than the erasure receipts), `replays/`, `dashboards/`,
 `exports/`, `policy/`, `legal_hold/`, `compliance/`, `object_store/`, `otlp-logs/`,

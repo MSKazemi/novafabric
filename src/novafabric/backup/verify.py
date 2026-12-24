@@ -29,6 +29,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from pydantic import ValidationError
 
+from novafabric._decode_error import without_document
 from novafabric.backup.create import MANIFEST_DSSE_NAME, MANIFEST_NAME, is_denied
 from novafabric.backup.models import BackupManifest, MemberCheck, VerifyResult
 from novafabric.trust.novaseal.envelope import EnvelopeError, verify_envelope
@@ -267,7 +268,7 @@ def _read_manifest(tar: tarfile.TarFile, path: Path) -> BackupManifest:
         # for bytes that are not UTF-8; deeply nested arrays raise RecursionError.
         raise BackupVerifyError(
             f"{MANIFEST_NAME} is not valid UTF-8 JSON: {type(exc).__name__}: {exc}"
-        ) from exc
+        ) from without_document(exc)
     try:
         # Closed schema: BackupManifest forbids unknown keys, per the spec.
         return BackupManifest.model_validate(data)

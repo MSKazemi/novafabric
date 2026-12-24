@@ -40,6 +40,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
 )
 from novafabric._capsule_manifest import _MAX_MANIFEST_BYTES as MAX_MANIFEST_BYTES
+from novafabric._decode_error import without_document
 from novafabric._paths import dashboard_audit_path
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, is_reserved_store_name
 
@@ -561,7 +562,9 @@ def _unpack_and_publish(
     ) as exc:
         # Raised while opening the archive or a member: a newer ZIP version, an
         # unknown compression method, a name or data that cannot be decoded.
-        raise BadRequestError("Uploaded file is not a readable ZIP archive.") from exc
+        raise BadRequestError(
+            "Uploaded file is not a readable ZIP archive."
+        ) from without_document(exc)
     finally:
         # Step 7 — cleanup invariant: spool + temp dir go away on every exit
         # path; a crashed request never leaves a partial capsule_dir/<run_id>.

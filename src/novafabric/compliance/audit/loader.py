@@ -23,6 +23,7 @@ import yaml
 from pydantic import ValidationError
 
 from novafabric import _bounded_yaml
+from novafabric._decode_error import without_document
 
 from .engine import KNOWN_EVIDENCE_TYPES
 from .models import Control, ControlProfile, EvidenceRequirement
@@ -143,7 +144,7 @@ def _parse_profile_yaml(path: Path) -> ControlProfile:
         # levels deep exhausts the stack. Name the file instead of a traceback.
         raise ProfileValidationError(path, "not valid YAML (nested too deeply)") from exc
     except (OSError, UnicodeDecodeError) as exc:
-        raise ProfileValidationError(path, f"cannot be read ({exc})") from exc
+        raise ProfileValidationError(path, f"cannot be read ({exc})") from without_document(exc)
     try:
         return _build_profile(data)
     except ValidationError as exc:

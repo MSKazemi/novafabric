@@ -7,6 +7,7 @@ Unit tests run without Postgres. Integration + benchmark tests require:
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
@@ -246,7 +247,7 @@ class TestPostgresMerkleLogIntegration:
 
 
 # ---------------------------------------------------------------------------
-# Integration benchmark: 1M entries — regression guard on the documented O(N)
+# Integration benchmark: 1M entries — regression guard on the documented O(N log N)
 # cost of verify_consistency() (the 200 ms target is withdrawn, ADR-0268)
 # ---------------------------------------------------------------------------
 
@@ -356,7 +357,10 @@ class TestPostgresMerkleLogBenchmark:
         conn.close()
         yield
 
-    def test_verify_consistency_1m_entries_regression_baseline(self):
+    @pytest.mark.parametrize("root_version", [1, 2])
+    def test_verify_consistency_1m_entries_regression_baseline(
+        self, root_version, monkeypatch, capsys
+    ):
         """Regression guard on `verify_consistency()` cost at 1M log entries.
 
         **This is not the Scale-S4 acceptance criterion, and deliberately no
@@ -380,74 +384,92 @@ class TestPostgresMerkleLogBenchmark:
         keeps the full root recompute as the guarantee and withdraws the target.
         Reaching it would mean verifying sampled inclusion proofs against a
         signed tree head instead — a weaker guarantee, rejected for now. The
-        expectation pinned here is the documented linear cost, bounded by the
-        ceiling below; neither the ceiling nor the algorithm should be changed
-        to chase the old number.
+        expectation pinned here is the documented cost, bounded by the ceiling
+        below; neither the ceiling nor the algorithm should be changed to chase
+        the old number.
+
+        The log holds a head for every size, as `append` writes it. One call is
+        timed as two values:
+
+        - **newest root**: everything but the pass below, that is the sampled
+          entries, reading the leaves and recomputing the newest root. The 5 s
+          ceiling has always been for this work, and applies to it alone.
+        - **every head**: reading the stored heads and comparing the one of
+          every earlier size, O(N log N). Measured on 2026-12-24 (32-CPU VM,
+          Postgres 16): at most 7.94 s for v1 and 4.60 s for v2. Its own ceiling
+          is about 2.5 times that, as a GitHub-hosted runner is slower.
         """
-        from novafabric.trust.novaseal.merkle import PostgresMerkleLog
+        from novafabric.trust.novaseal.merkle import PostgresMerkleLog, _leaf_hash, _prefix_roots
 
-        log = PostgresMerkleLog(PG_DSN)
+        log = PostgresMerkleLog(PG_DSN, root_version=root_version)
+        assert log.root_version == root_version  # recorded while the log is empty
 
-        # Bulk-insert 1M entries using execute_many for speed
-        log._ensure_connected()
         TOTAL = 1_000_000
-        import json
+        entries = [json.dumps({"i": i}, separators=(",", ":")) for i in range(TOTAL)]
+        leaf_hashes = [_leaf_hash(entry.encode()) for entry in entries]
+        with log._conn.transaction(), log._conn.cursor() as cur:
+            with cur.copy(
+                "COPY nova_seal_leaves (leaf_index, leaf_hash, entry_json) FROM STDIN"
+            ) as copy:
+                for row in zip(range(TOTAL), leaf_hashes, entries, strict=True):
+                    copy.write_row(row)
+            with cur.copy(
+                "COPY nova_seal_tree_heads (tree_size, root_hash, root_version) FROM STDIN"
+            ) as copy:
+                for size, root in enumerate(_prefix_roots(leaf_hashes, root_version), start=1):
+                    copy.write_row((size, root, root_version))
 
-        with log._conn.transaction():
-            # Pre-generate batch
-            rows = [
-                (
-                    i,
-                    __import__("hashlib").sha256(
-                        b"\x00" + json.dumps({"i": i}, sort_keys=True, separators=(",", ":")).encode()
-                    ).hexdigest(),
-                    json.dumps({"i": i}, sort_keys=True, separators=(",", ":")),
-                )
-                for i in range(TOTAL)
-            ]
-            # Insert root for total size
-            leaf_hashes = [r[1] for r in rows]
-            root = _compute_root_for_benchmark(leaf_hashes)
-            with log._conn.cursor() as cur:
-                # copy_rows is psycopg3 fast path
-                cur.executemany(
-                    "INSERT INTO nova_seal_leaves (leaf_index, leaf_hash, entry_json) VALUES (%s, %s, %s)",
-                    rows,
-                )
-                cur.execute(
-                    "INSERT INTO nova_seal_tree_heads (tree_size, root_hash) VALUES (%s, %s)",
-                    (TOTAL, root),
-                )
+        every_head = []
+        compare_every_head = PostgresMerkleLog._every_head_errors
+
+        def timed(*args):
+            t0 = time.perf_counter()
+            errors = compare_every_head(*args)
+            every_head.append(time.perf_counter() - t0)
+            return errors
+
+        monkeypatch.setattr(PostgresMerkleLog, "_every_head_errors", timed)
 
         # Worst of N runs, reported as exactly that. The ceiling is a regression
-        # bound with headroom over the ~1.9 s this measures on a GitHub-hosted
-        # runner — it is NOT an acceptance target, and tightening it toward
-        # 200 ms is a code change, not a number change.
+        # bound on the newest-root work only (~1.9 s on a GitHub-hosted runner).
+        # It is NOT an acceptance target, and tightening it toward 200 ms is a
+        # code change, not a number change.
         ROUNDS = 5
         REGRESSION_CEILING_MS = 5_000
+        EVERY_HEAD_CEILING_MS = {1: 20_000, 2: 12_000}[root_version]
 
-        times = []
+        whole = []
         for _ in range(ROUNDS):
             t0 = time.perf_counter()
             result = log.verify_consistency()
-            times.append(time.perf_counter() - t0)
+            whole.append(time.perf_counter() - t0)
 
         log.close()
 
-        worst_ms = max(times) * 1000
+        assert len(every_head) == ROUNDS
+        newest_root = [total - heads for total, heads in zip(whole, every_head, strict=True)]
+
+        def ms(times):
+            return ", ".join(f"{t * 1000:.0f}ms" for t in times)
+
+        with capsys.disabled():  # shown in the nightly log of a passing run too
+            print(f"\nverify_consistency() v{root_version}, {TOTAL:,} entries, {ROUNDS} runs")
+            print(f"  newest root (limit {REGRESSION_CEILING_MS}ms): {ms(newest_root)}")
+            print(f"  every head (limit {EVERY_HEAD_CEILING_MS}ms): {ms(every_head)}")
+            print(f"  whole call: {ms(whole)}")
         assert result.leaf_count == TOTAL
-        assert result.consistent is True
+        assert result.consistent is True, result.errors
+        worst_ms = max(newest_root) * 1000
         assert worst_ms < REGRESSION_CEILING_MS, (
-            f"worst of {ROUNDS} verify_consistency() runs at {TOTAL:,} entries "
-            f"was {worst_ms:.1f}ms, past the {REGRESSION_CEILING_MS}ms "
-            f"regression ceiling (all runs: "
-            f"{', '.join(f'{t * 1000:.0f}ms' for t in times)}). This guards "
-            f"against a slowdown, not against the withdrawn 200ms target."
+            f"worst of {ROUNDS} verify_consistency() runs at {TOTAL:,} entries, "
+            f"without the every-head pass, was {worst_ms:.1f}ms, past the "
+            f"{REGRESSION_CEILING_MS}ms regression ceiling (all runs: "
+            f"{ms(newest_root)}). This guards against a slowdown of the newest-root "
+            f"work, not against the withdrawn 200ms target."
         )
-
-
-def _compute_root_for_benchmark(leaf_hashes: list[str]) -> str:
-    """Helper: compute Merkle root for benchmark setup."""
-    from novafabric.trust.novaseal.merkle import _compute_root
-
-    return _compute_root(leaf_hashes)
+        worst_heads_ms = max(every_head) * 1000
+        assert worst_heads_ms < EVERY_HEAD_CEILING_MS, (
+            f"worst of {ROUNDS} every-head passes at {TOTAL:,} entries was "
+            f"{worst_heads_ms:.1f}ms, past its {EVERY_HEAD_CEILING_MS}ms ceiling "
+            f"(all runs: {ms(every_head)})."
+        )

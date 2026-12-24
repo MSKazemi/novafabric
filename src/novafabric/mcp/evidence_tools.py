@@ -95,6 +95,7 @@ from novafabric._capsule_manifest import (
     read_capsule_manifest,
     signed_payload,
 )
+from novafabric._decode_error import decode_utf8
 from novafabric._lines import split_lines
 from novafabric._safe_path import (
     PathEscapeError,
@@ -788,7 +789,7 @@ def _replay_file(directory: Path, name: str) -> str | None:
         data = read_capsule_file(
             directory, name, max_bytes=MAX_REPLAY_FILE_BYTES, operation=_OPERATION
         )
-        return data.decode("utf-8")
+        return decode_utf8(data)
     except FileNotFoundError:
         return None
     except CapsuleFileTooLargeError:

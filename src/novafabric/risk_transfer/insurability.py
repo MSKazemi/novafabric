@@ -60,6 +60,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from novafabric._decode_error import without_document
 from novafabric.risk_transfer._guard import (
     InvalidReferenceError,
     UnboundedFieldError,
@@ -338,7 +339,9 @@ def _load_json(raw: bytes, what: str) -> Any:
     try:
         return json.loads(raw)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise InvalidInsurabilityInputError(f"{what} is not valid JSON: {exc}") from exc
+        raise InvalidInsurabilityInputError(
+            f"{what} is not valid JSON: {exc}"
+        ) from without_document(exc)
     except RecursionError as exc:
         raise InvalidInsurabilityInputError(f"{what} is nested too deeply to read") from exc
 

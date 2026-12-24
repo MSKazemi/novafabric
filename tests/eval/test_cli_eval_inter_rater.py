@@ -43,6 +43,25 @@ def test_text_report(tmp_path: Path) -> None:
     assert "alice@example.org" not in result.output
 
 
+def test_imported_scores_are_named_here_and_in_the_score_list(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path, "valid")
+    log = capsule / "scores.jsonl"
+    lines = [json.loads(line) for line in log.read_text().splitlines()]
+    first = next(line for line in lines if line["source"] == "human")
+    first["external_ref"] = "langfuse:s1"
+    log.write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+    report = runner.invoke(app, ["eval", "inter-rater", "--capsule", str(capsule)])
+    assert report.exit_code == 0, report.output
+    assert (
+        "1 human score(s) were imported from another tool; nothing shows that a person gave them"
+        in _flat(report.output)
+    )
+    listed = runner.invoke(app, ["eval", "score", "list", "--capsule", str(capsule)])
+    assert listed.exit_code == 0, listed.output
+    assert listed.output.count("(imported)") == 1
+
+
 def test_json_report(tmp_path: Path) -> None:
     capsule = _capsule(tmp_path, "valid")
     result = runner.invoke(

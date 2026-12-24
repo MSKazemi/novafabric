@@ -1,8 +1,7 @@
 # Check the trace export on a real Langfuse
 
 **Status: experimental.** Tested on 2026-12-24: all 18 checks passed
-against a self-hosted Langfuse 4.104.0 on one Linux machine. The measurement below ran there once
-too; its figures are not published.
+against a self-hosted Langfuse 4.104.0 on one Linux machine.
 
 This folder holds a test, not an integration: installing NovaFabric does not install any of it.
 To send your own runs, read the [Langfuse export guide](../../docs/integrations/langfuse.md).
@@ -64,8 +63,37 @@ It starts the same Langfuse and prints two tables, also written to `overhead.md`
   time, processor time and the time of one call
 
 Each number is the median of 9 runs with the lowest and highest, and the machine is named above the
-tables. The model is a stand-in that answers at once: with a real one, the overhead is a smaller
-share of a run. `--runs`, `--sizes` and `--calls` change the amounts.
+tables. `--runs`, `--sizes` and `--calls` change the amounts.
+
+Measured on 2026-12-24, on one machine: NovaFabric from source, before the release of v0.124.0 (the build
+names itself 0.123.0, a version that was never published); Langfuse 4.104.0 on the same machine, its
+Python SDK 5.3.0, openai 3.76.1; Intel Xeon Platinum 8488C, 32 CPUs, 62 GiB, Linux 7.0.0, Python 3.12.3.
+
+| Workload of 50 calls | Wall time, s | CPU time, s | One call, ms |
+| --- | --- | --- | --- |
+| plain | 0.57 (0.56–0.58) | 0.55 (0.54–0.56) | 1.21 (1.09–1.29) |
+| Langfuse SDK | 0.92 (0.91–0.93) | 0.88 (0.87–0.90) | 1.49 (1.33–1.53) |
+| `nova capture` | 1.59 (1.59–1.61) | 1.47 (1.46–1.49) | 1.55 (1.52–1.60) |
+| both | 1.85 (1.83–1.90) | 1.72 (1.69–1.74) | 1.84 (1.79–1.88) |
+
+`nova capture` made this short run almost three times as long: 1.0 s more, against 0.35 s more with
+Langfuse's SDK. Most of it is not in the calls. The median call takes 0.3 ms longer with either, so
+most of that second is spent once per run, on starting up and on writing the capsule; the script does
+not time those two apart. The model is a stand-in that answers in about a millisecond: a run with a real
+model is longer, and the same second is a smaller share of it.
+
+| Calls in the run | Receiver | Request, KiB | Build only, ms | Whole delivery, ms | CPU of the delivery, ms | Peak memory, MiB |
+| --- | --- | --- | --- | --- | --- | --- |
+| 10 | local | 9 | 6 (6–23) | 34 (33–34) | 21 (20–21) | 63 |
+| 10 | Langfuse | 9 | 6 (6–23) | 46 (45–48) | 21 (21–21) | 63 |
+| 100 | local | 87 | 20 (19–20) | 48 (47–48) | 34 (34–35) | 63 |
+| 100 | Langfuse | 87 | 21 (20–31) | 63 (62–79) | 35 (35–52) | 63 |
+| 1,000 | local | 863 | 149 (147–169) | 184 (182–205) | 171 (169–191) | 77 |
+| 1,000 | Langfuse | 863 | 153 (152–192) | 220 (217–269) | 175 (173–222) | 77 |
+
+The export is a call of yours after the run, so it adds nothing to the run itself. "Whole delivery" is
+`deliver_capsule`: it reads the capsule, sends the request and writes the receipt. Over a network it
+takes longer.
 
 ## What it starts and what it leaves
 

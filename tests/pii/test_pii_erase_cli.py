@@ -217,6 +217,34 @@ def test_stdout_redirected_to_a_file_is_a_valid_receipt(
     assert "DEK destroyed" in result.stderr
 
 
+@pytest.mark.parametrize(
+    ("env", "option", "line", "destroyed"),
+    [
+        ("0", None, "0 month(s), from NOVA_AI_ACT_RETENTION_MONTHS.", True),
+        ("0", "6", "6 month(s), from --retention-months.", False),
+        ("", None, "6 month(s), from the default.", False),
+    ],
+)
+def test_the_window_and_its_source_are_named_whether_or_not_the_key_goes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    env: str, option: str | None, line: str, destroyed: bool,
+) -> None:
+    """v0.122.0 ignored the variable here; a short value left in it now destroys the key."""
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path))
+    monkeypatch.setenv("NOVA_AI_ACT_RETENTION_MONTHS", env)
+    _setup_store_with_subject(tmp_path, "dave@example.com")
+    args = ["pii", "erase", "dave@example.com"]
+    result = runner.invoke(app, [*args, "--retention-months", option] if option else args)
+    assert result.exit_code == 0, result.output
+    assert line in result.stderr
+    json.loads(result.stdout)  # still the receipt, nothing else
+    store = DEKStore(tmp_path / "dek.db")
+    try:
+        assert (store.get_dek("dave@example.com") is None) is destroyed
+    finally:
+        store.close()
+
+
 # ---------------------------------------------------------------------------
 # Stores a key destruction leaves as they are
 # ---------------------------------------------------------------------------

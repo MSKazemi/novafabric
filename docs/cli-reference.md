@@ -7509,6 +7509,9 @@ Options:
 - `--capsule-dir PATH` — search for redaction manifests here (default: where `nova capture` writes — `$NOVAFABRIC_CAPSULE_DIR`, else `$NOVAFABRIC_HOME/capsules/`; before 2026-10-23 the env var was ignored, so an erasure in the Docker layout scanned an empty directory)
 - `--retention-months INT` — Art.17(3)(b) retention window in months (default: `NOVA_AI_ACT_RETENTION_MONTHS`, else `6`, the AI Act's log floor under Art. 19(1) / Art. 26(6); a value of that variable that is not a whole number from 0 to 1200 erases nothing). A provider may pass `120`, the Art. 18(1) period for the provider's *documentation*; that is not a log-retention duty
 
+The window and its source (the option, the variable or the default) are printed on stderr before
+anything is destroyed.
+
 Exit codes: `0` (erased or deferred; receipt written), `1` (subject not found or error),
 `3` (held by a legal hold — nothing erased; `ErasureHeldReceipt` written).
 
@@ -8928,7 +8931,7 @@ print(json.dumps(dossier.as_dict(), indent=2))
 | `tool_schemas` | The [schema verdict](#nova-validate-path) capture recorded for each tool call | Every call has a verdict for its arguments and its result, under a verified seal |
 | `tool_permissions` | `tool-permission-events.jsonl` of the candidate, which only your own code writes | Never |
 | `lineage` | The inputs in `assets.jsonl`, compared with `lineage_store=LineageStore(read=True)` (from `novafabric.lineage`) | Never |
-| `human_review` | Human scores of the candidate, such as those from [`nova annotate`](#nova-annotate-experimental-adr-0118) | At least one is recorded, favourable or not |
+| `human_review` | Human scores of the candidate, such as those from [`nova annotate`](#nova-annotate-experimental-adr-0118) | At least one is recorded here, favourable or not. Scores imported from MLflow or Langfuse are shown with `"imported": true`; alone they give the status `imported`, which does not count |
 
 Prompt and model lineage, and risk policy and tool behaviour rules, are always in `not_assessed`,
 however good the scores are. Lineage records only the inputs a run declared, so a prompt or model that
@@ -9039,7 +9042,7 @@ Options:
 
 Returns exit code 0 if the log is consistent, 1 if tampered or inconsistent, 2 if a `--consistency` proof fails (or `--old-root` is given without `--consistency`), 3 if no log exists at the location. The log is opened read-only and is never created: releases up to v0.107.0 created an empty log at a mistyped `--db` and printed `Consistency: OK`.
 
-**What a clean result guarantees, and what it costs.** Every run — with or without `--full`, on either backend — recomputes the Merkle root from **every** stored leaf hash and compares it with the recorded tree head, so tampering with any leaf hash is detected. On both backends it also recomputes the head of every earlier size and compares each with the stored one, so a rewrite that replaced only the newest head, or removed earlier heads, fails. A Postgres log that was appended to concurrently by v0.107.0 or earlier, whose appends took no lock, can fail this way without having been altered; the log alone cannot tell the two apart. A rewrite that also replaced every later head is caught only by `--old-root`. It also fails when a stored tree head covers more leaves than the log holds, which is what removing the newest leaves leaves behind; an attacker who removes those heads too is caught only by `--old-root`. Nothing is trusted that is not re-derived from the stored data. The price is linear cost: the root pass is O(N). *Measured:* ~1.9 s end to end at 1 M entries (GitHub-hosted runner + Postgres 16, 2026-09); the hashing alone, in-process with no database, measured 1361 ms at 1 M (2026-09) and scales at roughly 1.2 µs per leaf (re-measured on a laptop, 2026-10). At millions of entries, schedule verification as an audit job rather than running it interactively. An earlier `p99 < 200 ms at 1M entries` target (Scale-S4) was never met and has been **withdrawn by decision** ([ADR-0268](decisions.md)): reaching it would mean checking only sampled leaves against a signed tree head, a weaker guarantee.
+**What a clean result guarantees, and what it costs.** Every run — with or without `--full`, on either backend — recomputes the Merkle root from **every** stored leaf hash and compares it with the recorded tree head, so tampering with any leaf hash is detected. On both backends it also recomputes the head of every earlier size and compares each with the stored one, so a rewrite that replaced only the newest head, or removed earlier heads, fails. A Postgres log that was appended to concurrently by v0.107.0 or earlier, whose appends took no lock, can fail this way without having been altered; the log alone cannot tell the two apart. A rewrite that also replaced every later head is caught only by `--old-root`. It also fails when a stored tree head covers more leaves than the log holds, which is what removing the newest leaves leaves behind; an attacker who removes those heads too is caught only by `--old-root`. An entry whose stored hash is not 64 hex digits is an error that names the entry (`entry N has an unreadable hash`); no root can be computed over it, so only the heads of the sizes before it are checked. Nothing is trusted that is not re-derived from the stored data. The price is a cost of O(N log N): checking the head of every size takes about 10 hashes per leaf at 1 M entries (19 for a v1 log), where the newest root alone takes one. The ~1.9 s at 1 M entries published earlier covered only the newest root; the whole check took 6.2 s (9.6 s for a v1 log) on a 32-CPU VM with Postgres 16, 2026-12-24. At millions of entries, schedule verification as an audit job rather than running it interactively. An earlier `p99 < 200 ms at 1M entries` target (Scale-S4) was never met and has been **withdrawn by decision** ([ADR-0268](decisions.md)): reaching it would mean checking only sampled leaves against a signed tree head, a weaker guarantee.
 
 **Examples:**
 
@@ -9167,13 +9170,24 @@ nova eval evidence-gate <baseline_id> <candidate_id> \
 
 Options: `--metric` and `--direction higher-better|lower-better` (both required), `--p0`, `--p1`,
 `--alpha`, `--beta` (as for `experiment compare`), `--experiments-dir`,
-`--accept-unsigned-scores`, `--json`.
+`--accept-unsigned-scores`, `--accept-imported-scores`, `--json`.
 
 **Unsigned scores.** A score added after a capsule was sealed, which includes what
 `nova experiment run` writes for a sealed capsule, is in the [score store](#score-store-experimental),
 which no seal covers. It gives `UNKNOWN` (`score_unsigned`) unless you pass
 `--accept-unsigned-scores`. The whole record must be in the sealed log: a store record that reuses the
-id of a sealed score, or withdraws a sealed score, gives `UNKNOWN` too.
+id of a sealed score, or corrects or withdraws a sealed score for the metric, gives `UNKNOWN` too, also
+when the item does not list that score. So does any store record in a chain of corrections that a score
+for the metric is part of, whatever metric the record is for, and one that stands for a score the
+item lists but the sealed log does not hold.
+
+**Imported scores.** A score imported from another tool, such as Langfuse or MLflow, is that tool's
+claim: nothing here shows that the evaluation ran. If an item's result rests on one, the gate
+gives `UNKNOWN` (`score_imported`) unless you pass `--accept-imported-scores`. This includes an imported
+record that corrects or withdraws another score. An imported score that you corrected here yourself
+does not count. A significant regression is still a `FAIL`. The report says how many imported scores
+the results rest on (`imported_scores` in the JSON), accepted or not. The two options are
+independent: an imported score in the score store needs both.
 
 **One score, one result.** A score that counts for more than one item, or for both experiments, gives
 `UNKNOWN` (`score_repeated`). This includes a capsule that is listed twice, a copy of a capsule, and
@@ -9182,11 +9196,12 @@ also have one answer, from its own run. Each of these gives `UNKNOWN`:
 
 | Finding | When |
 |---|---|
-| `score_ambiguous` | An item lists more than one effective score for the metric, in any order. A score that a later one supersedes or withdraws does not count |
+| `score_ambiguous` | An item lists more than one effective score for the metric, in any order. A score that a later one for the same metric supersedes or withdraws does not count. Also when scores for the metric supersede each other or themselves, listed or not: none of them is the last one. And when the result depends on a correction that goes from one metric to another |
 | `score_unlisted` | The capsule holds another effective score for the metric with a different value, and the item does not list it |
+| `score_imported` | The result rests on a score imported from another tool (see "Imported scores") |
 | `score_of_another_run` | A score names a `run_id` that is not the capsule's |
 | `run_not_identified` | The capsule has no `run_id`, so a repeated run cannot be ruled out |
-| `run_not_successful` | The capsule's `status` is `failure`, `partial` or `aborted`. The run is reported, not failed: a person decides what it means |
+| `run_not_successful` | The capsule's `status` is missing or anything but `success`, for example `failure`, `partial` or `aborted`. The run is reported, not failed: a person decides what it means |
 
 **Scores from a judge** (experimental). A score whose source is `judge` gives `UNKNOWN`
 (`judge_calibration_unknown`) unless the [evaluator card](#nova-eval-card--nova-eval-score-experimental) it
@@ -9198,7 +9213,8 @@ does not say whether the calibration is good enough, and it does not check the c
 experiment records are not signed; a seal is checked as `nova verify` checks it, so without a
 pinned CA it does not say who signed (from Python, `evaluate_evidence_gate(..., verified=…)` takes your
 own check of each capsule: one it refuses gives `capsule_not_verified`); the score's subject is not checked;
-no MLflow call is made.
+no MLflow call is made. A copy of a capsule that was given another `run_id` and a new seal cannot be told
+from a separate run, so its scores count again.
 
 ### nova eval cost \<document\>
 
@@ -9258,6 +9274,9 @@ bands: alpha >= 0.80 `reliable`, 0.67 to under 0.80 `tentative`, below 0.67 `unr
   the report, not from someone who can guess it.
 - When one rater scored the same item twice without a correction, the later record counts
   and the repeat is counted in `duplicate_ratings_ignored`.
+- **Imported scores are named.** A human score imported from MLflow or Langfuse is used, but nothing
+  shows that a person gave it. The text says how many there are; the JSON has
+  `imported_human_scores`, and `imported_ratings` for each criterion.
 - Both output modes carry the evaluation-integrity honesty line (`honesty_line` in JSON).
 
 Exit codes: `0` report produced (including a capsule with no human scores); `2` the
@@ -12037,6 +12056,10 @@ An unexpired WORM lock or a legal hold in a `worm.db` there that the home does n
 `worm.db` there that cannot be read, refuses the restore (exit 1) before anything changes.
 See [Backup and restore](ops/backup-restore.md).
 
+A `local` or `pg` set whose manifest has no `registries` coverage row, as backups of v0.122.0 and earlier,
+holds no legal holds, WORM locks, retention policies or sessions. The restore says so on stderr;
+the exit code does not change (works today). A set that looked and found none does not warn.
+
 `pg`-dump sets restore automatically (ADR-0217): a non-empty target DB is
 refused without `--force`. With `--force`, a pre-flight first refuses a schema
 that holds an extension or a dump script psql could run a command from, a safety
@@ -13235,7 +13258,7 @@ Options:
 - `--action NAME` — only consider bindings with this action
 - `--limit N` — bound the number of applied actions per pass (the rest carries over)
 - `--principal TEXT` — acting identity recorded in evidence entries (default: `cli-user`)
-- `--retention-months N` — Art.17(3)(b) minimum window for crypto-shred (default: `NOVA_AI_ACT_RETENTION_MONTHS`, else 6; an unreadable value stops a run that would shred). The shred applies to PII captured with `--pii-subject`
+- `--retention-months N` — Art.17(3)(b) minimum window for crypto-shred (default: `NOVA_AI_ACT_RETENTION_MONTHS`, else 6; an unreadable value stops a run that would shred). When a shred is due, the window and its source are printed on stderr before the confirmation. The shred applies to PII captured with `--pii-subject`
 - `--include-sealed` — let a `purge` delete NovaSeal-sealed capsules (default: skipped,
   `sealed_capsule`); each record then carries `seal_root_digest`
 - `--json` — machine-readable output

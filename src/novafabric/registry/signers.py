@@ -40,6 +40,7 @@ from typing import Any, Literal
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from novafabric._decode_error import without_document
 from novafabric._paths import promote_signers_path
 from novafabric.trust.keyring import fingerprint_of, verify_sig
 
@@ -326,7 +327,7 @@ def load_signer_trust_list(path: Path | None = None) -> SignerTrustList:
         raise SignerTrustListError(
             f"cannot read signer trust list {resolved}: not UTF-8 text "
             f"(byte {exc.start})"
-        ) from exc
+        ) from without_document(exc)
     except (OSError, yaml.YAMLError) as exc:
         raise SignerTrustListError(f"cannot read signer trust list {resolved}: {exc}") from exc
     return parse_signer_trust_list(raw, source=str(resolved))

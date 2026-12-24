@@ -38,6 +38,7 @@ from novafabric._capsule_fs import (
     read_capsule_text,
     replace_capsule_file,
 )
+from novafabric._decode_error import without_document
 from novafabric._safe_path import fsync_dir
 from novafabric.capsule._manifest_write import (
     MANIFEST_NAME,
@@ -259,7 +260,9 @@ def _cut_digests(capsule_dir: Path) -> tuple[str, str, int] | None:
     except _bounded_yaml.YamlLimitError as exc:
         raise UnsealError(f"{MANIFEST_NAME}: {exc}") from exc
     except (CapsuleEntryError, OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-        raise UnsealError(f"{MANIFEST_NAME} cannot be read ({type(exc).__name__})") from exc
+        raise UnsealError(
+            f"{MANIFEST_NAME} cannot be read ({type(exc).__name__})"
+        ) from without_document(exc)
 
     cut_error = (
         f"{_DIGESTS_KEY} cannot be cut out of {MANIFEST_NAME} without changing the "

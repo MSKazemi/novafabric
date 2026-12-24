@@ -114,6 +114,22 @@ def test_a_value_printed_by_go_or_yaml_is_masked(value: str, argv: object) -> No
     assert out in (f"bad '{MARK}' here", f"bad {MARK} here")
 
 
+def _go_json(value: object) -> str:
+    """*value* as Go's ``json.Marshal`` writes it: a character that is not ASCII stays."""
+    out = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return out.replace("&", r"\u0026").replace("<", r"\u003c").replace(">", r"\u003e")
+
+
+@pytest.mark.parametrize("value", [
+    "p\u00e9&" + "longer", "p\u00e9<x>" + "longer", 'p\u00e9"\\' + "longer", "\u5bc6&" + "longer",
+])
+def test_a_value_that_is_not_ascii_is_masked_in_json_inside_go_json(value: str) -> None:
+    given = ("--password", value)
+    assert _text(_go_json({"p": value}), *given) == _go_json({"p": MARK})
+    inside = _go_json({"annotation": _go_json({"p": value})})
+    assert _text(inside, *given) == _go_json({"annotation": _go_json({"p": MARK})})
+
+
 def test_a_value_in_a_python_repr_is_masked() -> None:
     value = "it's \"x\" " + LONG
     assert _text(f"bad {[value]!r}", "--password", value) == f"bad ['{MARK}']"

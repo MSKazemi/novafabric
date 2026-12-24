@@ -32,7 +32,8 @@ nothing; `mocked` and `intervention` are copy-only. (The view lists all five und
 one "Replay modes" label.) See
 [the dashboard reference](../dashboard.md#replay-workspace-experimental).
 
-> **Release scope.** This page describes **v0.109.0**, the current release. The following
+> **Release scope.** This page describes the code it is kept with: read it at the tag of the
+> release you run. The versions named below say since when a behaviour exists. The following
 > shipped in v0.105.0: recorded MCP `call_tool` results served (ADR-0300), the fail-closed
 > contract and `--permissive`, async / streamed / Responses API serving and live-network
 > reporting (ADR-0304), replay of recorded model errors (**experimental**), the

@@ -98,6 +98,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Final, Literal, ParamSpec, TypeVar
 
+from novafabric._decode_error import decode_utf8
 from novafabric._safe_path import fsync_dir
 
 __all__ = [
@@ -597,7 +598,7 @@ def read_capsule_text(
     :class:`CapsuleFileTooLargeError` above *max_bytes*.
     """
     raw = read_capsule_file(root, rel, operation=operation, max_bytes=max_bytes)
-    return raw.decode("utf-8", errors=errors)
+    return decode_utf8(raw, errors)
 
 
 def read_capsule_text_or_none(
@@ -1058,7 +1059,7 @@ def read_required_capsule_text(
     if raw is None:
         return None
     try:
-        return raw.decode("utf-8", errors=errors)
+        return decode_utf8(raw, errors)
     except UnicodeDecodeError as exc:
         raise _required_file_error(root, PurePosixPath(rel).as_posix(), operation, exc) from exc
 

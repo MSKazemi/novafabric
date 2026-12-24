@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._decode_error import without_document
 from novafabric._json_depth import loads_bounded
 from novafabric.otel.content_gate import (
     ContentDigester,
@@ -165,7 +166,9 @@ def read_history(path: Path) -> TemporalHistory:
     except JournalImportError:
         raise
     except (ValueError, RecursionError) as exc:
-        raise JournalImportError(f"not a readable JSON document: {type(exc).__name__}") from exc
+        raise JournalImportError(
+            f"not a readable JSON document: {type(exc).__name__}"
+        ) from without_document(exc)
     history = parse_history(document)
     history.source_sha256 = hashlib.sha256(data).hexdigest()
     return history

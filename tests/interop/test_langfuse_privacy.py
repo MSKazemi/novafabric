@@ -173,7 +173,7 @@ def test_the_error_for_an_unreadable_capsule_does_not_quote_it(
 ) -> None:
     (tmp_path / "capsule.yaml").write_text(manifest, encoding="utf-8")
 
-    with pytest.raises(OtlpExportError, match=r"cannot read capsule\.yaml") as caught:
+    with pytest.raises(OtlpExportError, match=r"capsule\.yaml not read") as caught:
         build_trace_request(tmp_path)
 
     shown = "".join(traceback.format_exception(caught.value))

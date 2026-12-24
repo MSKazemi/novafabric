@@ -70,6 +70,7 @@ from cryptography.x509.verification import (
 )
 from pydantic import BaseModel
 
+from novafabric._decode_error import without_document
 from novafabric.trust.novaseal.crl import CrlStore, RevocationCheckResult, check_chain_revocation
 
 _ALG_ECDSA_P256 = "ecdsa-p256-sha256"
@@ -422,7 +423,7 @@ def signer_certificate_from_dsse(dsse_bytes: bytes) -> Certificate:
     try:
         envelope = json.loads(dsse_bytes)
     except (ValueError, UnicodeDecodeError) as exc:
-        raise X509ChainError(f"DSSE envelope is not valid JSON: {exc}") from exc
+        raise X509ChainError(f"DSSE envelope is not valid JSON: {exc}") from without_document(exc)
     sigs = envelope.get("signatures") if isinstance(envelope, dict) else None
     if not isinstance(sigs, list) or not sigs or not isinstance(sigs[0], dict):
         raise X509ChainError("DSSE envelope has no signatures")
@@ -545,7 +546,7 @@ def verify_dsse_signer_chain(
     try:
         envelope = json.loads(dsse_bytes)
     except (ValueError, RecursionError) as exc:  # RecursionError: nested too deeply
-        raise X509ChainError(f"DSSE envelope is not valid JSON: {exc}") from exc
+        raise X509ChainError(f"DSSE envelope is not valid JSON: {exc}") from without_document(exc)
     sigs = envelope.get("signatures") if isinstance(envelope, dict) else None
     if not isinstance(sigs, list) or not sigs:
         raise X509ChainError("DSSE envelope has no signatures")

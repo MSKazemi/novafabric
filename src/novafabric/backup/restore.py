@@ -172,6 +172,7 @@ def _failed_result(
     home: Path,
     steps: list[RestoreStepResult],
     moved_aside: Optional[Path],
+    notices: list[str],
 ) -> RestoreResult:
     return RestoreResult(
         ok=False,
@@ -180,6 +181,26 @@ def _failed_result(
         home=str(home),
         steps=steps,
         moved_aside=str(moved_aside) if moved_aside else None,
+        notices=notices,
+    )
+
+
+def _uncovered_holds_notice(manifest: BackupManifest, home: Path) -> Optional[str]:
+    """Said when the set was made by a release that never looked for legal holds.
+
+    A set that looked has a ``registries`` coverage row, ``absent`` when there were none.
+    v0.122.0 wrote no row and named nothing, so its silence proves nothing.
+    """
+    if any(row.component == REGISTRIES_DIR for row in manifest.coverage) or any(
+        _is_registry_member(m) for m in manifest.members
+    ):
+        return None
+    return (
+        "This backup does not cover legal holds, WORM locks, retention policies or "
+        "sessions, and did not say so when it was made (backups of v0.122.0 and earlier). "
+        "A capsule that was on hold in the old home is not on hold here, unless "
+        f"{home / REGISTRIES_DIR} already has that hold. Copy {REGISTRIES_DIR}/ and "
+        "sessions/ from the old home before you delete anything."
     )
 
 
@@ -284,6 +305,8 @@ def restore_backup(
         )
 
     manifest = read_manifest(set_path)
+    uncovered = _uncovered_holds_notice(manifest, home)
+    notices = [uncovered] if uncovered else []
 
     # Pg pre-flight runs BEFORE anything is touched (ADR-0217 D4).
     resolved_dsn: Optional[str] = None
@@ -409,7 +432,7 @@ def restore_backup(
             moved_aside = _new_aside_dir(home)
         steps.append(_safety_dump_db(resolved_dsn or "", moved_aside))
         if not steps[-1].ok:
-            return _failed_result(verdict, home, steps, moved_aside)
+            return _failed_result(verdict, home, steps, moved_aside, notices)
 
     # --- 3. extract members (manifest-listed paths only) --------------------
     restorable = [
@@ -473,14 +496,14 @@ def restore_backup(
                     detail=f"pg-dump set has no {_PG_DUMP_MEMBER} member",
                 )
             )
-            return _failed_result(verdict, home, steps, moved_aside)
+            return _failed_result(verdict, home, steps, moved_aside, notices)
         steps.append(
             _run_pg_restore(
                 set_path, resolved_dsn or "", manifest, replace_existing=target_tables > 0
             )
         )
         if not steps[-1].ok:
-            return _failed_result(verdict, home, steps, moved_aside)
+            return _failed_result(verdict, home, steps, moved_aside, notices)
         steps.append(_run_pg_migrations(resolved_dsn or ""))
 
     # --- 4. migrations to head ----------------------------------------------
@@ -545,6 +568,7 @@ def restore_backup(
         home=str(home),
         steps=steps,
         moved_aside=str(moved_aside) if moved_aside else None,
+        notices=notices,
     )
 
 

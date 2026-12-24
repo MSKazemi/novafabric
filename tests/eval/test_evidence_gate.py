@@ -330,6 +330,7 @@ def test_the_json_report_and_exit_code_for_each_verdict(tmp_path: Path) -> None:
             "baseline": str(base),
             "candidate": str(cand),
             "findings": findings,
+            "imported_scores": 0,
         }
 
 
@@ -416,7 +417,7 @@ def _runs(
     *,
     listed: int | None = None,
     run_id: Callable[[int], str] = lambda index: f"run-{index}",
-    status: str = "success",
+    status: str | None = "success",
 ) -> Path:
     """Items whose sealed capsules hold *scores*; an item lists the first *listed* of them."""
     config = _key(tmp_path)
@@ -424,9 +425,8 @@ def _runs(
     for index in range(_ITEMS):
         capsule = tmp_path / tag / f"i{index}"
         capsule.mkdir(parents=True)
-        (capsule / "capsule.yaml").write_text(
-            yaml.safe_dump({"run_id": run_id(index), "status": status})
-        )
+        manifest = {"run_id": run_id(index)} | ({} if status is None else {"status": status})
+        (capsule / "capsule.yaml").write_text(yaml.safe_dump(manifest))
         held = scores(index)
         for score in held:
             append_score(capsule / SCORES_FILENAME, score)
@@ -479,8 +479,8 @@ def test_one_run_scored_again_is_one_result(tmp_path: Path) -> None:
     assert _gate(base, cand) == ("UNKNOWN", {"score_repeated"})
 
 
-@pytest.mark.parametrize("status", ["failure", "partial", "aborted"])
-def test_a_run_that_did_not_succeed_is_reported(tmp_path: Path, status: str) -> None:
+@pytest.mark.parametrize("status", ["failure", "partial", "aborted", "failed", "", None])
+def test_a_run_that_did_not_succeed_is_reported(tmp_path: Path, status: str | None) -> None:
     base = _experiment(tmp_path, "base", [True] * _ITEMS)
     cand = _runs(tmp_path, "cand", lambda _: [_score(True)], status=status)
     assert _gate(base, cand) == ("UNKNOWN", {"run_not_successful"})
@@ -492,6 +492,170 @@ def test_a_contrary_score_the_item_does_not_list_is_reported(tmp_path: Path) -> 
     assert _gate(base, hidden) == ("UNKNOWN", {"score_unlisted"})
     agrees = _runs(tmp_path, "same", lambda _: [_score(True), _score(True)], listed=1)
     assert _gate(base, agrees) == ("PASS_CANDIDATE", set())
+
+
+def _store_for_each_item(
+    tmp_path: Path, tag: str, record_against: Callable[[Score], Score]
+) -> None:
+    """Put a record in the score store against the second sealed score of every item."""
+    for index in range(_ITEMS):
+        capsule = tmp_path / tag / f"i{index}"
+        _, failed = read_scores(capsule / SCORES_FILENAME)
+        score_store().append(stored_score_keys(capsule)[-1], record_against(failed))
+
+
+@pytest.mark.parametrize("change", ["withdrawn", "corrected"])
+def test_a_store_record_cannot_hide_a_sealed_score_the_item_leaves_out(
+    tmp_path: Path, change: str
+) -> None:
+    def against(failed: Score) -> Score:
+        if change == "withdrawn":
+            return _score(False, supersedes=failed.score_id, withdrawn=True)
+        return _score(True, supersedes=failed.score_id)
+
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda _: [_score(True), _score(False)], listed=1)
+    _store_for_each_item(tmp_path, "cand", against)
+    assert _gate(base, cand) == ("UNKNOWN", {"score_unsigned"})
+    # A caller who says so trusts the store, and then its corrections count.
+    assert _gate(base, cand, accept_unsigned_scores=True) == ("PASS_CANDIDATE", set())
+
+
+@pytest.mark.parametrize("listed", [1, 2])
+@pytest.mark.parametrize("place", ["sealed", "store"])
+def test_a_score_for_another_metric_supersedes_nothing(
+    tmp_path: Path, place: str, listed: int
+) -> None:
+    def other_metric(failed: Score) -> Score:
+        return _score(True, supersedes=failed.score_id).model_copy(update={"name": "other"})
+
+    def scores(_: int) -> list[Score]:
+        held = [_score(True), _score(False)]
+        return [*held, other_metric(held[1])] if place == "sealed" else held
+
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", scores, listed=listed)
+    if place == "store":
+        _store_for_each_item(tmp_path, "cand", other_metric)
+    codes = {"score_unlisted" if listed == 1 else "score_ambiguous"}
+    unsigned = {"score_unsigned"} if place == "store" else set()
+    assert _gate(base, cand) == ("UNKNOWN", codes | unsigned)
+    assert _gate(base, cand, accept_unsigned_scores=True) == ("UNKNOWN", codes)
+
+
+@pytest.mark.parametrize("in_store", [0, 1, 2])
+def test_a_chain_that_starts_at_another_metric_is_no_result(tmp_path: Path, in_store: int) -> None:
+    """The item lists a score for another metric; two corrections later it is a True one for
+    this metric, beside a sealed False one that the item leaves out."""
+
+    def named(name: str, **fields: object) -> Score:
+        return _score(True, **fields).model_copy(update={"name": name})
+
+    chains = []
+
+    def scores(_: int) -> list[Score]:
+        start = named("other")
+        between = named("other", supersedes=start.score_id)
+        end = named("exact_match", supersedes=between.score_id)
+        chains.append([between, end])
+        return [start, _score(False), *chains[-1][: 2 - in_store]]
+
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", scores, listed=1)
+    for index, chain in enumerate(chains):
+        key = stored_score_keys(tmp_path / "cand" / f"i{index}")[-1]
+        for record in chain[2 - in_store :]:
+            score_store().append(key, record)
+    unsigned = {"score_unsigned"} if in_store else set()
+    assert _gate(base, cand) == ("UNKNOWN", {"score_ambiguous"} | unsigned)
+    assert _gate(base, cand, accept_unsigned_scores=True) == ("UNKNOWN", {"score_ambiguous"})
+
+
+@pytest.mark.parametrize("name", ["other", "exact_match"])
+def test_a_listed_score_the_sealed_log_lacks_is_no_evidence(tmp_path: Path, name: str) -> None:
+    """The item lists two scores and the seal covers one. The store must not explain the other
+    away, whatever metric its record names."""
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    sealed = load_experiment(str(_runs(tmp_path, "cand", lambda _: [_score(True)])))
+    lost = [_score(True).model_copy(update={"name": name}) for _ in sealed.runs]
+    cand = _record(tmp_path, "cand", [
+        run.model_copy(update={"score_ids": [*run.score_ids, score.score_id]})
+        for run, score in zip(sealed.runs, lost, strict=True)
+    ])
+    assert _gate(base, cand) == ("UNKNOWN", {"evaluation_error"})  # it is nowhere
+    for run, score in zip(sealed.runs, lost, strict=True):
+        score_store().append(stored_score_keys(Path(run.capsule_ref))[-1], score)
+    two = {"score_ambiguous"} if name == "exact_match" else set()
+    assert _gate(base, cand) == ("UNKNOWN", {"score_unsigned"} | two)
+    trusted = _gate(base, cand, accept_unsigned_scores=True)
+    assert trusted == (("UNKNOWN", two) if two else ("PASS_CANDIDATE", set()))
+
+
+def test_a_store_correction_of_another_metric_alone_changes_nothing(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _experiment(tmp_path, "cand", [True] * _ITEMS, second="other")
+    _store_for_each_item(
+        tmp_path,
+        "cand",
+        lambda other: _score(False, supersedes=other.score_id).model_copy(update={"name": "other"}),
+    )
+    assert _gate(base, cand) == ("PASS_CANDIDATE", set())
+
+
+def _circle(size: int) -> list[Score]:
+    """*size* False scores, each superseded by the next and the last by the first."""
+    first = _score(False)
+    scores = [first]
+    for _ in range(size - 1):
+        scores.append(_score(False, supersedes=scores[-1].score_id))
+    scores[0] = first.model_copy(update={"supersedes": scores[-1].score_id})
+    return scores
+
+
+@pytest.mark.parametrize("size", [1, 2, 3])
+@pytest.mark.parametrize("place", ["sealed", "store"])
+def test_scores_that_supersede_each_other_do_not_vanish(
+    tmp_path: Path, place: str, size: int
+) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(
+        tmp_path,
+        "cand",
+        lambda _: [_score(True), *(_circle(size) if place == "sealed" else [])],
+        listed=1,
+    )
+    if place == "store":
+        for index in range(_ITEMS):
+            key = stored_score_keys(tmp_path / "cand" / f"i{index}")[-1]
+            for record in _circle(size):
+                score_store().append(key, record)
+    unsigned = {"score_unsigned"} if place == "store" else set()
+    assert _gate(base, cand) == ("UNKNOWN", {"score_ambiguous"} | unsigned)
+    assert _gate(base, cand, accept_unsigned_scores=True) == ("UNKNOWN", {"score_ambiguous"})
+
+
+def test_a_store_record_does_not_settle_a_sealed_circle(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda _: [_score(True), *_circle(2)], listed=1)
+    for index in range(_ITEMS):
+        capsule = tmp_path / "cand" / f"i{index}"
+        _, failed, _ = read_scores(capsule / SCORES_FILENAME)
+        correction = _score(True, supersedes=failed.score_id)
+        score_store().append(stored_score_keys(capsule)[-1], correction)
+    assert _gate(base, cand) == ("UNKNOWN", {"score_ambiguous", "score_unsigned"})
+    assert _gate(base, cand, accept_unsigned_scores=True) == ("PASS_CANDIDATE", set())
+
+
+def test_a_sealed_chain_that_ends_is_not_ambiguous(tmp_path: Path) -> None:
+    def scores(_: int) -> list[Score]:
+        first = _score(False)
+        second = _score(False, supersedes=first.score_id)
+        end = _score(False, supersedes=second.score_id, withdrawn=True)
+        return [_score(True), end, first, second]
+
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", scores, listed=1)
+    assert _gate(base, cand) == ("PASS_CANDIDATE", set())
 
 
 def test_a_score_of_another_run_is_reported(tmp_path: Path) -> None:
@@ -522,3 +686,79 @@ def test_earlier_refusals_stay(tmp_path: Path) -> None:
     assert _gate(base, twice)[0] == "UNKNOWN"
     lost = [run.model_copy(update={"score_ids": [_score(True).score_id]}) for run in runs]
     assert _gate(base, _record(tmp_path, "lost", lost)) == ("UNKNOWN", {"evaluation_error"})
+
+
+_IMPORTED = {"external_ref": "langfuse:s1"}
+
+
+def test_an_imported_score_is_no_evidence_unless_accepted(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda i: [_score(True, **(_IMPORTED if i < 2 else {}))])
+    assert _gate(base, cand) == ("UNKNOWN", {"score_imported"})
+    assert _gate(base, cand, accept_unsigned_scores=True) == ("UNKNOWN", {"score_imported"})
+    assert _gate(base, cand, accept_imported_scores=True) == ("PASS_CANDIDATE", set())
+
+
+def test_an_imported_failure_is_not_hidden(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda _: [_score(False, **_IMPORTED)])
+    assert _gate(base, cand) == ("FAIL", {"score_imported", "regression"})
+
+
+def test_an_unsigned_imported_score_needs_both_options(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda _: [_score(False)])
+    _store_correction(tmp_path)
+    both = {"score_unsigned", "score_imported"}
+    assert _gate(base, cand) == ("UNKNOWN", both)
+    assert _gate(base, cand, accept_unsigned_scores=True) == ("UNKNOWN", {"score_imported"})
+    assert _gate(base, cand, accept_imported_scores=True) == ("UNKNOWN", {"score_unsigned"})
+    accepted = {"accept_unsigned_scores": True, "accept_imported_scores": True}
+    assert _gate(base, cand, **accepted) == ("PASS_CANDIDATE", set())
+
+
+def _store_correction(tmp_path: Path) -> None:
+    """An imported record in the store that corrects the sealed score of each item."""
+    for index in range(_ITEMS):
+        capsule = tmp_path / "cand" / f"i{index}"
+        (sealed,) = read_scores(capsule / SCORES_FILENAME)
+        record = _score(True, supersedes=sealed.score_id, **_IMPORTED)
+        score_store().append(stored_score_keys(capsule)[-1], record)
+
+
+def test_an_imported_record_cannot_take_a_score_away_unseen(tmp_path: Path) -> None:
+    def scores(_: int) -> list[Score]:
+        failed = _score(False)
+        gone = _score(False, supersedes=failed.score_id, withdrawn=True, **_IMPORTED)
+        return [_score(True), failed, gone]
+
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", scores, listed=1)
+    assert _gate(base, cand) == ("UNKNOWN", {"score_imported"})
+
+
+def test_a_correction_given_here_replaces_an_imported_score(tmp_path: Path) -> None:
+    def scores(_: int) -> list[Score]:
+        imported = _score(False, **_IMPORTED)
+        return [imported, _score(True, supersedes=imported.score_id)]
+
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    assert _gate(base, _runs(tmp_path, "cand", scores)) == ("PASS_CANDIDATE", set())
+
+
+def test_the_command_says_how_many_scores_were_imported(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda i: [_score(True, **(_IMPORTED if i < 2 else {}))])
+    args = ["eval", "evidence-gate", str(base), str(cand), "--metric", "exact_match"]
+    args += ["--direction", "higher-better"]
+
+    refused = CliRunner().invoke(app, args)
+    accepted = CliRunner().invoke(app, [*args, "--accept-imported-scores"])
+    as_json = CliRunner().invoke(app, [*args, "--accept-imported-scores", "--json"])
+
+    assert (refused.exit_code, accepted.exit_code, as_json.exit_code) == (0, 0, 0)
+    assert "unknown: score_imported" in refused.output
+    assert "PASS_CANDIDATE" in accepted.output
+    assert "note: 2 imported score(s) were accepted" in accepted.output
+    report = json.loads(as_json.stdout)
+    assert (report["verdict"], report["imported_scores"]) == ("PASS_CANDIDATE", 2)

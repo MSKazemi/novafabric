@@ -155,7 +155,8 @@ keyed digest of the same body never match, so the two fields cannot be compared.
   configured on the server (opt-in, as for `nova capture`; since v0.105.0 —
   v0.104.0 and earlier never sealed an ingested capsule). A seal proves
   the bytes are unchanged since ingest, not that the spans were truthful: the
-  `capture_level: ingested-otlp` label stays.
+  `capture_level: ingested-otlp` label stays. When such a capsule is exported as spans again, every
+  span says `novafabric.capture_mode: otel-import` (`otel/genai_emitter.py:emit_spans`).
 - An ingested capsule is honestly lower fidelity than native capture: it
   contains the mapped part of what the spans carried, and no command line or
   process output. Which fields are copied from the export, derived from it, or

@@ -27,6 +27,7 @@ import yaml
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
+from novafabric._decode_error import without_document
 from novafabric._lines import split_lines
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.cost.pricing_catalog import measured_tokens
@@ -213,7 +214,9 @@ def _load_manifest(capsule_dir: Path) -> dict[str, Any] | None:
     except FileNotFoundError:
         raise FileNotFoundError(f"capsule.yaml not found in {capsule_dir}") from None
     except UnicodeDecodeError as exc:
-        raise CapsuleViewError(f"capsule.yaml in {capsule_dir} is not UTF-8 text") from exc
+        raise CapsuleViewError(
+            f"capsule.yaml in {capsule_dir} is not UTF-8 text"
+        ) from without_document(exc)
     try:
         loaded = _bounded_yaml.safe_load(text)
     except yaml.YAMLError as exc:

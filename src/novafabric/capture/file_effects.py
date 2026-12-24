@@ -94,6 +94,7 @@ from novafabric._capsule_fs import (
     pin_capsule_root,
     read_capsule_file,
 )
+from novafabric._decode_error import without_document
 from novafabric.capture._locks import CaptureLock
 
 __all__ = [
@@ -1226,7 +1227,7 @@ def _validated_handoff(raw: bytes) -> _Handoff:
     try:
         doc = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise InvalidFileEffectsError("hand-off is not UTF-8 JSON") from exc
+        raise InvalidFileEffectsError("hand-off is not UTF-8 JSON") from without_document(exc)
     paths = doc.get("paths") if isinstance(doc, dict) else None
     capped = doc.get("capped") if isinstance(doc, dict) else None
     if not isinstance(paths, list) or not isinstance(capped, bool):
@@ -1452,7 +1453,9 @@ def parse_record(raw: bytes) -> FileEffectsRecord:
     try:
         doc = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise InvalidFileEffectsError("file-effects.json is not UTF-8 JSON") from exc
+        raise InvalidFileEffectsError(
+            "file-effects.json is not UTF-8 JSON"
+        ) from without_document(exc)
     if not isinstance(doc, dict) or doc.get("schema") != FILE_EFFECTS_SCHEMA:
         raise InvalidFileEffectsError("file-effects.json has an unknown schema")
     complete, files, reason = doc.get("complete"), doc.get("files"), doc.get("reason")

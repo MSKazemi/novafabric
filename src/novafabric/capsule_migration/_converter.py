@@ -24,6 +24,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric._capsule_incomplete import STRICT_STREAM_FILES, strict_append_refused
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._decode_error import without_document
 from novafabric._hashutil import sha256_file_prefixed
 from novafabric.capsule._manifest_write import is_sealed
 from novafabric.capture._line_append import append_line
@@ -119,7 +120,7 @@ def _read_mapping(path: Path, loader: Callable[[str], Any]) -> dict[str, Any]:
             field=path.name,
             rule="capsule files must be readable and well formed",
             spec_section="ADR-0034 §6",
-        ) from exc
+        ) from without_document(exc)
     if not isinstance(data, dict):
         raise CapsuleMigrationError(
             f"{path.name} does not hold a mapping",

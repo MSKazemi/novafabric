@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509 import Certificate, NameOID, load_pem_x509_certificate
 
+from novafabric._decode_error import without_document
 from novafabric.promote.exceptions import PredicateValidationError
 
 # Base64 helpers — one definition, shared with NovaSeal.  This module used to
@@ -264,7 +265,7 @@ def verify_promote_envelope(
     try:
         env = json.loads(envelope_bytes)
     except (ValueError, RecursionError) as exc:
-        raise EnvelopeError(f"Envelope is not valid JSON: {exc}") from exc
+        raise EnvelopeError(f"Envelope is not valid JSON: {exc}") from without_document(exc)
     if not isinstance(env, dict):
         raise EnvelopeError("Envelope is not a JSON object")
 

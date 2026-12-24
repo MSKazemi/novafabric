@@ -115,14 +115,14 @@ class CapsuleUnredactedError(CapsuleSealInvalidError):
     """The capture stopped before finalize redacted the streams: nothing is exported from it.
 
     A subclass, so every route that turns :class:`CapsuleSealInvalidError` into a refusal
-    does the same here. ``nova doctor --recover`` redacts the streams; then the capsule can
-    be read (it stays incomplete and unsealed).
+    does the same here. ``nova doctor --recover`` redacts the streams; the capsule stays
+    incomplete and unsealed, so an export that needs its manifest still refuses it.
     """
 
     def __init__(self, capsule_dir: Path) -> None:
         ValueError.__init__(
             self,
-            f"{capsule_dir}: {unredacted_capsule_message('this export')} "
+            f"{capsule_dir}: {unredacted_capsule_message('this export', capsule_dir)} "
             "The capsule's files stay readable in that directory, to their owner.",
         )
         self.capsule_dir = capsule_dir

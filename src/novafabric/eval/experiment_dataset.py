@@ -39,6 +39,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from novafabric._decode_error import without_document
 from novafabric.eval.experiment import DatasetRef
 
 
@@ -102,7 +103,9 @@ def load_dataset(
     except UnicodeDecodeError as exc:
         # Report the line: a Latin-1 or UTF-16 file otherwise escaped as a traceback.
         line_no = raw.count(b"\n", 0, exc.start) + 1
-        raise DatasetError(f"{p}:{line_no}: not UTF-8 text: {exc.reason}") from exc
+        raise DatasetError(
+            f"{p}:{line_no}: not UTF-8 text: {exc.reason}"
+        ) from without_document(exc)
 
     items: list[DatasetItem] = []
     seen: set[str] = set()
