@@ -10,6 +10,7 @@ Contract: the private ops-observability-surface-v0 spec
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 from pathlib import Path
@@ -233,6 +234,27 @@ class TestMetrics:
 
         monkeypatch.setattr(deps, "get_metadata_store_dep", lambda: _PlainStore())
         observability._sample_db_pool_gauge(metrics)  # must not raise
+
+    @pytest.mark.parametrize(
+        ("expected", "level"), [(True, logging.WARNING), (False, logging.DEBUG)]
+    )
+    def test_missing_prometheus_is_a_warning_only_where_metrics_are_expected(
+        self,
+        expected: bool,
+        level: int,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from novafabric.server import observability
+
+        def _missing(_name: str) -> None:
+            raise observability.MetricsUnavailableError("prometheus-client is not installed")
+
+        monkeypatch.setattr(observability, "HttpMetrics", _missing)
+        with caplog.at_level(logging.DEBUG, logger=observability.logger.name):
+            assert observability.maybe_http_metrics("x", expected=expected) is None
+        assert [r.levelno for r in caplog.records] == [level]
+        assert observability.metrics_response(None).status_code == 503
 
     def test_metrics_operator_exemption(self, db_path: Path) -> None:
         pytest.importorskip("prometheus_client")

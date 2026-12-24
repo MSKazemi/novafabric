@@ -300,12 +300,18 @@ class HttpMetrics:
         return generate_latest(self.registry), CONTENT_TYPE_LATEST
 
 
-def maybe_http_metrics(app_name: str) -> HttpMetrics | None:
-    """Build :class:`HttpMetrics`, or return None (with a warning) if unavailable."""
+def maybe_http_metrics(app_name: str, *, expected: bool = True) -> HttpMetrics | None:
+    """Build :class:`HttpMetrics`, or return None if ``prometheus-client`` is missing.
+
+    *expected* says whether the install was meant to have metrics. If so, their absence
+    is a fault and is logged as a warning; if not, at debug level, and ``/metrics``
+    still answers 503 with the install hint.
+    """
     try:
         return HttpMetrics(app_name)
     except MetricsUnavailableError as exc:
-        logger.warning("HTTP metrics disabled: %s", exc)
+        level = logging.WARNING if expected else logging.DEBUG
+        logger.log(level, "HTTP metrics disabled: %s", exc)
         return None
 
 

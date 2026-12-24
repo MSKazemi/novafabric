@@ -693,7 +693,23 @@ class TestServe:
         )
         assert result.exit_code == 0, result.output
         assert calls == {"host": "127.0.0.1", "port": 4399}
-        assert "does not exist" in result.output
+        assert "warning: capsule directory does not exist" in result.output
+
+    def test_serve_in_a_new_home_names_the_first_step_not_a_fault(
+        self, tmp_path, monkeypatch
+    ):
+        import uvicorn
+
+        monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "new-home"))
+        monkeypatch.delenv("NOVAFABRIC_CAPSULE_DIR", raising=False)
+        monkeypatch.setattr("novafabric.serve.app.create_app", lambda **kw: _FakeApp())
+        monkeypatch.setattr(uvicorn, "run", lambda *a, **kw: None)
+        result = runner.invoke(
+            app, ["serve", "--experimental", "--no-browser", "--port", "4398"]
+        )
+        assert result.exit_code == 0, result.output
+        assert "No runs yet" in result.output
+        assert "warning" not in result.output
 
     def test_serve_opens_browser_and_handles_keyboardinterrupt(
         self, tmp_path, monkeypatch

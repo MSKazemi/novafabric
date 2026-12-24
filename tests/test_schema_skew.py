@@ -221,15 +221,17 @@ class TestGuardDecisionTable:
                 backend="sqlite", target=_stamped_db(tmp_path, "s0001")
             )
 
-    def test_unstamped_starts_with_warning(
+    def test_unstamped_sqlite_starts_without_a_warning(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        with caplog.at_level(logging.WARNING, logger="novafabric.server.schema_skew"):
+        """Every registry the server creates is unstamped, so nothing is wrong."""
+        with caplog.at_level(logging.INFO, logger="novafabric.server.schema_skew"):
             report = enforce_schema_skew_guard(
                 backend="sqlite", target=_stamped_db(tmp_path, None)
             )
         assert report.status == "unstamped"
-        assert any("nova doctor --check-storage" in r.getMessage() for r in caplog.records)
+        assert [r.levelno for r in caplog.records] == [logging.INFO]
+        assert "no migration stamp" in caplog.records[0].getMessage()
 
     def test_unknown_starts_with_warning(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -502,13 +504,15 @@ def test_empty_backend_refusal_never_echoes_the_dsn(
 
 
 def test_populated_but_unstamped_postgres_still_starts(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The legacy init_schema()-bootstrapped case must keep working."""
     h = _EmptyBackendHarness(monkeypatch, table_count=17)
     monkeypatch.delenv(h.ss.ALLOW_SCHEMA_SKEW_ENV, raising=False)
-    report = h.ss.enforce_schema_skew_guard(backend="postgres", target=_DSN)
+    with caplog.at_level(logging.WARNING, logger="novafabric.server.schema_skew"):
+        report = h.ss.enforce_schema_skew_guard(backend="postgres", target=_DSN)
     assert report.status == h.ss.STATUS_UNSTAMPED
+    assert any("nova doctor --check-storage" in r.getMessage() for r in caplog.records)
 
 
 def test_unreadable_backend_still_starts(monkeypatch: pytest.MonkeyPatch) -> None:
