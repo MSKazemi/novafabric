@@ -138,7 +138,7 @@ def rival_holder(conn: sqlite3.Connection, run_id: str, capsule_dir: Path) -> Pa
 class RunsIndexResult:
     """What one :func:`index_runs` scan did."""
 
-    #: Rows inserted or refreshed.
+    #: Rows inserted, refreshed, or (on a full pass) found to be right already.
     inserted: int
     #: Capsules skipped because another capsule already holds their run_id.
     conflicts: int
@@ -186,6 +186,20 @@ def _held_under_name(capsule_path: object, name: str) -> bool:
     if not isinstance(capsule_path, str) or not capsule_path:
         return True  # an older row with no path: keep the O(new) skip
     return Path(capsule_path).name == name
+
+
+_COLUMNS = (
+    "run_id, status, created_at, finished_at, duration_ms, exit_code, model_call_count, "
+    "tool_call_count, mutating_tool_count, command_json, novafabric_version, capsule_path"
+)
+
+
+def _row_is(conn: sqlite3.Connection, values: tuple[Any, ...]) -> bool:
+    """Whether the stored row of the run ``values[0]`` already holds *values*."""
+    row = conn.execute(
+        f"SELECT {_COLUMNS} FROM runs_cache WHERE run_id = ?", values[:1]
+    ).fetchone()
+    return row is not None and tuple(row) == values
 
 
 def build_runs_index(
@@ -280,7 +294,8 @@ def index_runs(
         # True when this capsule replaces a row another (or a vanished) capsule held.
         moved = False
         if run_id in owners:
-            holder = _row_owner(owners[run_id])
+            # `here` is resolved and was just read, so a row that names it needs no lookup.
+            holder = here if owners[run_id] == str(here) else _row_owner(owners[run_id])
             moved = holder != here
             if holder is not None and holder != here:
                 conflicts += 1
@@ -298,29 +313,29 @@ def index_runs(
                 continue  # this capsule's row is already there
         cmd = m.get("command", [])
         try:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO runs_cache (
-                    run_id, status, created_at, finished_at, duration_ms,
-                    exit_code, model_call_count, tool_call_count, mutating_tool_count,
-                    command_json, novafabric_version, capsule_path
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                (
-                    run_id,
-                    m.get("status"),
-                    stored_time(m.get("created_at")),
-                    stored_time(m.get("finished_at")),
-                    m.get("duration_ms"),
-                    m.get("exit_code"),
-                    m.get("model_call_count", 0),
-                    m.get("tool_call_count", 0),
-                    m.get("mutating_tool_count", 0),
-                    json.dumps(cmd) if cmd else None,
-                    m.get("novafabric_version"),
-                    str(here),
-                ),
+            values = (
+                run_id,
+                m.get("status"),
+                stored_time(m.get("created_at")),
+                stored_time(m.get("finished_at")),
+                m.get("duration_ms"),
+                m.get("exit_code"),
+                m.get("model_call_count", 0),
+                m.get("tool_call_count", 0),
+                m.get("mutating_tool_count", 0),
+                json.dumps(cmd) if cmd else None,
+                m.get("novafabric_version"),
+                str(here),
             )
+            # Written only when it differs: the first write takes the registry's write
+            # lock and the scan commits at its end, so a full pass over a store that did
+            # not change would keep every other writer out for as long as it reads.
+            if run_id not in owners or not _row_is(conn, values):
+                conn.execute(
+                    f"INSERT OR REPLACE INTO runs_cache ({_COLUMNS})"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    values,
+                )
         except (
             sqlite3.ProgrammingError,
             sqlite3.InterfaceError,
