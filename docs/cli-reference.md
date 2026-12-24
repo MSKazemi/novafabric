@@ -9160,8 +9160,9 @@ item lists but the sealed log does not hold.
 **Imported scores.** A score imported from another tool, such as Langfuse or MLflow, is that tool's
 claim: nothing here shows that the evaluation ran. If an item's result rests on one, the gate
 gives `UNKNOWN` (`score_imported`) unless you pass `--accept-imported-scores`. This includes an imported
-record that corrects or withdraws another score. An imported score that you corrected here yourself
-does not count. A significant regression is still a `FAIL`. The report says how many imported scores
+record that corrects or withdraws another score, and an imported record in the score store with the id
+of a score that the item lists and the seal does not cover, whatever metric it names. An imported score
+that you corrected here yourself does not count. A significant regression is still a `FAIL`. The report says how many imported scores
 the results rest on (`imported_scores` in the JSON), accepted or not. The two options are
 independent: an imported score in the score store needs both.
 

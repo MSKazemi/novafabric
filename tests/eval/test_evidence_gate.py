@@ -717,6 +717,59 @@ def test_an_unsigned_imported_score_needs_both_options(tmp_path: Path) -> None:
     assert _gate(base, cand, **accepted) == ("PASS_CANDIDATE", set())
 
 
+@pytest.mark.parametrize("name", ["other", "exact_match"])
+def test_an_imported_record_for_a_listed_score_the_seal_lacks_needs_both_options(
+    tmp_path: Path, name: str
+) -> None:
+    """Its metric is only the other tool's word: it may be the result that is not there."""
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    sealed = load_experiment(str(_runs(tmp_path, "cand", lambda _: [_score(True)])))
+    runs = []
+    for run in sealed.runs:
+        record = _score(False, **_IMPORTED).model_copy(update={"name": name})
+        score_store().append(stored_score_keys(Path(run.capsule_ref))[-1], record)
+        ids = [*run.score_ids, record.score_id]
+        runs.append(run.model_copy(update={"score_ids": ids}))
+    cand = _record(tmp_path, "cand", runs)
+    two = {"score_ambiguous"} if name == "exact_match" else set()
+    for given, codes in (
+        ({}, {"score_unsigned", "score_imported"}),
+        ({"accept_unsigned_scores": True}, {"score_imported"}),
+        ({"accept_imported_scores": True}, {"score_unsigned"}),
+    ):
+        assert _gate(base, cand, **given) == ("UNKNOWN", codes | two)
+    accepted = {"accept_unsigned_scores": True, "accept_imported_scores": True}
+    assert _gate(base, cand, **accepted) == (("UNKNOWN", two) if two else ("PASS_CANDIDATE", two))
+    report = evaluate_evidence_gate(
+        str(base), str(cand), metric="exact_match", direction="higher-better", **accepted
+    )
+    assert report.imported_scores == _ITEMS
+
+
+def test_an_imported_record_in_the_store_that_was_corrected_here_is_not_counted(
+    tmp_path: Path,
+) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    empty = load_experiment(str(_runs(tmp_path, "cand", lambda _: [])))
+    runs = []
+    for run in empty.runs:
+        record = _score(False, **_IMPORTED)
+        for kept in (record, _score(True, supersedes=record.score_id)):
+            score_store().append(stored_score_keys(Path(run.capsule_ref))[-1], kept)
+        runs.append(run.model_copy(update={"score_ids": [record.score_id]}))
+    cand = _record(tmp_path, "cand", runs)
+    assert _gate(base, cand, accept_unsigned_scores=True) == ("PASS_CANDIDATE", set())
+
+
+def test_a_sealed_imported_score_for_another_metric_is_not_counted(tmp_path: Path) -> None:
+    def scores(_: int) -> list[Score]:
+        other = _score(False, **_IMPORTED).model_copy(update={"name": "other"})
+        return [_score(True), other]
+
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    assert _gate(base, _runs(tmp_path, "cand", scores)) == ("PASS_CANDIDATE", set())
+
+
 def _store_correction(tmp_path: Path) -> None:
     """An imported record in the store that corrects the sealed score of each item."""
     for index in range(_ITEMS):
