@@ -50,10 +50,14 @@ from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._capsule_manifest import CapsuleManifestError, read_capsule_manifest
 from novafabric.otel.content_bridge import redact_text
 from novafabric.otel.content_gate import MAX_LABEL_CHARS, bound_name
-from novafabric.otel.genai_emitter import emit_spans
+from novafabric.otel.genai_emitter import EmitLimitError, EmitLimits, emit_spans
 
 #: Most spans one request may hold; there is no batching.
 MAX_SPANS = 10_000
+#: Longest line of a record stream that is read; a longer one is left out and counted.
+MAX_LINE_BYTES = 16 * 1024 * 1024
+#: Estimated memory of what is kept from the records: about 290,000 plain trace spans.
+MAX_HELD_BYTES = 128 * 1024 * 1024
 #: Largest request body sent.
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 _MAX_REPLY_BYTES: Final = 64 * 1024
@@ -116,7 +120,8 @@ class OtlpExportResult:
     rejected_spans: int
     capsule_run_id: str
     seal_status: Literal["absent", "valid"]
-    #: Lines of the capsule's record streams that could not be read: no span was sent for them.
+    #: Lines of the capsule's record streams that could not be read, or are longer than
+    #: :data:`MAX_LINE_BYTES`: no span was sent for them.
     skipped_lines: int = 0
 
 
@@ -217,9 +222,11 @@ def _wire_span(span: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _request_for(capsule_dir: Path, skipped: dict[str, int] | None = None) -> dict[str, Any]:
-    spans = emit_spans(capsule_dir, capture_content=False, skipped=skipped)
-    if len(spans) > MAX_SPANS:
-        raise OtlpExportError(f"{len(spans)} spans is over the limit of {MAX_SPANS}")
+    limits = EmitLimits(MAX_SPANS, line_bytes=MAX_LINE_BYTES, held_bytes=MAX_HELD_BYTES)
+    try:
+        spans = emit_spans(capsule_dir, capture_content=False, skipped=skipped, limits=limits)
+    except EmitLimitError as exc:
+        raise OtlpExportError(f"the capsule is too large: {exc}; nothing was exported") from exc
     return {
         "resourceSpans": [
             {
@@ -239,8 +246,8 @@ def build_trace_request(capsule_dir: str | Path) -> dict[str, Any]:
     """The request :func:`export_capsule` would send, for inspection. No network.
 
     Raises:
-        OtlpExportError: not a capsule, a seal that fails or does not cover the records, or too
-            many spans.
+        OtlpExportError: not a capsule, a seal that fails or does not cover the records, too
+            many spans, or records over :data:`MAX_HELD_BYTES`.
     """
     directory = Path(capsule_dir)
     _capsule_identity(directory)
@@ -442,7 +449,8 @@ def export_capsule(
     Raises:
         OtlpExportError: not a capsule, a seal that fails, does not cover the records
             or could not be checked (NovaSeal configuration), unsafe endpoint or header,
-            or a request over :data:`MAX_SPANS` or :data:`MAX_REQUEST_BYTES`.
+            or a request over :data:`MAX_SPANS`, :data:`MAX_HELD_BYTES` or
+            :data:`MAX_REQUEST_BYTES`.
             Nothing has been sent.
     """
     _check_endpoint(endpoint)
