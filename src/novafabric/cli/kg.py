@@ -22,7 +22,11 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric._oneline import printable
-from novafabric.cli._capsule_check import require_readable_capsule, unusable_seal_problem
+from novafabric.cli._capsule_check import (
+    require_readable_capsule,
+    say_broken_seal,
+    unusable_seal_problem,
+)
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path, require_sqlite_database
@@ -350,6 +354,7 @@ def kg_ingest_cmd(
         except ImportError as exc:
             console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
             raise typer.Exit(1)
+        from novafabric.trust.novaseal.removed_seal import ConfiguredLog  # noqa: PLC0415
 
         store = _open_store(path)
         pipeline = KGIngestionPipeline(store)
@@ -368,6 +373,7 @@ def kg_ingest_cmd(
         total_written = 0
         failed = 0
         refused: list[str] = []
+        read: list[Path] = []
 
         with Progress(
             SpinnerColumn(),
@@ -384,6 +390,7 @@ def kg_ingest_cmd(
                     failed += 1
                     progress.advance(ptask)
                     continue
+                read.append(cdir)
                 try:
                     result = ingest_capsule_dir(
                         pipeline, cdir, novaseal_valid=novaseal_verified,
@@ -401,6 +408,9 @@ def kg_ingest_cmd(
 
         for problem in refused:
             typer.echo(f"error: {problem}", err=True)
+        seal_log = ConfiguredLog()
+        for cdir in read:
+            say_broken_seal(cdir, run_log=seal_log)
         console.print(
             f"Bulk ingest complete: [cyan]{len(dirs)}[/cyan] capsule(s) scanned · "
             f"[green]{total_ingested}[/green] events ingested · "
@@ -426,6 +436,7 @@ def kg_ingest_cmd(
         if problem is not None:
             typer.echo(f"error: {problem}", err=True)
             raise typer.Exit(2)
+        say_broken_seal(capsule_dir)
 
     import asyncio
     from typing import Any as _Any
