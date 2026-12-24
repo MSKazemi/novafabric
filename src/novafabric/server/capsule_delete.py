@@ -14,7 +14,8 @@ run this pipeline per item, so their semantics cannot drift (serve's
    (checks 3-6 and the retention window are :func:`check_deletable`);
 4. WORM refusal — an unexpired ``LocalWormAdapter`` lock on the directory name or
    on the manifest's ``run_id`` refuses with ``worm_hold``, and so does any unexpired
-   lock when the manifest does not say which run it has; a configured ``worm.db``
+   lock when the manifest does not say which run it has, or names a run other than
+   the directory; a configured ``worm.db``
    that cannot be read refuses every item with ``worm_state_unavailable`` (fail
    closed, no override; :mod:`novafabric.retention.worm_state`);
 5. retention-policy refusal — a ``retention-policy.yaml`` in any registry that
@@ -311,7 +312,7 @@ def active_worm_hold(
     """The unexpired WORM lock that holds the capsule in directory *run_id*, or None.
 
     The lock may name the directory or the run in its manifest; a manifest that does
-    not say which run it has is held by any lock
+    not say which run it has, or names another than the directory, is held by any lock
     (:func:`novafabric.retention.worm_state.worm_hold`).
 
     Reads every configured ``worm.db`` in every registry, in the locations
@@ -478,7 +479,7 @@ def _worm_refusal(run_id: str, lock: WormHold) -> DeleteBlockedError:
 
     details: dict[str, object] = {"locked_until": lock.locked_until.isoformat()}
     if lock.run_id is None:
-        message = f"Deletion blocked: {run_unclear(run_id)}."
+        message = f"Deletion blocked: {run_unclear(run_id, lock.manifest_run_id)}."
         details["run_id_known"] = False
     elif lock.run_id != run_id:
         message = (

@@ -3,7 +3,8 @@
 A lock is recorded under the run id, and the delete paths looked it up by directory
 name only: a capsule of ``run1`` stored in ``dir1`` was deleted while ``run1`` was
 locked. Every path now also looks for the manifest's ``run_id``, and refuses while any
-lock is active when the manifest does not say which run it has.
+lock is active when the manifest does not say which run it has, or names a run other
+than the directory: an edited manifest must not release the lock on the earlier run.
 """
 
 from __future__ import annotations
@@ -154,13 +155,50 @@ def test_an_unclear_manifest_refuses_every_delete_while_a_lock_is_active(
 
 @pytest.mark.parametrize("route", ROUTES)
 def test_a_lock_on_another_run_does_not_block_a_healthy_capsule(home: Path, route: str) -> None:
-    capsule = _capsule(home)
+    capsule = _capsule(home, manifest="run_id: dir1\n")
     _lock(home, "run-other")
 
     accepted, text = _delete(home, route)
 
     assert accepted, text
     assert capsule.exists() == (route == "bulk-dry-run")
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_an_edited_manifest_of_a_renamed_capsule_is_held_by_any_active_lock(
+    home: Path, route: str
+) -> None:
+    capsule = _capsule(home)  # run1, stored as dir1
+    _lock(home, "run1")
+    (capsule / "capsule.yaml").write_text("run_id: run2\n")
+
+    accepted, text = _delete(home, route)
+
+    assert not accepted, text
+    assert "worm_hold" in text
+    if not route.startswith("bulk"):  # a bulk item carries the code only
+        assert "not the directory name" in text
+    assert (capsule / "capsule.yaml").is_file()
+
+
+def test_the_refusal_names_the_run_of_a_renamed_capsule(home: Path) -> None:
+    _capsule(home, manifest="run_id: run2\n")
+    _lock(home, "run1")
+
+    refusal = _refusal(home)
+
+    assert "'run2'" in str(refusal) and "'dir1'" in str(refusal)
+    assert refusal.details["run_id_known"] is False
+    assert "locked_run_id" not in refusal.details
+
+
+@pytest.mark.parametrize("manifest", ["run_id: run2\n", *UNCLEAR.values()])
+def test_without_an_active_lock_any_manifest_is_deletable(
+    home: Path, manifest: str | None
+) -> None:
+    _capsule(home, manifest=manifest)
+
+    capsule_delete.check_deletable(home / "capsules", "dir1")  # does not raise
 
 
 def test_the_refusal_names_the_locked_run(home: Path) -> None:
@@ -191,7 +229,7 @@ def test_a_manifest_that_does_not_say_its_run_is_held_by_any_active_lock(
 
 
 @pytest.mark.parametrize(
-    "manifest", ["run_id: run1\n", *UNCLEAR.values()], ids=["healthy", *UNCLEAR]
+    "manifest", ["run_id: run1\n", *UNCLEAR.values()], ids=["renamed", *UNCLEAR]
 )
 def test_an_expired_lock_does_not_block(home: Path, manifest: str | None) -> None:
     _capsule(home, manifest=manifest)
@@ -220,7 +258,7 @@ def test_the_manifest_is_read_only_while_a_lock_is_active(
         return real(path)
 
     monkeypatch.setattr(derived, "graph_entry", counted)
-    capsule = _capsule(home)
+    capsule = _capsule(home, manifest="run_id: dir1\n")
     capsules = home / "capsules"
 
     assert capsule_delete.worm_locked_until(capsules, "dir1") is None  # no worm.db

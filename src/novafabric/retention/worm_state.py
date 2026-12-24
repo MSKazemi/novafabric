@@ -172,16 +172,37 @@ class WormHold:
     #: When *run_id* is ``None``, the end of the last active lock.
     locked_until: datetime
     #: The id the lock is recorded under; ``None`` when the capsule's manifest does not
-    #: say which run it has, so that the lock may be another run's.
+    #: say which run it has, or names another than the directory, so that the lock may
+    #: be another run's.
     run_id: str | None
+    #: The run the manifest names, when that is not the directory's: the second case.
+    manifest_run_id: str | None = None
 
     def reason(self, item_id: str) -> str:
         """The reason a retention record gives: the bare code, or the code and what to do."""
-        return WORM_HOLD if self.run_id is not None else f"{WORM_HOLD}: {run_unclear(item_id)}"
+        if self.run_id is not None:
+            return WORM_HOLD
+        return f"{WORM_HOLD}: {run_unclear(item_id, self.manifest_run_id)}"
 
 
-def run_unclear(item_id: str) -> str:
+def names_another_run(run_id: object, dir_name: str) -> bool:
+    """Whether a manifest's *run_id* names a run other than the directory *dir_name*.
+
+    Locks are recorded by run id and deletes remove a directory: every check of whether
+    the two agree uses this. A manifest without a ``run_id`` names none.
+    """
+    return run_id is not None and str(run_id) != dir_name
+
+
+def run_unclear(item_id: str, manifest_run_id: str | None = None) -> str:
     """Why a lock that names another id holds the capsule *item_id*, and what to do."""
+    if manifest_run_id is not None:
+        return (
+            f"the manifest of '{item_id}' names run {manifest_run_id[:120]!r}, which is "
+            "not the directory name, so an unexpired WORM lock may be on the run it was "
+            "captured as. Make the directory name and the manifest run_id both state that "
+            "run, then retry"
+        )
     return (
         f"the manifest of '{item_id}' does not say which run it has, so an unexpired WORM "
         "lock may be on it. Repair the manifest so that it states the run_id, then retry"
@@ -195,8 +216,12 @@ def worm_hold(
 
     A lock counts when it names *item_id* (the directory name) or the ``run_id`` of the
     manifest in *capsule_path*, as :func:`~novafabric.retention.derived.graph_entry`
-    reads it for the purge. The manifest is read only when some lock is active and none
-    names *item_id*; without a capsule at *capsule_path* only *item_id* counts.
+    reads it for the purge. When the manifest does not say which run it has, or names a
+    run other than *item_id* (:func:`names_another_run`), every active lock holds the
+    capsule: an edited manifest must not release it. A seal is no exception, because
+    reading the signed run id does not verify it. The manifest is read only when some
+    lock is active and none names *item_id*; without a capsule at *capsule_path* only
+    *item_id* counts.
     """
     active = {i: until for i, until in locks.items() if until > now}
     if item_id in active:
@@ -209,4 +234,8 @@ def worm_hold(
     if not entry.run_id_known:
         return WormHold(max(active.values()), None)
     until = active.get(entry.run_id)
-    return WormHold(until, entry.run_id) if until is not None else None
+    if until is not None:
+        return WormHold(until, entry.run_id)
+    if names_another_run(entry.run_id, item_id):
+        return WormHold(max(active.values()), None, entry.run_id)
+    return None
