@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from novafabric.capture.orchestrator import _capture_gaps
+from novafabric.capture.orchestrator import _capture_surface
 from novafabric.runners import _poll
 from novafabric.runners._kubernetes import KubernetesRunner
 from novafabric.runners._lsf import LSFRunner
@@ -49,7 +49,7 @@ def test_slurm_records_a_log_that_never_appears(tmp_path, monkeypatch, written):
     result = _slurm(tmp_path, f"cat >/dev/null; {logs}echo 7\n").run(_spec(capsule))
 
     assert result.exit_code == 0
-    gaps = _capture_gaps(SlurmRunner(), result.runner_metadata)
+    gaps = _capture_surface(SlurmRunner(), result.runner_metadata, None, True)
     assert gaps.get("workload_output") == (None if written else "incomplete")
     assert (b"output not captured" in result.stderr) is not written
 
@@ -76,7 +76,7 @@ esac
         _spec(tmp_path / "capsule", image="i", namespace="n")
     )
 
-    gaps = _capture_gaps(KubernetesRunner(), result.runner_metadata)
+    gaps = _capture_surface(KubernetesRunner(), result.runner_metadata, None, True)
     assert gaps.get("workload_output") == ("incomplete" if logs_exit else None)
     assert (b"output was not captured: problem" in result.stderr) is bool(logs_exit)
     assert result.stdout == b"hello\n"

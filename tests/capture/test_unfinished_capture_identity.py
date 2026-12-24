@@ -183,6 +183,7 @@ def test_what_a_full_store_left_is_no_evidence_and_no_obstacle(tmp_path: Path) -
 def test_a_store_that_fills_after_the_first_manifest_still_names_the_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    store = tmp_path / "store"  # tmp_path also holds the isolated home
     write, seen = capsule_module.replace_capsule_file, []
 
     def replace(directory: Path, name: str, *args: Any, **kwargs: Any) -> Any:
@@ -192,13 +193,13 @@ def test_a_store_that_fills_after_the_first_manifest_still_names_the_call(
         return write(directory, name, *args, **kwargs)
 
     monkeypatch.setattr(capsule_module, "replace_capsule_file", replace)
-    task = capture_task("t", data_dir=tmp_path)(lambda: 1)
+    task = capture_task("t", data_dir=store)(lambda: 1)
     assert task(nova_context=RayInvocation(LOGICAL, PARENT)) == 1
 
-    (left,) = [d for d in tmp_path.iterdir() if d.is_dir()]
+    (left,) = [d for d in store.iterdir() if d.is_dir()]
     assert incomplete_capsule_kind(left) == "marker"
     # Its manifest names the call, so no lock is left that deleting the capsule would miss.
-    assert not _run_lock.lock_path(tmp_path, left.name).exists()
+    assert not _run_lock.lock_path(store, left.name).exists()
     (rejected,) = aggregate_ray_attempts([left]).rejected
     assert (rejected.reason, rejected.logical_id, rejected.parent_run_id) == (
         "incomplete_capture", LOGICAL, PARENT,
