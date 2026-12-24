@@ -253,15 +253,20 @@ def check_asset_status(
     try:
         asset = get_asset(name, version, db_path=db_path)
     except AssetNotFoundError:
-        msg = (
-            f"[novafabric] Asset '{asset_ref}' is not registered in the registry."
-        )
         if require_registered:
             raise AssetStatusCheckError(
                 f"Asset '{asset_ref}' is not registered. "
                 "Remove --require-registered to allow unregistered assets."
             )
-        _log.warning(msg)
+        _log.warning(
+            "[novafabric] Asset '%s' is not registered in the registry.%s",
+            asset_ref,
+            ""
+            if require_statuses is None
+            else f" The required status ({', '.join(require_statuses)}) was NOT enforced "
+            "and the capture continues; add --require-registered to refuse an "
+            "unregistered asset.",
+        )
         return
 
     note = latest_selector_note(name, version, asset["version"], db_path=db_path)
