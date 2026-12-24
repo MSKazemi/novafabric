@@ -35,8 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from novafabric import _fast_yaml
 from novafabric._capsule_fs import (
     CapsuleEntryError,
     find_capsule_special_entries,
@@ -313,7 +312,7 @@ def write_redacted_manifest(
         proof = extend_masker_results(proof, mf, me)
         manifest, rt, rf = scanner.redact_manifest(manifest)
         proof = scanner.fold_rescan(proof, rt, rf)
-    writer.write_text("capsule.yaml", yaml.dump(_marked_incomplete(manifest), allow_unicode=True))
+    writer.write_text("capsule.yaml", _fast_yaml.dump(_marked_incomplete(manifest)))
     return manifest, proof
 
 
@@ -461,7 +460,7 @@ def _finalize_capsule(
             file=sys.stderr,
         )
         manifest, _, _ = scanner.redact_manifest(manifest)
-        writer.write_text("capsule.yaml", yaml.dump(manifest, allow_unicode=True))
+        writer.write_text("capsule.yaml", _fast_yaml.dump(manifest))
         return FinalizeResult(
             manifest=manifest,
             sealed=False,
@@ -540,7 +539,7 @@ def _record_unsealed(
     """
     shutil.rmtree(capsule_dir / ".seal", ignore_errors=True)
     redacted = _with_finalization_error(manifest, reason)
-    writer.write_text("capsule.yaml", yaml.dump(redacted, allow_unicode=True))
+    writer.write_text("capsule.yaml", _fast_yaml.dump(redacted))
     return redacted
 
 

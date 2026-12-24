@@ -1672,6 +1672,8 @@ class SecretScannerV0:
                     f"expected one of {sorted(_VALID_STRATEGIES)}"
                 )
             self._overrides[rule_id] = strategy
+        #: ``(ref, sha256)`` of each text this scanner read in full and found clean.
+        self._clean: set[tuple[str, str]] = set()
 
     def _strategy_for(self, rule_id: str) -> str:
         return self._overrides.get(rule_id, "mask")
@@ -1883,6 +1885,18 @@ class SecretScannerV0:
     def _scan_text_bytes(
         self, ref: str, kind: str, original: bytes, file_mode: int
     ) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
+        hash_before = _sha256(original)
+        if (ref, hash_before) in self._clean:
+            # The residual pass over bytes the main pass read: the same rules would
+            # read the same text again and find nothing again. Any other byte is read.
+            return (
+                self._target(
+                    kind, ref, bytes_scanned=len(original), findings_count=0,
+                    hash_before=hash_before, hash_after=hash_before,
+                ),
+                [],
+                0,
+            )
         content = original.decode("utf-8", errors="replace")
         signatures: dict[str, str] = {}
         if ref == "model-calls.jsonl":
@@ -1903,13 +1917,15 @@ class SecretScannerV0:
                 self._dir, ref, redacted, operation=_SCAN_OPERATION, file_mode=file_mode
             )
             removed = max(0, len(original) - len(redacted))
+        elif not findings:
+            self._clean.add((ref, hash_before))
         return (
             self._target(
                 kind, ref,
                 bytes_scanned=len(original),
                 findings_count=len(findings),
-                hash_before=_sha256(original),
-                hash_after=_sha256(redacted),
+                hash_before=hash_before,
+                hash_after=hash_before if redacted == original else _sha256(redacted),
             ),
             findings,
             removed,
@@ -2112,7 +2128,7 @@ class SecretScannerV0:
         never happened.
         Returns ``(redacted_manifest, target, findings)``; the input is not mutated.
         """
-        import yaml
+        from novafabric import _fast_yaml  # noqa: PLC0415
 
         flagged: list[tuple[str, str]] = []
         strategy = self._strategy_for(str(_FLAG_RULE["id"]))
@@ -2131,7 +2147,7 @@ class SecretScannerV0:
         # Before anything is hashed: a password is guessable, so a digest of the
         # manifest that still held it would let a reader test candidates.
         manifest = _mask_argv(manifest)
-        before = yaml.dump(manifest, allow_unicode=True)
+        before = _fast_yaml.dump(manifest)
         findings = self._text_findings(before, "capsule-yaml", "capsule.yaml")
         at = 0
         for secret, marker in flagged:
@@ -2153,7 +2169,7 @@ class SecretScannerV0:
             return value
 
         redacted = _walk(manifest)
-        after = yaml.dump(redacted, allow_unicode=True)
+        after = _fast_yaml.dump(redacted)
         target = self._target(
             "capsule-yaml", "capsule.yaml",
             bytes_scanned=len(before.encode()),
@@ -2175,7 +2191,7 @@ class SecretScannerV0:
         the caller must not seal. Returns the checked text so the bytes written
         are the bytes checked.
         """
-        import yaml
+        from novafabric import _fast_yaml  # noqa: PLC0415
 
         hits: list[str] = []
 
@@ -2191,7 +2207,7 @@ class SecretScannerV0:
                     _walk(v)
 
         _walk(manifest)
-        text = yaml.dump(manifest, allow_unicode=True)
+        text = _fast_yaml.dump(manifest)
         hits.extend(scan_text_rule_ids(text))
         if hits:
             raise ResidualSecretError("capsule.yaml", hits)
