@@ -4141,7 +4141,9 @@ this command; lineage is written directly by the local `SqliteLineageStore`.
 Requires the `scale` extra (nats-py) and the `scale-kg` extra (kuzu):
 `pip install 'novafabric[scale,scale-kg]'`.
 
-- `--nats-url` — defaults to `$NOVA_NATS_URL`
+- `--nats-url` — defaults to `$NOVA_NATS_URL`. A URL that can never work (its host name does not exist or is not
+  a host name, or `ws://` without the `aiohttp` package) exits 1 at the first attempt. A server that refuses or does
+  not answer may still be starting: it is tried 61 times, 2 seconds apart, and then the command exits 1
 - `--kuzu-path` — defaults to `$NOVA_KUZU_PATH` or `.nova/kg/lineage.kuzu`; missing parent directories are created
 - `--subject` — NATS subject pattern (default `novafabric.lineage.>`). When no stream carries it, the command creates the stream `novafabric-lineage`
 - `--batch-size` — max messages pulled per NATS fetch (default 500, `1` to `100000`)
