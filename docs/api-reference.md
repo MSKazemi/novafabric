@@ -749,7 +749,7 @@ One request reads at most 2,000 of them.
 |---|---|
 | `/api/runs`, `/api/runs/search` | the 2,000 last by directory name (for run ids, the newest) are read. The response adds `truncation: {read, on_disk, reason, remedy}`; `total` and `total_approx` count only what was read, and filters and search do not see the other runs |
 | `/api/stats` | no manifest is read; the run counts are `null` and `aggregate.condition` is `truncated_source` |
-| `/api/reports/run-history` and its export | the report covers only the capsules read and says so: the JSON adds `truncation` and `notes`, and the CSV is named `run-history-partial.csv` |
+| `/api/reports/run-history` and its export | the report covers only the capsules read and says so: the JSON adds `truncation` and `notes`, and the CSV is named `run-history-partial.csv`, with the headers below |
 | `/api/reports/{cost-burn,throughput,executive-summary}` and their exports | no total is computed: `aggregate.condition` is `truncated_source` in JSON, and an export answers `409` |
 | `/api/cost/report` | only capsules whose `model-calls.jsonl` was written inside the `days` window are read. If those are still over the limit, `totals` is `null`, `by_model` is empty and `aggregate.condition` is `truncated_source`. A `run_id` query reads that run only |
 
@@ -925,6 +925,9 @@ and adds at most 2,000 new or changed runs, or the byte limit, to the index:
 `/policy-audit` and `/seal-verification` list the newest 500 rows, and `/evidence-inventory` opens the
 newest 10,000 bundles: when that leaves any out, the JSON has `truncated: true` and the reason in
 `notes`, the export shows the note and the CSV is named `…-partial.csv`.
+The answer that carries a cut CSV also has the headers `X-Nova-Report-Truncated: true` and
+`X-Nova-Report-Rows: <number of rows in the file>`. The file holds the column line and rows only, so
+every CSV reader can open it. A complete CSV has neither header.
 `GET /api/compliance/subject-proof`, `/api/policy/list`, `/api/kg/agents/{agent_id}/edges` and
 `/v1/kg/query` return at most 10,000 rows per list and send `truncated: true` only when one is cut.
 `GET /api/seal/{capsule_id}/proposals`, `/topology/{clusters,cluster-edges,cluster-list}` and

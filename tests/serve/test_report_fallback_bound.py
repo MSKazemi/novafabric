@@ -82,6 +82,8 @@ def test_run_history_csv_and_export_say_so(large: TestClient) -> None:  # noqa: 
     export = large.get("/api/reports/run-history/export?format=html", headers=AUTH)
 
     assert "run-history-partial.csv" in csv_file.headers["content-disposition"]
+    assert csv_file.headers["x-nova-report-truncated"] == "true"
+    assert csv_file.headers["x-nova-report-rows"] == str(LIMIT)
     assert len(csv_file.text.strip().splitlines()) == LIMIT + 1
     assert f"only {LIMIT} of the {LIMIT + 2}" in export.text
 
@@ -92,6 +94,8 @@ def test_run_history_of_a_whole_store_carries_no_notice(small: TestClient) -> No
 
     assert "truncation" not in body and "notes" not in body
     assert 'filename="run-history.csv"' in csv_file.headers["content-disposition"]
+    assert "x-nova-report-truncated" not in csv_file.headers
+    assert csv_file.text.splitlines()[0].endswith("seal_invalid")
 
 
 def test_run_history_csv_holds_every_run_read(tmp_path: Path) -> None:
