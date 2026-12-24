@@ -65,7 +65,8 @@ class RunReport:
     rows: tuple[TaskRow, ...]
     """Ordered by task, map index and try number."""
     missing_tries_checked: bool
-    """False without the scheduler's list: a try that left no receipt is then not shown."""
+    """False without the scheduler's list, or if a task ran in a task loop: a try that left
+    no receipt may then not be shown."""
     rejected_airflow: int
     """As in :class:`Report`."""
     rejected_mlflow: int
@@ -189,7 +190,9 @@ def join_run(
     try 3 gets a row for each of the tries 1 to 3, so a try that left no receipt is
     shown as ``UNKNOWN``; that includes a task that was never meant to be captured.
     Without it, or if ``task_states`` returned ``None``, only tries with a receipt have
-    a row and ``missing_tries_checked`` is false.
+    a row and ``missing_tries_checked`` is false. It is false too if the list or a receipt
+    places any task in a task loop: the rows do not tell iterations apart, so a try of one
+    iteration can hide the same try of another that left nothing.
 
     Raises:
         ValueError: *deployment* is empty.
@@ -199,7 +202,16 @@ def join_run(
         receipt_root, dag_id=dag_id, dag_run_id=dag_run_id, deployment=deployment
     )
     claims = _claims(mlflow_receipts)
-    latest = {(s.task_id, s.map_index): s.try_number for s in states or ()}
+    listed = None if states is None else tuple(states)
+    latest: dict[tuple[str, int], int] = {}
+    for state in listed or ():
+        key = (state.task_id, state.map_index)
+        latest[key] = max(state.try_number, latest.get(key, 0))
+    in_loop = any(s.iteration is not None for s in listed or ()) or any(
+        r.loop is not None
+        for loaded in tasks.values()
+        for r in (*loaded.receipts, *loaded.unknown_deployment)
+    )
     nothing = receipts.Loaded((), rejected, ())
     rows = [
         TaskRow(*key, row)
@@ -208,7 +220,8 @@ def join_run(
             tasks.get(key, nothing), capsule_root, claims, range(1, latest.get(key, 0) + 1)
         )
     ]
-    return RunReport(tuple(rows), states is not None, rejected, claims.rejected)
+    checked = listed is not None and not in_loop
+    return RunReport(tuple(rows), checked, rejected, claims.rejected)
 
 
 def _rows(

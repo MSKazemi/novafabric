@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
 import sys
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -427,6 +429,44 @@ def test_tries_are_in_order_only_if_each_capsule_started_later(
     assert receipts.tries_in_order(found[1:], str(capsules)) is True
     shutil.rmtree(capsules / "attempt" / "B")
     assert receipts.tries_in_order(found, str(capsules)) is False
+
+
+@pytest.mark.parametrize("kind", ["fifo", "link", "directory", "huge"])
+def test_a_start_is_read_from_a_plain_file_only(tmp_path: Path, kind: str) -> None:
+    """Reading a FIFO would wait for a writer that never comes."""
+    capsules, store = _roots(tmp_path)
+    found = []
+    for number, name in ((1, "A"), (2, "B")):
+        capsule = _capsule(capsules, name)
+        manifest = capsule / "capsule.yaml"
+        manifest.write_text(f"created_at: '2027-01-04T00:00:0{number}Z'\n", encoding="utf-8")
+        found.append(_record(store, capsules, capsule, replace(ATTEMPT, try_number=number)))
+    assert receipts.tries_in_order(found, str(capsules)) is True
+    text = manifest.read_bytes()
+    manifest.unlink()
+    if kind == "fifo":
+        os.mkfifo(manifest)
+    elif kind == "link":
+        (tmp_path / "other.yaml").write_bytes(text)
+        manifest.symlink_to(tmp_path / "other.yaml")
+    elif kind == "directory":
+        manifest.mkdir()
+    else:
+        with manifest.open("wb") as handle:
+            handle.write(text)
+            handle.truncate(receipts._MAX_MANIFEST_BYTES + 1)
+    code = (
+        "import json, sys\n"
+        "from novafabric_airflow import receipts\n"
+        "found = [receipts.Receipt(**f) for f in json.loads(sys.argv[1])]\n"
+        "print(receipts.tries_in_order(found, sys.argv[2]))\n"
+    )
+    fields = json.dumps([asdict(r) for r in found])
+    # A child process, so that a read that waits fails this test and not the whole run.
+    done = subprocess.run(
+        [sys.executable, "-c", code, fields, str(capsules)], env={"PYTHONPATH": str(SRC)},
+        capture_output=True, text=True, check=False, timeout=30)
+    assert (done.stdout, done.stderr) == ("False\n", "")
 
 
 LOOP = evidence.Loop("0198c0de-0000-7000-8000-000000000001", 1, 2)

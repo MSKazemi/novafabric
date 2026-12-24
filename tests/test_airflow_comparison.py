@@ -289,6 +289,43 @@ def test_every_setting_has_a_source_in_the_method_page() -> None:
             assert "](" in row, what
 
 
+@pytest.mark.parametrize(
+    ("printed", "code", "expected"),
+    [
+        ('{"valid": true}', 0, False),
+        ('{"valid": false}', 1, True),
+        ("", 1, None),  # a crash of Python also exits 1
+        ("Traceback (most recent call last):", 1, None),
+        ('{"valid": true}', 1, None),
+        ('{"valid": false}', 0, None),
+        ('{"valid": 0}', 1, None),
+        ("[]", 1, None),
+        ("", 0, None),
+        ('{"valid": false}', 2, None),
+    ],
+)
+def test_a_crash_of_the_check_is_an_error_and_not_a_change(
+    tmp_path: Path, printed: str, code: int, expected: bool | None
+) -> None:
+    capsule = tmp_path / "store" / "capsules" / "capsule"
+    capsule.mkdir(parents=True)
+    (capsule / "capsule.yaml").write_text("run_id: capsule\n", encoding="utf-8")
+    root = tmp_path / "store"
+    (root / "receipts").mkdir()
+    assert receipts.record(evidence.Attempt("d", "r", "retry", -1, 1), str(capsule),
+                           str(root / "capsules"), str(root / "receipts"))
+    nova = tmp_path / "nova"
+    nova.write_text(f"#!/bin/sh\ncat <<'END'\n{printed}\nEND\nexit {code}\n", encoding="utf-8")
+    nova.chmod(0o755)
+    live: Any = SimpleNamespace(nova=str(nova), env=dict(os.environ))
+    verifier = run.Verifier(live, tmp_path)
+    if expected is None:
+        with pytest.raises(RuntimeError, match="nova verify of"):
+            verifier.altered(root)
+    else:
+        assert verifier.altered(root) is expected
+
+
 def test_a_third_party_finds_each_change(tmp_path: Path) -> None:
     """Real captures and a real ``nova verify``, without Airflow."""
     nova = str(Path(sys.executable).with_name("nova"))

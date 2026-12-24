@@ -15,9 +15,10 @@ try; neither is signed.
 
 from __future__ import annotations
 
+import uuid
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from novafabric_airflow import evidence, receipts
@@ -31,12 +32,14 @@ _UNKNOWN_REASONS = frozenset({
     "scheduler_unavailable", "receipt_store_unavailable", "unreadable_receipt",
     "check_unavailable", "not_finished", "try_number_out_of_range", "deployment_unknown",
     "may_have_reattached", "tries_out_of_order", "loop_unknown", "loop_rerun",
-    "iterations_out_of_order",
+    "iterations_out_of_order", "loop_region_unknown",
 })
 #: A task instance asks for one capsule per try; this bounds that work.
 _MAX_TRIES = 1000
 #: How many unreadable receipts a finding names.
 _MAX_NAMED = 3
+#: How many findings, and how many references, ``Report.to_dict`` writes.
+_MAX_WRITTEN = 500
 
 _Instance = tuple[str, int]
 #: Task id, map index and loop iteration; 0 for a task instance outside a loop.
@@ -84,6 +87,9 @@ class TaskState:
     state: str | None
     iteration: int | None = None
     """Of a task loop, from 1; None outside a loop."""
+    region_id: str | None = None
+    """The UUID of Airflow's region that holds the task instance: for an unmapped task in a
+    loop, the execution of the loop; for a mapped one, its expansion. None if not known."""
 
 
 @dataclass(frozen=True)
@@ -130,8 +136,22 @@ class Report:
     """The tasks for which a try without a capsule can be ``may_have_reattached``."""
 
     def to_dict(self) -> dict[str, object]:
-        """Fit for XCom or a task log."""
-        return asdict(self)
+        """Fit for XCom or a task log: at most 500 findings, failures first, and 500 references.
+
+        ``findings_omitted`` and ``evidence_omitted`` count the rest, which this object
+        still has. The verdict is about all of them.
+        """
+        ordered = self.findings
+        if len(ordered) > _MAX_WRITTEN:
+            ordered = tuple(sorted(ordered, key=lambda f: f.reason in _UNKNOWN_REASONS))
+        short = replace(
+            self, findings=ordered[:_MAX_WRITTEN], evidence=self.evidence[:_MAX_WRITTEN]
+        )
+        return {
+            **asdict(short),
+            "findings_omitted": len(self.findings) - len(short.findings),
+            "evidence_omitted": len(self.evidence) - len(short.evidence),
+        }
 
 
 def task_states(
@@ -170,9 +190,14 @@ def task_states(
                     return None
                 if iteration is None and item.get("in_loop"):
                     return None
+                region = item.get("region_id")  # left out where there is none
+                if region is not None:
+                    region = str(uuid.UUID(region))
                 seen.add(item["id"])
-                states.append(TaskState(task_id, map_index, try_number, state, iteration))
-    except (KeyError, TypeError, AttributeError):
+                states.append(
+                    TaskState(task_id, map_index, try_number, state, iteration, region)
+                )
+    except (KeyError, TypeError, AttributeError, ValueError):
         return None
     # Offsets shift when rows change between requests: one is then read twice and another
     # not at all, with the right number of rows.
@@ -214,11 +239,14 @@ def evaluate(
 
     ``tries_out_of_order`` means that a later try's capsule did not start later than an
     earlier one's: they were exchanged, or a worker's clock is wrong.
-    ``iterations_out_of_order`` says the same of the first tries of loop iterations.
+    ``iterations_out_of_order`` says the same over all tries of all loop iterations.
 
     ``loop_unknown`` means that only one of a receipt and the scheduler places the task in
-    a loop. ``loop_rerun`` means that a rerun replaced iterations of the loop: the
-    scheduler does not say which execution of the loop an iteration belongs to.
+    a loop. A rerun of a loop replaces iterations. Only a receipt with the region that the
+    scheduler reports for its iteration counts; ``loop_rerun`` means that there is one of
+    another region or of a rerun, and is never a pass. ``loop_region_unknown`` means that
+    the region cannot be compared: the state has none, or the task is mapped, for which
+    Airflow reports the region of the expansion instead.
     """
     findings: list[Finding] = []
     passed: list[Reference] = []
@@ -264,6 +292,14 @@ def evaluate(
     for key in sorted(states):
         reported.setdefault(key[:2], []).append(key)
 
+    regions = {
+        key: state.region_id
+        for key, state in states.items()
+        if key[2] and key[1] < 0 and state.region_id is not None
+    }
+
+    # What a rerun of these left behind is covered by this one reason.
+    rerun = {r.task_id for r in found if r.loop and r.loop.trajectory > 1}
     claims: dict[_Pass, dict[int, list[receipts.Receipt]]] = {}
     unplaced: set[tuple[str, int, int]] = set()
     for receipt in found:
@@ -273,9 +309,10 @@ def evaluate(
             unplaced.add((*key[:2], receipt.try_number))
             find("loop_unknown", key, receipt.try_number)
             continue
+        if receipt.loop and receipt.loop.region_id != regions.get(key, receipt.loop.region_id):
+            rerun.add(key[0])
+            continue  # of an execution of the loop that this iteration is not from
         claims.setdefault(key, {}).setdefault(receipt.try_number, []).append(receipt)
-    # What a rerun of these left behind is covered by this one reason.
-    rerun = {r.task_id for r in found if r.loop and r.loop.trajectory > 1}
     for task in sorted(rerun):
         findings.append(Finding("loop_rerun", task))
     run_ids = Counter(r.capsule_run_id for r in found)
@@ -297,6 +334,8 @@ def evaluate(
     by_instance: dict[_Instance, list[receipts.Receipt]] = {}
     for key in expected:
         current = states[key]
+        if key[2] and key not in regions:
+            find("loop_region_unknown", key)
         tries = claims.get(key, {})
         required: range = range(0)
         if current.try_number > _MAX_TRIES:

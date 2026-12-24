@@ -10,6 +10,7 @@ The task identity in a reference is what the scheduler reported; nothing signs i
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -32,6 +33,9 @@ MISMATCH = "MISMATCH"
 UNKNOWN = "UNKNOWN"
 INVALID = "INVALID"
 VALID = "VALID"
+
+#: In place of a loop position: the task may be in a loop, but where cannot be read.
+UNREADABLE = "unreadable"
 
 _CHECK_TIMEOUT_S = 120
 #: How long an interrupted command may take to end before SIGKILL. ``nova capture`` gives the
@@ -69,14 +73,20 @@ class Loop:
             return False
 
 
-def loop_of(task_instance: object) -> Loop | None:
+def loop_of(task_instance: object) -> Loop | str | None:
     """The loop position of an Airflow task instance, or None outside a loop.
 
-    Never raises: a position that cannot be read is None with a warning, and the gate
-    then finds a receipt without one. Airflow before 3.4 has no ``ti.loop``.
+    Never raises: a position that cannot be read is :data:`UNREADABLE`, with a warning.
+    Airflow before 3.4 has no ``ti.loop``, which is None.
     """
     try:
-        position = getattr(task_instance, "loop", None)
+        try:
+            position = task_instance.loop  # type: ignore[attr-defined]
+        except AttributeError:
+            # The property itself can raise this too, and then there may be a loop.
+            if inspect.getattr_static(task_instance, "loop", None) is None:
+                return None
+            raise
         if position is None:
             return None
         loop = Loop(str(position.region_id), position.trajectory, position.index)
@@ -85,8 +95,8 @@ def loop_of(task_instance: object) -> Loop | None:
         reason = "ValueError"
     except Exception as exc:  # noqa: BLE001 — evidence must not fail the task
         reason = type(exc).__name__
-    log.warning("the loop position of this task is not recorded: %s", reason)
-    return None
+    log.warning("the loop position of this task cannot be read: %s", reason)
+    return UNREADABLE
 
 
 @dataclass(frozen=True)
@@ -273,7 +283,7 @@ def check(
     task_id: str,
     map_index: int,
     deployment: str | None = None,
-    loop: Loop | None = None,
+    loop: Loop | str | None = None,
     nova: str | None = None,
     require_seal: bool = False,
     ca_bundle: str | None = None,
@@ -282,9 +292,9 @@ def check(
 
     ``MISMATCH`` means the reference belongs to another deployment, DAG run, task,
     map index or loop iteration. ``UNKNOWN`` means that only one of the reference and
-    the caller names a deployment, or a *loop* position, so it cannot be told whether
-    they are the same. ``INVALID`` also
-    covers a capsule directory other than one made for the referenced attempt under
+    the caller names a deployment, or a *loop* position, or that one of them has a
+    position that is :data:`UNREADABLE`, so it cannot be told whether they are the same.
+    ``INVALID`` also covers a capsule directory other than one made for the referenced attempt under
     *capsule_root*. ``VALID`` means ``nova validate`` accepted the structure; it is not
     a tamper check. With *require_seal*, ``nova verify`` must pass too; without
     *ca_bundle* that accepts any signer, including a self-made key.
@@ -303,6 +313,8 @@ def check(
     if deployment == "":
         return UNKNOWN  # a lost setting, not a name
     position = reference.get("loop")
+    if position == UNREADABLE or isinstance(loop, str):
+        return UNKNOWN
     if position != (None if loop is None else asdict(loop)):
         return UNKNOWN if position is None or loop is None else MISMATCH
     capsule_dir = reference.get("capsule_dir")

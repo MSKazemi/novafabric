@@ -366,6 +366,27 @@ def test_the_schedulers_list_shows_the_tries_that_left_nothing(tmp_path: Path) -
     }
 
 
+@pytest.mark.parametrize("told_by", ["scheduler", "receipt", "receipt of no deployment"])
+def test_missing_tries_of_a_task_loop_are_not_called_checked(
+    tmp_path: Path, told_by: str
+) -> None:
+    """The rows do not tell iterations apart: one iteration's try hides another's."""
+    capsules, store = _roots(tmp_path)
+    capsule = _capsule(capsules)
+    loop = None if told_by == "scheduler" else evidence.Loop(
+        "0198c0de-0000-7000-8000-000000000001", 1, 1)
+    _record(store, capsules, capsule, replace(ATTEMPT, loop=loop))
+    # The last iteration listed has fewer tries than the one before.
+    tries = ((1, 3), (2, 1)) if told_by == "scheduler" else ((None, 1),)
+    states = [completeness.TaskState("run", -1, n, "success", i) for i, n in tries]
+    report = mlflow_join.join_run(
+        str(store), str(capsules), [_link(capsule)], dag_id="d", dag_run_id="r", states=states,
+        deployment="a" if told_by.endswith("deployment") else None)
+    assert report.missing_tries_checked is False
+    if told_by == "scheduler":
+        assert [r.row.try_number for r in report.rows] == [1, 2, 3]
+
+
 def test_a_whole_run_and_a_single_task_give_the_same_rows(tmp_path: Path) -> None:
     capsules, store = _roots(tmp_path)
     first, second, shared = (_capsule(capsules, _run_ids(n), f"c{n}") for n in range(3))
