@@ -13,6 +13,7 @@ from typer.core import TyperGroup
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._capsule_manifest import CapsuleManifestError
+from novafabric._export_refusal import CapsuleSealInvalidError, collect_export_notes
 from novafabric._paths import looks_like_url, nova_home, unwritable_home_hint
 from novafabric._sqlite_util import (
     DatabaseUnusableError,
@@ -290,13 +291,7 @@ class _NovaGroup(TyperGroup):
         guard_decimal_options(self)
 
     def invoke(self, ctx: Any) -> Any:  # typer's vendored click Context
-        # Lazy: the gate imports the seal verifier, which `nova --help` does not need.
         import yaml  # noqa: PLC0415
-
-        from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
-            CapsuleSealInvalidError,
-            collect_export_notes,
-        )
 
         # Read now: dispatch clears these before the sub-command runs.
         command = next(iter([*ctx._protected_args, *ctx.args]), None)

@@ -12,8 +12,7 @@ from importlib.metadata import version as _pkg_version
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from novafabric import _fast_yaml
 from novafabric._capsule_fs import (
     pin_capsule_root,
     read_capsule_file,
@@ -37,6 +36,7 @@ from novafabric.capture.deployment_env import (
 )
 from novafabric.capture.env import (
     capture_environment,
+    dump_env_lock,
     host_info,
     runner_context,
     slurm_context_from_runner,
@@ -771,7 +771,7 @@ class CaptureOrchestrator:
         # workload longer than ~50 ms this is effectively free.
         env_lock = env_future.result()
         env_executor.shutdown(wait=False)
-        writer.write_text("env.lock", yaml.dump(env_lock, allow_unicode=True))
+        writer.write_text("env.lock", dump_env_lock(env_lock))
 
         scanner = SecretScannerV0(capsule_dir=capsule_dir, run_id=run_id, all_streams=True)
         proof = record_tamper_in_proof(scanner.scan_and_redact(), tamper)
@@ -802,7 +802,7 @@ class CaptureOrchestrator:
         # redaction-proof.json is written once, after the manifest and the
         # late-written files (lineage.jsonl) are scanned too — see below.
 
-        writer.write_text("replay.yaml", yaml.dump(minimal_replay_policy(), allow_unicode=True))
+        writer.write_text("replay.yaml", _fast_yaml.dump(minimal_replay_policy()))
 
         working_dir = abbreviate_home(str(cwd), str(Path.home()))
 
