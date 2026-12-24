@@ -2371,6 +2371,14 @@ paths:
       - evidence
   /v0/lineage/blast-radius:
     get:
+      description: 'What depends on *ref*. A bare ``name@version`` finds a local asset.
+
+
+        An empty ``nodes`` means "nothing depends on it" only when ``known`` is true.
+
+        ``known`` is false for a ref the graph does not hold, and null for a caller
+
+        limited to a workspace when there are no nodes: lineage records no workspace.'
       operationId: blast_radius_v0_lineage_blast_radius_get
       parameters:
       - in: query
@@ -2477,6 +2485,16 @@ paths:
       - lineage
   /v0/lineage/provenance:
     get:
+      description: 'What *ref* was derived from. A bare ``name@version`` finds a local
+        asset.
+
+
+        An empty ``nodes`` means "no ancestors" only when ``known`` is true. ``known``
+
+        is false for a ref the graph does not hold, and null for a caller limited
+        to a
+
+        workspace when there are no nodes: lineage records no workspace.'
       operationId: provenance_v0_lineage_provenance_get
       parameters:
       - in: query
@@ -2519,6 +2537,15 @@ paths:
       - lineage
   /v0/lineage/replay-chain:
     get:
+      description: 'The runs *run_id* was replayed from.
+
+
+        An empty ``chain`` means "not a replay" only when ``known`` is true. ``known``
+
+        is false for a run the graph does not hold, and null for a caller limited
+        to a
+
+        workspace when there is no chain: lineage records no workspace.'
       operationId: replay_chain_v0_lineage_replay_chain_get
       parameters:
       - in: query

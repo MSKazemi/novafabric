@@ -616,6 +616,13 @@ they answer **413** `capsule_file_too_large` for a run over the
 The message names the environment variable to raise (`NOVA_SERVE_MAX_DIFF_BYTES`, for example);
 `nova server` has no option for them. The `nova` command line has no such limit.
 
+**Unknown lineage refs** *(works today)*. `GET /v0/lineage/provenance` and `/blast-radius` take a
+stored ref (`local:my-agent@1.0.0`) or a bare `name@version`, which finds the local asset. They and
+`/replay-chain` answer 200 with an empty list for a ref without results, and `known` says how to read
+it: `true`, the graph holds the ref; `false`, it does not; `null`, the server cannot tell this caller.
+`null` comes only with an empty list, for a caller limited to a workspace or tenant (a
+workspace-bound API key, or a user whose role is only a membership): lineage records neither.
+
 **Rows left out** *(works today)*. `GET /v0/lineage/blast-radius` and `/provenance` return at most
 10,000 nodes: over that `nodes_truncated` and `truncated` are true (`truncated` alone means the depth
 limit). The lists of organizations, workspaces, service accounts, roles, API keys and webhooks return

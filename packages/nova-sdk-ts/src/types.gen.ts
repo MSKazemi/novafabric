@@ -666,7 +666,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Blast Radius */
+        /**
+         * Blast Radius
+         * @description What depends on *ref*. A bare ``name@version`` finds a local asset.
+         *
+         *     An empty ``nodes`` means "nothing depends on it" only when ``known`` is true.
+         *     ``known`` is false for a ref the graph does not hold, and null for a caller
+         *     limited to a workspace when there are no nodes: lineage records no workspace.
+         */
         get: operations["blast_radius_v0_lineage_blast_radius_get"];
         put?: never;
         post?: never;
@@ -713,7 +720,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Provenance */
+        /**
+         * Provenance
+         * @description What *ref* was derived from. A bare ``name@version`` finds a local asset.
+         *
+         *     An empty ``nodes`` means "no ancestors" only when ``known`` is true. ``known``
+         *     is false for a ref the graph does not hold, and null for a caller limited to a
+         *     workspace when there are no nodes: lineage records no workspace.
+         */
         get: operations["provenance_v0_lineage_provenance_get"];
         put?: never;
         post?: never;
@@ -730,7 +744,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Replay Chain */
+        /**
+         * Replay Chain
+         * @description The runs *run_id* was replayed from.
+         *
+         *     An empty ``chain`` means "not a replay" only when ``known`` is true. ``known``
+         *     is false for a run the graph does not hold, and null for a caller limited to a
+         *     workspace when there is no chain: lineage records no workspace.
+         */
         get: operations["replay_chain_v0_lineage_replay_chain_get"];
         put?: never;
         post?: never;
