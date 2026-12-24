@@ -16,10 +16,16 @@ fenced code block or an inline code span:
 2. each ``--flag`` / ``-f`` handed to the resolved command is one of that
    command's declared options (``--help`` always is).
 
-What it deliberately does not check: positional-argument arity (doc synopses use
-``A / B / C`` shorthand and placeholders), option values, and anything after a
-``--`` separator or after the first positional of a pass-through command such as
-``nova capture`` — those flags belong to the wrapped program, not to ``nova``.
+A command line in a shell block is also handed to that command's own argument parser
+(no callback runs): a missing or extra argument, a missing required option, an option
+without its value, and a value outside a typed option's choices or range are findings.
+So is an option line that a missing ``\\`` cuts off from its command. A line that is a
+synopsis (``[--flag X]``, ``...``) is not a command line and is skipped there.
+
+What it deliberately does not check: argument arity in prose and synopses, the value of
+an option that takes any string, and anything after a ``--`` separator or after the first
+positional of a pass-through command such as ``nova capture`` — those flags belong to the
+wrapped program, not to ``nova``.
 
 Scope: ``README.md``, ``llms.txt``, ``examples/**/*.md``, ``docs/**/*.md`` except
 ``docs/releases/**``, and the how-to guides kept beside what they document:
@@ -36,8 +42,10 @@ rot or quietly excuse a real instruction.
 
 from __future__ import annotations
 
+import enum
 import re
 import shlex
+import typing
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -435,3 +443,171 @@ def test_allowlist_entries_are_still_needed(scan: tuple[list[Finding], int]) -> 
     live = {(path, text) for path, _, text, _, _ in found}
     stale = sorted(set(ALLOWLIST) - live)
     assert not stale, f"ALLOWLIST entries that match nothing any more: {stale}"
+
+# ---------------------------------------------------------------------------
+# Shell blocks: the command line as a whole, through the command's own parser.
+# ---------------------------------------------------------------------------
+
+_SHELL_FENCE = re.compile(r"^\s*(```+|~~~+)(bash|sh|shell|console)\s*$")
+#: ``nova`` in command position: after a prompt, variable assignments, or ``uv run``.
+_COMMAND_LINE = re.compile(r"^\s*(?:\$ )?(?:[A-Z_]+=\S* +)*(?:uv run )?(?:nova|novafabric) ")
+_OPTION_LINE = re.compile(r"^\s+--?[a-zA-Z]")
+#: Not a literal value: ``<x>``, ``$X``, ``[..]``, ``a|b``, ``…``, ``FILE``.
+_NOT_LITERAL = re.compile(r"[<>\[\]{}|$…]|\.\.\.|SUBSHELL|^[A-Z][A-Z0-9_-]*$")
+
+
+def shell_lines(text: str) -> Iterator[tuple[int, str]]:
+    """``(line number, logical line)`` of every shell block, continuations joined."""
+    marker = ""
+    pending: list[str] = []
+    start = 0
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        if not marker:
+            opened = _SHELL_FENCE.match(raw)
+            marker = opened.group(1) if opened else ""
+            continue
+        if raw.strip().startswith(marker):
+            marker, pending = "", []
+            continue
+        if not pending:
+            start = lineno
+        line = raw.rstrip()
+        if line.endswith("\\"):
+            pending.append(line[:-1])
+            continue
+        yield start, " ".join([*pending, line])
+        pending = []
+
+
+def _value_problem(param: Any, value: str) -> str | None:
+    """Why *value* cannot be given to a typed option; ``None`` when it can."""
+    # typer's record of the declared annotation, with ``list[X]`` / ``X | None`` unwrapped.
+    descriptor = getattr(param, "type_descriptor", None)
+    kind = getattr(descriptor, "annotation", None)
+    while typing.get_origin(kind) not in (None, typing.Literal):
+        kind = next(a for a in typing.get_args(kind) if a is not type(None))
+    choices: list[str] = []
+    if isinstance(kind, type) and issubclass(kind, enum.Enum):
+        choices = [str(member.value) for member in kind]
+    elif typing.get_origin(kind) is typing.Literal:
+        choices = [str(choice) for choice in typing.get_args(kind)]
+    if choices:
+        if getattr(getattr(descriptor, "parameter_info", None), "case_sensitive", True) is False:
+            value, choices = value.lower(), [choice.lower() for choice in choices]
+        return None if value in choices else f"{value!r} is not one of {choices}"
+    if kind in (int, float):
+        try:
+            number = kind(value)
+        except ValueError:
+            return f"{value!r} is not {kind.__name__}"
+        low, high = getattr(param, "min", None), getattr(param, "max", None)
+        if (low is not None and number < low) or (high is not None and number > high):
+            return f"{value} is out of range"
+    return None
+
+
+def usage_problems(line: str, root: Any) -> list[str]:
+    """What the command's own parser refuses in one shell line (empty = nothing)."""
+    if not _COMMAND_LINE.match(line):
+        return []
+    try:
+        shlex.split(line)
+    except ValueError:  # a quoted argument that runs over several lines
+        return []
+    tokens = _tokenize(line)
+    tokens = tokens[next(i for i, t in enumerate(tokens) if t in _PROGRAMS) + 1 :]
+    command, path = root, ["nova"]
+    while tokens and tokens[0] in (subcommands(command) or {}):
+        command = (subcommands(command) or {})[tokens[0]]
+        path.append(tokens.pop(0))
+    if subcommands(command) is not None:  # a group, or a name the other check reports
+        return []
+    args: list[str] = []
+    for token in tokens:
+        if _STOP.match(token) or re.match(r"^\d?>", token):
+            break
+        args.append(token.removesuffix(";"))
+        if token.endswith(";"):
+            break
+    if "--help" in args or any(a.startswith("[") or a in ("...", "…") for a in args):
+        return []
+    name = " ".join(path)
+    context = command.context_class(command, info_name=name, **(command.context_settings or {}))
+    try:
+        values, extra, _ = command.make_parser(context).parse_args(list(args))
+    except Exception as exc:  # noqa: BLE001 -- click and typer raise their own usage errors
+        return [f"{name}: {getattr(exc, 'message', exc)}"]
+    found = []
+    if extra and not context.allow_extra_args:
+        found.append(f"{name}: extra argument {' '.join(extra)}")
+    for param in command.params:
+        value = values.get(param.name)
+        given = value if isinstance(value, (list, tuple)) else [value]
+        literal = [v for v in given if isinstance(v, str)]
+        if param.required and not literal and not getattr(param, "envvar", None):
+            found.append(f"{name}: missing {param.opts[0]}")
+        for one in literal:
+            problem = None if _NOT_LITERAL.search(one) else _value_problem(param, one)
+            if problem:
+                found.append(f"{name}: {param.opts[0]} {problem}")
+    return found
+
+
+def shell_problems(text: str, root: Any) -> list[tuple[int, str]]:
+    """``(line number, problem)`` for every shell block of *text*."""
+    found: list[tuple[int, str]] = []
+    after_nova = False
+    for lineno, line in shell_lines(text):
+        if after_nova and _OPTION_LINE.match(line):
+            found.append((lineno, f"option line not joined to its command: {line.strip()}"))
+            continue
+        after_nova = bool(_COMMAND_LINE.match(line))
+        found += [(lineno, problem) for problem in usage_problems(line, root)]
+    return found
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("nova hold list", "missing registry"),
+        ("nova collector rebuild --stream NOVA_EVIDENCE", "missing --target"),
+        ("nova validate a b", "extra argument b"),
+        ("nova lineage replay-chain r1 --output xml", "'xml' is not one of"),
+        ("nova lineage provenance r1 --depth deep", "'deep' is not int"),
+        ("nova replay c --mode mocked \\\n  --allow-readonly  # a\n  --allow-mutating", "not joined"),
+    ],
+)
+def test_the_usage_check_rejects_a_command_that_cannot_run(line: str, expected: str) -> None:
+    found = shell_problems(f"```bash\n{line}\n```", root_command())
+    assert any(expected in problem for _, problem in found), found
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "```bash\nnova hold list [REGISTRY]\n```",
+        "```bash\nnova validate $RUN; echo $?\n```",
+        "```bash\nnova replay <capsule> \\\n  --mode mocked\n```",
+        "```bash\nnova capture -- python train.py --epochs three\n```",
+        "```bash\nnova lineage replay-chain r1 --output text|json\n```",
+        "```\nnova hold list\n```",
+    ],
+)
+def test_the_usage_check_accepts_what_a_reader_can_run(text: str) -> None:
+    assert shell_problems(text, root_command()) == []
+
+
+def test_every_shell_block_command_parses() -> None:
+    root = root_command()
+    commands = 0
+    found: list[str] = []
+    for path in scanned_files():
+        text = path.read_text(encoding="utf-8")
+        commands += sum(bool(_COMMAND_LINE.match(line)) for _, line in shell_lines(text))
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        found += [f"{rel}:{line}: {problem}" for line, problem in shell_problems(text, root)]
+    assert commands > 500, f"only {commands} `nova` command lines found in shell blocks"
+    assert not found, (
+        f"{len(found)} documented command line(s) are refused by their own command:\n"
+        + "\n".join(found)
+    )

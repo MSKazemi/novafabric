@@ -91,8 +91,9 @@ Zenodo, figshare, or your institutional repository next to the code.
 and artifacts is explicit rather than implied by filenames:
 
 ```console
-$ nova lineage provenance <artifact>     # what produced this
-$ nova lineage replay-chain <artifact>   # what must be re-run to regenerate it
+$ nova lineage provenance <run-id>       # what this run depended on
+$ nova lineage blast-radius <run-id>     # what was derived from it
+$ nova lineage replay-chain <replay-id>  # the captured run a replay goes back to
 ```
 
 **6. Pin what a re-run must match, and export a FAIR research object** (**experimental**,
