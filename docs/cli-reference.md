@@ -366,7 +366,10 @@ self-initialising via its entrypoint).
 
 Creates the directory structure under `NOVAFABRIC_HOME` and generates an Ed25519 signing
 keypair (used to sign Evidence Bundle exports, `nova export-evidence --key`). Safe to run
-multiple times — existing keys are never overwritten unless `--force` is passed.
+multiple times — existing keys are never overwritten unless `--force` is passed. A second run checks
+the pair: a private key that cannot be read or is not Ed25519, or a public key that is damaged or
+belongs to another key, exits `1`; a missing public key is written again. A public key without its
+private half is archived, not overwritten.
 
 `nova init` does **not** turn on capsule sealing. It prints `nova seal init` as an optional
 next step and reports whether sealing is configured; sealing stays opt-in (ADR-0301).

@@ -1,20 +1,25 @@
 from __future__ import annotations
 
 import datetime
+import os
 import shutil
 import stat
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import Annotated, NoReturn, Optional
 
 import typer
 from cryptography.exceptions import UnsupportedAlgorithm
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
     NoEncryption,
     PrivateFormat,
     PublicFormat,
     load_pem_private_key,
+    load_pem_public_key,
 )
 from rich.console import Console
 
@@ -86,10 +91,11 @@ def init_cmd(
 
     key_path = root / "keys" / EVIDENCE_KEY_NAME
     pub_path = key_path.with_suffix(".pub.pem")
-    already_existed = key_path.exists()
+    # lexists: a link to nothing is not "no key"; writing the new key refuses it.
+    already_existed = os.path.lexists(key_path)
 
     if already_existed and not force:
-        _refuse_if_key_unreadable(key_path)
+        _check_keypair(key_path, pub_path)
         console.print(f"[green]Already initialized:[/green] {safe(root)}")
         console.print("[dim]Use --force to regenerate the signing keypair.[/dim]")
         _print_sealing_status(root)
@@ -98,6 +104,8 @@ def init_cmd(
     archive_dir: Optional[Path] = None
     if already_existed:
         _refuse_if_sealing_uses(root, key_path)
+    if already_existed or os.path.lexists(pub_path):
+        # A public key left alone still verifies what its lost private half signed.
         archive_dir = _archive_keypair(root, key_path, pub_path)
 
     private_key = Ed25519PrivateKey.generate()
@@ -125,20 +133,43 @@ def init_cmd(
     _print_sealing_status(root)
 
 
-def _refuse_if_key_unreadable(key_path: Path) -> None:
-    """Exit 1 when the existing signing key cannot be loaded."""
+def _public_pem(key: Ed25519PublicKey) -> bytes:
+    return key.public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+
+
+def _check_keypair(key_path: Path, pub_path: Path) -> None:
+    """Exit 1 unless the existing pair can sign and its public half verifies that.
+
+    A missing public half is written again from the private one.
+    """
     try:
-        load_pem_private_key(key_path.read_bytes(), password=None)
+        private_key = load_pem_private_key(key_path.read_bytes(), password=None)
     except TypeError:  # passphrase-encrypted: present, not damaged
         return
     except (OSError, ValueError, UnsupportedAlgorithm) as exc:
-        err_console.print(
-            f"[red]nova init:[/red] the signing key {safe(key_path)} cannot be read "
-            f"({safe(type(exc).__name__)}). Restore it, or run `nova init --force` to archive "
-            "it and generate a new pair.",
-            soft_wrap=True,
-        )
-        raise typer.Exit(code=1) from exc
+        _refuse_key(f"the signing key {key_path} cannot be read ({type(exc).__name__})")
+    if not isinstance(private_key, Ed25519PrivateKey):
+        _refuse_key(f"the signing key {key_path} is not an Ed25519 key, so it cannot sign")
+    expected = _public_pem(private_key.public_key())
+    if not os.path.lexists(pub_path):
+        atomic_write_bytes(pub_path, expected)
+        console.print(f"Wrote the missing public key again: {safe(pub_path)}")
+        return
+    try:
+        public_key = load_pem_public_key(pub_path.read_bytes())
+    except (OSError, ValueError, UnsupportedAlgorithm) as exc:
+        _refuse_key(f"the public key {pub_path} cannot be read ({type(exc).__name__})")
+    if not isinstance(public_key, Ed25519PublicKey) or _public_pem(public_key) != expected:
+        _refuse_key(f"the public key {pub_path} does not belong to the signing key {key_path}")
+
+
+def _refuse_key(problem: str) -> NoReturn:
+    err_console.print(
+        f"[red]nova init:[/red] {safe(problem)}. Restore it, or run `nova init --force` to "
+        "archive the pair and generate a new one.",
+        soft_wrap=True,
+    )
+    raise typer.Exit(code=1)
 
 
 def _print_sealing_status(root: Path) -> None:
@@ -198,7 +229,7 @@ def _archive_keypair(root: Path, key_path: Path, pub_path: Path) -> Path:
     archive_root.chmod(stat.S_IRWXU)
     target.chmod(stat.S_IRWXU)
     for source in (key_path, pub_path):
-        if source.exists():
+        if os.path.lexists(source):
             shutil.move(str(source), str(target / source.name))
             fsync_dir(source.parent)
     fsync_dir(target)
