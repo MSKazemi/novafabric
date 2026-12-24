@@ -622,7 +622,7 @@ def _mark_truncated(record: dict[str, Any], *, request: bool, response: bool) ->
         record["result"] = None
         record["mcp"]["response_envelope"] = {}
         if record.get("error", {}).get("type") == "JsonRpcError":
-            record["error"]["message"] = "the error was over the recording size limit"
+            record["error"]["message"] = "the error was over the recording limits"
     record["extensions"][RECORD_TRUNCATED_EXT] = ",".join(parts)
 
 
