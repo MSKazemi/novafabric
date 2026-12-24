@@ -180,6 +180,12 @@ export function TV5Panel({ token }: { token: string }) {
   // Panel-level failures (window list, WebGL); a snapshot failure is kept apart so a
   // later good snapshot clears it without hiding these.
   const [error, setError] = useState<string | null>(null);
+  const [contextLost, setContextLost] = useState(false);
+  // The live connection closed or could not be opened: a new window will not show itself.
+  const [liveDown, setLiveDown] = useState(false);
+  // Each retry reads the window list and opens the live connection again.
+  const [attempt, setAttempt] = useState(0);
+  const [retrying, setRetrying] = useState(false);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
   // The window whose graph is on the canvas — not necessarily the one selected, when the
   // selected one failed to load.
@@ -209,6 +215,7 @@ export function TV5Panel({ token }: { token: string }) {
       setSnapshotError(snapshotFailureText(windowId, e, shownRef.current));
     }
     setSettled(true);
+    setRetrying(false);
   };
 
   const applySnapshot = (snapshot: Record<string, unknown>) => {
@@ -239,8 +246,9 @@ export function TV5Panel({ token }: { token: string }) {
     setEdges(newEdges);
   };
 
-  // Fetch available windows on mount
+  // Fetch available windows on mount and on a retry
   useEffect(() => {
+    let cancelled = false;
     authFetch(token, "/api/tv5/windows")
       .then((r) => {
         if (r.status === 404) {
@@ -251,6 +259,8 @@ export function TV5Panel({ token }: { token: string }) {
       })
       .then((ws: unknown) => {
         if (!Array.isArray(ws)) throw new Error("window list is not a list");
+        if (cancelled) return;
+        setError(null);
         const windowList = ws as SnapshotWindow[];
         setWindows(windowList);
         // The pin outlives this panel (store), so reopening must load the pinned
@@ -263,22 +273,37 @@ export function TV5Panel({ token }: { token: string }) {
           void loadSnapshot(first);
         } else {
           setSettled(true);
+          setSnapshotError(null);
+          setRetrying(false);
         }
       })
-      .catch((e: unknown) => setError(String(e)));
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setError(String(e));
+        setRetrying(false);
+      });
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [attempt]);
 
   // WebSocket connection for live updates
   useEffect(() => {
     let ws: WebSocket | null = null;
     let cancelled = false;
+    const lost = () => {
+      if (cancelled) return; // closed here, to open the next one
+      setWsConnected(false);
+      setLiveDown(true);
+    };
     const open = (url: string) => {
       if (cancelled) return;
       const socket = new WebSocket(url);
       ws = socket;
       socket.onopen = () => {
         setWsConnected(true);
+        setLiveDown(false);
         socket.send(JSON.stringify({ type: "subscribe", topologyId: "default" }));
       };
       socket.onmessage = (e) => {
@@ -297,18 +322,18 @@ export function TV5Panel({ token }: { token: string }) {
           // ignore malformed messages
         }
       };
-      socket.onclose = () => setWsConnected(false);
+      socket.onclose = lost;
     };
     mintStreamTicket(token, "tv5").then(
       (ticket) => open(tv5WsUrl(ticket, location)),
-      () => setWsConnected(false),
+      lost,
     );
     return () => {
       cancelled = true;
       ws?.close();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedWindowId]);
+  }, [selectedWindowId, attempt]);
 
   // Handle window selection from the TimeSlider
   const handleWindowSelect = (windowId: string) => {
@@ -322,7 +347,19 @@ export function TV5Panel({ token }: { token: string }) {
   };
 
   const drawnNodes = useMemo(() => nodes.slice(0, MAX_DRAWN_NODES), [nodes]);
-  const shownError = [error, snapshotError].filter(Boolean).join(" · ") || null;
+  const shownError =
+    [error, snapshotError, contextLost && "WebGL context lost — reload the page"]
+      .filter(Boolean)
+      .join(" · ") || null;
+  const retry = () => {
+    setRetrying(true);
+    setAttempt((n) => n + 1);
+  };
+  const retryButton = (
+    <button type="button" onClick={retry} disabled={retrying} style={{ marginLeft: 8, fontSize: 12 }}>
+      {retrying ? "Retrying…" : "Retry"}
+    </button>
+  );
 
   // Split windows by tier for TimeSlider
   const fineWindows = windows.filter((w) => w.tier === "fine");
@@ -368,6 +405,12 @@ export function TV5Panel({ token }: { token: string }) {
             Selected: {selectedNodeId}
           </span>
         )}
+        {liveDown && (
+          <span role="status" style={{ color: "#eab308", fontSize: "12px" }}>
+            Live updates are disconnected: a newer window is not shown by itself.
+            {!error && !snapshotError && retryButton}
+          </span>
+        )}
       </div>
 
       {/* 3D Canvas */}
@@ -387,7 +430,8 @@ export function TV5Panel({ token }: { token: string }) {
               zIndex: 10,
             }}
           >
-            {shownError}
+            <span>{shownError}</span>
+            {(error || snapshotError) && retryButton}
           </div>
         )}
         {nodes.length === 0 ? (
@@ -412,7 +456,7 @@ export function TV5Panel({ token }: { token: string }) {
             onCreated={({ gl }) => {
               gl.setClearColor("#0f172a", 1);
               gl.domElement.addEventListener("webglcontextlost", () => {
-                setError("WebGL context lost — refresh to reconnect");
+                setContextLost(true);
               });
             }}
           >

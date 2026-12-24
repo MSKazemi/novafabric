@@ -31,6 +31,7 @@ vi.mock("../../src/renderer/renderer.js", () => ({
     zoomOut(): void {}
     applyLayeredLayout(): void {}
     restoreForceLayout(): void {}
+    relayoutLayered(): void {}
     destroy(): void {}
   },
 }));
