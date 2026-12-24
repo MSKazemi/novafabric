@@ -14,14 +14,14 @@
 """Crypto-agility hybrid-signature envelope (ADR-0072 Phase 1).
 
 The post-quantum transition is *hybrid*: a payload is signed under both a
-classical algorithm (Ed25519 today) and a post-quantum one (ML-DSA when its
-library lands), and **either alone is sufficient** to verify — so the artifact
+classical algorithm (Ed25519 today) and a post-quantum one (ML-DSA, not registered
+here yet), and **either alone is sufficient** to verify — so the artifact
 survives a break in either family. This module provides that envelope and the
 **pluggable algorithm registry** that makes the transition additive:
 
 * :func:`register_algorithm` adds a ``(sign, verify)`` pair under a name. Ed25519
-  is registered by default; ML-DSA-65/87 register themselves once a Tier-A PQC
-  library is available (ADR-0072 gates the algorithm, not this layer).
+  is registered by default. ML-DSA is not: only Evidence Bundles can carry an
+  ML-DSA-65 signature today (:mod:`novafabric.evidence.pq_signature`).
 * :func:`sign_hybrid` produces one envelope carrying a signature per signer.
 * :func:`verify_hybrid` verifies each signature under its registered algorithm and
   applies a policy (``any_recognized`` — either alone suffices, the Phase 1
