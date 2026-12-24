@@ -20,7 +20,6 @@ a location.
 
 from __future__ import annotations
 
-import errno
 import logging
 import os
 import sqlite3
@@ -30,13 +29,10 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from novafabric._safe_path import fsync_dir, fsync_tree, require_path_segment, safe_child
-from novafabric.server import capsule_index
+from novafabric.server import capsule_delete, capsule_index
 from novafabric.server.ingest import SPOOL_DIR_NAME
 
 logger = logging.getLogger(__name__)
-
-#: What a look at a path says when nothing usable is there.
-_NOT_THERE = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG})
 
 
 class CapsuleStoreError(Exception):
@@ -102,9 +98,8 @@ def capsule_is_there(folder: Path, run_id: str) -> bool:
         CapsuleStoreUnavailableError: it denies a look at the store itself, so nothing
             is known about the run.
     """
-    # Not Path.exists(): it hides a denied look or raises it, by Python version.
     try:
-        (folder / "capsule.yaml").stat()
+        return capsule_delete.capsule_exists(folder.parent, folder.name)
     except PermissionError as exc:
         try:
             folder.lstat()  # needs access to the store, not to the capsule
@@ -116,11 +111,6 @@ def capsule_is_there(folder: Path, run_id: str) -> bool:
         except OSError:
             pass  # changed meanwhile: the first answer stands
         raise CapsuleUnreadableError(run_id) from exc
-    except OSError as exc:
-        if exc.errno in _NOT_THERE:
-            return False
-        raise
-    return True
 
 
 class CapsuleStore(Protocol):

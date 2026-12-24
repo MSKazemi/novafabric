@@ -30,6 +30,8 @@ import fnmatch
 import json
 import logging
 import os
+import stat
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -341,6 +343,33 @@ def read_seal_root_digest(item_dir: Path) -> str | None:
     return f"sha256:{digest}" if digest else None
 
 
+def _hidden_capsules(capsule_dir: Path) -> list[UnreadableCapsule]:
+    """The run directories that may hold a manifest, but do not let it be looked for.
+
+    ``Path.glob`` leaves these out without a word: a directory the sweep may not
+    enter, and a link to one that is not there now (storage that is not mounted).
+    A capsule directory that cannot be listed is reported itself.
+    """
+    hidden = []
+    try:
+        run_dirs = sorted(capsule_dir.iterdir())
+    except OSError as exc:
+        log.warning("retention: cannot list %s: %s", capsule_dir, exc)
+        return [UnreadableCapsule(path=capsule_dir, reason=str(exc)[:200])]
+    for run_dir in run_dirs:
+        if run_dir.name == "lost+found":  # the file system's own, closed to all but root
+            continue
+        try:
+            if stat.S_ISDIR(run_dir.stat().st_mode):
+                for name in (MANIFEST_YAML, MANIFEST_JSON):
+                    with suppress(FileNotFoundError):
+                        (run_dir / name).lstat()
+        except OSError as exc:
+            log.warning("retention: cannot look into %s: %s", run_dir, exc)
+            hidden.append(UnreadableCapsule(path=run_dir, reason=str(exc)[:200]))
+    return hidden
+
+
 def _manifest_paths(capsule_dir: Path) -> tuple[list[Path], list[Path]]:
     """One manifest per capsule directory; ``capsule.json`` wins when both exist.
 
@@ -388,8 +417,8 @@ def scan_capsules(capsule_dir: Path) -> CapsuleInventory:
     may act on a ``capsule.yaml`` capsule is decided by the policy
     (:func:`split_by_scope`).
 
-    A capsule whose manifest cannot be read is never an item — a broken capsule
-    is never deleted by accident — but it is listed in ``unreadable``, so a
+    A capsule whose manifest or directory cannot be read is never an item — a
+    broken capsule is never deleted by accident — but it is listed in ``unreadable``, so a
     crypto-shred can tell "no other capsule carries this subject" from "some
     capsule could not be read". An item whose ``redaction_manifest.json`` is
     present but unusable carries ``redaction_manifest_error``. A linked run
@@ -406,6 +435,8 @@ def scan_capsules(capsule_dir: Path) -> CapsuleInventory:
         UnreadableCapsule(path=d, reason="linked capsule directory (not followed)")
         for d in linked
     )
+    listed = {*linked, *(path.parent for path in manifest_paths)}
+    inventory.unreadable.extend(u for u in _hidden_capsules(capsule_dir) if u.path not in listed)
     for manifest_path in manifest_paths:
         try:
             data = _read_manifest(manifest_path)
