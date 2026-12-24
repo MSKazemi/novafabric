@@ -1399,9 +1399,10 @@ The registry is entirely local. There is no server, no credentials, and no
 network dependency for local mode.
 
 In server mode (`nova server start`, experimental — not the single-user
-`nova serve` dashboard), the same data lives in the server's database (SQLite by
-default, Postgres via `backend: postgres`) and is accessible via the REST API
-under `/v0/assets`, guarded by bearer-token auth (OIDC, offline tokens, API keys
+`nova serve` dashboard), the same data lives in the server's SQLite `registry.db`,
+with `backend: postgres` too
+([what is stored where](ops/server-deployment.md#what-is-stored-where)), and is accessible via
+the REST API under `/v0/assets`, guarded by bearer-token auth (OIDC, offline tokens, API keys
 or the local token) and an RBAC model (`reader < writer < admin`, plus an
 orthogonal `auditor`). Server mode is strictly additive: **local mode never requires it.**
 
