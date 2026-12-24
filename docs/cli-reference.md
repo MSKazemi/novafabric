@@ -9092,6 +9092,10 @@ second import would replace the first one's record. Import each log into its own
 `completed_samples` of the imported log, so samples that errored before they were scored still
 count in the total. Those samples are not written to `samples`, which lists scored ones only.
 
+**Sample ids** (works today): the JSON export gives each sample the `id` and `epoch` of the
+imported log. The import record keeps them (`samples`), with any secret in an id masked. Samples
+it does not name, such as those of a capsule imported by an earlier version, are numbered from 1.
+
 **Input bounds** (works today): the log must be a regular file of at most 256 MiB, nested no more
 than 512 levels; otherwise the command exits 2 and writes nothing.
 
