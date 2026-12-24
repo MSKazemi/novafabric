@@ -1,7 +1,8 @@
-"""A ``tools/call`` answer with an unrecognised ``resultType`` is invalid.
+"""A ``tools/call`` answer whose ``resultType`` NovaFabric does not know is no success.
 
-MCP 2026-07-28 (basic) says so; an absent value means ``complete``. It was recorded
-as ``status: "success"`` and served back by mocked replay.
+MCP 2026-07-28 (basic) lets extensions add values and has a client treat one it does
+not recognise as invalid; an absent value means ``complete``. It was recorded as
+``status: "success"`` and served back by mocked replay.
 """
 
 from __future__ import annotations
@@ -78,6 +79,9 @@ def test_an_unrecognised_result_type_is_an_error_on_both_paths(
         assert record["result"] == result
         assert MARKER not in record["error"]["message"]
         assert len(record["error"]["message"]) < 200
+        # An extension may define the value, so the record does not call it invalid.
+        assert "not known to NovaFabric" in record["error"]["message"]
+        assert "invalid" not in record["error"]["message"]
         jsonschema.validate(record, TOOL_SCHEMA)
         assert not_servable_reason(record)
 
@@ -161,6 +165,6 @@ def test_mocked_replay_refuses_the_call_and_never_runs_it(policy: str) -> None:
         [_proxy_record({"resultType": MARKER, "content": CONTENT})],
         divergence_policy=policy, permitted_mutation_classes=frozenset({"unknown"}),
     )
-    with pytest.raises(ReplayToolRecordNotServableError, match="unrecognised resultType"):
+    with pytest.raises(ReplayToolRecordNotServableError, match="not known to NovaFabric"):
         asyncio.run(dispatcher._call(original, None, "delete_file", {"path": "x"}, (), {}))
     assert live == []

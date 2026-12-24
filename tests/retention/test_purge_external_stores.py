@@ -694,6 +694,89 @@ def test_a_sweep_starts_one_worker_and_records_each_result(
     assert _audited(tmp_path) == expected
 
 
+# ── An audit entry that cannot be written ───────────────────────────────────
+
+
+def test_a_lost_audit_entry_does_not_cost_a_sweep_the_rest_of_its_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: list[list[str]]
+) -> None:
+    from novafabric.audit import AuditLog
+
+    monkeypatch.setattr(external, "_GROUP", 3)
+    names = [f"cap-{i}" for i in range(4)]
+    _consume(tmp_path / ".nova/kg/lineage.kuzu", [_event("PRODUCED", n, "out") for n in names])
+    real = AuditLog.append
+
+    def fails_twice(self: Any, **entry: Any) -> Any:
+        if entry["resource_id"] in ("cap-0", "cap-1"):
+            raise OSError(f"no space for {entry['resource_id']}")
+        return real(self, **entry)
+
+    monkeypatch.setattr(AuditLog, "append", fails_twice)
+    with pytest.raises(OSError, match="cap-0"):  # the first error
+        _sweep(tmp_path, names)()
+
+    assert _audited(tmp_path) == [("cap-2", None)]
+    # The sweep stops: nothing more is destroyed without a record.
+    assert (tmp_path / "capsules" / "cap-3").is_dir()
+
+
+@pytest.mark.parametrize("group", [200, 2])
+def test_a_bulk_delete_reports_a_lost_audit_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: list[list[str]], group: int
+) -> None:
+    """In the last group (200) and in an earlier one (2)."""
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from novafabric.serve import audit
+    from novafabric.server import deps
+    from novafabric.server.app import create_app
+    from novafabric.server.config import ServerConfig
+    from retention import test_delete_routes_clear_rows as routes
+
+    monkeypatch.setattr(external, "_GROUP", group)
+    names = ["cap-0", "cap-1", "cap-2"]
+    # Another run's edge names cap-1, so the lineage file keeps it: not_erased.
+    _consume(
+        tmp_path / ".nova/kg/lineage.kuzu",
+        [*(_event("PRODUCED", n, f"out-{n}") for n in names), _event("MENTIONS", "x", "cap-1")],
+    )
+    for name in names:
+        _capsule(tmp_path, name)
+    real, written = audit.append, []
+
+    def fails_once(**entry: Any) -> Any:
+        if entry["args"].get("run_id") == "cap-0":
+            raise OSError("/secret/place is full")
+        written.append(entry["args"].get("run_id", "summary"))
+        return real(**entry)
+
+    monkeypatch.setattr(audit, "append", fails_once)
+    config = ServerConfig.model_validate({"db_path": str(tmp_path / "server.db")})
+    config.local_token = routes.TOKEN
+    app = create_app(config)
+    app.dependency_overrides[deps.get_capsule_dir] = lambda: tmp_path / "capsules"
+    with TestClient(app, base_url="http://127.0.0.1:4321") as client:
+        res = client.post(
+            "/v0/capsules/bulk-delete", json={"run_ids": names}, headers=routes.HEADERS
+        )
+
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert "/secret/place" not in res.text
+    last = "deleted" if group == 200 else "audit_unavailable"
+    assert [r.get("code", r["outcome"]) for r in body["results"]] == [
+        "audit_append_failed", "deleted", last,
+    ]
+    assert written == (["cap-1", "cap-2", "summary"] if group == 200 else ["cap-1", "summary"])
+    assert (tmp_path / "capsules" / "cap-2").is_dir() == (group == 2)
+    assert body["audit_errors"] == 1
+    assert body["not_erased"] == [KUZU_LINEAGE]
+    summary = body["summary"]
+    assert (summary["deleted"], summary["errors"]) == ((2, 1) if group == 200 else (1, 2))
+
+
 # ── Ctrl-C while a store is waited for ──────────────────────────────────────
 
 

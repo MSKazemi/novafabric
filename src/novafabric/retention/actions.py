@@ -255,7 +255,10 @@ class SweepExecutor:
         """Clear the external stores of the purged items; move *waiting* to *records*.
 
         One call for a group of items, so the audit entries of a group wait for it.
+        An entry that cannot be written does not cost the group the others: each is
+        tried, and then the first error is raised, which ends the sweep.
         """
+        unwritten: Exception | None = None
         done, waiting[:] = list(waiting), []
         gone, self._gone = self._gone, []
         try:
@@ -268,13 +271,23 @@ class SweepExecutor:
                     left = [store for store in record.not_erased if store not in cleared]
                     record = record.model_copy(update={"not_erased": left or None})
                 records.append(record)
-                if not dry_run and self._audit_log is not None:
+                if dry_run or self._audit_log is None:
+                    continue
+                try:
                     self._audit_log.append(
                         event_type=AuditEventType.RETENTION_ACTION,
                         actor=self._principal,
                         resource_id=record.item_id,
                         details=record.model_dump(mode="json", exclude_none=True),
                     )
+                except Exception as exc:  # noqa: BLE001 — raised below, after the others
+                    log.error(
+                        "retention: no audit entry for %s (%s, %s)",
+                        record.item_id, record.outcome.value, type(exc).__name__,
+                    )
+                    unwritten = unwritten or exc
+        if unwritten is not None:
+            raise unwritten
 
     def _still_free(self, decision: PlannedDecision) -> bool:
         """Whether the hold check, which also knows ``--worm-db``, still passes."""

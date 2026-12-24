@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+
+import pytest
 
 SRC = Path(__file__).resolve().parent.parent / "integrations" / "airflow" / "src"
 sys.path.insert(0, str(SRC))
@@ -216,6 +219,40 @@ def test_an_unreadable_receipt_of_either_kind_withholds_the_join(tmp_path: Path)
     report = _join(store, capsules, [good])
     assert _only(report) == (mlflow_join.UNKNOWN, "unreadable_receipt")
     assert report.rejected_airflow == 1
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a directory of any mode")
+@pytest.mark.parametrize("another_try", [True, False])
+def test_a_receipt_directory_that_cannot_be_listed_is_an_error(
+    tmp_path: Path, another_try: bool
+) -> None:
+    capsules, store = _roots(tmp_path)
+    capsule = _capsule(capsules)
+    _record(store, capsules, capsule)
+    linked = [_link(capsule)]
+    assert _only(_join(store, capsules, linked))[0] == mlflow_join.JOINED
+    # Another try has a receipt, or another task claims the same capsule.
+    if another_try:
+        _record(store, capsules, _capsule(capsules, RUN_B, "two"), replace(ATTEMPT, try_number=2))
+    else:
+        _record(store, capsules, capsule, replace(ATTEMPT, task_id="other"))
+    (other,) = [
+        d for d in store.iterdir() if d.name != ATTEMPT.directory_name()
+    ]
+    other.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            _join(store, capsules, linked)
+    finally:
+        other.chmod(0o700)
+
+
+def test_a_stray_file_in_the_store_is_no_directory(tmp_path: Path) -> None:
+    capsules, store = _roots(tmp_path)
+    capsule = _capsule(capsules)
+    _record(store, capsules, capsule)
+    (store / "notes.txt").write_text("x", encoding="utf-8")
+    assert _only(_join(store, capsules, [_link(capsule)]))[0] == mlflow_join.JOINED
 
 
 def test_no_tracking_uri_or_credential_reaches_the_report(tmp_path: Path) -> None:
