@@ -137,7 +137,8 @@ def attest(
 def _read_all_receipts(capsule_dir: Path, command: str) -> tuple[list[EnergyReceipt], bool]:
     """The capsule's receipts for ``verify`` and ``report``; exits when any is unreadable.
 
-    The second is False when the capsule's seal does not verify, which stderr then says.
+    The second is False when the capsule's seal does not verify or could not be checked,
+    which stderr then says.
     """
     if not capsule_dir.is_dir():
         typer.echo(f"error: not a capsule directory: {capsule_dir}", err=True)
@@ -160,12 +161,12 @@ def verify(
     """Verify receipt integrity + energy conservation (forgery-guard exit codes).
 
     Every non-blank line of energy-receipts.jsonl must be a readable receipt, or
-    the check fails (exit 3). A seal that does not verify fails it too. A path that
-    is not a directory exits 2.
+    the check fails (exit 3). A seal that does not verify, or could not be checked,
+    fails it too. A path that is not a directory exits 2.
     """
     receipts, sound = _read_all_receipts(capsule_dir, "nova energy verify")
     if not sound:
-        typer.echo("FAIL: the capsule's seal does not verify; its receipts are not checked")
+        typer.echo("FAIL: the capsule's seal was not verified; its receipts are not checked")
         raise typer.Exit(_EXIT_INTEGRITY)
     if not receipts:
         typer.echo("no energy-receipts.jsonl found")
