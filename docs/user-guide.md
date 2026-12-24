@@ -1623,7 +1623,7 @@ and hash), `novafabric_eval` (verdict + suite + metrics), `novafabric_policy` (p
 gate decision), and the standard `executionParameters` facet. Add `--otel-correlation`
 (implies `--with-facets`) to also attach `novafabric_otel_correlation` (`trace_id` /
 `span_id`) so a lineage node links to its OTel GenAI spans: the ids are those of the
-`invoke_agent` span `nova emit-otel-genai` sends for the run. Facets are additive and
+`invoke_agent` span that `nova capture --emit-otel-genai` writes for the run. Facets are additive and
 schema-validated before emission, so a consumer that ignores them still sees unchanged
 core OpenLineage events:
 
