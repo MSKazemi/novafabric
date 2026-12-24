@@ -1693,6 +1693,8 @@ def rollback_asset(
     Returns:
         dict with keys: archived_version, restored_version, rollback_id,
         skipped_archived, gate (``previously_production`` or ``promote_direct``).
+        ``skipped_archived`` is True when the restored version was archived until this
+        rollback. The name is historical: no version was skipped.
 
     Raises:
         AssetNotFoundError: *target_version* doesn't exist.

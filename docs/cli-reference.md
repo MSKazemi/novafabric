@@ -10557,7 +10557,9 @@ Steps performed in one DB transaction:
    rollback dialog offers the same list.
 3. Archive the current production version.
 4. Promote the prior version back to `production`.
-5. Write an audit log entry with a `rollback_reason` and a `gate` field.
+5. Write an audit log entry with a `rollback_reason` and a `gate` field. Its `skipped_archived` field
+   is `true` when the restored version was archived until this rollback. The name is historical: it
+   does not mean that a version was skipped.
 
 **Gate (ADR-0312 D1).** "Prior production version" is read from the registry's append-only
 status history (`asset_status_history`, which records every status change). A version that
