@@ -29,7 +29,7 @@ from rich.table import Table
 
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
-from novafabric.cli._path_arg import require_directory
+from novafabric.cli._path_arg import require_directory, require_local_path
 from novafabric.session import (
     SessionError,
     SessionReplayMode,
@@ -124,6 +124,7 @@ def new_cmd(
       SID=$(nova session new --kind conversation)
       nova capture --session-id "$SID" --session-sequence 0 -- python agent.py
     """
+    require_local_path(session_dir, "--session-dir")
     manifest = new_session(kind=kind.value, user_ref=user)
     path = save_session(manifest, root=session_dir)
     # session_id on stdout (script-friendly: SID=$(nova session new)); hint on stderr.
@@ -163,6 +164,7 @@ def add_cmd(
     The capsule is only read, never modified — the session manifest records a
     content-addressed reference (relative path + sha256 of capsule.yaml).
     """
+    require_local_path(session_dir, "--session-dir")
     capsule_dir = Path(capsule)
     if not capsule_dir.is_dir():
         from novafabric._paths import default_capsule_dir
@@ -269,6 +271,7 @@ def reindex_cmd(
     for fast `nova session list`; the session.json manifests stay
     authoritative. Safe to run at any time, including concurrently.
     """
+    require_local_path(session_dir, "--session-dir")
     try:
         report = rebuild_index(root=session_dir)
     except SessionError as exc:
@@ -317,6 +320,8 @@ def export_cmd(
     or tampered member, or a capsule containing a symlink. Unsigned — for
     signed evidence, run `nova export-evidence` on each member capsule.
     """
+    require_local_path(capsule_dir, "--capsule-dir")
+    require_local_path(session_dir, "--session-dir")
     if capsule_dir is None:
         from novafabric._paths import default_capsule_dir
 
@@ -433,6 +438,8 @@ def show_cmd(
     whose capsule.yaml no longer matches the recorded content hash is
     reported 'tampered'. Neither fails the command.
     """
+    require_local_path(capsule_dir, "--capsule-dir")
+    require_local_path(session_dir, "--session-dir")
     try:
         manifest = load_session(session_id, root=session_dir)
     except SessionError as exc:
@@ -690,6 +697,8 @@ def replay_cmd(
 
     Exit code is 0 only when the whole-session verdict is 'reproduced'.
     """
+    require_local_path(capsule_dir, "--capsule-dir")
+    require_local_path(session_dir, "--session-dir")
     from novafabric._paths import default_capsule_dir, default_replays_dir
     from novafabric.capture._ulid import new_ulid
 

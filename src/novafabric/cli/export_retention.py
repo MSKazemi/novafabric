@@ -22,6 +22,7 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_local_path
 
 console = Console()
 err_console = Console(stderr=True)
@@ -94,6 +95,7 @@ def export_retention_cmd(
       nova export-retention --bundle a.zip --bundle b.zip --regime mifid --json
       nova export-retention --bundle a.zip --worm-receipts receipts.json
     """
+    require_local_path(worm_db, "--worm-db")
     from novafabric.audit import resolve_audit_log_path
     from novafabric.compliance.export.finance.retention import (
         Regime,

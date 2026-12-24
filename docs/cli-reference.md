@@ -350,6 +350,13 @@ runs on a damaged capsule. A sealed capsule is judged by the seal check, not by 
 directory and exits 1. Both still exit 0 on a directory that holds no capsule, unless it holds a
 `lineage.jsonl` with no `capsule.yaml`.
 
+**A URL where a local path is expected** (works today). An option that names a capsule store, a
+NovaFabric home, another local store or a database file refuses a URL: exit `2`, no part of the
+value is printed (it may hold a password) and nothing is created. Two options also take a Postgres
+DSN and keep doing so: `nova seal log verify --db` and `nova ledger verify --merkle-db`. Output
+files and directories, key files, `--bundle-dir`, `--root`, `--replay-dir`, `--crl-dir`, positional
+arguments and most path environment variables are not checked this way.
+
 ## Setup (v0.38)
 
 ### nova init
@@ -12041,8 +12048,8 @@ Which capsules "stay" is read from the `capsule.yaml` files of the deleted capsu
   shows or, when it contains a backslash, may hide.
 - A manifest that is a **link to nothing** keeps only the rows of its directory name.
 - Rows kept because a manifest does not say which run it has are an **incomplete erasure**: the
-  stores are named under `not_erased` (`local-lineage`, `local-metadata-store`, `knowledge-graph`),
-  and the command and `nova retention apply` exit 4. Repair or remove such a capsule **before** you
+  stores are named under `not_erased` (`local-lineage`, `local-search-index`,
+  `local-metadata-store`, `knowledge-graph`), and the command and `nova retention apply` exit 4. Repair or remove such a capsule **before** you
   delete for erasure: the kept rows are not removed later. Rows of a run that another capsule is
   known to have are that capsule's, and are not named.
 - The same holds when the **deleted capsule's own manifest** is missing, unreadable, damaged or
@@ -12157,6 +12164,7 @@ opened over the network, so a named store *may* hold the run's data. It is detec
 | Name under `not_erased` | Detected from |
 |---|---|
 | `local-lineage` | rows of the run kept in the registry database, because another capsule's manifest does not say which run it has; or rows of any run, when the deleted capsule's own manifest does not say |
+| `local-search-index` | the same for the content-search index (`nova search`), which is also in the registry database: indexed text of the run may still be searchable |
 | `local-metadata-store` | the same in the local metadata database |
 | `knowledge-graph` | the same for a local graph file, which is not searched, so it *may* hold the run; or a bulk delete whose second graph purge failed |
 | `postgresql-metadata-store` | `NOVAFABRIC_METADATA_BACKEND=postgres`, unless the delete removed the run's rows; named even then when the capsule's manifest does not say which run it has. Not named does not mean that no other capsule store used the removed rows |
@@ -12251,6 +12259,7 @@ capsule store's `../registries/*/`), the same files `nova retention` reads. What
 | A readable `worm.db` whose row for the capsule carries a legal hold (`LocalWormAdapter.lock`), whatever its retention date | Refused, `worm_hold` (`locked_until` reads `9999-12-31T23:59:59.999999+00:00`: a hold has no expiry) |
 | A `worm.db` entry that cannot be read: not SQLite, empty, no `worm_capsules` table, a `locked_until` that does not parse, a directory, a dangling symbolic link, permission denied, or locked by another writer for 2 s | Refused, `worm_state_unavailable`; nothing is deleted. There is no override (`--force` included) |
 | A registry directory, a whole `registries` location, or a folder above it (such as `$NOVAFABRIC_HOME`) that is a symbolic link which does not resolve, for example to unmounted storage | Refused. Holds are checked first, so `nova capsule delete` and the delete routes refuse as an active legal hold `__corrupt__:<registry>` (`__corrupt__:*` when the whole location is unreachable); `nova retention` refuses with `retention_policy_unavailable`; a WORM-only check reports `worm_state_unavailable` naming the link. Releases up to this one read such a registry as absent, so its holds and locks did not apply |
+| The working directory of the command or server is gone (deleted, or replaced by a new one), so `./.novafabric/registries` cannot be located (works today) | Refused as an active legal hold `__corrupt__:*`. A server still starts. Start the command or server again in a directory that exists |
 | A `registries` location, a registry in it or the capsule store that `nova serve`, `nova server`, `nova retention apply` or `nova pii erase` saw earlier in the same run and that is gone now (storage unmounted, with or without a link) | Refused as an active legal hold `__corrupt__:<registry>` (`__corrupt__:*` for the store itself) until it is back. If you moved or removed it on purpose, restart the server or run the command again. A server looks when it starts and at every delete, and remembers only until it stops: after a restart, storage that is still away and has no link to it reads as never there, so mount it before you start the server. Each `nova server` worker process remembers what it saw itself. A single `nova capsule delete` has no earlier look to compare with |
 
 A damaged `worm.db` therefore blocks every delete until it is repaired or restored; see

@@ -26,6 +26,7 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_local_path
 
 app = typer.Typer(
     name="backup",
@@ -167,6 +168,8 @@ def create(
       nova backup create -o nightly.tar.gz --include-keys
       nova backup create --profile pg --dsn postgresql://…  -o pg-nightly.tar.gz
     """
+    require_local_path(home, "--home")
+    require_local_path(wal_db, "--wal-db")
     from novafabric._paths import nova_home
     from novafabric.backup.create import BackupCreateError, create_backup
 
@@ -467,6 +470,7 @@ def restore_cmd(
       nova restore pg-nightly.tar.gz --dsn postgresql://…
       nova restore set.tar.gz --signer-key /etc/novafabric/seal.crt
     """
+    require_local_path(home, "--home")
     from novafabric._paths import nova_home
     from novafabric.backup.restore import RestoreError, restore_backup
     from novafabric.backup.restore_manifest import BucketUnreachableError

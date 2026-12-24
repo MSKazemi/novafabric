@@ -16,6 +16,7 @@ import typer
 
 from novafabric._oneline import visible
 from novafabric._paths import default_capsule_dir
+from novafabric.cli._path_arg import require_local_path
 from novafabric.query import (
     QueryError,
     QueryParseError,
@@ -211,6 +212,7 @@ def query_cmd(
       nova query --select 'p95(latency) AS p95_ms' --group-by status
       nova query --query-file q.yaml --capsule-dir ./capsules
     """
+    require_local_path(capsule_dir, "--capsule-dir")
     try:
         query_object = load_query_file(query_file) if query_file is not None else {}
         plan = plan_from_query_object(

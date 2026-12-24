@@ -17,6 +17,7 @@ from rich.console import Console
 
 from novafabric._dsn import redact_url_credentials
 from novafabric.cli._markup import safe
+from novafabric.cli._path_arg import require_local_path
 
 console = Console()
 
@@ -91,6 +92,7 @@ def consume_cmd(
         --kuzu-path /var/lib/novafabric/lineage.kuzu
       nova lineage consume --flush-batch-size 5000 --flush-interval-s 30
     """
+    require_local_path(kuzu_path, "--kuzu-path")
     from novafabric.lineage.consumer import LineageConsumer
 
     # nats-py, KuzuDB and a missing extra: none of them is worth a traceback.

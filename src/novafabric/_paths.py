@@ -56,6 +56,18 @@ import os
 import re
 from pathlib import Path
 
+#: ``scheme:/``: ``Path`` folds the ``//`` of a URL into one slash. A one-letter
+#: scheme is a drive letter, not a URL.
+_URL = re.compile(r"\s*[A-Za-z][A-Za-z0-9+.\-]+:/")
+
+
+def looks_like_url(value: str | Path) -> bool:
+    """Whether *value*, given where a local path is expected, is a URL.
+
+    Such a value may hold a password, so it is neither shown nor created.
+    """
+    return _URL.match(str(value)) is not None
+
 
 def abbreviate_home(path: str, home: str) -> str:
     """*path* with a leading *home* replaced by ``~``, for paths written to a capsule.

@@ -12,6 +12,7 @@ from rich.table import Table
 from novafabric._capsule_incomplete import CAPTURE_INCOMPLETE_REASON
 from novafabric._paths import default_capsule_dir
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_local_path
 
 if TYPE_CHECKING:
     from novafabric.compliance.euaiact import EuAiActConfig
@@ -94,6 +95,7 @@ def euaiact_export_cmd(
       nova euaiact export --from 2026-01-01 --output euaiact-export.json
       nova euaiact export --capsules-dir ./capsules --pretty
     """
+    require_local_path(capsules_dir, "--capsules-dir")
     from novafabric.compliance.euaiact import (
         EuAiActConfig,
         EuAiActExporter,

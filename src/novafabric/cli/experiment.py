@@ -33,7 +33,7 @@ from rich.table import Table
 
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._path_arg import require_directory
+from novafabric.cli._path_arg import require_directory, require_local_path
 from novafabric.eval.experiment import TargetKind
 
 if TYPE_CHECKING:
@@ -237,6 +237,8 @@ def experiment_run_cmd(
       nova experiment run --dataset items.jsonl --target my-agent@1.3.0 \\
           --score-config exact_match@1 -- python agent.py "{input}"
     """
+    require_local_path(experiments_dir, "--experiments-dir")
+    require_local_path(runs_dir, "--runs-dir")
     from novafabric.capsule._manifest_write import (
         SealedCapsuleError,
         check_export_directory,
@@ -392,6 +394,7 @@ def experiment_show_cmd(
     as_json: Annotated[bool, typer.Option("--json", help="Emit the raw JSON record.")] = False,
 ) -> None:
     """Show one experiment record (per-item runs + aggregate)."""
+    require_local_path(experiments_dir, "--experiments-dir")
     from novafabric.eval.experiment import ExperimentError, load_experiment
 
     try:
@@ -455,6 +458,7 @@ def experiment_compare_cmd(
       nova experiment compare 01JX… 01JY… --metric exact_match
       nova experiment compare 01JX… 01JY… --require-comparable
     """
+    require_local_path(experiments_dir, "--experiments-dir")
     from novafabric.eval.experiment import ExperimentError, load_experiment
     from novafabric.eval.experiment_compare import compare_experiments
 

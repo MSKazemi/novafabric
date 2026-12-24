@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -545,3 +546,91 @@ def test_a_legal_hold_protects_a_capsule_whose_run_is_unclear(home: Path) -> Non
     assert "legal hold" in deleted.output
     assert capsule.is_dir()
     assert _runs(home) == (["run1"], ["run1"], ["run1"])
+
+
+def _reindexed(home: Path, name: str, run_id: str) -> Path:
+    """A capsule whose only derived rows are those ``nova search --reindex`` writes."""
+    capsule = home / "capsules" / name
+    capsule.mkdir()
+    (capsule / "capsule.yaml").write_text(f"run_id: {run_id}\ncommand: [find-me]\n")
+    result = CliRunner().invoke(app, ["search", "--reindex"])
+    assert result.exit_code == 0, result.output
+    return capsule
+
+
+def _search_rows(home: Path) -> tuple[list[str], list[str]]:
+    """The run ids with indexed text and with an index-state row."""
+    conn = sqlite3.connect(home / "registry.db")
+    found = [
+        sorted(row[0] for row in conn.execute(f"SELECT run_id FROM {table}"))  # noqa: S608
+        for table in ("capsule_docs", "capsule_index_state")
+    ]
+    conn.close()
+    return found[0], found[1]
+
+
+@pytest.mark.parametrize("table", ["capsule_docs", "capsule_index_state"])
+def test_search_index_rows_of_an_unclear_run_are_named(home: Path, table: str) -> None:
+    capsule = _reindexed(home, "dir1", "run1")
+    (capsule / "capsule.yaml").write_text("- run1\n")
+    other = "capsule_index_state" if table == "capsule_docs" else "capsule_docs"
+    with sqlite3.connect(home / "registry.db") as conn:
+        conn.execute(f"DELETE FROM {other}")  # noqa: S608
+    conn.close()
+
+    deleted = CliRunner().invoke(app, ["capsule", "delete", "dir1", "--registry", "r", "--force"])
+
+    assert deleted.exit_code == 4, deleted.output
+    assert "local-search-index" in deleted.output
+    assert "local-lineage" not in deleted.output
+
+
+def test_a_reindexed_run_that_is_clear_is_erased_and_not_named(home: Path) -> None:
+    capsule = _reindexed(home, "dir1", "run1")
+    left: list[str] = []
+
+    drop_derived_rows(capsule.name, capsule, graph=graph_entry(capsule), left=left)
+
+    assert _search_rows(home) == ([], [])
+    assert left == []
+
+
+def test_search_index_rows_kept_on_a_doubt_are_named(home: Path) -> None:
+    """The listing row shows the neighbour, so the indexed text of the run stays."""
+    purged = _reindexed(home, "run-gone", "run-gone")
+    neighbour = _bad_neighbour(home, UNKNOWN_MANIFESTS[0])
+    with sqlite3.connect(home / "registry.db") as conn:
+        ensure_runs_cache(conn)
+        conn.execute(
+            "INSERT INTO runs_cache (run_id, capsule_path) VALUES (?, ?)",
+            ("run-gone", str(neighbour.resolve())),
+        )
+    conn.close()
+    left: list[str] = []
+
+    drop_derived_rows(purged.name, purged, graph=graph_entry(purged), left=left)
+
+    assert _search_rows(home) == (["run-gone"], ["run-gone"])
+    assert left == ["local-search-index"]
+
+
+def test_a_restored_search_index_kept_on_a_doubt_is_named(home: Path) -> None:
+    _reindexed(home, "run-gone", "run-gone")
+    neighbour = _bad_neighbour(home, UNKNOWN_MANIFESTS[0])
+    with sqlite3.connect(home / "registry.db") as conn:
+        ensure_runs_cache(conn)
+        conn.execute(
+            "INSERT INTO runs_cache (run_id, capsule_path) VALUES (?, ?)",
+            ("run-gone", str(neighbour.resolve())),
+        )
+    conn.close()
+    shutil.rmtree(home / "capsules" / "run-gone")
+
+    remains, unclear = derived.drop_index_rows(
+        ["run-gone"],
+        registry=home / "registry.db",
+        metadata=None,
+        stores=[home / "capsules"],
+    )
+
+    assert (remains, unclear) == (["local-search-index"], ["bad-neighbour"])

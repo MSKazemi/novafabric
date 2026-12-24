@@ -38,6 +38,7 @@ from typing import Annotated
 import typer
 
 from novafabric.capture.capsule import CapsuleWriter
+from novafabric.cli._path_arg import require_local_path
 from novafabric.cli._proxy_capsule import proxy_writer, resolve_proxy_capsule
 from novafabric.proxy._url import upstream_url_error
 from novafabric.proxy.mcp_proxy import MCPHttpProxy, MCPProxy
@@ -193,6 +194,7 @@ def mcp_proxy_cmd(
       # Record into a specific capsule directory
       nova mcp-proxy --capsule-dir .novafabric/runs/01HX... -- python my_mcp_server.py
     """
+    require_local_path(capsule_dir, "--capsule-dir")
     # Capsule resolution (cli/_proxy_capsule.py): --capsule-dir, else the active
     # capsule of an enclosing capture, else a fresh capsule under the store root
     # NOVAFABRIC_CAPSULE_DIR names, else under $PWD/.novafabric/runs/.

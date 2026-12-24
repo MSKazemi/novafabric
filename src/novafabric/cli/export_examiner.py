@@ -28,6 +28,7 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._markup import safe
+from novafabric.cli._path_arg import require_directory
 
 console = Console()
 
@@ -66,10 +67,6 @@ def export_bagit(
         ...,
         "--data-dir",
         "-d",
-        exists=True,
-        file_okay=False,
-        dir_okay=True,
-        resolve_path=True,
         help="Capsule data directory containing capsule.yaml and payload files.",
     ),
     contact_email: str = typer.Option(
@@ -97,6 +94,8 @@ def export_bagit(
       nova export-examiner bagit <run-id> \\
         --data-dir ~/.novafabric/capsules/<run-id>/ --output-dir ./exports
     """
+    require_directory(data_dir, "--data-dir", must_exist=True)
+    data_dir = data_dir.resolve()
     try:
         from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
         from novafabric.compliance.export.examiner import BagItExporter
@@ -153,10 +152,6 @@ def export_pccp(
         ...,
         "--data-dir",
         "-d",
-        exists=True,
-        file_okay=False,
-        dir_okay=True,
-        resolve_path=True,
         help="Directory containing capsule sub-directories (or the capsule dir itself).",
     ),
 ) -> None:
@@ -172,6 +167,8 @@ def export_pccp(
       nova export-examiner pccp --baseline <capsule-id> --proposed <capsule-id> \
         --data-dir ~/.novafabric/capsules --output pccp.json
     """
+    require_directory(data_dir, "--data-dir", must_exist=True)
+    data_dir = data_dir.resolve()
     try:
         from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
         from novafabric.compliance.export.examiner import PCCPExporter
@@ -217,10 +214,6 @@ def export_iso42001(
         ...,
         "--data-dir",
         "-d",
-        exists=True,
-        file_okay=False,
-        dir_okay=True,
-        resolve_path=True,
         help="Directory containing capsule data (used to build capsule index).",
     ),
     period: str = typer.Option(
@@ -251,6 +244,8 @@ def export_iso42001(
       nova export-examiner iso42001 --data-dir ~/.novafabric/capsules \\
         --period 2026-01-01/2026-06-30 --output iso42001.zip
     """
+    require_directory(data_dir, "--data-dir", must_exist=True)
+    data_dir = data_dir.resolve()
     try:
         from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
         from novafabric.compliance.export.examiner import ISO42001Exporter
