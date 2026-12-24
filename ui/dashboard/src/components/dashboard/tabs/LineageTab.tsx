@@ -12,7 +12,7 @@ import { SuggestInput } from '../../ui/SuggestInput';
 import CopyButton from '../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
-import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
+import { FEATURE_CAPABILITY, mayRead } from '../../../lib/featureGate';
 
 const LIMIT_OPTIONS = [
   { label: '50', value: 50 },
@@ -625,11 +625,15 @@ export default function LineageTab({
   const refresh = useCallback(async () => {
     setError(null);
     try {
-      const [e, a] = await Promise.all([api.edges(limit), api.listAssets()]);
+      const [e, a] = await Promise.all([
+        api.edges(limit),
+        // The graph does not need the asset list, so a server without it still shows the edges.
+        mayRead('registry').then(async ok => (ok ? (await api.listAssets()).assets : [])),
+      ]);
       setEdges(e.edges);
       setStoreTotal(typeof e.total === 'number' ? e.total : undefined);
       setTruncated(e.truncated === true);
-      setAssets(a.assets);
+      setAssets(a);
       onCountChangeRef.current?.(e.count);
     } catch (e) {
       setError((e as Error).message);

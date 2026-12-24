@@ -6,10 +6,13 @@
  * tests/unit/capability-state*.test.tsx pin the rules in jsdom; these pin that the
  * built bundle shows them.
  */
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { test, expect, type Page } from '@playwright/test';
 import { frontendDigest } from '../../scripts/frontend-digest.mjs';
+import { load } from 'js-yaml';
 import { VERSION, mockApi, gotoDashboard } from './fixtures/dashboard';
+import { DASHBOARD_TAB_IDS } from './fixtures/network';
 
 const RUN = 'run-001';
 const capsule = {
@@ -73,4 +76,68 @@ test('"About this console" names the build by the digest of the tree it was buil
   const about = page.getByTestId('about-versions');
   await expect(about).toContainText(`frontend build ${digest.slice(0, 12)}`);
   await expect(about.getByTitle(`sha256 of the frontend build inputs: ${digest}`)).toBeVisible();
+});
+
+/** Capability name → the route that serves it, from the server's own generated contract. */
+const CAPABILITY_ROUTES = (load(readFileSync(
+  fileURLToPath(new URL('../../../../api/openapi-dashboard.yaml', import.meta.url)), 'utf8',
+)) as { info: { 'x-nova-capabilities': Record<string, string> } }).info['x-nova-capabilities'];
+
+/** What a server that left out everything else still answers: the shell cannot start without these. */
+const BARE = ['runs', 'doctor_extras'];
+
+test('every tab opens on a server that serves only runs, and none calls a route it left out', async ({ page }) => {
+  test.setTimeout(180_000);
+  const absent = Object.entries(CAPABILITY_ROUTES).filter(([name]) => !BARE.includes(name));
+  expect(absent.length).toBeGreaterThan(20);
+  const routes = absent.map(([name, route]) => {
+    const [method, path] = route.split(' ') as [string, string];
+    return { name, method, path: new RegExp(`^${path.replace(/\{[^}]+\}/g, '[^/]+')}$`) };
+  });
+  let tab = '';
+  const calls = new Set<string>();
+  page.on('request', (r) => {
+    const { pathname } = new URL(r.url());
+    const hit = routes.find((c) => c.method === r.method() && c.path.test(pathname));
+    if (hit) calls.add(`${tab}: ${r.method()} ${pathname} (${hit.name})`);
+  });
+  const broken: string[] = [];
+  page.on('pageerror', (e) => broken.push(`${tab}: ${e.message}`));
+  await mockApi(page, { '/api/version': { body: { ...VERSION, capabilities: BARE } } });
+
+  // The command palette searches assets and incidents too; without them it still finds runs.
+  await gotoDashboard(page);
+  tab = 'palette';
+  await page.keyboard.press('Control+k');
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  await palette.getByRole('combobox', { name: 'Search commands' }).fill('run-002');
+  await expect(palette.getByRole('option', { name: /^Run run-002\b/ })).toBeVisible();
+  await expect(palette.getByText(/search failed/i)).toHaveCount(0);
+
+  for (tab of DASHBOARD_TAB_IDS) {
+    // The deep link itself: each id must still open its own view, never fall back to Home.
+    await gotoDashboard(page, `tab=${tab}`);
+    await page.waitForLoadState('networkidle');
+    if (tab !== 'home' && new URL(page.url()).searchParams.get('tab') !== tab) broken.push(`${tab}: the link was not kept`);
+    if (await page.getByText(/view hit an error/).count()) broken.push(`${tab}: the view crashed`);
+  }
+  expect(broken).toEqual([]);
+  expect([...calls]).toEqual([]);
+});
+
+test('Lineage and Holds work without the registry, whose assets they only suggest', async ({ page }) => {
+  const calls: string[] = [];
+  page.on('request', (r) => {
+    if (new URL(r.url()).pathname === '/api/assets') calls.push(r.url());
+  });
+  await mockApi(page, {
+    '/api/version': { body: { ...VERSION, capabilities: VERSION.capabilities.filter((c) => c !== 'registry') } },
+    '/api/lineage/edges': { body: { edges: [], count: 0, total: 0, truncated: false } },
+  });
+  for (const [tab, failure] of [['lineage', 'not mocked'], ['holds', 'Could not load']] as const) {
+    await gotoDashboard(page, `tab=${tab}`);
+    await page.waitForLoadState('networkidle');
+    await expect(page.getByRole('main').getByText(failure)).toHaveCount(0);
+  }
+  expect(calls).toEqual([]);
 });
