@@ -652,10 +652,9 @@ def test_a_relay_failure_is_logged_without_the_url_secrets(
 
 
 def test_a_4xx_without_a_json_rpc_body_is_an_http_error_record(tmp_path: Path) -> None:
-    answer = _FakeStream([], None)
+    answer = _FakeStream([b"not ", b"found"], None)
     answer.status_code = 404
     answer.headers = {"content-type": "text/plain"}
-    answer.read = lambda: b"not found"  # type: ignore[method-assign]
     sink = _Sink()
     with patch("httpx.stream", return_value=answer):
         _seam(tmp_path)._relay(CALL, {}, sink)

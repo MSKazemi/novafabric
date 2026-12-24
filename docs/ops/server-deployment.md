@@ -1103,7 +1103,8 @@ What changes with `backend: s3`:
   temporary copy is removed, also when it fails. With every slot taken, the next
   one is `503 server_busy` with `Retry-After: 5`; there is no queue. The limit is
   per server process. It does not cover the list, and it bounds the number of
-  copies, not their size.
+  copies, not their size. Env override:
+  `NOVAFABRIC_SERVER_CAPSULE_STORE_MAX_CONCURRENT_DOWNLOADS`.
 - **Refused with `501 unsupported_with_object_store`:** delete and bulk delete,
   score submission, replay, registration suggestions and usage reports.
 - The server refuses to start with storage quotas or usage metering configured,
