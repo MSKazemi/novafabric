@@ -81,7 +81,10 @@ PACK_NAME = "gitleaks-core-v0"
 #        `api_key=`, `password:` or `client_secret=` in plain text. `url-credential` and
 #        `url-access-token` read a name with an index (`key[]=`) or percent-encoded letters
 #        (`k%65y=`), or after a `;` (`?a=1;key=`); `url-credential` also reads `auth=`.
-PACK_VERSION = "0.14.0"
+# 0.14.1: no new rule; the provider-key rules that go by a prefix (AWS key ids, GitHub, JWT,
+#        Slack, Google, GitLab, Stripe) read a key right after a percent escape (`%2FAKIA…`,
+#        encoded up to three times) or a `\xNN` escape.
+PACK_VERSION = "0.14.1"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -99,17 +102,16 @@ _AFTER_ESCAPE = "|".join(
 )
 
 
+# A percent escape (`%2F`), itself encoded up to twice more, or `\xNN` (the repr of bytes).
+# Only for a rule with a prefix of its own: encoded text is full of ids and digests right
+# after a `%2F` or `%3A`, and the rules that go by shape alone would mask them.
+_AFTER_HEX_ESCAPE = "|".join(
+    rf"(?<={start}[0-9a-fA-F]{{2}})" for start in ("%", "%25", "%2525", r"\\x")
+)
+
+
 def _not_inside(token_class: str) -> str:
     return f"(?:(?<!{token_class})|{_AFTER_ESCAPE})"
-
-
-def _token(first: str, token_class: str, body: str) -> re.Pattern[str]:
-    """*body* bounded on the left, for a body that starts with one of *first*.
-
-    The look-ahead comes first so that the look-behinds are tried only where a token
-    could start, not at every position of a capsule.
-    """
-    return re.compile(f"(?=[{first}])" + _not_inside(token_class) + body)
 
 
 def _guarded(start: str, token_class: str, body: str) -> re.Pattern[str]:
@@ -120,6 +122,11 @@ def _guarded(start: str, token_class: str, body: str) -> re.Pattern[str]:
     a capsule, which was most of the time a scan took.
     """
     return re.compile(f"(?={start})" + _not_inside(token_class) + body)
+
+
+def _prefixed(prefix: str, token_class: str, body: str) -> re.Pattern[str]:
+    """:func:`_guarded` for a key known by its *prefix*, also right after a hex escape."""
+    return re.compile(f"(?={prefix})(?:{_not_inside(token_class)}|{_AFTER_HEX_ESCAPE}){body}")
 
 
 # Where control sequences were removed, a word may have been joined to the token,
@@ -511,7 +518,7 @@ _RULES: list[dict[str, Any]] = [
     # account and is half of the credential pair.
     {"id": "aws-access-key-id", "severity": "high",
      "token": ("[A-Za-z0-9]", 20), "body": re.compile(_AWS_KEY_ID),
-     "pattern": _guarded(
+     "pattern": _prefixed(
          "A[3KSBC]", "[A-Za-z0-9]", _AWS_KEY_ID + r"(?![A-Za-z0-9])"
      )},
     # The secret access key has no prefix: alone it is any 40-char base64 run, so a
@@ -528,25 +535,25 @@ _RULES: list[dict[str, Any]] = [
     # for the reason given above the Anthropic rule.
     {"id": "github-token", "severity": "critical",
      "body": re.compile(_GITHUB_TOKEN),
-     "pattern": _guarded("gh[pousr]_", "[A-Za-z0-9_]", _GITHUB_TOKEN)},
+     "pattern": _prefixed("gh[pousr]_", "[A-Za-z0-9_]", _GITHUB_TOKEN)},
     {"id": "github-fine-grained-pat", "severity": "critical",
      "body": re.compile(_GITHUB_PAT),
-     "pattern": _guarded("github_pat_", "[A-Za-z0-9_]", _GITHUB_PAT)},
+     "pattern": _prefixed("github_pat_", "[A-Za-z0-9_]", _GITHUB_PAT)},
     # Pack 0.9.0. All of these stand before the shape-only rules below: a 32-, 40- or
     # 64-character run inside a key body or a token would be masked first, and the
     # rule for the whole value would then no longer match what is left.
     {"id": "private-key", "severity": "critical", "secret_group": 1,
      "pattern": re.compile(_PRIVATE_KEY)},
     {"id": "jwt", "severity": "high",
-     "pattern": _token("e", "[A-Za-z0-9_-]", _JWT)},
+     "pattern": _prefixed("eyJ", "[A-Za-z0-9_-]", _JWT)},
     {"id": "slack-token", "severity": "high",
-     "pattern": _token("x", "[A-Za-z0-9]", _SLACK)},
+     "pattern": _prefixed("x(?:ox|app)", "[A-Za-z0-9]", _SLACK)},
     {"id": "google-api-key", "severity": "high",
-     "pattern": _token("A", "[A-Za-z0-9_-]", _GOOGLE)},
+     "pattern": _prefixed("AIza", "[A-Za-z0-9_-]", _GOOGLE)},
     {"id": "gitlab-token", "severity": "critical",
-     "pattern": _token("g", "[A-Za-z0-9]", _GITLAB)},
+     "pattern": _prefixed("gl[a-z]", "[A-Za-z0-9]", _GITLAB)},
     {"id": "stripe-live-key", "severity": "critical",
-     "pattern": _token("sr", "[A-Za-z0-9_]", _STRIPE)},
+     "pattern": _prefixed("[sr]k_live_", "[A-Za-z0-9_]", _STRIPE)},
     {"id": "bearer-token", "severity": "high", "secret_group": 1,
      "pattern": re.compile(_BEARER)},
     {"id": "url-access-token", "severity": "high", "secret_group": 1,
@@ -659,7 +666,7 @@ _RULE_SINCE: dict[str, tuple[int, ...]] = {
 }
 #: The last pack that changed what an existing rule reads. Leaving out newer rules gives
 #: exactly the rules of this pack and of later ones, and not those of an earlier one.
-_LAST_CHANGED_RULE = (0, 14, 0)
+_LAST_CHANGED_RULE = (0, 14, 1)
 
 
 def _pack_number(version: object) -> tuple[int, ...] | None:

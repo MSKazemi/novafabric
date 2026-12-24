@@ -447,7 +447,7 @@ call and event streams (`capture/secrets.py:SCAN_TARGETS`), `env.lock`,
 that carries a key-shaped match is dropped. A final residual pass rescans every
 file in the finished capsule before `evidence_digests` is computed, and the final
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
-0.14.0, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
+0.14.1, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
 
 - the SHA-256 of each scanned file before redaction and as finally written;
 - for each finding: the rule ID, byte offset, length, redaction strategy, and the
@@ -475,7 +475,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.14.0 (33 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.14.1 (33 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
@@ -514,7 +514,9 @@ of a nested one by its innermost name (`?user[password]=`, `user%5Bpassword%5D=`
 pack 0.12.3 (works today) more names, such as `passwd`, `password_confirmation`,
 `session_token`, `secret_key` and `x-goog-credential`; from pack 0.14.0 (works today) `auth`, and a name with an
 index (`?key[]=`), percent-encoded letters (`?k%65y=`) or a `;` before it (`?a=1;key=`), and a value directly after
-a name (rule `named-secret-value`, below). Colour,
+a name (rule `named-secret-value`, below); from pack 0.14.1 (works today) an AWS key ID, a GitHub, Slack,
+Google, GitLab or Stripe key and a JSON Web Token directly after a percent escape, encoded up to three times
+(`%2FAKIA…`, `%252F…`), or after `\xNN`. Colour,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 
@@ -541,8 +543,14 @@ port in other URLs when a login could follow, as in `amqp://mq:5672/vhost@prod/`
 stays readable. The text directly before an `@`, up to the colon, is always masked, also when
 it is a placeholder (`https://user:$PASSWORD@host`).
 
-**Not detected** by the default pack (checked against pack 0.14.0):
+**Not detected** by the default pack (checked against pack 0.14.1):
 
+- a Cohere, Together or Mistral key, known by its shape alone, directly after a percent escape
+  (`%2F<key>`). Encoded URLs hold many ids and digests of the same shape there, so the rule is not applied; a
+  64-hex value is still masked after an escape that ends in a capital letter (`%2F`), also when it is a digest
+  (`sha256%3A…`);
+- a password, a token under a parameter name or a `Bearer` token whose own punctuation is percent-encoded
+  (`%26token%3D…`, `postgresql%3A%2F%2Fuser%3A…%40host`, `Bearer%20…`);
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
   Cohere shape rule; one containing `/` or `+` is not);

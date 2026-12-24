@@ -54,7 +54,7 @@ This release has no database migration.
 
 | What is different | Check |
 |---|---|
-| **CI replay gates: capture the recorded run again.** The secret rules changed (rule pack 0.14.0). When anything was masked in the output of the recorded run or of the replay, a mocked replay of an older capsule reads `not_compared`, and `--require-faithful` exits 4. | `grep -l 'REDACTED:' <capsule store>/*/outputs/stdout.txt` lists the capsules |
+| **CI replay gates: capture the recorded run again.** The secret rules changed (rule pack 0.14.1). When anything was masked in the output of the recorded run or of the replay, a mocked replay of an older capsule reads `not_compared`, and `--require-faithful` exits 4. | `grep -l 'REDACTED:' <capsule store>/*/outputs/stdout.txt` lists the capsules |
 | **`nova capture` masks a value directly after a name** such as `API_KEY=…` or `password=…`, also in the recorded command. `nova replay` in mocked mode refuses such a new capsule (exit 1, `argv_redacted`). Pass the value in a file, or in an environment variable that you also set for the replay. | `nova capture` prints `strict mocked replay would refuse` |
 | Capsules that exist are not changed and can still hold such a value in clear text. Look before you share them, and change a credential you find. The command lists the files and prints no value. | `grep -rliE '(api_?key\|password\|secret\|token)[=:]' <capsule store>` |
 | Redaction masks more URL passwords. A few URLs that hold none are masked too, such as `http://api:v1/users/a@b.example/x`; the [Run Capsule reference](../architecture/run-capsule.md) says when. | `grep -rl 'REDACTED:url-password' <capsule>` |

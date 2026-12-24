@@ -102,6 +102,7 @@ from novafabric.capture.file_effects import (
     scope_rule,
 )
 from novafabric.capture.hooks._stream_fragments import MAX_FRAGMENTS
+from novafabric.capture.secrets import pack_can_be_repeated
 from novafabric.pii.envelope import TOKEN_RE
 from novafabric.replay._child_observer import UNOBSERVED_PATHS
 from novafabric.replay._contract import (
@@ -513,6 +514,19 @@ def _rules_hash(proof: dict[str, Any] | None) -> Any:
     return None
 
 
+def _same_reading(one: dict[str, Any] | None, other: dict[str, Any] | None) -> bool:
+    """Whether two proofs state packs whose rules, equal by id, also read the same.
+
+    ``rules_hash`` covers the ids only: a pack can read more with the rules it had.
+    """
+    versions = [
+        packs[0].get("version") if isinstance(packs := (proof or {}).get("packs"), list)
+        and packs and isinstance(packs[0], dict) else None
+        for proof in (one, other)
+    ]
+    return versions[0] == versions[1] or all(map(pack_can_be_repeated, versions))
+
+
 class _UncoveredProof(dict[str, Any]):
     """A proof its capsule's seal does not cover: readable, never relied on."""
 
@@ -565,7 +579,10 @@ def _stream_check(
             normalizer,
         )
     if recorded.redacted or replayed.redacted:
-        if _rules_hash(recorded_proof) != _rules_hash(replayed_proof):
+        if _rules_hash(recorded_proof) != _rules_hash(replayed_proof) or (
+            # Equal bytes are equal whichever pack masked them.
+            rec != rep and not _same_reading(recorded_proof, replayed_proof)
+        ):
             return FidelityCheck(
                 name, None, rec, rep,
                 "the secret scanner redacted this stream and its rule pack differs "
@@ -573,7 +590,7 @@ def _stream_check(
                 normalizer,
             )
         note = (
-            "compared as stored: the built-in secret scanner (same rule pack) redacted "
+            "compared as stored: the built-in secret scanner (same rules) redacted "
             + " and ".join(
                 side for side, d in (("the recorded", recorded), ("the replayed", replayed))
                 if d.redacted

@@ -1005,7 +1005,7 @@ count such places. To see them, search the capsule for `[REDACTED:`.
 An older capsule is compared with the rules it was recorded with: `redaction-proof.json` states the version
 of the rule pack, and the rules added since are left out of the comparison on both sides. An argument or a
 result that such a capsule holds in clear is therefore still compared in full, with one exception. Some packs
-also changed what an existing rule reads, the last one 0.14.0, and the older reading cannot be repeated: a
+also changed what an existing rule reads, the last one 0.14.1, and the older reading cannot be repeated: a
 value that only the newer reading masks is masked on both sides, and a change of it is not reported.
 
 - In a capsule of a release up to v0.122.0 (pack 0.9.0 or older) this concerns, for example, a URL password
@@ -1013,8 +1013,11 @@ value that only the newer reading masks is masked on both sides, and a change of
   (`access_token[]=`), with percent-encoded letters or after a `;`.
 - For packs 0.12.0 to 0.13.2 it also concerns `?auth=…` and the other credential parameters in such a
   spelling. No release had these packs: only a capsule from a development build states one.
+- For pack 0.14.0 and older it also concerns a provider key directly after an escape that ends in a letter
+  or a digit, such as `%2FAKIA…`. Masked output (stdout) that differs from such a capsule is reported as not
+  comparable, not as different.
 
-When a capsule from before pack 0.14.0 holds only a
+When a capsule from before pack 0.14.1 holds only a
 digest, a rule masks something in the live arguments and no digest matches, the refused call says that the
 arguments *could not be compared*, not that they are others. When an older capsule was redacted again later,
 the newer version is the one its proof states, and an argument digest taken at capture may then not match.

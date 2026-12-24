@@ -29,6 +29,7 @@ from novafabric.capture.secrets import (
 )
 from novafabric.replay._contract import ToolCallMatcher, normalized_arg_hash
 from novafabric.replay._echo_recovery import recover_tool_results_from_echo
+from novafabric.replay._fidelity import StreamDigest, _stream_check
 from novafabric.replay._recorded_pack import (
     RECORDED_PACK_EXT,
     mark_recorded_pack,
@@ -213,6 +214,35 @@ def test_an_equal_digest_is_not_called_other_arguments(pack: str) -> None:
     else:
         assert match.record is None
         assert "could not be compared" in str(match.reason) and pack in str(match.reason)
+
+
+def test_a_digest_taken_before_a_rule_read_more_is_not_called_other_arguments() -> None:
+    """Pack 0.14.1 has no new rule, but reads a key after `%2F`: 0.14.0 kept it in the digest."""
+    arguments = {"url": "/x?u=a%2F" + "AKIA" + "QZ7XK2M4PZT3W6RN"}
+    record = _digest_only({}, "0.14.0")
+    record["extensions"][codec.ARGUMENTS_DIGEST_EXT] = normalized_arg_hash(arguments)
+    pack = recorded_pack({"packs": [{"version": "0.14.0"}]})
+    assert pack == "0.14.0"
+    match = ToolCallMatcher(mark_recorded_pack([record], pack)).match(None, "sh", arguments)
+    assert match.record is None
+    assert "could not be compared" in str(match.reason) and "0.14.0" in str(match.reason)
+    other = ToolCallMatcher(mark_recorded_pack([record], pack)).match(None, "sh", {"cmd": "ls"})
+    assert other.reason == "the tool was recorded, but not with these arguments"
+
+
+def test_masked_output_of_a_pack_that_read_less_is_not_called_different() -> None:
+    """The ids of the rules are equal in 0.14.0 and 0.14.1, so their hash is too."""
+    def equal(recorded: str, one: str, other: str) -> bool | None:
+        proofs = [
+            {"packs": [{"version": version, "rules_hash": "sha256:a"}]}
+            for version in (recorded, PACK_VERSION)
+        ]
+        digests = [StreamDigest(digest, redacted=True) for digest in (one, other)]
+        return _stream_check("stdout_sha256", *digests, *proofs).equal
+
+    assert equal("0.14.0", "x", "y") is None
+    assert equal("0.14.0", "x", "x") is True
+    assert equal(PACK_VERSION, "x", "y") is False
 
 
 def _digest_only(arguments: dict[str, Any], pack: str) -> dict[str, Any]:
