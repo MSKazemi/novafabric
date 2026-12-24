@@ -9,5 +9,6 @@ section: Fixed
   `RestoreResult.notices` carries the same text. It also warns when the backup itself recorded that it
   left out legal holds in a legacy location, or could not look for them; only `nova backup` said so before.
 - **The refusal of a killed run names the command that recovers it.** It adds `--legacy` when
-  `nova doctor --recover` would skip the run without it, as for one started by v0.122.0, and no longer says
-  "try again": the capsule stays incomplete, and evidence export still refuses it.
+  `nova doctor --recover` would skip the run without it, as for one started by v0.122.0 or one whose
+  workload outlives the killed `nova capture`, and no longer says "try again": the capsule stays
+  incomplete, and evidence export still refuses it.
