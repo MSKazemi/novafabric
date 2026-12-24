@@ -480,14 +480,12 @@ def capture_cmd(
 
         sock_path = daemon_socket_path()
         if sock_path.exists():
-            import socket as _socket
+            from novafabric.daemon.client import connect
 
             try:
-                probe = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
-                probe.connect(str(sock_path))
-                probe.close()
+                connect(str(sock_path)).close()
             except OSError:
-                pass  # daemon not reachable → fall through to in-process spawn
+                pass  # not reachable, or not answering → fall through to in-process spawn
             else:
                 try:
                     os.execvp("novacap", ["novacap", *cmd])  # never returns on success

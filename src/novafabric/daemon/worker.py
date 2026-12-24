@@ -124,12 +124,15 @@ def run_worker(conn: socket.socket, request: dict[str, Any]) -> int:  # pragma: 
         env = dict(os.environ)
 
     fds = recv_fds(conn, 3)
-    if len(fds) == 3:
-        for target, src in zip((0, 1, 2), fds, strict=True):
-            os.dup2(src, target)
-        for src in fds:
-            if src not in (0, 1, 2):
-                os.close(src)
+    if len(fds) != 3:
+        # The client gave up before it had sent everything, and runs the command itself:
+        # running it here too would run it twice.
+        return 1
+    for target, src in zip((0, 1, 2), fds, strict=True):
+        os.dup2(src, target)
+    for src in fds:
+        if src not in (0, 1, 2):
+            os.close(src)
 
     _apply_env(env)
     try:

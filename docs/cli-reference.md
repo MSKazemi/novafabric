@@ -1285,7 +1285,7 @@ Strictly opt-in — with no daemon running, `nova capture` behaves exactly as be
 ```bash
 nova daemon start                  # foreground; bind $NOVAFABRIC_HOME/run/capture.sock
 nova daemon start --max-concurrency 128
-nova daemon status                 # running / not running
+nova daemon status                 # running / not running / not answering
 nova daemon stop                   # SIGTERM the running daemon
 ```
 
@@ -1301,6 +1301,10 @@ socket's peer credentials. A `run/capture.pid` left by a daemon that was killed
 or crashed is removed and nothing is signalled, since the kernel may have given
 that PID to an unrelated process. Releases up to v0.110.0 sent SIGTERM to the
 PID in the pidfile whether or not a daemon was behind it.
+
+A daemon that holds the socket but takes no connection for 10 seconds is reported as
+not answering (works today): `start` does not replace it and `stop` signals nothing,
+both with exit `1`. `nova capture` and `novacap` then run the workload themselves.
 
 ### novacap \<cmd...\>
 
@@ -1318,7 +1322,8 @@ novacap python agent.py
 
 If no daemon is reachable, or the daemon refuses the run (`busy`, `bad-op`,
 `uid-denied`), `novacap` falls back to `nova capture --no-daemon` with a
-one-line stderr warning — it never blocks your workload. A daemon lost *after*
+one-line stderr warning. A daemon that stops *after* it took the connection is not
+noticed: `novacap` then waits, as it does for a long workload. A daemon lost *after*
 accepting a run exits 1 without re-running the workload. Ctrl-C, or `novacap`
 itself being killed or disconnected, cancels the run: the daemon worker passes
 the signal to the workload, which gets 10 s to exit before SIGKILL, and the
@@ -4352,13 +4357,22 @@ applies the same rule and answers `ok: false` for the `local` backend.
 
 ```bash
 # Rebuild every tenant from an S3 Object Lock bucket
-NOVA_OCS_BACKEND=s3 nova rebuild-metadata-db --target-db recovered.db
+NOVA_S3_BUCKET=nova-capsules nova rebuild-metadata-db --backend s3 --target-db recovered.db
 
-# Rebuild a single tenant from an S3 backend
-NOVA_OCS_BACKEND=s3 nova rebuild-metadata-db \
+# Rebuild a single tenant from a MinIO server
+NOVA_S3_BUCKET=nova-capsules NOVA_S3_ENDPOINT_URL=http://minio:9000 \
+    nova rebuild-metadata-db --backend minio \
     --prefix acme \
     --target-db acme-recovered.db
 ```
+
+**Naming the store** (works today, tested against an in-process S3 mock). `s3`, `minio` and `ceph_rgw`
+use the bucket in `NOVA_S3_BUCKET`, which has no default here. `minio` and `ceph_rgw` also need
+`NOVA_S3_ENDPOINT_URL`; `s3` uses it when set. `NOVA_S3_ACCESS_KEY` and `NOVA_S3_SECRET_KEY` are used
+when both are set, otherwise the AWS SDK finds the credentials. A missing setting is named, with exit 1.
+`gcs` (**planned** for the commands): no setting names its bucket yet, so the command exits 1. The same
+holds for `nova backup create --profile manifest` and `nova restore`. If the store cannot be listed,
+the command exits 1 and writes no database.
 
 Prints per-step progress, total capsules found, elapsed time, and any integrity
 warnings.  The output SQLite file is ready for use as a replacement metadata DB when the
@@ -12225,7 +12239,7 @@ Options:
 - `--profile TEXT` — backup profile: `local` (SQLite deployment), `pg` (adds a `pg_dump --format=custom` member), or `manifest` (chain heads + checkpoints against a WORM object store, no blobs). Default: `local`
 - `--dsn TEXT` — Postgres DSN for `--profile pg` (default: `NOVA_DSN` or `NOVAFABRIC_POSTGRES_DSN`). Never logged; the manifest stores only the redacted host/dbname
 - `--include-keys` — ALSO pack the signing keyring and `novaseal.yaml` + its key/cert PEMs (ADR-0216 D4). Default off; a set created with this flag requires key-custody care
-- `--backend TEXT` — object-store backend for `--profile manifest`: `local | s3 | minio | ceph_rgw | azure_blob | gcs` (env: `NOVA_OCS_BACKEND`)
+- `--backend TEXT` — object-store backend for `--profile manifest`: `local | s3 | minio | ceph_rgw | azure_blob | gcs` (env: `NOVA_OCS_BACKEND`). The bucket comes from [`NOVA_S3_BUCKET`](#nova-rebuild-metadata-db); `gcs` has no bucket setting yet
 - `--tenant TEXT` — scope the manifest listing to these tenant(s) (repeatable)
 - `--wal-db PATH` — `--profile manifest`: the object-store client's local WAL database to check. Pending **and dead-lettered** uploads in it are in no chain, so the set refuses them; a path that does not exist is refused. Without it the WAL is **not** checked and the command says so (releases up to v0.107.0 never checked it from the CLI at all: the refusal could not fire)
 - `--allow-pending-wal` — proceed with `--profile manifest` even when the local WAL has pending or dead-lettered un-chained uploads (the gap is recorded in the listing); default: refuse
@@ -12338,7 +12352,7 @@ Options:
 - `--force` — restore into a non-empty home: existing data is moved aside into a timestamped `.pre-restore-…/` directory (never deleted). For a pg-dump set, also overwrite a target database that has tables: after a safety dump, its schemas are replaced in one transaction (needs `psql`)
 - `--restore-keys` — restore `key_material` members from a set created with `--include-keys` (ADR-0216 D4); default off — the opt-in is required on both sides
 - `--dsn TEXT` — target Postgres DSN when restoring a pg-dump set (default: `NOVA_DSN` or `NOVAFABRIC_POSTGRES_DSN`). Never logged
-- `--backend TEXT` — object-store backend when restoring a manifest-only set (env: `NOVA_OCS_BACKEND`)
+- `--backend TEXT` — object-store backend when restoring a manifest-only set (env: `NOVA_OCS_BACKEND`). The bucket comes from [`NOVA_S3_BUCKET`](#nova-rebuild-metadata-db); `gcs` has no bucket setting yet
 - `--sample INT` — manifest-only sets: spot-check this many capsule payload hashes against the live bucket (default: `0`; a negative number exits 2)
 - `--signer-key VALUE` — **experimental** (ADR-0331). Pin the set's signer, as for `nova backup verify --signer-key` (PEM public key or certificate file, or a `sha256:` SPKI fingerprint). A set not signed with that key fails the first step, verify-set, and nothing is written
 
@@ -12649,8 +12663,8 @@ create`, for example) also exit `1`.
 | `NOVAFABRIC_CAPSULE_DIR` | `$NOVAFABRIC_HOME/capsules` | Capsule storage root; overrides the `NOVAFABRIC_HOME`-derived default for all commands |
 | `NOVA_OBJECT_STORE_BACKEND` | `local-wal` | **Display only:** the `backend_type` label `nova serve` reports in `GET /api/storage/stats`. It selects no backend. The object-store backend for `nova backup`/`nova restore`/`nova rebuild-metadata-db` is `--backend` / `NOVA_OCS_BACKEND`. |
 | `NOVA_OBJECT_STORE_PATH` | — | Display only: when set (or `NOVA_S3_BUCKET` is), `GET /api/storage/stats` reports the store as configured. It moves no data. |
-| `NOVA_OCS_BACKEND` | — | Object-store backend for `nova backup create --profile manifest`, `nova restore` and `nova rebuild-metadata-db`: `s3`, `minio`, `ceph_rgw`, `azure_blob`, `gcs` (`local` is the in-memory test adapter). Same as their `--backend` flag. |
-| `NOVA_S3_BUCKET` | `nova-capsules` | S3 bucket for the `nova storage` commands and the `nova serve` storage views. Setting it, or `NOVA_S3_ENDPOINT_URL`, makes those paths use S3. |
+| `NOVA_OCS_BACKEND` | — | Object-store backend for `nova backup create --profile manifest`, `nova restore` and `nova rebuild-metadata-db`: `s3`, `minio`, `ceph_rgw`, `azure_blob`, `gcs` (`local` is the in-memory test adapter). Same as their `--backend` flag. The S3 family needs `NOVA_S3_BUCKET`; `gcs` has no bucket setting yet, so these commands refuse it. |
+| `NOVA_S3_BUCKET` | `nova-capsules` | S3 bucket for the `nova storage` commands and the `nova serve` storage views. The commands that take `NOVA_OCS_BACKEND` use it too, but with no default. Setting it, or `NOVA_S3_ENDPOINT_URL`, makes those paths use S3. |
 | `NOVA_S3_ENDPOINT_URL` | — | S3-compatible endpoint URL (e.g. `http://minio:9000` for MinIO). Defaults to AWS S3 when unset. |
 | `NOVAFABRIC_KG_WORKER_MAX_MB` | `4096` | **Works today, Linux only.** Most resident memory, in MiB, of a knowledge-graph worker of `nova serve` or of a purge; one that uses more is stopped ([the graph in `nova serve`](#the-graph-in-nova-serve-isolation-and-recovery)). At least `512`. A value that is not such a whole number is refused: `nova serve` does not start (exit 2), and a purge does not touch the graph and reports that it failed. |
 | `NOVAFABRIC_MAX_STREAM_RECORDS` | `1000000` | **Works today.** Most records `nova replay`, `nova diff` and `nova diagnose` read from one record file (`model-calls.jsonl`, `tool-calls.jsonl` and the like). A longer file is refused whole with an error that names it (`nova diff` exits 2, "cannot compare"); it is never read in part. These commands hold every record in memory, so raise it only on a machine that has the memory. It is not a byte limit: a few very large records are not refused. |

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterator
 
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.object_capsule_store.cas import compute_sha256
@@ -36,6 +37,10 @@ from novafabric.object_capsule_store.models import (
 from novafabric.object_capsule_store.worm.base import WormAdapter
 
 log = logging.getLogger(__name__)
+
+
+class RebuildListingError(Exception):
+    """The store that holds the chain log could not be listed."""
 
 
 class RebuildSourceError(Exception):
@@ -77,6 +82,14 @@ def _prefix_components(prefix: str) -> tuple[str, ...]:
     return tuple(stripped.split("/")) if stripped else ()
 
 
+def _listed(adapter: WormAdapter, prefix: str) -> Iterator[str]:
+    """The keys under *prefix*; any failure of the store is a RebuildListingError."""
+    try:
+        yield from adapter.iter_objects(prefix)
+    except Exception as exc:  # network, credentials, no such bucket: SDK-specific types
+        raise RebuildListingError(f"cannot list the chain log: {exc}") from exc
+
+
 def rebuild_metadata_db(
     adapter: WormAdapter,
     prefix: str,
@@ -97,6 +110,9 @@ def rebuild_metadata_db(
 
     Returns:
         ``RebuildReport`` with counts and timing.
+
+    Raises:
+        RebuildListingError: the store could not be listed; *target_db* is not touched.
     """
     import sqlite3
 
@@ -106,26 +122,6 @@ def rebuild_metadata_db(
     failures = 0
 
     refuse_database_in_sealed_capsule(target_db)
-    conn = sqlite3.connect(target_db)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS capsules (
-            id              INTEGER PRIMARY KEY AUTOINCREMENT,
-            tenant          TEXT NOT NULL,
-            run_id          TEXT NOT NULL,
-            capsule_uri     TEXT NOT NULL UNIQUE,
-            capsule_sha256  TEXT NOT NULL,
-            version         INTEGER NOT NULL,
-            timestamp_ms    INTEGER NOT NULL,
-            novaseal_leaf   TEXT,
-            signed_at       TEXT,
-            operation       TEXT NOT NULL DEFAULT 'put'
-        )
-    """)
-    conn.execute("""
-        CREATE INDEX IF NOT EXISTS idx_capsules_run ON capsules (tenant, run_id)
-    """)
-    conn.commit()
-
     # Discover unique (tenant, run_id) pairs by STREAMING the chain-log keys
     # (ADR-0175). `iter_objects` yields page-by-page from the backend paginator,
     # so peak memory is bounded by the number of distinct (tenant, run_id) pairs
@@ -145,7 +141,7 @@ def rebuild_metadata_db(
     # read_chain reads direct children only, so those commit files are never
     # rebuilt under the key-path guess; count them here so the skip is reported.
     nested: dict[tuple[str, str], int] = {}
-    for key in adapter.iter_objects(log_prefix):
+    for key in _listed(adapter, log_prefix):
         parts = key.split("/")
         if len(parts) >= 4 and tuple(parts[1 : 1 + len(scope)]) == scope:
             pair = (parts[1], parts[2])
@@ -163,6 +159,27 @@ def rebuild_metadata_db(
             "chain's key path (a legacy chain whose tenant or run_id holds '/'); "
             "they were not rebuilt"
         )
+
+    # Opened after the listing: a store that cannot be read leaves no empty database.
+    conn = sqlite3.connect(target_db)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS capsules (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            tenant          TEXT NOT NULL,
+            run_id          TEXT NOT NULL,
+            capsule_uri     TEXT NOT NULL UNIQUE,
+            capsule_sha256  TEXT NOT NULL,
+            version         INTEGER NOT NULL,
+            timestamp_ms    INTEGER NOT NULL,
+            novaseal_leaf   TEXT,
+            signed_at       TEXT,
+            operation       TEXT NOT NULL DEFAULT 'put'
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_capsules_run ON capsules (tenant, run_id)
+    """)
+    conn.commit()
 
     # Per-(tenant, run_id): replay from the individual, hash-verified commit files. A
     # checkpoint is NOT trusted: it is not WORM-locked, so a forged one could put a wrong pin

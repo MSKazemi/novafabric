@@ -103,7 +103,8 @@ def _run_worker_in_process(monkeypatch, request):
         def run(self, command):
             return SimpleNamespace(exit_code=0, run_id="r", capsule_dir="c")
 
-    monkeypatch.setattr(worker_mod, "recv_fds", lambda *a: [])
+    monkeypatch.setattr(worker_mod, "recv_fds", lambda *a: [0, 1, 2])
+    monkeypatch.setattr(worker_mod.os, "dup2", lambda src, target: None)
     monkeypatch.setattr(worker_mod, "_apply_env", lambda env: applied.update(env=env))
     monkeypatch.setattr(worker_mod, "_start_cancel_watcher", lambda *a: None)
     monkeypatch.setattr(worker_mod, "CaptureOrchestrator", _Orchestrator)
