@@ -9,7 +9,7 @@
  */
 import { useState, useEffect, useCallback } from 'react';
 import { api } from '../../../../lib/api';
-import type { AssetSummary, AssetDiffResult } from '../../../../lib/api';
+import type { AssetSummary, AssetDiffResult, RollbackVersion } from '../../../../lib/api';
 import type { EvalHistoryEntry } from '../../EvalSparkline';
 import { nextStatusFor } from './lifecycle';
 
@@ -55,6 +55,10 @@ export function useRegistryActions({
   const [rollbackTarget, setRollbackTarget] = useState<AssetSummary | null>(null);
   const [rollbackReason, setRollbackReason] = useState('');
   const [rollbackBusy, setRollbackBusy] = useState(false);
+  const [rollbackError, setRollbackError] = useState<string | null>(null);
+  // What the server says can be named when it refuses to choose; empty until then.
+  const [rollbackVersions, setRollbackVersions] = useState<RollbackVersion[]>([]);
+  const [rollbackTo, setRollbackTo] = useState('');
 
   // DD-4: Approvals
   const [approvalAsset, setApprovalAsset] = useState<AssetSummary | null>(null);
@@ -146,19 +150,35 @@ export function useRegistryActions({
     } finally { setPromoteBusy(false); }
   }, [promoteTarget, promoteTo, promoteForce, onFlash, refresh]);
 
+  /** Open the rollback dialog for *asset*, or close it (null). */
+  const onRollbackOpen = useCallback((asset: AssetSummary | null) => {
+    setRollbackTarget(asset);
+    setRollbackReason('');
+    setRollbackError(null);
+    setRollbackVersions([]);
+    setRollbackTo('');
+  }, []);
+
   const onRollbackConfirm = useCallback(async () => {
     if (!rollbackTarget) return;
     setRollbackBusy(true);
+    setRollbackError(null);
     try {
-      const res = await api.rollbackAsset(rollbackTarget.name, rollbackReason);
+      const res = await api.rollbackAsset(rollbackTarget.name, rollbackReason, rollbackTo || undefined);
       onFlash('success', `Rolled back ${rollbackTarget.name}: ${res.result.archived_version} → ${res.result.restored_version}`);
-      setRollbackTarget(null);
-      setRollbackReason('');
+      onRollbackOpen(null);
       await refresh();
     } catch (e) {
-      onFlash('error', `Rollback failed: ${(e as Error).message}`);
+      const msg = (e as Error).message;
+      onFlash('error', `Rollback failed: ${msg}`);
+      setRollbackError(msg);
+      const versions = (e as { body?: { versions?: unknown } }).body?.versions;
+      if (Array.isArray(versions) && versions.length > 0) {
+        setRollbackVersions(versions as RollbackVersion[]);
+        setRollbackTo('');
+      }
     } finally { setRollbackBusy(false); }
-  }, [rollbackTarget, rollbackReason, onFlash, refresh]);
+  }, [rollbackTarget, rollbackReason, rollbackTo, onRollbackOpen, onFlash, refresh]);
 
   const onUnregisterConfirm = useCallback(async () => {
     if (!unregisterTarget) return;
@@ -270,7 +290,8 @@ export function useRegistryActions({
     promoteTarget, setPromoteTarget, promoteTo, setPromoteTo,
     promoteForce, setPromoteForce, promoteBusy, promoteError, setPromoteError, onPromoteConfirm,
     // rollback
-    rollbackTarget, setRollbackTarget, rollbackReason, setRollbackReason, rollbackBusy, onRollbackConfirm,
+    rollbackTarget, onRollbackOpen, rollbackReason, setRollbackReason, rollbackBusy, onRollbackConfirm,
+    rollbackError, rollbackVersions, rollbackTo, setRollbackTo,
     // unregister
     unregisterTarget, setUnregisterTarget, unregisterForce, setUnregisterForce, unregisterBusy, onUnregisterConfirm,
     // approvals
