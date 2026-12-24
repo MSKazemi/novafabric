@@ -1207,8 +1207,8 @@ it, and the verdict is not `faithful` if the tool ran live or may have (experime
 |---|---|---|---|
 | `ran_live` | `[LIVE] tool call (undeclared: NAME)` | a later model request sends back a result for that call, and replay served none: the workload ran the tool (or wrote the answer itself) | `not_compared` |
 | `not_known` | `[LIVE?] tool call (undeclared: NAME)` | no result was sent back, or another recorded tool was served first and may be the same function under its own name | `not_compared` |
-| `output_only` | a note | the request allowed only that one tool and no result was sent back: how structured output is asked for | not changed |
-| `handoff` | a note | an OpenAI Agents SDK hand-off, answered with the SDK's own `{"assistant": "NAME"}` | not changed |
+| `output_only` | a note | the request allowed only that one tool and no result was sent back, at capture neither: how structured output is asked for | not changed |
+| `handoff` | a note | an OpenAI Agents SDK hand-off: the request offered `transfer_to_NAME`, and it was answered with the SDK's own `{"assistant": "NAME"}` | not changed |
 
 The verdict comes from the fidelity check `undeclared_tool_calls`, whose note says what to do:
 record the tool with `record.tool` or the framework's `wrap_tools`, **under the name the model
@@ -1216,15 +1216,20 @@ uses**, and capture again with `NOVA_CAPTURE_LEVEL=forensic` (a lower level keep
 result to serve); or use `--refuse-undeclared` to stop before it runs. The check
 `live_calls` is then `null`, not equal. A difference is still `diverged`, `status` and the
 default exit code do not change, and `--require-faithful` exits `4`. An MCP tool the
-client offers under a prefixed name (`server__tool`) was served, and is not listed.
+client offers under a prefixed name (`server__tool`) was served, and is not listed. With a
+single `_` or `-` between the two (`delete_user`, when the MCP tool `user` was served) the
+name may as well be another tool's, so it is listed as `not_known` and the note names both.
 
 **Limits.** A function the workload calls with no model reply naming it is **not seen**: a
 replay that runs one can still read `faithful`, unless what it does is observed (a changed
 file or output, a connection, a child process). A reply served by the generic wire layer is
 read in the Chat Completions, Responses, Anthropic Messages and Gemini `generateContent`
 shapes; a tool call in another provider's shape is not seen either. A function that is forced
-(`tool_choice`, or Gemini's `functionCallingConfig`), runs, and returns nothing to the model
-reads as `output_only`. Results stored by an earlier release
+(`tool_choice`, or Gemini's `functionCallingConfig`), runs, and returns nothing to the model,
+at capture and during replay, reads as `output_only`: nothing in the capsule tells it from
+structured output, which is asked for in the same way, so the replay can read `faithful` with
+only the note. Record such a function with `record.tool`, or use `--refuse-undeclared`. A
+function of your own named and answered exactly like a hand-off reads as `handoff`. Results stored by an earlier release
 keep the verdict they recorded.
 
 With `--refuse-undeclared` the replay
