@@ -117,7 +117,6 @@ updates:
   - package-ecosystem: "npm"
     directories:
       - "/ui/dashboard"
-      - "/packages/nova-sdk-ts"
       - "/packages/nova-dashboard"
       - "/.github/tools/mcp-inspector"  # CI-only Inspector pin (#245)
     schedule:
@@ -128,6 +127,29 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    open-pull-requests-limit: 10
+
+  # The TypeScript SDK has its own entry so that its hold does not reach the
+  # other npm directories.
+  - package-ecosystem: "npm"
+    directory: "/packages/nova-sdk-ts"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    groups:
+      web-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      # TypeScript is held on 5.x: scripts/generate-types.mjs runs
+      # openapi-typescript, whose latest release (7.13.0) declares the peer
+      # `typescript ^5.x` and builds its output with the compiler's JavaScript API.
+      # TypeScript 7 no longer exports that API, so the type generation and the
+      # drift gate crash (checked with 7.1.2 on 2026-12-24). Drop this entry when
+      # openapi-typescript accepts the newer compiler.
+      - dependency-name: "typescript"
+        versions: [">=6"]
     open-pull-requests-limit: 10
 
   # The Go collector. An entire language ecosystem that went unwatched until
