@@ -8243,7 +8243,7 @@ Options:
 - `--cert PATH` — path to X.509 PEM certificate matching `--key`
 - `--proposer-subjects TEXT` — comma-separated list of certificate CN values allowed to propose
 - `--approver-subjects TEXT` — comma-separated list of CN values allowed to approve
-- `--bypass-valid-hours N` — longest bypass window that counts, in hours (default: 24; range: 1–168). `nova seal verify` ignores a longer bypass
+- `--bypass-valid-hours N` — longest bypass window that counts, in hours (default: 24; range: 1–168). `nova seal verify` ignores a longer bypass. A stored policy whose limit is not a usable number (`NaN`, `Infinity`, too large) honours no bypass
 - `--db PATH` — promotion-policy SQLite DB (default: the NovaSeal Merkle log file — `NOVAFABRIC_SEAL_DB_PATH`, then `merkle_db` in `novaseal.yaml`, then `$NOVAFABRIC_HOME/novaseal-merkle.db`; see [NovaSeal Configuration Reference](novaseal-configuration.md#31-path-resolution-order)). This is the store the dashboard SealTab reads. **Default changed:** up to v0.106.0 the code defaulted to `~/.local/share/novafabric/merkle.db` although this reference already named the resolved log; pass that path with `--db` to use a policy signed there.
 
 Prints `Policy signed and stored: version N` on success.

@@ -33,6 +33,7 @@ from novafabric.promote.predicates import (
     PROPOSAL_PAYLOAD_TYPE,
     EnvelopeError,
     PromoteTrust,
+    bypass_limit,
     envelope_signer_key,
     verify_promote_envelope,
 )
@@ -613,15 +614,16 @@ def _active_bypass(
                 continue
         max_hours = policy.get("bypass_valid_duration_hours")
         # No limit to hold the window to is no permission to bypass for ever.
-        if isinstance(max_hours, bool) or not isinstance(max_hours, int | float):
+        limit = bypass_limit(max_hours)
+        if limit is None:
             log.warning(
-                "bypass %s for %s ignored: the latest policy has no numeric "
+                "bypass %s for %s ignored: the latest policy has no usable "
                 "bypass_valid_duration_hours",
                 bypass_uuid, capsule_id,
             )
             continue
         starts = issued_at or created_at or now
-        if signed_until - starts > timedelta(hours=max_hours):
+        if signed_until - starts > limit:
             log.warning(
                 "bypass %s for %s ignored: its window is longer than the %sh the "
                 "latest policy allows",

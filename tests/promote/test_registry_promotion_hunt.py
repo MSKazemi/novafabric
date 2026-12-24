@@ -22,12 +22,15 @@ from novafabric.promote.bundle_store import PromoteBundleStore
 from novafabric.promote.policy_store import PolicyStore
 from novafabric.promote.predicates import (
     APPROVAL_PAYLOAD_TYPE,
+    BYPASS_PAYLOAD_TYPE,
     PROPOSAL_PAYLOAD_TYPE,
     PromoteTrust,
     build_approval_predicate,
+    build_bypass_predicate,
     build_policy_predicate,
     build_proposal_predicate,
     sign_promote_envelope,
+    stored_bypass_limit_hours,
 )
 from novafabric.promote.verifier import verify_sod
 from novafabric.registry import labels, protected_labels, service
@@ -295,3 +298,31 @@ def test_a_proposal_signed_for_another_capsule_does_not_verify(tmp_path: Path) -
 
     assert (moved.passed, moved.exit_code) == (False, 10)
     assert CAPSULE in moved.message
+
+
+@pytest.mark.parametrize(
+    ("limit", "honoured"),
+    [(float("nan"), False), (float("inf"), False), (1e300, False), (10**400, False), (24, True)],
+)
+def test_an_unusable_bypass_limit_honours_no_bypass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: float, honoured: bool
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.log"))
+    store = _signed_pair(tmp_path, same_key=False, decision="rejected")
+    until = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    bypass = build_bypass_predicate(
+        CAPSULE, "a" * 64, "production", "r" * 50, "alice-2", until, []
+    )
+    envelope = sign_promote_envelope(
+        json.dumps(bypass).encode(),
+        BYPASS_PAYLOAD_TYPE,
+        tmp_path / "checker.pem",
+        tmp_path / "checker.crt",
+    )
+    store.put_bypass(CAPSULE, envelope, until)
+    policies = _policies(tmp_path, bypass_valid_duration_hours=limit)
+
+    result = verify_sod(CAPSULE, policies, store, trust=SELF_SIGNED)
+
+    assert (result.bypass_used, result.passed) == (honoured, honoured)
+    assert stored_bypass_limit_hours(policies.get_latest()) == (limit if honoured else None)
