@@ -438,7 +438,9 @@ Options:
     variables into the workload, plus `PATH` for `slurm` and whatever you name in
     `extra_env` for `docker`/`kubernetes`/`slurm`/`lsf`/`pbs` (ADR-0270, ADR-0311), e.g.
     `--runner-option extra_env=LOG_LEVEL=debug`. `local` runs as you, on your
-    machine, and keeps your full environment.
+    machine, and keeps your full environment. A `NOVAFABRIC_*` variable whose name says
+    it holds a credential (token, password, passphrase, secret, DSN, access or other key)
+    is **not** forwarded: name it in `extra_env`, or on `kubernetes` in `secret_env`.
   - `extra_env` (and `kubernetes`'s `node_selector`) takes either
     `K=V,K2=V2` or a JSON object of strings,
     `--runner-option extra_env='{"LOG_LEVEL":"debug","HF_HOME":"/a,b"}'`; use the

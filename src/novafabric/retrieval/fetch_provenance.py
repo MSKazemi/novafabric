@@ -105,6 +105,11 @@ _CREDENTIAL_MARKERS = (
 )
 
 
+#: Shared credential names that are ordinary here: the signature of the fetched content or
+#: of the HTTP message is provenance. ``sig``, the parameter of a signed URL, is not.
+_ORDINARY_NAMES = frozenset({"signature"})
+
+
 def _refuse_credential_fields(extra: dict[str, Any] | None, *, stored: bool) -> None:
     """Raise :class:`ForbiddenFetchFieldError` for a credential-shaped key in *extra*.
 
@@ -128,7 +133,8 @@ def _refuse_credential_fields(extra: dict[str, Any] | None, *, stored: bool) -> 
             marked += [
                 key
                 for key, value in _iter_items(extra)
-                if credential_name_in(key) and not _is_digest_reference(key, value)
+                if credential_name_in(key, ordinary=_ORDINARY_NAMES)
+                and not _is_digest_reference(key, value)
             ]
     except PayloadCaptureError as exc:
         raise ForbiddenFetchFieldError(

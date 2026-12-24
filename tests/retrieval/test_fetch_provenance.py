@@ -289,7 +289,8 @@ def test_golden_reference_only_capsule_round_trips() -> None:
     capsule = json.loads(
         (FIXTURES / "valid-source-authority-reference-only.json").read_text()
     )
-    facet = fp.FetchProvenanceFacet(**capsule["facets"]["fetch_provenance"])
+    facet = fp.facet_from_capsule(capsule)
+    assert facet is not None
     record = facet.fetches[0]
     assert record.http_status == 200
     assert [h.status for h in record.redirect_chain] == [301, 302]
@@ -370,7 +371,6 @@ def test_a_deeply_nested_extra_is_refused_not_walked_forever() -> None:
         {"passphrase": "x"},
         {"pwd": "x"},
         {"sig": "x"},
-        {"signature": "x"},
         {"accessKey": "x"},
         {"request": [{"params": {"X-Amz-Signature": "x"}}]},
     ],
@@ -388,6 +388,8 @@ def test_shared_credential_names_are_refused(extra: dict[str, object]) -> None:
         {"cache_key": "k"},
         {"error_code": "none"},
         {"tls_signature_algorithm": "ecdsa_secp256r1_sha256"},
+        {"signature": "sig1=:MEUCIQ:"},
+        {"headers": {"Signature": "sig1=:MEUCIQ:"}},
         {"passphrase_digest": "sha256:" + "a" * 64},  # a digest reference, as for token_digest
     ],
 )
