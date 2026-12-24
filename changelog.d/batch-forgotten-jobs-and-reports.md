@@ -6,7 +6,8 @@ section: Fixed
   OpenPBS's `qsub` refuses ("cannot send environment with the job"). Only a `PYTHONPATH` that is set is forwarded.
 - **A finished PBS job the server no longer knows is no longer recorded as a timeout.** OpenPBS keeps no finished
   job unless `job_history_enable` is set, so a successful run was waited for until the deadline and recorded as
-  `aborted`, exit 124. The job script now records its exit status, and that is used. No recorded status is `killed`.
+  `aborted`, exit 124. The job script now records its exit status, and that is used. When none is found
+  either, the run is `aborted`, exit 1, with `error.type: OutcomeUnknown` and a warning: it may have succeeded.
 - **The LSF job report no longer puts secrets in the capsule.** LSF quotes the whole job script in the `-o` log,
   with the `extra_env` values and `--password`/`--token`/`--api-key` style arguments. They are now masked in the
   log and in the recorded stdout once the job ends, if the report is there within a few seconds and the log can

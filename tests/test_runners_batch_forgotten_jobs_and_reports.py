@@ -11,7 +11,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
+from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.runners import _poll
 from novafabric.runners._lsf import LSFRunner
 from novafabric.runners._pbs import PBSRunner
@@ -92,15 +94,49 @@ def test_a_finished_pbs_job_the_server_forgot_keeps_its_exit_code(
     assert not list(spec.capsule_dir.glob(".nova-exit*"))
 
 
-def test_a_forgotten_pbs_job_that_recorded_no_exit_status_is_not_a_success(
-    stub, tmp_path: Path
+def test_a_forgotten_pbs_job_that_recorded_no_exit_status_is_unknown(
+    stub, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     _forgetful_pbs(stub)
     # The job's shell is killed with the workload, as at a walltime limit.
-    result = PBSRunner().run(_spec(tmp_path, ["sh", "-c", "kill -9 $PPID"]))
+    with caplog.at_level("WARNING"):
+        result = PBSRunner().run(_spec(tmp_path, ["sh", "-c", "kill -9 $PPID"]))
+
+    assert (result.exit_code, result.runner_status) == (1, "unknown")
+    assert "its outcome is unknown" in (result.runner_error or "")
+    assert "its outcome is unknown" in caplog.text
+
+
+def test_a_successful_pbs_job_whose_exit_status_is_not_visible_is_not_killed(
+    stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _forgetful_pbs(stub)
+    # The job wrote 0, but the submit host does not see the file while it waits.
+    stub("qsub", QSUB.replace(
+        "echo 77.head", f'mv {tmp_path}/caps/*/.nova-exit.* {tmp_path}/hidden; echo 77.head'
+    ))
+    monkeypatch.chdir(tmp_path)
+
+    result = CaptureOrchestrator(base_dir=tmp_path / "caps", runner=PBSRunner()).run(
+        command=["true"], runner_options={"poll_interval_s": 0.01}
+    )
+
+    assert (tmp_path / "hidden").read_text() == "0\n"
+    assert result.runner_status == "unknown"
+    manifest = yaml.safe_load((result.capsule_dir / "capsule.yaml").read_text())
+    assert manifest["status"] == "aborted"
+    assert manifest["error"]["type"] == "OutcomeUnknown"
+
+
+def test_a_pbs_job_listed_as_finished_without_an_exit_status_is_still_killed(
+    stub, tmp_path: Path
+) -> None:
+    stub("qsub", QSUB)
+    stub("qstat", "#!/bin/sh\necho '    job_state = F'\n")
+
+    result = PBSRunner().run(_spec(tmp_path, ["true"]))
 
     assert (result.exit_code, result.runner_status) == (1, "killed")
-    assert "without an exit status" in (result.runner_error or "")
 
 
 def test_an_unreachable_pbs_server_does_not_end_the_wait(stub, tmp_path: Path) -> None:

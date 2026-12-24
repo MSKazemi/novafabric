@@ -34,6 +34,7 @@ Live-cluster validation is a separate acceptance gate (see ROADMAP).
 from __future__ import annotations
 
 import functools
+import logging
 import os
 import re
 import shlex
@@ -60,6 +61,8 @@ from novafabric.runners._poll import (
 )
 from novafabric.runners._sitecustomize import HOOK_LOADER as _HOOK_LOADER
 from novafabric.runners._types import RunnerJobResult, RunnerJobSpec
+
+logger = logging.getLogger(__name__)
 
 # PBS qstat -f job_state values that are terminal.
 #: Not a PBS code: the server answered that it does not know the job. OpenPBS keeps no
@@ -410,7 +413,8 @@ class PBSRunner:
             stdout_bytes, stderr_bytes = read_log_pair(*_log_paths(output_dir, spec.run_id))
 
         # The server forgot the job, and its exit status with it: use the one the job
-        # script recorded. A job that was killed or deleted recorded none.
+        # script recorded. A job that was killed or deleted recorded none, and the file
+        # can also be missing here after a success, so none is not proof of a kill.
         if last_state == _PBS_UNKNOWN_JOB and not exit_status_str:
             exit_status_str = _recorded_exit_status(status_path, poll_interval)
         try:
@@ -445,6 +449,24 @@ class PBSRunner:
         try:
             workload_exit = int(exit_status_str)
         except ValueError:
+            if last_state == _PBS_UNKNOWN_JOB:
+                # Neither the server nor the job script says how it ended. A successful
+                # job looks the same when its status file could not be written, or is
+                # not visible here yet.
+                error = (
+                    f"PBS no longer knows job {job_id} and {status_path.name} was not found "
+                    "in the capsule directory; its outcome is unknown (it may have "
+                    "succeeded, been killed, or been deleted before it ran)"
+                )
+                logger.warning("%s", error)
+                return RunnerJobResult(
+                    exit_code=1,
+                    runner_status="unknown",
+                    stdout=stdout_bytes,
+                    stderr=stderr_bytes,
+                    runner_error=error,
+                    runner_metadata=runner_metadata,
+                )
             return RunnerJobResult(
                 exit_code=1,
                 runner_status="killed",

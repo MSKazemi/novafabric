@@ -594,7 +594,8 @@ A `local` workload ended by a signal makes `nova capture` exit `128+signal` (a
 negative signal number (`-9`), apart from a program that itself exited `137`.
 Such a run, and a batch job its scheduler reports as killed, is recorded
 `status: aborted` with `error.type: KilledBySignal`. A run stopped at its deadline
-(`exit_code: 124`) is `aborted` with `error.type: Timeout`. Releases up to v0.122.0
+(`exit_code: 124`) is `aborted` with `error.type: Timeout`, and a PBS job that left no
+exit status anywhere is `aborted` with `error.type: OutcomeUnknown`. Releases up to v0.122.0
 recorded both as `failure`. For `lsf` (**experimental**: not tested on a live
 cluster), "killed" means `bjobs -o exit_reason` gives a `TERM_*` reason; an exit
 code above 128 alone stays `failure`.
@@ -13519,7 +13520,7 @@ result = PBSRunner().run(job)
 print(result.exit_code, result.runner_status)
 ```
 
-The runner submits via `qsub`, polls via `qstat`, and cancels via `qdel` on timeout or signal. Job script is injected at `PBS_JOBSCRIPT`. A job that `qstat -f` no longer lists is looked up with `qstat -x -f` (OpenPBS shows finished jobs only there; Torque's XML form is read too), and OpenPBS's `Exit_status` is read as the exit code. PBS's own values are mapped and reported as `killed`: a negative status (PBS could not run the job, or OpenPBS killed it at a resource limit, `-24` to `-29`, which `runner_error` names) gives exit 1, and `256+N` (killed by signal N) gives `128+N`. A server that keeps no finished jobs (OpenPBS without `job_history_enable`, its default) reports an unknown job; the exit status the job script recorded is then used, and `final_state` is `UNKNOWN`. A job with no exit status from either (for example killed, or deleted before it ran) is recorded as `killed`, exit 1. Logs are written to `stdout.<run_id>.log` / `stderr.<run_id>.log` in `output_dir`, so captures sharing an `output_dir` never read each other's output. Releases up to v0.107.0 polled a finished OpenPBS job until the timeout and used one `stdout.log` for every job.
+The runner submits via `qsub`, polls via `qstat`, and cancels via `qdel` on timeout or signal. Job script is injected at `PBS_JOBSCRIPT`. A job that `qstat -f` no longer lists is looked up with `qstat -x -f` (OpenPBS shows finished jobs only there; Torque's XML form is read too), and OpenPBS's `Exit_status` is read as the exit code. PBS's own values are mapped and reported as `killed`: a negative status (PBS could not run the job, or OpenPBS killed it at a resource limit, `-24` to `-29`, which `runner_error` names) gives exit 1, and `256+N` (killed by signal N) gives `128+N`. A server that keeps no finished jobs (OpenPBS without `job_history_enable`, its default) reports an unknown job; the exit status the job script recorded is then used, and `final_state` is `UNKNOWN`. When there is none from either, the outcome is unknown: the job may have succeeded (a status file that could not be written, or that a slow shared filesystem does not show within a few seconds), been killed, or been deleted before it ran. A warning is logged and `runner_status` is `unknown`, exit 1. A job the server still lists as finished, without an exit status, is `killed`, exit 1. Logs are written to `stdout.<run_id>.log` / `stderr.<run_id>.log` in `output_dir`, so captures sharing an `output_dir` never read each other's output. Releases up to v0.107.0 polled a finished OpenPBS job until the timeout and used one `stdout.log` for every job.
 
 ### LSFRunner (Python API)
 

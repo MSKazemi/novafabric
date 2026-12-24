@@ -661,12 +661,12 @@ class CaptureOrchestrator:
         finished_at = _now()
         duration_ms = int((time.monotonic() - t0) * 1000)
         # The schema's ``aborted``: stopped before it could finish. A negative code
-        # is a local signal death; a runner reports its own kills and deadlines
-        # with ``runner_status``.
+        # is a local signal death; a runner reports its own kills and deadlines,
+        # and a job whose end nobody recorded, with ``runner_status``.
         if (
             interruption is not None
             or exit_code < 0
-            or runner_result.runner_status in ("killed", "timeout")
+            or runner_result.runner_status in ("killed", "timeout", "unknown")
         ):
             status = "aborted"
         else:
@@ -869,6 +869,13 @@ class CaptureOrchestrator:
                 "type": "Timeout",
                 "message": runner_result.runner_error
                 or "the workload exceeded its deadline",
+                "traceback_ref": None,
+            }
+        elif runner_result.runner_status == "unknown" and interruption is None:
+            manifest["error"] = {
+                "type": "OutcomeUnknown",
+                "message": runner_result.runner_error
+                or "the runner could not tell how the workload ended",
                 "traceback_ref": None,
             }
         elif status == "aborted" and interruption is None:
