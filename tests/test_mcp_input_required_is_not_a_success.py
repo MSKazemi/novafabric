@@ -24,6 +24,7 @@ import pytest
 from pydantic import BaseModel, ConfigDict
 
 from novafabric.capture.capsule import CapsuleWriter
+from novafabric.mcp.exchanges import is_exchange_leg
 
 RUN_ID = "01HXTEST000000000000000000"
 TOOL_SCHEMA = json.loads(
@@ -60,7 +61,9 @@ def _writer(tmp_path: Path) -> CapsuleWriter:
 
 def _records(writer: CapsuleWriter) -> list[dict[str, Any]]:
     text = (writer.capsule_dir / "tool-calls.jsonl").read_text()
-    return [json.loads(line) for line in text.splitlines() if line.strip()]
+    records = [json.loads(line) for line in text.splitlines() if line.strip()]
+    # The input requests have records of their own (test_mcp_multi_round_trip_records.py).
+    return [r for r in records if not is_exchange_leg(r)]
 
 
 def _assert_input_required(record: dict[str, Any]) -> None:

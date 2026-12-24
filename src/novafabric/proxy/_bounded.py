@@ -25,6 +25,11 @@ _MAX_TOKEN_BYTES = 512
 _MAX_DEPTH = 1000
 _MAX_MESSAGES = 1000
 
+_RESULT_TYPE = ("result", "resultType")
+#: Kept for a ``resultType`` that cannot be read back (a list, an object, ``null``,
+#: an over-long string): dropping it would read as absent, which means ``complete``.
+_UNREADABLE = "(unreadable)"
+
 _STRUCTURAL = re.compile(rb'[{}\[\]":,]')
 _IN_STRING = re.compile(rb'["\\]')
 _VALUES = frozenset({
@@ -97,6 +102,8 @@ class _Skeleton:
         return tuple(f.key for f in frames if f.key is not None)
 
     def _store(self, path: tuple[str, ...], value: Any) -> None:
+        if value is None and path == _RESULT_TYPE:
+            value = _UNREADABLE
         if value is None and path != ("id",):
             return
         if len(path) == 1:
@@ -168,6 +175,8 @@ class _Skeleton:
             self._close()
             return
         if char in (b"{", b"["):
+            if self._scalar == _RESULT_TYPE:
+                self._store(self._scalar, None)
             self._scalar, self._token = None, None
             if len(self._stack) >= _MAX_DEPTH:
                 self._lost = True

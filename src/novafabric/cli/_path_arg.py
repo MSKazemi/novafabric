@@ -5,32 +5,58 @@ An empty value is ``.`` to ``Path``, so ``--home "$UNSET"`` meant "here".
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import typer
 
-from novafabric._paths import registry_db_path
+from novafabric._paths import looks_like_url, registry_db_path
 
-#: ``scheme:/``: ``Path`` folds the ``//`` of a URL into one slash. A one-letter
-#: scheme is a drive letter, not a URL.
-_URL = re.compile(r"\s*[A-Za-z][A-Za-z0-9+.\-]+:/")
 _NOT_A_URL = "must be a local path, not a URL (not shown: it may hold a password)"
+
+_NOT_AN_ADDRESS = (
+    "looks like a database address, not a local path (not shown: it may hold a "
+    "password); start the name of a file with ./"
+)
 
 
 def non_empty_path(value: str | Path) -> Path:
     """Typer ``parser=`` for a path option whose empty value must not mean the cwd."""
     if not str(value).strip():
         raise typer.BadParameter("must not be empty")
-    if _URL.match(str(value)):
+    if looks_like_url(value):
         raise typer.BadParameter(_NOT_A_URL)
     return Path(value)
 
 
-def require_local_path(path: Path | None, what: str) -> None:
+def policy_db_to_write(value: str | Path) -> Path:
+    """Typer ``parser=`` for a policy ``--db`` that is written.
+
+    Refuses ``user:password@host`` with no scheme, as the Merkle log does. It
+    reads the text as typed: ``Path`` drops the ``./`` that marks a file name.
+    """
+    from novafabric.trust.novaseal.log_location import (  # noqa: PLC0415
+        MerkleLocationError,
+        refuse_address_without_scheme,
+    )
+
+    path = non_empty_path(value)
+    try:
+        refuse_address_without_scheme(value)
+    except MerkleLocationError:
+        # Its text advises a postgresql:// URL, which this option refuses.
+        raise typer.BadParameter(_NOT_AN_ADDRESS) from None
+    return path
+
+
+def policy_db_to_read(value: str | Path) -> Path:
+    """As :func:`policy_db_to_write`, but an existing file of that name is read."""
+    return non_empty_path(value) if Path(value).is_file() else policy_db_to_write(value)
+
+
+def require_local_path(path: str | Path | None, what: str) -> None:
     """Exit 2 when a URL was given as *what*. Taken for a path it would be created,
     or printed, as a directory named after it, password included."""
-    if path is not None and _URL.match(str(path)):
+    if path is not None and looks_like_url(path):
         typer.echo(f"error: {what} {_NOT_A_URL}.", err=True)
         raise typer.Exit(code=2)
 
@@ -40,7 +66,7 @@ def sqlite_file_problem(path: Path, what: str = "registry database") -> str | No
 
     A missing or empty file is no problem: SQLite creates the database there.
     """
-    if _URL.match(str(path)):
+    if looks_like_url(path):
         return f"the {what} {_NOT_A_URL}."
     try:
         with path.open("rb") as handle:

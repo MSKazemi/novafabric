@@ -115,6 +115,17 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _now_not_before(previous: str | None) -> str:
+    """Now, or *previous* when this clock is behind the row being replaced.
+
+    The newest timestamp is the row in force, so a row written after the clock
+    stepped back (or by a host whose clock is behind) would be reported as applied
+    and never take effect. Equal timestamps are ordered by rowid.
+    """
+    now = _now()
+    return max(now, previous) if previous else now
+
+
 def _open(db_path: Path | None) -> sqlite3.Connection:
     conn = get_connection(db_path)
     init_schema(conn)
@@ -251,6 +262,7 @@ def _latest_record(row: sqlite3.Row, asset_name: str) -> dict[str, Any]:
         "moved_by": "(auto)",
         "move_id": None,
         "auto": True,
+        "target_status": row["status"],
     }
 
 
@@ -282,6 +294,7 @@ def set_label(
     ``target_version``) is skipped by default (spec §Edge cases) and returns
     the current record with ``moved=False``. Fail-closed: a non-existent
     target version raises and writes no row; ``latest`` is never settable.
+    A label may point at an archived version (:func:`version_status` tells).
     """
     validate_label_name(label)
     if label == RESERVED_LABEL_LATEST:
@@ -329,7 +342,7 @@ def set_label(
             previous_version=current["target_version"] if current else None,
             content_hash=_content_hash(target),
             reason=reason,
-            moved_at=_now(),
+            moved_at=_now_not_before(current["moved_at"] if current else None),
             moved_by=moved_by or getpass.getuser(),
             move_id=new_ulid(),
         )
@@ -398,6 +411,9 @@ def get_label(
     does not resolve (:class:`LabelNotFoundError`): the type in
     ``<type>:<name>@<label>`` is checked on the label path exactly as it is for an
     explicit version, instead of being ignored.
+
+    ``target_status`` is the target's lifecycle status: a label, ``latest``
+    included, may point at an ``archived`` version.
     """
     validate_label_name(label)
     conn = _open(db_path)
@@ -434,16 +450,26 @@ def _label_target(
             f"{current['asset_type'] or 'different'} asset, not a "
             f"{asset_type} asset."
         )
-    if (
-        _asset_version_row(conn, asset_name, current["target_version"], asset_type)
-        is None
-    ):
+    target = _asset_version_row(conn, asset_name, current["target_version"], asset_type)
+    if target is None:
         # History is append-only, so a pointer outlives `nova unregister`.
         raise LabelNotFoundError(
             f"Label '{label}' on '{asset_name}' points at version "
             f"'{current['target_version']}', which is no longer registered."
         )
-    return _row_to_record(current)
+    return {**_row_to_record(current), "target_status": target["status"]}
+
+
+def version_status(
+    asset_name: str, version: str, *, db_path: Path | None = None
+) -> str | None:
+    """The lifecycle status of a registered version; ``None`` if not registered."""
+    conn = _open(db_path)
+    try:
+        row = _asset_version_row(conn, asset_name, version)
+        return str(row["status"]) if row is not None else None
+    finally:
+        conn.close()
 
 
 def list_labels(
@@ -457,7 +483,8 @@ def list_labels(
     With *asset_type*, explicit labels whose current target is a version of
     another type are left out, as ``latest`` already only counts that type.
     Each record says whether its target is still ``registered``: history is
-    append-only, so a pointer outlives ``nova unregister``.
+    append-only, so a pointer outlives ``nova unregister``. ``target_status`` is
+    the target's lifecycle status, ``None`` when it is not registered.
     """
     conn = _open(db_path)
     try:
@@ -481,7 +508,11 @@ def list_labels(
                     conn, asset_name, row["target_version"], asset_type
                 )
                 records.append(
-                    {**_row_to_record(row), "registered": target is not None}
+                    {
+                        **_row_to_record(row),
+                        "registered": target is not None,
+                        "target_status": target["status"] if target is not None else None,
+                    }
                 )
         return records
     finally:
@@ -562,10 +593,24 @@ def resolve_asset_ref_read_only(
         UnresolvableRefError: *ref* does not resolve.
         OSError, sqlite3.Error: the registry cannot be read this way.
     """
+    resolution, status, _ = resolve_asset_text_read_only(ref, db_path=db_path)
+    return resolution, status
+
+
+def resolve_asset_text_read_only(
+    ref: str,
+    *,
+    db_path: Path,
+) -> tuple[dict[str, Any], str, str | None]:
+    """:func:`resolve_asset_ref_read_only` plus the version's text template.
+
+    The third item is ``None`` for a version without one (not a text-form
+    prompt). It is the content the resolved hash was recomputed from.
+    """
     asset_type, asset_name, _ = parse_asset_ref(ref)
     reader = NoWriteReader(db_path)
 
-    def query(conn: sqlite3.Connection) -> tuple[dict[str, Any], str]:
+    def query(conn: sqlite3.Connection) -> tuple[dict[str, Any], str, str | None]:
         conn.row_factory = sqlite3.Row
         resolution = _resolve(conn, ref)
         row = _asset_version_row(
@@ -573,7 +618,9 @@ def resolve_asset_ref_read_only(
         )
         if row is None:
             raise UnresolvableRefError(f"Reference {ref!r} names a missing version.")
-        return resolution, str(row["status"])
+        template = json.loads(row["spec_json"]).get("template")
+        text = template if isinstance(template, str) else None
+        return resolution, str(row["status"]), text
 
     try:
         return reader.read(query)

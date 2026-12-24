@@ -151,11 +151,12 @@ def test_mcp_stdio_proxy_redacts_calls_and_elicitation(
     ]
     assert records[-1]["arguments"] == {"k": "[REDACTED:anthropic-api-key]"}
 
-    from novafabric.mcp.exchanges import payload_digest
+    from novafabric.capture.content_digest import cached_digest_key, keyed_digest
 
-    # The digest is over the redacted payload, so it cannot confirm a guess.
-    assert records[1]["payload_digest"] == payload_digest(
-        {"value": "[REDACTED:anthropic-api-key]"}
+    # Keyed, and over the redacted payload, so it cannot confirm a guess.
+    redacted = json.dumps({"value": "[REDACTED:anthropic-api-key]"}, separators=(",", ":"))
+    assert records[1]["payload_digest"] == "hmac-sha256:" + keyed_digest(
+        cached_digest_key(), redacted, domain="mcp.input_response.v1"
     )
 
 

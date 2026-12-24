@@ -54,8 +54,8 @@ class RunnerJobResult:
             failed to start the workload, ``exit_code`` is ``127`` and
             ``runner_status`` is ``"failed_setup"``.
         runner_status: ``"completed"`` | ``"failed_setup"`` | ``"timeout"`` | ``"killed"``
-            | ``"interrupted"`` (carried on an interruption, see
-            :func:`attach_interrupted_result`).
+            | ``"unknown"`` (the job ended and nothing says how) | ``"interrupted"``
+            (carried on an interruption, see :func:`attach_interrupted_result`).
         stdout: captured stdout bytes.
         stderr: captured stderr bytes.
         runner_error: human-readable detail when ``runner_status``

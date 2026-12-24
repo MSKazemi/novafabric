@@ -32,7 +32,7 @@ func TestSegmentCommitFsyncsTheDirectoryAfterTheRename(t *testing.T) {
 
 	require.NoError(t, s.Write([]byte(`{"e":1}`)))
 
-	assert.Contains(t, *synced, dir, "the rename of <seq>.jsonl.tmp must be followed by a directory fsync")
+	assert.Contains(t, *synced, dir, "the rename of the staged file must be followed by a directory fsync")
 }
 
 func TestCheckpointAdvanceFsyncsTheDirectoryAfterTheRename(t *testing.T) {
@@ -112,10 +112,13 @@ func TestRecoveryDoesNotPromoteOverAnExistingSegment(t *testing.T) {
 	segments, err := recoverSegments(dir)
 	require.NoError(t, err)
 
-	require.Len(t, segments, 1)
+	require.Len(t, segments, 2)
 	raw, err := os.ReadFile(segments[0])
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), `"real":1`, "the committed segment must not be replaced")
+	raw, err = os.ReadFile(segments[1])
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"stale":1`, "the leftover event gets the next number")
 	_, statErr := os.Stat(tmp)
 	assert.True(t, os.IsNotExist(statErr))
 }

@@ -73,6 +73,7 @@ import yaml
 
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._oneline import visible
+from novafabric._safe_path import require_path_segment
 from novafabric.evidence.intoto import (
     DSSE_PAYLOAD_TYPE,
     dsse_pae,
@@ -211,7 +212,8 @@ def _verify_streams(
         )
     for head in streams:
         try:
-            stream = str(head["stream"])
+            # A name that is a path would read a file outside the capsule.
+            stream = require_path_segment(str(head["stream"]), "stream")
             signed_head = str(head["head_link_hash"])
             signed_count = int(head["record_count"])
         except (KeyError, TypeError, ValueError, OverflowError):

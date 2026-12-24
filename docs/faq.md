@@ -295,7 +295,10 @@ matches **known key formats**: OpenAI, Anthropic, Hugging Face, Replicate, Langf
 LangSmith, Weaviate, Qdrant, Cohere, Together, Mistral and Pinecone keys, NovaFabric's
 own API keys and webhook secrets, and — from pack 0.7.0, shipped in v0.105.0 — AWS and
 GitHub credentials. From pack 0.8.0, new in v0.111.0, it also masks the password in a
-`scheme://user:password@host` URL, such as a database connection string. Pack 0.9.0 adds PEM
+`scheme://user:password@host` URL, such as a database connection string (from pack 0.12.1,
+works today, also when a PostgreSQL, MySQL or MariaDB password holds an unencoded `/`, `?`
+or `#`; the cases still missed are listed in the
+[Run Capsule reference](architecture/run-capsule.md)). Pack 0.9.0 adds PEM
 private keys, JWTs, bearer tokens, Slack, Google API, GitLab and Stripe live keys and
 `access_token` URL values, and recorded commands have the value after `--password`-style
 flags masked.
@@ -304,10 +307,15 @@ The value of a credential query parameter is masked by the parameter's name, wha
 shape (works today). The names, in any letter case, are `key`, `api_key`, `apikey`,
 `api-key`, `x-api-key`, `x-goog-api-key`, `subscription-key`, `access_key`, `token`,
 `auth_token`, `access_token`, `client_secret`, `password`, `refresh_token`, `id_token`,
-`secret`, `sig`, `signature`, `x-amz-credential`, `x-amz-security-token`, `x-amz-signature`,
-`x-goog-signature`, and `code` when its value is 16 characters or more (a shorter `code` is
-usually a status or country code, and is kept). A name is also read after an HTML or XML
-`&amp;` separator.
+`secret`, from pack 0.12.3 `session_token`, `client_assertion`, `passwd`, `pwd`,
+`passphrase`, `password_confirmation`, `confirm_password`, `current_password`,
+`new_password`, `old_password`, `private_key` and `secret_key`, then `sig`, `signature`,
+`x-amz-credential`, `x-amz-security-token`, `x-amz-signature`, `x-goog-signature`, from pack
+0.12.3 `x-goog-credential`, and `code` when its value is 16 characters or more (a shorter `code`
+is usually a status or country code, and is kept). A name is also read after an HTML or XML
+`&amp;` separator. A nested parameter counts by its innermost name (works today):
+`user[password]`, `auth[token]` and `token[]` are masked, `token_filter[status]` is kept. A
+nested `key` or `code` (`filter[key]`) is kept too, as it usually holds a plain name.
 
 - In a recorded request URL (`endpoint`, the network event `url`) any non-empty query value
   under these names is recorded as `[REDACTED:url-credential]`. A value a scanner rule
@@ -317,8 +325,10 @@ usually a status or country code, and is kept). A name is also read after an HTM
   `url-credential` rule (pack 0.12.0; `access_token` has its own rule) masks them after `?`,
   `&` or `#`. It reads a value up to the next `&`, `#`, space, quote, backslash, `<` or `>`,
   and keeps one that is shorter than 8 characters, starts with `{`, `}`, `[`, `]`, `$` or
-  `*` (a placeholder), or is under a percent-encoded name. A binary artifact with a match
-  is left out of the capsule, as for the other name-anchored rules.
+  `*` (a placeholder), or is under a name with other percent-encoded characters. A binary
+  artifact with a match is left out of the capsule, as for the other name-anchored rules. A
+  nested name with percent-encoded brackets (`user%5Bpassword%5D=`) is also read without a
+  separator before it, as the first parameter of a form body; one with plain brackets is not (from pack 0.12.2).
 
 That is why the project says *secret-scanned*, never
 *secret-free*. It does **not** detect:

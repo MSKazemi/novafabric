@@ -9,8 +9,11 @@ password, or a bare token under a neutral key shipped verbatim in
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
+from novafabric.capture._url_params import CREDENTIAL_PARAMS
 from novafabric.support_bundle._redact import (
     REDACTED,
     REDACTION_RULESET_VERSION,
@@ -78,7 +81,147 @@ def test_a_url_without_a_password_is_unchanged() -> None:
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v13"
+    assert REDACTION_RULESET_VERSION == "v15"
+
+
+@pytest.mark.parametrize(("line", "expected"), [
+    ("GET /x?pass%77ord=" + _PW, f"GET /x?password={REDACTED}"),
+    ("a=1&%70assword=" + _PW, f"a=1&password={REDACTED}"),
+    ("GET /x?%74oken=" + _PW, f"GET /x?token={REDACTED}"),
+    ("GET /x?n=1&%73ig=" + _PW, f"GET /x?n=1&sig={REDACTED}"),
+    (
+        "postgresql://db:5432/x?pass%77ord=a@" + _PW,
+        f"postgresql://db:5432/x?password={REDACTED}",
+    ),
+])
+def test_a_percent_encoded_secret_name_is_redacted(line: str, expected: str) -> None:
+    assert redact_line(line) == expected
+    assert redact_value({"u": line}) == {"u": expected}
+
+
+@pytest.mark.parametrize("line", [
+    "GET /x?application%5Fname=nova&n=%31",
+    "GET /x?password%0A=1",
+    "100% of the password rules ran",
+])
+def test_a_name_no_rule_goes_by_is_left_as_written(line: str) -> None:
+    assert redact_line(line) == line
+
+
+@pytest.mark.parametrize(("name", "shown"), [
+    ("user%5Bpassword%5D", "user[password]"),
+    ("user[password]", "user[password]"),
+    ("user%5bpass%77ord%5d", "user[password]"),
+    ("n=1&a[b][api_key]", "n=1&a[b][api_key]"),
+    ("a%5Bsig%5D", "a[sig]"),
+    ("token%5B%5D", "token[]"),
+    ("password[0]", "password[0]"),
+])
+def test_a_nested_secret_parameter_is_redacted(name: str, shown: str) -> None:
+    line = f"GET /x?{name}={_PW}&page=2 200"
+    expected = f"GET /x?{shown}={REDACTED}&page=2 200"
+    assert redact_line(line) == expected
+    assert redact_line(expected) == expected
+    assert redact_value({"u": line}) == {"u": expected}
+
+
+@pytest.mark.parametrize("name", CREDENTIAL_PARAMS)
+def test_every_name_a_capsule_masks_is_redacted(name: str) -> None:
+    value = _PW * 2 + ",tail"  # over the 16 characters ``code`` needs
+    forms = [name, name.upper()]
+    if name != "code":  # nested, it usually holds a plain code
+        forms += [f"user[{name}]", f"user%5B{name}%5D"]
+    for form in forms:
+        shown = redact_line(f"GET /x?n=1&{form}={value} 200")
+        assert _PW not in shown and shown.endswith(" 200"), form
+        if name != "key":  # the key rule ends its value at a comma
+            assert "tail" not in shown, form
+
+
+@pytest.mark.parametrize("before", ["#", "/cb#a=1&", r"/x?a=1\u0026", r"/x\u0026", "/x?a[b]=/cb?",
+                                    r"/x?filter[a]=1\u0026"])
+@pytest.mark.parametrize("name", [
+    "client_assertion", "sig", "auth[token]", "user[password]", "user%5Bpassword%5D", "token[]",
+    "token%5B%5D", "pass%77ord", "user%5bpass%77ord%5d",
+])
+def test_a_parameter_after_any_separator_is_redacted(before: str, name: str) -> None:
+    shown = redact_line(f"see {before}{name}={_PW} 200")
+    assert _PW not in shown and shown.startswith(f"see {before}") and shown.endswith(" 200")
+    assert redact_line(shown) == shown
+
+
+@pytest.mark.parametrize("name", [
+    "user%5Bpassword%5D", "auth%5btoken%5d", "a%5B0%5D%5Bsig%5D%5B%5D", "user%5Bpass%77ord%5D",
+])
+def test_the_first_parameter_of_an_encoded_body_is_redacted(name: str) -> None:
+    assert redact_line(f"{name}={_PW}&page=2") == f"{name}={REDACTED}&page=2"
+
+
+@pytest.mark.parametrize("line", [
+    "token_filter%5Bstatus%5D=active&ids%5B0%5D=8",
+    "see #token_filter[status]=active",
+    "environ[token] == value",
+    r"/x?a=1\u0026code=IT\u0026lang=en-US-and-more",
+])
+def test_what_names_no_secret_after_the_new_separators_is_kept(line: str) -> None:
+    assert redact_line(line) == line
+
+
+@pytest.mark.parametrize("run", [
+    "#" + "a[" * 100_000, "#a[b]" * 40_000, r"\u0026" * 30_000, r"\u0026a[b]" * 20_000,
+    r"\u0026a%" * 25_000, "%5B0%5D" * 30_000, "%5Ba%5D" * 30_000, "%5B" * 60_000,
+    "%5Btoken%5D%5B0%5D" * 10_000, "\\" * 200_000,
+])
+def test_a_long_run_of_the_new_forms_is_read_in_linear_time(run: str) -> None:
+    started = time.perf_counter()
+    assert redact_line(run) == run
+    assert time.perf_counter() - started < 5.0
+
+
+@pytest.mark.parametrize("line", [
+    "GET /x?client=nova&assertion_type=jwt-bearer-value",
+    "GET /x?design=abcdefgh12&significant=abcdefgh12",
+    "GET /x?code=short",
+])
+def test_a_name_that_only_holds_a_listed_one_is_kept(line: str) -> None:
+    assert redact_line(line) == line
+
+
+@pytest.mark.parametrize("run", [
+    "?" + "client_assertion" * 12_000, "&client_assertion" * 12_000, "?sig" * 50_000,
+])
+def test_a_long_run_of_listed_names_is_read_in_linear_time(run: str) -> None:
+    started = time.perf_counter()
+    assert redact_line(run) == run
+    assert time.perf_counter() - started < 5.0
+
+
+@pytest.mark.parametrize("line", [
+    "GET /x?filter%5Bstatus%5D=active&ids[]=7&ids%5B0%5D=8",
+    "GET /x?token_filter[status]=active",
+    "GET /x?credentials[user]=nova",
+    "GET /x?filter[code]=IT&filter%5Bcode%5D=IT",
+    "GET /x?[]=1&]=2&[0]=3",
+    "see items[password] and a[token] in the form",
+])
+def test_a_nested_parameter_with_another_innermost_name_is_kept(line: str) -> None:
+    assert redact_line(line) == line
+
+
+@pytest.mark.parametrize("run", [
+    "?" + "a[" * 100_000, "?" + "[]" * 100_000 + "=x", "&a[b]=c" * 30_000, "?" + "]" * 200_000,
+])
+def test_a_long_run_of_brackets_is_read_in_linear_time(run: str) -> None:
+    started = time.perf_counter()
+    assert redact_line(run) == run
+    assert time.perf_counter() - started < 5.0
+
+
+@pytest.mark.parametrize("run", ["?" + "%" * 200_000, "?a%" * 60_000, "&%41" * 50_000])
+def test_a_long_run_of_percent_escapes_is_read_in_linear_time(run: str) -> None:
+    started = time.perf_counter()
+    assert redact_line(run) == run
+    assert time.perf_counter() - started < 5.0
 
 
 @pytest.mark.parametrize(("line", "expected"), [
@@ -128,3 +271,24 @@ def test_ruleset_v9_leaves_non_secrets_alone(line: str) -> None:
 def test_a_flag_value_in_an_argv_list_is_redacted() -> None:
     argv = ["nova", "--token", _FAKE, "--verbose"]
     assert redact_value({"argv": argv}) == {"argv": ["nova", "--token", REDACTED, "--verbose"]}
+
+
+# Built from two pieces so no scanner reads them as real credentials.
+_PROVIDER_KEYS = [
+    "sk-" + "lf-" + "12345678-abcd-1234-abcd-123456789012",  # Langfuse secret key
+    "pk-" + "lf-" + "12345678-abcd-1234-abcd-123456789012",
+    "sk-" + "proj-" + "Ab1_" * 20,
+    "sk-" + "svcacct-" + "Ab1-" * 20,
+    "sk-" + "ant-" + "Ab1x" * 40,  # longer than the old upper bound
+]
+
+
+@pytest.mark.parametrize("key", _PROVIDER_KEYS)
+def test_a_bare_provider_key_is_removed_in_full(key: str) -> None:
+    """No key name and no header beside it: only the value rule can catch it."""
+    assert redact_line(f"rejected {key} by server") == f"rejected {REDACTED} by server"
+
+
+@pytest.mark.parametrize("text", ["task-lf-1", "sk-lf-short", "sk-proj-short"])
+def test_text_that_only_looks_like_a_key_prefix_stays(text: str) -> None:
+    assert redact_line(text) == text

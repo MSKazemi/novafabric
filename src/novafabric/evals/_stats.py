@@ -35,7 +35,8 @@ class RegressionReport(BaseModel):
 
     ``comparable`` is False when the runs are of different suites, suite versions
     or ``oci_digest`` values, a baseline
-    metric is missing from the candidate (``missing_metrics``), or a compared
+    metric is missing from the candidate (``missing_metrics``), a compared metric
+    is listed twice in one run with different values, or a compared
     value, or a confidence bound the z-test would read, is not a finite number:
     such a result is neither a pass nor a regression, it cannot be judged
     (``nova eval compare`` exits 2). A metric only the candidate has is ignored.
@@ -88,6 +89,24 @@ def _two_sample_z_stat(
     return (mean2 - mean1) / se
 
 
+def _relative_change(baseline: float, candidate: float) -> float:
+    """The change relative to the size of ``baseline``; positive = the candidate is better.
+
+    Divides by ``abs(baseline)``, so the sign is that of the change for a
+    negative baseline too. Infinite, with that sign, when the baseline is 0.
+    """
+    change = candidate - baseline
+    if baseline == 0.0:
+        return math.copysign(math.inf, change) if change else 0.0
+    return change / abs(baseline)
+
+
+def _conflicting_names(result: EvalResult) -> set[str]:
+    """Metric names ``result`` lists more than once with different values."""
+    first: dict[str, float] = {}
+    return {m.name for m in result.metrics if first.setdefault(m.name, m.value) != m.value}
+
+
 class RegressionDetector:
     """Detect metric regressions between two :class:`~novafabric.evals.result.EvalResult` runs.
 
@@ -106,7 +125,12 @@ class RegressionDetector:
     def compare(self, baseline: EvalResult, candidate: EvalResult) -> RegressionReport:
         baseline_by_name = {m.name: m for m in baseline.metrics}
         candidate_by_name = {m.name: m for m in candidate.metrics}
-        common_names = sorted(set(baseline_by_name) & set(candidate_by_name))
+        in_both = set(baseline_by_name) & set(candidate_by_name)
+        # Either value could be the real one: picking one can hide a regression.
+        conflicting = sorted(
+            in_both & (_conflicting_names(baseline) | _conflicting_names(candidate))
+        )
+        common_names = sorted(in_both - set(conflicting))
         missing = sorted(set(baseline_by_name) - set(candidate_by_name))
         same_suite = baseline.suite_id == candidate.suite_id
         # Another version or image of a suite may score differently on its own.
@@ -122,10 +146,7 @@ class RegressionDetector:
             cm = candidate_by_name[name]
 
             delta = cm.value - bm.value
-            if bm.value == 0.0:
-                relative_delta = math.inf if delta != 0.0 else 0.0
-            else:
-                relative_delta = delta / bm.value
+            relative_delta = _relative_change(bm.value, cm.value)
 
             p_value, stat_ctx, significant, improved = self._assess_significance(
                 bm.value, cm.value, baseline.statistical_context, candidate.statistical_context
@@ -161,7 +182,13 @@ class RegressionDetector:
             if not (math.isfinite(mc.baseline_value) and math.isfinite(mc.candidate_value))
             or (mc.p_value is not None and unusable_interval)
         ]
-        comparable = same_suite and not build_differs and not missing and not non_finite
+        comparable = (
+            same_suite
+            and not build_differs
+            and not missing
+            and not conflicting
+            and not non_finite
+        )
 
         n_sig = sum(1 for mc in comparisons if mc.significant)
         n_total = len(comparisons)
@@ -176,6 +203,11 @@ class RegressionDetector:
             summary = (
                 f"Cannot compare: the candidate has no {', '.join(missing)} "
                 f"(baseline metric{'s' if len(missing) > 1 else ''})."
+            )
+        elif conflicting:
+            summary = (
+                f"Cannot compare: {', '.join(conflicting)} is listed more than once "
+                "with different values in one run."
             )
         elif non_finite:
             summary = f"Cannot compare: {', '.join(non_finite)} has a non-finite value or interval."
@@ -243,10 +275,5 @@ class RegressionDetector:
                 improved = (1.0 - p_value) < self.alpha  # the upper tail
                 return p_value, candidate_ctx, regressed, improved
 
-        # Relative-change fallback, signed: positive = the candidate is better.
-        change = candidate_value - baseline_value
-        if baseline_value == 0.0:
-            relative_change = math.copysign(math.inf, change) if change else 0.0
-        else:
-            relative_change = change / abs(baseline_value)
+        relative_change = _relative_change(baseline_value, candidate_value)
         return None, None, relative_change < -self.alpha, relative_change > self.alpha

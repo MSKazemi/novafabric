@@ -48,7 +48,7 @@ from novafabric import __version__ as _nova_version
 from novafabric._capsule_dir_mismatch import first_capsule
 from novafabric._capsule_fs import CapsuleLinkError
 from novafabric._dsn import libpq_args, redact_dsn
-from novafabric._paths import capsule_dir_for_home
+from novafabric._paths import capsule_dir_for_home, looks_like_url
 from novafabric._safe_path import fsync_dir
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.backup.coverage import (
@@ -260,6 +260,10 @@ def create_backup(
             "or 'manifest'"
         )
 
+    if looks_like_url(home):
+        raise BackupCreateError(
+            "home must be a local path, not a URL (not shown: it may hold a password)"
+        )
     home = home.expanduser()
     registry_db = home / "registry.db"
     if manifest_profile == PROFILE_LOCAL_FULL and not registry_db.exists():

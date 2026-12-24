@@ -227,7 +227,7 @@ def pricing_add_cmd(
         None, "--audio", help="Audio-token price (in --unit)."
     ),
     image_price: Optional[float] = typer.Option(
-        None, "--image", help="Image-unit price (priced per_image)."
+        None, "--image", help="Price per image; not applied to image tokens."
     ),
     unit: str = typer.Option(
         "per_1k", "--unit", help="Token price unit: per_1k | per_1m."
@@ -251,7 +251,8 @@ def pricing_add_cmd(
     Defaults to the project catalog (./.novafabric/pricing.yaml); use --user
     for ~/.config/novafabric/pricing.yaml or --catalog PATH for an explicit
     file. Idempotent per (model_id, effective_from): re-adding replaces the
-    matching entry instead of duplicating it.
+    matching entry instead of duplicating it. An --image price is stored but
+    prices no call; a note on stderr says so.
     """
     if unit not in ("per_1k", "per_1m"):
         _fail(f"--unit must be per_1k or per_1m, got {unit!r}")
@@ -335,3 +336,10 @@ def pricing_add_cmd(
     action = "updated" if replaced else "added"
     dated = f" (effective_from {entry.effective_from})" if entry.effective_from else ""
     typer.echo(f"{action} pricing for {model_id!r}{dated} in {target}")
+    if image_price is not None:
+        typer.echo(
+            "Note: the --image price is stored per image, and no call is priced with it: "
+            "capsules record image tokens, not a number of images. To price image tokens, "
+            "set the image price's unit to per_1k or per_1m in the catalog file.",
+            err=True,
+        )

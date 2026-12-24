@@ -37,18 +37,25 @@ Live-cluster validation is a separate acceptance gate (see ROADMAP).
 from __future__ import annotations
 
 import functools
+import logging
+import mmap
 import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import time
 from pathlib import Path
 from typing import Any
 
+from novafabric.capture.secrets import mask_secret_flag_values
 from novafabric.runners._env import scheduler_submit_env, scrub_client_output, shell_safe_env
 from novafabric.runners._options import coerce_str_dict, directive_value
 from novafabric.runners._poll import (
+    INTERRUPT_SETTLE_INTERVAL_S,
+    LOG_SETTLE_POLLS,
+    UNKNOWN_STATE_LIMIT_S,
     cancel_after_deadline,
     cancel_on_interrupt,
     cancel_submit_on_interrupt,
@@ -61,6 +68,8 @@ from novafabric.runners._poll import (
 )
 from novafabric.runners._sitecustomize import HOOK_LOADER as _HOOK_LOADER
 from novafabric.runners._types import RunnerJobResult, RunnerJobSpec
+
+logger = logging.getLogger(__name__)
 
 
 def _client_env() -> dict[str, str]:
@@ -94,9 +103,10 @@ _LSF_SCRIPT_TEMPLATE = """\
 #BSUB -q {queue}
 #BSUB -o {log_dir}/stdout.%J.log
 #BSUB -e {log_dir}/stderr.%J.log
+#BSUB -rn
 {resource_line}
 {extra_exports}# NovaFabric sitecustomize injection — enables wire-level capture on compute node
-export PYTHONPATH={sitecustomize_dir}:"$PYTHONPATH"
+export PYTHONPATH={sitecustomize_dir}${{PYTHONPATH:+":$PYTHONPATH"}}
 export NOVAFABRIC_CAPSULE_DIR={capsule_dir}
 export NOVAFABRIC_SPAN_ID={span_id}
 {command}
@@ -288,6 +298,7 @@ class LSFRunner:
         )
 
         scrub = functools.partial(scrub_client_output, command=spec.command, extra_env=extra_env)
+        secrets = _script_secrets(spec.command, extra_env)
 
         # 3. Submit via bsub with the script on stdin (LSF convention). LSF copies
         # the submission environment into the job, so bsub runs with a minimal one,
@@ -355,24 +366,38 @@ class LSFRunner:
         )
         deadline = time.monotonic() + timeout
         last_state = "PEND"
+        # As for Slurm: LSF forgets a finished job (CLEAN_PERIOD, 1 h by default),
+        # and with a long walltime the deadline is days away.
+        state_read: str | None = None
+        unreadable_since: float | None = None
+        state_lost = False
 
         try:
-            while time.monotonic() < deadline:
+            while (now := time.monotonic()) < deadline:
                 state = self._query_state(job_id)
                 if state is not None:
-                    last_state = state
+                    last_state = state_read = state
+                    unreadable_since = None
+                elif unreadable_since is None:
+                    unreadable_since = now
+                elif now - unreadable_since >= UNKNOWN_STATE_LIMIT_S:
+                    state_lost = True
+                    break
                 if last_state in _LSF_TERMINAL_STATES:
                     break
                 jittered_sleep(poll_interval)
         except (KeyboardInterrupt, SystemExit) as exc:
+            interrupted = {"job_id": job_id, "queue": queue, "final_state": last_state}
             cancel_on_interrupt(
                 exc, job_id,
                 cancel=self.cancel,
                 query=self._query_state,
                 terminal=_LSF_TERMINAL_STATES,
                 poll_interval=poll_interval,
-                runner_metadata={"job_id": job_id, "queue": queue, "final_state": last_state},
-                read_output=lambda: self._read_log_files(output_dir, job_id),
+                runner_metadata=interrupted,
+                read_output=lambda: self._read_masked_logs(
+                    output_dir, job_id, secrets, INTERRUPT_SETTLE_INTERVAL_S, interrupted
+                ),
             )
             raise
 
@@ -391,13 +416,19 @@ class LSFRunner:
         # LSF appends %J (job ID) to the log filenames.
         log_metadata: dict[str, Any] = {}
         if last_state in _LSF_TERMINAL_STATES:
+            _mask_job_report(
+                output_dir / f"stdout.{job_id}.log", secrets, poll_interval, log_metadata
+            )
             # LSF always writes its job report to -o; -e is not relied on to exist.
             stdout_bytes, stderr_bytes = read_finished_logs(
                 output_dir / f"stdout.{job_id}.log", output_dir / f"stderr.{job_id}.log",
                 poll_interval=poll_interval, metadata=log_metadata, require_stderr=False,
             )
+            stdout_bytes = _masked_report(stdout_bytes, secrets)
         else:
-            stdout_bytes, stderr_bytes = self._read_log_files(output_dir, job_id)
+            stdout_bytes, stderr_bytes = self._read_masked_logs(
+                output_dir, job_id, secrets, poll_interval, log_metadata
+            )
 
         runner_metadata: dict[str, Any] = {
             "job_id": job_id,
@@ -408,14 +439,23 @@ class LSFRunner:
         }
 
         if last_state not in _LSF_TERMINAL_STATES:
+            error = f"bjobs still reports state {last_state!r} after {timeout}s"
+            if state_lost:
+                # The last state read is not what the job is doing now.
+                runner_metadata.update(final_state="UNKNOWN", last_state_read=state_read)
+                error = (
+                    f"the state of job {job_id} could not be read for "
+                    f"{UNKNOWN_STATE_LIMIT_S:.0f}s (last state read: {state_read or 'none'}); "
+                    "its outcome is unknown"
+                )
+                if not cancel_outcome.get("cancelled"):
+                    error += " and it may still be running; check `bjobs`"
             return RunnerJobResult(
                 exit_code=124,
                 runner_status="timeout",
                 stdout=stdout_bytes,
                 stderr=stderr_bytes,
-                runner_error=(
-                    f"bjobs still reports state {last_state!r} after {timeout}s"
-                ),
+                runner_error=error,
                 runner_metadata=runner_metadata,
             )
 
@@ -542,6 +582,17 @@ class LSFRunner:
                 return parts[2]
         return None
 
+    def _read_masked_logs(
+        self, output_dir: Path, job_id: str, secrets: list[tuple[bytes, bytes]],
+        poll_interval: float, metadata: dict[str, Any],
+    ) -> tuple[bytes, bytes]:
+        """:meth:`_read_log_files` once the job report's secrets are masked."""
+        _mask_job_report(
+            output_dir / f"stdout.{job_id}.log", secrets, poll_interval, metadata
+        )
+        stdout, stderr = self._read_log_files(output_dir, job_id)
+        return _masked_report(stdout, secrets), stderr
+
     def _read_log_files(
         self, output_dir: Path, job_id: str
     ) -> tuple[bytes, bytes]:
@@ -567,6 +618,108 @@ def _shell_quote(arg: str) -> str:
     the job verbatim instead of being expanded or executed by its shell.
     """
     return shlex.quote(arg)
+
+
+#: What LSF's job report prints above its copy of the submitted script, and the line
+#: that ends the report ("The output (if any) is above this job summary.").
+_REPORT_SCRIPT = b"# LSBATCH: User input"
+_REPORT_END = b"The output (if any)"
+
+
+def _script_secrets(command: list[str], extra_env: dict[str, str]) -> list[tuple[bytes, bytes]]:
+    """``(text, same text masked)`` for each part of the job script that holds a secret.
+
+    Both have the same length, so a log is masked in place whatever its size.
+    """
+    pairs = []
+    for name, value in extra_env.items():
+        quoted = _shell_quote(value).encode()
+        export = f"export {name}=".encode()
+        pairs.append((export + quoted, export + b"*" * len(quoted)))
+    args = [_shell_quote(a).encode() for a in command]
+    masked = [
+        arg if kept == raw else b"*" * len(arg)
+        for arg, raw, kept in zip(args, command, mask_secret_flag_values(command), strict=True)
+    ]
+    if masked != args:
+        pairs.append((b" ".join(args), b" ".join(masked)))
+    return pairs
+
+
+def _mask_in_place(log: bytearray | mmap.mmap, secrets: list[tuple[bytes, bytes]]) -> bool:
+    """Mask *secrets* in the job report in *log*; whether the whole report was there."""
+    start = log.find(_REPORT_SCRIPT)
+    if start < 0:
+        return False
+    for text, masked in secrets:
+        at = log.find(text, start)
+        while at >= 0:
+            log[at : at + len(text)] = masked
+            at = log.find(text, at + len(text))
+    return log.find(_REPORT_END, start) >= 0
+
+
+def _masked_report(stdout: bytes, secrets: list[tuple[bytes, bytes]]) -> bytes:
+    log = bytearray(stdout)
+    _mask_in_place(log, secrets)
+    return bytes(log)
+
+
+def _mask_job_report(
+    path: Path,
+    secrets: list[tuple[bytes, bytes]],
+    poll_interval: float,
+    metadata: dict[str, Any],
+) -> None:
+    """Mask the job script's secrets in the log file LSF wrote.
+
+    LSF adds a job report to the ``-o`` file, and the report quotes the whole script:
+    ``extra_env`` values and secret arguments included. The file is on a shared
+    filesystem and, by default, in the capsule that is about to be sealed. Waits a
+    little for the report, which LSF may write just after the job ends. When the whole
+    report was not masked, a warning says so and *metadata* gets ``job_report_unmasked``.
+    """
+    if not secrets:
+        return
+    problem = _masking_problem(path, secrets, poll_interval)
+    if problem is None:
+        return
+    metadata["job_report_unmasked"] = True
+    logger.warning(
+        "the LSF job report in %s was not masked: %s. LSF quotes the job script there, "
+        "so extra_env values and secret arguments may be, or become, readable in that "
+        "file; check it before you share the capsule or the directory",
+        path, problem,
+    )
+
+
+def _masking_problem(
+    path: Path, secrets: list[tuple[bytes, bytes]], poll_interval: float
+) -> str | None:
+    """Mask the job report in *path*; why it is not known to be masked, else ``None``."""
+    for attempt in range(LOG_SETTLE_POLLS):
+        if attempt:
+            jittered_sleep(min(poll_interval, 1.0))
+        try:
+            # The workload can write here: never follow a link or block on a FIFO.
+            fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            return f"the log cannot be rewritten ({exc.strerror})"
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                return "it is not a regular file"
+            if info.st_size:
+                with mmap.mmap(fd, 0) as log:
+                    if _mask_in_place(log, secrets):
+                        return None
+        except (OSError, ValueError) as exc:
+            return f"the log cannot be rewritten ({exc})"
+        finally:
+            os.close(fd)
+    return "the complete report was not in the log yet"
 
 
 def _core_count(raw: object) -> int:

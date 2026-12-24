@@ -413,3 +413,34 @@ def test_a_repeated_item_id_is_refused(tmp_path: Path) -> None:
     with pytest.raises(DuplicateItemError):
         compare_experiments(candidate, baseline, metric="exact_match")
     assert compare_experiments(baseline, passed, metric="exact_match").exit_code == 0
+
+
+@pytest.mark.parametrize(
+    ("n", "drift"), [(5, "drift: detected"), (1, "drift: not tested")]
+)
+def test_cli_numeric_comparison_prints_the_shift_not_a_pass(
+    tmp_path: Path, n: int, drift: str
+) -> None:
+    from _help_assert import strip_ansi
+    from typer.testing import CliRunner
+
+    from novafabric.cli.main import app
+    from novafabric.eval.experiment import save_experiment
+
+    store = tmp_path / "exps"
+    ids = [f"i{k}" for k in range(n)]
+    baseline = _make_experiment(tmp_path, "base", dict.fromkeys(ids, 0.9), metric="f1")
+    candidate = _make_experiment(tmp_path, "cand", dict.fromkeys(ids, 0.1), metric="f1")
+    save_experiment(baseline, store)
+    save_experiment(candidate, store)
+    result = CliRunner().invoke(
+        app,
+        ["experiment", "compare", baseline.experiment_id, candidate.experiment_id,
+         "--metric", "f1", "--experiments-dir", str(store)],
+    )
+    output = " ".join(strip_ansi(result.output).split())
+    assert result.exit_code == 0, output  # a numeric shift is reported, not gated
+    assert "mean: 0.9 -> 0.1 (shift -0.8" in output
+    assert drift in output
+    assert "SPRT verdict: not applied" in output
+    assert "continue" not in output

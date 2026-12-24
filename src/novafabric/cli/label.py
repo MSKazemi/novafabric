@@ -111,11 +111,18 @@ def _short_hash(content_hash: Optional[str]) -> str:
     return content_hash.removeprefix("sha256:")[:12] + "…"
 
 
+def _archived_suffix(status: Any) -> str:
+    """What to print after a version a label points at, when it is archived."""
+    return " (archived)" if status == "archived" else ""
+
+
 def _pointer_line(record: dict[str, Any]) -> str:
     """One label pointer as Rich markup; stored values are escaped."""
     suffix = "  (auto)" if record.get("auto") else ""
     if record.get("registered") is False:
         suffix += "  (unregistered: does not resolve)"
+    if archived := _archived_suffix(record.get("target_status")):
+        suffix += f" {escape(archived)}"
     return (
         f"{escape(str(record['label']))} → {escape(str(record['target_version']))}  "
         f"({escape(_short_hash(record['content_hash']))}){suffix}"
@@ -167,7 +174,7 @@ def label_set_cmd(
       nova label set prompt:triage production 4
       nova label set prompt:triage production 3 --reason "rollback: v4 regressed"
     """
-    from novafabric.registry.labels import LabelError, set_label
+    from novafabric.registry.labels import LabelError, set_label, version_status
 
     asset_type, asset_name = _parse_asset(asset)
     try:
@@ -185,16 +192,19 @@ def label_set_cmd(
     if json_output:
         typer.echo(json.dumps(record, indent=2, ensure_ascii=False))
         return
+    archived = _archived_suffix(version_status(asset_name, record["target_version"]))
     if not moved:
         console.print(
             f"[yellow]=[/yellow] '{escape(label)}' already points at "
-            f"{escape(str(record['target_version']))} — no move recorded."
+            f"{escape(str(record['target_version']))}"
+            f"{escape(archived)} — no move recorded."
         )
         return
     previous = record["previous_version"] or "(unset)"
     console.print(
         f"[green]✓[/green] moved {escape(label)}: {escape(str(previous))} → "
-        f"{escape(str(record['target_version']))}  "
+        f"{escape(str(record['target_version']))}"
+        f"{escape(archived)}  "
         f"(moved_by={escape(str(record['moved_by']))}, at {record['moved_at']})"
     )
 
@@ -273,7 +283,8 @@ def label_list_cmd(
         table.add_row(
             escape(str(r["label"])) + (" (auto)" if r.get("auto") else ""),
             escape(str(r["target_version"]))
-            + ("" if r["registered"] else " (unregistered)"),
+            + ("" if r["registered"] else " (unregistered)")
+            + _archived_suffix(r.get("target_status")),
             escape(_short_hash(r["content_hash"])),
             escape(str(r["moved_at"])[:19]),
             escape(str(r["moved_by"])),
@@ -538,7 +549,7 @@ def label_propose_move_cmd(
     Examples:
       nova label propose-move prompt:triage production --to 8 --reason "v8 passed the eval gate"
     """
-    from novafabric.registry.labels import LabelError
+    from novafabric.registry.labels import LabelError, version_status
     from novafabric.registry.protected_labels import propose_move
     from novafabric.registry.signers import SignerVerificationError
     from novafabric.trust.keyring import KeyNotFoundError
@@ -563,10 +574,11 @@ def label_propose_move_cmd(
         typer.echo(json.dumps(record, indent=2, ensure_ascii=False))
         return
     previous = record["from_version"] or "(unset)"
+    archived = _archived_suffix(version_status(asset_name, record["proposed_version"]))
     console.print(
         f"[green]✓[/green] proposed move {record['move_id']}: "
         f"{escape(label)} {escape(str(previous))} → "
-        f"{escape(str(record['proposed_version']))} "
+        f"{escape(str(record['proposed_version']))}{escape(archived)} "
         f"(proposed_by={escape(str(record['proposed_by']))})\n"
         f"  Awaiting approval — run [bold]nova label approve-move {escape(asset)} "
         f"{escape(label)} {record['move_id']}[/bold] as a different identity."
@@ -627,7 +639,7 @@ def label_approve_move_cmd(
       nova label approve-move prompt:triage production 01J2Q8ZK7M4YZ2K7N9DPBYK2WX
       nova label approve-move prompt:triage production 01J2Q8ZK7M4YZ2K7N9DPBYK2WX --reject
     """
-    from novafabric.registry.labels import LabelError
+    from novafabric.registry.labels import LabelError, version_status
     from novafabric.registry.protected_labels import approve_move, find_protection_change
     from novafabric.registry.signers import SignerVerificationError
     from novafabric.trust.keyring import KeyNotFoundError
@@ -665,10 +677,13 @@ def label_approve_move_cmd(
         return
     previous = record["from_version"] or "(unset)"
     if record["state"] == "applied":
+        archived = _archived_suffix(
+            version_status(asset_name, record["proposed_version"])
+        )
         console.print(
             f"[green]✓[/green] applied move {escape(move_id)}: "
             f"{escape(label)} {escape(str(previous))} → "
-            f"{escape(str(record['proposed_version']))} "
+            f"{escape(str(record['proposed_version']))}{escape(archived)} "
             f"(approvals: {len(record['approvals'])})"
         )
     elif record["state"] == "rejected":
@@ -780,7 +795,7 @@ def label_status_cmd(
         config = protected.get(r["label"])
         table.add_row(
             escape(str(r["label"])) + (" (auto)" if r.get("auto") else ""),
-            escape(str(r["target_version"])),
+            escape(str(r["target_version"])) + _archived_suffix(r.get("target_status")),
             "yes" if config else "no",
             str(config["required_approvals"]) if config else "-",
         )

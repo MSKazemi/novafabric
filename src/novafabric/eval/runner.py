@@ -106,6 +106,12 @@ def run_evals(
     conn = get_connection(db_path)
     init_schema(conn)
     try:
+        # The promote gate reads the newest run_at, so a result recorded after the
+        # clock stepped back must not sort behind the one it supersedes.
+        conn.execute("BEGIN IMMEDIATE")
+        newest = conn.execute(
+            "SELECT MAX(run_at) FROM eval_results WHERE asset_id = ?", (asset["id"],)
+        ).fetchone()[0]
         for s in suite_results:
             conn.execute(
                 """
@@ -130,7 +136,7 @@ def run_evals(
                             "novafabric_version": recorded_by,
                         }
                     ),
-                    _now(),
+                    max(_now(), newest or ""),
                 ),
             )
         conn.commit()

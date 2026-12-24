@@ -29,8 +29,10 @@ from novafabric.backup.object_store_manifest import (
     commit_sha256,
 )
 from novafabric.backup.restore import (
+    DEK_DB,
     RestoreError,
     _aside_audit_logs,
+    _check_recorded_erasures,
     _extract_members,
     _prepare_home,
     _reject_member_path_collisions,
@@ -168,7 +170,17 @@ def restore_manifest_backup(
     from novafabric.backup.coverage import default_audit_log_path
 
     log = decision_log_path or audit_log_path or default_audit_log_path()
-    steps.append(_replay_crypto_shreds(home, [log, *_aside_audit_logs(home)]))
+    decision_logs = [log, *_aside_audit_logs(home)]
+    steps.append(_replay_crypto_shreds(home, decision_logs))
+    erasure_check = _check_recorded_erasures(
+        home,
+        decision_logs,
+        set_taken_at=(
+            manifest.created_at if any(m.path == DEK_DB for m in home_members) else None
+        ),
+    )
+    if erasure_check is not None:
+        steps.append(erasure_check)
     steps.append(_verify_state_dbs(home, home_members))
 
     return RestoreResult(

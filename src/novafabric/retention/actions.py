@@ -50,6 +50,7 @@ from novafabric.retention.derived import (
     not_erased,
     scrub,
 )
+from novafabric.retention.external import ExternalStores
 from novafabric.retention.holds import HoldLocations
 from novafabric.retention.models import (
     PURGE_RESIDUE_REASON,
@@ -158,6 +159,9 @@ class SweepExecutor:
         #: The plan being applied, and the run ids of its stores, read at the first purge.
         self._plan: list[PlannedDecision] = []
         self._run_ids: RunIdDirs | None = None
+        self._external = ExternalStores(actor=principal, locations=self._hold_roots)
+        #: Purged items whose external stores are still to be cleared.
+        self._gone: list[PlannedDecision] = []
         #: Databases the last pass could not scrub after a purge (see ``derived.scrub``).
         self.scrub_failures: list[str] = []
 
@@ -218,26 +222,79 @@ class SweepExecutor:
         self._purged = False
         self.scrub_failures = []
         self._plan, self._run_ids = plan, None
-        for decision in plan:
-            if decision.decision is Decision.DUE:
-                if limit is not None and applied_count >= limit:
-                    continue  # carried to the next pass (D2)
-                applied_count += 1
-            refused_before = self._refused
-            record = self._dispatch(decision, dry_run=dry_run)
-            # A standing refusal must not use up --limit on every pass.
-            applied_count -= self._refused - refused_before
-            records.append(record)
-            if not dry_run and self._audit_log is not None:
-                self._audit_log.append(
-                    event_type=AuditEventType.RETENTION_ACTION,
-                    actor=self._principal,
-                    resource_id=record.item_id,
-                    details=record.model_dump(mode="json", exclude_none=True),
-                )
+        self._external = ExternalStores(actor=self._principal, locations=self._hold_roots)
+        self._gone = []
+        group = 1 if dry_run else self._external.group_size()
+        waiting: list[RetentionActionRecord] = []  # in order, not yet in the audit log
+        try:
+            for decision in plan:
+                if decision.decision is Decision.DUE:
+                    if limit is not None and applied_count >= limit:
+                        continue  # carried to the next pass (D2)
+                    applied_count += 1
+                refused_before = self._refused
+                record = self._dispatch(decision, dry_run=dry_run)
+                # A standing refusal must not use up --limit on every pass.
+                applied_count -= self._refused - refused_before
+                waiting.append(record)
+                if not self._gone or len(waiting) >= group:
+                    self._finish(waiting, records, dry_run=dry_run)
+        finally:  # Ctrl-C too: what was purged is purged, and must be on record
+            self._finish(waiting, records, dry_run=dry_run)
         if self._purged:
             self.scrub_failures = scrub()
         return records
+
+    def _finish(
+        self,
+        waiting: list[RetentionActionRecord],
+        records: list[RetentionActionRecord],
+        *,
+        dry_run: bool,
+    ) -> None:
+        """Clear the external stores of the purged items; move *waiting* to *records*.
+
+        One call for a group of items, so the audit entries of a group wait for it.
+        An entry that cannot be written does not cost the group the others: each is
+        tried, and then the first error is raised, which ends the sweep.
+        """
+        unwritten: Exception | None = None
+        done, waiting[:] = list(waiting), []
+        gone, self._gone = self._gone, []
+        try:
+            if gone and self._external.present():
+                self._external.purge([d.item.item_id for d in gone if self._still_free(d)])
+        finally:
+            for record in done:
+                cleared = self._external.cleared(record.item_id)
+                if record.not_erased and cleared:
+                    left = [store for store in record.not_erased if store not in cleared]
+                    record = record.model_copy(update={"not_erased": left or None})
+                records.append(record)
+                if dry_run or self._audit_log is None:
+                    continue
+                try:
+                    self._audit_log.append(
+                        event_type=AuditEventType.RETENTION_ACTION,
+                        actor=self._principal,
+                        resource_id=record.item_id,
+                        details=record.model_dump(mode="json", exclude_none=True),
+                    )
+                except Exception as exc:  # noqa: BLE001 — raised below, after the others
+                    log.error(
+                        "retention: no audit entry for %s (%s, %s)",
+                        record.item_id, record.outcome.value, type(exc).__name__,
+                    )
+                    unwritten = unwritten or exc
+        if unwritten is not None:
+            raise unwritten
+
+    def _still_free(self, decision: PlannedDecision) -> bool:
+        """Whether the hold check, which also knows ``--worm-db``, still passes."""
+        try:
+            return not self._hold_check(decision)
+        except Exception:  # noqa: BLE001 — fail closed: the rows stay and are named
+            return False
 
     # ------------------------------------------------------------------
     # Dispatch
@@ -389,7 +446,10 @@ class SweepExecutor:
             else:
                 return None
         except capsule_delete.DeleteBlockedError as exc:
-            plain = exc.code in ("worm_hold", "deletion_prohibited")
+            # A lock that only may be the capsule's says why, and what to do.
+            plain = exc.code in ("worm_hold", "deletion_prohibited") and exc.details.get(
+                "run_id_known", True
+            )
             reason = exc.code if plain else f"{exc.code}: {exc}"
         except Exception as exc:  # noqa: BLE001 — fail closed, never destroy on doubt
             reason = f"delete_check_failed: {exc}"
@@ -453,10 +513,12 @@ class SweepExecutor:
             None,
             actor=self._principal,
             drop_rows=lambda: drop_derived_rows(
-                decision.item.item_id, path, graph=graph, known=known, left=left
+                decision.item.item_id, path, graph=graph, known=known, left=left,
+                external=self._external,
             ),
             reap=False,  # no index connection here: it could erase another capsule
         )
+        self._gone.append(decision)  # the external stores are cleared per group
         if outcome.residue is not None:
             # Never "applied" while the bytes are still on disk.
             return self._record(

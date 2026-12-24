@@ -606,6 +606,11 @@ it does and does not prove.
 `SBATCH_ARRAY_INX` is set. The LSF runner likewise refuses a `job_name` containing `[` (LSF array
 syntax). To capture an array, run `nova capture` inside each array task.
 
+**Requeue:** for the same reason a job is submitted as not requeueable: `--no-requeue` for `slurm`
+(also when `SBATCH_REQUEUE` is set), `-r n` for `pbs`, `-rn` for `lsf`. A job that is preempted or loses
+its node ends and is recorded as `aborted`; run `nova capture` again for a second attempt. A cluster
+setting such as Slurm's `ForceRequeueOnFail` can still override this.
+
 ### 3.4 Kubernetes (KubernetesRunner)
 
 **Works today.** The workload runs as a Kubernetes `Job`. The runner submits the
@@ -641,7 +646,7 @@ nova capture \
 | `namespace` | yes | Target namespace (must exist with RBAC) |
 | `service_account` | no | Pod `serviceAccountName` (recommended for least-privilege) |
 | `node_selector` | no | Dict of node selector labels |
-| `resources` | no | Container resources block (requests and limits) |
+| `resources` | no | Container resources block (requests and limits): a mapping in a config file, or a JSON object on the command line, `--runner-option resources='{"limits":{"memory":"4Gi"}}'`. Anything else is refused before the Job is submitted |
 | `poll_interval_s` | no | Job status poll interval in seconds. Default 2.0 |
 | `extra_env` | no | Dict of env vars to place in the pod. **The submitting shell's environment is not inherited** — see below |
 | `secret_env` | no | **Experimental.** Variables filled from a Kubernetes `Secret`: `NAME=SECRET:KEY[,NAME2=SECRET2:KEY2]`, a JSON object of strings, or a mapping in a config file. The Job carries `valueFrom.secretKeyRef`, never the value — see below |
@@ -795,7 +800,13 @@ Both follow the SLURM model: build a job script, submit it, poll for completion,
 and read stdout/stderr back. Wire-level capture works — each uses a fixed
 job-script template that puts the hook loader on `PYTHONPATH`. `lsf` pipes its
 script to `bsub` on stdin and never writes it to disk, because it carries the
-`extra_env` values (as for `slurm`, above). With `lsf`, a `PYTHONPATH` in `extra_env`
+`extra_env` values (as for `slurm`, above). LSF itself quotes the script in the job report it
+adds to `stdout.<jobid>.log`; the runner masks the `extra_env` values and secret arguments
+there once the job ends, so until then they are readable in that file by anyone who can read
+`output_dir`. It waits only a few seconds for the report. If the complete report is not in the
+log by then, or the log cannot be rewritten, the values can stay readable in that file (and in
+the capsule, where the log is by default): a warning names the file, and `runner_metadata` in the
+Python API has `job_report_unmasked: true`. Check the file before you share it. With `lsf`, a `PYTHONPATH` in `extra_env`
 is kept behind the hook loader, and the runner's `NOVAFABRIC_CAPSULE_DIR` and
 `NOVAFABRIC_SPAN_ID` take precedence over `extra_env`. `pbs` treats `extra_env` the same
 way and pipes its script to `qsub` on stdin (works today, unit-tested only). It also keeps
@@ -1897,6 +1908,7 @@ without any error.
 | `NOVAFABRIC_SERVE_PATH_ROOTS` | *(unset)* | *(unset)* | Extra absolute directories (`:`-separated) that `nova serve` may read and write when a request names a path. Without it, writes are confined to `$NOVAFABRIC_HOME/exports`, `$NOVAFABRIC_HOME/evidence` and `$NOVAFABRIC_EVIDENCE_DIR`, and reads also to `$NOVAFABRIC_HOME` and the capsule dir. Reads never reach the server's secrets (token stores, `.env`, `dek.db`, ratchet state, `config.yaml`, audit logs, and for source paths key material), even under a listed root. Replaces `NOVAFABRIC_SERVE_ALLOW_ANY_PATH`, which is no longer honoured |
 | `NOVAFABRIC_METADATA_BACKEND` | `postgres` | `sqlite` | MetadataStore backend |
 | `NOVAFABRIC_METADATA_DSN` | `postgresql://nova:${NOVA_POSTGRES_PASSWORD}@postgres:5432/nova` | *(SQLite file)* | DB connection string. The password is a required compose variable with no default (see 7.4) |
+| `NOVAFABRIC_METADATA_TENANT_ID` | *(unset)* | *(unset)* | Experimental. UUID of the tenant whose rows a delete without a signed-in tenant (`nova capsule delete`, `nova retention apply`, the dashboard) may remove from a PostgreSQL MetadataStore. Unset: no row is removed and the store is named under `not_erased` ([details](cli-reference.md#nova-capsule-delete-capsule-id)) |
 | `NOVAFABRIC_SERVER_BACKEND` | `postgres` | `sqlite` | Server-mode (`nova server start`) backend selector: `sqlite` or `postgres` (overrides `backend:` in `server.yaml`) |
 | `NOVAFABRIC_POSTGRES_DSN` | `postgresql://nova:${NOVA_POSTGRES_PASSWORD}@postgres:5432/nova` | — | The Postgres DSN for server mode (when the backend is `postgres`), `nova db` and `nova migrate-to-postgres`, and the fallback DSN for `nova backup create --profile pg` and `nova restore` of a pg set when `NOVA_DSN` is unset |
 | `NOVA_WATCHER_BACKEND` | `auto` | `auto` | `CapsuleWatcher` backend: `auto` (watchdog if installed, else polling), `polling`, `watchdog`. Any other value stops `nova serve` at startup (exit 2). An explicit `nova ingest-capsule --backend` wins. |

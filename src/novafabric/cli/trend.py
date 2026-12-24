@@ -17,6 +17,7 @@ from typing import Annotated, Optional
 import typer
 
 from novafabric._paths import default_capsule_dir
+from novafabric.cli._path_arg import require_local_path
 from novafabric.trend import (
     TrendError,
     TrendUsageError,
@@ -115,6 +116,8 @@ def trend_cmd(
       nova trend --metric latency --stat p99 --group-by asset --html trend.html
       nova trend --metric cost --view prod-summarizer
     """
+    require_local_path(capsule_dir, "--capsule-dir")
+    require_local_path(views_dir, "--views-dir")
     base = (capsule_dir or default_capsule_dir()).resolve()
     try:
         report = build_trend_report(

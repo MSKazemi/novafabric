@@ -492,8 +492,8 @@ hook) and
 no dedicated server claims it (Ollama chat/generate, Bedrock Converse). At capture the
 wire hook keeps, besides the request it always kept: the marker
 `io.novafabric.api_surface: "generic-wire"`; `io.novafabric.wire.request` — method,
-path and a SHA-256 digest of the canonical query (sorted, credential parameters such as
-`key`, `api_key`, `token`, `x-amz-*` removed) and body (JSON key-sorted, top-level
+path and a SHA-256 digest of the canonical query (sorted, credential parameters removed,
+see *match key versions* below) and body (JSON key-sorted, top-level
 `request_id`/`timestamp`/`nonce` removed), never the body itself; and
 `io.novafabric.wire.response` — the status, the allowlisted response headers
 (`content-type`, `retry-after`, request ids, rate-limit headers; never `set-cookie`,
@@ -525,6 +525,27 @@ live and counts it. The served response carries the recorded status, headers and
 chunks — a recorded `429` that the client retried is served back, then the success —
 and the client library parses them exactly as it parsed the network body. Served calls
 count under the `generic-wire` queue.
+
+**Match key versions** (**experimental**). `v` in `io.novafabric.wire.request` says which
+query parameters the digest leaves out:
+
+| `v` | Left out of the digest |
+|---|---|
+| 1, or absent | `key`, `api_key`, `apikey`, `api-key`, `x-goog-api-key`, `access_token`, `token`, `sig`, `signature`, `x-amz-*` |
+| 2 (recorded now) | those, and every other name the recorded-URL mask knows (`password`, `client_secret`, `subscription-key`, `refresh_token`, …), also nested (`user[password]`, `token[]`) |
+
+`code`, `filter[key]` and `filter[code]` stay in the digest: they usually hold a plain value.
+So does a pagination cursor (`page[token]`, `next[token]`, `page_token`, `cursor`), or one page's
+answer would be served for another; the recorded URL still masks the value of `page[token]`.
+A replay computes the key by the version its recording names, so a version 1 capsule matches
+exactly as before and is never rewritten: a `password` rotated since such a recording is
+still a `wire_request_mismatch`. A version this NovaFabric does not know is a
+`wire_request_mismatch` too, with `key_version` in its `differs`. A NovaFabric from before
+version 2 ignores `v`: it serves a version 2 record whose query held none of the added names,
+and otherwise reports `wire_request_mismatch` (`digest`). Two calls that differ only in a
+credential share a key; they are served in recorded order, one record per request. Only
+query parameters are left out: a credential inside the request **body** is still covered by the
+digest in both versions.
 
 **Whichever `httpx` transport the client uses** (ADR-0324 amendment, **experimental**).
 Capture records at `Client.send`, above the transport, so a call is recorded the same

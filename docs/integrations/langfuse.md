@@ -122,7 +122,12 @@ Each `export_capsule` call sends one request. It retries, queues and writes noth
 
 An unusable capsule, endpoint or header, or a request over 10,000 spans or 4 MiB, raises
 `OtlpExportError` before anything is sent. The timeout (`timeout_s`, 10 s by default) applies to
-each network step, not to the whole call.
+each network step, not to the whole call; reading the reply body is also limited to about that long
+after its headers arrive. A receiver that sends the headers themselves very slowly can still hold a
+call open longer.
+
+A header value with leading or trailing spaces or tabs is refused, so strip a key you read from a
+file.
 
 ## Read an exported score file
 

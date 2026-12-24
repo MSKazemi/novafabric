@@ -46,7 +46,7 @@ func TestSegmentHeader_UnsupportedVersion(t *testing.T) {
 }
 
 // TestSegment_NoTmpAfterCommit verifies that after a successful commit the
-// .jsonl.tmp file no longer exists and the committed .jsonl file does.
+// staged file no longer exists and the committed .jsonl file does.
 func TestSegment_NoTmpAfterCommit(t *testing.T) {
 	dir := t.TempDir()
 	sw, err := newSegmentWriter(dir, 1)
@@ -55,7 +55,7 @@ func TestSegment_NoTmpAfterCommit(t *testing.T) {
 	require.NoError(t, sw.writeEvent([]byte(`{"hello":"world"}`)))
 	require.NoError(t, sw.commit())
 
-	tmpPath := filepath.Join(dir, "00000000000000000001.jsonl.tmp")
+	tmpPath := sw.tmpPath
 	dstPath := filepath.Join(dir, "00000000000000000001.jsonl")
 
 	_, errTmp := os.Stat(tmpPath)
@@ -74,7 +74,7 @@ func TestSegment_AbortRemovesTmp(t *testing.T) {
 	require.NoError(t, sw.writeEvent([]byte(`{"x":1}`)))
 	sw.abort()
 
-	tmpPath := filepath.Join(dir, "00000000000000000002.jsonl.tmp")
+	tmpPath := sw.tmpPath
 	_, errTmp := os.Stat(tmpPath)
 	assert.True(t, os.IsNotExist(errTmp), ".tmp file must not exist after abort")
 }

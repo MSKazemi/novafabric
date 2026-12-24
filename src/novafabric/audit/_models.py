@@ -22,6 +22,7 @@ class AuditEventType(str, enum.Enum):
     PROMOTE_PROPOSE = "promote.propose"
     PROMOTE_APPROVE = "promote.approve"
     PROMOTE_APPROVE_REVERTED = "promote.approve_reverted"  # approval whose promotion was refused
+    PROMOTE_REFUSED = "promote.refused"  # the eval or significance gate refused after the policy
     RETENTION_ACTION = "retention.action"
     ALERT_DELIVERY = "alert.delivery"  # ADR-0192: one entry per attempted alert delivery
     ROLE_ASSIGN = "role.assign"  # ADR-0246 slice 1: privileged mutations join the chained log

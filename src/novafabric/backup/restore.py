@@ -33,6 +33,10 @@
    whose audit hash chain verifies may destroy a key, each record's erasure
    receipt must name the shredded item, and an active legal hold stops every
    destruction (the step then fails: the hold wins, D4 is reported unmet).
+   A completed erasure logged without a key fingerprint, or recorded only in the
+   erasure queue, is then applied again where the records prove which key it
+   destroyed; otherwise the restore fails and names it
+   (:func:`_check_recorded_erasures`).
 6. **Verification chain** — the doctor storage check and, when a Merkle log
    exists under the home, ``seal log verify`` — run programmatically. The
    restore is complete ONLY when verification passes (ADR-0181 D6).
@@ -53,6 +57,7 @@ every surfaced error.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -112,13 +117,16 @@ from novafabric.retention.holds import (
     UNRESOLVED_LINK_REASON,
     WORM_DB_FILENAME,
     HoldStoreError,
+    RegistryStateUnreadableError,
     capsule_base_holds_roots,
     carry_holds,
+    entry_present,
     link_does_not_resolve,
     read_holds_to_carry,
     unread_holds_line,
 )
 from novafabric.retention.models import PURGE_RESIDUE_REASON
+from novafabric.retention.worm_state import WormStateUnavailableError, read_worm_locks
 
 #: Where displaced pre-existing data goes under the home when ``force`` is used.
 _PRE_RESTORE_PREFIX = ".pre-restore-"
@@ -131,6 +139,8 @@ _DB_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal", ".wal")
 _RETENTION_EVENT = "retention.action"
 #: ``nova pii erase``, ``POST /api/compliance/pii/erase`` and the erasure queue.
 _ERASURE_EVENT = "erasure.request"
+#: The per-subject key store, under the home.
+DEK_DB = "dek.db"
 _FINGERPRINT_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 #: The directories every capsule must have, even when empty: ``nova validate``
@@ -224,8 +234,9 @@ def restore_backup(
     Raises:
         RestoreError: verification of the set failed, the profile is not
             restorable in this slice, the home is non-empty without *force*,
-            or a member path is unsafe. In all these cases the target home
-            has not been modified.
+            a WORM lock beside a store link that *force* replaces would no
+            longer be read, or a member path is unsafe. In all these cases the
+            target home has not been modified.
     """
     home = home.expanduser()
     try:
@@ -503,6 +514,17 @@ def restore_backup(
             held_before=held_before,
         )
     )
+    erasure_check = _check_recorded_erasures(
+        home,
+        decision_logs,
+        set_taken_at=(
+            manifest.created_at if any(m.path == DEK_DB for m in restorable) else None
+        ),
+        capsule_dir=capsule_dir,
+        held_before=held_before,
+    )
+    if erasure_check is not None:
+        steps.append(erasure_check)
 
     # --- 6. ratchet epoch-regression handling (ADR-0216 D5) -----------------
     steps.append(_ratchet_advance(home))
@@ -780,6 +802,64 @@ def _reached_through(store: Path, entries: list[Path]) -> bool:
     return any(path.is_relative_to(t) for path in readings(store) for t in targets)
 
 
+def _worm_dbs_in(root: Path) -> list[Path]:
+    """Every ``<root>/<registry>/worm.db`` entry, a dangling link included.
+
+    Not ``Path.glob``: it leaves out a dangling link, which is a file that cannot
+    be read. What cannot be examined is left out, see the caller.
+    """
+    try:
+        entries = [root / name / WORM_DB_FILENAME for name in sorted(os.listdir(root))]
+    except OSError:
+        return []
+    found = []
+    for path in entries:
+        with contextlib.suppress(RegistryStateUnreadableError):
+            if entry_present(path):
+                found.append(path)
+    return found
+
+
+def _reject_lost_worm_locks(old_roots: list[Path], canonical: Path) -> None:
+    """Refuse, before anything changes, to put a WORM lock out of every reader's sight.
+
+    *old_roots* are the registry locations nothing reads once the store link is
+    replaced. A lock there may be left behind only when it has expired, or when
+    the ``worm.db`` of the **same** registry under *canonical* locks the capsule at
+    least as long: a crypto-shred sweep reads its own registry's file only.
+
+    A location that cannot be looked into (storage not mounted) does not refuse:
+    the stand-in hold that :func:`_carry_holds_from_replaced_store` places keeps
+    deletion refused, and a restore must work when that storage is lost.
+    """
+    now = datetime.now(tz=timezone.utc)
+    problems: list[str] = []
+    for root in old_roots:
+        for old in _worm_dbs_in(root):
+            kept = canonical / old.parent.name / WORM_DB_FILENAME
+            try:
+                locks = read_worm_locks([], required=[old])
+                binding = {run: until for run, until in locks.items() if until > now}
+                covered = read_worm_locks([kept]) if binding else {}
+            except WormStateUnavailableError as exc:
+                problems.append(f"{exc.path} cannot be read ({exc.reason})")
+                continue
+            lost = sorted(r for r, until in binding.items() if covered.get(r, now) < until)
+            if lost:
+                problems.append(
+                    f"{old} locks {len(lost)} capsule(s) ({bounded_names(lost)}) that "
+                    f"{kept} does not lock as long"
+                )
+    if problems:
+        raise RestoreError(
+            "this restore replaces the link to a capsule store, and the WORM locks beside "
+            f"that store would no longer be read: {'; '.join(problems)}. Add the locks to "
+            f"{canonical}/<registry>/{WORM_DB_FILENAME}, or repair a file that cannot be "
+            "read, then restore again (docs/ops/backup-restore.md, 'WORM locks beside a "
+            "linked capsule store'). Nothing was changed."
+        )
+
+
 def _carry_holds_from_replaced_store(
     home: Path,
     capsule_dir: Optional[Path],
@@ -793,7 +873,8 @@ def _carry_holds_from_replaced_store(
     nothing points at them afterwards, so their active lines go into
     ``<home>/registries`` first. A location that cannot be read becomes a hold of
     its own, in every registry the restored home has: in doubt, a hold stays in
-    force.
+    force. WORM locks there are not copied: one still in force refuses the restore
+    (:func:`_reject_lost_worm_locks`).
     """
     replaced = [home / name for name in moving]
     canonical = home / REGISTRIES_DIR
@@ -807,6 +888,7 @@ def _carry_holds_from_replaced_store(
     old_roots = list(by_real_path.values())
     if not old_roots:
         return _CarriedHolds({})
+    _reject_lost_worm_locks(old_roots, canonical)
     try:
         found = read_holds_to_carry(old_roots)
         lines = {registry: list(kept) for registry, kept in found.lines.items()}
@@ -833,8 +915,8 @@ def _carry_holds_from_replaced_store(
                 )
             detail += (
                 f"; legal holds could not be read at {', '.join(found.unread)}: hold "
-                f"{hold_id} keeps deletion refused — check them, then run "
-                f"`nova hold release {hold_id}`"
+                f"{hold_id} keeps deletion refused — check the holds and WORM locks "
+                f"there, then run `nova hold release {hold_id}`"
             )
         carry_holds(canonical, lines)
     except (OSError, HoldStoreError, SealedCapsuleError) as exc:
@@ -846,13 +928,12 @@ def _carry_holds_from_replaced_store(
     left = [
         str(path)
         for root in old_roots
-        for name in (WORM_DB_FILENAME, RETENTION_POLICY_FILENAME)
         # A root that cannot be listed yields nothing here; the hold above covers it.
-        for path in sorted(root.glob(f"*/{name}"))
+        for path in sorted(root.glob(f"*/{RETENTION_POLICY_FILENAME}"))
     ]
     if left:
         detail += (
-            "; WARNING: WORM locks and retention policies beside the replaced store are "
+            "; WARNING: retention policies beside the replaced store are "
             f"no longer read ({bounded_names(left)}): move them into {REGISTRIES_DIR}/"
         )
     return _CarriedHolds(lines, detail)
@@ -1239,8 +1320,8 @@ def _replay_crypto_shreds(
       subject. Any restored DEK row whose key has a logged fingerprint is destroyed
       again, under the same chain and hold rules. A completed entry without a
       fingerprint (logged before fingerprints were recorded, or a repeat of an
-      earlier erasure) cannot be matched to a key: it is counted in the detail and
-      does not fail the step.
+      earlier erasure) cannot be matched to a key here: it is counted in the detail
+      and judged by :func:`_check_recorded_erasures`, the next step.
     * **Legal holds win** (ADR-0031, ADR-0134 D4, as in ``DEKStore.erase_subject``).
       With any active hold — in the deployment's hold store or in the restored
       home's ``registries/`` — no resurrected DEK is destroyed, and the step
@@ -1429,6 +1510,223 @@ def _replay_crypto_shreds(
             ),
         )
     return RestoreStepResult(name=name, ok=True, detail=detail)
+
+
+@dataclass(frozen=True)
+class _QueueErasure:
+    """One COMPLETED row of the erasure queue."""
+
+    request_id: str
+    subject_id: str
+    erased_at: str
+    #: The receipt's hash, or None when the stored receipt does not match it.
+    receipt_sha256: Optional[str]
+    #: The receipt of the erasure that destroyed the key, when this one was a repeat.
+    prior_sha256: Optional[str]
+
+
+def _check_recorded_erasures(
+    home: Path,
+    decision_logs: list[Path],
+    *,
+    set_taken_at: Optional[str],
+    capsule_dir: Optional[Path] = None,
+    held_before: Sequence[str] = (),
+) -> Optional[RestoreStepResult]:
+    """Judge the completed erasures that the fingerprint replay could not.
+
+    Two kinds: an ``erasure.request`` log entry without a key fingerprint, and a
+    COMPLETED row of the erasure queue whose log entry was never written.
+
+    A key is destroyed only when a chain-verified log entry carries the hash of a
+    queue receipt, that receipt names the subject, and the key was made before
+    the erasure; a key made later is a new one. Holds win, as in
+    :func:`_replay_crypto_shreds`. Everything else that may have come back fails
+    the step and is named, never guessed at: the queue is not hash-chained, so a
+    row alone destroys nothing.
+
+    A log entry that no receipt explains counts only when the restored key store
+    comes from the set (*set_taken_at*, else None) and the erasure is not older
+    than the set. Returns None when there is nothing to judge. No subject id is
+    ever put in the detail.
+    """
+    name = "erasure-record-check"
+    dek_db = home / DEK_DB
+    if not dek_db.exists():
+        return None
+    entries: dict[str, dict[str, object]] = {}
+    for log_path in decision_logs:
+        # A log that does not verify proves nothing; the replay step fails on it.
+        if log_path.is_file() and not _audit_chain_errors(log_path):
+            entries.update(_completed_erasure_entries(log_path))
+    try:
+        rows = _queue_erasures(home)
+        if not entries and not rows:
+            return None
+        keys = _dek_creation_times(dek_db)
+    except (sqlite3.Error, OSError) as exc:
+        return RestoreStepResult(
+            name=name,
+            ok=False,
+            detail=(
+                f"the erasure queue or the DEK store cannot be read ({type(exc).__name__}), "
+                "so keys erased since the set was taken cannot be told apart — restore failed"
+            ),
+        )
+
+    by_receipt = {row.receipt_sha256: row for row in rows if row.receipt_sha256}
+    proven: set[str] = set()
+    unexplained: list[tuple[str, str]] = []
+    for entry in entries.values():
+        details = entry["details"]
+        assert isinstance(details, dict)  # _completed_erasure_entries keeps only these
+        row = _erasure_behind(details.get("receipt_sha256"), by_receipt)
+        if row is not None:
+            proven.add(row.request_id)
+        elif not _FINGERPRINT_RE.match(str(details.get("dek_fingerprint"))):
+            stamp = str(entry.get("timestamp"))
+            if set_taken_at is not None and _not_before(stamp, set_taken_at):
+                unexplained.append((str(entry.get("resource_id")), stamp))
+
+    destroyed = 0
+    held: list[str] = []
+    held_subjects: set[str] = set()
+    errors: list[str] = []
+    returned: list[str] = []
+    hold_ids: list[str] = []
+    for row in sorted(rows, key=lambda r: r.request_id not in proven):
+        created = keys.get(row.subject_id)
+        if created is None or not _not_before(row.erased_at, created):
+            continue  # no key, or one made after the erasure
+        if row.subject_id in held_subjects:
+            continue  # a repeat of the request the hold already stopped
+        if row.request_id not in proven or _not_before(created, row.erased_at):
+            returned.append(row.request_id)
+            continue
+        hold_ids = _holds_binding_replay(home, capsule_dir, held_before)
+        if hold_ids:
+            held.append(row.request_id)
+            held_subjects.add(row.subject_id)
+            continue
+        error = _try_force_shred(dek_db, row.subject_id)
+        if error is not None:
+            errors.append(f"{row.request_id}: {error}")
+            continue
+        del keys[row.subject_id]
+        destroyed += 1
+    unmatched = [
+        f"{resource} at {stamp}"
+        for resource, stamp in unexplained
+        if any(_not_before(stamp, created) for created in keys.values())
+    ]
+
+    detail = (
+        f"{len(rows)} completed request(s) in the erasure queue: {destroyed} erased "
+        "DEK(s) in the restored store destroyed again"
+    )
+    problems: list[str] = []
+    if held:
+        problems.append(
+            f"the DEK(s) of erasure request(s) {', '.join(held)} exist again and were left "
+            f"in place: legal hold(s) {', '.join(hold_ids)} active, and a hold forbids "
+            "destroying keys. Release the hold and restore again"
+        )
+    if errors:
+        problems.append(f"erased DEK(s) could not be destroyed again ({'; '.join(errors)})")
+    if returned:
+        problems.append(
+            f"the DEK(s) of erasure request(s) {bounded_names(returned)} exist again, and no "
+            "verified audit entry proves which key was erased. `nova pii erasure-queue list` "
+            "shows the requests: run `nova pii erase` again for those subjects"
+        )
+    if unmatched:
+        problems.append(
+            f"{len(unmatched)} erasure(s) completed after the set was taken name no key "
+            f"({bounded_names(unmatched)}), and the restored DEK store holds keys older than "
+            "they are, so an erased key may be back. Find the subjects in your erasure "
+            "receipts and run `nova pii erase` again for them"
+        )
+    if problems:
+        detail += "; " + "; ".join(problems) + " — restore failed"
+    return RestoreStepResult(name=name, ok=not problems, detail=detail)
+
+
+def _completed_erasure_entries(log_path: Path) -> dict[str, dict[str, object]]:
+    """COMPLETED ``erasure.request`` entries, keyed so that one seen in two logs is one."""
+    found: dict[str, dict[str, object]] = {}
+    for entry in _iter_log_entries(log_path):
+        if entry is None or entry.get("event_type") != _ERASURE_EVENT:
+            continue
+        details = entry.get("details")
+        if isinstance(details, dict) and details.get("state") == "COMPLETED":
+            identity = [entry.get("timestamp"), entry.get("resource_id"), details]
+            found[json.dumps(identity, sort_keys=True, default=str)] = entry
+    return found
+
+
+def _queue_erasures(home: Path) -> list[_QueueErasure]:
+    """COMPLETED rows of the erasure queues of the restored home and this deployment.
+
+    Raises ``sqlite3.Error`` when an existing queue cannot be read.
+    """
+    from novafabric._paths import nova_home  # noqa: PLC0415
+    from novafabric.pii.erasure_queue import receipt_sha256_of  # noqa: PLC0415
+
+    found: dict[str, _QueueErasure] = {}
+    queues = [(root / ERASURE_QUEUE_DB).resolve() for root in (home, nova_home())]
+    for db in dict.fromkeys(queues):
+        if not db.exists():
+            continue
+        rows = read_database(
+            db,
+            lambda conn: conn.execute(
+                "SELECT request_id, subject_id, requested_at, receipt_json, receipt_sha256 "
+                "FROM erasure_requests WHERE state = 'COMPLETED'"
+            ).fetchall(),
+        )
+        for request_id, subject_id, requested_at, receipt_json, receipt_sha256 in rows:
+            try:
+                receipt = json.loads(receipt_json or "null")
+            except (ValueError, TypeError):
+                receipt = None
+            if not isinstance(receipt, dict) or receipt_sha256_of(receipt) != receipt_sha256:
+                receipt, receipt_sha256 = {}, None
+            elif "prior_receipt_sha256" not in receipt and receipt.get("subject_id") != subject_id:
+                receipt_sha256 = None  # the row is not about its receipt's subject
+            found[str(request_id)] = _QueueErasure(
+                request_id=str(request_id),
+                subject_id=str(subject_id),
+                # Before the erasure: a key made meanwhile must not look older than it.
+                erased_at=str(receipt.get("erased_at") or requested_at),
+                receipt_sha256=receipt_sha256,
+                prior_sha256=receipt.get("prior_receipt_sha256"),
+            )
+    return list(found.values())
+
+
+def _erasure_behind(
+    receipt_sha256: object, by_receipt: dict[str, _QueueErasure]
+) -> Optional[_QueueErasure]:
+    """The queue row that destroyed the key, following repeats back by receipt hash."""
+    seen: set[object] = set()
+    while isinstance(receipt_sha256, str) and receipt_sha256 not in seen:
+        seen.add(receipt_sha256)
+        row = by_receipt.get(receipt_sha256)
+        if row is None or row.prior_sha256 is None:
+            return row
+        receipt_sha256 = row.prior_sha256
+    return None
+
+
+def _dek_creation_times(dek_db: Path) -> dict[str, str]:
+    """``subject_id -> created_at`` of every key in the store."""
+    rows = read_database(
+        dek_db,
+        lambda conn: conn.execute(
+            "SELECT subject_id, created_at FROM data_subject_deks"
+        ).fetchall(),
+    )
+    return {str(subject): str(created) for subject, created in rows}
 
 
 def _resolve_object_store_adapter(

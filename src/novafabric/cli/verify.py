@@ -19,6 +19,7 @@ from novafabric import _paths as _nf_paths
 from novafabric._oneline import PATH_LIMIT, one_line, visible
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_local_path
 
 console = Console()
 err_console = Console(stderr=True)
@@ -327,6 +328,7 @@ def verify_cmd(
       # ... and pin the key every attestation must be signed with
       nova verify --public-key signer.pub.pem path/to/evidence-bundle.zip
     """
+    require_local_path(home, "--home")
     export_manifest = capsule_dir.is_file() and _is_export_manifest(capsule_dir)
     # NOVAFABRIC_SEAL_CONFIG configures the host; only the flag asks something of a bundle.
     # Compared by name: typer vendors its own click, whose ParameterSource is not click's.

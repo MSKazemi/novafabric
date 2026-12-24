@@ -99,6 +99,7 @@ from novafabric.capture.file_effects import (
     scope_rule,
 )
 from novafabric.capture.hooks._stream_fragments import MAX_FRAGMENTS
+from novafabric.mcp.exchanges import is_exchange_leg
 from novafabric.pii.envelope import TOKEN_RE
 from novafabric.replay._contract import (
     MODEL_SURFACES,
@@ -1208,7 +1209,10 @@ def tool_sequence_check(
 def not_interceptable_tool_count(tool_calls: list[dict[str, Any]]) -> int:
     """Recorded tool calls on a surface replay does not intercept: at replay they
     re-run live, unobserved. A proxy duplicate of a hook record is not counted."""
-    return sum(1 for r in tool_calls if not is_interceptable_tool_call(r))
+    return sum(
+        1 for r in tool_calls
+        if not (is_interceptable_tool_call(r) or is_exchange_leg(r))
+    )
 
 
 # ── verdict ──────────────────────────────────────────────────────────────────

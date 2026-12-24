@@ -26,6 +26,7 @@ from novafabric.cost.pricing_catalog import (
     MergedCatalog,
     PricingCatalogError,
     builtin_entries,
+    charge_gaps,
     cost_for_model_call_record,
     load_catalog_file,
     load_merged_catalog,
@@ -675,3 +676,71 @@ class TestInterceptorIntegration:
         )
         cost = CostInterceptor._estimate_cost("m", 1000, 1000, cached_tokens=1000)
         assert cost == pytest.approx(1.0 + 2.0 + 0.1)
+
+
+class TestPerImagePriceAndImageTokens:
+    """A capsule records image tokens; a per-image price must not multiply them."""
+
+    @staticmethod
+    def _cost(tmp_path: Path, pricing: dict[str, Any], usage: dict[str, int]) -> Any:
+        _write_user_catalog(tmp_path, _catalog([{"model_id": "vision", "pricing": pricing}]))
+        catalog = load_merged_catalog()
+        record = {
+            "gen_ai.system": "openai",
+            "gen_ai.request.model": "vision",
+            "nova.usage": usage,
+        }
+        resolved = resolve_entry(catalog, "vision")
+        assert resolved is not None
+        return cost_for_model_call_record(record, catalog), charge_gaps(record, resolved.entry)
+
+    def test_image_tokens_are_not_charged_as_images(self, tmp_path: Path) -> None:
+        cost, gaps = self._cost(
+            tmp_path,
+            {
+                "input": {"amount": 0.001, "unit": "per_1k"},
+                "image": {"amount": 0.04, "unit": "per_image"},
+            },
+            {"input_tokens": 1000, "total_tokens": 1000, "image_input_tokens": 765},
+        )
+        assert cost["amount"] == pytest.approx(0.001)  # was 30.601
+        assert gaps == ([], [])  # OpenAI counts them inside the priced input
+
+    def test_image_tokens_without_a_token_rate_are_named(self, tmp_path: Path) -> None:
+        cost, gaps = self._cost(
+            tmp_path,
+            {
+                "input": {"amount": 0.001, "unit": "per_1k"},
+                "image": {"amount": 0.04, "unit": "per_image"},
+            },
+            {"input_tokens": 1000, "output_tokens": 500, "image_output_tokens": 500},
+        )
+        assert cost["amount"] == pytest.approx(0.001)
+        assert gaps == (["image_output_tokens", "output_tokens"], [])
+
+    def test_only_a_per_image_price_leaves_the_call_unpriced(self, tmp_path: Path) -> None:
+        cost, _ = self._cost(
+            tmp_path,
+            {"image": {"amount": 0.04, "unit": "per_image"}},
+            {"image_input_tokens": 765},
+        )
+        assert cost is None
+
+    def test_input_and_output_without_a_rate_do_not_make_the_call_free(
+        self, tmp_path: Path
+    ) -> None:
+        cost, gaps = self._cost(
+            tmp_path,
+            {"image": {"amount": 0.04, "unit": "per_image"}},
+            {"input_tokens": 1000, "output_tokens": 500, "image_input_tokens": 765},
+        )
+        assert cost is None  # was 0.0, "estimated"
+        assert gaps == (["image_input_tokens", "input_tokens", "output_tokens"], [])
+
+    def test_a_per_token_image_price_still_applies(self, tmp_path: Path) -> None:
+        cost, _ = self._cost(
+            tmp_path,
+            {"image": {"amount": 0.01, "unit": "per_1k"}},
+            {"image_input_tokens": 2000},
+        )
+        assert cost["amount"] == pytest.approx(0.02)

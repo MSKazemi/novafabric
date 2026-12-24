@@ -29,7 +29,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | **rejected** | Considered and declined; kept as provenance. |
 
 
-**348 decisions recorded** — **318** accepted · **27** proposed · **3** superseded.
+**369 decisions recorded** — **325** accepted · **41** proposed · **3** superseded.
 
 | ADR | Title | Status | Date |
 |---|---|---|---|
@@ -365,7 +365,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0354` | One state root for seal state, with a reporting fallback and an explicit migration | accepted | 2026-12-23 |
 | `ADR-0355` | Ledger attachment after seal | accepted | 2026-12-23 |
 | `ADR-0356` | Removed seal reads as tampering | accepted | 2026-12-23 |
-| `ADR-0357` | Ledger anchor key rotation | proposed | — |
+| `ADR-0357` | Ledger anchor key rotation | accepted | 2026-12-23 |
 | `ADR-0358` | Server capsule storage seam | proposed | — |
 | `ADR-0359` | Topology viewer read only credential | proposed | — |
 | `ADR-0360` | Outbound otlp export to langfuse | accepted | 2026-12-22 |
@@ -376,8 +376,29 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0365` | No second organization without acknowledgement | proposed | — |
 | `ADR-0366` | A failed knowledge-graph worker pauses the graph and retries | proposed | 2026-12-22 |
 | `ADR-0367` | Count hermetic replay's blocked connections from outside the process | accepted | 2026-12-23 |
-| `ADR-0368` | Carry post-seal derived files in an Evidence Bundle, outside the sealed capsule | proposed | 2026-12-23 |
+| `ADR-0368` | Carry post-seal derived files in an Evidence Bundle, outside the sealed capsule | accepted | 2026-12-23 |
 | `ADR-0369` | An unfinished capsule is private, and an explicit command redacts a killed run's streams | accepted | 2026-12-23 |
 | `ADR-0370` | An enabled server replay of a mocked run is sandboxed, or refused | accepted | 2026-12-23 |
 | `ADR-0371` | Version identity and capability compatibility contract of the dashboard API | accepted | 2026-12-23 |
-| `ADR-0372` | Ledger key rotation: one command, and the current key is enforced | proposed | 2026-12-23 |
+| `ADR-0372` | Ledger key rotation: one command, and the current key is enforced | accepted | 2026-12-23 |
+| `ADR-0373` | Gateway route evidence and identity | accepted | 2026-12-23 |
+| `ADR-0374` | OTLP ingest: optional properties in the model-call and tool-call schemas | accepted | 2026-12-23 |
+| `ADR-0375` | Delegation-token import from RFC 8693 `act` JWTs | proposed | 2026-12-23 |
+| `ADR-0376` | MLflow link, run lookup and trace export: nothing leaves unless a server is named | proposed | 2026-12-23 |
+| `ADR-0377` | Signed incident handover | proposed | 2026-12-23 |
+| `ADR-0378` | Read-only MCP tool `verify_bundle` | proposed | 2026-12-23 |
+| `ADR-0379` | Coverage report and experiment item counts: no claim of completeness | proposed | 2026-12-23 |
+| `ADR-0380` | Pinning a signer by key id | proposed | 2026-12-23 |
+| `ADR-0381` | A ledger write follows no link | proposed | 2026-12-23 |
+| `ADR-0382` | How a broken, unread or unreported response is recorded | proposed | 2026-12-23 |
+| `ADR-0383` | Import a Temporal event history into a Run Capsule | proposed | 2026-12-23 |
+| `ADR-0384` | Report-only CI evidence gate | proposed | 2026-12-23 |
+| `ADR-0385` | Keep source trace ids and a keyed request digest, and report repeats | proposed | 2026-12-23 |
+| `ADR-0386` | Signed audit sample index over Evidence Bundles | proposed | 2026-12-23 |
+| `ADR-0387` | Airflow detached correlation receipts | proposed | 2026-12-23 |
+| `ADR-0388` | Ray Train and Ray Serve receipts | proposed | 2026-12-23 |
+| `ADR-0389` | LangGraph wrapper is a Runnable; interrupted runs are partial | proposed | 2026-12-23 |
+| `ADR-0390` | Record stream limit for CLI readers | proposed | 2026-12-23 |
+| `ADR-0391` | Report and export commands refuse an empty or damaged capsule | proposed | 2026-12-23 |
+| `ADR-0392` | An offline proof card is a pointer to verification, not evidence | accepted | 2026-12-23 |
+| `ADR-0393` | A receipt binds the scores of an MLflow trace to a capsule digest | accepted | 2026-12-23 |

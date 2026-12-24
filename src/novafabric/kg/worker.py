@@ -1,13 +1,14 @@
 """The knowledge-graph worker process: ``python -P -m novafabric.kg.worker``.
 
 One request per process. It opens the store once, runs one operation, closes the
-connection and then the database, and only then answers, so a crash while closing
-is never reported as success. Kuzu is a native library; running it here means a
-segmentation fault ends this process and not ``nova serve``.
+connection and then the database, and only then answers. Kuzu is a native library;
+running it here means a segmentation fault ends this process and not ``nova serve``.
 
 Protocol (JSON lines). The parent writes one request to stdin and keeps it open;
 closing it asks a long ingest to stop between capsules. The child writes ``log``,
-``progress`` and ``closing`` messages, then one ``result`` or ``error``.
+``progress`` and ``closing`` messages, then one ``result`` or ``error``. ``closing``
+holds the ``value`` of a finished write whose commits outlive a crash from there on;
+the parent uses it only after a new worker has read the store.
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ from novafabric.kg.capsule_ingest import capsule_event_files, ingest_capsule_dir
 from novafabric.kg.pipeline import KGIngestionPipeline
 from novafabric.kg.spkg.graph_store import SpkgGraphStore
 from novafabric.kg.store import LOCKED_MESSAGE, KGStore
+from novafabric.lineage._kuzu_erase import KuzuLineageEraser
 from novafabric.trust.novaseal.capsule_verify import seal_status_of
 
 #: How long a worker whose parent closed stdin may take to finish before it exits
@@ -35,6 +37,11 @@ _ORPHAN_GRACE_S = 30.0
 
 #: Operations that write nothing: the store is opened read-only for them.
 _READ_OPS = frozenset({"status", "audit", "topology", "agent_edges"})
+
+#: Writes that stand if closing the store then crashes: Kuzu syncs its log at every
+#: commit and replays it on the next open, and running one again changes nothing.
+#: Not ``forget_run``: an erasure is reported done only after a clean close.
+_KEPT_IF_CLOSE_CRASHES = frozenset({"init", "ingest", "ingest_capsule"})
 
 
 def _ingest_dir(pipeline: KGIngestionPipeline, target: Path) -> dict[str, Any]:
@@ -180,14 +187,23 @@ def run_graph_query(store: SpkgGraphStore, op: str, args: dict[str, Any]) -> Any
     return walk(args["node_id"], args["max_depth"])
 
 
+#: The one operation on a lineage file, which is not a knowledge-graph store.
+_FORGET_LINEAGE_OP = "forget_lineage_runs"
+
+
+def _open(op: str, path: str) -> Any:
+    """The store that *op* works on."""
+    if op == _FORGET_LINEAGE_OP:
+        return KuzuLineageEraser(path)
+    if op in _GRAPH_QUERY_OPS:
+        return SpkgGraphStore(path)
+    return KGStore(path, read_only=op in _READ_OPS)
+
+
 def _serve(request: dict[str, Any], channel: _Channel, stop: threading.Event) -> None:
     query = request["op"] in _GRAPH_QUERY_OPS
     try:
-        store: Any = (
-            SpkgGraphStore(request["path"])
-            if query
-            else KGStore(request["path"], read_only=request["op"] in _READ_OPS)
-        )
+        store = _open(request["op"], request["path"])
     except ImportError as exc:
         channel.send({"type": "error", "kind": "import", "message": str(exc)})
         return
@@ -195,10 +211,13 @@ def _serve(request: dict[str, Any], channel: _Channel, stop: threading.Event) ->
         kind = "busy" if LOCKED_MESSAGE in str(exc) else "open"
         channel.send({"type": "error", "kind": kind, "message": str(exc)})
         return
+    closing: dict[str, Any] = {"type": "closing"}
     try:
         try:
             value = (
-                run_graph_query(store, request["op"], request["args"])
+                store.forget_runs(request["args"]["run_ids"])
+                if request["op"] == _FORGET_LINEAGE_OP
+                else run_graph_query(store, request["op"], request["args"])
                 if query
                 else run_op(
                     store,
@@ -208,9 +227,11 @@ def _serve(request: dict[str, Any], channel: _Channel, stop: threading.Event) ->
                     should_stop=stop.is_set,
                 )
             )
+            if request["op"] in _KEPT_IF_CLOSE_CRASHES:
+                closing["value"] = value
         finally:
             # A crash from here on is the store's, not the last capsule's.
-            channel.send({"type": "closing"})
+            channel.send(closing)
             store.close()
     except Exception as exc:  # noqa: BLE001 — reported, never a silent exit
         channel.send({"type": "error", "kind": "op", "message": str(exc)})
@@ -229,7 +250,22 @@ def _watch_parent(stop: threading.Event) -> None:
     os._exit(1)
 
 
+def _keep_memory_out_of_core_dumps() -> None:
+    """Let a crash end this process at once, and leave no graph content in a core file.
+
+    Kuzu reserves 8 TiB of address space. Where core dumps are on, the kernel walks all
+    of it before the process ends: minutes, in which the parent takes a crashed worker
+    for a hanging one and drops a write that had finished. A core size limit of 0 is not
+    enough, because the kernel ignores it for a core handler behind a pipe.
+    """
+    try:
+        Path("/proc/self/coredump_filter").write_text("0", encoding="ascii")
+    except OSError:
+        pass  # not Linux, or no /proc: only the end of a crashed worker is slower
+
+
 def main() -> None:
+    _keep_memory_out_of_core_dumps()
     # Keep the protocol on its own descriptor: anything a library prints to
     # stdout goes to stderr instead of corrupting a reply.
     protocol = os.fdopen(os.dup(1), "w", encoding="utf-8")

@@ -36,6 +36,7 @@ from novafabric._lines import split_lines
 from novafabric.capsule.ulid_util import new_ulid
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_directory
 
 console = Console()
 
@@ -328,7 +329,7 @@ def lineage_cmd(
     spool_dir: Annotated[
         Path,
         typer.Option(
-            "--spool-dir", exists=True, file_okay=False, help="Capsule spool directory"
+            "--spool-dir", help="Capsule spool directory"
         ),
     ] = Path("."),
     edge_types: Annotated[
@@ -356,6 +357,7 @@ def lineage_cmd(
       nova run lineage 01HX... --edge-types delegated_to
       nova run lineage 01HX... --output json
     """
+    require_directory(spool_dir, "--spool-dir", must_exist=True)
     from novafabric.capsule.schema import EdgeType
 
     # Parse edge type filter

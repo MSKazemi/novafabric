@@ -39,6 +39,7 @@ from novafabric.metadata_store._keyset import (
     parse_store_cursor,
     seek_predicate,
     timestamp_key,
+    utc_if_naive,
     validate_typed_key,
 )
 from novafabric.metadata_store.interface import (
@@ -352,7 +353,8 @@ class PostgresMetadataStore(MetadataStore):
         ``COALESCE`` on ``started_at`` matters too: the column is ``NOT NULL`` so
         it can route to a partition, and callers may legitimately omit it. An
         explicit ``NULL`` previously failed with "no partition of relation found
-        for row" — a second defect that was hidden behind the first.
+        for row" — a second defect that was hidden behind the first. A
+        ``started_at`` without an offset is read as UTC.
 
         **Residual race, stated rather than papered over:** two concurrent
         registrations of the same run with *different* ``started_at`` can both
@@ -375,7 +377,7 @@ class PostgresMetadataStore(MetadataStore):
                 str(tenant_id),
                 fields.get("event_type"),
                 str(fields["global_run_id"]) if fields.get("global_run_id") else None,
-                fields.get("started_at"),
+                utc_if_naive(fields.get("started_at")),
                 fields.get("world_size"),
                 fields.get("expected_children"),
                 str(run_id),

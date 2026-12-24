@@ -10,7 +10,7 @@ var syncDirFn = SyncDir
 
 // SyncDir fsyncs a directory so a rename, link or unlink inside it survives power loss. A
 // file's own fsync makes its bytes durable, not the directory entry that names it: after a
-// crash a segment whose Write had returned could come back as <seq>.jsonl.tmp (review
+// crash a segment whose Write had returned could come back as its staged file (review
 // go-collector-ts-packages-16). A filesystem that cannot fsync a directory is not an error.
 func SyncDir(dir string) error {
 	d, err := os.Open(dir)

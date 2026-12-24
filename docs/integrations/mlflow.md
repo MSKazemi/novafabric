@@ -27,6 +27,7 @@ only; **not available** is not built. "Since" is the first release that has it.
 | [Import MLflow traces over OTLP](#importing-mlflow-traces-over-otlp) into a capsule | experimental | 0.59.0 | Never run |
 | [Run lookup](#checking-that-a-run-id-exists): does a run ID exist (`lookup_run`) | experimental | 0.124.0 | Stand-in client |
 | [Score provenance receipts](#score-provenance-receipts) (`score_receipt`) | experimental | 0.124.0 | Stand-in client |
+| [Regression alarm over saved receipts](#regression-alarm-over-saved-receipts) (`score_window`, `window_alarm`) | experimental | 0.125.0 | Not needed |
 | A `nova` command for MLflow, or an `mlflow` extra of the `novafabric` package | not available | — | — |
 
 NovaFabric sends no metrics, parameters, models or artifacts to MLflow and writes no feedback back.
@@ -393,6 +394,51 @@ print(check_score_receipt(receipt, tracking_uri="http://127.0.0.1:5000").state)
 - The receipt is unsigned and returned to you, not written anywhere. It does not show that the trace
   and the capsule describe the same execution.
 
+## Regression alarm over saved receipts
+
+**Status: experimental.** Python API only; there is no `nova` command for it.
+
+`score_window` reads [score receipts](#score-provenance-receipts) you saved, next to the local
+capsules they name, and `window_alarm` passes the result to the alarm behind `nova assure-alarm`.
+Neither contacts MLflow, needs `mlflow`, or writes anything. You run it; nothing is monitored or
+scheduled.
+
+```python
+from pathlib import Path
+
+from novafabric.interop.mlflow_outcomes import score_window, window_alarm
+from novafabric.interop.mlflow_scores import ScoreReceipt
+
+receipts = [ScoreReceipt.model_validate_json(p.read_text()) for p in Path("receipts").glob("*.json")]
+window = score_window(
+    ["capsules/run-1", "capsules/run-2"],  # every run that should have a score, oldest first
+    receipts,
+    name="correct",
+    scorer_version="v3",
+)
+print(window.expected, window.unknown, [(run.capsule, run.reason) for run in window.runs])
+print(window_alarm(window, baseline_outcomes=[1] * 50).verdict.value)
+```
+
+A run passes only if its capsule still has the receipt's digest, the newest receipt of every trace
+has the score, and every such score is `true` at your `scorer_version`. A `false` at that version
+fails the run. Anything else is **unknown**, with the first reason found: `capsule_unusable`,
+`no_receipt`, `capsule_changed`, `old_receipt` (older than `not_before`), `no_score`,
+`scorer_version_mismatch`, `scorer_error` or `not_boolean`.
+
+Unknown runs are left out of the outcomes. Observed failures can still fire the alarm, but with any
+unknown run the verdict is never `no-regression`, and with no outcome it is `inconclusive`.
+Feeding `window.outcomes` to `nova assure-alarm` yourself loses that protection.
+
+Limits:
+
+- A receipt is unsigned and its scores are `imported_unverified`; the alarm is no stronger.
+- MLflow is not asked again. Use `check_score_receipt` first if a score may have changed since.
+- `not_before` compares when the receipt was taken, not when the score was made.
+- Boolean scores only; no threshold is applied to numbers. The scorer identity, dataset, revision
+  and split in the receipts are not compared.
+- The population is the capsules you list. A run that left no capsule is not counted.
+
 ## Importing MLflow traces over OTLP
 
 **Status: experimental.** Not tested against a running MLflow. What follows comes from the
@@ -435,3 +481,7 @@ or the capsule of a run. By hand, for runs that `link_run` or `publish_run` tagg
 - **Run to capsule:** read the two `novafabric.capsule.*` tags from the run, find the capsule with
   that run id, and confirm it with `check_link` if you kept a link receipt. A tag alone proves
   nothing, because anyone who can write to the run can change it.
+
+For captures made by an Airflow task, the experimental
+[Airflow join](../../integrations/airflow/README.md#join-to-mlflow-runs) (first ships in 0.125.0)
+checks offline that saved receipts tie a task try, a capsule and an MLflow run together.

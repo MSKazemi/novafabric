@@ -163,6 +163,10 @@ jobs:
           cache-dependency-path: collector/go.sum
       - name: go test -race
         run: GOPATH=${{ env.GOPATH }} go test -race -count=1 -timeout 120s ./...
+      # The `integration` build tag hides these from the step above. They need no
+      # service (about 15 s): TestSlurmHarness skips itself without sbatch.
+      - name: go test -race (integration tag)
+        run: GOPATH=${{ env.GOPATH }} go test -race -tags integration -count=1 -timeout 120s ./tests/integration/...
       - name: Coverage check
         run: |
           GOPATH=${{ env.GOPATH }} go test -coverprofile=coverage.out ./pkg/... ./internal/...

@@ -467,7 +467,9 @@ registry schema change with no ROADMAP target).
   Batch size is capped by `bulk.max_items` (top-level `bulk:` block)
   (`NOVAFABRIC_SERVER_BULK_MAX_ITEMS`, default 100, ceiling 1000);
   oversized batches are a 422 before any work. `dry_run: true` returns the
-  identical report and deletes nothing.
+  identical report and deletes nothing. If an audit entry cannot be written, the
+  batch stops deleting and says so per item (`audit_append_failed`: deleted
+  without its entry; `audit_unavailable`: not deleted) and in `audit_errors`.
 - **A delete can be partial** (experimental). Both routes, and `nova serve`'s
   `DELETE /api/runs/{id}`, answer 200 with a `not_erased` list when a configured
   store may still hold the run's rows. See
@@ -483,7 +485,12 @@ registry schema change with no ROADMAP target).
   at its start or at an earlier delete, and that is gone (storage unmounted) refuses single and
   bulk deletes as `__corrupt__:<registry>` until it is back or the server is restarted. The memory
   is per process: a restart, or another worker process, knows only what it saw itself, so mount
-  the hold storage before you start the server. Unexpired WORM locks refuse with 409 `worm_hold`, and so does a
+  the hold storage before you start the server. A server whose working directory is gone
+  (deleted or replaced) still starts, but cannot locate `./.novafabric/registries` and refuses
+  every delete the same way until it is started in a directory that exists (works today). Unexpired WORM locks refuse with 409 `worm_hold`: a
+  lock on the capsule's directory name, on the `run_id` in its manifest, or on any run when the
+  manifest does not say which run it has (repair the manifest, then retry) or names a run other
+  than the directory (make the two agree on the run the capsule was captured as). So does a
   `worm.db` row carrying a legal hold (`LocalWormAdapter.lock`) after its retention date. A
   `retention-policy.yaml` that sets `deletion_mode: prohibited` in **any** registry (same
   locations as holds) refuses with 409 `deletion_prohibited` (bulk: per-item `held`), and one

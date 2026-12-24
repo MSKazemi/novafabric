@@ -1,6 +1,7 @@
 """A configured store that a local purge does not clear must be reported.
 
-No PostgreSQL, KuzuDB or JanusGraph is used here: the purge never opens one.
+No PostgreSQL or JanusGraph is used here, and the KuzuDB file is not a real one. What a
+purge does clear is in ``test_purge_external_stores.py``.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ _APPLY = ["retention", "apply", "-r", "prod", "--yes", "--json"]
 _STORE = "postgresql-metadata-store"
 _SETTINGS = (
     "NOVAFABRIC_METADATA_BACKEND",
+    "NOVAFABRIC_METADATA_TENANT_ID",
     "NOVAFABRIC_BACKEND",
     "NOVAFABRIC_SERVER_BACKEND",
     "NOVAFABRIC_POSTGRES_DSN",
@@ -153,13 +155,13 @@ def test_sqlite_settings_name_no_store(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("configured", [None, "elsewhere.kuzu"])
-def test_a_purge_beside_a_kuzu_lineage_file_is_reported_incomplete(
+def test_a_purge_beside_a_file_kuzu_cannot_open_is_reported_incomplete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, configured: str | None
 ) -> None:
     capsule = _setup(tmp_path, monkeypatch, _PURGE)
     graph = tmp_path / (configured or ".nova/kg/lineage.kuzu")
     graph.parent.mkdir(parents=True, exist_ok=True)
-    graph.write_bytes(b"not opened by the purge")
+    graph.write_bytes(b"not a KuzuDB file")
     if configured:
         monkeypatch.setenv("NOVA_KUZU_PATH", str(graph))
 
@@ -168,10 +170,12 @@ def test_a_purge_beside_a_kuzu_lineage_file_is_reported_incomplete(
     assert res.exit_code == 4, res.output
     assert not capsule.exists()
     assert json.loads(res.stdout)["not_erased"] == ["kuzudb-lineage"]
-    assert graph.read_bytes() == b"not opened by the purge"
+    assert graph.read_bytes() == b"not a KuzuDB file"
 
 
-@pytest.mark.parametrize("name", ["00000001.jsonl", "00000002.jsonl.tmp", "3.unreadable"])
+@pytest.mark.parametrize(
+    "name", ["00000001.jsonl", "00000002.jsonl.tmp", "2.7.ab.jsonl.staged", "3.unreadable"]
+)
 def test_spool_segments_on_disk_are_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:

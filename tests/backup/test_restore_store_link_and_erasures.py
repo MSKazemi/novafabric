@@ -122,14 +122,14 @@ def test_a_hold_beside_a_replaced_store_link_still_refuses_an_erasure(
     archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
     disk = _link_the_store(home, tmp_path)
     _ledger(disk / "registries", "hold-beside")
-    (disk / "registries" / "reg" / "worm.db").write_bytes(b"")
+    (disk / "registries" / "reg" / "retention-policy.yaml").write_text("registry: reg\n")
 
     result = restore_backup(archive, home=home, force=True)
 
     assert result.ok, [s for s in result.steps if not s.ok]
     assert not (home / "capsules").is_symlink()
     assert "1 legal hold record(s)" in _step(result, "prepare-home")
-    assert "worm.db" in _step(result, "prepare-home")
+    assert "retention-policy.yaml" in _step(result, "prepare-home")
     assert isinstance(_erase(home), ErasureHeldReceipt)
     # And it can be released, after which the erasure goes through.
     release_hold("hold-beside", actor="test")
@@ -347,7 +347,7 @@ def test_trees_on_the_same_storage_have_their_holds_copied_once(
     for tree in HOME_CAPSULE_TREES:
         disk = _link_the_store(home, tmp_path, tree)
     _ledger(disk / "registries", "hold-beside")
-    (disk / "registries" / "reg" / "worm.db").write_bytes(b"")
+    (disk / "registries" / "reg" / "retention-policy.yaml").write_text("registry: reg\n")
     alias = tmp_path / "alias"  # another spelling of the same place
     alias.symlink_to(disk)
 
@@ -355,7 +355,7 @@ def test_trees_on_the_same_storage_have_their_holds_copied_once(
 
     detail = _step(result, "prepare-home")
     assert "1 legal hold record(s)" in detail
-    assert detail.count("worm.db") == 1
+    assert detail.count("retention-policy.yaml") == 1
     ledger = home / "registries" / "reg" / "holds.jsonl"
     assert len(ledger.read_text().splitlines()) == 1
 

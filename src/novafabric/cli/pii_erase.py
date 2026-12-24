@@ -36,6 +36,7 @@ from novafabric import _paths as _nf_paths
 from novafabric._safe_path import in_store_tombstones
 from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_local_path
 from novafabric.cli.pii_erasure_queue import app as erasure_queue_app
 from novafabric.pii.dek import (
     ErasureDeferredReceipt,
@@ -175,6 +176,7 @@ def erase_cmd(
       nova pii erase user@example.com --retention-months 120 --output receipt.json
       NOVAFABRIC_HOME=/srv/nova nova pii erase user@example.com
     """
+    require_local_path(capsule_dir, "--capsule-dir")
     # Resolve capsule directory: flag > NOVAFABRIC_CAPSULE_DIR > <home>/capsules.
     nova_home = _nf_paths.nova_home()
     if capsule_dir is None:
@@ -357,6 +359,7 @@ def status_cmd(
       nova pii status 01HXAMPLECAPSULEID --json
       NOVA_PII_PEPPER=secret nova pii status 01HXAMPLECAPSULEID
     """
+    require_local_path(capsule_dir, "--capsule-dir")
     try:
         report = build_pii_status(capsule, capsule_dir=capsule_dir)
     except PIIStatusError as exc:

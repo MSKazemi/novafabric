@@ -40,6 +40,8 @@ import yaml
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
+    CapsuleFileTooLargeError,
+    CapsuleRequiredFileError,
     list_capsule,
     open_capsule_file,
     read_required_capsule_file,
@@ -658,8 +660,11 @@ class ISO42001Exporter:
         data_dir: Path,
         period_start: datetime,
         period_end: datetime,
+        max_manifest_bytes: int | None = None,
     ) -> None:
         self.data_dir = data_dir
+        #: A larger ``capsule.yaml`` is not read: its capsule is in :attr:`omitted`.
+        self.max_manifest_bytes = max_manifest_bytes
         self.period_start = period_start
         self.period_end = period_end
         #: Set by :meth:`export`: ``{"capsule_id", "reason"}`` per capsule left out
@@ -818,9 +823,17 @@ class ISO42001Exporter:
                 continue  # a scan never lists a linked entry
             # Absent: not a capsule. Present but unusable: CapsuleRequiredFileError,
             # so the audit-period package never silently omits a capsule.
-            capsule_text = read_required_capsule_member(
-                child / "capsule.yaml", operation="compliance export"
-            )
+            try:
+                capsule_text = read_required_capsule_member(
+                    child / "capsule.yaml",
+                    operation="compliance export",
+                    max_bytes=self.max_manifest_bytes,
+                )
+            except CapsuleRequiredFileError as exc:
+                if not isinstance(exc.__cause__, CapsuleFileTooLargeError):
+                    raise
+                omit(child, f"capsule.yaml is over {self.max_manifest_bytes:,} bytes")
+                continue
             if capsule_text is None:
                 # Another manifest or a seal says this is a capsule all the same.
                 if any(os.path.lexists(child / n) for n in (*MANIFEST_NAMES, SEALED_ENVELOPE)):

@@ -108,13 +108,29 @@ RECORD_TRUNCATED_EXT = "io.novafabric.record_truncated"
 TRUNCATED_TOOL_REASON = "the recording omitted a message over the size limit"
 
 
+#: ``error.type`` of an MCP ``tools/call`` answered with a ``resultType`` NovaFabric does
+#: not know. MCP 2026-07-28 (basic) lets an extension add values, and has a client treat
+#: one it does not recognise as invalid. The recorder cannot tell which case it is.
+MCP_UNKNOWN_RESULT_TYPE = "McpUnknownResultType"
+UNKNOWN_RESULT_TYPE_REASON = (
+    "the server answered with a resultType that is not known to NovaFabric"
+)
+
+
 def unservable_tool_record_reason(record: Any) -> str | None:
-    """Why *record* holds no content a replay could serve, if it was withheld or cut."""
+    """Why *record* holds no answer a replay could serve: it was withheld, cut or
+    of a ``resultType`` that is not known."""
     if is_withheld_tool_record(record):
         return WITHHELD_TOOL_REASON
     extensions = record.get("extensions") if isinstance(record, dict) else None
     if isinstance(extensions, dict) and extensions.get(RECORD_TRUNCATED_EXT):
         return TRUNCATED_TOOL_REASON
+    error = record.get("error") if isinstance(record, dict) else None
+    if (
+        isinstance(error, dict) and error.get("type") == MCP_UNKNOWN_RESULT_TYPE
+        and record.get("transport") == "mcp"
+    ):
+        return UNKNOWN_RESULT_TYPE_REASON
     return None
 
 

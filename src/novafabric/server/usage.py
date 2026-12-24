@@ -26,6 +26,9 @@ House rules honored here:
 - ``api_requests`` is never a per-request DB write: the bounded
   :class:`ApiRequestAccumulator` flushes at most once per interval
   (the ADR-0193 D4 deliberate-coarseness precedent);
+- ``usage_pruned_uploads`` keeps what a delete must reverse (no actor, only
+  months) for an upload that retention pruned, until its delete has left the
+  rollup window;
 - corrections and deletions are new rows with negative ``amount`` — never
   UPDATE/DELETE of ledger rows (append-only, ``events/model.py`` discipline).
 """
@@ -125,6 +128,18 @@ CREATE TABLE IF NOT EXISTS usage_pruned_totals (
     through      TEXT NOT NULL,
     updated_at   TEXT NOT NULL,
     PRIMARY KEY (workspace, metric)
+);
+
+CREATE TABLE IF NOT EXISTS usage_pruned_uploads (
+    metric         TEXT NOT NULL,
+    ref            TEXT NOT NULL,
+    amount         INTEGER NOT NULL,
+    workspace      TEXT NOT NULL,
+    org            TEXT NOT NULL,
+    attribution    TEXT NOT NULL,
+    period         TEXT NOT NULL,
+    deleted_period TEXT,
+    PRIMARY KEY (metric, ref)
 );
 """
 
@@ -236,6 +251,18 @@ def _months_before(period: str, months: int) -> str:
     year, month = (int(p) for p in period.split("-"))
     index = year * 12 + (month - 1) - months
     return f"{index // 12:04d}-{index % 12 + 1:02d}"
+
+
+def _booking_period(conn: sqlite3.Connection, now: datetime) -> str:
+    """The period a write at *now* is booked in: its month, or the first open one.
+
+    A finalized month is frozen, so a count added to it would be in no total. A
+    write gets there late when it waited for the lock across midnight, or came
+    from a server whose clock is behind. Call it with the write lock held.
+    """
+    period = period_for(now)
+    closed = conn.execute("SELECT MAX(period) FROM usage_rollups").fetchone()[0]
+    return period if closed is None or closed < period else _months_before(closed, -1)
 
 
 def dir_size_bytes(path: Path) -> int:
@@ -374,6 +401,11 @@ def _finalize_and_prune(
     survives retention. Counter rows of a carried period go with it (the
     carry now holds their totals; only reachable when ledger retention is
     configured longer than rollup retention).
+
+    Before the ledger row or the rollup of an upload is pruned, the upload is
+    kept in ``usage_pruned_uploads``: so that a later delete can reverse it,
+    and, once deleted (``deleted_period``), so that upload and delete leave the
+    window of :func:`all_time_totals` together.
     """
     # Finalize: counters from past periods, org denormalized from the most
     # recent ledger row of that (workspace, period) — 'default' as last resort
@@ -397,6 +429,20 @@ def _finalize_and_prune(
     ledger_cutoff = _months_before(current_period, ledger_retention_months)
     # Ledger/counter pruning consults the rollups (only *finalized* periods
     # are prunable), so the rollup prune must run LAST in this transaction.
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO usage_pruned_uploads
+            (metric, ref, amount, workspace, org, attribution, period, deleted_period)
+        SELECT metric, ref, amount, workspace, org, attribution, period,
+               (SELECT d.period FROM usage_ledger d
+                 WHERE d.metric = u.metric AND d.ref = u.ref || ?)
+          FROM usage_ledger u
+         WHERE period < ? AND period IN (SELECT DISTINCT period FROM usage_rollups)
+           AND metric IN (?, ?) AND ref IS NOT NULL AND amount > 0
+           AND attribution != 'reconciliation'
+        """,
+        (_DELETE_SUFFIX, max(ledger_cutoff, rollup_cutoff), METRIC_CAPSULES, METRIC_BYTES),
+    )
     conn.execute(
         "DELETE FROM usage_ledger WHERE period < ? AND period IN"
         " (SELECT DISTINCT period FROM usage_rollups)",
@@ -429,6 +475,8 @@ def _finalize_and_prune(
         (rollup_cutoff,),
     )
     conn.execute("DELETE FROM usage_rollups WHERE period < ?", (rollup_cutoff,))
+    # The upload and its reversal have now both left the rolling window.
+    conn.execute("DELETE FROM usage_pruned_uploads WHERE deleted_period < ?", (rollup_cutoff,))
 
 
 def record_entries(
@@ -444,10 +492,12 @@ def record_entries(
     Idempotency: an entry whose ``(metric, ref)`` already exists inserts zero
     rows (``INSERT OR IGNORE`` against the partial unique index) and its
     counter update is skipped — a replayed increment is a no-op (spec,
-    normative). Returns the number of entries actually recorded.
+    normative), also after retention moved the first row to
+    ``usage_pruned_uploads``. Returns the number of entries actually recorded.
 
     The first write of a new period lazily finalizes the previous period's
-    counters into ``usage_rollups`` and prunes retention (spec D4).
+    counters into ``usage_rollups`` and prunes retention (spec D4). A late
+    write for a finalized period is booked in the first open one.
     """
     if not entries:
         return 0
@@ -483,16 +533,22 @@ def record_entries_in_transaction(
         return 0
     now_dt = now or _utcnow()
     now_iso = now_dt.isoformat()
-    period = period_for(now_dt)
     _finalize_and_prune(
         conn,
-        period,
+        period_for(now_dt),
         rollup_retention_months=rollup_retention_months,
         ledger_retention_months=ledger_retention_months,
         now_iso=now_iso,
     )
+    period = _booking_period(conn, now_dt)  # after the finalize, which took the lock
     recorded = 0
     for e in entries:
+        # A replay whose ledger row is pruned, perhaps by the prune just above. A
+        # re-upload after a metered delete has a ref of its own, so it is not one.
+        if e.amount > 0 and conn.execute(
+            "SELECT 1 FROM usage_pruned_uploads WHERE metric = ? AND ref = ?", (e.metric, e.ref)
+        ).fetchone():
+            continue
         cur = conn.execute(
             "INSERT OR IGNORE INTO usage_ledger"
             " (ledger_id, org, workspace, metric, amount, ref, period,"
@@ -545,11 +601,16 @@ def _latest_lifetime(conn: sqlite3.Connection, run_id: str) -> tuple[int, bool]:
     index keeps a replay within one lifetime a no-op without swallowing a
     re-upload (review server-19). Derived from the refs present, never from a
     count, so ledger pruning cannot make a new ref collide with a kept one.
+    Uploads kept in ``usage_pruned_uploads`` count as present.
     """
     latest, reversed_ = 0, False
     rows = conn.execute(
-        "SELECT DISTINCT ref FROM usage_ledger WHERE metric = ? AND substr(ref, 1, ?) = ?",
-        (METRIC_CAPSULES, len(run_id), run_id),
+        "SELECT ref FROM usage_ledger WHERE metric = ? AND substr(ref, 1, ?) = ?"
+        " UNION"
+        " SELECT CASE WHEN deleted_period IS NULL THEN ref ELSE ref || ? END"
+        "   FROM usage_pruned_uploads WHERE metric = ? AND substr(ref, 1, ?) = ?",
+        (METRIC_CAPSULES, len(run_id), run_id)
+        + (_DELETE_SUFFIX, METRIC_CAPSULES, len(run_id), run_id),
     ).fetchall()
     for (ref,) in rows:
         rest = str(ref)[len(run_id):]
@@ -591,9 +652,9 @@ def record_capsule_upload(
     conn = _get_conn(db_path)
     try:
         latest, reversed_ = _latest_lifetime(conn, run_id)
+        ref = _lifetime_ref(run_id, latest + 1 if reversed_ or latest == 0 else latest)
     finally:
         conn.close()
-    ref = _lifetime_ref(run_id, latest + 1 if reversed_ or latest == 0 else latest)
     entries = [
         LedgerEntry(
             metric=METRIC_CAPSULES,
@@ -645,40 +706,52 @@ def record_capsule_delete(
 
     Returns the adjusted workspace slug, or None when nothing was recorded.
     """
+    now_dt = now or _utcnow()
     conn = _get_conn(db_path)
     try:
-        latest, reversed_ = _latest_lifetime(conn, run_id)
-        if latest == 0 or reversed_:
-            return None
-        upload_ref = _lifetime_ref(run_id, latest)
-        rows = conn.execute(
-            "SELECT metric, amount, workspace, org, attribution FROM usage_ledger"
-            " WHERE ref = ? AND metric IN (?, ?) AND amount > 0",
-            (upload_ref, METRIC_CAPSULES, METRIC_BYTES),
-        ).fetchall()
+        # One lock from read to write: a write between them could prune the rows.
+        conn.execute("BEGIN IMMEDIATE")
+        with conn:
+            latest, reversed_ = _latest_lifetime(conn, run_id)
+            if latest == 0 or reversed_:
+                return None
+            upload_ref = _lifetime_ref(run_id, latest)
+            rows = conn.execute(
+                "SELECT metric, amount, workspace, org, attribution FROM usage_ledger"
+                " WHERE ref = ? AND metric IN (?, ?) AND amount > 0"
+                " UNION"  # not ALL: with a long ledger retention it is in both
+                " SELECT metric, amount, workspace, org, attribution FROM usage_pruned_uploads"
+                " WHERE ref = ?",
+                (upload_ref, METRIC_CAPSULES, METRIC_BYTES, upload_ref),
+            ).fetchall()
+            if not rows:
+                return None
+            entries = [
+                LedgerEntry(
+                    metric=r["metric"],
+                    amount=-int(r["amount"]),
+                    ref=f"{upload_ref}{_DELETE_SUFFIX}",
+                    workspace=r["workspace"],
+                    org=r["org"],
+                    attribution=r["attribution"],
+                    actor=actor,
+                )
+                for r in rows
+            ]
+            record_entries_in_transaction(
+                conn,
+                entries,
+                now=now_dt,
+                rollup_retention_months=rollup_retention_months,
+                ledger_retention_months=ledger_retention_months,
+            )
+            # After the record: its prune may have just moved the upload here.
+            conn.execute(
+                "UPDATE usage_pruned_uploads SET deleted_period = ? WHERE ref = ?",
+                (_booking_period(conn, now_dt), upload_ref),
+            )
     finally:
         conn.close()
-    if not rows:
-        return None
-    entries = [
-        LedgerEntry(
-            metric=r["metric"],
-            amount=-int(r["amount"]),
-            ref=f"{upload_ref}{_DELETE_SUFFIX}",
-            workspace=r["workspace"],
-            org=r["org"],
-            attribution=r["attribution"],
-            actor=actor,
-        )
-        for r in rows
-    ]
-    record_entries(
-        entries,
-        db_path=db_path,
-        now=now,
-        rollup_retention_months=rollup_retention_months,
-        ledger_retention_months=ledger_retention_months,
-    )
     return str(rows[0]["workspace"])
 
 
@@ -751,11 +824,29 @@ def all_time_totals(
     Finalized periods count once (rollup preferred over any still-retained
     counter row). Honest bound: periods pruned past rollup retention no
     longer contribute — the figure is effectively a rolling
-    ``rollup_retention_months`` window (spec D4).
+    ``rollup_retention_months`` window (spec D4). While a delete is in the
+    window, an upload it reverses that has left is added back; otherwise the
+    delete alone would take the figure below what the window holds, and loosen
+    the quota.
     """
     conn = _get_conn(db_path)
     try:
-        return _all_time_totals(conn, workspace)
+        totals = _all_time_totals(conn, workspace)
+        for row in conn.execute(
+            """
+            SELECT u.workspace, u.metric, SUM(u.amount) AS t
+              FROM usage_pruned_uploads u
+             WHERE u.deleted_period IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM usage_rollups r
+                                WHERE r.workspace = u.workspace
+                                  AND r.period = u.period AND r.metric = u.metric)
+             GROUP BY u.workspace, u.metric
+            """
+        ):
+            if workspace is None or row["workspace"] == workspace:
+                ws = totals.setdefault(row["workspace"], {})
+                ws[row["metric"]] = ws.get(row["metric"], 0) + int(row["t"])
+        return totals
     finally:
         conn.close()
 

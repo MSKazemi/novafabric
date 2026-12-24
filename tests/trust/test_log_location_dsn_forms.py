@@ -7,13 +7,27 @@ its first ``@``: ``postgresql://nova:s3cr@t@db/x`` printed ``…:***@t@db/x``.
 """
 from __future__ import annotations
 
-import pytest
+import sqlite3
+from pathlib import Path
 
+import pytest
+from typer.testing import CliRunner
+
+from novafabric.capture.finalize import _refuse_log_inside
+from novafabric.cli.main import app
+from novafabric.trust.novaseal.config import SealConfigError, _parse_previous_merkle_dbs
 from novafabric.trust.novaseal.log_location import (
     MerkleLocationError,
     is_plain_path,
     normalize_location,
     redact_location,
+    shown_location,
+)
+from novafabric.trust.novaseal.merkle import (
+    MerkleError,
+    MerkleLog,
+    open_existing_merkle_log,
+    open_merkle_log,
 )
 
 
@@ -121,6 +135,149 @@ def test_an_address_without_a_password_is_unchanged(location: str) -> None:
     assert redact_location(location) == location
 
 
+# Without a scheme "user:password@host" is a legal file name, so an existing file of that
+# name is still read; a message that names it must not repeat the password.
+@pytest.mark.parametrize(
+    ("location", "shown"),
+    [
+        (f"nova:{_PASSWORD}@dbhost", "nova:***@dbhost"),
+        (f"nova:{_PASSWORD}@dbhost:5432/nova", "nova:***@dbhost:5432/nova"),
+        (f"nova:ab/{_PASSWORD}@dbhost/nova", "nova:***@dbhost/nova"),
+        (f"me@srv:{_PASSWORD}@dbhost", "me@srv:***@dbhost"),
+        (f":{_PASSWORD}@dbhost", ":***@dbhost"),
+    ],
+)
+def test_a_location_without_a_scheme_is_shown_masked(location: str, shown: str) -> None:
+    assert shown_location(location) == shown
+    assert shown_location(Path(location)) == shown
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/var/lib/nova/merkle.db",
+        "/data/run-10:30/user@host/merkle.db",
+        "logs/run-10:30/user@host.db",
+        "./name:x@y.db",
+        "team@example/merkle.db",
+        "merkle:v2.db",
+    ],
+)
+def test_an_ordinary_path_is_shown_as_it_is(path: str) -> None:
+    assert shown_location(path) == path
+
+
+def test_a_log_that_is_not_one_is_named_without_the_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    name = f"nova:{_PASSWORD}@dbhost"
+    sqlite3.connect(name).execute("CREATE TABLE other (x)").connection.close()
+    with pytest.raises(MerkleError) as exc:
+        MerkleLog(Path(name), read_only=True)
+    assert "nova:***@dbhost" in str(exc.value) and _PASSWORD not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        f"nova:{_PASSWORD}@dbhost",
+        f"nova:{_PASSWORD}@dbhost:5432/nova",
+        f"nova:ab/{_PASSWORD}@dbhost/nova",
+        f"me@srv:{_PASSWORD}@dbhost",
+    ],
+)
+def test_an_address_without_a_scheme_is_refused_before_anything_is_created(
+    location: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for open_it in (open_merkle_log, normalize_location, lambda v: MerkleLog(Path(v))):
+        with pytest.raises(MerkleLocationError) as exc:
+            open_it(location)
+        assert "postgresql://" in str(exc.value) and _PASSWORD not in str(exc.value)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("form", ["./{name}", "{cwd}/{name}"])
+def test_an_explicit_path_of_that_shape_is_still_a_file(
+    form: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    location = normalize_location(form.format(name="name:x@y.db", cwd=tmp_path))
+    # A resolved location is read again from its string form, which stays accepted.
+    open_merkle_log(str(location)).close()
+    assert (tmp_path / "name:x@y.db").is_file()
+
+
+def test_an_existing_file_of_that_name_is_read_and_never_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    name = f"nova:{_PASSWORD}@dbhost"
+    log = MerkleLog(tmp_path / name)
+    log.append({"event": "e"})
+    log.close()
+    before = (tmp_path / name).read_bytes()
+
+    existing = open_existing_merkle_log(name, read_only=True)
+    assert isinstance(existing, MerkleLog)
+    assert existing.verify_consistency().leaf_count == 1
+    existing.close()
+    with pytest.raises(MerkleLocationError) as exc:
+        open_merkle_log(name)
+    assert _PASSWORD not in str(exc.value)
+    assert (tmp_path / name).read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == [name]
+
+
+def test_the_command_line_refuses_it_with_one_masked_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(
+        app, ["seal", "log", "verify", "--db", f"nova:{_PASSWORD}@dbhost"]
+    )
+    assert result.exit_code == 2, result.output
+    assert result.output.startswith("error: ") and "nova:***@dbhost" in result.output
+    assert _PASSWORD not in result.output
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_ordinary_log_that_cannot_be_created_keeps_its_own_error(tmp_path: Path) -> None:
+    (tmp_path / "f").write_text("x")
+    with pytest.raises(OSError) as exc:
+        open_merkle_log(tmp_path / "f" / "merkle.db")
+    assert str(tmp_path / "f") in str(exc.value)
+
+
+def test_a_log_inside_the_capsule_is_named_without_the_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "capsule.yaml").write_text("run_id: r\n")
+    monkeypatch.chdir(tmp_path)
+    location = Path(f"nova:{_PASSWORD}@dbhost")
+    with pytest.raises(MerkleLocationError) as inside:
+        MerkleLog(location)
+    with pytest.raises(MerkleLocationError) as sealing:
+        _refuse_log_inside(tmp_path, location)
+    for exc in (inside, sealing):
+        assert "nova:***@dbhost" in str(exc.value) and _PASSWORD not in str(exc.value)
+
+
+def test_a_missing_log_is_named_without_the_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "capsule.yaml").write_text("run_id: r\n")
+    location = f"nova:{_PASSWORD}@dbhost"
+    result = CliRunner().invoke(
+        app, ["ledger", "verify", str(tmp_path), "--merkle-db", location]
+    )
+    assert result.exit_code == 2 and "nova:***@dbhost" in result.output
+    assert _PASSWORD not in result.output
+    with pytest.raises(SealConfigError) as exc:
+        _parse_previous_merkle_dbs({"previous_merkle_dbs": [location]})
+    assert _PASSWORD not in str(exc.value)
 @pytest.mark.parametrize(
     ("location", "shown"),
     [

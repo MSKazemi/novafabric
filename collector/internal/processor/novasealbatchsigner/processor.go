@@ -115,19 +115,19 @@ func (p *novaSealBatchSignerProcessor) ConsumeLogs(ctx context.Context, ld plog.
 	}
 
 	// Convert plog.Logs to OTLP proto for canonical encoding.
-	req := plogotlp.NewExportRequestFromLogs(ld)
-	rawBytes, err := req.MarshalProto()
+	resourceLogs, err := resourceLogsToProto(ld)
 	if err != nil {
-		return fmt.Errorf("novaseal_batch_signer: marshal plog to proto: %w", err)
-	}
-
-	var exportReq otlpcollogspb.ExportLogsServiceRequest
-	if err := proto.Unmarshal(rawBytes, &exportReq); err != nil {
-		return fmt.Errorf("novaseal_batch_signer: unmarshal proto: %w", err)
+		if !p.cfg.FailOpen {
+			return fmt.Errorf("novaseal_batch_signer: %w", err)
+		}
+		resourceLogs = encodableResourceLogs(ld)
 	}
 
 	// Sign each ResourceLogs independently.
-	for i, rl := range exportReq.ResourceLogs {
+	for i, rl := range resourceLogs {
+		if rl == nil {
+			continue // fail_open: cannot be encoded, forwarded unsigned
+		}
 		signErr := p.signResourceLogs(ctx, ld, i, rl)
 		if signErr != nil {
 			if !p.cfg.FailOpen {
@@ -140,6 +140,43 @@ func (p *novaSealBatchSignerProcessor) ConsumeLogs(ctx context.Context, ld plog.
 	}
 
 	return p.nextConsumer.ConsumeLogs(ctx, ld)
+}
+
+// resourceLogsToProto converts ld to OTLP proto messages, one per ResourceLogs.
+//
+// It fails on a string that is not valid UTF-8: the OTLP receiver accepts one,
+// the proto package does not.
+func resourceLogsToProto(ld plog.Logs) ([]*otlplogspb.ResourceLogs, error) {
+	rawBytes, err := plogotlp.NewExportRequestFromLogs(ld).MarshalProto()
+	if err != nil {
+		return nil, fmt.Errorf("marshal plog to proto: %w", err)
+	}
+	var exportReq otlpcollogspb.ExportLogsServiceRequest
+	if err := proto.Unmarshal(rawBytes, &exportReq); err != nil {
+		return nil, fmt.Errorf("unmarshal proto: %w", err)
+	}
+	return exportReq.ResourceLogs, nil
+}
+
+// encodableResourceLogs converts each ResourceLogs of ld on its own, for
+// fail_open: one that cannot be converted is logged and left nil, so it does
+// not cost the others their signature. It copies, so it runs only after
+// resourceLogsToProto has refused the whole batch.
+func encodableResourceLogs(ld plog.Logs) []*otlplogspb.ResourceLogs {
+	out := make([]*otlplogspb.ResourceLogs, ld.ResourceLogs().Len())
+	for i := range out {
+		one := plog.NewLogs()
+		ld.ResourceLogs().At(i).CopyTo(one.ResourceLogs().AppendEmpty())
+		converted, err := resourceLogsToProto(one)
+		if err != nil {
+			slog.Warn("novaseal_batch_signer: cannot encode a batch for signing, continuing (fail_open=true)",
+				"error", err,
+				"resource_logs_index", i)
+			continue
+		}
+		out[i] = converted[0]
+	}
+	return out
 }
 
 // filterInvalidEnvelopeVersions removes log records whose JSON body contains
@@ -273,6 +310,11 @@ func (p *novaSealBatchSignerProcessor) signResourceLogs(
 	// Write signature back into the pdata ResourceLogs at the same index.
 	pdataRL := ld.ResourceLogs().At(idx)
 	attrs := pdataRL.Resource().Attributes()
+	// PutStr replaces only the first copy of a key. A sender may repeat one, and the
+	// verifier reads the last copy, so remove them all. The signature does not cover them.
+	attrs.RemoveIf(func(key string, _ pcommon.Value) bool {
+		return key == "nova.batch.signature" || key == "nova.batch.signing_key_id"
+	})
 	attrs.PutStr("nova.batch.signature", base64.StdEncoding.EncodeToString(sig))
 	attrs.PutStr("nova.batch.signing_key_id", keyID)
 	return nil

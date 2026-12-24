@@ -7,6 +7,7 @@
 package envelope
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -102,8 +103,9 @@ type EventEnvelope struct {
 	BatchSigningKeyID string `json:"nova.batch.signing_key_id,omitempty"`
 
 	// Payload is the JSON-encoded event-type-specific payload. The schema of
-	// the payload is defined per EventType, not in the envelope.
-	Payload []byte `json:"payload,omitempty"`
+	// the payload is defined per EventType, not in the envelope. It is raw JSON
+	// because the schema makes it an object: a []byte is a base64 string in JSON.
+	Payload json.RawMessage `json:"payload,omitempty"`
 
 	// PayloadHash is the SHA-256 of the serialized payload bytes in
 	// "sha256:<hex>" form, or empty if absent.
@@ -116,6 +118,19 @@ type EventEnvelope struct {
 	// CloudEventsExtensions keeps CloudEvents context attributes that have no envelope
 	// field, under the key the Python mapper uses, so a round-trip does not lose them.
 	CloudEventsExtensions map[string]interface{} `json:"cloudevents_extensions,omitempty"`
+}
+
+// UnmarshalJSON decodes an envelope. A null payload is an absent one, as in the
+// Python model; a json.RawMessage would keep the four bytes "null".
+func (e *EventEnvelope) UnmarshalJSON(data []byte) error {
+	type plain EventEnvelope // without this method
+	if err := json.Unmarshal(data, (*plain)(e)); err != nil {
+		return err
+	}
+	if string(e.Payload) == "null" {
+		e.Payload = nil
+	}
+	return nil
 }
 
 // New constructs a minimal EventEnvelope with mandatory fields pre-filled.

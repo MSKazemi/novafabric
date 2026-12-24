@@ -937,6 +937,8 @@ export interface SealProposalSummary {
   has_approval: boolean;
   approver_subject: string | null;
   approval_timestamp: string | null;
+  /** Null when no approval is stored; absent from servers that predate the field. */
+  decision?: 'approved' | 'rejected' | 'unreadable' | null;
 }
 
 export interface SealCheckResult {
@@ -953,6 +955,8 @@ export interface SealVerifyResponse {
   message: string;
   /** An active bypass decided `passed`; the checks did not run. */
   bypass_used?: boolean;
+  /** On a pass, the environment that was signed for; the verifier does not check it. */
+  target_environment?: string | null;
   check_results: SealCheckResult[];
 }
 
@@ -1807,12 +1811,13 @@ export interface FairnessReport {
   metrics: FairnessMetric[];
 }
 export interface UsageBreakdown {
-  counted_tokens: number;
+  /** null, like the flags below, when no usage category was reported: unknown, not zero. */
+  counted_tokens: number | null;
   composition: Record<string, number>;
   cached_read_ratio: number | null;
-  has_reasoning_tokens: boolean;
-  is_multimodal: boolean;
-  extra_total: number;
+  has_reasoning_tokens: boolean | null;
+  is_multimodal: boolean | null;
+  extra_total: number | null;
 }
 
 export type SafetyBackingState = 'SUPPORTED' | 'UNSUPPORTED' | 'CONTESTED' | 'UNKNOWN';
@@ -2492,9 +2497,10 @@ export const api = {
       profile: string; overall_score: number; threshold: number; threshold_met: boolean;
       // gate_passed = score >= threshold AND no blocking finding; optional (absent on an older server).
       // seal_invalid blocks; seal_unbound (a valid seal that does not bind the evidence streams)
-      // and integrity_not_established (no seal) are listed but never gate.
+      // integrity_not_established (no seal) and capture_incomplete (capsule not scored) are
+      // listed but never gate.
       gate_passed?: boolean;
-      findings?: Array<{ code: 'seal_invalid' | 'seal_unbound' | 'integrity_not_established' | (string & {}); capsule_id: string; message: string }>;
+      findings?: Array<{ code: 'seal_invalid' | 'seal_unbound' | 'integrity_not_established' | 'capture_incomplete' | (string & {}); capsule_id: string; message: string }>;
       capsule_count: number; total_controls: number; covered_controls: number;
       partial_controls: number; missing_controls: number;
       coverages: Array<Record<string, unknown>>;
@@ -2668,8 +2674,12 @@ export const api = {
         logging_event_type?: string[];
         not_examined?: string[];
         manifest_error?: string;
+        /** Why the capture stopped part way. Absent on a whole capture and on an older server. */
+        capture_incomplete?: string;
       }>;
       incomplete_records?: number;
+      /** Directories left out of `records`. Absent when none were, and on an older server. */
+      skipped_directories?: { count: number; names: string[]; reason: string };
       count: number;
       retention_months: number;
       log_retention_floor_months?: number;

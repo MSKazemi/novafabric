@@ -457,6 +457,9 @@ class SlurmRunner:
             self._sbatch,
             f"--partition={partition}",
             "--parsable",  # print just the job id on stdout
+            # One capture is one attempt: a requeued job starts its script again from
+            # the beginning, in the same capsule (https://slurm.schedmd.com/sbatch.html).
+            "--no-requeue",
             f"--output={output_dir}/slurm-%j.out",
             f"--error={output_dir}/slurm-%j.err",
             # The job runs where ``nova capture`` was run, as the local, LSF and PBS

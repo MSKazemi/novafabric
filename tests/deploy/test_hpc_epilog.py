@@ -286,6 +286,17 @@ def test_the_drain_runs_the_forwarder_on_the_job_spool_with_its_limits(
     assert (node["spool"] / "4242").is_dir()  # the epilog never deletes the spool
 
 
+@pytest.mark.parametrize("name", ["1.7.ab.jsonl.staged", "1.7.jsonl.tmp", "checkpoint.json.tmp"])
+def test_an_uncommitted_event_is_named_though_the_forwarder_reports_success(
+    node: dict[str, Path], shell: list[str], name: str
+) -> None:
+    fwd_log = _forwarder(node)  # exits 0, as forwarders up to v0.123.0 do
+    (node["spool"] / "4242" / name).write_text("event")
+    assert _run(node, shell, FWD_ARGV_LOG=str(fwd_log)).returncode == 0
+    assert ("can be unsent events" in _log(node)) == (".jsonl." in name)
+    assert (node["spool"] / "4242" / name).read_text() == "event"
+
+
 def test_a_drain_stopped_at_its_limit_keeps_the_spool(node: dict[str, Path], shell: list[str]) -> None:
     fwd_log = _forwarder(node)
     result = _run(node, shell, FWD_ARGV_LOG=str(fwd_log), FAKE_FWD_RC="3")
@@ -300,6 +311,16 @@ def test_a_failed_drain_is_logged_and_keeps_the_spool(node: dict[str, Path], she
     assert result.returncode == 0
     assert "spool drain failed: exit 1" in _log(node)
     assert (node["spool"] / "4242").is_dir()
+
+
+def test_a_spool_another_forwarder_drains_is_kept_and_named(
+    node: dict[str, Path], shell: list[str]
+) -> None:
+    fwd_log = _forwarder(node)
+    result = _run(node, shell, FWD_ARGV_LOG=str(fwd_log), FAKE_FWD_RC="4")
+    assert result.returncode == 0
+    assert "another forwarder is draining spool" in _log(node)
+    assert "failed" not in _log(node)
 
 
 def test_without_the_forwarder_the_drain_is_skipped_and_logged(
@@ -321,3 +342,22 @@ def test_a_hung_drain_is_killed_by_the_wall_clock_and_keeps_the_spool(
     assert time.monotonic() - started < 20  # killed at the drain timeout + 10 s
     assert "spool drain gave up after 1 s" in _log(node)
     assert (node["spool"] / "4242").is_dir()
+
+
+@pytest.mark.parametrize("value", ["40s", "0.5", "08", "0", "-1", "a b"])
+def test_a_drain_timeout_that_is_not_a_number_never_fails_the_node(
+    node: dict[str, Path], shell: list[str], value: str
+) -> None:
+    # "40s" in shell arithmetic ended the epilog with status 1 or 2 before the drain.
+    fwd_log = _forwarder(node)
+    result = _run(node, shell, FWD_ARGV_LOG=str(fwd_log), NOVAFABRIC_EPILOG_DRAIN_TIMEOUT=value)
+    assert result.returncode == 0
+    assert fwd_log.read_text().strip().endswith("--drain-timeout 40s")
+    assert "is not a whole number of seconds; using 40" in _log(node)
+
+
+def test_a_valid_drain_timeout_is_passed_on(node: dict[str, Path], shell: list[str]) -> None:
+    fwd_log = _forwarder(node)
+    _run(node, shell, FWD_ARGV_LOG=str(fwd_log), NOVAFABRIC_EPILOG_DRAIN_TIMEOUT="120")
+    assert fwd_log.read_text().strip().endswith("--drain-timeout 120s")
+    assert "using 40" not in _log(node)

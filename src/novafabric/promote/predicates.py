@@ -13,7 +13,7 @@ import importlib.resources
 import json
 import os
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -318,6 +318,20 @@ def verify_promote_envelope(
     return payload, subject
 
 
+def envelope_signer_key(envelope_bytes: bytes) -> bytes:
+    """The signer's public key (DER ``SubjectPublicKeyInfo``) of a promote envelope.
+
+    Call it only on an envelope :func:`verify_promote_envelope` accepted. One key can
+    hold certificates under several names, so the subject alone does not tell two
+    signers apart.
+    """
+    entry = json.loads(envelope_bytes)["signatures"][0]
+    cert = load_pem_x509_certificate(_der_to_pem_cert(_b64_decode(entry["cert"])))
+    return cert.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+
+
 # ---------------------------------------------------------------------------
 # Predicate builders
 # ---------------------------------------------------------------------------
@@ -435,8 +449,22 @@ def build_policy_predicate(
     }
 
 
+def bypass_limit(hours: object) -> timedelta | None:
+    """A policy's ``bypass_valid_duration_hours`` as a duration, or None when it is unusable.
+
+    JSON as Python reads it can hold ``NaN``, ``Infinity`` or a number no duration can
+    hold. None of them limits a window.
+    """
+    if isinstance(hours, bool) or not isinstance(hours, int | float):
+        return None
+    try:
+        return timedelta(hours=hours)
+    except (OverflowError, ValueError):
+        return None
+
+
 def stored_bypass_limit_hours(policy_json: str) -> float | None:
-    """``bypass_valid_duration_hours`` of a stored policy, or None when none can be read.
+    """``bypass_valid_duration_hours`` of a stored policy, or None when no usable one is read.
 
     No signature is checked, so the value may only be used to refuse something.
     That never refuses a bypass ``verify_sod`` would honour: it reads the same
@@ -451,7 +479,7 @@ def stored_bypass_limit_hours(policy_json: str) -> float | None:
         hours = policy["bypass_valid_duration_hours"]
     except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
         return None
-    if isinstance(hours, bool) or not isinstance(hours, int | float):
+    if not isinstance(hours, int | float) or bypass_limit(hours) is None:
         return None
     return hours
 

@@ -55,6 +55,7 @@ from novafabric.retention.models import (
     SweepOptions,
 )
 from novafabric.retention.windows import compute_due_at
+from novafabric.retention.worm_state import names_another_run, worm_hold
 from novafabric.storage._retention import _read_policy_text
 
 log = logging.getLogger(__name__)
@@ -273,10 +274,10 @@ def _identity_error(data: Mapping[str, object], item_dir: Path) -> str | None:
     WORM locks are keyed by run id while a purge removes the directory: a capsule
     whose manifest names another run would be looked up under the wrong key and
     could dodge its lock. Such a capsule is refused, never acted on. A manifest
-    without a ``run_id`` is keyed on its directory name alone.
+    without a ``run_id`` is no mismatch, but any active WORM lock holds it.
     """
     raw = data.get("run_id")
-    if raw is None or str(raw) == item_dir.name:
+    if not names_another_run(raw, item_dir.name):
         return None
     shown = str(raw)[:120]
     return f"{IDENTITY_MISMATCH}: manifest run_id {shown!r} is not the directory {item_dir.name!r}"
@@ -637,9 +638,11 @@ def plan_sweep(
         ):
             decisions.append(_make(Decision.HELD, "legal_hold_active"))
             continue
-        locked_until = holds.worm_locks.get(item.item_id)
-        if locked_until is not None and locked_until > now:
-            decisions.append(_make(Decision.HELD, "worm_hold", locked_until))
+        lock = worm_hold(holds.worm_locks, item.item_id, item.path, now=now)
+        if lock is not None:
+            decisions.append(
+                _make(Decision.HELD, lock.reason(item.item_id), lock.locked_until)
+            )
             continue
         # The date on disk is not signed: the binding must be due by the signed one too.
         if item.signed_created_at is not None and item.signed_created_at > item.created_at:

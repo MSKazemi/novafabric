@@ -51,6 +51,12 @@ describe('replay boundaries', () => {
     for (const text of Object.values(REPLAY_BOUNDARIES[key])) expect(description).toContain(text);
   });
 
+  it('says that an intervention refuses a model request with no recorded answer', () => {
+    const { live, blocked } = REPLAY_BOUNDARIES.intervention;
+    expect(blocked).toMatch(/^A model request with no recorded answer that replay intercepts .* is refused, not sent, and fails the intervention\./);
+    expect(live).not.toMatch(/no recorded answer/);
+  });
+
   it('does not promise ALLOW / BLOCK for the forensic dry run, which marks every call MOCK', () => {
     const description = buildActionMeta({ run, action: 'dry-run' })?.description ?? '';
     expect(description).not.toMatch(/ALLOW|would be blocked/);

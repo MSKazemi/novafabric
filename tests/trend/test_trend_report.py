@@ -339,6 +339,29 @@ def test_missing_metric_capsule_is_skipped_with_warning(
     assert report["series"][1]["value"] == pytest.approx(0.02)
 
 
+def test_capsule_with_some_uncosted_calls_is_reported_as_partial(
+    make_capsule: CapsuleFactory, capsule_dir: Path, model_call: RecordFactory
+) -> None:
+    make_capsule("run-a", created_at="2026-07-10T08:00:00Z",
+                 model_calls=[model_call(cost=0.02), model_call(cost=None)])
+    report = _build(capsule_dir, metric="cost", since=SINCE, until=UNTIL)
+    assert report["capsule_count"] == 1
+    assert report["skipped_count"] == 0  # its cost is in the sum
+    assert report["series"][1]["value"] == pytest.approx(0.02)
+    assert any("1 of 2 call(s) have no recorded cost" in w for w in report["warnings"])
+
+
+def test_fully_costed_capsules_give_no_partial_warning(
+    make_capsule: CapsuleFactory, capsule_dir: Path, model_call: RecordFactory
+) -> None:
+    make_capsule("run-a", created_at="2026-07-10T08:00:00Z",
+                 model_calls=[model_call(cost=0.02), model_call(cost=0.0)])
+    make_capsule("run-nc", created_at="2026-07-10T09:00:00Z",
+                 model_calls=[model_call(cost=None)])  # skipped, not partial
+    report = _build(capsule_dir, metric="cost", since=SINCE, until=UNTIL)
+    assert not any("is partial" in w for w in report["warnings"])
+
+
 def test_foreign_currency_capsule_skipped_never_converted(
     make_capsule: CapsuleFactory, capsule_dir: Path, model_call: RecordFactory
 ) -> None:
@@ -353,6 +376,27 @@ def test_foreign_currency_capsule_skipped_never_converted(
     assert report["series"][1]["value"] == pytest.approx(0.02)  # EUR never blended
     assert any("unresolvable cost currency" in w and "EUR" in w
                for w in report["warnings"])
+
+
+def test_foreign_currency_capsule_outside_the_view_is_not_skipped(
+    make_capsule: CapsuleFactory, capsule_dir: Path, model_call: RecordFactory, views_dir: Path
+) -> None:
+    eur_call = model_call(cost=0.5)
+    eur_call["nova.cost"]["currency"] = "EUR"
+    make_capsule("run-eur", created_at="2026-07-10T08:00:00Z", model_calls=[eur_call],
+                 metadata={"asset": "other"})
+    make_capsule("run-usd", created_at="2026-07-10T09:00:00Z",
+                 model_calls=[model_call(cost=0.02)], metadata={"asset": "mine"})
+    query = {"select": "count()", "where": "asset=mine"}
+    save_view(
+        SavedView(view_id="mine", name="Mine", query=query, created_at="2026-07-01T00:00:00Z"),
+        views_dir,
+    )
+    report = _build(capsule_dir, metric="cost", since=SINCE, until=UNTIL,
+                    view="mine", views_dir=views_dir)
+    assert report["capsule_count"] == 1
+    assert report["skipped_count"] == 0  # the view never selected run-eur
+    assert not any("currency" in w for w in report["warnings"])
 
 
 def test_foreign_currency_capsule_still_counts_for_latency(
@@ -456,3 +500,25 @@ def test_unknown_top_level_key_rejected_by_schema() -> None:
     assert list(  # metric/unit conditional binding enforced
         _VALIDATOR.iter_errors({**base, "unit": {"kind": "score", "name": "gaia"}})
     )
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [b"\xff\xfe\n", b"[" * 200_000 + b"\n"],
+    ids=["not-utf-8", "nested-too-deep"],
+)
+def test_capsule_with_damaged_calls_is_skipped_not_fatal(
+    make_capsule: CapsuleFactory,
+    capsule_dir: Path,
+    model_call: RecordFactory,
+    damage: bytes,
+) -> None:
+    make_capsule("run-a", created_at="2026-07-10T08:00:00Z",
+                 model_calls=[model_call(cost=0.02)])
+    bad = make_capsule("run-bad", created_at="2026-07-10T09:00:00Z",
+                       model_calls=[model_call(cost=0.5)])
+    (bad / "model-calls.jsonl").write_bytes(damage)
+    report = _build(capsule_dir, metric="cost", since=SINCE, until=UNTIL)
+    assert report["capsule_count"] == 1
+    assert report["skipped_count"] == 1
+    assert any("run-bad" in w for w in report["warnings"])

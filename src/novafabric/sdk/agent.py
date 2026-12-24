@@ -26,6 +26,7 @@ from novafabric.capture.process_invocation import attach_facet, begin_adapter_ru
 from novafabric.capture.record import _error_message
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.teardown import TeardownSteps, novafabric_version
+from novafabric.mcp.exchanges import count_tool_call_lines
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -566,4 +567,4 @@ def _host_info() -> dict[str, Any]:
 
 def _count_lines(cap_dir: Path) -> int:
     text = read_capsule_member_or_none(cap_dir / "tool-calls.jsonl", operation="the SDK")
-    return sum(1 for line in split_lines(text or "") if line.strip())
+    return count_tool_call_lines(split_lines(text or ""))

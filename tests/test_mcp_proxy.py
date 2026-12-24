@@ -287,7 +287,7 @@ def test_client_elicitation_response_is_captured(tmp_path: Path) -> None:
     assert rec["direction"] == "client_to_server"
     assert rec["round"] == 1
     assert rec["mutates"] is False
-    assert rec["payload_digest"].startswith("sha256:")
+    assert rec["payload_digest"].startswith("hmac-sha256:")
 
 
 def test_elicitation_capture_never_breaks_the_proxied_stream(tmp_path: Path) -> None:

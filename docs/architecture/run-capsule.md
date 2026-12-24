@@ -404,7 +404,7 @@ Some optional fields matter for the architecture:
 | `parent_run_id`, `replay_of_run_id`, `replay_mode` | Relationships to other capsules. `replay_of_run_id` becomes a `replayed_from` lineage edge. |
 | `session_id`, `sequence` | Membership in a multi-turn session (experimental) |
 | `facets`, `extensions` | Additive extension points (`slurm`, `kubernetes`, …) that let the format grow without a new top-level format |
-| `exit_code`, `error` | The failure record. A failed run is still a complete capsule. `error.type` is `NonZeroExit` when the workload ran and exited non-zero, `KilledBySignal` when a signal ended it (`WorkloadInterrupted` when `nova capture` itself was interrupted; both have `status: aborted`), and `WorkloadNotStarted` when the runner could not start it (`runner_status: failed_setup`, e.g. `command not found: <argv0>` from `runners/_local.py`), so the record never claims that something exited (`WorkloadNotStarted` is new in v0.105.0). |
+| `exit_code`, `error` | The failure record. A failed run is still a complete capsule. `error.type` is `NonZeroExit` when the workload ran and exited non-zero, `KilledBySignal` when a signal ended it (`WorkloadInterrupted` when `nova capture` itself was interrupted; both have `status: aborted`), `OutcomeUnknown` when a batch job ended and nothing says how (also `aborted`), and `WorkloadNotStarted` when the runner could not start it (`runner_status: failed_setup`, e.g. `command not found: <argv0>` from `runners/_local.py`), so the record never claims that something exited (`WorkloadNotStarted` is new in v0.105.0). |
 
 ## The redaction proof: `redaction-proof.json`
 
@@ -444,7 +444,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.12.0 (31 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.12.3 (31 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; Cohere,
@@ -455,7 +455,9 @@ key *when its key name is next to it* (`AWS_SECRET_ACCESS_KEY=…`,
 `"SecretAccessKey": "…"`); GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
 `github_pat_`); NovaFabric's own API keys and webhook secrets; the password in a
 `scheme://user:password@host` URL (only the password is replaced, and the proof's
-`match_hash` for it is keyed, so it is not a plain SHA-256 of the password); from
+`match_hash` for it is keyed, so it is not a plain SHA-256 of the password), and from pack
+0.12.1 (works today) a PostgreSQL, MySQL or MariaDB URL password that holds an unencoded
+`/`, `?` or `#`; from
 pack 0.10.0 a token alone in an `http(s)` URL (`https://<token>@host`: 20 or more letters,
 digits, `_` or `-`, with a letter and a digit, so `git@` and `ssh://` user names stay); from
 pack 0.9.0 the body of a PEM private key (also when each line carries a short prefix: a line
@@ -468,11 +470,14 @@ prefixes), Stripe live keys (`sk_live_`, `rk_live_`), the value of an
 `access_token` URL query or fragment parameter, and from pack 0.12.0 the value of the other
 [credential query parameters](../faq.md#what-does-the-secret-scan-not-catch) (`?api-key=`,
 `&client_secret=` and so on, rule `url-credential`; 8 characters or more, and `code` 16 or
-more), in any text such as an exception message. Colour,
+more), in any text such as an exception message, and from pack 0.12.2 (works today) the value
+of a nested one by its innermost name (`?user[password]=`, `user%5Bpassword%5D=`), and from
+pack 0.12.3 (works today) more names, such as `passwd`, `password_confirmation`,
+`session_token`, `secret_key` and `x-goog-credential`. Colour,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 
-**Not detected** by the default pack (checked against pack 0.12.0):
+**Not detected** by the default pack (checked against pack 0.12.3):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
@@ -489,9 +494,17 @@ listed under "Not detected".
   with spaces;
 - passwords outside a URL, such as `password=…` assignments, keyword connection
   strings (`host=… password=…`) and a user name given as the only credential
-  (`https://token@host`);
-- a URL password that contains an unencoded `/`, `?`, `#`, space, quote `"`,
-  backslash, `<` or `>`;
+  (`https://token@host`); also a nested name with plain brackets and no `?`, `&` or `#`
+  before it (`user[password]=…`), which reads as an assignment in code;
+- a nested `key` or `code` parameter (`filter[key]=…`), which usually holds a plain name;
+- a URL password that contains an unencoded space, quote `"`, backslash, `<` or `>`, and,
+  outside PostgreSQL, MySQL and MariaDB URLs (so in `redis://`, `mongodb://` and `amqp://`
+  ones too), an unencoded `/`, `?` or `#`;
+- such a database URL password with a `/`, `?` or `#` when it starts like a port (1 to 5
+  digits, then `/`, `?`, `#` or `,`), when it holds `?name=` or `://`, or when it holds a
+  quote `'` followed by punctuation such as `,`, `.` or `)`; and one that holds `@` before
+  its first `/` and a quote, `,`, `;`, `:`, `|` or bracket after it (only the part before
+  that `@` is masked);
 - Stripe test keys, Google Cloud keys that are not `AIza…` API keys, Azure keys, and
   any other provider whose prefix is not in the list above;
 - a credential that a terminal control sequence splits, in a form the scanner does not

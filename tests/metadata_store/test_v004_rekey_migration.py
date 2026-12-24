@@ -70,6 +70,12 @@ def _load_v004():
     return module
 
 
+def _swap(v004: Any, conn: Any, **keys: str) -> None:
+    """Run the rebuild in one transaction, as Alembic does: it locks the table."""
+    with conn.transaction():
+        v004._swap(_Op(conn), **keys)
+
+
 def _seed_v002_shape(conn: Any) -> None:
     """Create `runs` as v002 leaves it: partitioned, keyed `(run_id, started_at)`."""
     conn.execute("CREATE ROLE novafabric_app")
@@ -124,7 +130,7 @@ def test_v004_upgrade_widens_the_key_and_preserves_rows(postgres_url: str) -> No
                 (str(run_id), str(tenant), when),
             )
 
-        v004._swap(_Op(conn), pkey_columns="run_id, tenant_id, started_at", dedupe_on="run_id, tenant_id")
+        _swap(v004, conn, pkey_columns="run_id, tenant_id, started_at", dedupe_on="run_id, tenant_id")
 
         assert _pkey_columns(conn) == ["run_id", "tenant_id", "started_at"]
         kept = conn.execute("SELECT count(*) FROM runs WHERE run_id = %s", (str(run_id),)).fetchone()
@@ -137,7 +143,7 @@ def test_v004_adds_a_default_partition(postgres_url: str) -> None:
 
     with psycopg.connect(postgres_url, autocommit=True) as conn:
         _seed_v002_shape(conn)
-        v004._swap(_Op(conn), pkey_columns="run_id, tenant_id, started_at", dedupe_on="run_id, tenant_id")
+        _swap(v004, conn, pkey_columns="run_id, tenant_id, started_at", dedupe_on="run_id, tenant_id")
 
         conn.execute(
             "INSERT INTO runs (run_id, tenant_id, started_at) VALUES (%s, %s, %s)",
@@ -160,7 +166,7 @@ def test_v004_downgrade_returns_to_the_narrow_key(postgres_url: str) -> None:
 
     with psycopg.connect(postgres_url, autocommit=True) as conn:
         _seed_v002_shape(conn)
-        v004._swap(_Op(conn), pkey_columns="run_id, tenant_id, started_at", dedupe_on="run_id, tenant_id")
+        _swap(v004, conn, pkey_columns="run_id, tenant_id, started_at", dedupe_on="run_id, tenant_id")
 
         for tenant in (uuid.uuid4(), uuid.uuid4()):
             conn.execute(
@@ -171,7 +177,7 @@ def test_v004_downgrade_returns_to_the_narrow_key(postgres_url: str) -> None:
             "SELECT count(*) FROM runs WHERE run_id = %s", (str(run_id),)
         ).fetchone()[0] == 2
 
-        v004._swap(_Op(conn), pkey_columns="run_id, started_at", dedupe_on="run_id, started_at")
+        _swap(v004, conn, pkey_columns="run_id, started_at", dedupe_on="run_id, started_at")
 
         assert _pkey_columns(conn) == ["run_id", "started_at"]
         survivors = conn.execute(

@@ -12,10 +12,12 @@ run this pipeline per item, so their semantics cannot drift (serve's
    override (parity with serve and ``retention/sweep.py`` D4). Honest limit:
    holds are registry-global today, so one active hold blocks all deletion;
    (checks 3-6 and the retention window are :func:`check_deletable`);
-4. WORM refusal — an unexpired ``LocalWormAdapter`` lock for the item
-   refuses with ``worm_hold``; a configured ``worm.db`` that cannot be read
-   refuses every item with ``worm_state_unavailable`` (fail closed, no override;
-   :mod:`novafabric.retention.worm_state`);
+4. WORM refusal — an unexpired ``LocalWormAdapter`` lock on the directory name or
+   on the manifest's ``run_id`` refuses with ``worm_hold``, and so does any unexpired
+   lock when the manifest does not say which run it has, or names a run other than
+   the directory; a configured ``worm.db``
+   that cannot be read refuses every item with ``worm_state_unavailable`` (fail
+   closed, no override; :mod:`novafabric.retention.worm_state`);
 5. retention-policy refusal — a ``retention-policy.yaml`` in any registry that
    sets ``deletion_mode: prohibited`` refuses with ``deletion_prohibited``; one
    that cannot be read or validated refuses with ``retention_policy_unavailable``
@@ -81,6 +83,7 @@ if TYPE_CHECKING:
     from novafabric.metadata_store.interface import MetadataStore
     from novafabric.retention.derived import RunIdDirs
     from novafabric.retention.holds import HoldLocations
+    from novafabric.retention.worm_state import WormHold
     from novafabric.storage._retention import RetentionPolicy
 
 logger = logging.getLogger(__name__)
@@ -298,7 +301,19 @@ def active_hold_ids(
 def worm_locked_until(
     capsule_dir: Path, run_id: str, *, locations: HoldLocations | None = None
 ) -> datetime | None:
-    """Unexpired WORM lock expiry for *run_id*, or None.
+    """When the lock that :func:`active_worm_hold` finds ends, or None."""
+    hold = active_worm_hold(capsule_dir, run_id, locations=locations)
+    return hold.locked_until if hold is not None else None
+
+
+def active_worm_hold(
+    capsule_dir: Path, run_id: str, *, locations: HoldLocations | None = None
+) -> WormHold | None:
+    """The unexpired WORM lock that holds the capsule in directory *run_id*, or None.
+
+    The lock may name the directory or the run in its manifest; a manifest that does
+    not say which run it has, or names another than the directory, is held by any lock
+    (:func:`novafabric.retention.worm_state.worm_hold`).
 
     Reads every configured ``worm.db`` in every registry, in the locations
     ``nova retention`` uses (:func:`novafabric.retention.worm_state.worm_db_paths`):
@@ -313,6 +328,7 @@ def worm_locked_until(
         WormStateUnavailableError,
         read_worm_locks,
         worm_db_paths,
+        worm_hold,
     )
 
     try:
@@ -325,11 +341,10 @@ def worm_locked_until(
             code=exc.code,
             details={"worm_db": str(exc.path), "reason": exc.reason},
         ) from exc
-    locked_until = locks.get(run_id)
+    # An id that is not one path segment is never looked up on disk.
+    path = capsule_dir / run_id if is_valid_run_id(run_id) else None
     # WormEntry.locked_until is tz-aware by model contract.
-    if locked_until is not None and locked_until > datetime.now(timezone.utc):
-        return locked_until
-    return None
+    return worm_hold(locks, run_id, path, now=datetime.now(timezone.utc))
 
 
 def computed_age_days(run_dir: Path) -> int | None:
@@ -406,8 +421,8 @@ def registry_policies(
         entry_present,
         hold_roots,
         link_does_not_resolve,
+        location_problem,
         refuse_lost_location,
-        unresolved_link_on_path,
     )
     from novafabric.storage._retention import RetentionPolicy
 
@@ -422,9 +437,9 @@ def registry_policies(
     extra_roots = _hold_roots(capsule_dir, locations)
     for root in hold_roots(extra_roots):
         # A location behind a link to unmounted storage is unreadable, not absent.
-        broken = unresolved_link_on_path(root)
-        if broken is not None:
-            raise _unavailable(broken, UNRESOLVED_LINK_REASON)
+        problem = location_problem(root)
+        if problem is not None:
+            raise _unavailable(*problem)
         try:
             names = sorted(os.listdir(root))
         except (FileNotFoundError, NotADirectoryError):
@@ -456,6 +471,25 @@ def registry_policies(
     except RegistryStateUnreadableError as exc:
         raise _unavailable(exc.path, exc.reason) from exc
     return found
+
+
+def _worm_refusal(run_id: str, lock: WormHold) -> DeleteBlockedError:
+    """The ``worm_hold`` refusal of the capsule in directory *run_id*."""
+    from novafabric.retention.worm_state import WORM_HOLD, run_unclear
+
+    details: dict[str, object] = {"locked_until": lock.locked_until.isoformat()}
+    if lock.run_id is None:
+        message = f"Deletion blocked: {run_unclear(run_id, lock.manifest_run_id)}."
+        details["run_id_known"] = False
+    elif lock.run_id != run_id:
+        message = (
+            f"Deletion blocked by an unexpired WORM lock on '{lock.run_id}', "
+            f"the run in the manifest of '{run_id}'."
+        )
+        details["locked_run_id"] = lock.run_id
+    else:
+        message = f"Deletion blocked by an unexpired WORM lock on '{run_id}'."
+    return DeleteBlockedError(message, code=WORM_HOLD, details=details)
 
 
 def check_deletable(
@@ -490,13 +524,9 @@ def check_deletable(
             code="legal_hold_active",
             details={"hold_ids": holds[:3]},
         )
-    locked_until = worm_locked_until(capsule_dir, run_id, locations=locations)
-    if locked_until is not None:
-        raise DeleteBlockedError(
-            f"Deletion blocked by an unexpired WORM lock on '{run_id}'.",
-            code="worm_hold",
-            details={"locked_until": locked_until.isoformat()},
-        )
+    lock = active_worm_hold(capsule_dir, run_id, locations=locations)
+    if lock is not None:
+        raise _worm_refusal(run_id, lock)
     policies = registry_policies(capsule_dir, locations=locations) if retention_policies else []
     if policies:
         prohibiting = sorted(str(p) for p, pol in policies if pol.deletion_mode == "prohibited")
@@ -982,7 +1012,9 @@ def execute_delete(
     """Remove the capsule and both derived indexes, in a recoverable order.
 
     *conn* is the registry-DB connection (None skips runs-cache cleanup — the
-    lazy ``sync_index`` prune repairs it). *store* + *tenant_id* (a UUID
+    lazy ``sync_index`` prune repairs it). With *drop_rows*, which must then remove
+    the run's rows from that database itself, *conn* only serves the reaper and the
+    re-sync after a failure. *store* + *tenant_id* (a UUID
     *run_id* only) additionally drop the MetadataStore rows, unless another
     capsule in the store has that run id. *known* is a batch's
     :class:`~novafabric.retention.derived.RunIdDirs`, to read the manifests once.
@@ -994,8 +1026,9 @@ def execute_delete(
        ``<capsule_dir>/../.deleting/`` (under the store's state directory when
        that is another mount, see :data:`TOMBSTONE_DIRNAME`). The capsule is now invisible to every
        reader. A failure here changes nothing (``delete_failed``).
-    2. **index rows** — runs-cache, then MetadataStore, then *drop_rows* (further
-       derived rows the caller owns, run here so that a refused or failed delete
+    2. **index rows** — runs-cache (unless *drop_rows* is given), then
+       MetadataStore, then *drop_rows* (the derived rows the caller owns, the
+       runs-cache ones included, run here so that a refused or failed delete
        keeps them). On any failure the
        tombstone is renamed back and the runs-cache re-synced, so capsule and
        index agree again (``delete_failed``); if the rename-back itself fails
@@ -1104,7 +1137,10 @@ def _remove_index_and_capsule(
         # still in place or in the tombstone, never indexed-away and back.
         fsync_dir(capsule_dir)
         fsync_dir(tomb_dir)
-        if conn is not None:
+        # With drop_rows the registry rows go there, in one commit with the lineage:
+        # committed here, they would be lost when a later step fails, and the re-sync
+        # below cannot rebuild the search rows while content indexing is off.
+        if conn is not None and drop_rows is None:
             try:
                 capsule_index.remove_run(conn, run_id)
                 conn.commit()

@@ -492,6 +492,16 @@ def usage_counts_from_block(block: Mapping[str, Any]) -> dict[str, int]:
     return counts
 
 
+def _prices_tokens(entry: PricingEntry, usage_type: str) -> bool:
+    """Whether ``entry`` has a rate for *tokens* of ``usage_type``.
+
+    A ``per_image`` rate is not one: records carry image tokens, never a number
+    of images, and one image is hundreds of tokens.
+    """
+    price: Price | None = getattr(entry.pricing, usage_type)
+    return price is not None and price.unit != "per_image"
+
+
 def measured_tokens(record: Mapping[str, Any]) -> tuple[int | None, int | None]:
     """A record's ``(input, output)`` token counts; ``None`` for one not reported.
 
@@ -643,7 +653,7 @@ def charge_gaps(
             parents["reasoning_tokens"] = "output"
 
     def priced(usage_type: str | None) -> bool:
-        return usage_type is not None and getattr(entry.pricing, usage_type) is not None
+        return usage_type is not None and _prices_tokens(entry, usage_type)
 
     uncharged = list(extra)
     double_charged: list[str] = []
@@ -671,8 +681,10 @@ def cost_for_model_call_record(
       the legacy ``gen_ai.usage.*`` scalars) is priced from the merged
       catalog and labeled ``basis="estimated"`` (ADR honesty rules), carrying
       the source layer and catalog digest for auditability.
-    - No or incomplete usage evidence (:func:`usage_incomplete`) or no catalog
-      entry -> ``None`` (unpriced), exactly today's behavior for unmatched models.
+    - A ``per_image`` price is not applied: the record holds image tokens, not a
+      number of images.
+    - No or incomplete usage evidence (:func:`usage_incomplete`), no catalog
+      entry, or no rate in it for any reported usage type -> ``None`` (unpriced).
 
     Pure function: the record is never mutated.
     """
@@ -713,6 +725,15 @@ def cost_for_model_call_record(
         return None
     if _is_gemini_record(record):
         counts = _gemini_counts(record, resolved.entry, counts)
+    # Every count here is tokens; charge_gaps names the ones left without a rate.
+    counts = {
+        usage_type: count
+        for usage_type, count in counts.items()
+        if getattr(resolved.entry.pricing, usage_type) is None
+        or _prices_tokens(resolved.entry, usage_type)
+    }
+    if not any(_prices_tokens(resolved.entry, usage_type) for usage_type in counts):
+        return None  # nothing reported has a rate: unpriced, not free
     return {
         "currency": resolved.entry.currency,
         "amount": price_usage(resolved.entry, counts),

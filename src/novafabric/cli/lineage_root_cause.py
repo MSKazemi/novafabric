@@ -11,6 +11,7 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric.cli._markup import safe
+from novafabric.cli._path_arg import require_local_path
 from novafabric.lineage._store import LineageStore
 from novafabric.lineage.analytics.root_cause import (
     UnknownLineageRunError,
@@ -62,6 +63,7 @@ def root_cause_cmd(
       # Deeper walk, machine-readable
       nova lineage root-cause 01HX... --depth 8 --output json
     """
+    require_local_path(capsule_dir, "--capsule-dir")
     store = LineageStore()
     try:
         report = rank_root_causes(

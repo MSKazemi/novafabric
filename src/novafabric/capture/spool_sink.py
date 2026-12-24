@@ -44,7 +44,8 @@ from novafabric.collector_cffi.spool import (
     NovaPySpool,
     SpoolBytesFullError,
     SpoolSizeConfigError,
-    _read_acked_seq,
+    _evictable,
+    _read_checkpoint,
     _scan_segments,
     _segment_bytes,
     _set_aside_bytes,
@@ -178,12 +179,12 @@ class SpoolSink:
         segments = _scan_segments(self._spool_dir)
         total = sum(seg_size for _, _, seg_size in segments) + _set_aside_bytes(self._spool_dir)
         if total + size > self._max_bytes:
-            acked = _read_acked_seq(self._spool_dir)
+            checkpoint = _read_checkpoint(self._spool_dir)
             for seq, path, seg_size in segments:
                 if total + size <= self._low_water_bytes:
                     break
-                if acked is None or seq > acked:
-                    break  # oldest-first: everything from here on is unforwarded
+                if not _evictable(path, seq, checkpoint):
+                    break  # oldest-first: from here on there are unforwarded events
                 try:
                     path.unlink()
                 except FileNotFoundError:

@@ -44,8 +44,11 @@ invite double-recording.
 from __future__ import annotations
 
 import functools
+import hashlib
 import inspect
 import logging
+import os
+import stat
 import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
@@ -69,6 +72,7 @@ __all__ = [
     "wrap_retriever",
     "tool",
     "asset",
+    "skill",
 ]
 
 logger = logging.getLogger(__name__)
@@ -79,6 +83,9 @@ _F = TypeVar("_F", bound=Callable[..., Any])
 #: Upper bound on per-document ``content`` captured by :func:`wrap_retriever`
 #: at forensic/air_gapped level — keeps per-event size bounded (ADR-0021).
 _MAX_DOC_CONTENT_CHARS = 4096
+
+#: Larger than any skill file; bounds what :func:`skill` reads into memory.
+_MAX_SKILL_BYTES = 1024 * 1024
 
 
 def active() -> bool:
@@ -602,6 +609,81 @@ def asset(ref: str) -> dict[str, Any] | None:
     recorder = get_current_recorder()
     if recorder is None:
         return None
+    resolved = _resolve_for_record(ref, "record.asset")
+    if resolved is None:
+        return None
+    line, resolution, _, _ = resolved
+    recorder.record_asset(line)
+    return resolution
+
+
+def skill(ref: str, path: str | os.PathLike[str]) -> dict[str, str] | None:
+    """Pin the skill file a run loads and say whether the registry agrees (experimental).
+
+    *ref* names a text prompt asset holding the skill's text, for example
+    ``prompt:inspect@production``; *path* is the file the agent is about to read.
+    Appends the :func:`asset` line to ``assets.jsonl`` with a ``skill_check``
+    block, which is also returned. ``status`` is ``match``, ``changed``,
+    ``missing`` (no file), ``revoked`` (the version is archived), ``unreadable``
+    (not a regular UTF-8 file of at most 1 MiB) or ``unknown`` (nothing to
+    compare against). ``signature`` is always ``none``: registry assets are not
+    signed, so ``match`` is not a statement about who wrote the skill.
+
+    Returns ``None`` outside a capture and for a string that is not a reference.
+    Neither the skill text nor its path is recorded, and nothing is raised.
+    """
+    recorder = get_current_recorder()
+    if recorder is None:
+        return None
+    resolved = _resolve_for_record(ref, "record.skill")
+    if resolved is None:
+        return None
+    line, _, registry_status, template = resolved
+    status, digest, text = _read_skill_file(path)
+    if registry_status == "archived":
+        status = "revoked"  # withdrawn, whatever the file now says
+    elif template is None:
+        status = "unknown"
+    elif status is None:
+        # Newlines as `nova prompt register --file` reads them.
+        same = text == template
+        status = "match" if same else "changed"
+    check = {"status": status, "signature": "none"}
+    if digest is not None:
+        check["file_sha256"] = digest
+    line["skill_check"] = check
+    recorder.record_asset(line)
+    return check
+
+
+def _read_skill_file(
+    path: str | os.PathLike[str],
+) -> tuple[str | None, str | None, str | None]:
+    """``(problem, digest, text)`` of a skill file; *problem* is ``None`` if read."""
+    try:
+        # A FIFO or a device would block the workload or never end.
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return "unreadable", None, None
+        with open(path, "rb") as handle:
+            data = handle.read(_MAX_SKILL_BYTES + 1)
+        if len(data) > _MAX_SKILL_BYTES:
+            return "unreadable", None, None
+        digest = "sha256:" + hashlib.sha256(data).hexdigest()
+        text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    except FileNotFoundError:
+        return "missing", None, None
+    except Exception:  # noqa: BLE001 — capture must never block the workload
+        return "unreadable", None, None
+    return None, digest, text
+
+
+def _resolve_for_record(
+    ref: str, caller: str
+) -> tuple[dict[str, Any], dict[str, Any] | None, str | None, str | None] | None:
+    """``(assets.jsonl line, resolution, registry status, text template)`` for *ref*.
+
+    ``None`` when *ref* is not a reference. An unresolved one still gets a line.
+    """
     # Imported here: an instrumented program outside capture needs no registry.
     from novafabric.registry import labels, store  # noqa: PLC0415
 
@@ -609,10 +691,10 @@ def asset(ref: str) -> dict[str, Any] | None:
         _, name, _ = labels.parse_asset_ref(ref)
     except Exception:  # noqa: BLE001 — capture must never block the workload
         # Not quoted: a string passed here by mistake may be prompt text.
-        logger.warning("record.asset: not an <type>:<name>@<selector> reference; not recorded")
+        logger.warning("%s: not an <type>:<name>@<selector> reference; not recorded", caller)
         return None
     try:
-        resolution, status = labels.resolve_asset_ref_read_only(
+        resolution, status, template = labels.resolve_asset_text_read_only(
             ref, db_path=store.get_db_path()
         )
         version = resolution["resolved_version"]
@@ -624,9 +706,8 @@ def asset(ref: str) -> dict[str, Any] | None:
             "resolution": resolution,
         }
     except Exception as exc:  # noqa: BLE001 — capture must never block the workload
-        logger.warning("record.asset: %r not resolved (%s)", ref, type(exc).__name__)
-        resolution = None
+        logger.warning("%s: %r not resolved (%s)", caller, ref, type(exc).__name__)
+        resolution, status, template = None, None, None
         # No `asset_ref`: an alias must not become a lineage node.
         line = {"requested_ref": ref, "registry": "local", "resolved_version": "unknown"}
-    recorder.record_asset(line)
-    return resolution
+    return line, resolution, status, template

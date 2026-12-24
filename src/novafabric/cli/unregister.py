@@ -8,6 +8,7 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_local_path
 from novafabric.registry.service import (
     AssetNotFoundError,
     UnregisterBlockedError,
@@ -62,6 +63,7 @@ def unregister_cmd(
       # Force-remove a production asset
       nova unregister my-agent@v1.2.0 --force --yes
     """
+    require_local_path(db_path, "--db")
     if "@" not in asset_ref:
         console.print("[red]Error:[/red] Asset ref must include version: name@version")
         raise typer.Exit(code=1)

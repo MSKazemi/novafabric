@@ -19,6 +19,7 @@ Contract: the private usage-metering-v0 spec
 from __future__ import annotations
 
 import io
+import random
 import sqlite3
 import zipfile
 from datetime import datetime, timezone
@@ -256,6 +257,142 @@ class TestLedgerStore:
         ) == 2
         assert _ledger_rows(db_path, ref="r-1/2")
 
+    def _upload(self, db: Path, run_id: str, size: int, when: datetime) -> int:
+        return usage.record_capsule_upload(
+            run_id=run_id, size_bytes=size, attribution=_ATT, actor="alice", db_path=db, now=when
+        )
+
+    def _delete(self, db: Path, run_id: str, when: datetime) -> str | None:
+        return usage.record_capsule_delete(run_id=run_id, actor="bob", db_path=db, now=when)
+
+    def test_delete_after_ledger_retention_is_metered(self, db_path: Path) -> None:
+        self._upload(db_path, "r-old", 100, _dt(2026, 1))
+        self._upload(db_path, "r-new", 7, _dt(2026, 6))  # prunes the January ledger rows
+        assert _ledger_rows(db_path, period="2026-01") == []
+
+        assert self._delete(db_path, "r-old", _dt(2026, 6, 20)) == "default"
+        for totals in (usage.all_time_totals, usage.lifetime_totals):
+            assert totals(db_path=db_path)["default"] == {METRIC_CAPSULES: 1, METRIC_BYTES: 7}
+        # Once only, and the frozen January total did not move.
+        assert self._delete(db_path, "r-old", _dt(2026, 6, 21)) is None
+        (january,) = usage.usage_for_period("2026-01", db_path=db_path)
+        assert january["metrics"][METRIC_BYTES] == 100
+
+    def test_first_write_after_ledger_retention_can_be_the_delete(self, db_path: Path) -> None:
+        self._upload(db_path, "r-old", 100, _dt(2026, 1))
+        assert self._delete(db_path, "r-old", _dt(2026, 9)) == "default"
+        assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 0
+        assert self._delete(db_path, "r-old", _dt(2026, 9)) is None
+
+    def test_replay_that_prunes_its_own_ledger_row_is_not_counted_again(
+        self, db_path: Path
+    ) -> None:
+        self._upload(db_path, "r-old", 100, _dt(2026, 1))
+        assert self._upload(db_path, "r-old", 100, _dt(2026, 6)) == 0  # first write of June
+        for totals in (usage.all_time_totals, usage.lifetime_totals):
+            assert totals(db_path=db_path)["default"] == {METRIC_CAPSULES: 1, METRIC_BYTES: 100}
+        self._delete(db_path, "r-old", _dt(2026, 6))
+        assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 0
+
+    def test_re_upload_that_prunes_the_deleted_lifetime_is_counted(self, db_path: Path) -> None:
+        self._upload(db_path, "r-old", 100, _dt(2026, 1))
+        self._delete(db_path, "r-old", _dt(2026, 2))
+        assert self._upload(db_path, "r-old", 40, _dt(2026, 9)) == 2  # prunes both rows first
+        assert self._upload(db_path, "r-old", 40, _dt(2027, 3)) == 0  # its replay, pruned too
+        assert usage.all_time_totals(db_path=db_path)["default"] == {
+            METRIC_CAPSULES: 1, METRIC_BYTES: 40,
+        }
+
+    def test_old_capsule_deleted_and_re_uploaded_is_metered_again(self, db_path: Path) -> None:
+        self._upload(db_path, "r-old", 100, _dt(2026, 1))
+        self._upload(db_path, "r-new", 7, _dt(2026, 6))
+        assert self._upload(db_path, "r-old", 100, _dt(2026, 6)) == 0  # a replay
+        self._delete(db_path, "r-old", _dt(2026, 6))
+        self._upload(db_path, "r-old", 40, _dt(2026, 7))
+        assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 47
+        # Also when the row of the delete itself has been pruned.
+        self._upload(db_path, "r-x", 1, _dt(2026, 12))
+        assert self._delete(db_path, "r-old", _dt(2026, 12)) == "default"
+        assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 8
+
+    def test_old_delete_never_takes_the_quota_figure_below_the_window(
+        self, db_path: Path
+    ) -> None:
+        self._upload(db_path, "r-old", 100, _dt(2024, 1))
+        self._upload(db_path, "r-kept", 7, _dt(2025, 11))
+        self._delete(db_path, "r-old", _dt(2025, 12))
+        for when in (_dt(2026, 1), _dt(2026, 2), _dt(2027, 6)):  # January 2024 leaves in Feb.
+            self._upload(db_path, f"r-{when:%Y%m}", 0, when)
+            assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 7
+            assert usage.lifetime_totals(db_path=db_path)["default"][METRIC_BYTES] == 7
+
+        # A capsule whose upload already left the window, deleted now.
+        self._upload(db_path, "r-now", 5, _dt(2028, 6))
+        self._delete(db_path, "r-kept", _dt(2028, 6))
+        assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 5
+        assert usage.lifetime_totals(db_path=db_path)["default"][METRIC_BYTES] == 5
+
+    def test_prompt_delete_and_its_upload_leave_the_window_together(self, db_path: Path) -> None:
+        # The delete is metered while both ledger rows exist; the upload's rollup goes first.
+        self._upload(db_path, "r-old", 100, _dt(2024, 1))
+        self._delete(db_path, "r-old", _dt(2024, 4))
+        for month in range(1, 7):  # January 2024 leaves in February, April in May
+            self._upload(db_path, "r-kept", 7, _dt(2026, month))
+            assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 7
+            assert usage.lifetime_totals(db_path=db_path)["default"][METRIC_BYTES] == 7
+
+    @pytest.mark.parametrize(("rollup", "ledger"), [(24, 3), (4, 2), (1, 1), (2, 6)])
+    def test_quota_figure_is_what_the_window_holds_in_any_order(
+        self, db_path: Path, rollup: int, ledger: int
+    ) -> None:
+        rng = random.Random(rollup * 100 + ledger)
+        keep = {"rollup_retention_months": rollup, "ledger_retention_months": ledger}
+        stored: dict[str, tuple[int, int]] = {}  # run_id -> (bytes, month of the upload)
+        frozen: dict[str, int] = {}
+        month = 2026 * 12
+        for step in range(150):
+            month += rng.choice((0, 0, 0, 1, 1, 2, rollup))
+            when, run_id = _dt(month // 12, month % 12 + 1), f"r-{rng.randrange(4)}"
+            if run_id in stored and rng.random() < 0.6:
+                assert usage.record_capsule_delete(
+                    run_id=run_id, actor="t", db_path=db_path, now=when, **keep
+                )
+                del stored[run_id]
+            else:  # an upload, or the replay of one
+                size = stored[run_id][0] if run_id in stored else rng.randrange(1, 100)
+                assert usage.record_capsule_upload(
+                    run_id=run_id, size_bytes=size, attribution=_ATT, actor="t",
+                    db_path=db_path, now=when, **keep,
+                ) == (0 if run_id in stored else 2)
+                stored.setdefault(run_id, (size, month))
+            window = [size for size, uploaded in stored.values() if uploaded >= month - rollup]
+            totals = usage.all_time_totals(db_path=db_path).get("default", {})
+            assert totals.get(METRIC_CAPSULES, 0) == len(window), step
+            assert totals.get(METRIC_BYTES, 0) == sum(window), step
+            lifetime = usage.lifetime_totals(db_path=db_path)["default"]
+            assert lifetime[METRIC_BYTES] == sum(size for size, _ in stored.values()), step
+            conn = usage.open_usage_db(db_path)
+            try:
+                for period, total in conn.execute(
+                    "SELECT period, total FROM usage_rollups WHERE metric = ?", (METRIC_BYTES,)
+                ):
+                    assert frozen.setdefault(period, total) == total, step
+            finally:
+                conn.close()
+
+    def test_kept_uploads_hold_no_actor_and_leave_with_the_window(self, db_path: Path) -> None:
+        self._upload(db_path, "r-old", 100, _dt(2024, 1))
+        self._delete(db_path, "r-old", _dt(2024, 9))
+        self._upload(db_path, "r-new", 7, _dt(2026, 10))
+        conn = usage.open_usage_db(db_path)
+        try:
+            kept = conn.execute("SELECT * FROM usage_pruned_uploads").fetchall()
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(usage_pruned_uploads)")}
+        finally:
+            conn.close()
+        assert kept == []
+        assert "actor" not in columns
+
     def test_delete_of_unmetered_capsule_records_nothing(self, db_path: Path) -> None:
         # Pre-metering capsule: attribution would be guesswork — refused.
         assert (
@@ -315,6 +452,25 @@ class TestRollups:
         rollups = [r for r in self._rollups(db_path) if r["period"] == "2026-06"]
         assert len(rollups) == 1
         assert rollups[0]["total"] == 3
+
+    def test_late_write_for_a_finalized_period_is_booked_in_the_open_one(
+        self, db_path: Path
+    ) -> None:
+        for amount, when in ((3, _dt(2026, 6)), (1, _dt(2026, 7)), (2, _dt(2026, 6, 30))):
+            usage.record_entries(
+                [_entry(METRIC_CAPSULES, amount, None)], db_path=db_path, now=when
+            )
+        # The late 2 is counted, and the frozen June total did not move.
+        assert usage.all_time_totals(db_path=db_path)["default"][METRIC_CAPSULES] == 6
+        for period, total in (("2026-06", 3), ("2026-07", 3)):
+            (row,) = usage.usage_for_period(period, db_path=db_path)
+            assert row["metrics"][METRIC_CAPSULES] == total
+        assert [r["amount"] for r in _ledger_rows(db_path, period="2026-07")] == [1, 2]
+
+    def test_late_write_after_december_goes_to_january(self, db_path: Path) -> None:
+        for when in (_dt(2026, 12), _dt(2027, 1), _dt(2026, 12, 31)):
+            usage.record_entries([_entry(METRIC_CAPSULES, 1, None)], db_path=db_path, now=when)
+        assert _counter(db_path, "default", METRIC_CAPSULES, period="2027-01") == 2
 
     def test_retention_prunes_rollups_ledger_and_counters(self, db_path: Path) -> None:
         usage.record_entries(

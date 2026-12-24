@@ -27,7 +27,11 @@ import typer
 
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import atomic_write_bytes
-from novafabric.cli._path_arg import require_sqlite_database, sqlite_file_problem
+from novafabric.cli._path_arg import (
+    require_local_path,
+    require_sqlite_database,
+    sqlite_file_problem,
+)
 
 if TYPE_CHECKING:
     from novafabric.server.config import ServerConfig
@@ -771,6 +775,7 @@ def assign_role_cmd(
       nova server assign-role alice@example.com reader
       nova server assign-role ci-bot writer --assigned-by admin@example.com
     """
+    require_local_path(db_path, "--db-path")
     valid_roles = {"reader", "writer", "admin", "auditor"}
     if role not in valid_roles:
         roles_str = ", ".join(sorted(valid_roles))
@@ -1044,6 +1049,7 @@ def revoke_role_cmd(
       nova server revoke-role alice@example.com admin
       nova server revoke-role alice@example.com admin --config /etc/nova/server.yaml
     """
+    require_local_path(db_path, "--db-path")
     try:
         from novafabric.server.config import ServerConfigFileError, load_config
         from novafabric.server.rbac_store import LastAdminError, revoke_role
@@ -1266,6 +1272,7 @@ def api_key_create_cmd(
       nova server api-key create --owner alice@example.com --roles reader
       nova server api-key create --owner svc:ci-bot --roles reader,writer --expires-in 90d
     """
+    require_local_path(db_path, "--db-path")
     from novafabric.server.api_keys import InvalidRoleError, create_key
 
     role_list = [r.strip() for r in roles.split(",") if r.strip()]
@@ -1378,6 +1385,7 @@ def api_key_revoke_cmd(
     Examples:
       nova server api-key revoke a1b2c3d4
     """
+    require_local_path(db_path, "--db-path")
     from novafabric.server.api_keys import UnknownKeyError, revoke_key
 
     try:
@@ -1428,6 +1436,7 @@ def api_key_rotate_cmd(
       nova server api-key rotate a1b2c3d4
       nova server api-key rotate a1b2c3d4 --overlap-seconds 3600
     """
+    require_local_path(db_path, "--db-path")
     from novafabric.server.api_keys import (
         RevokedKeyError,
         UnknownKeyError,

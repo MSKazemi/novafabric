@@ -193,6 +193,22 @@ def test_relative_delta_zero_baseline_is_inf() -> None:
 
 # ── metric name mismatch is handled gracefully ────────────────────────────────
 
+@pytest.mark.parametrize(
+    ("baseline", "candidate", "expected"),
+    [(-0.5, -0.6, -0.2), (-0.5, -0.4, 0.2), (0.0, -0.1, -math.inf), (0.5, 0.4, -0.2)],
+)
+def test_relative_delta_has_the_sign_of_the_change(
+    baseline: float, candidate: float, expected: float
+) -> None:
+    report = RegressionDetector().compare(
+        _make_result(metrics=[_make_metric(value=baseline)]),
+        _make_result(metrics=[_make_metric(value=candidate)]),
+    )
+    (mc,) = report.metrics
+    assert mc.relative_delta == pytest.approx(expected)
+    assert mc.significant is (expected < 0)  # the verdict and the number agree
+
+
 def test_compare_metric_name_mismatch_skips_unmatched() -> None:
     baseline = _make_result(metrics=[_make_metric("accuracy", 0.90)])
     candidate = _make_result(metrics=[_make_metric("f1_score", 0.88)])
@@ -405,3 +421,38 @@ def test_compare_different_suite_build_is_not_comparable(field: str, value: str)
     assert report.comparable is False
     assert field in report.summary
     assert detector.compare(baseline, baseline).comparable is True
+
+
+# ── one metric listed twice ──────────────────────────────────────────────────
+
+def _repeated(*values: float) -> EvalResult:
+    return _make_result(metrics=[_make_metric("accuracy", v) for v in values])
+
+
+@pytest.mark.parametrize(
+    ("baseline", "candidate"),
+    [((0.9,), (0.1, 0.9)), ((0.9,), (0.9, 0.1)), ((0.9, 0.1), (0.5,))],
+)
+def test_conflicting_duplicate_metric_cannot_be_compared(
+    baseline: tuple[float, ...], candidate: tuple[float, ...]
+) -> None:
+    # The last entry used to win, so (0.1, 0.9) against 0.9 read as "no regression".
+    report = RegressionDetector().compare(_repeated(*baseline), _repeated(*candidate))
+    assert report.comparable is False
+    assert report.metrics == []
+    assert "accuracy is listed more than once" in report.summary
+
+
+def test_duplicate_metric_with_one_value_is_still_compared() -> None:
+    report = RegressionDetector().compare(_repeated(0.9), _repeated(0.1, 0.1))
+    assert report.comparable is True
+    assert report.regression_detected is True
+
+
+def test_conflicting_duplicate_only_the_candidate_has_is_ignored() -> None:
+    candidate = _make_result(
+        metrics=[_make_metric(), _make_metric("extra", 0.1), _make_metric("extra", 0.9)]
+    )
+    report = RegressionDetector().compare(_make_result(), candidate)
+    assert report.comparable is True
+    assert report.regression_detected is False

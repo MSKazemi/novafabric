@@ -22,7 +22,7 @@ type CoverageEntry = {
 
 type AuditFinding = {
   /** `seal_invalid` blocks the gate; the other two are notices. A code this build does not know is shown as blocking. */
-  code: 'seal_invalid' | 'seal_unbound' | 'integrity_not_established' | (string & {});
+  code: 'seal_invalid' | 'seal_unbound' | 'integrity_not_established' | 'capture_incomplete' | (string & {});
   capsule_id: string;
   message: string;
 };
@@ -30,12 +30,14 @@ type AuditFinding = {
 /**
  * Findings that never gate (mirrors the server's non-blocking codes). `seal_unbound`: the
  * `.seal` verifies but does not name the capsule's evidence streams, so it could not show an
- * edit to them. `integrity_not_established`: the capsule has no seal. Neither says the capsule
+ * edit to them. `integrity_not_established`: the capsule has no seal. `capture_incomplete`:
+ * the capture stopped part way, so the capsule was not scored. None says the capsule
  * was edited. An unknown code is treated as blocking.
  */
 const NON_BLOCKING_FINDING_CODES: ReadonlySet<string> = new Set([
   'seal_unbound',
   'integrity_not_established',
+  'capture_incomplete',
 ]);
 const isBlockingFinding = (f: AuditFinding): boolean => !NON_BLOCKING_FINDING_CODES.has(f.code);
 

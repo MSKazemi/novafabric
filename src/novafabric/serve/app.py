@@ -62,7 +62,6 @@ from novafabric._capsule_fs import (
     iter_capsule_dirs,
     open_capsule_file,
     read_capsule_text,
-    read_capsule_text_or_none,
     read_required_capsule_text,
 )
 from novafabric._lines import split_lines
@@ -1778,6 +1777,30 @@ def create_app(
         except (OSError, CapsuleEntryError):
             return
 
+    async def _hold_files_to_limits(
+        cdir: Path, request: Request, names: Callable[[], list[str]] | list[str]
+    ) -> None:
+        """413 for a capsule file too large for a route that loads it whole (ADR-0339).
+
+        *names* are capsule-relative; a callable lists them off the event loop.
+        """
+        bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+        if bounds is None:
+            return
+        from novafabric.diff._engine import ComparisonTooLargeError  # noqa: PLC0415
+        from novafabric.serve.run_detail_read import check_files  # noqa: PLC0415
+
+        limits = _read_limits(bounds)
+
+        def check() -> None:
+            check_files(cdir, limits, names() if callable(names) else names)
+
+        try:
+            await asyncio.get_running_loop().run_in_executor(run_reads, check)
+        except ComparisonTooLargeError as exc:
+            over = whole_file_detail(exc.measure, exc.limit, exc.file or "a capsule file")
+            raise HTTPException(status_code=413, detail=f"Not done: {over}") from exc
+
     def _byte_limit(bounds: tuple[int, int, int, int, int] | None) -> int | None:
         """The byte limit of *bounds*, ``None`` when bytes are not limited.
 
@@ -2414,18 +2437,25 @@ def create_app(
     # Declared before /api/runs/{run_id} so FastAPI does not swallow it as a wildcard match.
     @app.get("/api/runs/suggest-register", dependencies=[Depends(verify_token)])
     async def suggest_register_endpoint(
+        request: Request,
         capsule_limit: int = Query(default=10, ge=1, le=50),
     ) -> dict[str, Any]:
         """Return asset registration suggestions derived from recent capsules.
 
         Skips assets already present in the registry. 422 when a recent capsule
-        cannot be analysed (damaged or over a read limit).
+        is damaged, 413 when a file of one is over a read limit.
         """
         try:
-            from novafabric.registry.suggestion_engine import SuggestionEngine
+            from novafabric.registry.suggestion_engine import (
+                SuggestionEngine,
+                analyzed_files,
+            )
         except ImportError:
             return {"total_capsules_analyzed": 0, "suggestions": []}
 
+        await _hold_files_to_limits(
+            capsule_dir, request, lambda: analyzed_files(capsule_dir, capsule_limit)
+        )
         engine = SuggestionEngine()
         try:
             # The engine reads db_path=None as "do not filter", not "the default".
@@ -3098,17 +3128,18 @@ def create_app(
         return {**body, **seal.fields()}
 
     @app.get("/api/runs/{run_id}/energy", dependencies=[Depends(verify_token)])
-    async def get_run_energy(run_id: str) -> dict[str, Any]:
+    async def get_run_energy(request: Request, run_id: str) -> dict[str, Any]:
         """Energy-Anchored Action Receipts + conservation for a run (ADR-0093).
 
         422 when a line of the receipts file is not a receipt: skipping it
         would report fewer receipts, or none, as the whole record.
         """
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
-        from novafabric.energy._attribution import load_receipts_strict
+        from novafabric.energy._attribution import RECEIPTS_FILE, load_receipts_strict
         from novafabric.energy._conservation import compute_conservation
 
         cdir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_files_to_limits(cdir, request, [RECEIPTS_FILE])
         seal = await asyncio.to_thread(broken_seal, cdir)
         try:
             receipts = load_receipts_strict(cdir)
@@ -3140,6 +3171,16 @@ def create_app(
         )
 
         cdir = _resolve_capsule(run_id, capsule_dir)
+        # The verifier reads each stream and its chain file, and the checkpoint, whole.
+        await _hold_files_to_limits(
+            cdir,
+            request,
+            lambda: sorted(
+                path.relative_to(cdir).as_posix()
+                for pattern in (".ledger/*.json", "*.jsonl")
+                for path in cdir.glob(pattern)
+            ),
+        )
         verdict = verify_ledger(cdir)
         seal = await asyncio.to_thread(broken_seal, cdir)
         if seal.broken:
@@ -3173,7 +3214,7 @@ def create_app(
 
     @app.get("/api/runs/{run_id}/safety-case", dependencies=[Depends(verify_token)])
     async def get_run_safety_case(
-        run_id: str, template: str = "clymer-generic-v0"
+        request: Request, run_id: str, template: str = "clymer-generic-v0"
     ) -> dict[str, Any]:
         """Compile an evidence-grounded safety case for a run (ADR-0095)."""
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
@@ -3181,6 +3222,21 @@ def create_app(
         from novafabric.safetycase.templates import TemplateError
 
         cdir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_files_to_limits(
+            cdir,
+            request,
+            lambda: [
+                "capsule.yaml",
+                "completeness.json",
+                "criterion-bindings.json",
+                "attestations/reperformance.json",
+                ".seal/manifest.dsse",
+                *sorted(
+                    path.relative_to(cdir).as_posix()
+                    for path in cdir.glob("eval-results/*.json")
+                ),
+            ],
+        )
         try:
             case = SafetyCaseCompiler().build(cdir, template)
         except TemplateError as exc:
@@ -3309,6 +3365,7 @@ def create_app(
             }
         configured = profile is not None
 
+        from novafabric.trust.novaseal import _SEAL_LOG_ENTRY_MAX_BYTES
         from novafabric.trust.novaseal.capsule_verify import verify_capsule
 
         log_file = seal_dir / "log-entry.json"
@@ -3316,7 +3373,12 @@ def create_app(
         if log_file.exists():
             try:
                 entry = _json.loads(
-                    read_capsule_text(cdir, ".seal/log-entry.json", operation="nova serve")
+                    read_capsule_text(
+                        cdir,
+                        ".seal/log-entry.json",
+                        operation="nova serve",
+                        max_bytes=_SEAL_LOG_ENTRY_MAX_BYTES,
+                    )
                 )
                 capsule_id = entry.get("entry", {}).get("capsule_id", "")
             except Exception:
@@ -3446,8 +3508,8 @@ def create_app(
             ).fetchone()[0]
             evals = conn.execute(
                 "SELECT suite_name, passed, score_json, run_at "
-                "FROM eval_results WHERE asset_id = ? ORDER BY run_at DESC "
-                "LIMIT ?",
+                "FROM eval_results WHERE asset_id = ? "
+                "ORDER BY run_at DESC, rowid DESC LIMIT ?",
                 (asset_id, eval_limit),
             ).fetchall()
             asset["eval_results"] = [
@@ -3536,7 +3598,8 @@ def create_app(
 
             rows = conn.execute(
                 "SELECT id, suite_name, passed, score_json, run_at "
-                "FROM eval_results WHERE asset_id = ? ORDER BY run_at DESC LIMIT ?",
+                "FROM eval_results WHERE asset_id = ? "
+                "ORDER BY run_at DESC, rowid DESC LIMIT ?",
                 (asset_id, limit),
             ).fetchall()
         finally:
@@ -3561,7 +3624,10 @@ def create_app(
     # as the version segment.
     @app.get("/api/assets/{asset_id}/approvals", dependencies=[Depends(verify_token)])
     async def get_approvals_endpoint(asset_id: str) -> dict[str, Any]:
-        """Return approval records for an asset (by UUID)."""
+        """Return approval records for an asset (by UUID): the 500 newest, oldest first.
+
+        ``approvals_total`` counts them all; ``approvals_truncated`` says some are left out.
+        """
         from novafabric.registry.store import get_connection, init_schema
 
         conn = get_connection(db_path)
@@ -3575,6 +3641,8 @@ def create_app(
                 return {
                     "asset_id": asset_id,
                     "approvals": [],
+                    "approvals_total": 0,
+                    "approvals_truncated": False,
                     "required": 1,
                     "supported": True,
                 }
@@ -3583,10 +3651,14 @@ def create_app(
                 """
                 SELECT approver, approved_at, note FROM approvals
                 WHERE asset_name = ? AND asset_version = ?
-                ORDER BY approved_at ASC
+                ORDER BY approved_at DESC LIMIT 500
                 """,
                 (name, version),
-            ).fetchall()
+            ).fetchall()[::-1]
+            total = conn.execute(
+                "SELECT COUNT(*) FROM approvals WHERE asset_name = ? AND asset_version = ?",
+                (name, version),
+            ).fetchone()[0]
         finally:
             conn.close()
 
@@ -3601,12 +3673,23 @@ def create_app(
                 }
                 for r in rows
             ],
+            "approvals_total": total,
+            "approvals_truncated": total > len(rows),
             "required": 1,
             "supported": True,
         }
 
     @app.get("/api/assets/{name}/{version}", dependencies=[Depends(verify_token)])
-    async def get_asset_endpoint(name: str, version: str) -> dict[str, Any]:
+    async def get_asset_endpoint(
+        name: str,
+        version: str,
+        eval_limit: int = Query(default=500, ge=1, le=500),
+    ) -> dict[str, Any]:
+        """Asset detail by name and version, with its newest eval results.
+
+        Bounded (ADR-0199): at most ``eval_limit`` ``eval_results``, with the true
+        ``eval_results_total`` and the ``eval_results_truncated`` flag.
+        """
         from novafabric.registry.service import AssetNotFoundError, latest_selector_note
         from novafabric.registry.service import get_asset as _get_asset
         from novafabric.registry.store import get_connection
@@ -3619,10 +3702,14 @@ def create_app(
         # Pull eval results too.
         conn = get_connection(db_path)
         try:
+            eval_total = conn.execute(
+                "SELECT COUNT(*) FROM eval_results WHERE asset_id = ?", (asset["id"],)
+            ).fetchone()[0]
             evals = conn.execute(
                 "SELECT suite_name, passed, score_json, run_at "
-                "FROM eval_results WHERE asset_id = ? ORDER BY run_at DESC",
-                (asset["id"],),
+                "FROM eval_results WHERE asset_id = ? "
+                "ORDER BY run_at DESC, rowid DESC LIMIT ?",
+                (asset["id"], eval_limit),
             ).fetchall()
             asset["eval_results"] = [
                 {
@@ -3633,6 +3720,8 @@ def create_app(
                 }
                 for e in evals
             ]
+            asset["eval_results_total"] = eval_total
+            asset["eval_results_truncated"] = eval_total > len(evals)
         finally:
             conn.close()
         note = latest_selector_note(name, version, asset["version"], db_path=db_path)
@@ -5592,6 +5681,17 @@ def create_app(
         )
         from novafabric.registry.store import get_connection, init_schema
 
+        def refused(status_code: int, reason: str, target: str) -> HTTPException:
+            audit.append(
+                action="approve_asset",
+                args={"asset_id": asset_id, "role": body.role, "actor": body.actor},
+                cli_equivalent=f"nova approve {target} --role {body.role}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error=reason,
+            )
+            return HTTPException(status_code=status_code, detail=reason)
+
         # Resolve UUID to name+version
         conn = get_connection(db_path)
         init_schema(conn)
@@ -5603,7 +5703,7 @@ def create_app(
             conn.close()
 
         if not row:
-            raise HTTPException(status_code=404, detail=f"Asset '{asset_id}' not found.")
+            raise refused(404, f"Asset '{asset_id}' not found.", asset_id)
 
         name, version = row["name"], row["version"]
 
@@ -5619,9 +5719,9 @@ def create_app(
                 authenticated_as=f"serve:{actor_fp}",
             )
         except AssetNotFoundError as e:
-            raise HTTPException(status_code=404, detail=str(e))
+            raise refused(404, str(e), f"{name}@{version}") from e
         except InvalidLifecycleTransitionError as e:
-            raise HTTPException(status_code=409, detail=str(e))
+            raise refused(409, str(e), f"{name}@{version}") from e
 
         audit.append(
             action="approve_asset",
@@ -5738,10 +5838,27 @@ def create_app(
         # Include the policy report text if written
         from novafabric.capture._ulid import new_ulid as _noop  # noqa: F401 (ensures path)
         report_path = cdir.parent / report.get("replay_id", "") / "dry_run_report.txt"
-        report_text = (
-            read_capsule_text_or_none(report_path.parent, report_path.name, operation="nova serve")
-            if report.get("replay_id") else None
+        most = _byte_limit(
+            read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
         )
+        try:
+            report_text = (
+                read_capsule_text(
+                    report_path.parent,
+                    report_path.name,
+                    operation="nova serve",
+                    max_bytes=most,
+                )
+                if report.get("replay_id") else None
+            )
+        except CapsuleFileTooLargeError:
+            # The replay is done and recorded, so its result is still answered.
+            report_text = None
+            report["dry_run_report_omitted"] = whole_file_detail(
+                "bytes", most or 0, report_path.name
+            )
+        except (OSError, CapsuleEntryError):
+            report_text = None
         if report_text is not None:
             report["dry_run_report"] = report_text
 
@@ -5910,6 +6027,7 @@ def create_app(
 
     @app.post("/api/runs/{run_id}/redact")
     async def redact_endpoint(
+        request: Request,
         run_id: str,
         body: RedactRequest = Body(...),
         actor_fp: str = Depends(verify_token),
@@ -5967,6 +6085,9 @@ def create_app(
                     "capsule to finish it"
                 ),
             )
+
+        await _hold_files_to_limits(cdir, request, ["capsule.yaml"])
+        await _hold_proof_to_limits(cdir, request)
 
         # The proof is bound to the capsule's own run id, as `nova redact` does:
         # the URL segment is the directory name, which may have been renamed.
@@ -6704,24 +6825,36 @@ def create_app(
 
     @app.get("/api/runs/{run_id}/tool-permission-events", dependencies=[Depends(verify_token)])
     async def tool_permission_events_endpoint(run_id: str) -> dict[str, Any]:
-        """Return ToolPermissionEvent records for a capsule."""
+        """Return ToolPermissionEvent records for a capsule, at most ``MAX_REPORT_ROWS``.
+
+        ``events_total`` counts them all; ``events_truncated`` says some are left out.
+        """
         from novafabric.compliance.tool_permission.index import PermissionEventIndex
 
         db_path = _tool_permission_db_path()
         if not db_path.exists():
-            return {"run_id": run_id, "events": []}
+            return {
+                "run_id": run_id, "events": [], "events_total": 0, "events_truncated": False,
+            }
         idx = PermissionEventIndex(db_path)
         try:
             idx.open()
-            events = idx.query_by_capsule(run_id)
+            events = idx.query_by_capsule(run_id, limit=_reports.MAX_REPORT_ROWS)
+            total = idx.count_by_capsule(run_id)
         finally:
             idx.close()
-        return {"run_id": run_id, "events": [e.model_dump() for e in events]}
+        return {
+            "run_id": run_id,
+            "events": [e.model_dump() for e in events],
+            "events_total": total,
+            "events_truncated": total > len(events),
+        }
 
     # ---------- Compliance exports (ComplianceTab — ADR-0054/0055/0057) ----------
 
     @app.get("/api/compliance/annex-iv", dependencies=[Depends(verify_token)])
     async def compliance_annex_iv_endpoint(
+        request: Request,
         run_id: str,
         deployment_id: str,
     ) -> dict[str, Any]:
@@ -6735,6 +6868,7 @@ def create_app(
             ) from exc
 
         capsule_path = _resolve_capsule(run_id, capsule_dir)
+        await _hold_files_to_limits(capsule_path, request, ["capsule.yaml"])
         try:
             exporter = AnnexIVExporter()
             document = exporter.build_annex_iv_document(
@@ -6757,6 +6891,7 @@ def create_app(
 
     @app.get("/api/compliance/nis2", dependencies=[Depends(verify_token)])
     async def compliance_nis2_endpoint(
+        request: Request,
         run_id: str,
         incident_id: str,
         phase: int = 1,
@@ -6774,6 +6909,15 @@ def create_app(
             raise HTTPException(status_code=422, detail="phase must be 1, 2, or 3")
 
         capsule_path = _resolve_capsule(run_id, capsule_dir)
+        await _hold_files_to_limits(
+            capsule_path,
+            request,
+            [
+                "capsule.yaml",
+                "tool-permission-events.jsonl",
+                "tool_permission_events.jsonl",
+            ],
+        )
         try:
             exporter = NIS2Exporter(cap006_available=False)
             report = exporter.build_nis2_report(
@@ -6859,6 +7003,7 @@ def create_app(
 
     @app.get("/api/governance/classify", dependencies=[Depends(verify_token)])
     async def governance_classify_endpoint(
+        request: Request,
         run_id: str,
         vocabulary: str = "eu-ai-act/2024.1.0",
     ) -> dict[str, Any]:
@@ -6891,6 +7036,7 @@ def create_app(
             )
 
         capsule_path = _resolve_capsule(run_id, capsule_dir)
+        await _hold_files_to_limits(capsule_path, request, ["capsule.yaml"])
         # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError
         # -> 422, never a risk tier inferred from an empty manifest.
         manifest_text = read_required_capsule_text(
@@ -7039,6 +7185,7 @@ def create_app(
 
     @app.post("/api/compliance/examiner/{format}", dependencies=[Depends(verify_token)])
     async def compliance_examiner_endpoint(
+        request: Request,
         format: str,
         body: dict[str, Any],
     ) -> dict[str, Any]:
@@ -7073,6 +7220,9 @@ def create_app(
 
         try:
             if format == "bagit":
+                await _hold_files_to_limits(
+                    capsule_path, request, ["capsule.yaml", "capsule-manifest.json"]
+                )
                 with tempfile.TemporaryDirectory() as tmp:
                     bagit_exp = BagItExporter(capsule_id=run_id, data_dir=capsule_path)
                     out = bagit_exp.export(output_dir=Path(tmp))
@@ -7097,6 +7247,8 @@ def create_app(
                     body.get("baseline_run_id") or run_id, "baseline_run_id"
                 )
                 baseline_path = _resolve_capsule(baseline, capsule_dir)
+                for side in (baseline_path, capsule_path):
+                    await _hold_files_to_limits(side, request, ["capsule.yaml"])
                 with tempfile.TemporaryDirectory() as tmp:
                     pccp_exp = PCCPExporter(
                         baseline_capsule_id=baseline,
@@ -7121,11 +7273,18 @@ def create_app(
                 # The audit period asked for (CLI form YYYY-MM-DD/YYYY-MM-DD),
                 # else the trailing year — never a fixed start date (serve-16).
                 period_start, period_end = _iso_period(body.get("period"))
+                bounds = read_bounds(
+                    diff_configured, shared=diff_shared, headers=request.headers
+                )
                 with tempfile.TemporaryDirectory() as tmp:
                     iso_exp = ISO42001Exporter(
                         data_dir=capsule_path.parent,
                         period_start=period_start,
                         period_end=period_end,
+                        # One run over it is named in omitted_capsules, not a 413.
+                        max_manifest_bytes=(
+                            None if bounds is None or bounds[4] == sys.maxsize else bounds[4]
+                        ),
                     )
                     out = iso_exp.export(output_path=Path(tmp) / "iso42001.zip")
                     size = out.stat().st_size
@@ -7233,7 +7392,11 @@ def create_app(
         with the password redacted (audit H2).
         """
         from novafabric.trust.novaseal.config import SealConfigError, resolve_merkle_db_uri
-        from novafabric.trust.novaseal.log_location import is_postgres_dsn, redact_location
+        from novafabric.trust.novaseal.log_location import (
+            is_postgres_dsn,
+            redact_location,
+            shown_location,
+        )
 
         try:
             location = resolve_merkle_db_uri()
@@ -7249,7 +7412,7 @@ def create_app(
         return {
             "name": "novaseal_db",
             "ok": Path(location).exists(),
-            "detail": shown_path(location, full=full),
+            "detail": shown_path(shown_location(location), full=full),
         }
 
     @app.get("/api/seal/policy", dependencies=[Depends(verify_token)])
@@ -7313,12 +7476,12 @@ def create_app(
         from novafabric.promote.bundle_store import PromoteBundleStore
         from novafabric.promote.exceptions import BundleNotFoundError
         from novafabric.promote.predicates import (
-            APPROVAL_PAYLOAD_TYPE,
             PROPOSAL_PAYLOAD_TYPE,
             EnvelopeError,
             verify_promote_envelope,
         )
         from novafabric.promote.service_data_dir import service_seal_data_dir
+        from novafabric.promote.verifier import stored_decision
 
         data_dir = service_seal_data_dir()
         bundle_store = PromoteBundleStore(
@@ -7328,9 +7491,6 @@ def create_app(
 
         for proposal_uuid in bundle_store.list_proposals(capsule_id):
             proposer_subject = justification = timestamp = policy_version = ""
-            has_approval = False
-            approver_subject: str | None = None
-            approval_timestamp: str | None = None
 
             try:
                 payload_bytes, ps = verify_promote_envelope(
@@ -7344,15 +7504,8 @@ def create_app(
             except (BundleNotFoundError, EnvelopeError, ValueError):  # pragma: no cover
                 pass
 
-            try:
-                apayload_bytes, as_ = verify_promote_envelope(
-                    bundle_store.get_approval(capsule_id, proposal_uuid), APPROVAL_PAYLOAD_TYPE
-                )
-                has_approval = True
-                approver_subject = as_
-                approval_timestamp = _json.loads(apayload_bytes).get("timestamp")
-            except (BundleNotFoundError, EnvelopeError, ValueError):
-                pass
+            # A signed "rejected" is stored in the same place and is not an approval.
+            stored = stored_decision(capsule_id, proposal_uuid, bundle_store)
 
             summaries.append({
                 "uuid": proposal_uuid,
@@ -7361,9 +7514,11 @@ def create_app(
                 "justification": justification,
                 "timestamp": timestamp,
                 "policy_version": policy_version,
-                "has_approval": has_approval,
-                "approver_subject": approver_subject,
-                "approval_timestamp": approval_timestamp,
+                "has_approval": stored.decision == "approved",
+                "approver_subject": stored.approver_subject,
+                "approval_timestamp": stored.timestamp,
+                # approved, rejected, unreadable, or null when no approval is stored
+                "decision": stored.decision,
             })
 
         return summaries
@@ -7758,6 +7913,8 @@ def create_app(
             "check_results": check_results,
             # cli-b-01: whether the signed capsule digest was recomputed from the capsule.
             "content_checked": result.content_checked,
+            # The environment that was signed for (null unless it passed); not checked.
+            "target_environment": result.target_environment,
         }
 
     def _seal_capsule_dir(capsule_id: str) -> Path:
@@ -9665,7 +9822,10 @@ def create_app(
     async def kg_aliases_list_endpoint(
         canonical: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        """List all alias-table entries, optionally filtered by canonical entity id."""
+        """List all alias-table entries, optionally filtered by canonical entity id.
+
+        413 when more than ``MAX_REPORT_ROWS`` entries match: no part is returned.
+        """
         import sqlite3 as _sqlite3
 
         db_path = _alias_db_path()
@@ -9677,20 +9837,30 @@ def create_app(
                 "note": "Alias DB not initialised yet.",
             }
 
+        most = _reports.MAX_REPORT_ROWS
+
         def _query(conn: _sqlite3.Connection) -> list[_sqlite3.Row]:
             conn.row_factory = _sqlite3.Row
             if canonical:
                 return conn.execute(
                     "SELECT alias, canonical, entity_type, confidence, source, created_at"
-                    " FROM alias_table WHERE canonical = ? ORDER BY alias",
-                    (canonical,),
+                    " FROM alias_table WHERE canonical = ? ORDER BY alias LIMIT ?",
+                    (canonical, most + 1),
                 ).fetchall()
             return conn.execute(
                 "SELECT alias, canonical, entity_type, confidence, source, created_at"
-                " FROM alias_table ORDER BY canonical, alias"
+                " FROM alias_table ORDER BY canonical, alias LIMIT ?",
+                (most + 1,),
             ).fetchall()
 
         rows = read_database(db_path, _query)
+        if len(rows) > most:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Not listed: more than {most:,} aliases match, the API limit of "
+                "one answer. Ask for one entity with ?canonical=, or use "
+                "`nova kg alias list <canonical>`, which has no such limit.",
+            )
         aliases = [dict(r) for r in rows]
         return {"ok": True, "count": len(aliases), "aliases": aliases}
 
@@ -9983,6 +10153,7 @@ def create_app(
             graph_entry,
             not_erased,
         )
+        from novafabric.retention.external import ExternalStores  # noqa: PLC0415
         from novafabric.server import capsule_delete, capsule_index  # noqa: PLC0415
 
         # One safe path segment, the same rule as DELETE /v0/capsules and every
@@ -10051,6 +10222,7 @@ def create_app(
 
         graph = graph_entry(cap_dir)  # before the delete moves it
         kept: list[str] = []  # local stores that keep rows of the run
+        external = ExternalStores(actor=actor_fp, locations=hold_locations)
         conn = capsule_index.open_index(_db_path)
         try:
             outcome = capsule_delete.execute_delete(
@@ -10059,7 +10231,8 @@ def create_app(
                 conn,
                 actor=actor_fp,
                 drop_rows=functools.partial(
-                    drop_derived_rows, run_id, cap_dir, _db_path, graph=graph, left=kept
+                    drop_derived_rows, run_id, cap_dir, _db_path, graph=graph, left=kept,
+                    external=external,
                 ),
             )
         except capsule_delete.DeleteFailedError as exc:
@@ -10080,7 +10253,8 @@ def create_app(
             ) from exc
         finally:
             conn.close()
-        left = not_erased(kept=kept)
+        external.purge([run_id])  # only now: nothing restores the capsule any more
+        left = not_erased(kept=kept, cleared=external.cleared(run_id))
         partly: dict[str, Any] = {"not_erased": left} if left else {}
         note = f"Capsule {run_id} deleted"
         if outcome.residue:  # name only: the path is the server's
@@ -10109,21 +10283,37 @@ def create_app(
             UnregisterBlockedError,
             unregister_asset,
         )
+        args = {"name": name, "version": version, "force": force}
+        cli_equivalent = f"nova unregister {name}@{version}" + (" --force" if force else "")
+
+        def _refused(exc: Exception) -> None:
+            audit.append(
+                action="unregister_asset",
+                args=args,
+                cli_equivalent=cli_equivalent,
+                actor_token_fp=actor_fp,
+                result="error",
+                error=str(exc),
+            )
+
         try:
             snapshot = unregister_asset(name, version, actor=actor_fp, force=force, db_path=db_path)
         except AssetNotFoundError as exc:
+            _refused(exc)
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except UnregisterBlockedError as exc:
+            _refused(exc)
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
+            _refused(exc)
             raise HTTPException(
                 status_code=500,
                 detail=client_error_text(exc, where="DELETE /api/assets/{name}/{version}"),
             ) from exc
         audit.append(
             action="unregister_asset",
-            args={"name": name, "version": version, "force": force},
-            cli_equivalent=f"nova unregister {name}@{version}" + (" --force" if force else ""),
+            args=args,
+            cli_equivalent=cli_equivalent,
             actor_token_fp=actor_fp,
         )
         return {"ok": True, "name": name, "version": version, "snapshot": snapshot}
@@ -11002,6 +11192,7 @@ def create_app(
             from novafabric.compliance.euaiact import (  # noqa: PLC0415
                 EuAiActConfig,
                 EuAiActExporter,
+                skipped_summary,
             )
         except ImportError as exc:
             raise HTTPException(
@@ -11027,13 +11218,17 @@ def create_app(
             limits = None if bounds is None else ReadLimits(*bounds)
             exporter = EuAiActExporter(capsule_dir, limits=limits, say=whole_file_detail)
             # One at a time with the other run reads, and off the event loop.
+            skipped: list[str] = []
             records = await asyncio.get_running_loop().run_in_executor(
-                run_reads, copy_context().run, exporter.export, from_dt, to_dt
+                run_reads,
+                copy_context().run,
+                lambda: exporter.export(from_dt, to_dt, skipped=skipped),
             )
             partial = ("not_examined", "manifest_error", "capture_incomplete")
             incomplete = sum(1 for r in records if any(key in r for key in partial))
             return {
                 **({"incomplete_records": incomplete} if incomplete else {}),
+                **({"skipped_directories": skipped_summary(skipped)} if skipped else {}),
                 "ok": True,
                 "records": records,
                 "count": len(records),
@@ -11212,6 +11407,7 @@ def create_app(
 
     @app.post("/api/compliance/export/ropa", dependencies=[Depends(verify_token)])
     async def compliance_export_ropa_endpoint(
+        request: Request,
         body: dict[str, Any] = Body(...),
     ) -> dict[str, Any]:
         """Export GDPR Art.30 Records of Processing Activities (RoPA) — nova export-ropa."""
@@ -11232,6 +11428,11 @@ def create_app(
                 detail=client_error_text(exc, where="POST /api/compliance/export/ropa"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_files_to_limits(
+            cap_dir,
+            request,
+            ["capsule.yaml", "redaction-manifest.json", "redaction_manifest.json"],
+        )
         cfg: dict[str, str] = {}
         if controller_name:
             cfg["controller_name"] = controller_name
@@ -11311,6 +11512,7 @@ def create_app(
 
     @app.post("/api/compliance/export/nist-rmf", dependencies=[Depends(verify_token)])
     async def compliance_export_nist_rmf_endpoint(
+        request: Request,
         body: dict[str, Any] = Body(...),
     ) -> dict[str, Any]:
         """Export NIST AI RMF 1.0 quantitative risk report — nova export-nist-rmf."""
@@ -11325,6 +11527,20 @@ def create_app(
                 detail=client_error_text(exc, where="POST /api/compliance/export/nist-rmf"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_files_to_limits(
+            cap_dir,
+            request,
+            [
+                "capsule.yaml",
+                "audit_coverage.json",
+                "eval_result.json",
+                "regression_report.json",
+                "redaction-manifest.json",
+                "redaction_manifest.json",
+                "tool-permission-events.jsonl",
+                "tool_permission_events.jsonl",
+            ],
+        )
         try:
             reporter = NISTAIRMFReporter()
             report = reporter.build_report(cap_dir)
@@ -11457,6 +11673,7 @@ def create_app(
 
     @app.post("/api/compliance/export/hipaa-proof", dependencies=[Depends(verify_token)])
     async def compliance_export_hipaa_proof_endpoint(
+        request: Request,
         body: dict[str, Any] = Body(...),
     ) -> dict[str, Any]:
         """Export HIPAA Safe Harbor de-identification proof — nova export-hipaa-proof."""
@@ -11473,6 +11690,17 @@ def create_app(
                 detail=client_error_text(exc, where="POST /api/compliance/export/hipaa-proof"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_files_to_limits(
+            cap_dir,
+            request,
+            [
+                "capsule.yaml",
+                "redaction_manifest.json",
+                "redaction-manifest.json",
+                "redaction-proof.json",
+                f"legal_hold/{cap_dir.name}/redaction-manifest.json",
+            ],
+        )
         try:
             proof = HIPAASafeHarborExporter().build_proof(cap_dir)
             return {
@@ -12269,6 +12497,7 @@ def create_app(
             edges_added = 0
             errors: list[str] = []
             from novafabric.diff._engine import ComparisonTooLargeError  # noqa: PLC0415
+            from novafabric.serve.run_detail_read import check_files  # noqa: PLC0415
 
             # A linked entry is never listed, and no file is read through a link.
             cap_dirs = [
@@ -12283,14 +12512,29 @@ def create_app(
             for cap_dir in cap_dirs:
                 resolved_key = str(cap_dir.resolve())
                 run_id = cap_dir.name
+                bounds = read_bounds(
+                    diff_configured, shared=diff_shared, headers=headers or {}
+                )
                 try:
 
                     from novafabric import _bounded_yaml  # noqa: PLC0415
 
+                    if bounds is not None:
+                        await asyncio.get_running_loop().run_in_executor(
+                            run_reads,
+                            check_files,
+                            cap_dir,
+                            _read_limits(bounds),
+                            ["capsule.yaml"],
+                        )
                     manifest = _bounded_yaml.safe_load(
                         read_capsule_text(cap_dir, "capsule.yaml", operation="nova serve")
                     )
                     status = "success" if manifest.get("exit_code", 1) == 0 else "failed"
+                except ComparisonTooLargeError as exc:
+                    status = "idle"
+                    over = whole_file_detail(exc.measure, exc.limit, "capsule.yaml")
+                    errors.append(f"{run_id}: status not read; {over}")
                 except Exception:  # noqa: BLE001
                     status = "idle"
 
@@ -12305,9 +12549,6 @@ def create_app(
                     from novafabric.capture.record_roles import read_logical_model_calls
 
                     # ADR-0305: one "calls" edge per logical call.
-                    bounds = read_bounds(
-                        diff_configured, shared=diff_shared, headers=headers or {}
-                    )
                     calls: list[dict[str, Any]] = []
                     if bounds is None:
                         calls = read_logical_model_calls(mc_path)
@@ -13155,6 +13396,7 @@ def create_app(
 
     @app.post("/api/evidence/{run_id}/bind", dependencies=[Depends(verify_token)])
     async def api_evidence_bind(
+        request: Request,
         run_id: str, body: dict[str, Any] = Body(default={})
     ) -> dict[str, Any]:
         """Build criterion-evidence bindings for a capsule against a profile."""
@@ -13165,6 +13407,8 @@ def create_app(
         except HTTPException as exc:
             # Our own refusal (unknown run, invalid id, a linked capsule).
             return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
+        # The other evidence files are hashed a piece at a time.
+        await _hold_files_to_limits(cap, request, ["capsule.yaml", "redaction_manifest.json"])
         try:
             from novafabric.compliance.audit.loader import load_profile_confined
             from novafabric.evidence.binding import build_bindings
@@ -13717,7 +13961,10 @@ def create_app(
     # ...) — Starlette matches routes in registration order.
     app.include_router(
         build_compliance_exports_router(
-            verify_token, capsule_dir=capsule_dir, audit_log=audit.append
+            verify_token,
+            capsule_dir=capsule_dir,
+            audit_log=audit.append,
+            find_run=_manifest_run_ids.lookup,
         )
     )
 

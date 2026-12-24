@@ -391,3 +391,88 @@ def test_import_unrepresentable_value_is_unmapped_not_a_crash(bad: float) -> Non
     assert result.scores == []
     assert "samples[0].scores.match.value" in result.unmapped
     json.dumps(result.unmapped, allow_nan=False)
+
+
+def test_export_keeps_samples_that_errored_before_scoring_in_the_totals(tmp_path: Path) -> None:
+    source = json.loads(VALID_LOG.read_text())
+    scored, *_ = source["samples"]
+    source["samples"] = [scored] + [
+        {"id": f"bad-{n}", "epoch": 1, "error": {"message": "boom"}, "scores": {}}
+        for n in range(3)
+    ]
+    source["results"]["total_samples"] = 4
+    source["results"]["completed_samples"] = 1
+    log_path = tmp_path / "log.json"
+    log_path.write_text(json.dumps(source))
+    result = import_inspect_log(log_path)
+    cap = tmp_path / "capsule"
+    write_scores(_with_record(cap, result.model_dump(exclude={"scores"})), result.scores)
+
+    exported = export_inspect_log(cap)["results"]
+    assert exported["total_samples"] == 4  # was 1 of 1: a complete run
+    assert exported["completed_samples"] == 1
+
+
+def _reexport(tmp_path: Path, samples: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Import a log holding ``samples`` and return the samples of its JSON export."""
+    source = json.loads(VALID_LOG.read_text())
+    source["samples"] = samples
+    result = import_inspect_data(source, "log")
+    cap = tmp_path / "capsule"
+    write_scores(_with_record(cap, result.model_dump(exclude={"scores"})), result.scores)
+    exported: list[dict[str, object]] = export_inspect_log(cap)["samples"]
+    return exported
+
+
+def test_export_restores_sample_ids_and_epochs(tmp_path: Path) -> None:
+    score = {"match": {"value": "C"}}
+    exported = _reexport(
+        tmp_path,
+        [
+            {"id": "q-7", "epoch": 1, "scores": score},
+            {"id": "q-7", "epoch": 2, "scores": score},
+            {"id": 1, "epoch": 1, "scores": score},
+        ],
+    )
+    assert [(s["id"], s["epoch"]) for s in exported] == [("q-7", 1), ("q-7", 2), (1, 1)]
+
+
+def test_export_numbers_an_unnamed_sample_without_reusing_an_id(tmp_path: Path) -> None:
+    score = {"match": {"value": "C"}}
+    exported = _reexport(tmp_path, [{"scores": score}, {"id": 1, "epoch": 1, "scores": score}])
+    assert [s["id"] for s in exported] == [2, 1]
+
+
+def test_import_masks_a_secret_in_a_sample_id(tmp_path: Path) -> None:
+    key = "AKIA" + "IOSFODNN7EXAMPLE"
+    exported = _reexport(
+        tmp_path, [{"id": f"run {key}", "epoch": 1, "scores": {"match": {"value": "C"}}}]
+    )
+    assert key not in json.dumps(exported)
+    assert key not in (tmp_path / "capsule" / IMPORT_RECORD_PATH).read_text()
+
+
+def test_export_ignores_malformed_sample_identities(tmp_path: Path) -> None:
+    result = import_inspect_log(VALID_LOG)
+    record = result.model_dump(exclude={"scores"})
+    record["samples"] = ["x", {"subject": result.samples[0]["subject"], "id": None, "epoch": 1}]
+    cap = tmp_path / "capsule"
+    write_scores(_with_record(cap, record), result.scores)
+    assert [s["id"] for s in export_inspect_log(cap)["samples"]] == [1, 2]
+
+
+@pytest.mark.parametrize("bad", [True, -1, "4", None])
+def test_export_counts_samples_when_the_source_total_is_unusable(
+    tmp_path: Path, bad: object
+) -> None:
+    cap = tmp_path / "capsule"
+    _with_record(cap, {"unmapped": {"results.total_samples": bad}})
+    assert export_inspect_log(cap)["results"]["total_samples"] == 0
+
+
+def _with_record(cap: Path, record: dict[str, object]) -> Path:
+    """Write ``record`` as the import record of ``cap``; return its score log path."""
+    path = cap / IMPORT_RECORD_PATH
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(record, default=str))
+    return cap / SCORES_FILENAME

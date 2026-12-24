@@ -3,18 +3,24 @@
 A capsule's run is indexed in three local SQLite files: the registry database
 (runs cache, content search, lineage graph), the metadata store and the query
 row cache; also in the local knowledge graph and its ingest tracker, if present.
+The server's replay jobs of the capsule go from the jobs database, with the report
+files a job wrote. Replay capsules, other replay output, Evidence Bundles and seal
+proposals are kept and named: some are signed.
 A ``DELETE`` alone leaves the deleted bytes on free pages, in old
 full-text index segments and in the write-ahead log, so a sweep that purged
 anything also scrubs those files (:func:`scrub`).
 
-Not covered: a PostgreSQL metadata store, non-SQLite lineage backends, free
-pages and the write-ahead log of the knowledge graph (KuzuDB), graph counts
+A PostgreSQL metadata store and a KuzuDB lineage file are purged too when the
+settings allow it (:mod:`novafabric.retention.external`).
+
+Not covered: other non-SQLite lineage backends, free pages and the write-ahead
+log of the knowledge graph and the lineage file (KuzuDB), graph counts
 added without a capsule key (NATS, earlier versions), a knowledge graph
 kept at a path this process is not configured with, the NATS JetStream streams,
 OpenLineage output, local spool segments, the DuckDB and ClickHouse evidence
 stores, and blocks the filesystem has already released. :func:`not_erased`
-reports the stores this process can tell are configured or present. None of them
-is cleared here.
+reports the stores this process can tell are configured or present and that the
+delete did not clear.
 """
 
 from __future__ import annotations
@@ -22,8 +28,10 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import time
+import zipfile
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -33,14 +41,30 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import read_capsule_member_or_none
-from novafabric._paths import metadata_db_path, nova_home, registry_db_path, spool_dir
+from novafabric._paths import (
+    default_replays_dir,
+    evidence_dir,
+    metadata_db_path,
+    nova_home,
+    registry_db_path,
+    seal_data_dir,
+    seal_fallback_data_dirs,
+    spool_dir,
+)
 from novafabric._sqlite_util import connect_sqlite
+from novafabric.jobs.store import default_jobs_db_path, remove_replay_jobs
 from novafabric.kg.capsule_ingest import manifest_run_id, recorded_run_id
 from novafabric.kg.isolated import IsolatedKG, KGBusyError
 from novafabric.lineage._store import remove_run_lineage
 from novafabric.metadata_store.sqlite import remove_run_rows
 from novafabric.query.cache import cache_db_path, forget_capsule
 from novafabric.registry.runs_cache import ensure_runs_cache
+from novafabric.retention.external import (
+    KUZU_LINEAGE,
+    POSTGRES_METADATA,
+    ExternalStores,
+    kuzu_lineage_paths,
+)
 from novafabric.server import capsule_index
 
 log = logging.getLogger(__name__)
@@ -56,6 +80,10 @@ _MAY_BE_A_SCALAR = re.compile(r"[-+]?[0-9][0-9.:+-]*(e[-+]?[0-9]+)?|True|False|-
 #: A whole top-level ``run_id`` line of a manifest that does not parse. One cut off at
 #: the end of the file, or continued on the next line, does not match.
 _RUN_ID_LINE = re.compile(r"^run_id:[ \t][^\r\n]*\r?\n(?![ \t])", re.MULTILINE)
+#: The run a ``replay_result.yaml`` is a replay of.
+_REPLAY_OF_LINE = re.compile(r"^replay_of_run_id:[ \t]+['\"]?([^'\"\r\n]+)", re.MULTILINE)
+#: The files of a replay output that is not a replay capsule.
+_REPORT_FILES = {"replay_result.yaml", "dry_run_report.txt"}
 
 #: Where the registry and the metadata database keep a run id.
 _REGISTRY_RUN_IDS = (
@@ -63,6 +91,8 @@ _REGISTRY_RUN_IDS = (
     ("lineage_nodes", "first_seen_capsule_run_id"),
     ("runs_cache", "run_id"),
 )
+#: Where the content-search index, also in the registry database, keeps a run id.
+_SEARCH_RUN_IDS = (("capsule_docs", "run_id"), ("capsule_index_state", "run_id"))
 _METADATA_RUN_IDS = (("runs", "run_id"), ("capsules", "run_id"), ("signatures", "run_id"))
 
 
@@ -120,7 +150,8 @@ def _spool_holds_events(directory: Path) -> bool:
     try:
         with os.scandir(directory) as entries:
             return any(
-                e.name.endswith((".jsonl", ".jsonl.tmp", ".unreadable")) for e in entries
+                e.name.endswith((".jsonl", ".jsonl.staged", ".jsonl.tmp", ".unreadable"))
+                for e in entries
             )
     except (FileNotFoundError, NotADirectoryError):
         return False
@@ -184,13 +215,19 @@ def _postgres_metadata() -> bool:
     return os.environ.get("NOVAFABRIC_METADATA_BACKEND", "").lower() == "postgres"
 
 
-def not_erased(*, metadata_rows_removed: int = 0, kept: Iterable[str] = ()) -> list[str]:
+def not_erased(
+    *,
+    metadata_rows_removed: int = 0,
+    kept: Iterable[str] = (),
+    cleared: Iterable[str] = (),
+) -> list[str]:
     """Stores that may still hold the run after a local purge.
 
     *metadata_rows_removed* is what the delete itself removed from the metadata
     store (a server delete with a tenant): a PostgreSQL store it did delete from
     is then not named. *kept* names the local stores in which the delete kept rows
-    (the ``left`` of :func:`drop_derived_rows`); they come first.
+    (the ``left`` of :func:`drop_derived_rows`); they come first. *cleared* names
+    the stores the delete did clear (:meth:`ExternalStores.cleared`): left out.
 
     Read from the settings and the files on this host; no connection is made, so
     a named store *may* hold rows of the run. An empty list is not proof of
@@ -199,9 +236,14 @@ def not_erased(*, metadata_rows_removed: int = 0, kept: Iterable[str] = ()) -> l
     """
     env = os.environ
     left: list[str] = list(kept)
-    store = "postgresql-metadata-store"
-    if _postgres_metadata() and not metadata_rows_removed and store not in left:
-        left.append(store)
+    done = set(cleared)
+    if (
+        _postgres_metadata()
+        and not metadata_rows_removed
+        and POSTGRES_METADATA not in done
+        and POSTGRES_METADATA not in left
+    ):
+        left.append(POSTGRES_METADATA)
     # The Postgres registry (a server's, or a `nova migrate-to-postgres` copy)
     # holds the lineage tables. A DSN alone counts: the copy outlives the setting.
     backends = ("NOVAFABRIC_BACKEND", "NOVAFABRIC_SERVER_BACKEND")
@@ -209,13 +251,12 @@ def not_erased(*, metadata_rows_removed: int = 0, kept: Iterable[str] = ()) -> l
         env.get(name, "").strip() for name in ("NOVAFABRIC_POSTGRES_DSN", "NOVA_DSN")
     ):
         left.append("postgresql-lineage")
-    # `nova lineage consume` writes here; its default is relative to its directory.
-    kuzu = env.get("NOVA_KUZU_PATH") or ".nova/kg/lineage.kuzu"
     # The NOVA_LINEAGE_* settings are not read by NovaFabric, but the deployment
     # profiles set them: a deployment that has them may have filled that backend.
     lineage = env.get("NOVA_LINEAGE_BACKEND", "").strip().lower()
-    if Path(kuzu).exists() or lineage == "kuzudb" or env.get("NOVA_KUZU_DB_PATH"):
-        left.append("kuzudb-lineage")
+    kuzu = kuzu_lineage_paths()[0].exists() or env.get("NOVA_KUZU_DB_PATH")
+    if (kuzu or lineage == "kuzudb") and KUZU_LINEAGE not in done:
+        left.append(KUZU_LINEAGE)
     if lineage == "janusgraph" or env.get("NOVA_JANUSGRAPH_URL"):
         left.append("janusgraph-lineage")
     if lineage not in ("", "sqlite", "kuzudb", "janusgraph"):
@@ -275,6 +316,7 @@ class RunIdDirs:
         self._dirs: dict[str, set[str]] = {}  # run id -> resolved capsule directories
         self._maybe: dict[str, set[str]] = {}  # the same, where the manifest does not say
         self._unreadable: set[str] = set()
+        self._replays: dict[Path, str] | None = None  # replay output -> the run it replayed
         # Lets most manifests be skipped unparsed.
         literal = all(
             _LITERAL_RUN_ID.fullmatch(i) and not _MAY_BE_A_SCALAR.fullmatch(i)
@@ -322,6 +364,18 @@ class RunIdDirs:
         found = self._dirs if certain else self._maybe
         for run_id in run_ids:
             found.setdefault(run_id, set()).add(str(path.resolve()))
+
+    def has_replay_output(self, run_ids: set[str]) -> bool:
+        """Whether a replay of one of *run_ids* is in a store or the replays directory."""
+        if self._replays is None:
+            self._replays = {}
+            for root in {*self._stores, default_replays_dir()}:
+                for result in root.glob("*/replay_result.yaml"):
+                    text = read_capsule_member_or_none(result, operation="capsule delete")
+                    found = _REPLAY_OF_LINE.search(text or "")
+                    if found:
+                        self._replays[result.parent] = found.group(1).strip()
+        return any(i in run_ids and d.is_dir() for d, i in self._replays.items())
 
     def covers(self, entries: Sequence[GraphEntry]) -> bool:
         """Whether this was read for every store and run id of *entries*."""
@@ -450,16 +504,40 @@ def _listed_elsewhere(conn: sqlite3.Connection, run_id: str, entry: GraphEntry) 
     return bool(row and row[0]) and str(Path(row[0]).resolve()) != entry.resolved
 
 
-def _holds_rows(conn: sqlite3.Connection, columns: Iterable[tuple[str, str]]) -> bool:
-    """Whether a (table, run-id column) of *columns* that exists has a row of any run."""
+def _holds_rows(
+    conn: sqlite3.Connection,
+    columns: Iterable[tuple[str, str]],
+    run_ids: Iterable[str] | None = None,
+) -> bool:
+    """Whether a (table, run-id column) of *columns* that exists has a row.
+
+    A row of one of *run_ids*, or of any run when that is None.
+    """
     present = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+    wanted = None if run_ids is None else list(run_ids)
     return any(
         conn.execute(
-            f"SELECT 1 FROM {table} WHERE {column} IS NOT NULL LIMIT 1"  # noqa: S608
+            f"SELECT 1 FROM {table} WHERE {column} "  # noqa: S608
+            + ("IS NOT NULL LIMIT 1" if i is None else "= ? LIMIT 1"),
+            () if i is None else (i,),
         ).fetchone()
         for table, column in columns
         if table in present
+        for i in ([None] if wanted is None else wanted)
     )
+
+
+def _search_index_keeps(
+    conn: sqlite3.Connection, doubt: Iterable[str], unsure: bool
+) -> bool:
+    """Whether indexed text of a run that was to be removed may be left.
+
+    Call it after the removal: what is left of a *doubt* id was kept, and when the
+    capsule's own run id is *unsure* any indexed run may be it.
+    """
+    if unsure and _holds_rows(conn, _SEARCH_RUN_IDS):
+        return True
+    return _holds_rows(conn, _SEARCH_RUN_IDS, doubt)
 
 
 def _would_remove(
@@ -468,8 +546,9 @@ def _would_remove(
     run_ids: Iterable[str],
 ) -> bool:
     """Whether *remove* finds rows of any of *run_ids*. Changes nothing."""
-    before = conn.total_changes
     conn.execute("SAVEPOINT would_remove")
+    # Counted after it: FTS5 writes its pending deletes when a savepoint opens.
+    before = conn.total_changes
     try:
         for run_id in run_ids:
             remove(conn, run_id)
@@ -477,6 +556,57 @@ def _would_remove(
     finally:
         conn.execute("ROLLBACK TO would_remove")
         conn.execute("RELEASE would_remove")
+
+
+def _remove_replay_report(store: Path, replay_id: object) -> None:
+    """Remove the report a replay job wrote into *store*.
+
+    Only a directory that holds nothing else: a replay capsule may be sealed.
+    """
+    if not isinstance(replay_id, str) or Path(replay_id).name != replay_id or replay_id == "..":
+        return
+    out = store / replay_id
+    if out.is_symlink() or not out.is_dir():
+        return
+    names = set(os.listdir(out))
+    if names and names <= _REPORT_FILES:
+        shutil.rmtree(out)
+
+
+def _in_evidence_bundle(run_ids: set[str]) -> bool:
+    """Whether an Evidence Bundle in an evidence directory holds one of *run_ids*.
+
+    A run's own bundle is named after it; a cart's names its runs inside.
+    """
+    prefixes = tuple(f"run-capsule/{i}/" for i in run_ids)
+    for folder in {evidence_dir(), nova_home() / "evidence"}:
+        if any(os.path.lexists(folder / f"{i}.zip") for i in run_ids):
+            return True
+        for cart in folder.glob("cart-*.zip"):
+            try:
+                if not cart.is_file():
+                    continue
+                with zipfile.ZipFile(cart) as bundle:
+                    if any(n.startswith(prefixes) for n in bundle.namelist()):
+                        return True
+            except (OSError, zipfile.BadZipFile):
+                return True  # it cannot be read: it may hold the run
+    return False
+
+
+def _kept_records(run_ids: Iterable[str], known: RunIdDirs) -> list[str]:
+    """What is kept of a deleted run outside the indexes: named, never removed."""
+    ids = {i for i in run_ids if Path(i).name == i and i != ".."}
+    base = seal_data_dir()
+    left: list[str] = []
+    if known.has_replay_output(ids):
+        left.append("replay-outputs")
+    if _in_evidence_bundle(ids):
+        left.append("evidence-bundles")
+    bases = (base, *seal_fallback_data_dirs(base))
+    if any(os.path.lexists(b / "promote" / i) for b in bases for i in ids):
+        left.append("seal-proposals")
+    return left
 
 
 def drop_derived_rows(
@@ -488,8 +618,12 @@ def drop_derived_rows(
     in_graph: bool = True,
     known: RunIdDirs | None = None,
     left: list[str] | None = None,
+    external: ExternalStores | None = None,
 ) -> None:
     """Remove the run's rows from every local derived store that exists.
+
+    The capsule's replay jobs go too. *left* also gets the names of the records of
+    the run that are kept (replay output, Evidence Bundles, seal proposals).
 
     *registry_path* is the registry database of a server started on another one.
     *graph* is :func:`graph_entry` of the capsule, read before it was moved: the
@@ -510,7 +644,15 @@ def drop_derived_rows(
     rows of *run_id* and the directory name go then, and each store that still has
     rows of any run is named, because they may be this one's.
 
-    Raises on any failure, so the caller keeps the capsule and can retry. The
+    *external* is the pass's :class:`ExternalStores`. The run is only queued there,
+    after the local commit: the caller purges it with ``external.purge`` once nothing
+    can restore the capsule, and ``external.cleared(run_id)`` then tells
+    :func:`not_erased` which of them no longer hold the run. It is not queued, so
+    these stores keep its rows and are named, when another capsule in the store has or
+    may have the run id, or when the manifest names another run than the directory:
+    that run may be a capsule kept elsewhere.
+
+    Raises on any other failure, so the caller keeps the capsule and can retry. The
     graph is purged first, before any database is write-locked, because that call
     can wait many seconds. No SQLite delete is committed until every database has
     taken its own, so one that refuses leaves the rows in the others too; the
@@ -537,7 +679,8 @@ def drop_derived_rows(
         remains: list[str] = []
         unsure = not graph.run_id_known
         has_graph = any(path.exists() for path in _by_graph([graph]))
-        if registry is not None or metadata is not None or has_graph:
+        has_external = external is not None and external.present()
+        if registry is not None or metadata is not None or has_graph or has_external:
             ids = sorted({run_id, graph.run_id, graph.capsule_path.name})
             # Before the first delete: an unlistable store removes nothing.
             entries = [replace(graph, run_id=i) for i in ids]
@@ -549,7 +692,15 @@ def drop_derived_rows(
         if has_graph and (graph.run_id in doubt or unsure):
             remains.append("knowledge-graph")
         if registry is not None:
-            ensure_runs_cache(registry)
+            ensure_runs_cache(registry)  # commits, so before any delete: the jobs may be here too
+        jobs = _existing(default_jobs_db_path())
+        running = False
+        if jobs is not None:
+            # Before any commit: a report that cannot be removed keeps the job rows.
+            for state, replay_id in remove_replay_jobs(jobs, graph.resolved):
+                _remove_replay_report(graph.capsule_path.parent, replay_id)
+                running = running or state == "running"  # it may still write its output
+        if registry is not None:
             for i in ids:
                 if i not in kept or not _listed_elsewhere(registry, i, graph):
                     capsule_index.remove_run(registry, i)
@@ -559,6 +710,8 @@ def drop_derived_rows(
                 unsure and _holds_rows(registry, _REGISTRY_RUN_IDS)
             ):
                 remains.append("local-lineage")
+            if _search_index_keeps(registry, doubt, unsure):
+                remains.append("local-search-index")
         if metadata is not None:
             for i in ids:
                 if i not in kept:
@@ -568,9 +721,15 @@ def drop_derived_rows(
             ):
                 remains.append("local-metadata-store")
         if unsure and _postgres_metadata():
-            remains.append("postgresql-metadata-store")  # rows it removed may not be all
+            remains.append(POSTGRES_METADATA)  # rows it removed may not be all
         if cache is not None:
             forget_capsule(cache, capsule_path)
+        records: list[str] = []
+        if left is not None:  # before any commit: a store that cannot be listed removes nothing
+            known = _read_for([graph], known)
+            records = _kept_records({run_id, graph.run_id, graph.capsule_path.name}, known)
+            if running and "replay-outputs" not in records:
+                records.insert(0, "replay-outputs")
         for conn in opened.values():
             conn.commit()
         if remains:
@@ -584,8 +743,11 @@ def drop_derived_rows(
                 ", ".join(remains),
                 ", ".join(sorted(unclear)[:5]),
             )
-            if left is not None:
-                left.extend(remains)
+        if left is not None:
+            left.extend(remains + records)
+        # One id only: the directory name, which the manifest does not contradict.
+        if external is not None and has_external and not kept and len(ids) == 1:
+            external.add(run_id, graph.capsule_path, run_id_known=not unsure)
     finally:
         for conn in opened.values():
             conn.close()  # discards whatever was not committed
@@ -635,6 +797,8 @@ def drop_index_rows(
                     remove(conn, run_id)
             if _would_remove(conn, remove, doubt):
                 remains.append("local-lineage" if is_registry else "local-metadata-store")
+            if is_registry and _search_index_keeps(conn, doubt, unsure=False):
+                remains.append("local-search-index")
             conn.commit()
         finally:
             conn.close()
@@ -680,7 +844,7 @@ def scrub() -> list[str]:
     database that could not be scrubbed; never raises.
     """
     failures: list[str] = []
-    for path in (registry_db_path(), metadata_db_path(), cache_db_path()):
+    for path in (registry_db_path(), metadata_db_path(), cache_db_path(), default_jobs_db_path()):
         if not path.exists():
             continue
         try:

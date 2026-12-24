@@ -370,8 +370,44 @@ written, at every capture level; the asset's content is not.
   `$NOVAFABRIC_HOME/registry.db`). It does not know which text your code then
   sent to the model: it records what the registry resolved when you called it.
 - MCP servers and skills are not registry asset types, so this does not cover
-  them. An MCP tool call records the `serverInfo` version when the server sends
+  them (for a skill's text, see [`record.skill`](#recordskillref-path)). An MCP tool call records the `serverInfo` version when the server sends
   one, and `"unknown"` otherwise.
+
+### `record.skill(ref, path)`
+
+*Experimental; first ships in 0.125.0.*
+
+Pins the skill file a run is about to load, and says whether it is the text the
+registry holds. Register the file once as a prompt asset, then call this where
+your code reads it:
+
+```bash
+nova prompt register inspect --file SKILL.md -m "read-only inspection skill"
+```
+
+```python
+check = record.skill("prompt:inspect@1", "SKILL.md")
+if check and check["status"] != "match":
+    ...  # your decision: NovaFabric records, it does not block the run
+```
+
+`assets.jsonl` gets the [`record.asset`](#recordassetref) line with a
+`skill_check` block: `status`, `signature` and, when the file could be read,
+`file_sha256`. The skill text and the file path are not written.
+
+| `status` | Meaning |
+|---|---|
+| `match` | The file's text is the registered text. |
+| `changed` | The file differs from the registered text. |
+| `missing` | There is no file at `path`. |
+| `revoked` | The registry version is `archived`, whatever the file says. |
+| `unreadable` | Not a regular UTF-8 file of at most 1 MiB. |
+| `unknown` | Nothing to compare against: the reference does not resolve (including a registry row edited after registration), or it is not a text prompt. |
+
+`signature` is always `none`: registry assets are not signed. `match` says the
+file equals what your local registry holds, not who wrote it, and anyone who can
+write that registry can change both. It does not show that the agent used the
+file, or followed it. Outside capture the call does nothing and returns `None`.
 
 ### `record.wrap_retriever(fn, *, vector_store, collection=None, operation="query")`
 

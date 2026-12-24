@@ -18,6 +18,7 @@ from rich.console import Console
 
 from novafabric import _paths as _nf_paths
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import policy_db_to_read, require_local_path
 from novafabric.promote.bundle_store import PromoteBundleStore
 from novafabric.promote.exceptions import (
     BundleNotFoundError,
@@ -214,6 +215,7 @@ def seal_sign_cmd(
       nova seal sign path/to/manifest.json --backend sigstore \\
         --capsule-id abc123 --home ~/.novafabric
     """
+    require_local_path(home, "--home")
     import json as _json
     from pathlib import Path as _Path
 
@@ -341,7 +343,9 @@ def seal_propose_cmd(
     key: Path = typer.Option(..., "--key", help="Path to ECDSA P-256 private key PEM"),
     cert: Path = typer.Option(..., "--cert", help="Path to X.509 certificate PEM"),
     target_env: str = typer.Option("staging", "--target-env", help="Target environment"),
-    db_path: Path | None = typer.Option(None, "--db", help=_DB_HELP),
+    db_path: Path | None = typer.Option(
+        None, "--db", parser=policy_db_to_read, metavar="PATH", help=_DB_HELP
+    ),
     data_dir: Path | None = typer.Option(None, "--data-dir", help=_DATA_DIR_HELP),
 ) -> None:
     """Propose a NovaSeal signature for a capsule (maker step).
@@ -360,6 +364,8 @@ def seal_propose_cmd(
         --target-env staging \\
         --key ~/.novafabric/keys/alice.key --cert ~/.novafabric/keys/alice.crt
     """
+    require_local_path(data_dir, "--data-dir")
+    require_local_path(db_path, "--db")
     # Validate justification length before any signing
     if len(justification) < 20:
         err_console.print(
@@ -367,6 +373,8 @@ def seal_propose_cmd(
             f"(got {len(justification)})"
         )
         raise typer.Exit(code=1)
+
+    from novafabric.trust.novaseal.log_location import shown_location  # noqa: PLC0415
 
     # Load policy
     explicit_db = db_path is not None
@@ -377,7 +385,7 @@ def seal_propose_cmd(
         policy_version = str(policy_store.get_latest_version())
     except PolicyNotFoundError:
         err_console.print(
-            f"[red]Error:[/red] No promotion policy found in {db_path}. "
+            f"[red]Error:[/red] No promotion policy found in {shown_location(db_path)}. "
             "Run [bold]nova policy sign[/bold] first."
         )
         _print_legacy_policy_hint(explicit_db)
@@ -466,6 +474,8 @@ def seal_approve_cmd(
       nova seal approve <proposal-uuid> --capsule-id <capsule-id> \\
         --key ~/.novafabric/keys/bob.key --cert ~/.novafabric/keys/bob.crt
     """
+    require_local_path(data_dir, "--data-dir")
+    require_local_path(db_path, "--db")
     capsule_id = _run_id_or_exit(capsule_id)
     bundle_store = _bundle_store(data_dir)
 
@@ -657,7 +667,9 @@ def seal_verify_cmd(
         ..., help="Run id of the capsule to verify, or the capsule directory path"
     ),
     offline: bool = typer.Option(False, "--offline", help="Skip network checks"),
-    db_path: Path | None = typer.Option(None, "--db", help=_DB_HELP),
+    db_path: Path | None = typer.Option(
+        None, "--db", parser=policy_db_to_read, metavar="PATH", help=_DB_HELP
+    ),
     data_dir: Path | None = typer.Option(None, "--data-dir", help=_DATA_DIR_HELP),
     ca_bundle: Path | None = typer.Option(None, "--ca-bundle", help=_CA_BUNDLE_HELP),
     insecure_self_signed: bool = typer.Option(
@@ -690,6 +702,8 @@ def seal_verify_cmd(
            proposal signed a hash of the id)
       11 — the proposal or approval bundle file is damaged and cannot be read
     """
+    require_local_path(data_dir, "--data-dir")
+    require_local_path(db_path, "--db")
     capsule_dir = _capsule_dir_or_absent(capsule_id)
     capsule_id = _run_id_or_exit(capsule_id, code=10)
     policy_store = PolicyStore(_policy_db(db_path), read_only=True)
@@ -705,6 +719,8 @@ def seal_verify_cmd(
         console.print("[green]SoD verification passed[/green]")
         if result.bypass_used:
             console.print("[yellow]  (bypass active — SoD checks skipped)[/yellow]")
+        if result.target_environment:
+            console.print(f"  signed for environment: {escape(result.target_environment)}")
         raise typer.Exit(code=0)
     else:
         err_console.print(f"[red]SoD verification failed:[/red] {escape(result.message)}")
@@ -734,7 +750,9 @@ def seal_bypass_cmd(
             "itself sends no email."
         ),
     ),
-    db_path: Path | None = typer.Option(None, "--db", help=_DB_BYPASS_HELP),
+    db_path: Path | None = typer.Option(
+        None, "--db", parser=policy_db_to_read, metavar="PATH", help=_DB_BYPASS_HELP
+    ),
     data_dir: Path | None = typer.Option(None, "--data-dir", help=_DATA_DIR_HELP),
 ) -> None:
     """Create a time-limited bypass of the maker-checker SoD requirement.
@@ -756,6 +774,8 @@ def seal_bypass_cmd(
     time (notification_status pending or not_configured, never sent); delivery
     follows and its outcome is the seal.bypass.notify audit entry.
     """
+    require_local_path(data_dir, "--data-dir")
+    require_local_path(db_path, "--db")
     from datetime import UTC, datetime, timedelta
 
     from cryptography.x509 import NameOID, load_pem_x509_certificate

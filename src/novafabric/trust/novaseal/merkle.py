@@ -94,6 +94,10 @@ from typing import Any, TypeVar, Union, cast
 
 from novafabric._sqlite_snapshot import NoWriteReader
 from novafabric._sqlite_util import connect_sqlite, ensure_wal
+from novafabric.trust.novaseal.log_location import (
+    refuse_address_without_scheme,
+    shown_location,
+)
 
 #: Legacy root (through v0.105): odd levels padded by duplicating the last node.
 #: Does not commit to the tree size; verified only with ``tree_size`` (ADR-0313).
@@ -881,7 +885,9 @@ def _one_state(method: _Read) -> _Read:
         try:
             return reader.read(attempt)
         except OSError as exc:
-            raise MerkleError(f"the Merkle log at {self._db_path} cannot be read: {exc}") from exc
+            raise MerkleError(
+                f"the Merkle log at {shown_location(self._db_path)} cannot be read: {exc}"
+            ) from exc
 
     return cast("_Read", read)
 
@@ -898,7 +904,8 @@ def _refuse_inside_capsule(db_path: Path) -> None:
     capsule = capsule_containing(db_path)
     if capsule is not None:
         raise MerkleLocationError(
-            f"merkle_db {db_path} is inside the capsule {capsule}; writing the log there "
+            f"merkle_db {shown_location(db_path)} is inside the capsule {capsule}; "
+            "writing the log there "
             "would change the capsule, and break its seal. Nothing was written. Set "
             "merkle_db to a path outside every capsule."
         )
@@ -931,6 +938,7 @@ class MerkleLog:
             self._open_read_only(db_path, root_version)
             return
         _refuse_inside_capsule(db_path)
+        refuse_address_without_scheme(db_path)
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = connect_sqlite(str(db_path), check_same_thread=False)
         # Two captures may open a new log at the same moment. An unconditional
@@ -970,7 +978,7 @@ class MerkleLog:
         deadline, raises :class:`MerkleError`.
         """
         if not db_path.is_file():
-            raise FileNotFoundError(f"no NovaSeal Merkle log at {db_path}")
+            raise FileNotFoundError(f"no NovaSeal Merkle log at {shown_location(db_path)}")
 
         def check(connection: sqlite3.Connection) -> int:
             tables = {
@@ -978,7 +986,9 @@ class MerkleLog:
                 for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
             }
             if not {"leaves", "tree_heads"} <= tables:
-                raise MerkleError(f"{db_path} is not a NovaSeal Merkle log (no leaves table)")
+                raise MerkleError(
+                    f"{shown_location(db_path)} is not a NovaSeal Merkle log (no leaves table)"
+                )
             recorded = None
             if "log_meta" in tables:
                 row = connection.execute(
@@ -987,7 +997,7 @@ class MerkleLog:
                 recorded = None if row is None else str(row[0])
             has_leaves = connection.execute("SELECT 1 FROM leaves LIMIT 1").fetchone()
             return _resolve_log_root_version(
-                recorded, has_leaves is not None, requested, str(db_path)
+                recorded, has_leaves is not None, requested, shown_location(db_path)
             )
 
         try:
@@ -998,7 +1008,9 @@ class MerkleLog:
                 reader.close()
                 raise
         except OSError as exc:
-            raise MerkleError(f"the Merkle log at {db_path} cannot be read: {exc}") from exc
+            raise MerkleError(
+                f"the Merkle log at {shown_location(db_path)} cannot be read: {exc}"
+            ) from exc
         self._conn = reader.connection
 
     def _heads_of_other_versions(self, version: int) -> int:
@@ -1060,7 +1072,7 @@ class MerkleLog:
             if row is None:
                 has_leaves = self._conn.execute("SELECT 1 FROM leaves LIMIT 1").fetchone()
                 version = _resolve_log_root_version(
-                    None, has_leaves is not None, requested, str(self._db_path)
+                    None, has_leaves is not None, requested, shown_location(self._db_path)
                 )
                 self._conn.execute(
                     "INSERT OR IGNORE INTO log_meta (key, value) VALUES (?, ?)",
@@ -1070,7 +1082,7 @@ class MerkleLog:
                     "SELECT value FROM log_meta WHERE key = ?", (_ROOT_VERSION_KEY,)
                 ).fetchone()
         return _resolve_log_root_version(
-            str(row[0]), True, requested, str(self._db_path)
+            str(row[0]), True, requested, shown_location(self._db_path)
         )
 
     @property
@@ -1560,6 +1572,10 @@ class PostgresMerkleLog:
         leaf_hash = _leaf_hash(entry_bytes)
         entry_json = entry_bytes.decode("utf-8")
 
+        # A read leaves psycopg's implicit transaction open. Inside it, transaction() is
+        # only a savepoint: the leaf was returned as logged but never committed, and it
+        # was gone when the connection closed. Only reads can be pending here.
+        self._conn.rollback()
         with self._conn.transaction():
             with self._conn.cursor() as cur:
                 # Serialise appends, and number the leaf from what is stored rather than from

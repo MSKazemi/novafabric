@@ -604,6 +604,24 @@ whose seal does not verify is refused (**422** `capsule_not_sealed`), a stored c
 longer verifies is not served (**500** `capsule_integrity_failed`), and the list does not check
 seals.
 
+`GET /v0/capsules/{run_id}` answers **413** `capsule_file_too_large` for a run whose `capsule.yaml`
+is over 16 MiB (works today). `GET /v0/capsules` lists a run whose `capsule.yaml` is over the index
+limit (`NOVA_INDEX_MAX_MANIFEST_KB`, default 4 MiB) with the status `unreadable`, also when it is
+paged with an old offset cursor.
+
+**Large runs on `nova server`** *(works today)*. `POST /v0/evidence`, `POST /v0/replays`,
+`POST /v0/capsules/{run_id}/scores` and `GET /v0/runs/suggest-register` load capsule files whole, so
+they answer **413** `capsule_file_too_large` for a run over the
+[limits of a shared `nova serve`](#long-runs-paging-and-the-comparison-limits), and nothing is written.
+The message names the environment variable to raise (`NOVA_SERVE_MAX_DIFF_BYTES`, for example);
+`nova server` has no option for them. The `nova` command line has no such limit.
+
+**Rows left out** *(works today)*. `GET /v0/lineage/blast-radius` and `/provenance` return at most
+10,000 nodes: over that `nodes_truncated` and `truncated` are true (`truncated` alone means the depth
+limit). The lists of organizations, workspaces, service accounts, roles, API keys and webhooks return
+at most 10,000 rows and say so in `truncated`; `total`, where present, counts the rows returned.
+`GET /scim/v2/Groups` is not bounded.
+
 ## Writes into a sealed capsule (works today)
 
 When a directory the server writes to (for example the evidence directory or
@@ -639,7 +657,7 @@ and counts the records as rejected (`partialSuccess`).
 | `GET` | `/api/runs/cost-summary` | Return per-run token and cost totals from ClickHouse. |
 | `GET` | `/api/runs/search` | Cursor-based run listing. True keyset paging: the cursor seeks the index directly — O(page), no cursor-to-offset conversion (ADR-0199 B2). |
 | `GET` | `/api/runs/stream` | Server-Sent Events stream of new run summaries. A client more than 64 runs behind gets `event: resync` and the stream ends: reconnect and reload the run list. While no run arrives it sends `event: heartbeat` (`data: {}`) every 15 seconds; the dashboard treats a stream that has sent one and then stays silent for 45 seconds as dropped, reconnects and reloads the list. |
-| `GET` | `/api/runs/suggest-register` | Return asset registration suggestions derived from recent capsules. |
+| `GET` | `/api/runs/suggest-register` | Return asset registration suggestions derived from recent capsules. **422** when one is damaged, **413** when a file of one is over a [read limit](#long-runs-paging-and-the-comparison-limits). |
 | `DELETE` | `/api/runs/{run_id}` | Delete a capsule directory, subject to legal holds, WORM locks, seals, and `deletion_mode: prohibited` and the retention window of any registry's retention policy (409; `force=true` skips the window only). Finishes a delete that was killed midway. Optional `not_erased` and `residue` say that [copies or leftover bytes remain](cli-reference.md#nova-capsule-delete-capsule-id). |
 | `GET` | `/api/runs/{run_id}` | get run |
 | `GET` | `/api/runs/{run_id}/children` | Return parent capsule metadata + list of child capsule summaries. A sealed capsule's `status` and `exit_code` come from its signed payload (`.seal/manifest.dsse`), never from an unsealed `capsule.yaml`/`capsule.json` beside it. |
@@ -660,7 +678,7 @@ and counts the records as rejected (`partialSuccess`).
 | `GET` | `/api/runs/{run_id}/safety-case` | Compile an evidence-grounded safety case for a run (ADR-0095). |
 | `GET` | `/api/runs/{run_id}/scan-secrets` | Report secret/PII findings from the redaction log — nova scan-secrets. |
 | `POST` | `/api/runs/{run_id}/scores` | Append one externally-computed score to the run (``scores.jsonl``, or the score store when sealed). 409 when the capsule's seal does not verify; the run detail routes then add a `seal_invalid` entry to `findings`. |
-| `GET` | `/api/runs/{run_id}/tool-permission-events` | Return ToolPermissionEvent records for a capsule. |
+| `GET` | `/api/runs/{run_id}/tool-permission-events` | Return ToolPermissionEvent records for a capsule, at most 10,000; adds `events_total`/`events_truncated` (works today). |
 | `GET` | `/api/runs/{run_id}/tree` | Show the parent/child capsule tree — nova run show --with-children. |
 | `GET` | `/api/runs/{run_id}/trust-radar` | Trust guarantees for one capsule (ADR-0173). |
 | `POST` | `/api/runs/{run_id}/validate` | Validate a capsule's schema and required files. 413 when `lineage.jsonl` is over 16,000,000 bytes (`nova validate` has no such limit). |
@@ -811,6 +829,28 @@ and sent from memory.
 capsule files, the cost report then computes no total and says which limit, and the seed leaves out
 that run's model calls and names it in `errors`.
 
+**Compliance reports, energy, ledger and safety case** *(works today)*. On a shared server, or a
+local one with any `--max-diff-*` limit set, each capsule file these routes load whole is held to the
+limits on its own, before it is loaded: `capsule.yaml` to the manifest limit, a `.jsonl` file to the
+record, byte, value and depth limits, any other file to the byte, value and depth limits. A file over
+one is answered **413**, naming the file and the limit, and no report is built from part of it:
+
+- `GET /api/runs/{run_id}/energy` (`energy-receipts.jsonl`), `/ledger` (the `.jsonl` streams and
+  `.ledger/`) and `/safety-case` (`capsule.yaml` and the evidence files it reads)
+- `GET /api/compliance/annex-iv`, `GET /api/compliance/nis2`, `GET /api/governance/classify`
+- `POST /api/compliance/export/{ropa,nist-rmf,hipaa-proof}`
+- `POST /api/compliance/examiner/{bagit,pccp}`; `pccp` holds the baseline run too. `iso42001` reads
+  every run's `capsule.yaml` and leaves out one over the manifest limit, named in `omitted_capsules`
+- `GET /api/runs/suggest-register` (`capsule.yaml`, `model-calls.jsonl` and `tool-calls.jsonl` of each
+  recent run; the answer names the run), `POST /api/evidence/{run_id}/bind`
+- `POST /api/runs/{run_id}/redact` (`capsule.yaml` and the earlier `redaction-proof.json`). The scan
+  itself reads each file of the run, whatever its size
+
+Two routes answer and say what they left out: `POST /api/topology/seed` names in `errors` a run whose
+`capsule.yaml` is over the manifest limit (its status is then unknown), and
+`POST /api/runs/{run_id}/replay/dry-run` gives `dry_run_report_omitted` in place of a report text over
+the byte limit. The `nova` command line has no such limit.
+
 **Lineage routes** *(works today)*. `POST /api/kg/{detect,attack-path,blast-radius}` and
 `GET /api/lineage/{run_id}/emit-openlineage` load one run's `lineage.jsonl` whole. On a shared
 server, or a local one with any `--max-diff-*` limit set, a file over the record-file limits is
@@ -831,7 +871,8 @@ run's record then carries `not_examined`, naming the file and the limit, and its
 `logging_event_type` may lack an event type. A run whose `capsule.yaml` is over the manifest limit is
 listed with `manifest_error` and is neither filtered by date nor seal-checked. When any record is
 incomplete for either reason the answer carries `incomplete_records`, their number. `nova euaiact
-export` has no such limit.
+export` has no such limit. Directories with no `capsule.yaml` get no record: the answer counts and
+names them (at most 20 names) in `skipped_directories`.
 
 **Evidence bundles** *(works today)*. A bundle is verified by hashing its capsule copy a piece at a
 time, so the size of the run's `outputs/` does not add to the server's memory. The redaction proof in
@@ -964,15 +1005,15 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `POST` | `/api/assets` | register asset endpoint |
 | `POST` | `/api/assets/register-from-yaml` | Register an asset from a YAML spec string (used by suggest-register panel). |
 | `GET` | `/api/assets/{asset_id}` | Asset detail with its recent eval history (bounded: `eval_limit` default 50, max 500; adds `eval_results_total`/`eval_results_truncated`). |
-| `GET` | `/api/assets/{asset_id}/approvals` | Return approval records for an asset (by UUID). |
-| `POST` | `/api/assets/{asset_id}/approve` | approve asset endpoint |
+| `GET` | `/api/assets/{asset_id}/approvals` | Return approval records for an asset (by UUID): the 500 newest, oldest first; adds `approvals_total`/`approvals_truncated` (works today). |
+| `POST` | `/api/assets/{asset_id}/approve` | Record an approval sign-off. A refused call (**404**, **409**) is written to the dashboard audit log too, with `result: error`. |
 | `POST` | `/api/assets/{asset_id}/eval` | Eval by UUID — resolves name+version from the registry then delegates. |
 | `GET` | `/api/assets/{asset_id}/eval-history` | eval history endpoint |
 | `POST` | `/api/assets/{asset_id}/promote` | Promote by UUID — resolves name+version from the registry then delegates (same ADR-0312 gate). |
-| `GET` | `/api/assets/{name}/diff` | Field diff of two registered specs (`from_version`, `to_version`). `true` and `1` differ; an added or removed empty object is listed (works today). `latest` means the newest registration; when the `latest` label names another version, `latest_notes` says so. |
-| `POST` | `/api/assets/{name}/rollback` | Roll back to the most recent version the registry's status history shows was in production (ADR-0312 D1); never to a version without production history. 409 when there is none; a gated target without a `promote_direct` allow is 403. |
-| `DELETE` | `/api/assets/{name}/{version}` | Hard-delete an asset from the registry (nova unregister). |
-| `GET` | `/api/assets/{name}/{version}` | One asset with its eval results. `latest` means the newest registration; when the `latest` label names another version, `latest_note` says so (works today). |
+| `GET` | `/api/assets/{name}/diff` | Field diff of two registered specs (`from_version`, `to_version`). `true` and `1` differ; an added or removed empty object is listed (works today). `latest` means the newest registration; when the `latest` label names another version, or either is archived, `latest_notes` says so. |
+| `POST` | `/api/assets/{name}/rollback` | Roll back to the most recent version the registry's status history shows was in production (ADR-0312 D1); never to a version without production history, nor to one an earlier rollback withdrew. 409 when there is none, or when the history does not say whether the version was withdrawn (name one with `nova rollback --to`); a gated target without a `promote_direct` allow is 403. |
+| `DELETE` | `/api/assets/{name}/{version}` | Hard-delete an asset from the registry (nova unregister). A refused or failed call is written to the dashboard audit log too, with `result: error`. |
+| `GET` | `/api/assets/{name}/{version}` | One asset with its newest eval results (bounded: `eval_limit` default and max 500; adds `eval_results_total`/`eval_results_truncated`). `latest` means the newest registration; when the `latest` label names another version, or either is archived, `latest_note` says so (works today). |
 | `POST` | `/api/assets/{name}/{version}/eval` | eval asset endpoint |
 | `POST` | `/api/assets/{name}/{version}/promote` | Single-actor promotion, gated exactly like `nova promote direct` (ADR-0312): `production` needs an explicit `promote_direct` policy allow (403 otherwise); `force` does not bypass it. |
 | `GET` | `/api/diff` | diff two runs; returns `summary` (changed/added/removed), `sections` (the `nova diff --output-format json` sections) and `has_changes` (the `--assert-no-regressions` property) beside the legacy `report`. Opt-in `limit`/`offset`; 413 above a comparison limit, 503 with `Retry-After` when the limit on comparisons at once is reached ([long runs](#long-runs-paging-and-the-comparison-limits)) |
@@ -1079,10 +1120,10 @@ the generic `{kind}` route is registered last so it never shadows them
 | `POST` | `/api/seal/sigstore/sign` | Sign a capsule artifact using Sigstore keyless signing (ADR-0071). With `NOVA_CAPTURE_LEVEL=air_gapped` it is **503** and nothing is contacted. A capsule whose seal does not verify is **409** and is not signed. **It needs an ambient OIDC credential on the server** (a CI or workload identity) and never starts a browser sign-in: without one it answers **503**, naming the `nova seal sign` command, and nothing is sent to Sigstore. One signing runs at a time: until it ends, the same capsule is **409** and another one **503**. After 60 seconds the answer is **504**; the signing may still complete and its bundle is then stored, so check the capsule's seal status before retrying. The answer carries `seal_check` (`verified` or `absent`), `capture_incomplete` and `capture_tampered`. |
 | `POST` | `/api/seal/sigstore/verify` | A verification answers `signature_valid`, `seal_check` (`verified`, `absent`, `invalid`), `capture_incomplete` and `capture_tampered`; `valid` is false for a failed seal or either flag even when the signature holds. Verify a stored Sigstore bundle for a capsule (ADR-0071), with the **cached** Sigstore trust root of the server's user; it fetches one only when there is none. That fetch is shared by all requests waiting for it, is logged as a warning with the host, and does not happen when the server runs with `NOVA_CAPTURE_LEVEL=air_gapped` (which also turns on content capture, as `forensic` does). With neither the answer is **503** and the signature has not been judged. A cached root is not refreshed by this route and does not see a rotation of Sigstore's keys: run `nova verify --backend sigstore` as that user, which refreshes it. One verification runs at a time (a further one is **503**, except those that waited for the fetch, which queue); a fetch or a verification that takes 30 seconds answers **504**, also not judged. |
 | `POST` | `/api/seal/{capsule_id}/bypass` | Create a time-limited SoD bypass, DSSE-signed and permanently logged (ADR-0059). |
-| `GET` | `/api/seal/{capsule_id}/proposals` | List all proposals for a capsule with their approval status. |
+| `GET` | `/api/seal/{capsule_id}/proposals` | List all proposals for a capsule with their approval status. `has_approval` is true only for a signed `approved` decision. `decision` is `approved`, `rejected`, `unreadable` (an approval is stored, but the file is damaged or its signature or signer is not accepted) or `null` (none is stored); the list does not run the verifier. |
 | `POST` | `/api/seal/{capsule_id}/verify` | Run the five-check SoD verifier for a capsule's promote bundles. |
 
-Both routes bind to the served capsule's content (review cli-b-01): a bypass signs the SHA-256 of its `capsule.yaml` (an unknown capsule answers **404**, nothing is signed), and verify recomputes it — a proposal or bypass signed for other content, or a capsule that no longer exists, fails with `exit_code: 10`; the response carries `content_checked: true`. Under an active bypass the five checks do not run, so `check_results` is empty, `message` starts `bypass active until` and `bypass_used` is `true` (otherwise `false`). `passed` is `true` then, so a caller must read `bypass_used`; the dashboard shows a bypass, not a pass.
+Both routes bind to the served capsule's content (review cli-b-01): a bypass signs the SHA-256 of its `capsule.yaml` (an unknown capsule answers **404**, nothing is signed), and verify recomputes it — a proposal or bypass signed for other content, or a capsule that no longer exists, fails with `exit_code: 10`; the response carries `content_checked: true` and `target_environment`, the environment that was signed for (reported, not checked; `null` unless `passed`). Under an active bypass the five checks do not run, so `check_results` is empty, `message` starts `bypass active until` and `bypass_used` is `true` (otherwise `false`). `passed` is `true` then, so a caller must read `bypass_used`; the dashboard shows a bypass, not a pass.
 
 `POST /api/seal/{capsule_id}/bypass` takes `duration_hours` from 1 to 168 (default 24). One longer than the latest promotion policy's `bypass_valid_duration_hours` is a **422** that names the limit, and nothing is stored; the policy is read from the store the verify route uses, and when none can be read the bypass is stored and verification decides.
 
@@ -1093,7 +1134,7 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/api/kg/agents/{agent_id}/edges` | Return models, tools, and MCP servers called by an agent (DB-KG-1). |
-| `GET` | `/api/kg/aliases` | List all alias-table entries, optionally filtered by canonical entity id. |
+| `GET` | `/api/kg/aliases` | List all alias-table entries, optionally filtered by canonical entity id. **413** when more than 10,000 match: filter with `canonical`, or use `nova kg alias list` (works today). |
 | `POST` | `/api/kg/aliases` | Register (upsert) an alias into the Tier-2 alias table. |
 | `POST` | `/api/kg/attack-path` | Shortest attack path between two entities — mirrors `nova kg attack-path` (UC2). **API only:** no dashboard panel. |
 | `POST` | `/api/kg/blast-radius` | Impact/blast-radius of an entity — mirrors `nova kg blast-radius` (UC3). **API only:** no dashboard panel. |
@@ -1138,7 +1179,7 @@ the repeat, which the dashboard's MCP panels do.
 | `GET` | `/api/infra/backups` | List backup archives in `NOVA_BACKUP_DIR` (manifest-claimed, not hash-verified — that's `nova backup verify`); an archive that cannot be read (truncated, corrupt, a manifest that is not UTF-8 JSON) is its own row with `ok: false` and an `error`, never a failed listing; `{detected: false}` when unconfigured (ADR-0201 P7). |
 | `GET` | `/api/infra/collector` | Return collector health. Returns {detected: false} if no health file is found. **Nothing in NovaFabric writes the health file** and the collector binary exports no metrics endpoint: the response is what an external writer put in the file, and the server reads no metrics endpoint (a metrics fallback that read two metric names the collector never exported was removed). A health file older than 120 s (by write time or `last_heartbeat`) is returned with `stale: true` and its `age_seconds`; one whose age cannot be told (unreadable or zoneless heartbeat, or a time in the future) has `stale: null`. A value that was not reported is `null`. `events_processed_total` is **deprecated** (`deprecated: true` in the generated spec): it is always `null`, never read from anywhere, because the collector exports no such metric; it is removed in a future minor release. |
 | `GET` | `/api/storage/inspect/{run_id}` | Show dual-object split for a run (DB-STG-1, cap-003). |
-| `GET` | `/api/storage/manifest-chain` | Return the last N entries in the manifest chain. |
+| `GET` | `/api/storage/manifest-chain` | Return the last N entries in the manifest chain. `unreadable_entries`, when present, counts manifest files whose last record could not be read (works today). |
 | `GET` | `/api/storage/stats` | Return object capsule store statistics. |
 | `GET` | `/api/storage/validate` | Validate S3 backend supports Object Lock COMPLIANCE (DB-STG-1, cap-009). |
 

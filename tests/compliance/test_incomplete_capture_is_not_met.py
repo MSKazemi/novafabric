@@ -19,7 +19,12 @@ from typer.testing import CliRunner
 from novafabric._capsule_incomplete import CAPTURE_INCOMPLETE_REASON
 from novafabric.cli.audit import app as audit_app
 from novafabric.compliance.audit.engine import AuditEngine
-from novafabric.compliance.audit.models import Control, ControlProfile, EvidenceRequirement
+from novafabric.compliance.audit.models import (
+    AuditReport,
+    Control,
+    ControlProfile,
+    EvidenceRequirement,
+)
 from novafabric.compliance.export._seal_guard import partial_if_capture_incomplete
 from novafabric.compliance.export.annex_iv import AnnexIVExporter
 from novafabric.compliance.export.euaiact_art12 import build_art12_report
@@ -120,6 +125,80 @@ def test_audit_map_exit_code_and_notice(tmp_path: Path, incomplete: bool, code: 
 
     assert result.exit_code == code, result.output
     assert ("capture_incomplete" in result.output) is incomplete
+
+
+def _skipped(report: AuditReport) -> list[tuple[str, list[str] | None]]:
+    return [
+        (f.capsule_id, f.control_ids) for f in report.findings if f.code == "capture_incomplete"
+    ]
+
+
+@pytest.mark.parametrize(("covered", "status"), [(True, "covered"), (False, "missing")])
+def test_finding_names_each_skipped_capsule_and_control(
+    tmp_path: Path, covered: bool, status: str
+) -> None:
+    if covered:
+        _capsule(tmp_path, incomplete=False, name="finished")
+    _capsule(tmp_path, incomplete=True, name="cut")
+
+    report = AuditEngine(tmp_path, _profile()).scan()
+
+    assert report.coverages[0].status == status
+    assert _skipped(report) == [("cut", ["C-1"])]
+    assert report.blocking_findings == []
+
+
+def test_finding_names_a_skipped_capsule_that_holds_no_evidence(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path, incomplete=True, name="cut")
+    (capsule / "model-calls.jsonl").unlink()
+
+    report = AuditEngine(tmp_path, _profile()).scan()
+
+    assert _skipped(report) == [("cut", [])]
+
+
+def test_a_record_over_the_limit_in_a_skipped_capsule_does_not_fail_the_scan(
+    tmp_path: Path,
+) -> None:
+    _capsule(tmp_path, incomplete=False, name="a-finished")
+    cut = _capsule(tmp_path, incomplete=True, name="cut")
+    (cut / "model-calls.jsonl").write_text(json.dumps({"pad": "x" * 500}) + "\n", encoding="utf-8")
+
+    report = AuditEngine(tmp_path, _profile(), max_record_bytes=200).scan()
+
+    assert report.coverages[0].status == "covered"
+    assert _skipped(report) == [("cut", ["C-1"])]
+
+
+def test_no_finding_when_nothing_was_skipped(tmp_path: Path) -> None:
+    _capsule(tmp_path, incomplete=False, name="finished")
+
+    assert _skipped(AuditEngine(tmp_path, _profile()).scan()) == []
+
+
+@pytest.mark.parametrize(
+    "command", [["map"], ["map", "--json"], ["report", "--format", "text"]]
+)
+def test_cli_names_the_skipped_capsule_and_control(tmp_path: Path, command: list[str]) -> None:
+    _capsule(tmp_path, incomplete=False, name="finished")
+    _capsule(tmp_path, incomplete=True, name="cut")
+    profile = tmp_path / "profile.yaml"
+    profile.write_text(yaml.safe_dump(_profile().model_dump()), encoding="utf-8")
+
+    result = CliRunner().invoke(
+        audit_app, [*command, "--data-dir", str(tmp_path), "--profile", str(profile)],
+        env={"COLUMNS": "40"},  # each finding stays on one line on any terminal
+    )
+
+    assert result.exit_code == 0, result.output
+    if "--json" in command:
+        (finding,) = [
+            f for f in json.loads(result.output)["findings"] if f["code"] == "capture_incomplete"
+        ]
+        assert (finding["capsule_id"], finding["control_ids"]) == ("cut", ["C-1"])
+    else:
+        (line,) = [x for x in result.output.splitlines() if "capture_incomplete" in x]
+        assert "cut" in line and "C-1" in line
 
 
 @pytest.mark.parametrize(

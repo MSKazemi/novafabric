@@ -184,6 +184,19 @@ def test_openai_subset_priced_separately_is_flagged(tmp_path: Path) -> None:
     assert "uncharged_usage_types" not in row
 
 
+def test_gaps_are_reported_when_the_requested_alias_was_priced(tmp_path: Path) -> None:
+    call = _openai(**{"gen_ai.request.model": "m", "gen_ai.response.model": "m-2026-07-01"})
+    twice = _catalog(tmp_path, input=1.0, output=2.0, cached=0.1)
+    capsule = _capsule(tmp_path, call)
+    (row,) = _estimate(capsule, "--pricing-catalog", str(twice))["rows"]
+    assert row["model_id"] == "m-2026-07-01"
+    assert row["double_charged_usage_types"] == ["cached_tokens"]
+
+    no_output = _catalog(tmp_path, input=1.0)
+    (row,) = _estimate(capsule, "--pricing-catalog", str(no_output))["rows"]
+    assert row["uncharged_usage_types"] == ["output_tokens", "reasoning_tokens"]
+
+
 def test_anthropic_cache_tokens_without_a_rate_are_flagged(tmp_path: Path) -> None:
     catalog = _catalog(tmp_path, input=1.0, output=2.0)
     payload = _estimate(_capsule(tmp_path, _anthropic()), "--pricing-catalog", str(catalog))

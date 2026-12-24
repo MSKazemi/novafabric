@@ -191,10 +191,14 @@ def _refuse_log_inside(capsule_dir: Path, merkle_db: Path | str) -> None:
     if Path(os.path.realpath(merkle_db.expanduser())).is_relative_to(
         os.path.realpath(capsule_dir)
     ):
-        from novafabric.trust.novaseal.log_location import MerkleLocationError  # noqa: PLC0415
+        from novafabric.trust.novaseal.log_location import (  # noqa: PLC0415
+            MerkleLocationError,
+            shown_location,
+        )
 
         raise MerkleLocationError(
-            f"merkle_db {merkle_db} is inside the capsule being sealed. Nothing was "
+            f"merkle_db {shown_location(merkle_db)} is inside the capsule being sealed. "
+            "Nothing was "
             "written. Set merkle_db to a path outside every capsule."
         )
 

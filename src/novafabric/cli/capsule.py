@@ -18,6 +18,7 @@ from rich.console import Console
 from novafabric import _paths as _nf_paths
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_local_path
 
 console = Console()
 app = typer.Typer(help="Manage capsule retention, deletion, and lifecycle.")
@@ -95,6 +96,7 @@ def capsule_delete(
       # Skip the retention-window check (holds still win)
       nova capsule delete <capsule-id> --registry my-registry --force
     """
+    require_local_path(capsule_dir, "--capsule-dir")
     from novafabric.registry.store import get_connection, init_schema
     from novafabric.retention.derived import (
         drop_derived_rows,
@@ -102,6 +104,7 @@ def capsule_delete(
         not_erased,
         scrub,
     )
+    from novafabric.retention.external import ExternalStores
     from novafabric.retention.holds import InvalidRegistryNameError, validate_registry_name
     from novafabric.server import capsule_delete as core
 
@@ -189,6 +192,7 @@ def capsule_delete(
 
     graph = graph_entry(store / capsule_id)  # before the delete moves it
     kept: list[str] = []  # local stores that keep rows of the run
+    external = ExternalStores(actor=_ACTOR)
     conn = get_connection()
     try:
         init_schema(conn)
@@ -199,7 +203,7 @@ def capsule_delete(
             actor=_ACTOR,
             # Inside the delete, so a failure that keeps the capsule keeps its rows.
             drop_rows=lambda: drop_derived_rows(
-                capsule_id, store / capsule_id, graph=graph, left=kept
+                capsule_id, store / capsule_id, graph=graph, left=kept, external=external
             ),
         )
     except core.DeleteFailedError as exc:
@@ -214,6 +218,12 @@ def capsule_delete(
         console.print(f"[red]Delete failed:[/red] {capsule_id} is still present.")
         raise typer.Exit(code=1)
 
+    try:
+        external.purge([capsule_id])  # only now: nothing restores the capsule any more
+    except KeyboardInterrupt:
+        # The delete stands: record it, and name the stores that were not reached.
+        typer.echo("Interrupted: the capsule is deleted; finishing the record.", err=True)
+
     for failure in scrub():
         typer.echo(
             f"Warning: deleted, but deleted text may remain in {failure}. "
@@ -221,7 +231,7 @@ def capsule_delete(
             err=True,
         )
 
-    left = not_erased(kept=kept)
+    left = not_erased(kept=kept, cleared=external.cleared(capsule_id))
     AuditLog(resolve_audit_log_path()).append(
         event_type=AuditEventType.CAPSULE_DELETE,
         actor=_ACTOR,
@@ -269,6 +279,7 @@ def capsule_import_temporal(
     stored only at NOVA_CAPTURE_LEVEL=forensic or air_gapped. Exit code 2 means
     the history was refused and no capsule was made.
     """
+    require_local_path(capsule_dir, "--capsule-dir")
     from novafabric.journal_import.temporal import (
         JournalImportError,
         read_history,

@@ -39,6 +39,7 @@ from rich.table import Table
 from novafabric import _paths as _nf_paths
 from novafabric.audit import AuditLog, resolve_audit_log_path
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_directory, require_local_path
 from novafabric.pii.dek import DEKStore, open_dek_store
 from novafabric.retention.actions import SweepExecutor, bounded_names
 from novafabric.retention.holds import (
@@ -79,6 +80,7 @@ from novafabric.retention.worm_state import (
     WormStateUnavailableError,
     read_worm_locks,
     worm_db_paths,
+    worm_hold,
 )
 from novafabric.storage._retention import RetentionPolicy, RetentionPolicyFileError
 
@@ -274,9 +276,10 @@ def _apply_time_hold_check(
             locks = read_worm_locks(paths, required=required)
         except WormStateUnavailableError as exc:
             return f"{exc.code}: {exc.path}: {exc.reason}"
-        locked_until = locks.get(decision.item.item_id)
-        if locked_until is not None and locked_until > datetime.now(tz=timezone.utc):
-            return "worm_hold"
+        item = decision.item
+        lock = worm_hold(locks, item.item_id, item.path, now=datetime.now(tz=timezone.utc))
+        if lock is not None:
+            return lock.reason(item.item_id)
         if decision.action is RetentionAction.PURGE:
             return _purge_refused_now(registry, locations, decision.item.created_at)
         return None
@@ -578,8 +581,6 @@ def plan_cmd(
     capsule_dir: Optional[Path] = typer.Option(  # noqa: UP045
         None,
         "--capsule-dir",
-        exists=True,
-        file_okay=False,
         help="Capsule directory to sweep (default: where `nova capture` writes — "
         "$NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
     ),
@@ -606,6 +607,8 @@ def plan_cmd(
       nova retention plan --registry my-registry
       nova retention plan --registry my-registry --json
     """
+    require_directory(capsule_dir, "--capsule-dir", must_exist=True)
+    require_local_path(worm_db, "--worm-db")
     resolved_dir = capsule_dir if capsule_dir is not None else _default_capsule_dir()
     sweep = _build_plan(registry, resolved_dir, worm_db, action)
     records = sweep.preview(registry, sweep.acted)
@@ -622,8 +625,6 @@ def apply_cmd(
     capsule_dir: Optional[Path] = typer.Option(  # noqa: UP045
         None,
         "--capsule-dir",
-        exists=True,
-        file_okay=False,
         help="Capsule directory to sweep (default: where `nova capture` writes — "
         "$NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
     ),
@@ -685,9 +686,10 @@ def apply_cmd(
     earlier delete left capsule data behind (warned with its path). A failed purge
     or leftover delete leaves the data on disk.
 
-    Exit code 4: something was purged while a store that is not cleared is
-    configured or present: a PostgreSQL metadata store or registry, a KuzuDB,
-    JanusGraph or other non-SQLite lineage backend, NATS JetStream, OpenLineage
+    Exit code 4: something was purged while a store that was not cleared is
+    configured or present: a PostgreSQL metadata store (cleared only for the tenant
+    in NOVAFABRIC_METADATA_TENANT_ID) or registry, a KuzuDB file that was busy or
+    refused, JanusGraph or another lineage backend, NATS JetStream, OpenLineage
     output, spool segments, or a DuckDB or ClickHouse evidence store. The
     erasure is incomplete; the records
     name each store under `not_erased`. Exit code 0 does not prove that no other
@@ -724,6 +726,8 @@ def apply_cmd(
       nova retention apply -r my-registry --action crypto-shred --limit 100 --yes
       nova retention apply -r my-registry --action purge --include-sealed --dry-run
     """
+    require_directory(capsule_dir, "--capsule-dir", must_exist=True)
+    require_local_path(worm_db, "--worm-db")
     resolved_dir = capsule_dir if capsule_dir is not None else _default_capsule_dir()
     sweep = _build_plan(
         registry, resolved_dir, worm_db, action, include_sealed=include_sealed
@@ -851,8 +855,6 @@ def status_cmd(
     capsule_dir: Optional[Path] = typer.Option(  # noqa: UP045
         None,
         "--capsule-dir",
-        exists=True,
-        file_okay=False,
         help="Capsule directory to sweep (default: where `nova capture` writes — "
         "$NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
     ),
@@ -870,6 +872,8 @@ def status_cmd(
       nova retention status --registry my-registry
       nova retention status --registry my-registry --json
     """
+    require_directory(capsule_dir, "--capsule-dir", must_exist=True)
+    require_local_path(worm_db, "--worm-db")
     resolved_dir = capsule_dir if capsule_dir is not None else _default_capsule_dir()
     sweep = _build_plan(registry, resolved_dir, worm_db, None)
     now = datetime.now(tz=timezone.utc)
@@ -972,6 +976,8 @@ def explain_cmd(
     Examples:
       nova retention explain <capsule-id> --registry my-registry
     """
+    require_local_path(capsule_dir, "--capsule-dir")
+    require_local_path(worm_db, "--worm-db")
     resolved_dir = capsule_dir if capsule_dir is not None else _default_capsule_dir()
     locations = HoldLocations(resolved_dir)
     files = _resolve_registry_files(registry, locations, worm_db)
@@ -994,7 +1000,8 @@ def explain_cmd(
         for b in bindings
         if b.enabled and matches(b, item, now)
     ]
-    locked_until = locks.get(capsule_id)
+    lock = worm_hold(locks, capsule_id, item.path, now=now)
+    locked_until = lock.locked_until if lock is not None else locks.get(capsule_id)
     # A hold on any registry stops a purge, so it is named when a purge binding matches.
     purges = any(m["action"] == RetentionAction.PURGE.value for m in matched)
     hold_ids = _read_active_hold_ids(None if purges else registry, locations)
@@ -1023,6 +1030,8 @@ def explain_cmd(
         console.print(f"  [yellow]Active legal holds:[/yellow] {hold_ids} — deletion blocked")
     if locked_until is not None:
         console.print(f"  [yellow]WORM locked until:[/yellow] {locked_until.isoformat()}")
+    if lock is not None and lock.run_id is None:
+        console.print(f"  {escape(lock.reason(capsule_id))}", soft_wrap=True)
     if item.expired:
         console.print("  Metadata already expired (retention-expired marker present).")
     if not matched:

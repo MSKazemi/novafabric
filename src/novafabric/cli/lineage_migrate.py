@@ -9,6 +9,7 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._markup import safe
+from novafabric.cli._path_arg import require_local_path
 
 console = Console()
 
@@ -101,6 +102,8 @@ def migrate_cmd(
       nova lineage-store migrate edges.parquet --db lineage.db
       nova lineage-store migrate edges.parquet --db lineage.db --commit
     """
+    require_local_path(db, "--db")
+    require_local_path(ocs_data_dir, "--ocs-data-dir")
     from novafabric.lineage.migration.kit import MigrationDivergenceError
 
     if from_ocs:

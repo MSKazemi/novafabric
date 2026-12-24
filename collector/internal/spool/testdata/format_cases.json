@@ -1,0 +1,146 @@
+{
+  "about": [
+    "Spool directories the Go and the Python side must treat alike. Read by the tests in collector/internal/spool, collector/pkg/cffi and tests/collector/test_spool_format_agrees_with_go.py.",
+    "checkpoint: the text of checkpoint.json, or null for no file.",
+    "segments: one committed segment each, a 16-byte header and one line per entry. others: files that are not segments.",
+    "leftovers: files a killed writer staged and did not commit; {pid} is the reader's own PID, seq the number in the header. No writer may touch one or fail because of it.",
+    "resume: the offset where reading the checkpoint's own segment goes on, when part of it is unsent.",
+    "evicted: the segments a writer deletes when nothing fits. read: what a forwarder that starts here sends, once the leftovers are 5 minutes old.",
+    "next_seq: the number a writer that starts here gives its first event."
+  ],
+  "header": {"pid": 4242, "seq": 72623859790382856, "hex": "92100000080706050403020101010000"},
+  "cases": [
+    {
+      "name": "no checkpoint",
+      "checkpoint": null,
+      "segments": [{"seq": 0, "lines": ["{\"e\":1}"]}, {"seq": 1, "lines": ["{\"e\":2}"]}],
+      "evicted": [], "read": ["{\"e\":1}", "{\"e\":2}"], "next_seq": 2
+    },
+    {
+      "name": "acknowledged to the end of a segment",
+      "checkpoint": "{\"last_ack_seq\":0,\"last_ack_offset\":8,\"initialized\":true}",
+      "segments": [{"seq": 0, "lines": ["{\"e\":1}"]}, {"seq": 1, "lines": ["{\"e\":2}"]}],
+      "evicted": [0], "read": ["{\"e\":2}"], "next_seq": 2
+    },
+    {
+      "name": "offset 0 acknowledges the whole segment",
+      "checkpoint": "{\"last_ack_seq\":0,\"last_ack_offset\":0,\"initialized\":true}",
+      "segments": [{"seq": 0, "lines": ["{\"e\":1}", "{\"e\":2}"]}, {"seq": 1, "lines": ["{\"e\":3}"]}],
+      "evicted": [0], "read": ["{\"e\":3}"], "next_seq": 2
+    },
+    {
+      "name": "only the sequence is recorded",
+      "checkpoint": "{\"last_ack_seq\":1}",
+      "segments": [
+        {"seq": 0, "lines": ["{\"e\":1}"]}, {"seq": 1, "lines": ["{\"e\":2}"]}, {"seq": 2, "lines": ["{\"e\":3}"]}
+      ],
+      "evicted": [0, 1], "read": ["{\"e\":3}"], "next_seq": 3
+    },
+    {
+      "name": "acknowledged in part",
+      "checkpoint": "{\"last_ack_seq\":1,\"last_ack_offset\":8,\"initialized\":true}",
+      "segments": [
+        {"seq": 0, "lines": ["{\"e\":0}"]},
+        {"seq": 1, "lines": ["{\"e\":1}", "{\"e\":2}", "{\"e\":3}"]},
+        {"seq": 2, "lines": ["{\"e\":4}"]}
+      ],
+      "resume": 8, "evicted": [0], "read": ["{\"e\":2}", "{\"e\":3}", "{\"e\":4}"], "next_seq": 3
+    },
+    {
+      "name": "an offset inside a line resumes at the start of that line",
+      "checkpoint": "{\"last_ack_seq\":0,\"last_ack_offset\":16,\"initialized\":true}",
+      "segments": [{"seq": 0, "lines": ["{\"e\":1}\r", "{\"e\":2}\r", "{\"e\":3}"]}],
+      "resume": 9, "evicted": [], "read": ["{\"e\":2}\r", "{\"e\":3}"], "next_seq": 1
+    },
+    {
+      "name": "an offset inside the first line resumes at the start of the segment",
+      "checkpoint": "{\"last_ack_seq\":0,\"last_ack_offset\":3,\"initialized\":true}",
+      "segments": [{"seq": 0, "lines": ["{\"e\":1}", "{\"e\":2}"]}],
+      "resume": 0, "evicted": [], "read": ["{\"e\":1}", "{\"e\":2}"], "next_seq": 1
+    },
+    {
+      "name": "an offset past the end of the segment",
+      "checkpoint": "{\"last_ack_seq\":0,\"last_ack_offset\":99,\"initialized\":true}",
+      "segments": [{"seq": 0, "lines": ["{\"e\":1}"]}, {"seq": 1, "lines": ["{\"e\":2}"]}],
+      "evicted": [0], "read": ["{\"e\":2}"], "next_seq": 2
+    },
+    {
+      "name": "an empty spool is numbered above its checkpoint",
+      "checkpoint": "{\"last_ack_seq\":41,\"last_ack_offset\":8,\"initialized\":true}",
+      "segments": [],
+      "evicted": [], "read": [], "next_seq": 42
+    },
+    {
+      "name": "the never-acknowledged sentinel",
+      "checkpoint": "{\"last_ack_seq\":18446744073709551615,\"last_ack_offset\":0,\"initialized\":false}",
+      "segments": [{"seq": 0, "lines": ["{\"e\":1}"]}, {"seq": 1, "lines": ["{\"e\":2}"]}],
+      "evicted": [], "read": ["{\"e\":1}", "{\"e\":2}"], "next_seq": 2
+    },
+    {
+      "name": "a checkpoint without a sequence",
+      "checkpoint": "{}",
+      "segments": [{"seq": 0, "lines": ["{\"e\":1}"]}],
+      "evicted": [], "read": ["{\"e\":1}"], "next_seq": 1
+    },
+    {
+      "name": "other files are not segments",
+      "checkpoint": "{\"last_ack_seq\":0,\"last_ack_offset\":8,\"initialized\":true}",
+      "segments": [{"seq": 0, "lines": ["{\"e\":1}"]}, {"seq": 1, "lines": ["{\"e\":2}"]}],
+      "others": [
+        "forwarder.lock", "checkpoint.json.tmp", "00000000000000000007.99.jsonl.tmp",
+        "00000000000000000008.jsonl.1.unreadable"
+      ],
+      "evicted": [0], "read": ["{\"e\":2}"], "next_seq": 2
+    },
+    {
+      "name": "a killed writer with this process's PID left an event, old name",
+      "checkpoint": null,
+      "segments": [{"seq": 0, "lines": ["{\"e\":0}"]}],
+      "leftovers": [{"name": "00000000000000000001.{pid}.jsonl.tmp", "seq": 1, "line": "{\"left\":1}"}],
+      "evicted": [], "read": ["{\"e\":0}", "{\"left\":1}"], "next_seq": 1
+    },
+    {
+      "name": "a killed writer with this process's PID left an event",
+      "checkpoint": null,
+      "segments": [{"seq": 0, "lines": ["{\"e\":0}"]}],
+      "leftovers": [
+        {"name": "00000000000000000001.{pid}.0123456789abcdef.jsonl.staged", "seq": 1, "line": "{\"left\":1}"}
+      ],
+      "evicted": [], "read": ["{\"e\":0}", "{\"left\":1}"], "next_seq": 1
+    },
+    {
+      "name": "another event has taken the leftover's number",
+      "checkpoint": null,
+      "segments": [{"seq": 0, "lines": ["{\"e\":0}"]}, {"seq": 1, "lines": ["{\"e\":1}"]}],
+      "leftovers": [
+        {"name": "00000000000000000001.77.jsonl.tmp", "seq": 1, "line": "{\"left\":1}"},
+        {"name": "00000000000000000001.78.0123456789abcdef.jsonl.staged", "seq": 1, "line": "{\"left\":2}"}
+      ],
+      "evicted": [], "read": ["{\"e\":0}", "{\"e\":1}", "{\"left\":1}", "{\"left\":2}"], "next_seq": 2
+    },
+    {
+      "name": "the checkpoint has passed the leftover's number",
+      "checkpoint": "{\"last_ack_seq\":5,\"last_ack_offset\":8,\"initialized\":true}",
+      "segments": [{"seq": 6, "lines": ["{\"e\":6}"]}],
+      "leftovers": [{"name": "00000000000000000002.77.jsonl.tmp", "seq": 2, "line": "{\"left\":1}"}],
+      "evicted": [], "read": ["{\"e\":6}", "{\"left\":1}"], "next_seq": 7
+    },
+    {
+      "name": "a writer was killed just after it renumbered its event",
+      "checkpoint": null,
+      "segments": [{"seq": 0, "lines": ["{\"e\":0}"]}, {"seq": 1, "lines": ["{\"e\":1}"]}],
+      "leftovers": [{"name": "00000000000000000001.77.jsonl.tmp", "seq": 2, "line": "{\"left\":1}"}],
+      "evicted": [], "read": ["{\"e\":0}", "{\"e\":1}", "{\"left\":1}"], "next_seq": 2
+    },
+    {
+      "name": "a leftover that was never finished is not an event",
+      "checkpoint": null,
+      "segments": [{"seq": 0, "lines": ["{\"e\":0}"]}],
+      "leftovers": [
+        {"name": "00000000000000000001.77.jsonl.tmp", "seq": 1, "line": "{\"left\":1}", "unfinished": true},
+        {"name": "00000000000000000001.78.0123456789abcdef.jsonl.staged", "seq": 1, "line": "{", "unfinished": true}
+      ],
+      "evicted": [], "read": ["{\"e\":0}"], "next_seq": 1
+    }
+  ]
+}

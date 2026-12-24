@@ -350,6 +350,47 @@ the locks are recorded elsewhere and you have decided they no longer apply, and 
 decision. The local WORM adapter is dev/test-only (ADR-0031); production immutability comes
 from the object store's own lock (S3 Object Lock, Azure immutable blob, GCS Bucket Lock).
 
+### WORM locks beside a linked capsule store
+
+**Status: experimental.** `nova restore --force` refuses to replace the link to a capsule store
+while a `worm.db` beside the link target (`<target>/../registries/<r>/worm.db`) holds locks that
+the home does not have. Put the locks into `<home>/registries/<r>/worm.db`, under the **same**
+registry name, then run the restore again. The restore compares the two files itself, so the old
+file can stay where it is. Stop everything that writes to either file first.
+
+1. **Choose the file to start from.** If `<home>/registries/<r>/worm.db` exists, back it up and go
+   to step 2. If it does not, look in the set: a restore never overwrites a file that is already in
+   `<home>/registries/`, so locks that exist only in the set would be left out.
+   - The set has `registries/<r>/worm.db` (`tar -tzf set.tar.gz | grep worm.db`): extract that
+     member into `<home>/registries/<r>/`, then go to step 2.
+   - The set has none: copy the old file with `cp -p` into `<home>/registries/<r>/`, and restore.
+2. **Add the old locks.** The later date wins and every hold id is kept:
+
+   ```bash
+   sqlite3 -bail <home>/registries/<r>/worm.db <<'SQL'
+   ATTACH '/old/registries/<r>/worm.db' AS old;
+   INSERT INTO worm_capsules (capsule_id, data, sha256, locked_until, hold_ids)
+   SELECT capsule_id, data, sha256, locked_until, hold_ids FROM old.worm_capsules WHERE true
+   ON CONFLICT (capsule_id) DO UPDATE SET
+     locked_until = max(locked_until, excluded.locked_until),
+     hold_ids = trim(hold_ids || ',' || excluded.hold_ids, ',');
+   SQL
+   ```
+
+   For a capsule that is in both files, the stored copy already in the home is kept.
+3. **Restore again**, then check with `nova retention plan --registry <r>`, which shows the
+   `worm_hold` rows.
+
+If the old file cannot be read, follow
+[Unreadable WORM or retention-policy files](#unreadable-worm-or-retention-policy-files). If it cannot
+be repaired, place a hold before you go on, so that nothing it may have locked is deleted:
+`nova hold create <r> --reason "worm.db lost"`. Then rename the damaged file (keep it as evidence)
+and restore. Release the hold only once you know which locks applied.
+
+If the whole location is away (storage not mounted), the restore is not refused: it places the
+`hold-unread-…` hold described under [Part 2](#part-2--nova-backup-tooling), which keeps deletion
+refused. Before you release that hold, add the WORM locks found there as in step 2.
+
 ## Part 2 — `nova backup` tooling
 
 Governed by [ADR-0181](../decisions.md)
@@ -442,15 +483,33 @@ published.
   names the subject, and needs no `NOVA_PII_PEPPER`. The replay fingerprints
   every restored DEK row and destroys any whose fingerprint was logged, under
   the same chain and hold rules. Before this, a backup taken before such an
-  erasure brought the key back and the restore reported success. An erasure
-  logged before fingerprints were recorded cannot be matched to a key: the step
-  counts it in its detail and does not fail. The log does not name those
-  subjects (by design), so take them from your own erasure records — the
-  receipts `nova pii erase --output` wrote, or `$NOVAFABRIC_HOME/evidence/erasure/`
-  for queue erasures — and run `nova pii erase` again for any whose key came
-  back. An erasure whose audit entry could not be written (the route logs
-  `audit append failed`) is not replayed either. A key the replay must destroy
+  erasure brought the key back and the restore reported success. A key the replay must destroy
   but cannot (the DEK store is unreadable or read-only) fails the step.
+
+  **A completed erasure without a logged fingerprint is not undone in silence**
+  (experimental, new in this release). This is an erasure logged before v0.111.0, or
+  one recorded only in the erasure queue `erasure.db` because its audit entry could not
+  be written. When there is one, the restore adds an `erasure-record-check` step. The
+  queue is read from the restored home and from `$NOVAFABRIC_HOME`:
+  - If a verified audit entry carries the hash of a queue receipt, and the restored key of
+    that receipt's subject is older than the erasure, the key is destroyed again. An
+    active legal hold stops this and fails the step. A key made after the erasure is a
+    new one and is kept.
+  - If only the queue row says so, nothing is destroyed. When the subject's older key is
+    back, the step fails and names the request id. `nova pii erasure-queue list` shows the
+    requests; run `nova pii erase` again for those subjects.
+  - If an entry names no key and no receipt explains it, the step fails when the erasure
+    is newer than the set and the restored store holds a key older than the erasure. The log
+    does not name the subject (by design), so the step gives the entry's id and time.
+    Take the subject from your own records, the receipts `nova pii erase --output` wrote
+    or `$NOVAFABRIC_HOME/evidence/erasure/`, and run `nova pii erase` again. Restoring the
+    same set again fails again: the log entry stays as it is. A set taken after the
+    erasure is not affected.
+
+  An erasure destroys the subject's key and deletes no capsule, so the restore removes no
+  capsule for it. An erasure made with `nova pii erase` or `POST /api/compliance/pii/erase`
+  whose audit entry could not be written has no record a restore can read: keep its
+  receipt, and erase again after restoring an older set.
 - `nova restore <set.tar.gz> --dsn <target> [--force] [--home PATH]` —
   **pg-dump profile (experimental, ADR-0217)**: the automated §1.2 restore,
   auto-detected from the manifest — verified set, pre-flight + safety dump,
@@ -506,9 +565,14 @@ files aside together with it.
   configured one), the active holds there are first copied into
   `<home>/registries/`, and the `prepare-home` step says so. If such a location cannot be read
   (storage not mounted), a hold named `hold-unread-…` is placed instead and keeps deletion
-  refused: check the holds there, then `nova hold release <id>`. WORM locks and retention
+  refused: check the holds and WORM locks there, then `nova hold release <id>`. Retention
   policies kept beside the old store are **not** copied; the step names the ones it can see, and
   you move them into `<home>/registries/`.
+- **WORM locks beside a linked capsule store.** Nothing reads a `worm.db` beside the old link
+  target once the link is replaced. The restore is therefore refused, before anything changes, when
+  such a file has an unexpired lock or a legal hold that `<home>/registries/<r>/worm.db` of the same
+  registry does not have, or when it cannot be read. The refusal names the file. See
+  [WORM locks beside a linked capsule store](#worm-locks-beside-a-linked-capsule-store).
 - **Broken links.** If a file would be restored through a link that does not resolve, and the
   restore would not move that link aside, it is refused before anything changes.
 
@@ -581,8 +645,9 @@ validates too.
 > every key the audit log records as destroyed — sweep shreds and fingerprinted
 > erasures alike (the replay also reads the audit log every `--force` restore into that home
 > moved aside, under `.pre-restore-*/external/audit/`, so shreds applied *after*
-> the backup survive repeated restores of an older set; keep those directories). An
-> erasure logged before key fingerprints were recorded is counted, not replayed.
+> the backup survive repeated restores of an older set; keep those directories). A
+> completed erasure without a logged fingerprint is destroyed again only when a queue
+> receipt proves which key it was; otherwise the restore fails and names it.
 
 **Key policy (ADR-0216 D4):** signing keys (`keyring`, `novaseal.yaml` +
 PEMs) stay excluded by default. A full-DR set needs the **dual opt-in**:
@@ -701,7 +766,8 @@ crypto-shred-replay: decision log hash chain does not verify:
   ```
 
   **This skips the crypto-shred replay entirely.** No shred and no logged
-  erasure is re-applied, so a key destroyed after the backup was taken comes
+  erasure is re-applied (one recorded in the erasure queue still fails the restore when its key
+  is back), so a key destroyed after the backup was taken comes
   back from the backup, and the data it protected is readable again. Use it only
   when you have established that no crypto-shred or erasure happened after the
   backup was taken, or when you will re-apply each one by hand afterwards

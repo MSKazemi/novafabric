@@ -6,9 +6,9 @@
 // implemented. Compute nodes hold no NovaSeal keystore, preserving the HPC
 // air-gap).
 //
-// Delivery is at least once. The Drainer commits a batch only after every event
-// in it has been acknowledged by the destination. If publishing
-// fails mid-batch the batch is NOT committed, but the spool's in-memory read
+// Delivery is at least once. The Drainer commits only events the destination has
+// acknowledged, a few at a time within a long batch. If publishing fails
+// mid-batch the rest is NOT committed, but the spool's in-memory read
 // cursor has already advanced while the persisted checkpoint has not — so the
 // uncommitted events are re-read only after a RESTART (a freshly opened spool
 // resumes from the first un-acked event). The resident drain loop therefore
@@ -48,7 +48,7 @@ type Publisher interface {
 }
 
 // Drainer reads up to maxEvents from the spool, calls fn for each, and commits
-// the batch only if every fn call succeeds. *hpc.SpoolStore satisfies this.
+// only events whose fn call succeeded. *hpc.SpoolStore satisfies this.
 type Drainer interface {
 	Drain(maxEvents int, fn func([]byte) error) error
 }
@@ -67,7 +67,7 @@ func New(drainer Drainer, pub Publisher, prefix string) *Forwarder {
 }
 
 // DrainBatch drains up to maxEvents and publishes each one. The underlying
-// Drainer commits the batch iff every publish succeeds.
+// Drainer commits the whole batch iff every publish succeeds.
 //
 // maxEvents must be positive: the spool reads nothing for zero or less, so such
 // a pass would "succeed" while forwarding nothing, forever.
@@ -77,7 +77,7 @@ func (f *Forwarder) DrainBatch(maxEvents int) error {
 }
 
 // drainPass is DrainBatch that also reports how many events the committed
-// batch held.
+// batch held; 0 for a failed one, although the Drainer may have committed its start.
 func (f *Forwarder) drainPass(maxEvents int) (int, error) {
 	if maxEvents <= 0 {
 		return 0, fmt.Errorf("%w: max events per pass must be positive, got %d", ErrInvalidOptions, maxEvents)
@@ -104,7 +104,7 @@ func (f *Forwarder) drainPass(maxEvents int) (int, error) {
 // forward stay in the spool for a later drain.
 //
 // The spool is never deleted here. A publish failure is returned at once and
-// leaves the failed batch uncommitted, exactly as in DrainBatch: the caller
+// leaves the failed event and those after it uncommitted, as in DrainBatch: the caller
 // must not drain the same open spool again, only a reopened one. ctx is checked
 // between passes only: a pass already running finishes, so a publisher's own
 // timeout bounds it.

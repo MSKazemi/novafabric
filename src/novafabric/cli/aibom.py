@@ -14,6 +14,7 @@ from novafabric.capsule._manifest_write import is_sealed
 from novafabric.cli._capsule_check import capsule_problem, require_readable_capsule
 from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
+from novafabric.cli._path_arg import require_local_path
 from novafabric.cli._sealed_output import sealed_default_refusal
 
 console = Console()
@@ -180,6 +181,7 @@ def aibom_generate_cmd(
       # Refresh all (overwrite existing)
       nova aibom generate --all --force
     """
+    require_local_path(capsules_dir, "--capsules-dir")
     from novafabric.compliance.export.aibom import TLP_MARKERS, AIBOMExporter
 
     if not all_capsules and capsule_dir is None:
@@ -317,6 +319,7 @@ def aibom_status_cmd(
       nova aibom status
       nova aibom status --capsules-dir ~/novafabric-data/capsules
     """
+    require_local_path(capsules_dir, "--capsules-dir")
     if capsules_dir is not None and not capsules_dir.is_dir():
         console.print(f"[red]✗[/red] Capsules directory not found: {capsules_dir}")
         raise typer.Exit(code=1)

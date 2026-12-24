@@ -32,6 +32,11 @@ from contextvars import ContextVar
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
+from novafabric.capture._url_params import (
+    CREDENTIAL_PARAMS,
+    NESTED_CREDENTIAL_PARAMS,
+    innermost_name,
+)
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
 from novafabric.capture.hooks._sdk_streams import API_SURFACE_EXT, ResponseNotRead
 from novafabric.capture.hooks._wire_usage import apply_usage
@@ -68,8 +73,16 @@ def unserved_sdk_call(surface: str) -> Iterator[None]:
             _unserved_surface.reset(token)
 
 
-#: Format version of both extensions.
+#: Format version of ``io.novafabric.wire.response``.
 WIRE_FORMAT_VERSION = 1
+#: Version of the match key (``v`` of ``io.novafabric.wire.request``) new records use.
+#: It names the rule for which query parameters stay out of the digest: 1 is the short
+#: list :data:`CREDENTIAL_QUERY_KEYS`, 2 adds the shared list of :mod:`_url_params`,
+#: flat and nested. Only that rule differs, so a query without such a parameter has the
+#: same digest in both, and a NovaFabric that knows only version 1 still matches it.
+WIRE_KEY_VERSION = 2
+#: The versions this NovaFabric can compute. A reader uses the recording's own version.
+WIRE_KEY_VERSIONS: frozenset[int] = frozenset({1, 2})
 
 #: Caps per response (fail closed: past either, the body is dropped, never truncated).
 MAX_WIRE_BODY_CHARS = 8 * 1024 * 1024
@@ -93,12 +106,24 @@ MAX_WIRE_HEADERS = 64
 #: Longest header value kept (characters).
 MAX_WIRE_HEADER_VALUE = 1024
 
-#: Query parameters that carry credentials or signatures: never part of the match key.
+#: Query parameters left out of a version 1 match key. Frozen: a change here would stop
+#: the capsules recorded with it from matching. New names go to :mod:`_url_params`,
+#: where a changed list needs a new :data:`WIRE_KEY_VERSION` for the same reason.
 CREDENTIAL_QUERY_KEYS: frozenset[str] = frozenset({
     "key", "api_key", "apikey", "api-key", "access_token", "token", "sig", "signature",
     "x-goog-api-key",
 })
 CREDENTIAL_QUERY_PREFIXES: tuple[str, ...] = ("x-amz-",)
+#: Names a version 2 key leaves out besides those. ``code`` stays in the key: it is
+#: usually a plain value (a country, a language), and dropping it would let two
+#: different questions match.
+_V2_CREDENTIAL_KEYS: frozenset[str] = frozenset(CREDENTIAL_PARAMS) - {"code"}
+#: A ``token`` nested directly in one of these is a pagination cursor (``page[token]``).
+#: It stays in a version 2 key, or one page's answer would be served for another.
+_PAGINATION_NAMES: frozenset[str] = frozenset({
+    "page", "next_page", "pagination", "paging", "next", "prev", "previous", "cursor",
+    "continuation",
+})
 #: Top-level JSON request keys that change between runs: never part of the match key.
 VOLATILE_BODY_KEYS: frozenset[str] = frozenset({
     "request_id", "requestId", "client_request_id", "timestamp", "nonce",
@@ -121,15 +146,27 @@ def records_body(gen_ai_system: str, *, in_sdk_call: bool, dedicated: bool) -> b
 # ── the match key ────────────────────────────────────────────────────────────
 
 
-def _credential_key(name: str) -> bool:
+def _pagination_cursor(name: str) -> bool:
+    """Whether *name* (lower case) is a ``token`` nested in a pagination name."""
+    parts = [p for p in name.replace("]", "").split("[") if p and not p.isdigit()]
+    return len(parts) > 1 and parts[-1] == "token" and parts[-2] in _PAGINATION_NAMES
+
+
+def _credential_key(name: str, version: int) -> bool:
     lowered = name.lower()
-    return lowered in CREDENTIAL_QUERY_KEYS or lowered.startswith(CREDENTIAL_QUERY_PREFIXES)
+    if lowered in CREDENTIAL_QUERY_KEYS or lowered.startswith(CREDENTIAL_QUERY_PREFIXES):
+        return True
+    return version >= 2 and (
+        lowered in _V2_CREDENTIAL_KEYS
+        or (innermost_name(lowered) in NESTED_CREDENTIAL_PARAMS
+            and not _pagination_cursor(lowered))
+    )
 
 
-def canonical_query(query: str) -> list[list[str]]:
-    """The query's parameters, sorted, without credential parameters."""
+def canonical_query(query: str, version: int = WIRE_KEY_VERSION) -> list[list[str]]:
+    """The query's parameters, sorted, without the credential parameters of *version*."""
     pairs = parse_qsl(query, keep_blank_values=True)
-    return sorted([k, v] for k, v in pairs if not _credential_key(k))
+    return sorted([k, v] for k, v in pairs if not _credential_key(k, version))
 
 
 def canonical_body(body: bytes | str | None) -> tuple[str, str]:
@@ -147,16 +184,19 @@ def canonical_body(body: bytes | str | None) -> tuple[str, str]:
     return "json", json.dumps(parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-def request_key(method: str, url: str, body: bytes | str | None) -> dict[str, Any]:
-    """The ``io.novafabric.wire.request`` value: method, path, body kind, digest."""
+def request_key(
+    method: str, url: str, body: bytes | str | None, *, version: int = WIRE_KEY_VERSION,
+) -> dict[str, Any]:
+    """The ``io.novafabric.wire.request`` value: key version, method, path, body kind,
+    digest. *version* is one of :data:`WIRE_KEY_VERSIONS`."""
     parts = urlsplit(url)
     kind, text = canonical_body(body)
     material = json.dumps(
-        {"q": canonical_query(parts.query), "b": text}, sort_keys=True, separators=(",", ":"),
-        ensure_ascii=False,
+        {"q": canonical_query(parts.query, version), "b": text},
+        sort_keys=True, separators=(",", ":"), ensure_ascii=False,
     )
     return {
-        "v": WIRE_FORMAT_VERSION,
+        "v": version,
         "method": str(method or "").upper(),
         "path": parts.path or "/",
         "body": kind,

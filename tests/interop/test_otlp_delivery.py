@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import stat
 import threading
 from collections.abc import Iterator
@@ -511,3 +512,69 @@ def test_drain_reports_a_record_it_cannot_encode_and_goes_on(
     assert "cannot be encoded" in (first.error or "")
     assert second.status == "accepted"
     assert len(stub.bodies) == 1
+
+
+# -- tenants and credentials ------------------------------------------------
+
+
+def test_each_queue_sends_only_its_own_capsules_with_its_own_credentials(
+    tmp_path: Path, stub: Stub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two projects, interleaved. Neither environment nor capsule picks the credentials."""
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "ambient-key")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_HEADERS", "Authorization=ambient-key")
+    sent: list[tuple[str, str]] = []
+    post = otlp_delivery._post
+
+    def recording(url: str, headers: Any, body: bytes, timeout_s: float) -> Any:
+        run = "alpha" if b"run-alpha" in body else "beta"
+        sent.append((run, headers["Authorization"]))
+        return post(url, headers, body, timeout_s)
+
+    monkeypatch.setattr(otlp_delivery, "_post", recording)
+    queues = {}
+    for project in ("alpha", "beta"):
+        capsule = _capsule(tmp_path, project)
+        (capsule / "capsule.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "run_id": f"run-{project}",
+                    "status": "success",
+                    # A capsule cannot redirect its own export.
+                    "otlp_endpoint": "https://elsewhere.example.com/v1/traces",
+                    "headers": {"Authorization": "from-the-capsule"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        queues[project] = _queue(
+            tmp_path, stub.url, headers={"Authorization": f"Bearer key-{project}"}
+        )
+        queues[project].submit(capsule)
+
+    for project in ("beta", "alpha"):
+        assert [r.status for r in queues[project].drain()] == ["accepted"]
+
+    assert sent == [("beta", "Bearer key-beta"), ("alpha", "Bearer key-alpha")]
+
+
+@pytest.mark.parametrize(
+    "reply", [ACCEPTED, (401, {}, b""), (503, {}, b""), None, (200, {}, b"<html>")]
+)
+def test_the_credential_reaches_no_log_result_or_receipt(
+    tmp_path: Path,
+    stub: Stub,
+    caplog: pytest.LogCaptureFixture,
+    reply: tuple[int, dict[str, str], bytes] | None,
+) -> None:
+    stub.script = [reply]
+    caplog.set_level(logging.DEBUG)  # the HTTP library's traces included
+
+    result = _deliver(tmp_path, stub.url, headers={"Authorization": f"Bearer {SECRET}"})
+
+    assert caplog.records  # otherwise the next line proves nothing
+    assert SECRET not in caplog.text
+    assert SECRET not in "".join(repr(record.args) for record in caplog.records)
+    assert SECRET not in repr(result)
+    assert result.receipt_path is not None
+    assert SECRET not in result.receipt_path.read_text(encoding="utf-8")

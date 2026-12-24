@@ -29,7 +29,12 @@ from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.audit import AuditLog, resolve_audit_log_path
 from novafabric.backup.models import BackupMember, CoverageEntry, MemberOrigin
 from novafabric.capsule._manifest_write import SealedCapsuleError
-from novafabric.retention.holds import capsule_base_holds_roots, legacy_cli_holds_root
+from novafabric.retention.holds import (
+    NO_WORKING_DIRECTORY_REASON,
+    capsule_base_holds_roots,
+    legacy_cli_holds_root,
+    location_problem,
+)
 
 
 def default_audit_log_path() -> Path:
@@ -607,29 +612,43 @@ def _report_legacy_holds(home: Path) -> CollectedComponent:
     """Name hold ledgers in pre-unification places: read as holds, never archived.
 
     One is relative to the working directory, so a restore has nowhere to put it.
+
+    Raises:
+        CoverageError: the working directory is gone, so nobody can say whether
+            holds lie there. The hold readers refuse then too.
     """
     name = "legacy-holds"
     canonical = (home / REGISTRIES_DIR).resolve()
-    found = [
-        str(root)
-        for root in (
-            legacy_cli_holds_root(),
-            *(r for store in capsule_stores(home) for r in capsule_base_holds_roots(store)),
+    found: list[str] = []
+    unreachable: list[str] = []
+    for root in (
+        legacy_cli_holds_root(),
+        *(r for store in capsule_stores(home) for r in capsule_base_holds_roots(store)),
+    ):
+        problem = location_problem(root)
+        if problem is not None:
+            path, reason = problem
+            if reason == NO_WORKING_DIRECTORY_REASON:
+                raise CoverageError(f"legal holds at {path} {reason}")
+            unreachable.append(f"{path} {reason}")
+        elif root.is_dir() and root.resolve() != canonical:
+            found.append(str(root))
+    notes = []
+    if found:
+        notes.append(
+            f"legacy hold ledgers under {', '.join(dict.fromkeys(found))} are NOT "
+            f"in this set; move them to {home / REGISTRIES_DIR} and create the set again"
         )
-        if root.is_dir() and root.resolve() != canonical
-    ]
-    if not found:
+    if unreachable:
+        notes.append(
+            "legal holds could not be looked for, so any there are NOT in this set: "
+            + "; ".join(dict.fromkeys(unreachable))
+        )
+    if not notes:
         return _absent(name)
     return CollectedComponent(
         members=[],
-        coverage=CoverageEntry(
-            component=name,
-            status="skipped",
-            detail=(
-                f"legacy hold ledgers under {', '.join(dict.fromkeys(found))} are NOT "
-                f"in this set; move them to {home / REGISTRIES_DIR} and create the set again"
-            ),
-        ),
+        coverage=CoverageEntry(component=name, status="skipped", detail="; ".join(notes)),
     )
 
 

@@ -444,13 +444,11 @@ def mcp_conformance(
         tracker = ExchangeTracker()
         records = []
         for leg in vector.get("messages", []):
-            record = tracker.observe(
+            records.extend(tracker.observe_all(
                 leg["message"],
                 direction=leg["direction"],
                 protocol_version=vector.get("protocol_version"),
-            )
-            if record is not None:
-                records.append(record)
+            ))
 
         expect = vector.get("expect", {})
         failures: list[str] = []

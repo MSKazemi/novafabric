@@ -128,8 +128,29 @@ def canonical_holds_root() -> Path:
 
 
 def legacy_cli_holds_root() -> Path:
-    """Where ``nova hold`` wrote before unification: ``./.novafabric/registries``."""
-    return Path.cwd() / ".novafabric" / "registries"
+    """Where ``nova hold`` wrote before unification: ``./.novafabric/registries``.
+
+    Stays relative when there is no working directory to name, and then
+    :func:`location_problem` reports it.
+    """
+    relative = Path(".novafabric") / "registries"
+    try:
+        return Path.cwd() / relative
+    except OSError:
+        return relative
+
+
+def _working_directory_known() -> bool:
+    try:
+        os.getcwd()
+    except OSError:
+        return False
+    return True
+
+
+def _unlocatable(path: Path) -> bool:
+    """True when *path* is relative to a working directory that is gone."""
+    return not path.is_absolute() and not _working_directory_known()
 
 
 def capsule_base_holds_roots(capsule_dir: Path) -> tuple[Path, ...]:
@@ -143,10 +164,11 @@ def capsule_base_holds_roots(capsule_dir: Path) -> tuple[Path, ...]:
     store link whose storage is away, and a store written as ``.``, for which
     "beside" as written is the store itself.
     """
-    stores = [capsule_dir, Path(os.path.abspath(capsule_dir))]
+    stores = [capsule_dir]
     try:
+        stores.append(Path(os.path.abspath(capsule_dir)))
         stores.append(capsule_dir.resolve())
-    except (OSError, RuntimeError):  # a link loop: the two readings above remain
+    except (OSError, RuntimeError):  # a link loop, or no working directory
         pass
     roots = [store.parent / "registries" for store in stores]
     if unresolved_link_on_path(capsule_dir) is not None:
@@ -162,7 +184,7 @@ def hold_roots(extra_roots: Iterable[Path] = ()) -> list[Path]:
         try:
             key = root.resolve()
         except (OSError, RuntimeError):  # a link loop: kept, and read as unresolved
-            key = Path(os.path.abspath(root))
+            key = root if _unlocatable(root) else Path(os.path.abspath(root))
         if key not in seen:
             seen.add(key)
             roots.append(root)
@@ -209,13 +231,15 @@ class HoldLocations:
             for store in self._stores:
                 roots.extend(capsule_base_holds_roots(store))
                 # Not ``store.is_dir()``: Python 3.12 raises when it cannot be examined.
-                if os.path.isdir(store):
+                if os.path.isdir(store) and not _unlocatable(store):
                     self._seen[store.absolute()] = "*"
             for root in hold_roots(roots):
                 self._remember(root)
             return iter(dict.fromkeys([*roots, *self._seen_roots]))
 
     def _remember(self, root: Path) -> None:
+        if _unlocatable(root):  # nothing to remember it by; readers refuse it
+            return
         try:
             names = os.listdir(root)
         except OSError:  # absent, or unreadable: the readers judge which
@@ -390,10 +414,28 @@ def unresolved_link_on_path(path: Path) -> Path | None:
     return None
 
 
+NO_WORKING_DIRECTORY_REASON = (
+    "cannot be located: the working directory is gone (deleted or replaced?); "
+    "start the command or server again in a directory that exists"
+)
+
+
+def location_problem(path: Path) -> tuple[Path, str] | None:
+    """``(path, reason)`` when the hold location *path* cannot be reached, else None.
+
+    A location that is absent holds nothing; one that cannot be reached is not
+    taken for absent.
+    """
+    if _unlocatable(path):
+        return path, NO_WORKING_DIRECTORY_REASON
+    broken = unresolved_link_on_path(path)
+    return None if broken is None else (broken, UNRESOLVED_LINK_REASON)
+
+
 def _refuse_unresolved(root: Path, registry: str) -> None:
-    broken = unresolved_link_on_path(root / registry)
-    if broken is not None:
-        raise RegistryStateUnreadableError(broken, UNRESOLVED_LINK_REASON)
+    problem = location_problem(root / registry)
+    if problem is not None:
+        raise RegistryStateUnreadableError(*problem)
 
 
 def registry_file_entries(
@@ -536,9 +578,10 @@ def _ledgers(
 ) -> Iterator[tuple[str, Path, str | None]]:
     """``(registry, ledger, error)`` for every hold ledger; *error* if unlistable."""
     for root in hold_roots(extra_roots):
-        broken = unresolved_link_on_path(root if registry is None else root / registry)
-        if broken is not None:
-            yield registry or "*", broken, f"{broken} {UNRESOLVED_LINK_REASON}"
+        problem = location_problem(root if registry is None else root / registry)
+        if problem is not None:
+            path, reason = problem
+            yield registry or "*", path, f"{path} {reason}"
             continue
         if registry is not None:
             path = root / registry / HOLDS_FILENAME
@@ -626,9 +669,9 @@ def read_holds_to_carry(roots: Iterable[Path]) -> HoldsToCarry:
     lines: dict[str, list[str]] = {}
     unread: list[str] = []
     for root in dict.fromkeys(roots):
-        broken = unresolved_link_on_path(root)
-        if broken is not None:
-            unread.append(str(broken))
+        problem = location_problem(root)
+        if problem is not None:
+            unread.append(str(problem[0]))
             continue
         try:
             reg_dirs = sorted(root.iterdir())
@@ -667,7 +710,8 @@ def unread_holds_line(hold_id: str, registry: str, locations: Iterable[str]) -> 
             "registry": registry,
             "reason": (
                 "a restore replaced the capsule store link and could not read the legal "
-                f"holds at {', '.join(locations)}; check them, then release this hold"
+                f"holds at {', '.join(locations)}; check the holds and WORM locks there, "
+                "then release this hold"
             ),
             "duration_days": None,
             "created_at": datetime.now(tz=timezone.utc).isoformat(),

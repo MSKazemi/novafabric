@@ -35,6 +35,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
+from starlette.concurrency import run_in_threadpool
 
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
 from novafabric.jobs import Job, JobNotFoundError, JobState, JobStore, StaleWorkerError
@@ -49,6 +50,7 @@ from novafabric.server.errors import (
     NotFoundError,
 )
 from novafabric.server.rbac import Role, check_role, require_role
+from novafabric.server.read_limits import hold_run
 from novafabric.server.stream_recheck import guard_stream, run_bounded
 
 router = APIRouter(prefix="/replays", tags=["replays"])
@@ -175,6 +177,8 @@ async def schedule_replay(
         raise BadRequestError(path_refusal(exc, field="run_id")) from exc
     if not capsule_path.is_dir() or not (capsule_path / "capsule.yaml").exists():
         raise NotFoundError(f"Capsule '{run_id}' not found.")
+    # The engine loads the run whole. Refused here, before a job exists.
+    await run_in_threadpool(hold_run, capsule_path)
 
     replay_id = str(uuid.uuid4())
     store = _jobs()

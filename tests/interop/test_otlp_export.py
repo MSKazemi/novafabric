@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import threading
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -376,3 +377,49 @@ def test_a_request_over_the_size_limit_is_refused_before_sending(
         export_capsule(_capsule(tmp_path), receiver.url)
 
     assert receiver.requests == []
+
+
+@pytest.mark.parametrize("value", ["Bearer fake-key ", " Bearer fake-key", "Bearer fake-key\t"])
+def test_a_header_value_with_outer_whitespace_is_refused_not_reported_as_sent(
+    tmp_path: Path, receiver: Receiver, value: str
+) -> None:
+    """The HTTP library will not send it, so "unconfirmed" would claim it might have arrived."""
+    with pytest.raises(OtlpExportError, match="Authorization") as caught:
+        export_capsule(_capsule(tmp_path), receiver.url, headers={"Authorization": value})
+
+    assert "fake-key" not in str(caught.value)
+    assert receiver.requests == []
+
+
+def test_a_reply_sent_a_few_bytes_at_a_time_does_not_outlast_the_timeout(tmp_path: Path) -> None:
+    """Each read is quicker than the timeout; only a limit on the whole body ends it."""
+
+    class Drip(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802 -- http.server's name
+            self.rfile.read(int(self.headers.get("content-length", "0")))
+            self.send_response(200)
+            self.send_header("content-length", "1000")
+            self.end_headers()
+            try:
+                for _ in range(10):
+                    self.wfile.write(b" ")
+                    time.sleep(0.5)
+            except OSError:
+                pass  # the exporter gave up, as it should
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Drip)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/v1/traces"
+        started = time.monotonic()
+        result = export_capsule(_capsule(tmp_path), url, timeout_s=1.0)
+        elapsed = time.monotonic() - started
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert (result.status, result.http_status) == ("unconfirmed", 200)
+    assert elapsed < 3.0  # the whole body would take 5 s

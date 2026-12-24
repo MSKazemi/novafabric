@@ -67,6 +67,7 @@ from novafabric.capture.tamper import (
 )
 from novafabric.capture.variant import resolve_variant_attribution
 from novafabric.cost.usage_types import usage_totals_from_model_calls
+from novafabric.mcp.exchanges import count_tool_call_lines
 from novafabric.runners import LocalRunner, RunnerJobSpec, RunnerSpec
 from novafabric.runners._types import interrupted_result
 
@@ -660,12 +661,12 @@ class CaptureOrchestrator:
         finished_at = _now()
         duration_ms = int((time.monotonic() - t0) * 1000)
         # The schema's ``aborted``: stopped before it could finish. A negative code
-        # is a local signal death; a runner reports its own kills and deadlines
-        # with ``runner_status``.
+        # is a local signal death; a runner reports its own kills and deadlines,
+        # and a job whose end nobody recorded, with ``runner_status``.
         if (
             interruption is not None
             or exit_code < 0
-            or runner_result.runner_status in ("killed", "timeout")
+            or runner_result.runner_status in ("killed", "timeout", "unknown")
         ):
             status = "aborted"
         else:
@@ -749,9 +750,7 @@ class CaptureOrchestrator:
         tool_calls_text = read_capsule_text_or_none(
             capsule_dir, "tool-calls.jsonl", operation="nova capture"
         )
-        tool_call_count = sum(
-            1 for line in split_lines(tool_calls_text or "") if line.strip()
-        )
+        tool_call_count = count_tool_call_lines(split_lines(tool_calls_text or ""))
         if self._masking_pipeline is not None:
             from novafabric.masking._pipeline import run_or_withhold
 
@@ -870,6 +869,13 @@ class CaptureOrchestrator:
                 "type": "Timeout",
                 "message": runner_result.runner_error
                 or "the workload exceeded its deadline",
+                "traceback_ref": None,
+            }
+        elif runner_result.runner_status == "unknown" and interruption is None:
+            manifest["error"] = {
+                "type": "OutcomeUnknown",
+                "message": runner_result.runner_error
+                or "the runner could not tell how the workload ended",
                 "traceback_ref": None,
             }
         elif status == "aborted" and interruption is None:
