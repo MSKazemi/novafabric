@@ -20,6 +20,12 @@ no model API uses, an upload of a finished call to a log or an observability ser
 (:func:`_reports_a_finished_call`). Both rules are narrow on purpose: when in doubt the
 request counts.
 
+A call through ``nova api-proxy`` is to such a host too, and the proxy records it. The
+count is taken back when the answer shows that a proxy of this same capsule has taken the
+call over (:data:`PROXY_ACCOUNT_HEADER`). Nothing less will do: a call to any other
+loopback address, or to a proxy that records into another capsule, still counts, and so
+does one that got no answer.
+
 Also not counted: a body that cannot be read without consuming it, that is not JSON or that
 is over :data:`~novafabric.capture._model_request.MAX_JUDGED_BODY`, on any other path; a
 request with no model in its body on a path not listed here; any method but ``POST``; a
@@ -28,7 +34,8 @@ websocket or gRPC; ``http.client`` used directly; a program that is not Python.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from novafabric.capture._model_request import (
@@ -36,9 +43,15 @@ from novafabric.capture._model_request import (
     model_api_path,
     model_request_in,
 )
-from novafabric.capture.event_recorder import get_current_recorder
+from novafabric.capture.event_recorder import EventRecorder, get_current_recorder
 from novafabric.capture.hooks._fail_open import MODEL_CALLS_STREAM, fail_open
 from novafabric.capture.record_roles import current_sdk_call_id
+from novafabric.capture.workload_health import answered_by_own_proxy
+
+#: The response header with which ``nova api-proxy`` says that the call is recorded, or
+#: counted as missing, in the capsule of the capture it runs in. Its value is the proxy's
+#: token (:class:`~novafabric.capture.workload_health.ProxyAccounts`).
+PROXY_ACCOUNT_HEADER = "x-novafabric-proxy-account"
 
 #: ``model_api_path`` results no other kind of service answers on.
 _MODEL_ONLY_PATHS = frozenset(
@@ -116,21 +129,67 @@ def _model_request(read_body: Callable[[], Any]) -> dict[str, Any] | None:
     return model_request_in(body) if maybe else None
 
 
+class UnlistedCall:
+    """A request counted as a missing model call, until its answer says otherwise."""
+
+    def __init__(self, recorder: EventRecorder | None) -> None:
+        self._recorder = (
+            recorder.hold_drop(MODEL_CALLS_STREAM) if recorder is not None else None
+        )
+        #: The client's response, or the exception it raised.
+        self.answer: Any = None
+
+    def settle(self) -> None:
+        """Take the count back if our own proxy accounts for the call. Never raises."""
+        recorder = self._recorder
+        if recorder is None:
+            return
+        try:
+            accounted = answered_by_own_proxy(recorder.capsule_dir, _account(self.answer))
+        except Exception:  # noqa: BLE001 -- an odd response object: the count stands
+            accounted = False
+        if accounted:
+            recorder.take_back_drop(MODEL_CALLS_STREAM)
+        else:
+            recorder.warn_dropped(MODEL_CALLS_STREAM)
+
+
+def _account(answer: Any) -> Any:
+    """The proxy's token on a response, or on the response an exception carries."""
+    headers = getattr(answer, "headers", None)
+    if headers is None:
+        headers = getattr(getattr(answer, "response", None), "headers", None)
+    return None if headers is None else headers.get(PROXY_ACCOUNT_HEADER)
+
+
+@contextmanager
+def answering(call: UnlistedCall | None) -> Iterator[UnlistedCall]:
+    """Around the send of a request :func:`note_unlisted_model_call` judged: the caller
+    puts the response in ``answer``. A call that was not counted needs nothing."""
+    sent = call if call is not None else UnlistedCall(None)
+    try:
+        yield sent
+    except BaseException as exc:
+        sent.answer = exc
+        raise
+    finally:
+        sent.settle()
+        sent.answer = None  # an exception must not keep its own frames alive
+
+
 def note_unlisted_model_call(
     library: str, method: Any, url: str, read_body: Callable[[], Any]
-) -> bool:
-    """Count this request if it is a model call that nothing records; True if it was.
+) -> UnlistedCall | None:
+    """Count this request if it is a model call that nothing records, and return it.
 
     *read_body* returns the body without consuming it (bytes, text, or the object a
-    client will send as JSON); it may raise. Never raises.
+    client will send as JSON); it may raise. Never raises. Send the request inside
+    :func:`answering`, which takes the count back when our own proxy recorded the call.
     """
-    counted = False
+    counted = None
     with fail_open(library, MODEL_CALLS_STREAM):
         # Inside an SDK call scope the SDK hook writes the record (ADR-0305).
         if current_sdk_call_id() is None and str(method).upper() == "POST":
             if _names_a_model_method(url) or _body_asks_a_model(url, read_body):
-                counted = True
-                recorder = get_current_recorder()
-                if recorder is not None:
-                    recorder.note_drop(MODEL_CALLS_STREAM)
+                counted = UnlistedCall(get_current_recorder())
     return counted

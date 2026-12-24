@@ -59,7 +59,11 @@ from novafabric.capture.hooks._otel_genai import (
     safe_response_size,
 )
 from novafabric.capture.hooks._sdk_streams import CaptureBinding, _StreamState
-from novafabric.capture.hooks._unlisted_host import note_unlisted_model_call
+from novafabric.capture.hooks._unlisted_host import (
+    UnlistedCall,
+    answering,
+    note_unlisted_model_call,
+)
 from novafabric.capture.hooks._url_registry import (
     UrlRegistry,
     load_url_registry,
@@ -249,23 +253,24 @@ class RequestsHook:
         finally:
             self._original_send = None
 
-    def _target_url(self, prepared_request: Any) -> str | None:
-        """The URL to record, or ``None`` to pass the call through. Never raises:
+    def _target_url(self, prepared_request: Any) -> tuple[str | None, UnlistedCall | None]:
+        """The URL to record, or ``None`` to pass the call through, then with the call
+        when its loss was counted. Never raises:
         a classification failure (a custom registry, an odd request object)
         loses the record, never the user's request (ADR-0021)."""
         try:
             url = str(getattr(prepared_request, "url", ""))
             if self._registry.is_known(url):
-                return url
+                return url, None
         except Exception as exc:  # noqa: BLE001 -- capture must never block the workload
             note_capture_failure(_LIBRARY, MODEL_CALLS_STREAM, exc)
-            return None
-        if not _is_redirected(prepared_request):  # a hop is the call already counted
-            note_unlisted_model_call(
-                _LIBRARY, getattr(prepared_request, "method", ""), url,
-                lambda: getattr(prepared_request, "body", None),
-            )
-        return None
+            return None, None
+        if _is_redirected(prepared_request):  # a hop is the call already counted
+            return None, None
+        return None, note_unlisted_model_call(
+            _LIBRARY, getattr(prepared_request, "method", ""), url,
+            lambda: getattr(prepared_request, "body", None),
+        )
 
     def _wrapped_send(
         self, prepared_request: Any, original: Any = None, **kwargs: Any
@@ -275,15 +280,16 @@ class RequestsHook:
             # The outer ``send`` records it, and still holds the layer claim.
             return _send_hop(outer, prepared_request, original, kwargs)
 
-        url = self._target_url(prepared_request)
+        url, unlisted = self._target_url(prepared_request)
         if url is None:
             if original is not None:
                 # Even passthroughs must claim the layer so a lower hook
                 # (e.g. Urllib3Hook) does not also record the same call.
                 # ``_sending(None)``: nothing records this send, so none of its
                 # redirect hops may be skipped as part of an enclosing one.
-                with claim_higher_layer(), _sending(None):
-                    return original(prepared_request, **kwargs)
+                with claim_higher_layer(), _sending(None), answering(unlisted) as sent:
+                    sent.answer = original(prepared_request, **kwargs)
+                    return sent.answer
             raise RuntimeError("original send function required")
         if _is_redirected(prepared_request):
             url = url_without_query(url)
