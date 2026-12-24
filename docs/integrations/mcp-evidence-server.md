@@ -175,7 +175,10 @@ whose entry file would have to be compared with its recorded digest, `mocked` an
 checked**: a schema inside a capsule can hold a regular expression that runs for hours, past any
 call timeout, so the server evaluates none. When a tool call declares `arguments_schema_ref` or
 `result_schema_ref`, `exact` carries the note `schema_drift_not_checked` and is `unknown` unless
-something else blocks it; `nova replay --mode exact` does the check. Its seal check is `nova replay`'s own,
+something else blocks it; `nova replay --mode exact` does the check. A line of a call stream that is not
+valid JSON is left out, as `nova replay` leaves it out: the answer then counts such lines per file
+in `skipped_lines`, and every mode carries the note `call_lines_not_read`, because a blocker that
+the lost call would have caused cannot be seen. Its seal check is `nova replay`'s own,
 so it reads this host's NovaSeal configuration and log. When a file it needs cannot be read,
 `modes` holds only `status` and `blockers`.
 
