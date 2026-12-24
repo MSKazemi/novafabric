@@ -1619,8 +1619,10 @@ def _replay_crypto_shreds(
                 f"{detail}; the key found for item(s) {', '.join(unclear.values())} cannot be told "
                 "from one made after the shred and was kept, restore failed. It was made between "
                 "the time in the erasure receipt and the time in the log, or a time is missing. "
-                "If the subject was not captured again after its last shred, it is the destroyed "
-                "key: destroy it with nova pii erase."
+                "Was the subject captured again after its last shred? If not, it is the "
+                "destroyed key: run nova pii erase for the subject, with NOVAFABRIC_HOME set to "
+                "the restored home and --retention-months 0. If so, the key is in use: keep it. "
+                f"See {UNCLEAR_KEY_DOC}"
             ),
         )
     if unresolved:
@@ -3087,6 +3089,8 @@ def _subjects_with_fingerprints(
 #: Where an operator reads what a decision-log chain break means and what can be
 #: done about it (A98). Named in the refusal so the failure says how to recover.
 CHAIN_BREAK_DOC = "docs/ops/backup-restore.md#decision-log-chain-breaks"
+#: The same for a key that may be the shredded one or a newer one.
+UNCLEAR_KEY_DOC = "docs/ops/backup-restore.md#a-key-that-cannot-be-told-from-a-newer-one"
 
 _CHAIN_ERROR_LINE_RE = re.compile(r"^line (\d+): (.*)$", re.DOTALL)
 

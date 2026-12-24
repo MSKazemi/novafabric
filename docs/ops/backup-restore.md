@@ -543,12 +543,9 @@ published.
   shreds a subject with several capsules, the later records (`already_shredded`) name the receipt of
   the first; they count as repeats when the record that owns the receipt is in the logs too.
   A subject captured again after its shred has a new key, which is **kept**: only a key with the
-  fingerprint in the receipt, or one made before the time in the receipt, is destroyed. The log
-  record of the shred has a slightly later time. A key made between the two may be from a capture
-  that ran at that moment, or may be one that a second shred destroyed whose receipt is lost. The
-  restore cannot tell, nor when the receipt or the key has no usable time: it keeps the key, and
-  the step fails and names the item. If the subject was not captured again after its last shred,
-  destroy the key with `nova pii erase`.
+  fingerprint in the receipt, or one made before the time in the receipt, is destroyed. When neither
+  can be shown, the key is kept and the step fails (see
+  [A key that cannot be told from a newer one](#a-key-that-cannot-be-told-from-a-newer-one)).
   **Legal holds win.** If any hold is active, in the deployment's hold store or
   in the restored home's `registries/`, no resurrected key is destroyed and the
   step fails, naming the holds. Destruction cannot be undone, and only a person
@@ -813,6 +810,30 @@ this safe).
 - Ratchet epoch-regression detection depends on the restored epoch registry;
   if the registry itself was lost, regression is undetectable — operators
   SHOULD rotate once after any restore.
+
+### A key that cannot be told from a newer one
+
+**Status: experimental**, like the crypto-shred itself.
+
+`nova restore` fails the `crypto-shred-replay` step with `the key found for item(s) <run> cannot be
+told from one made after the shred and was kept`. The log says that a sweep destroyed the subject's
+key. The restored key store holds a key of that subject, and nothing shows whether it is that key:
+
+- **Shredded, captured again, backed up, shredded again**, and the old home is gone: the set holds
+  the receipt of the first shred only. The key in the set is the one the second shred destroyed.
+- **A capture ran in the moment the sweep finished**, after the key was destroyed and before the
+  log record got its time. The key is new and in use.
+- **The receipt or the key has no usable time**: either is possible.
+
+The key stays, because a destroyed key cannot be brought back. The files of the set are in the home.
+**What to do:** find out whether the subject was captured again after its last shred (the audit log
+has the time of each `retention.action`).
+
+- **It was not:** the key should be gone. Destroy it in the restored home before anything reads it:
+  `NOVAFABRIC_HOME=<restored home> nova pii erase <subject> --retention-months 0`. Without the
+  option a key younger than the retention window is kept (deferred).
+- **It was:** the key belongs to that capture. Keep it. A restore that reads the same log and set
+  fails the same way again.
 
 ### Decision log chain breaks
 
