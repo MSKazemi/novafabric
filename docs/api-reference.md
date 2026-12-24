@@ -912,7 +912,9 @@ parameter (default `meta`):
 - `scope=meta` (or omitted) — the existing behavior, unchanged: `q` matches
   `run_id` and command metadata only.
 - `scope=content` — **experimental**: full-text search (SQLite FTS5) over the
-  *redacted* capsule text indexed at ingest (ADR-0204). Requires a non-empty
+  capsule text indexed at ingest (ADR-0204). The text is indexed as stored: NovaFabric
+  capture redacts it before it is written, and indexing does not scan it again, also for a
+  capsule that was uploaded or copied in. Requires a non-empty
   `q` (else `400`). Each item carries a `matches` array of
   `{stream, ref, line_no, snippet}` plus `matches_truncated` (max 8 matches
   per run); the response adds `snippet_markers` (`["«", "»"]`). Results are

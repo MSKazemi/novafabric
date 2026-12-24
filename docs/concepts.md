@@ -684,9 +684,11 @@ After scanning, `redaction-proof.json` is written. It records:
 It records what was scanned and redacted; it is not proof that no secret remains.
 
 Capsules without `redaction-proof.json` are considered invalid by
-`nova validate` and **cannot be exported** into an Evidence Bundle. Verifiable
-redaction is therefore not optional — it is a precondition of every downstream
-audit artifact.
+`nova validate` and **cannot be exported** into an Evidence Bundle: a proof is
+therefore a precondition of every bundle. These checks run at
+`nova validate` and at export, not at upload: `nova server`
+[stores an upload without scanning it](ops/server-deployment.md#uploads-are-not-secret-scanned-works-today).
+The export checks the proof the capsule carries; it does not scan the whole capsule again.
 
 ---
 

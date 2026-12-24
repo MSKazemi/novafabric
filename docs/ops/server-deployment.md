@@ -1010,6 +1010,23 @@ the YAML file it is dropped silently — no warning is logged.
 
 ---
 
+## Uploads are not secret-scanned (works today)
+
+`POST /v0/capsules` stores the files of a capsule as the client sent them. The server runs
+no secret scan, redacts nothing, and neither requires nor reads `redaction-proof.json`.
+This holds for both capsule stores. The S3 store also requires a seal that verifies, which
+shows the files are unchanged since signing, not that they were scanned. A server-side
+scan on upload is not built.
+
+Secret scanning is the producer's step: NovaFabric capture scans and redacts on the client
+([what the scanner does not detect](../architecture/run-capsule.md#what-the-scanner-detects-and-what-it-does-not)).
+A capsule made or changed by other means is stored as it is, and the content-search index
+built at upload takes its text as it is. So give the `writer` role only to clients you
+trust to redact, and protect the capsule store and the server database as data that may
+hold secrets.
+
+---
+
 ## S3 capsule store (experimental)
 
 > **Status: experimental.** Off by default: a server keeps capsules in its
