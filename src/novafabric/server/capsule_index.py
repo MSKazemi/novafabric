@@ -10,19 +10,26 @@ to it:
   whose capsule directory has vanished. The capsule directory stays the
   source of truth; the index is derived and rebuildable, never
   authoritative (``metadata_store/interface.py`` doctrine);
+* :func:`read_synced` — both of these, then a read; the list endpoint uses it. When
+  the index cannot be written it reads a private copy that is brought up to date
+  instead, never the index as it was left;
 * :func:`upsert_capsule` — upload-time row upsert + content indexing;
 * :func:`remove_run` — delete-time cleanup of the runs-cache row and the
   content-search index rows (ADR-0204 per-run delete contract).
 
 All callers treat failures of the *content* index as non-fatal (fail-open,
-matching ``maybe_index_capsule``); runs-cache failures surface normally.
+matching ``maybe_index_capsule``); runs-cache failures surface normally, except in
+:func:`read_synced`.
 """
 
 from __future__ import annotations
 
+import logging
 import sqlite3
+from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from novafabric._paths import registry_db_path
 from novafabric._sqlite_util import connect_sqlite, refuse_database_in_sealed_capsule
@@ -33,6 +40,21 @@ from novafabric.registry.runs_cache import (
     ensure_runs_cache,
     upsert_run,
 )
+
+if TYPE_CHECKING:
+    from novafabric.server.capsule_store import CapsuleStore
+
+logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
+
+#: How long a copy waits to read an index that is locked against readers too. Short:
+#: the request has already waited the whole busy timeout, and can do without the rows.
+_COPY_WAIT_MS = 1000
+
+
+class _PrivateIndex(sqlite3.Connection):
+    """An index in memory, for one request."""
 
 
 def open_index(db_path: Path | None) -> sqlite3.Connection:
@@ -63,6 +85,65 @@ def open_index(db_path: Path | None) -> sqlite3.Connection:
     return conn
 
 
+def open_copy(
+    db_path: Path | None, *, ddl: str = "", tables: tuple[str, ...] = ("runs_cache",)
+) -> sqlite3.Connection:
+    """The index :func:`open_index` opens, as a private one in memory. Caller closes it.
+
+    *ddl* makes the tables a store keeps beside ``runs_cache``; name them in *tables*.
+    An index that cannot be read gives an empty copy: syncing it then reads every
+    capsule, which is slow and still right.
+    """
+    path = db_path if db_path is not None else registry_db_path()
+    copy = sqlite3.connect(":memory:", factory=_PrivateIndex)
+    copy.row_factory = sqlite3.Row
+    ensure_runs_cache(copy)
+    copy.execute(ddl)
+    try:
+        with closing(connect_sqlite(path, busy_timeout_ms=_COPY_WAIT_MS)) as source:
+            source.execute("BEGIN")  # one state of the index, whatever is committed meanwhile
+            for table in tables:
+                # The columns of this release: a later one may have added some.
+                columns = [r["name"] for r in copy.execute(f"PRAGMA table_info({table})")]
+                copy.executemany(
+                    f"INSERT INTO {table} ({', '.join(columns)})"
+                    f" VALUES ({', '.join('?' * len(columns))})",
+                    source.execute(f"SELECT {', '.join(columns)} FROM {table}"),
+                )
+    except sqlite3.OperationalError as exc:
+        copy.rollback()
+        logger.warning("capsule_list_index_not_read error=%s", _error_name(exc))
+    copy.commit()
+    return copy
+
+
+def _error_name(exc: sqlite3.Error) -> str:
+    """What failed, without the message: it can name the database file."""
+    return getattr(exc, "sqlite_errorname", None) or type(exc).__name__
+
+
+def read_synced(
+    store: CapsuleStore, db_path: Path | None, read: Callable[[sqlite3.Connection], _T]
+) -> _T:
+    """*read* on the index of *store*, brought up to date with the stored capsules.
+
+    The index is written by every worker, so it can be locked for longer than the busy
+    timeout; its disk can also be full or read-only. The capsules are still there, and
+    the index only repeats what they say. So the same is then done on a private copy.
+    The index as it was found is never read as an answer: it may lack the newest
+    capsules, list deleted ones, and count both wrong.
+    """
+    try:
+        with closing(store.open_index(db_path)) as conn:
+            store.sync_index(conn)
+            return read(conn)
+    except sqlite3.OperationalError as exc:
+        logger.warning("capsule_list_index_not_written error=%s", _error_name(exc))
+    with closing(store.open_index_copy(db_path)) as conn:
+        store.sync_index(conn)
+        return read(conn)
+
+
 def sync_index(conn: sqlite3.Connection, capsule_dir: Path) -> None:
     """Reconcile the index with the capsule directory (lazy backfill + prune).
 
@@ -71,7 +152,13 @@ def sync_index(conn: sqlite3.Connection, capsule_dir: Path) -> None:
     manifests. Rows whose backing directory no longer exists (out-of-band
     deletion) are pruned, including their content-index rows.
     """
-    build_runs_index(capsule_dir, conn, incremental=True)
+    build_runs_index(
+        capsule_dir,
+        conn,
+        incremental=True,
+        # Nobody searches a copy: do not extract text for it.
+        index_content=not isinstance(conn, _PrivateIndex),
+    )
     rows = conn.execute("SELECT run_id, capsule_path FROM runs_cache").fetchall()
     stale: list[str] = []
     for row in rows:
