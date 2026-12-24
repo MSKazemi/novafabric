@@ -175,7 +175,7 @@ SQL
 
 export NOVAFABRIC_POSTGRES_DSN="postgresql://nova_rt:changeme-rt@localhost:5432/novafabric"
 export NOVAFABRIC_METADATA_DSN="$NOVAFABRIC_POSTGRES_DSN"
-# Without this, `nova server` keeps run metadata in SQLite and no policy applies.
+# Selects the Postgres MetadataStore. `nova server` adds no run to it today (see below).
 export NOVAFABRIC_METADATA_BACKEND=postgres
 ```
 
@@ -197,6 +197,11 @@ nova doctor --check-storage --backend postgres
 nova server start --backend postgres
 # Note: `nova list` always reads the local registry, not the server's Postgres.
 ```
+
+**The server does not read the migrated rows yet.** With `--backend postgres` its `/v0` routes
+still use the SQLite `registry.db` and the capsule directory, and an upload adds no MetadataStore
+row. Keep both, and back them up
+([what is stored where](server-deployment.md#what-is-stored-where)).
 
 ### 1.4 Deploy PgBouncer (production)
 
