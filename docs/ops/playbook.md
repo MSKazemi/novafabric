@@ -455,7 +455,7 @@ Supported ([Upgrade guide](upgrade-guide.md) §7):
      documented break-glass. It is unsupported for normal operation; unset it after the incident.
    - A migration on the MetadataStore track rules it out too: the older `nova db upgrade`, which the
      image, the chart and the systemd unit run before the server, stops with `Can't locate revision`.
-     The release after v0.122.0 adds one; the ways back are in
+     This release adds one; the ways back are in
      [Upgrade guide §7](upgrade-guide.md#back-to-v01220-from-metadatastore-v006).
    - **v0.110.0 → v0.109.0:** no migration revision was added, but v0.110.0 moved the MetadataStore
      stamp to its own table (§7). A registry-only server installed with pip needs no SQL (not run for
