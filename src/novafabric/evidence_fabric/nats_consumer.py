@@ -23,6 +23,11 @@ Environment variables
     How many times one event is delivered before a failed ingest is dead-lettered
     and terminated instead of nak-ed (default: ``10``; a positive integer). The
     ``max_deliver`` constructor argument overrides it.
+``NOVA_COLLECTOR_TENANT``
+    The one tenant of this deployment. An event that names no tenant is stored for it, one
+    that names another tenant under ``(unknown)``. Unset: ``default``, unless
+    ``NOVAFABRIC_SERVE_TENANCY=multi`` or an event names a tenant of its own
+    (:mod:`novafabric.evidence_fabric._ingest_tenant`).
 """
 
 from __future__ import annotations
@@ -40,6 +45,7 @@ from novafabric.evidence_fabric._event_fields import (
     invalid_fields,
     missing_required_fields,
 )
+from novafabric.evidence_fabric._ingest_tenant import IngestTenant
 from novafabric.evidence_fabric._nats_names import (
     DEFAULT_EVIDENCE_STREAM,
     DEFAULT_EVIDENCE_SUBJECT,
@@ -258,6 +264,7 @@ class NATSJetStreamConsumer:
             accumulator = DuckDBAccumulator(Path(":memory:"))
 
         self._accumulator = accumulator
+        self._tenant = IngestTenant()
         self._batch_size = batch_size
         self._fetch_timeout = fetch_timeout
 
@@ -744,7 +751,7 @@ class NATSJetStreamConsumer:
         if edges:
             try:
                 await loop.run_in_executor(
-                    None, self._accumulator.ingest_edges, edges
+                    None, self._accumulator.ingest_edges, self._tenant.stamp(edges)
                 )
                 self._processed += len(edges)
             except Exception as exc:  # noqa: BLE001
@@ -765,7 +772,9 @@ class NATSJetStreamConsumer:
         if capsule_events:
             try:
                 await loop.run_in_executor(
-                    None, self._accumulator.ingest_capsule_events, capsule_events
+                    None,
+                    self._accumulator.ingest_capsule_events,
+                    self._tenant.stamp(capsule_events),
                 )
                 self._processed += len(capsule_events)
             except Exception as exc:  # noqa: BLE001

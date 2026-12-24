@@ -9100,6 +9100,9 @@ def create_app(
             from novafabric.evidence_fabric._event_fields import (
                 UNKNOWN_TENANT,  # noqa: PLC0415
             )
+            from novafabric.evidence_fabric._ingest_tenant import (
+                deployment_tenant,  # noqa: PLC0415
+            )
             from novafabric.evidence_fabric.duckdb_accumulator import (
                 DuckDBAccumulator,  # noqa: PLC0415
             )
@@ -9122,7 +9125,7 @@ def create_app(
                             end=_end,
                             run_id=run_id or None,  # "?run_id=" means every run
                         )
-                        for tenant in ("default", UNKNOWN_TENANT)
+                        for tenant in (deployment_tenant(), UNKNOWN_TENANT)
                     )
                     return mine, sum(int(v["calls"]) for v in unknown.values())
 

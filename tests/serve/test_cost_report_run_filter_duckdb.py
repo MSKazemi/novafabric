@@ -90,3 +90,15 @@ def test_calls_of_an_unknown_tenant_are_named_and_not_added(
     after = _report(client, "")
     assert after["totals"] == before["totals"]
     assert after["aggregate"]["notes"]["unknown_tenant_calls"] == 2
+
+
+def test_the_report_is_of_the_tenant_this_deployment_has(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    call = {"run_id": "run-c", "event_type": "model_call", "model": "gpt-4o", "ts": now}
+    with DuckDBAccumulator(tmp_path / "evidence.duckdb") as acc:
+        acc.ingest_capsule_events([{**call, "tenant": "acme", "tokens_in": 7}])
+    assert _report(client, "")["totals"]["input_tokens"] == 4000  # unset: "default"
+    monkeypatch.setenv("NOVA_COLLECTOR_TENANT", "acme")
+    assert _report(client, "")["totals"]["input_tokens"] == 7

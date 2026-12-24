@@ -141,13 +141,18 @@ def invalid_fields(event: Mapping[str, Any]) -> list[str]:
     return bad
 
 
+def named_tenants(event: Mapping[str, Any]) -> set[Any]:
+    """The tenants *event* names, in ``tenant`` and ``tenant_id``: none, one, or two."""
+    return {event.get(key) for key in ("tenant", "tenant_id")} - {None, ""}
+
+
 def event_tenant(event: Mapping[str, Any]) -> str:
     """Whose event it is: ``tenant``, else ``tenant_id``, else :data:`UNKNOWN_TENANT`.
 
     Unknown as well when the two name different tenants: either could be wrong, and the
     row must not count for a tenant it may not belong to.
     """
-    named = {event.get(key) for key in ("tenant", "tenant_id")} - {None, ""}
+    named = named_tenants(event)
     return str(named.pop()) if len(named) == 1 else UNKNOWN_TENANT
 
 
@@ -222,8 +227,8 @@ def unknown_tenant_warning(store: str, tenants: list[str], what: str) -> str | N
     if not count:
         return None
     return (
-        f"{store}: {count} {what}(s) name no tenant, or two different ones; stored under "
-        f"tenant {UNKNOWN_TENANT!r} and not counted for any tenant"
+        f"{store}: {count} {what}(s) of an unknown tenant (none is named, or two that "
+        f"differ); stored under {UNKNOWN_TENANT!r} and not counted for any tenant"
     )
 
 

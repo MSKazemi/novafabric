@@ -182,7 +182,7 @@ def test_an_event_without_a_tenant_is_kept_apart_and_said(
     with caplog.at_level(logging.WARNING):
         rows = rows_of([*events, named])
     assert [row[2] for row in rows] == ["(unknown)"] * 3 + ["default"]
-    assert "3 event(s) name no tenant" in caplog.text
+    assert "3 event(s) of an unknown tenant" in caplog.text
     caplog.clear()
     with caplog.at_level(logging.WARNING):
         rows_of([named])
@@ -216,7 +216,7 @@ def test_an_edge_without_a_tenant_is_kept_apart_too(caplog: pytest.LogCaptureFix
         assert store.export_arrow("lineage_edges")["tenant"].to_pylist() == ["(unknown)", "acme"]
         assert store.query_lineage_summary("default") == {}
     assert [row[3] for row in client.insert.call_args.args[1]] == ["(unknown)", "acme"]
-    assert caplog.text.count("1 edge(s) name no tenant") == 2
+    assert caplog.text.count("1 edge(s) of an unknown tenant") == 2
 
 
 def test_a_run_event_that_sums_up_its_calls_is_not_counted_again() -> None:

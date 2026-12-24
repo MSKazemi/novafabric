@@ -54,6 +54,16 @@ def test_a_hostile_value_adds_no_sql() -> None:
     assert "'" not in sql  # no quoted literal left to break out of
 
 
+@pytest.mark.parametrize("tenant", ["acme", "x' OR 1=1 --"])
+def test_one_tenants_report_binds_the_tenant(tenant: str) -> None:
+    client = _client()
+    cha.ClickHouseAccumulator(client=client).aggregate_cost_report("2024-01-01", tenant=tenant)
+    sql, params = _query_call(client)
+    assert params == {"since_iso": "2024-01-01", "tenant": tenant}
+    assert "AND tenant = {tenant:String}" in sql
+    assert tenant not in sql
+
+
 def test_the_database_name_still_comes_from_configuration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

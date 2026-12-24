@@ -281,16 +281,19 @@ class ClickHouseAccumulator:
     # Aggregation
     # ------------------------------------------------------------------
 
-    def aggregate_cost_report(self, since_iso: str) -> list[dict[str, Any]]:
+    def aggregate_cost_report(
+        self, since_iso: str, tenant: str | None = None
+    ) -> list[dict[str, Any]]:
         """Return per-model call count and total tokens since a given timestamp.
 
-        Over every tenant together, the events that named none included.
+        Of one *tenant*, or without it of every tenant together, ``(unknown)`` included.
 
         Replaces the stub in ``nova cost report`` when ClickHouse is active.
 
         Args:
             since_iso: ISO-8601 timestamp string (e.g. ``"2024-01-01T00:00:00"``).
                        Rows with ``ts >= since_iso`` are included.
+            tenant: Count only this tenant's rows.
 
         Returns:
             List of dicts: ``[{"model_id": str, "call_count": int,
@@ -303,6 +306,11 @@ class ClickHouseAccumulator:
         # paste it into the SQL. It used to be interpolated inside a quoted literal, so
         # a value holding a quote rewrote the query. Only the database name (operator
         # configuration, NOVA_CLICKHOUSE_DB) is still formatted in, as in the DDL.
+        parameters = {"since_iso": since_iso}
+        of_tenant = ""
+        if tenant is not None:
+            of_tenant = " AND tenant = {tenant:String}"
+            parameters["tenant"] = tenant
         query = f"""
             SELECT
                 model_id,
@@ -310,11 +318,11 @@ class ClickHouseAccumulator:
                 SUM(tokens_total)     AS tokens
             FROM {self._db}.capsule_events
             WHERE ts >= toDateTime({{since_iso:String}})
-              AND model_id IS NOT NULL
+              AND model_id IS NOT NULL{of_tenant}
             GROUP BY model_id
             ORDER BY call_count DESC
         """  # noqa: S608
-        result = client.query(query, parameters={"since_iso": since_iso})
+        result = client.query(query, parameters=parameters)
         rows = []
         for row in result.result_rows:
             rows.append(

@@ -90,6 +90,7 @@ from pydantic import BaseModel, ConfigDict, FailFast, Field, ValidationError, fi
 
 from novafabric._token_env import read_token_env
 from novafabric.evidence_fabric._event_fields import invalid_fields
+from novafabric.evidence_fabric._ingest_tenant import deployment_tenant
 from novafabric.serve.auth import PROXY_HEADERS, is_localhost_host, token_matches
 from novafabric.serve.body_limits import read_body_capped
 from novafabric.serve.validation_errors import install_bounded_validation_errors
@@ -98,9 +99,7 @@ from novafabric.server.schemas import request_body
 logger = logging.getLogger(__name__)
 
 TOKEN_ENV: Final[str] = "NOVA_COLLECTOR_TOKEN"
-TENANT_ENV: Final[str] = "NOVA_COLLECTOR_TENANT"
 TOKEN_HEADER: Final[str] = "X-Nova-Token"
-DEFAULT_TENANT: Final[str] = "default"
 
 #: Largest ``POST /capsule`` body read, in bytes; ``413`` past it. The same 16 MiB
 #: bound ``nova serve`` puts on OTLP ingest (``genai_ingest.MAX_OTLP_TRACES_BYTES``).
@@ -379,7 +378,7 @@ def create_collector_app(accumulator: Any = None) -> FastAPI:
             return _ingest(events)
 
     collector_token: str | None = read_token_env(TOKEN_ENV) or None
-    tenant = os.environ.get(TENANT_ENV, "").strip() or DEFAULT_TENANT
+    tenant = deployment_tenant()
     if collector_token is None:
         logger.warning(
             "collector_app: %s is not set — running UNAUTHENTICATED in local mode. "
