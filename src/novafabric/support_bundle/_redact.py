@@ -529,16 +529,16 @@ def _opens_a_form_body(name: str, value: re.Match[str]) -> bool:
     return bool(_NAMED_SECRET_RE.search(f"{innermost_name(name)}={value[0][:200]}"))
 
 
-def _mask_nested(
+def _nested_spans(
     line: str,
     pattern: re.Pattern[str],
     is_parameter: Callable[[str, re.Match[str]], bool] = lambda _name, _value: True,
-) -> str:
-    """*line* with the value after each secret nested name *pattern* finds replaced.
+) -> list[tuple[int, int]]:
+    """Where the value after each secret nested name *pattern* finds in *line* is.
 
     A value under another name is not skipped: it may hold a URL with a secret of its own.
     """
-    pieces: list[str] = []
+    spans: list[tuple[int, int]] = []
     done = 0
     for match in pattern.finditer(line):
         if match.start() < done:
@@ -552,9 +552,9 @@ def _mask_nested(
             and _nested_name_is_secret(name, len(value[0]))
             and is_parameter(match[1], value)
         ):
-            pieces += (line[done : match.end()], REDACTED)
             done = value.end()
-    return "".join(pieces) + line[done:]
+            spans.append((match.end(), done))
+    return spans
 
 
 def _names_a_secret(name: str) -> bool:
@@ -784,6 +784,54 @@ def _mask_spans(text: str, spans: list[tuple[int, int]]) -> str:
     return "".join(pieces) + text[done:]
 
 
+def _named_spans(text: str) -> list[tuple[int, int]]:
+    """Where the values are that a key, a parameter or a URL names as secret."""
+    spans = [(m.end(2), m.end()) for m in _LINE_SECRET_RE.finditer(text)]
+    spans += _secret_structure_spans(text) + _encoded_parameter_spans(text)
+    return spans + _encoded_url_password_spans(text) + _url_password_spans(text)
+
+
+def _mask_scheme_credentials(line: str) -> str:
+    """*line* with the credential after each ``Bearer`` and ``Basic`` masked.
+
+    That word may be the name of a key or a flag (``Bearer password: x``). Masking it alone
+    would leave its value in clear, with nothing left to name it, so the value is masked with
+    it. The word may also be a token that ends as a key does (``Bearer abctoken= password: x``)
+    and would take the next name for its value. So the names are looked for in the line as it
+    is and with each credential blanked out, at the same length.
+    """
+    credentials: list[tuple[int, int]] = []
+    for scheme in (_BEARER_RE, _BASIC_RE):
+        found, done = scheme.search(line), 0
+        while found is not None:
+            # A credential may end in the next ``Bearer``; before a ``=`` that is a key.
+            if found.start() >= done or line[found.end(1)] != "=":
+                credentials.append((found.end(1), found.end()))
+                done = found.end()
+            found = scheme.search(line, found.end(1))
+    if not credentials:
+        return line
+    pieces: list[str] = []
+    done = 0
+    for start, end in sorted(credentials):
+        pieces += (line[done:start], "[", "x" * (end - start - 2), "]")
+        done = end
+    named, others = (
+        {
+            *_named_spans(text),
+            *((max(m.end(1), m.end(2)), m.end()) for m in _FLAG_VALUE_RE.finditer(text)),
+            *((m.end(1), m.end()) for m in _CLI_USER_PASSWORD_RE.finditer(text)),
+            *_nested_spans(text, _NESTED_PARAM_RE),
+            *_nested_spans(text, _ENCODED_NESTED_RE),
+            *_nested_spans(text, _BODY_NAME_RE, _opens_a_form_body),
+        }
+        for text in (line, "".join(pieces) + line[done:])
+    )
+    if named <= others:  # No credential names a value: the rules after this one find them all.
+        return _mask_spans(line, credentials)
+    return _mask_spans(line, [*credentials, *named, *others])
+
+
 def redact_line(line: str) -> str:
     """Redact secrets in a free-text *line*, key-driven then value-driven.
 
@@ -816,23 +864,20 @@ def redact_line(line: str) -> str:
     v17: a nested parameter that opens a form body. Ruleset v19: a secret parameter in a
     percent-encoded URL, found and masked together with those of v16 for the same reason.
     Ruleset v20: the same for percent-encoded JSON and for the password of such a URL, and
-    for a list, an object or an escaped string under a secret-like key.
+    for a list, an object or an escaped string under a secret-like key. The
+    word after ``Bearer`` or ``Basic`` is masked together with the value it names, if any.
     """
     line = redact_private_key_blocks(line)
     line = decode_parameter_names(line, _names_a_secret)
     line = _HEADER_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
-    line = _BEARER_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
-    line = _BASIC_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
+    line = _mask_scheme_credentials(line)
     line = _QUERY_SECRET_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
-    line = _mask_nested(line, _NESTED_PARAM_RE)
-    line = _mask_nested(line, _ENCODED_NESTED_RE)
-    line = _mask_nested(line, _BODY_NAME_RE, _opens_a_form_body)
+    line = _mask_spans(line, _nested_spans(line, _NESTED_PARAM_RE))
+    line = _mask_spans(line, _nested_spans(line, _ENCODED_NESTED_RE))
+    line = _mask_spans(line, _nested_spans(line, _BODY_NAME_RE, _opens_a_form_body))
     line = _CLI_USER_PASSWORD_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _FLAG_VALUE_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
-    named = [(m.end(2), m.end()) for m in _LINE_SECRET_RE.finditer(line)]
-    named += _secret_structure_spans(line) + _encoded_parameter_spans(line)
-    named += _encoded_url_password_spans(line) + _url_password_spans(line)
-    line = _mask_spans(line, named)
+    line = _mask_spans(line, _named_spans(line))
     line = _WEBHOOK_URL_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _URL_TOKEN_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)

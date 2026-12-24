@@ -510,7 +510,37 @@ def test_a_bearer_or_basic_credential_right_after_an_escape_is_redacted(
     assert redact_line(kept) == kept
 
 
+@pytest.mark.parametrize("before", ["", "log ", "'", r"a\n", r"a\r\n", "\x1b[32m", r"\u001b[0m", "%20"])
+@pytest.mark.parametrize(("line", "expected"), [
+    ("Bearer password: {s} ok", "Bearer {r}: {r} ok"),
+    ("Bearer access_token: {s} ok", "Bearer {r}: {r} ok"),
+    ('bearer access_token="{s}" ok', 'bearer {r}"{r}" ok'),
+    ("Bearer api_key='{s}' ok", "Bearer {r}'{r}' ok"),
+    ("Bearer tokens: ['{s}'] ok", "Bearer tokens: {r} ok"),
+    ("Bearer passwords: ['{s}'] ok", "Bearer {r}: {r} ok"),
+    ("Bearer db.password%3D{s} ok", "Bearer {r}%3D{r} ok"),
+    ("Bearer --password {s} ok", "Bearer {r} {r} ok"),
+    ("Basic Password1: {s} ok", "Basic {r}: {r} ok"),
+    ("Bearer Basic Password1={s} ok", "Bearer Basic Password1={r} ok"),
+    ("Bearer username[password]={s} ok", "Bearer {r}[password]={r} ok"),
+    # A word that takes the scheme for its value hides no credential.
+    ("run --token Bearer {s} ok", "run --token {r} {r} ok"),
+    ("Bearer {s}-Bearer {s} ok", "Bearer {r} {r} ok"),
+    # The token ends as a key does; the name after it is not its value.
+    ("Bearer zX9mytoken= password: {s} ok", "Bearer {r} {r} {r} ok"),
+    ("Basic zX9mytoken== password: {s} ok", "Basic {r} password: {r} ok"),
+    ("Bearer {s}, Basic {s}, password={s} ok", "Bearer {r}, Basic {r}, password={r} ok"),
+])
+def test_a_secret_name_after_bearer_or_basic_still_names_its_value(
+    line: str, expected: str, before: str
+) -> None:
+    secret = "Hunter" + "2pw81xy"
+    out = redact_line(before + line.format(s=secret))
+    assert out == before + expected.format(r=REDACTED)
+
+
 @pytest.mark.parametrize("run", [
+    "Bearer password: " * 10_000, "Basic Password1=" * 10_000, "Bearer " + "token=" * 30_000,
     r"\x00" * 40_000, "\x1b[0m" * 40_000, r"\033[1;31m" * 15_000, r"\0" * 60_000,
     r"\x00AKIA" * 20_000, r"\nBearer " * 15_000, "\x1b[" + "0;" * 60_000,
 ])

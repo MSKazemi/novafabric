@@ -12370,11 +12370,12 @@ secret-like key is replaced together with what follows it in the parameter. In a
 or an object under a secret-like key is replaced whole (`{"tokens": [REDACTED], "n": 1}`), and JSON inside a
 JSON string is read by its keys (`{\"password\": \"[REDACTED]\"}`). A credential shape right after an escape
 (`%2FAKIA…`, `\nAKIA…`, `\x00AKIA…`, `\033AKIA…`) or a terminal colour code is recognised, and so are `Bearer` and
-`Basic`, but not when the space after them is itself an escape (`Bearer%20…`). An apostrophe inside an unquoted
-value does not end it. A quoted parameter after an unquoted secret is replaced too (`token=x&password="y"`), and
-so is a `code` of 16 characters or more with a digit that opens a quoted form body (`b'code=…'`). JSON that a
-log prints over several lines is read one line at a time, so a list that starts on one line and holds a secret
-on the next is not recognised.
+`Basic`, but not when the space after them is itself an escape (`Bearer%20…`). When the word after `Bearer` or
+`Basic` is itself a key name or a flag (`Bearer password: x`), its value is replaced as well. An apostrophe inside
+an unquoted value does not end it. A quoted parameter after an unquoted secret is replaced too
+(`token=x&password="y"`), and so is a `code` of 16 characters or more with a digit that opens a quoted form body
+(`b'code=…'`). JSON that a log prints over several lines is read one line at a time, so a list that starts on one
+line and holds a secret on the next is not recognised.
 Only regular `*.log` files are read; a symbolic link is skipped. Every
 archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v1`) replaces your home directory with `~`;
 the name after any home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped
