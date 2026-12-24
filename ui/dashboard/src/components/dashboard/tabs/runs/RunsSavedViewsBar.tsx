@@ -35,7 +35,7 @@ export interface LocalRunsView {
 
 type ServerState =
   | { kind: 'loading' }
-  | { kind: 'ok'; views: ServerSavedView[] }
+  | { kind: 'ok'; views: ServerSavedView[]; more: string | null }
   | { kind: 'unavailable'; reason: string };
 
 const pill = 'inline-flex items-center rounded border border-[var(--color-border)] overflow-hidden text-[10px]';
@@ -67,7 +67,11 @@ export default function RunsSavedViewsBar({
       return;
     }
     api.listSavedViews()
-      .then(r => { if (gateOpen.current) setServer({ kind: 'ok', views: r.views }); })
+      .then(r => { if (gateOpen.current) setServer({
+        kind: 'ok',
+        views: r.views,
+        more: r.truncated ? (r.warnings.at(-1) ?? 'not every saved view is listed') : null,
+      }); })
       .catch(e => { if (gateOpen.current) setServer({ kind: 'unavailable', reason: (e as Error).message }); });
   }, []);
 
@@ -202,6 +206,9 @@ export default function RunsSavedViewsBar({
           )}
         >Save</button>
       </div>
+      {server.kind === 'ok' && server.more && (
+        <p role="note" className="text-[10px] text-[var(--color-status-pending)]">Truncated: {server.more}.</p>
+      )}
       {server.kind === 'unavailable' && (
         <p className="text-[10px] text-[var(--color-text-faint)]" data-testid="views-local-fallback">
           Saving in this browser only — server saved views unavailable ({server.reason}).

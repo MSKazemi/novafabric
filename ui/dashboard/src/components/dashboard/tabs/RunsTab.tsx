@@ -443,6 +443,7 @@ export default function RunsTab({
               onScopeChange={s => setRawScope(s)}
               result={filtered.result}
               loading={filtered.loading}
+              waiting={filtered.waiting}
               error={filtered.error}
             />
           }

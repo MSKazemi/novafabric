@@ -75,8 +75,21 @@ request over 5,000 synthetic runs with 20 model calls each, on a loaded laptop (
 | `GET /api/filter/suggest` | 81–92 MB | under 1 MB | 2.9 s |
 
 CPU time is about what it was and still grows with the runs in the window; a shared server stops at the
-limits in the [API reference](../api-reference.md). Listing the runs directory, with one file status
-per run, is not limited. Reads of one server go one after another, so they can wait for each other.
+limits in the [API reference](../api-reference.md). Reads of one server go one after another, so they
+can wait for each other.
+
+Listing the runs directory, with one file status per run, is not limited. CPU time of one listing on
+the same loaded laptop (2026-12-24):
+
+| Listing | Runs | CPU before | CPU after |
+|---|---|---|---|
+| Of the query routes, whole store | 50,000 | 0.12 s (4 MB) | unchanged |
+| Of the query routes, last 7 days | 50,000 | 0.46 s (4 MB) | 0.9 s (17 MB) |
+| Of the overview, analytics and reports | 50,000 | 4.0 s | 1.0 s |
+
+With a time window, a shared server reads the start time of each run from its manifest and not from
+the date of the folder, which a copy or a restore can change. It reads each manifest once and again
+when it changes: the first such request after a start took 12 s of CPU for 50,000 runs.
 
 ## Diff of two long runs (measured, not a latency gate)
 

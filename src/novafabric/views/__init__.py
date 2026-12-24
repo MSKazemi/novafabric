@@ -21,6 +21,7 @@ from novafabric.views.model import (
     view_hash,
 )
 from novafabric.views.store import (
+    count_view_files,
     default_views_dir,
     delete_view,
     list_views,
@@ -38,6 +39,7 @@ __all__ = [
     "ViewExistsError",
     "ViewNotFoundError",
     "ViewParseError",
+    "count_view_files",
     "default_views_dir",
     "delete_view",
     "list_views",

@@ -113,7 +113,7 @@ def build_report_export_router(
                 )
             filters = _whitelisted_filters(spec, request)
             # Report builders do sync DB/disk work — worker thread (B4).
-            columns, rows, notes = await asyncio.to_thread(
+            columns, rows, notes, cut = await asyncio.to_thread(
                 spec.rows_and_notes, capsule_dir, db_path, filters
             )
             rows = _shown_rows(rid, rows, request)
@@ -122,10 +122,14 @@ def build_report_export_router(
                     content=rows_to_csv(columns, rows),
                     media_type="text/csv",
                     headers={
-                        "Content-Disposition": f'attachment; filename="{rid}.csv"'
+                        "Content-Disposition": (
+                            f'attachment; filename="{rid}{"-partial" if cut else ""}.csv"'
+                        )
                     },
                 )
             payload: dict[str, Any] = {"columns": columns, "rows": rows, "count": len(rows)}
+            if cut:
+                payload["truncated"] = True
             if notes:
                 payload["notes"] = notes
             return JSONResponse(payload)
@@ -157,7 +161,7 @@ def build_report_export_router(
             if verdict is not None:
                 return JSONResponse(status_code=409, content={"aggregate": verdict.as_dict()})
         try:
-            columns, rows, notes = await asyncio.to_thread(
+            columns, rows, notes, _ = await asyncio.to_thread(
                 spec.rows_and_notes, capsule_dir, db_path, filters
             )
         except TooManyCapsulesError as exc:
@@ -166,9 +170,9 @@ def build_report_export_router(
             )
         rows = _shown_rows(report_id, rows, request)
         if report_id == "run-history":
-            cut = await asyncio.to_thread(run_history_truncation, capsule_dir, db_path)
-            if cut:
-                notes = [*notes, cut.as_dict()["reason"]]
+            over = await asyncio.to_thread(run_history_truncation, capsule_dir, db_path)
+            if over:
+                notes = [*notes, over.as_dict()["reason"]]
         chart_svg = spec.chart.render(rows, filters) if spec.chart else None
         html = render_report_html(
             title=spec.title,

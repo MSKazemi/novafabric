@@ -1117,19 +1117,31 @@ def iter_capsule_dirs(
     link, as it is the directory the caller named.
     """
     try:
-        entries = sorted(base.iterdir())
+        with os.scandir(base) as entries:
+            names = sorted(entry.name for entry in entries if _is_real_dir(entry))
     except OSError:
         return []
-    out: list[Path] = []
-    for entry in entries:
-        try:
-            if not stat.S_ISDIR(entry.lstat().st_mode):
-                continue
-        except OSError:
-            continue
-        if any(is_capsule_regular_file(entry, marker) for marker in markers):
-            out.append(entry)
-    return out
+    # Plain strings, not is_capsule_regular_file: a marker is one file name, and requests of
+    # ``nova serve`` list every run, where a Path per entry took most of the time.
+    return [
+        base / name
+        for name in names
+        if any(_is_regular_file(os.path.join(base, name, marker)) for marker in markers)
+    ]
+
+
+def _is_real_dir(entry: os.DirEntry[str]) -> bool:
+    try:
+        return entry.is_dir(follow_symlinks=False)
+    except OSError:
+        return False
+
+
+def _is_regular_file(path: str) -> bool:
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def capsule_dirs_with_entry(base: Path, name: str) -> list[Path]:

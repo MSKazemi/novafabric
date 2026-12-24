@@ -31,5 +31,11 @@ class QueryExecutionError(QueryError):
 class QueryNotReadyError(QueryError):
     """A bounded scan read as many new capsules as it may, and more are left.
 
-    Those it read are in the row cache, so asking again gets further.
+    Those it read are in the row cache, so asking again gets further. *done* of the
+    *total* runs the query needs are in it.
     """
+
+    def __init__(self, message: str, *, done: int, total: int) -> None:
+        super().__init__(message)
+        self.done = done
+        self.total = total
