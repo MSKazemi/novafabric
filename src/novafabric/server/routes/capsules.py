@@ -911,10 +911,12 @@ def _bulk_delete(
     except Exception as exc:  # noqa: BLE001 — each of these items reports it and is kept
         graph_error = exc
 
-    def _drop_rows(run_id: str, graph: GraphEntry | None) -> None:
-        if graph is None and graph_error is not None:
+    def _drop_rows(run_id: str, graph: GraphEntry, in_graph: bool) -> None:
+        if not in_graph and graph_error is not None:
             raise graph_error
-        drop_derived_rows(run_id, capsule_dir / run_id, db_path, graph=graph)
+        drop_derived_rows(
+            run_id, capsule_dir / run_id, db_path, graph=graph, in_graph=in_graph
+        )
 
     conn = capsule_index.open_index(db_path)
     try:
@@ -978,11 +980,11 @@ def _bulk_delete(
                 continue
             try:
                 # Not in the batch purge (put back above): purge it on its own.
-                graph = None if run_id in ready else graph_entry(capsule_dir / run_id)
+                graph = ready.get(run_id) or graph_entry(capsule_dir / run_id)
                 capsule_delete.execute_delete(
                     capsule_dir, run_id, conn,
                     store=store, tenant_id=tenant_id, actor=auth.subject,
-                    drop_rows=partial(_drop_rows, run_id, graph),
+                    drop_rows=partial(_drop_rows, run_id, graph, run_id not in ready),
                 )
             except Exception as exc:  # noqa: BLE001 — per-item report; item itself is rolled back
                 code = getattr(exc, "code", "delete_failed")
