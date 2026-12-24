@@ -200,6 +200,11 @@ class AuditLog:
         # process may have appended since.
         self._last_hash: str | None = None
 
+    @property
+    def path(self) -> Path:
+        """The file this log is."""
+        return self._path
+
     @contextlib.contextmanager
     def _locked_for_append(self) -> Iterator[int]:
         """Yield an fd open for append, holding the in-process lock and ``LOCK_EX``.

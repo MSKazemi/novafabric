@@ -9,13 +9,17 @@ its runs-cache rows are removed in a recoverable order. Success is printed and
 
 from __future__ import annotations
 
+import json
+import sqlite3
 from pathlib import Path
-from typing import Optional
+from typing import NoReturn, Optional
 
 import typer
 from rich.console import Console
 
 from novafabric import _paths as _nf_paths
+from novafabric._sqlite_util import DatabaseUnusableError, naming_database
+from novafabric._storage_full import DELETE_ADVICE, caused_by_full_volume
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
@@ -24,6 +28,16 @@ console = Console()
 app = typer.Typer(help="Manage capsule retention, deletion, and lifecycle.")
 
 _ACTOR = "cli-user"
+
+
+def _delete_failed(exc: Exception, what: str = "", *, code: str = "") -> NoReturn:
+    """Say why the delete failed, and what to do when the volume is full. Exits 1."""
+    label = f"Delete failed ({code}):" if code else "Delete failed:"
+    text = f"{what}: {exc}" if what else str(exc)
+    console.print(f"[red]{escape(label)}[/red] {escape(text)}", soft_wrap=True)
+    if code in ("", "delete_failed") and caused_by_full_volume(exc):
+        console.print(DELETE_ADVICE, soft_wrap=True)
+    raise typer.Exit(code=1) from None
 
 
 def _computed_age_days(run_dir: Path) -> int | None:
@@ -80,12 +94,17 @@ def capsule_delete(
     ./.novafabric/registries/ and the capsule store's ../registries/; no worm.db
     anywhere means no local WORM lock is configured.
 
+    The audit entry comes last, so room for it is claimed first: when the audit log
+    cannot take one, nothing is deleted. A delete needs a little free space itself,
+    so on a volume that is completely full it is refused: make some space first.
+
     Exit codes: 0 = deleted; 1 = refused, not found, or the delete failed (nothing
-    is reported or audited as deleted); 4 = deleted, but the erasure is incomplete:
-    a store that is not cleared is configured or present (a PostgreSQL metadata
-    store or registry, a non-SQLite lineage backend, NATS JetStream, OpenLineage
-    output, spool segments, or a DuckDB or ClickHouse evidence store); the warning
-    names each one.
+    is reported or audited as deleted), or, if the message says so, deleted while
+    the audit log then failed: the message holds the entry; 4 = deleted, but the
+    erasure is incomplete: a store that is not cleared is configured or present
+    (a PostgreSQL metadata store or registry, a non-SQLite lineage backend, NATS
+    JetStream, OpenLineage output, spool segments, or a DuckDB or ClickHouse
+    evidence store); the warning names each one.
 
     Scope: single capsule.
 
@@ -97,7 +116,6 @@ def capsule_delete(
       nova capsule delete <capsule-id> --registry my-registry --force
     """
     require_local_path(capsule_dir, "--capsule-dir")
-    from novafabric.registry.store import get_connection, init_schema
     from novafabric.retention.derived import (
         drop_derived_rows,
         graph_entry,
@@ -107,6 +125,7 @@ def capsule_delete(
     from novafabric.retention.external import ExternalStores
     from novafabric.retention.holds import InvalidRegistryNameError, validate_registry_name
     from novafabric.server import capsule_delete as core
+    from novafabric.server import capsule_index
 
     store = capsule_dir if capsule_dir is not None else _nf_paths.default_capsule_dir()
     try:
@@ -188,15 +207,22 @@ def capsule_delete(
             policies = [str(path) for path, _ in found]
 
     except OSError as exc:
-        console.print(f"[red]Delete failed:[/red] {escape(str(exc))}", soft_wrap=True)
-        raise typer.Exit(code=1) from None
+        _delete_failed(exc)
 
+    audit_path = resolve_audit_log_path()
     graph = graph_entry(store / capsule_id)  # before the delete moves it
     kept: list[str] = []  # local stores that keep rows of the run
     external = ExternalStores(actor=_ACTOR)
-    conn = get_connection()
     try:
-        init_schema(conn)
+        # Only the runs index is made here, as in the server routes: the whole registry
+        # schema would need room of its own on a volume that is nearly full.
+        with naming_database(_nf_paths.registry_db_path()):
+            conn = capsule_index.open_index(None)
+    except DatabaseUnusableError:
+        raise  # main reports it, with the file
+    except (OSError, sqlite3.Error) as exc:
+        _delete_failed(exc, "nothing was deleted: the registry database cannot be opened")
+    try:
         outcome = core.execute_delete(
             store,
             capsule_id,
@@ -206,12 +232,10 @@ def capsule_delete(
             drop_rows=lambda: drop_derived_rows(
                 capsule_id, store / capsule_id, graph=graph, left=kept, external=external
             ),
+            audit_path=audit_path,
         )
     except core.DeleteFailedError as exc:
-        console.print(
-            f"[red]Delete failed ({escape(exc.code)}):[/red] {escape(str(exc))}", soft_wrap=True
-        )
-        raise typer.Exit(code=1) from None
+        _delete_failed(exc, code=exc.code)
     finally:
         conn.close()
 
@@ -233,22 +257,35 @@ def capsule_delete(
         )
 
     left = not_erased(kept=kept, cleared=external.cleared(capsule_id))
-    AuditLog(resolve_audit_log_path()).append(
-        event_type=AuditEventType.CAPSULE_DELETE,
-        actor=_ACTOR,
-        resource_id=capsule_id,
-        details={
-            "registry": registry,
-            "age_days": asserted_age,
-            "age_source": age_source,
-            "computed_age_days": computed_age,
-            "force": force,
-            "capsule_dir": str(store),
-            "retention_policies": policies,
-            "residue": outcome.residue,
-            **({"not_erased": left} if left else {}),
-        },
-    )
+    details = {
+        "registry": registry,
+        "age_days": asserted_age,
+        "age_source": age_source,
+        "computed_age_days": computed_age,
+        "force": force,
+        "capsule_dir": str(store),
+        "retention_policies": policies,
+        "residue": outcome.residue,
+        **({"not_erased": left} if left else {}),
+    }
+    event = AuditEventType.CAPSULE_DELETE
+    try:
+        AuditLog(audit_path).append(
+            event_type=event, actor=_ACTOR, resource_id=capsule_id, details=details
+        )
+    except OSError as exc:  # the room held for it was taken since: never drop it silently
+        record = {
+            "event_type": event.value,
+            "resource_id": capsule_id,
+            "actor": _ACTOR,
+            "details": details,
+        }
+        typer.echo(
+            f"Error: {capsule_id} is deleted, but the audit log {audit_path} did not take "
+            f"the entry: {exc}. Keep this record of it: {json.dumps(record)}",
+            err=True,
+        )
+        raise typer.Exit(code=1) from None
     console.print(f"[green]Deleted capsule:[/green] {capsule_id} from registry '{registry}'")
     if outcome.residue:
         console.print(

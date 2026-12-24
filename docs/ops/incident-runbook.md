@@ -92,11 +92,36 @@ Buckets are in process memory: they reset on restart, and a restart is a
 
 | Symptom | Diagnosis | Action |
 |---|---|---|
-| Captures failing, SQLite errors, server 5xx | Disk full under `~/.novafabric` (capsules, `registry.db`, Merkle log) | Free space first. Apply retention policies rather than hand-deleting capsule directories — capsules are the evidence; deletion should itself be recorded ([ADR-0134](../decisions.md)). Then run the §5 drift checks |
+| Captures failing, SQLite errors, server 5xx | Disk full under `~/.novafabric` (capsules, `registry.db`, Merkle log) | Free space first, see [Deleting on a full volume](#deleting-on-a-full-volume). Apply retention policies rather than hand-deleting capsule directories — capsules are the evidence; deletion should itself be recorded ([ADR-0134](../decisions.md)). Then run the §5 drift checks |
 | WORM writes rejected | Bucket unreachable, credentials expired, or Object Lock/immutability policy blocking a non-compliant write | Check endpoint config and credentials (`/readyz` has no object-store check today — it always reports `skipped`). Remember WORM is *supposed* to reject overwrites/deletes of locked objects — verify you are not trying to mutate immutable evidence |
 | Capsule put fails with `ChainCommitConflict` | Every retry of the chain-commit conditional PUT found the next version already written: several writers on one run | On S3/MinIO/Ceph only an HTTP 412 / `PreconditionFailed` answer counts as "already written"; a timeout or connection error is raised as itself, so `ChainCommitConflict` really means contention. Check for duplicate writers on the run |
 | "Cleanup" of the WORM bucket fails | Object Lock / legal hold doing its job | Working as designed. Retention on WORM data is policy-driven, not `rm`-driven |
 | Metadata DB lost or corrupted, WORM bucket intact | Evidence safe; capsule records can be restored, other server state needs a backup | Capsule records are rebuildable from the object store's manifest chain (runs, signatures, RBAC and audit rows are not: restore those from backup): `nova rebuild-metadata-db --backend <s3\|minio\|ceph_rgw\|azure_blob\|gcs> --target-db <path>` (the in-memory `local` backend is refused — it holds nothing to rebuild from); then `nova doctor --check-storage`. Losing the app node loses no evidence (ADR-0180 D2) |
+
+### Deleting on a full volume
+
+**Status: works today, with one limit: NovaFabric cannot free a volume with no space left at all.**
+A delete first writes a marker, the database journal and the audit entry. The entry comes last, so
+room for it (32 KiB, on the volume of the audit log) is claimed before the capsule is touched, and
+given back afterwards.
+
+| Free space | `nova capsule delete`, `nova retention apply` | `DELETE /v0/capsules/{run_id}`, bulk delete, `DELETE /api/runs/{id}` |
+|---|---|---|
+| None, or too little | Exit 1, the cause and what to do. The capsule is whole | 507 `storage_full`. The capsule is whole |
+| A few megabytes | Deletes and records it | Deletes and records it |
+
+1. Free a few megabytes outside NovaFabric, or grow the volume. Do not remove a capsule directory by
+   hand: that leaves no audit entry.
+2. Run the delete or the sweep again. Each capsule that goes makes room for the next one.
+3. `VACUUM` at the end of these two commands needs free space in proportion to the databases. If it does not
+   fit, a warning names the database; the delete stands.
+
+How much is needed grows with the registry database. In one measurement on a 45 KB registry (Linux, tmpfs),
+`nova capsule delete` was refused with 108 KiB free and worked with 120 KiB.
+
+Another process can take the space between the claim and the entry. The capsule is then gone without
+an audit entry, and NovaFabric says so: the commands exit 1 and print the record to keep, the routes answer 500
+`audit_append_failed`. The receipt of a crypto-shred (experimental) has no room claimed for it.
 
 ---
 

@@ -12849,6 +12849,9 @@ Deletion is refused (exit 1, nothing reported or audited as deleted) when:
   (`retention_policy_unavailable`)
 - the capsule is within the longest retention window of any registry (unless `--force`)
 - the capsule does not exist
+- the audit log cannot take the entry that records the delete, or the volume is full: a delete
+  needs a little free space itself (see
+  [Deleting on a full volume](ops/incident-runbook.md#deleting-on-a-full-volume))
 
 Retention policies are read for every registry from
 `$NOVAFABRIC_HOME/registries/<name>/retention-policy.yaml`, the legacy
@@ -12859,7 +12862,8 @@ directory, a FIFO or device, or a file over 1 MiB — refuses with
 `retention_policy_unavailable` (fail closed) without waiting on it. A refusal by a hold,
 WORM lock, unreadable WORM state or seal is recorded as a `run.index_delete_refused` audit
 event. After the capsule is gone, a `capsule.delete` entry is appended to the hash-chained
-audit log.
+audit log. Room for it is claimed before the delete starts. If the log still does not take it, the
+command says that the capsule is deleted, prints the entry for you to keep, and exits 1.
 
 **WORM state (fail closed).** The delete checks every `worm.db` of **every** registry in the
 same three locations (`$NOVAFABRIC_HOME/registries/*/`, `./.novafabric/registries/*/` and the

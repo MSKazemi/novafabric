@@ -31,12 +31,14 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Iterable
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from novafabric._safe_path import safe_child
-from novafabric.audit import AuditEventType, AuditLog
+from novafabric._storage_full import caused_by_full_volume
+from novafabric.audit import AuditEventType, AuditLog, audit_room
 from novafabric.pii.dek import (
     DEKStore,
     ErasureDeferredReceipt,
@@ -91,6 +93,19 @@ def bounded_names(names: list[str]) -> str:
 def inventory_incomplete_reason(unknown: list[str]) -> str:
     """``inventory_incomplete: <first 20 capsules> … and N more`` (bounded)."""
     return "inventory_incomplete: " + bounded_names(unknown)
+
+
+def _may_have_acted(record: RetentionActionRecord) -> bool:
+    """Whether *record* is of an action that destroyed something, or may have.
+
+    A failed purge puts the capsule back unless it left a residue. A failed crypto-shred
+    may have destroyed the key before it failed, at its receipt say.
+    """
+    if record.outcome is not SweepOutcome.ERROR:
+        return record.outcome is SweepOutcome.APPLIED
+    return record.action is RetentionAction.CRYPTO_SHRED or (record.reason or "").startswith(
+        PURGE_RESIDUE_REASON
+    )
 
 
 class SweepExecutor:
@@ -156,6 +171,10 @@ class SweepExecutor:
         self._shredded_this_pass: dict[str, str] = {}
         self._purged = False
         self._refused = 0
+        #: After :meth:`execute`: whether an action failed because a volume was full.
+        self.storage_full = False
+        #: The entries the audit log did not take, of actions that did or may have done something.
+        self.unrecorded: list[RetentionActionRecord] = []
         #: The plan being applied, and the run ids of its stores, read at the first purge.
         self._plan: list[PlannedDecision] = []
         self._run_ids: RunIdDirs | None = None
@@ -220,6 +239,8 @@ class SweepExecutor:
         applied_count = 0
         self._refused = 0
         self._purged = False
+        self.storage_full = False
+        self.unrecorded = []
         self.scrub_failures = []
         self._plan, self._run_ids = plan, None
         self._external = ExternalStores(actor=self._principal, locations=self._hold_roots)
@@ -286,6 +307,8 @@ class SweepExecutor:
                         record.item_id, record.outcome.value, type(exc).__name__,
                     )
                     unwritten = unwritten or exc
+                    if _may_have_acted(record):
+                        self.unrecorded.append(record)
         if unwritten is not None:
             raise unwritten
 
@@ -390,12 +413,17 @@ class SweepExecutor:
             return self._record(decision, SweepOutcome.SKIPPED, reason=refused)
 
         try:
-            if decision.action is RetentionAction.EXPIRE_METADATA:
-                return self._apply_expire(decision)
-            if decision.action is RetentionAction.PURGE:
-                return self._apply_purge(decision)
-            return self._apply_crypto_shred(decision)
+            # The entry is written after the action, which cannot be undone: an audit log
+            # that cannot take one refuses it here. _finish then fails and ends the sweep.
+            log_file = self._audit_log.path if self._audit_log is not None else None
+            with audit_room(log_file) if log_file is not None else nullcontext():
+                if decision.action is RetentionAction.EXPIRE_METADATA:
+                    return self._apply_expire(decision)
+                if decision.action is RetentionAction.PURGE:
+                    return self._apply_purge(decision)
+                return self._apply_crypto_shred(decision)
         except Exception as exc:  # noqa: BLE001 — fail-safe sweep (D6)
+            self.storage_full = self.storage_full or caused_by_full_volume(exc)
             log.warning(
                 "retention: action %s failed on %s: %s",
                 decision.action.value,
@@ -467,7 +495,7 @@ class SweepExecutor:
         marker = path / EXPIRED_MARKER
         if marker.exists():  # terminal no-op (D2)
             return self._record(decision, SweepOutcome.APPLIED, reason="already_expired")
-        marker.write_text(
+        text = (
             json.dumps(
                 {
                     "expired_at": datetime.now(tz=timezone.utc).isoformat(),
@@ -476,9 +504,13 @@ class SweepExecutor:
                 },
                 indent=2,
             )
-            + "\n",
-            encoding="utf-8",
+            + "\n"
         )
+        try:
+            marker.write_text(text, encoding="utf-8")
+        except OSError:  # an empty marker would read as "already expired"
+            marker.unlink(missing_ok=True)
+            raise
         return self._record(decision, SweepOutcome.APPLIED)
 
     def _apply_purge(self, decision: PlannedDecision) -> RetentionActionRecord:
@@ -501,7 +533,6 @@ class SweepExecutor:
                 return self._record(
                     decision, SweepOutcome.SKIPPED, reason="seal_root_digest_unavailable"
                 )
-        self._purged = True
         graph = graph_entry(path)  # before the delete moves it
         known = self._known_run_ids()
         left: list[str] = []  # local stores that keep rows of the run
@@ -518,6 +549,7 @@ class SweepExecutor:
             ),
             reap=False,  # no index connection here: it could erase another capsule
         )
+        self._purged = True
         self._gone.append(decision)  # the external stores are cleared per group
         if outcome.residue is not None:
             # Never "applied" while the bytes are still on disk.
