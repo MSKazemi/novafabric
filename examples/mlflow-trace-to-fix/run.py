@@ -37,7 +37,9 @@ SPAN = {
         {"key": "gen_ai.tool.name", "value": {"stringValue": "read_order"}},
     ],
 }
-OTLP_TRACE: dict[str, Any] = {"resourceSpans": [{"scopeSpans": [{"spans": [SPAN]}]}]}
+OTLP_TRACE: dict[str, Any] = {
+    "resourceSpans": [{"scopeSpans": [{"scope": {"name": "invented-tool"}, "spans": [SPAN]}]}]
+}
 
 
 def _nova(*args: object, level: str | None = None) -> subprocess.CompletedProcess[str]:

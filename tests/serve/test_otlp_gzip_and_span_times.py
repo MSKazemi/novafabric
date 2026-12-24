@@ -165,7 +165,7 @@ def _payload(start: Any, end: Any) -> dict[str, Any]:
         span["startTimeUnixNano"] = start
     if end is not None:
         span["endTimeUnixNano"] = end
-    return {"resourceSpans": [{"scopeSpans": [{"spans": [span]}]}]}
+    return {"resourceSpans": [{"scopeSpans": [{"scope": {"name": "test"}, "spans": [span]}]}]}
 
 
 def _import(client: TestClient, capsules: Path, start: Any, end: Any) -> dict[str, Any]:

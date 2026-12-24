@@ -544,6 +544,7 @@ lists the codes, comma separated; the codes hold no value from the export.
 | A span with no usable end time, an end before its start, or a status code OTLP does not define (including `true`, `2.0` and `null`) | A model call is `partial`, a tool call `error` (its schema has no `partial`), both with `error.type: OTLPOutcomeUnknown`. Run: `span_end_missing`, `span_end_before_start`, `span_status_unrecognised` |
 | A `startTimeUnixNano` or `endTimeUnixNano` that is not a whole number of nanoseconds a date can hold (text, a fraction, `true`, negative, out of range). Absent, `null` and `0` mean unset, not malformed | That time is not recorded. Run: `span_start_invalid`, `span_end_invalid`. A malformed end also makes the call `partial` or `error`, as above |
 | A span with `novafabric.outcome: partial` (written by `--emit-otel-genai`) | A model call is `partial`, a tool call `error`. Run: `span_partial`. The attribute never makes a span successful |
+| A span nobody is named for: its resource has no `service.name`, its instrumentation scope has no name, and it does not carry NovaFabric's own `novafabric.mapping_version`. The OpenTelemetry SDKs set at least a scope name, so this is an export written or rewritten by hand | Run: `source_missing`, and `metadata.otlp.producers` does not list it |
 | A span names a parent that is not in the export (unless its `flags` say the parent is remote) | Run: `parent_span_missing`. A run split across several exports gives this |
 | A model asked for a tool call and no tool span has that call id (without an id: that tool name) | Run: `tool_outcome_missing`. Tool spans that carry no call id give this too |
 | More requested tool calls in one attribute than ingest reads | Run: `tool_requests_truncated` |
@@ -568,7 +569,8 @@ lists the codes, comma separated; the codes hold no value from the export.
 
 **Which producer versions the mapping was tested with (experimental).** Producers rename
 attributes between versions, so reading a version nobody tested is a guess. Two manifest fields
-say so; neither changes the run's `status`:
+say so; neither changes the run's `status` (a span that names no source at all does, see
+`source_missing` above):
 
 - `metadata.otlp.producers`: a JSON list of the instrumentation scopes that sent the spans, as
   `name@version` (at most 16 entries; the last then says how many more).
