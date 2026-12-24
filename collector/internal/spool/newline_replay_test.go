@@ -37,7 +37,7 @@ func TestDLQReplayReportsASkippedFileAndReplaysTheRest(t *testing.T) {
 	dir := t.TempDir()
 	d, err := NewDLQ(dir)
 	require.NoError(t, err)
-	// A dangling symlink cannot be opened, even by root; it sorts before the good file.
+	// A symlink is never opened, even by root; it sorts before the good file.
 	bad := filepath.Join(dir, "dlq-0000-00-00.jsonl")
 	require.NoError(t, os.Symlink(filepath.Join(dir, "missing", "file"), bad))
 	require.NoError(t, d.Write([]byte(`{"e":1}`)))
@@ -46,7 +46,7 @@ func TestDLQReplayReportsASkippedFileAndReplaysTheRest(t *testing.T) {
 	var got []string
 	err = d.Replay(func(b []byte) error { got = append(got, string(b)); return nil })
 
-	require.ErrorIs(t, err, os.ErrNotExist)
+	require.ErrorIs(t, err, errFileSkipped)
 	assert.ErrorContains(t, err, bad)
 	assert.Equal(t, []string{`{"e":1}`}, got)
 }

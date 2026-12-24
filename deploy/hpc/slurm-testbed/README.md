@@ -74,10 +74,13 @@ make slurm-testbed-down   # remove the containers and the volumes
 3. `scripts/live_slurm_smoke.py debug <dir on /shared>`;
 4. `scripts/live_slurm_capture_e2e.py debug <dir on /shared>`;
 5. `epilog-drain.sh`: installs `../prolog.sh` and `../epilog.sh` (behind a wrapper) as the
-   cluster's Prolog and Epilog, builds the spool forwarder, and ends jobs whose spool holds
-   events. It requires that they are all forwarded to a TLS NATS server, or kept and reported
-   in `epilog.log` when there is no wrapper, the server is down or the pass limit is reached,
-   and that the node is never drained. The configuration it adds is removed afterwards.
+   cluster's Prolog and Epilog, builds the spool forwarder, and ends jobs of `nova` that wrote
+   events to their spool themselves. It requires that the spool belongs to `nova` alone; that
+   the events are all forwarded to a TLS NATS server, or kept and reported in
+   `<job id>.epilog.log` when there is no wrapper, the server is down or the pass limit is
+   reached; that links and a FIFO which the job plants lead root nowhere; that a process of
+   `nova` cannot look into the forwarder, which holds the server's password; and that the node
+   is never drained. The configuration it adds is removed afterwards.
 
 Other entry points: `deploy/hpc/slurm-testbed/testbed.sh logs` (every daemon's log),
 `testbed.sh shell` (a shell as `nova` on the submit node), `testbed.sh sync`.
@@ -108,6 +111,6 @@ runs reuse Docker's build cache. `down` keeps the images; remove them with
 - **No site policy.** No accounts or QOS are enforced (`AccountingStorageEnforce` is
   unset), a prolog and epilog are configured only during `epilog-drain.sh`, and there is only
   one partition.
-- **Not who fills the spool.** The drain proof writes the events as root, because an
-  unprivileged job cannot write the spool the prolog creates. Its destination is a single NATS
-  server, not the leaf and hub of [`../README.md`](../README.md).
+- **Not the leaf and hub.** The drain proof's jobs write segments with a small script, not
+  with an instrumented program, and its destination is a single NATS server, not the leaf and
+  hub of [`../README.md`](../README.md).

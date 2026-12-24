@@ -24,7 +24,7 @@ func TestSetAsideEventKeepsOneCountedFilePerEvent(t *testing.T) {
 
 	assert.Equal(t, path, again, "set aside again after a crash: still one file")
 	assert.NotEqual(t, path, other)
-	n, err := SetAsideSegments(dir)
+	n, err := SetAsideSegments(dir, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 2, n)
 	total, err := totalSpoolBytes(dir)

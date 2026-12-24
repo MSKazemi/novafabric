@@ -4,8 +4,8 @@ package spool
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
-	"path/filepath"
 	"syscall"
 	"testing"
 
@@ -13,18 +13,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// On a full disk the checkpoint cannot be written, so the acknowledged segments that fill
-// the disk were kept, and every restart sent the same batch again.
-func TestAFullDiskStillReclaimsAcknowledgedSegments(t *testing.T) {
+// fillDisk makes every write of a checkpoint's temp file fail with ENOSPC.
+func fillDisk(t *testing.T) {
+	t.Helper()
 	if _, err := os.Stat("/dev/full"); err != nil {
 		t.Skip("needs /dev/full")
 	}
+	openTmpFn = func(string, int, fs.FileMode) (*os.File, error) { return os.OpenFile("/dev/full", os.O_WRONLY, 0) }
+	t.Cleanup(func() { openTmpFn = OpenRegular })
+}
+
+// On a full disk the checkpoint cannot be written, so the acknowledged segments that fill
+// the disk were kept, and every restart sent the same batch again.
+func TestAFullDiskStillReclaimsAcknowledgedSegments(t *testing.T) {
 	dir := t.TempDir()
 	for seq := uint64(0); seq < 5; seq++ {
 		writeSegmentOf(t, dir, seq, fmt.Sprintf(`{"e":%d}`, seq))
 	}
-	// Every write of the checkpoint's temp file now fails with ENOSPC.
-	require.NoError(t, os.Symlink("/dev/full", filepath.Join(dir, checkpointFile+".tmp")))
+	fillDisk(t)
 	s, err := NewSpool(dir, 1<<20, &noopMetrics{})
 	require.NoError(t, err)
 	batch, err := s.ReadBatch(4)
@@ -50,13 +56,10 @@ func TestAFullDiskStillReclaimsAcknowledgedSegments(t *testing.T) {
 // Only acknowledged segments go: a partly acknowledged one, and one read but not yet
 // acknowledged, hold events the destination does not have.
 func TestAFullDiskKeepsUnacknowledgedEvents(t *testing.T) {
-	if _, err := os.Stat("/dev/full"); err != nil {
-		t.Skip("needs /dev/full")
-	}
 	dir := t.TempDir()
 	writeSegmentOf(t, dir, 0, `{"e":0}`)
 	writeSegmentOf(t, dir, 1, `{"e":1}`, `{"e":2}`)
-	require.NoError(t, os.Symlink("/dev/full", filepath.Join(dir, checkpointFile+".tmp")))
+	fillDisk(t)
 	s, err := NewSpool(dir, 1<<20, &noopMetrics{})
 	require.NoError(t, err)
 	_, err = s.ReadBatch(2)

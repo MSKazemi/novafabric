@@ -41,7 +41,8 @@ type SpoolStore struct {
 
 // NewSpoolStore creates a SpoolStore backed by the spool at dir.
 // maxBytes is the backpressure threshold in bytes.
-// metrics may be nil (a no-op implementation is used).
+// metrics may be nil: nothing is counted, which also saves two listings of the directory for
+// every commit.
 //
 // If the environment variable NOVA_DLQ_DIR is set to a non-empty path, a
 // dead-letter queue is created at that path and attached to the spool so that
@@ -49,11 +50,8 @@ type SpoolStore struct {
 // (G-A3).  A DLQ initialisation failure is logged as a warning but does NOT
 // prevent the SpoolStore from opening — the store operates without a DLQ in
 // that case (fail-open).
-func NewSpoolStore(dir string, maxBytes int64, metrics spool.SpoolMetrics) (*SpoolStore, error) {
-	if metrics == nil {
-		metrics = &noopSpoolMetrics{}
-	}
-	sp, err := spool.NewSpool(dir, maxBytes, metrics)
+func NewSpoolStore(dir string, maxBytes int64, metrics spool.SpoolMetrics, opts ...spool.Option) (*SpoolStore, error) {
+	sp, err := spool.NewSpool(dir, maxBytes, metrics, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("hpc spool store: %w", err)
 	}
@@ -90,7 +88,8 @@ const commitInterval = time.Second
 // Drain reads up to maxEvents events from the spool, calls fn for each one,
 // and commits those fn accepted, about every commitInterval and at the end.  If
 // fn returns an error, the events since the last commit stay uncommitted and the
-// error is returned.
+// error is returned. If that error is [spool.ErrStopDrain], the events fn accepted
+// are committed and Drain returns nil; the store must be reopened to drain the rest.
 //
 // An event fn refuses for good (spool.ErrEventRefused) does not stop the ones behind it:
 // it is kept beside the spool's segments, reported with a warning, and acknowledged. If it
@@ -98,35 +97,53 @@ const commitInterval = time.Second
 //
 // The commits within a pass are what lets a drain that is always killed before the
 // pass ends (a job epilog's time limit) get further each time.
+//
+// Large events are read in several batches, to bound the memory; a pass is still
+// maxEvents events.
 func (ss *SpoolStore) Drain(maxEvents int, fn func([]byte) error) error {
-	batch, err := ss.sp.ReadBatch(maxEvents)
-	if err != nil {
-		return fmt.Errorf("hpc spool store: ReadBatch: %w", err)
-	}
-	accepted, lastCommit := 0, time.Now()
-	for _, ev := range batch {
-		err := fn(ev)
-		if err != nil && !errors.Is(err, spool.ErrEventRefused) {
-			return err
+	lastCommit := time.Now()
+	for done := 0; ; {
+		batch, err := ss.sp.ReadBatch(maxEvents - done)
+		if err != nil && done > 0 {
+			return nil // what came before it is sent; the next pass meets the failure again
 		}
-		refused := err != nil
-		if refused {
-			kept, keepErr := ss.sp.SetAsideEvent(ev)
-			if keepErr != nil {
-				return errors.Join(err, keepErr)
+		if err != nil {
+			return fmt.Errorf("hpc spool store: ReadBatch: %w", err)
+		}
+		accepted := 0
+		for _, ev := range batch {
+			err := fn(ev)
+			if errors.Is(err, spool.ErrStopDrain) {
+				return ss.sp.Commit(accepted)
 			}
-			slog.Warn("spool: the destination refuses this event; it is set aside and was not sent",
-				"path", kept, "bytes", len(ev), "error", err)
-		}
-		accepted++
-		if refused || time.Since(lastCommit) >= commitInterval {
-			if err := ss.sp.Commit(accepted); err != nil {
+			refused := errors.Is(err, spool.ErrEventRefused)
+			if err != nil && !refused {
 				return err
 			}
-			accepted, lastCommit = 0, time.Now()
+			if refused {
+				kept, keepErr := ss.sp.SetAsideEvent(ev)
+				if keepErr != nil {
+					return errors.Join(err, keepErr)
+				}
+				slog.Warn("spool: the destination refuses this event; it is set aside and was not sent",
+					"path", kept, "bytes", len(ev), "error", err)
+			}
+			accepted++
+			if refused || time.Since(lastCommit) >= commitInterval {
+				if err := ss.sp.Commit(accepted); err != nil {
+					return err
+				}
+				accepted, lastCommit = 0, time.Now()
+			}
+		}
+		if err := ss.sp.Commit(accepted); err != nil {
+			return err
+		}
+		done += len(batch)
+		if done >= maxEvents || !ss.sp.StoppedForSize() {
+			return nil
 		}
 	}
-	return ss.sp.Commit(accepted)
 }
 
 // Stats returns a point-in-time snapshot of spool state.
@@ -151,13 +168,3 @@ func (ss *SpoolStore) Close() error {
 func (ss *SpoolStore) DLQDir() string {
 	return ss.dlqDir
 }
-
-// noopSpoolMetrics is a do-nothing SpoolMetrics implementation used when no
-// metrics backend is configured.
-type noopSpoolMetrics struct{}
-
-func (n *noopSpoolMetrics) IncDroppedSegments()             {}
-func (n *noopSpoolMetrics) SetSegmentCount(int)             {}
-func (n *noopSpoolMetrics) SetTotalBytes(int64)             {}
-func (n *noopSpoolMetrics) SetOldestEventAge(time.Duration) {}
-func (n *noopSpoolMetrics) IncDLQEvents()                   {}

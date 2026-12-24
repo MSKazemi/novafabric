@@ -11902,7 +11902,7 @@ create`, for example) also exit `1`.
 | `NOVASEAL_KMS_ENDPOINT` | — | NovaSeal KMS endpoint URL for collector batch signing |
 | `NOVAFABRIC_KMS_LOCAL_WAL` | `0` | Set to `1` to use local dev key (dev only; never in production) |
 | `NOVAFABRIC_ENV` | — | Go collector only. `production` or `prod` (any case) blocks the LocalWAL dev key |
-| `NOVAFABRIC_SPOOL_BASE` | `/tmp/novafabric` | Base directory for per-job HPC spool (Slurm Prolog) |
+| `NOVAFABRIC_SPOOL_BASE` | `/var/spool/novafabric-jobs` | Base directory for per-job HPC spools (Slurm Prolog and Epilog). Only root may be able to write to it; keep it outside `/tmp`, where it was up to v0.123.0 (`deploy/hpc/README.md`) |
 | `NOVAFABRIC_SPOOL_DIR` | `$NOVAFABRIC_HOME/spool` | Local event spool drained by `novafabric-spool-forwarder`; written by `nova capture --emit-spool` (ADR-0092 slice C, experimental). Inside a sealed capsule it is skipped with a warning and the run goes on |
 | `NOVAFABRIC_SPOOL_MAX_MB` | `256` | Byte bound (MiB, minimum 16) on the spool `nova capture --emit-spool` writes; full of unforwarded events → the new event is dropped, counted and logged, never blocking (experimental, see `--emit-spool`) |
 | `NOVAFABRIC_SPOOL_STREAM` | `NOVA_EVIDENCE` | JetStream stream the spool forwarder publishes to (`novafabric-spool-forwarder --stream`) |
@@ -11922,9 +11922,10 @@ create`, for example) also exit `1`.
 | `NOVA_EVENTS_SIGN_KEYID` | `default` | Key identifier recorded in the lifecycle-event `signature.keyid` (ADR-0137) |
 | `NOVA_INTEGRATION` | `0` | Set to `1` to enable integration-gated tests (metadata scale, JanusGraph) (v0.24.0) |
 | `NOVAFABRIC_HPC_STORAGE` | — | Set to `lustre` (with `LUSTRE_SPOOL_PATH`) for the Slurm Prolog/Epilog to put the per-job spool on Lustre; any other value is ignored by them. Neither the Go leaf node nor `deploy/hpc/leaf-node.conf.tmpl` keeps a JetStream store: events wait in the spool until the hub acknowledges them |
-| `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the Slurm Epilog's stream-info request may take. The whole epilog (this, the spool drain, up to 10 s more for a hung forwarder and 5 s for the leaf stop) must stay below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`): 105 s with the defaults |
+| `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the Slurm Epilog's stream-info request may take. The whole epilog (this, the spool drain, and up to 43 s for hung processes, syslog and the leaf stop) must stay below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`): 133 s with the defaults |
 | `NOVAFABRIC_EPILOG_DRAIN_TIMEOUT` | `40` | Wall-clock seconds the Epilog's spool drain may take, a whole number (anything else is logged and the default is used); checked between passes, with a hard kill 10 s later (experimental) |
 | `NOVAFABRIC_EPILOG_DRAIN_PASSES` | `100` | Most drain passes the Epilog makes (experimental) |
+| `NOVAFABRIC_EPILOG_DRAIN_MAX_BYTES` | `268435456` | Most bytes of events the Epilog's drain sends for one job on one node, unless the job is root's; `0` means no limit. The rest stays in the spool (experimental) |
 | `NOVAFABRIC_SPOOL_FORWARDER` | `novafabric-spool-forwarder` | Forwarder binary the Epilog runs to drain the spool (experimental) |
 | `NOVA_NATS_URL` | — | NATS server URL for `NATSJetStreamConsumer` (Evidence Fabric Tier 2); e.g. `nats://nats:4222`. The bundled Compose stack's NATS asks clients on port 4222 for a password (its monitoring port 8222 does not): `nats://nova:<NOVA_NATS_PASSWORD>@localhost:4222`. Requires `pip install novafabric[nats]` (v0.29.0) |
 | `NOVA_NATS_PASSWORD` | — | Read by the bundled Compose stack, not by `nova`: the password of the `nova` user of its NATS service (`prod` profile). `python3 scripts/compose_bootstrap.py` writes it into `deploy/docker/.env`; `docker compose` stops without it |
@@ -13061,7 +13062,7 @@ cd collector
 go build -o bin/novafabric-collector ./cmd/novafabric-collector
 go build -o bin/novafabric-verifier  ./cmd/novafabric-verifier
 go build -o bin/novafabric-hpc-hub   ./cmd/novafabric-hpc-hub
-go build -o bin/novafabric-spool-forwarder ./cmd/novafabric-spool-forwarder
+CGO_ENABLED=0 go build -o bin/novafabric-spool-forwarder ./cmd/novafabric-spool-forwarder
 ```
 
 These binaries complement the Python SDK: agents keep emitting events through
@@ -13245,11 +13246,11 @@ PrologFlags=Alloc
 ```
 
 **Per-job lifecycle:**
-1. **Prolog** — creates `/tmp/novafabric/$SLURM_JOB_ID/` and, if a `novafabric-hpc-hub` binary is on `PATH`, starts it. **future design:** that binary is a stub that exits `1` as not implemented, so no leaf NATS instance is started by it today. The spool, and each file the prolog writes in it, is used only when it is owned by the user the prolog runs as and is not a symbolic link. Exits 0.
-2. **Job runs** — agents write events to the spool via SDK hooks. **future design:** a per-job leaf node that buffers them and forwards to the cluster hub; no leaf runs today (step 1).
-3. **Epilog** — first drains the spool with `novafabric-spool-forwarder --drain-until-empty` (experimental; skipped and logged when the binary is not installed; the spool is never deleted, and what was not forwarded stays in it). It then sends one JetStream request for `novafabric-$SLURM_JOB_ID` (`nats request --raw '$JS.API.STREAM.INFO.…'`, capped at `${NOVAFABRIC_EPILOG_FLUSH_TIMEOUT:-50}` s of wall clock) and writes the answer to `epilog.log`, then stops the leaf process (SIGTERM, SIGKILL after 5 s) if the PID in `hpc-hub.pid` still belongs to `novafabric-hpc-hub`. It uses the job's spool directory only when that is a real directory owned by the user the epilog runs as. No NovaFabric component creates that stream yet, so the usual answer is `stream not found`. **Always exits 0** to prevent Slurm from draining the node.
+1. **Prolog** — creates `$NOVAFABRIC_SPOOL_BASE/$SLURM_JOB_ID/` for the job's user (mode `0700`, experimental) and, if a `novafabric-hpc-hub` binary is on `PATH`, starts it. **future design:** that binary is a stub that exits `1` as not implemented, so no leaf NATS instance is started by it today. Its own files (`$SLURM_JOB_ID.conf`, `.hub.log`, `.hub.pid`) are next to that directory, in a base that only root can write to; with any other base the job runs without a spool. Always exits 0.
+2. **Job runs** — with `NOVAFABRIC_SPOOL_DIR` set to that directory, `nova capture --emit-spool` writes events to it. **future design:** a per-job leaf node that buffers them and forwards to the cluster hub; no leaf runs today (step 1).
+3. **Epilog** — first sends one JetStream request for `novafabric-$SLURM_JOB_ID` (`nats request --raw '$JS.API.STREAM.INFO.…'`, capped at `${NOVAFABRIC_EPILOG_FLUSH_TIMEOUT:-50}` s of wall clock) and writes the answer to `$SLURM_JOB_ID.epilog.log`. It then drains the spool with `novafabric-spool-forwarder --drain-until-empty`, which runs as the job's user (`--run-as`; experimental; skipped and logged when the binary is not installed; the spool is never deleted, and what was not forwarded stays in it), and stops the leaf process (SIGTERM, SIGKILL after 5 s) if the PID in `$SLURM_JOB_ID.hub.pid` still belongs to `novafabric-hpc-hub`. It opens nothing in the job's directory, and drains it only when it belongs to the job's user. No NovaFabric component creates that stream yet, so the usual answer is `stream not found`. **Always exits 0** to prevent Slurm from draining the node.
 
-**Lustre/NFS safety:** The spool uses `rename(2)` as its only atomic commit primitive. No `flock`, `mmap`, or `fcntl` calls are used — these are unsafe on shared network filesystems. On nodes without local NVMe, set `NOVAFABRIC_HPC_STORAGE=lustre` and `LUSTRE_SPOOL_PATH` to put the per-job spool on Lustre (`$LUSTRE_SPOOL_PATH/$SLURM_CLUSTER_NAME/$SLURMD_NODENAME/$SLURM_JOB_ID`). Using the spool as the NATS leaf store is **future design** (no leaf runs today).
+**Lustre/NFS safety:** Events are committed to the spool with `rename(2)` and `link(2)` only; writing one takes no `flock` or `fcntl` lock and uses no `mmap`, which are unsafe on shared network filesystems. The forwarder does take a `flock`, to keep a second one off the same spool; it warns and goes on where the filesystem has none, and [how far the lock reaches](collector-reference.md#novafabric-spool-forwarder) depends on the mount. On nodes without local NVMe, set `NOVAFABRIC_HPC_STORAGE=lustre` and `LUSTRE_SPOOL_PATH` to put the per-job spool on Lustre (`$LUSTRE_SPOOL_PATH/$SLURM_CLUSTER_NAME/$SLURMD_NODENAME/$SLURM_JOB_ID`). Using the spool as the NATS leaf store is **future design** (no leaf runs today).
 
 **Reference:** `deploy/hpc/README.md`, `deploy/hpc/ansible/`, ADR-0028, ADR-0043.
 

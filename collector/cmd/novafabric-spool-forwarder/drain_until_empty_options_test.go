@@ -17,6 +17,13 @@ func TestDrainUntilEmptyRefusesANonPositivePassLimit(t *testing.T) {
 	assert.Contains(t, out.String(), "--max-passes and --drain-timeout must be positive")
 }
 
+func TestDrainUntilEmptyRefusesANegativeByteLimit(t *testing.T) {
+	var out bytes.Buffer
+	args := []string{"--spool", t.TempDir(), "--drain-until-empty", "--max-drain-bytes", "-1"}
+	assert.Equal(t, exitUsage, run(args, &out))
+	assert.Contains(t, out.String(), "--max-drain-bytes not negative")
+}
+
 func TestDrainUntilEmptyRefusesANonPositiveTimeLimit(t *testing.T) {
 	var out bytes.Buffer
 	args := []string{"--spool", t.TempDir(), "--drain-until-empty", "--drain-timeout", "0s"}
