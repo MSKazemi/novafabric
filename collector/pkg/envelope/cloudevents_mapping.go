@@ -79,7 +79,7 @@ func ToCloudEvent(e *EventEnvelope) (cloudevents.Event, error) {
 		if !json.Valid(e.Payload) {
 			return cloudevents.Event{}, fmt.Errorf("envelope: payload is not valid JSON")
 		}
-		if err := ce.SetData("application/json", e.Payload); err != nil {
+		if err := ce.SetData("application/json", []byte(e.Payload)); err != nil {
 			return cloudevents.Event{}, fmt.Errorf("envelope: set CloudEvent data: %w", err)
 		}
 	}
