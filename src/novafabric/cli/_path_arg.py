@@ -111,16 +111,32 @@ def require_directory(path: Path | None, option: str, *, must_exist: bool = Fals
     raise typer.Exit(code=2)
 
 
-def output_file_problem(path: Path) -> str | None:
+def output_directory_problem(path: Path) -> str | None:
+    """Why *path* cannot be, or become, a directory that is written to, or None."""
+    try:
+        path.stat()
+    except FileNotFoundError:
+        if path.is_symlink():
+            return "it is a link to nothing"
+        # path.parent of "." is "." again, but "." exists.
+        return output_directory_problem(path.parent)
+    except OSError as exc:
+        return exc.strerror or type(exc).__name__
+    if not path.is_dir():
+        return f"not a directory: {path}"
+    return None if os.access(path, os.W_OK | os.X_OK) else f"Permission denied: {path}"
+
+
+def output_file_problem(path: Path, *, creates_parents: bool = False) -> str | None:
     """Why the file *path* cannot be created or written, or None. Writes nothing."""
     try:
         path.stat()
     except FileNotFoundError:
         # A dangling link is written through, so its target's directory is what counts.
         parent = Path(os.path.realpath(path)).parent
-        if not parent.is_dir():
+        if not creates_parents and not parent.is_dir():
             return f"its directory does not exist: {parent}"
-        return None if os.access(parent, os.W_OK | os.X_OK) else "Permission denied"
+        return output_directory_problem(parent)
     except OSError as exc:
         return exc.strerror or type(exc).__name__
     if path.is_dir():
@@ -129,9 +145,13 @@ def output_file_problem(path: Path) -> str | None:
 
 
 def require_writable_file(
-    path: Path | None, option: str, *, source: Path | None = None
+    path: Path | None,
+    option: str,
+    *,
+    source: Path | None = None,
+    creates_parents: bool = False,
 ) -> None:
-    """Exit 2 when the *option* file cannot be written, or is *source* itself.
+    """Exit 2 when the *option* file cannot be written, or is *source*, the input.
 
     For an output written last: without this the command did all its work, then
     failed on the file that says what it did.
@@ -139,9 +159,17 @@ def require_writable_file(
     require_local_path(path, option)
     if path is None:
         return
-    problem = output_file_problem(path)
+    problem = output_file_problem(path, creates_parents=creates_parents)
     if problem is None and source is not None and path.exists() and path.samefile(source):
-        problem = "it is the source database"
+        problem = "it is the file being read"
     if problem is not None:
+        typer.echo(f"error: {option} cannot be written: {path} ({problem}).", err=True)
+        raise typer.Exit(code=2)
+
+
+def require_writable_directory(path: Path, option: str) -> None:
+    """Exit 2 when *path* is not a directory that can be written, or created."""
+    require_local_path(path, option)
+    if (problem := output_directory_problem(path)) is not None:
         typer.echo(f"error: {option} cannot be written: {path} ({problem}).", err=True)
         raise typer.Exit(code=2)

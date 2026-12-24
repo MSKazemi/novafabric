@@ -9391,7 +9391,8 @@ Further `run` options: `--target-kind asset|prompt|agent` (default `agent`) and 
 LABEL` (the deployment label the ref was resolved through) are recorded on the experiment;
 `--dataset-name` (default: the file stem) and `--dataset-version` (default: the first 12 hex of the
 content hash) label the pinned dataset; `--timeout SECONDS` bounds each item; `--out, -o PATH`
-also writes the finalized record to a file.
+also writes the finalized record to a file. The `--out` path and the experiment store are checked
+before the first item runs: one that cannot be written, or an `--out` that names the dataset, exits `2`.
 
 **Maskers (experimental, ADR-0135).** Each item capsule is masked by `.novafabric/masking.yaml`
 from the directory you run the command in, as `nova capture` there would mask it. An item with an
