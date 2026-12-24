@@ -8417,7 +8417,7 @@ self-signed signer and is meant for local development only. `nova serve`, `nova 
 | 1 | Proposer cert subject ∈ `policy.proposer_key_ids` | 3 |
 | 2 | Approver cert subject ∈ `policy.approver_key_ids` | 4 |
 | 3 | `proposal_digest` in Approval = SHA-256(JCS(Proposal envelope bytes)) | 5 |
-| 4 | `approver_subject ≠ proposer_subject` (no self-approval) | 6 |
+| 4 | `approver_subject ≠ proposer_subject`, and the two signing keys differ (no self-approval; one key with certificates under two names is one signer) | 6 |
 | 5 | Approval timestamp > Proposal timestamp (ordering) | 7 |
 
 Additional exit codes:
@@ -9926,6 +9926,8 @@ Steps performed in one DB transaction:
    earlier production version, so there can be several: the one that entered production last
    is the one rolled back.
 2. Find the most recent prior `production` version (auto, or use `--to`).
+   Without `--to`, a version an earlier rollback withdrew is skipped, so a second rollback goes
+   further back and does not restore the version you just withdrew. `--to` still restores it.
 3. Archive the current production version.
 4. Promote the prior version back to `production`.
 5. Write an audit log entry with a `rollback_reason` and a `gate` field.

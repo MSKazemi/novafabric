@@ -7352,9 +7352,12 @@ def create_app(
                 apayload_bytes, as_ = verify_promote_envelope(
                     bundle_store.get_approval(capsule_id, proposal_uuid), APPROVAL_PAYLOAD_TYPE
                 )
-                has_approval = True
-                approver_subject = as_
-                approval_timestamp = _json.loads(apayload_bytes).get("timestamp")
+                apred = _json.loads(apayload_bytes)
+                # A signed "rejected" is stored in the same place and is not an approval.
+                if apred.get("decision") == "approved":
+                    has_approval = True
+                    approver_subject = as_
+                    approval_timestamp = apred.get("timestamp")
             except (BundleNotFoundError, EnvelopeError, ValueError):
                 pass
 

@@ -2303,6 +2303,8 @@ nova rollback my-agent --to v1.8.0 --actor on-call-eng   # explicit target
 Steps performed in a single DB transaction:
 1. Find the current `production` version (error if none).
 2. Find the most recent prior `production` version (auto, or use `--to`).
+   Without `--to`, a version an earlier rollback withdrew is skipped, so a second rollback goes
+   further back and does not restore the version you just withdrew. `--to` still restores it.
 3. Archive the current production version.
 4. Promote the prior version back to `production`.
 5. Write an audit log entry with a `rollback_reason` and a `gate` field.
