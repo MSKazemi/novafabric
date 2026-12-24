@@ -13,6 +13,7 @@ even for "stream not found"; a server it cannot reach exits 1.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import signal
 import subprocess
@@ -77,6 +78,7 @@ def node(tmp_path: Path) -> dict[str, Path]:
     nats.chmod(0o755)
     spool = tmp_path / "spool"
     (spool / "4242").mkdir(parents=True)
+    spool.chmod(0o755)
     return {"bin": bin_dir, "spool": spool, "argv": tmp_path / "nats-argv.log"}
 
 
@@ -89,6 +91,7 @@ def _run(
     full_env = {
         "PATH": f"{node['bin']}:/usr/bin:/bin",
         "SLURM_JOB_ID": job,
+        "SLURM_JOB_UID": str(os.getuid()),
         "NOVAFABRIC_SPOOL_BASE": str(node["spool"]),
         "NATS_ARGV_LOG": str(node["argv"]),
         **env,
@@ -98,7 +101,7 @@ def _run(
 
 
 def _log(node: dict[str, Path], job: str = "4242") -> str:
-    return (node["spool"] / job / "epilog.log").read_text()
+    return (node["spool"] / f"{job}.epilog.log").read_text()
 
 
 def test_it_never_calls_the_flush_subcommand_the_nats_cli_does_not_have(
@@ -167,8 +170,9 @@ def test_a_missing_spool_directory_never_fails_the_node(
     shutil.rmtree(node["spool"] / "4242")
     result = _run(node, shell)
     assert result.returncode == 0
-    assert not node["argv"].exists()  # the failed redirection stops nats from starting
-    assert "epilog.log" not in result.stderr  # log() keeps its own failure quiet
+    assert not node["argv"].exists()  # the prolog made no spool: there is nothing to record
+    assert list(node["spool"].iterdir()) == []
+    assert result.stderr == ""
 
 
 def _sleeper(argv0: str) -> subprocess.Popen[bytes]:
@@ -194,7 +198,7 @@ def test_it_still_stops_the_leaf_process_from_the_pid_file(
 ) -> None:
     leaf = _sleeper("novafabric-hpc-hub")
     processes.append(leaf)
-    pid_file = node["spool"] / "4242" / "hpc-hub.pid"
+    pid_file = node["spool"] / "4242.hub.pid"
     pid_file.write_text(f"{leaf.pid}\n")
     started = time.monotonic()
     assert _run(node, shell).returncode == 0
@@ -210,54 +214,78 @@ def test_a_pid_that_is_no_longer_the_hub_is_not_signalled(
     # now belongs to some other process: root must not kill that process.
     other = _sleeper("sleep")
     processes.append(other)
-    pid_file = node["spool"] / "4242" / "hpc-hub.pid"
+    pid_file = node["spool"] / "4242.hub.pid"
     pid_file.write_text(str(other.pid))
     assert _run(node, shell).returncode == 0
     assert other.poll() is None
     assert not pid_file.exists()
-    assert f"pid {other.pid} in hpc-hub.pid is not novafabric-hpc-hub" in _log(node)
+    assert f"pid {other.pid} in 4242.hub.pid is not novafabric-hpc-hub" in _log(node)
 
 
 def test_a_pid_file_that_is_not_a_plain_pid_is_dropped(
     node: dict[str, Path], shell: list[str],
 ) -> None:
-    pid_file = node["spool"] / "4242" / "hpc-hub.pid"
+    pid_file = node["spool"] / "4242.hub.pid"
     pid_file.write_text("1 2\n")
     assert _run(node, shell).returncode == 0
     assert not pid_file.exists()
 
 
 def test_a_symlinked_spool_directory_is_not_used(
+    node: dict[str, Path], shell: list[str], tmp_path: Path,
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    fwd_log = _forwarder(node)
+    shutil.rmtree(node["spool"] / "4242")
+    (node["spool"] / "4242").symlink_to(elsewhere)
+    assert _run(node, shell, FWD_ARGV_LOG=str(fwd_log)).returncode == 0
+    assert list(elsewhere.iterdir()) == []
+    assert not fwd_log.exists()
+    assert not node["argv"].exists()
+
+
+def test_a_base_that_others_can_write_to_is_not_used(
+    node: dict[str, Path], shell: list[str], processes: list[subprocess.Popen[bytes]],
+) -> None:
+    # Any user could have made the job's directory, or the PID file, there.
+    leaf = _sleeper("novafabric-hpc-hub")
+    processes.append(leaf)
+    (node["spool"] / "4242.hub.pid").write_text(str(leaf.pid))
+    node["spool"].chmod(0o1777)
+    fwd_log = _forwarder(node)
+    result = _run(node, shell, FWD_ARGV_LOG=str(fwd_log))
+    assert result.returncode == 0
+    assert "other users can write to it; the spool of job 4242 was not drained" in result.stderr
+    assert leaf.poll() is None
+    assert not fwd_log.exists()
+    assert not (node["spool"] / "4242.epilog.log").exists()
+
+
+def test_links_and_a_pid_file_in_the_jobs_directory_are_not_followed(
     node: dict[str, Path], shell: list[str], processes: list[subprocess.Popen[bytes]],
     tmp_path: Path,
 ) -> None:
-    # Another user created the job's spool first, as a link to a directory of
-    # theirs holding a PID file: the epilog neither signals nor writes there.
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    leaf = _sleeper("novafabric-hpc-hub")
-    processes.append(leaf)
-    (elsewhere / "hpc-hub.pid").write_text(str(leaf.pid))
-    shutil.rmtree(node["spool"] / "4242")
-    (node["spool"] / "4242").symlink_to(elsewhere)
-    result = _run(node, shell)
-    assert result.returncode == 0
-    assert "not a directory owned by this user" in result.stderr
-    assert leaf.poll() is None
-    assert (elsewhere / "hpc-hub.pid").exists()
-    assert not (elsewhere / "epilog.log").exists()
-    assert not node["argv"].exists()  # no request whose answer has nowhere to go
-
-
-def test_a_symlinked_log_file_is_not_written_through(
-    node: dict[str, Path], shell: list[str], tmp_path: Path,
-) -> None:
+    # The names an older epilog wrote, read and removed as root.
     victim = tmp_path / "victim"
     victim.write_text("untouched\n")
+    leaf = _sleeper("novafabric-hpc-hub")
+    processes.append(leaf)
     (node["spool"] / "4242" / "epilog.log").symlink_to(victim)
+    (node["spool"] / "4242" / "hpc-hub.pid").write_text(str(leaf.pid))
     assert _run(node, shell).returncode == 0
     assert victim.read_text() == "untouched\n"
-    assert not node["argv"].exists()
+    assert leaf.poll() is None
+    assert (node["spool"] / "4242" / "hpc-hub.pid").exists()
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="for a slurmd that does not run as root")
+def test_the_spool_of_another_user_is_kept(node: dict[str, Path], shell: list[str]) -> None:
+    fwd_log = _forwarder(node)
+    result = _run(node, shell, FWD_ARGV_LOG=str(fwd_log), SLURM_JOB_UID=str(os.getuid() + 1))
+    assert result.returncode == 0
+    assert "not to the job's user" in _log(node)
+    assert not fwd_log.exists()
 
 
 FAKE_FORWARDER = r"""#!/bin/sh

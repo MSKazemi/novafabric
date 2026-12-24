@@ -6,4 +6,4 @@ section: Fixed
   and exited `1`, so it never sent and deleted the events that filled the disk. It now also locks the spool
   directory, which needs no space, and at start it deletes the acknowledged segments an earlier forwarder left.
 - **The Slurm epilog names events left uncommitted by a killed writer (experimental).** A forwarder up to v0.123.0
-  exits `0` with a `*.jsonl.staged` or `*.jsonl.tmp` file in the spool; `epilog.log` now says that the file is there.
+  exits `0` with a `*.jsonl.staged` or `*.jsonl.tmp` file in the spool; the epilog's log now says that the file is there.

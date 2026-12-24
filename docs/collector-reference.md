@@ -135,9 +135,10 @@ Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
 | `--drain-until-empty` | off | — | Job-end mode (experimental): run drain passes until the spool is empty, then exit `0`. It stops early at `--max-passes` or `--drain-timeout`, keeps the events it did not forward and exits `3`. It also exits `3` when the spool holds `*.unreadable` segments, or a complete event its writer was killed before committing (a `*.jsonl.staged` file; a drain started 5 minutes after it was written sends it). It never deletes the spool, and it does not stay resident |
 | `--max-passes N` | `100` | — | Job-end mode only: most drain passes. Must be positive |
 | `--drain-timeout D` | `60s` | — | Job-end mode only: wall-clock limit for the whole drain (Go duration: `45s`). Checked between passes, so a pass already running finishes first; if something kills it instead, what it committed is kept. Must be positive |
+| `--run-as UID:GID[,GID...]` | off | — | Linux only, and only when root starts the forwarder (experimental): become this user, with these groups (the primary one first; `id -G` prints them), for good, before the spool is touched. For a spool that belongs to another user. The user's other processes cannot read the NATS password from the forwarder. The user must be able to read the `--nats-ca` file. User `0` is refused |
 
-The job-end mode is what the Slurm epilog runs before it stops the leaf (see
-[`deploy/hpc/epilog.sh`](../deploy/hpc/epilog.sh)); the epilog bounds it again with `timeout` and
+The job-end mode is what the Slurm epilog runs before it stops the leaf, as the job's user (see
+[`deploy/hpc/README.md`](../deploy/hpc/README.md)); the epilog bounds it again with `timeout` and
 never fails the node over it.
 
 A zero or negative `--interval` or `--max-events` is a usage error: it is refused right after
@@ -229,8 +230,8 @@ never calls that code, so the variable has no effect on it. The same is true of
 | Code | Meaning |
 |---|---|
 | `0` | Stopped cleanly on SIGINT/SIGTERM; also `-h` / `--help` |
-| `1` | The spool could not be opened, NATS was unreachable, the stream could not be created or was refused (`--create-stream`), a spool read failed, or an event was not acknowledged |
-| `2` | Usage error: no spool directory (neither `--spool` nor `NOVAFABRIC_SPOOL_DIR`), a zero or negative `--interval` or `--max-events`, a server URL that is not `tls://`, a credential in `--nats`, or an unknown flag |
+| `1` | The spool could not be opened, NATS was unreachable, the stream could not be created or was refused (`--create-stream`), a spool read failed, an event was not acknowledged, or the forwarder could not become the user of `--run-as` (the spool is then unchanged) |
+| `2` | Usage error: no spool directory (neither `--spool` nor `NOVAFABRIC_SPOOL_DIR`), a zero or negative `--interval` or `--max-events`, a server URL that is not `tls://`, a credential in `--nats`, a malformed `--run-as`, or an unknown flag |
 | `3` | Job-end mode only (`--drain-until-empty`): events are left unsent, because a pass or time limit stopped the drain, or the spool holds `*.unreadable` segments or a complete event its writer never committed (`*.jsonl.staged`). They stay in the spool |
 | `4` | Another forwarder is draining the spool directory. Nothing was sent, and the spool is unchanged |
 

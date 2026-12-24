@@ -22,6 +22,7 @@ def _run(script: str, tmp_path: Path, env_file: Path) -> subprocess.CompletedPro
         "PATH": "/usr/bin:/bin",
         "HOME": os.fspath(tmp_path),
         "SLURM_JOB_ID": "4242",
+        "SLURM_JOB_UID": str(os.getuid()),
         "NOVAFABRIC_ENV_FILE": os.fspath(env_file),
     }
     return subprocess.run(
@@ -42,19 +43,20 @@ def test_prolog_uses_the_settings_in_the_env_file(tmp_path: Path) -> None:
     )
     result = _run("prolog.sh", tmp_path, env_file)
     assert result.returncode == 0, result.stderr
-    conf = (tmp_path / "spool" / "4242" / "novafabric-job.conf").read_text(encoding="utf-8")
+    conf = (tmp_path / "spool" / "4242.conf").read_text(encoding="utf-8")
     assert "cluster_id=cluster-a" in conf
 
 
 def test_epilog_uses_the_settings_in_the_env_file(tmp_path: Path) -> None:
     spool = tmp_path / "spool" / "4242"
     spool.mkdir(parents=True)
+    spool.parent.chmod(0o755)
     env_file = tmp_path / "env"
     env_file.write_text(f"NOVAFABRIC_SPOOL_BASE='{tmp_path}/spool'\n", encoding="utf-8")
     result = _run("epilog.sh", tmp_path, env_file)
     assert result.returncode == 0, result.stderr
-    # With no nats CLI or forwarder on PATH the epilog logs that into the spool.
-    assert (spool / "epilog.log").is_file()
+    # With no nats CLI or forwarder on PATH the epilog logs that next to the spool.
+    assert (tmp_path / "spool" / "4242.epilog.log").is_file()
 
 
 @pytest.mark.parametrize("script", ["prolog.sh", "epilog.sh"])

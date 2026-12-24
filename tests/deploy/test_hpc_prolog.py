@@ -12,8 +12,6 @@ import subprocess
 import time
 from pathlib import Path
 
-import pytest
-
 PROLOG = Path(__file__).resolve().parents[2] / "deploy" / "hpc" / "prolog.sh"
 
 
@@ -26,6 +24,7 @@ def _run(
         **extra,
         "HOME": os.fspath(spool_base.parent),
         "SLURM_JOB_ID": "4242",
+        "SLURM_JOB_UID": str(os.getuid()),
         "NOVAFABRIC_SPOOL_BASE": os.fspath(spool_base),
     }
     return subprocess.run(
@@ -41,8 +40,12 @@ def _run(
 def test_writes_the_job_config(tmp_path: Path) -> None:
     result = _run(tmp_path / "spool")
     assert result.returncode == 0, result.stderr
-    conf = (tmp_path / "spool" / "4242" / "novafabric-job.conf").read_text(encoding="utf-8")
+    conf = (tmp_path / "spool" / "4242.conf").read_text(encoding="utf-8")
     assert "job_id=4242" in conf
+    assert f"spool_dir={tmp_path}/spool/4242\n" in conf
+    # The job's own directory starts empty, and is closed to every other user.
+    assert list((tmp_path / "spool" / "4242").iterdir()) == []
+    assert (tmp_path / "spool" / "4242").stat().st_mode & 0o777 == 0o700
 
 
 def test_unusable_spool_does_not_drain_the_node(tmp_path: Path) -> None:
@@ -94,33 +97,51 @@ def test_the_hub_is_started_with_flags_it_defines(tmp_path: Path) -> None:
     used = {a[2:].split("=", 1)[0] for a in argv if a.startswith("--")}
     assert used <= defined, used - defined
     assert argv[argv.index("--cluster-id") + 1] == "local"
-    assert (tmp_path / "spool" / "4242" / "hpc-hub.pid").read_text().strip().isdigit()
+    assert "--spool" not in used  # it runs as root and has no business in the job's directory
+    assert (tmp_path / "spool" / "4242.hub.pid").read_text().strip().isdigit()
 
 
-def test_a_linked_spool_directory_is_not_used(tmp_path: Path) -> None:
+def test_a_link_in_the_place_of_the_jobs_directory_is_moved_aside(tmp_path: Path) -> None:
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    (tmp_path / "spool").mkdir()
-    (tmp_path / "spool" / "4242").symlink_to(elsewhere)
-    bin_dir, argv_log = _fake_hub(tmp_path)
-    result = _run(tmp_path / "spool", bin_dir=bin_dir, HUB_ARGV_LOG=os.fspath(argv_log))
+    base = tmp_path / "spool"
+    base.mkdir()
+    base.chmod(0o755)
+    (base / "4242").symlink_to(elsewhere)
+    result = _run(base)
     assert result.returncode == 0, result.stderr
-    assert "not a directory owned by this user" in result.stderr
+    assert "was not this job's; kept as" in result.stderr
     assert list(elsewhere.iterdir()) == []
+    assert (base / "4242").is_dir()
+    assert not (base / "4242").is_symlink()
+
+
+def test_a_base_that_others_can_write_to_is_not_used(tmp_path: Path) -> None:
+    base = tmp_path / "spool"
+    base.mkdir()
+    base.chmod(0o1777)
+    bin_dir, argv_log = _fake_hub(tmp_path)
+    result = _run(base, bin_dir=bin_dir, HUB_ARGV_LOG=os.fspath(argv_log))
+    assert result.returncode == 0, result.stderr
+    assert "other users can write to it" in result.stderr
+    assert "without a NovaFabric spool" in result.stderr
+    assert list(base.iterdir()) == []
     assert not _wait_for(argv_log, 0.5)
 
 
-@pytest.mark.parametrize("name", ["novafabric-job.conf", "hpc-hub.log", "hpc-hub.pid"])
-def test_a_linked_spool_file_is_not_written_through(tmp_path: Path, name: str) -> None:
+def test_files_in_the_jobs_directory_are_not_touched(tmp_path: Path) -> None:
+    """A requeued job finds its directory again; the names an older prolog used are the job's."""
     other = tmp_path / "other"
     other.write_text("untouched\n", encoding="utf-8")
     spool = tmp_path / "spool" / "4242"
     spool.mkdir(parents=True)
-    (spool / name).symlink_to(other)
+    spool.parent.chmod(0o755)
+    names = ["novafabric-job.conf", "hpc-hub.log", "hpc-hub.pid"]
+    for name in names:
+        (spool / name).symlink_to(other)
     bin_dir, argv_log = _fake_hub(tmp_path)
-    result = _run(tmp_path / "spool", bin_dir=bin_dir, HUB_ARGV_LOG=os.fspath(argv_log))
+    result = _run(spool.parent, bin_dir=bin_dir, HUB_ARGV_LOG=os.fspath(argv_log))
     assert result.returncode == 0, result.stderr
+    assert _wait_for(argv_log)
     assert other.read_text(encoding="utf-8") == "untouched\n"
-    assert name in result.stderr
-    # Without a usable log or PID file the hub is not started: nothing would stop it.
-    assert _wait_for(argv_log, 0.5) == (name == "novafabric-job.conf")
+    assert sorted(p.name for p in spool.iterdir()) == sorted(names)

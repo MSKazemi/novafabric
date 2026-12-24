@@ -65,6 +65,7 @@ Usage:
                              [--nats-ca FILE] [--hub-domain D] [--create-stream]
                              [--interval D] [--max-events N]
                              [--drain-until-empty [--max-passes N] [--drain-timeout D]]
+                             [--run-as UID:GID[,GID...]]
 
 Each pass reads up to --max-events committed events, publishes each one to
 <subject-prefix>.<run_id> and waits for --stream to acknowledge it. About once a second
@@ -77,7 +78,9 @@ exits 4. Where the filesystem has no flock it warns and runs unlocked.
 
 The server must be a tls:// URL, verified against --nats-ca or else the system's CA
 certificates. Put a password in NOVA_NATS_URL: every user of the node can read a
-command line, so --nats refuses one.
+command line, so --nats refuses one. To drain a spool that belongs to another user, root
+starts the forwarder with --run-as: it then handles the files as that user, who cannot read
+the password. That user must be able to read the --nats-ca file.
 
 By default the stream is the hub's: the forwarder creates nothing, and accepts an
 acknowledgement only from --stream in the JetStream domain --hub-domain. For a single
@@ -148,6 +151,7 @@ type options struct {
 	createStream bool
 	hubDomain    string
 	natsCA       string
+	runAs        string
 }
 
 // defineFlags registers every flag on fs and returns where their values land
@@ -186,6 +190,9 @@ func defineFlags(fs *flag.FlagSet) *options {
 	fs.StringVar(&o.natsCA, "nats-ca", os.Getenv("NOVAFABRIC_SPOOL_NATS_CA"),
 		"PEM file the server's certificate is verified against, instead of the system's CA "+
 			"certificates (env NOVAFABRIC_SPOOL_NATS_CA)")
+	fs.StringVar(&o.runAs, "run-as", "",
+		"Started by root: become this user, as UID:GID[,GID...], before the spool is touched. The user's other "+
+			"processes cannot read the NATS password from the forwarder (Linux only)")
 	return o
 }
 
@@ -268,6 +275,27 @@ func run(args []string, stderr io.Writer) int {
 	if err := checkServer(opts, fs); err != nil {
 		slog.Error("invalid options", "error", err)
 		return exitUsage
+	}
+
+	if opts.runAs != "" {
+		id, err := parseRunAs(opts.runAs)
+		if err != nil {
+			slog.Error("invalid options", "error", err)
+			return exitUsage
+		}
+		if err := become(id); err != nil {
+			slog.Error("not started; the spool is unchanged", "error", err)
+			return exitFailure
+		}
+		// The failed connection would not say this: its error text is withheld.
+		if opts.natsCA != "" {
+			ca, err := os.Open(opts.natsCA)
+			if err != nil {
+				slog.Error("not started; the user of --run-as cannot read --nats-ca", "error", err)
+				return exitFailure
+			}
+			_ = ca.Close()
+		}
 	}
 
 	unlock, err := lockSpool(opts.spoolDir)

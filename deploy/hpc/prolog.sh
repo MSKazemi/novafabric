@@ -2,6 +2,16 @@
 # NovaFabric Slurm Prolog — initializes per-job evidence spool and NATS leaf node.
 # Install: set Prolog=/path/to/prolog.sh and PrologFlags=Alloc in slurm.conf
 #
+# Layout, for job 4242 of user alice:
+#   <base>/                 root, not writable by anybody else (0711 when created here)
+#   <base>/4242/            alice, 0700: the job writes its events here
+#   <base>/4242.conf        root: the job's settings
+#   <base>/4242.hub.log     root: output of the leaf process
+#   <base>/4242.hub.pid     root: its PID
+#   <base>/4242.epilog.log  root: written by epilog.sh
+# Slurm runs this script as root, so it never opens, writes or removes anything inside
+# the job's directory: its user can put a link or a FIFO there.
+#
 # Environment variables (all optional, with defaults):
 #   NOVAFABRIC_SPOOL_BASE       Base directory for per-job spools (default: /tmp/novafabric)
 #   NOVAFABRIC_HPC_STORAGE      Set to "lustre" to use Lustre-based spool path
@@ -28,50 +38,112 @@ if [ -f "${ENV_FILE}" ] && [ -r "${ENV_FILE}" ]; then
     fi
 fi
 
-NOVAFABRIC_SPOOL_BASE="${NOVAFABRIC_SPOOL_BASE:-/tmp/novafabric}"
 NOVAFABRIC_HUB_ADDRESS="${NOVAFABRIC_HUB_ADDRESS:-localhost:7422}"
 NOVAFABRIC_CLUSTER_ID="${NOVAFABRIC_CLUSTER_ID:-local}"
 NOVAFABRIC_ENV="${NOVAFABRIC_ENV:-hpc}"
 
-# Determine spool directory
+# --- same in prolog.sh and epilog.sh ---
+SELF=$(id -u)
 if [ "${NOVAFABRIC_HPC_STORAGE}" = "lustre" ] && [ -n "${LUSTRE_SPOOL_PATH}" ]; then
-    SPOOL_DIR="${LUSTRE_SPOOL_PATH}/${SLURM_CLUSTER_NAME:-cluster}/${SLURMD_NODENAME:-node}/${SLURM_JOB_ID}"
+    BASE="${LUSTRE_SPOOL_PATH%/}/${SLURM_CLUSTER_NAME:-cluster}/${SLURMD_NODENAME:-node}"
 else
-    SPOOL_DIR="${NOVAFABRIC_SPOOL_BASE}/${SLURM_JOB_ID}"
+    BASE="${NOVAFABRIC_SPOOL_BASE:-/tmp/novafabric}"
+    BASE="${BASE%/}"
 fi
 
-if ! mkdir -p "${SPOOL_DIR}"; then
-    echo "[prolog] cannot create ${SPOOL_DIR}; job ${SLURM_JOB_ID} runs without a NovaFabric spool" >&2
-    exit 0
-fi
-
-# As in epilog.sh: Slurm runs the prolog as root and the spool sits under a shared
-# base (/tmp by default), so the spool is used only when it is a real directory
-# owned by the prolog's own user, and so are the files written into it.
-SPOOL_OK=""
-if [ -d "${SPOOL_DIR}" ] && [ ! -L "${SPOOL_DIR}" ] && [ -O "${SPOOL_DIR}" ]; then
-    SPOOL_OK=1
-fi
-if [ -z "${SPOOL_OK}" ]; then
-    echo "[prolog] ${SPOOL_DIR} is not a directory owned by this user; not using it" >&2
-    exit 0
-fi
-
-# True when $1 is absent, or a file of this user that is not a symbolic link
-usable() {
-    if [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -O "$1" ]; }; then
-        return 0
-    fi
-    echo "[prolog] $1 is not a file owned by this user; not writing it" >&2
-    return 1
+# True when $1 is a plain number, as a job id and a user id are.
+is_number() {
+    case "$1" in ''|*[!0-9]*) return 1 ;; esac
 }
-CONF_FILE="${SPOOL_DIR}/novafabric-job.conf"
-LOG_FILE="${SPOOL_DIR}/hpc-hub.log"
-PID_FILE="${SPOOL_DIR}/hpc-hub.pid"
 
-# Write per-job configuration file
-if usable "${CONF_FILE}"; then
-    cat > "${CONF_FILE}" <<CONF
+# Go to the spool base and stay there, or say why not in WHY. Only this script's user (root)
+# may be able to create, rename or replace anything in it, or in the path that leads to it:
+# otherwise a user could put another directory, or a link, in the place of a job's spool.
+enter_base() {
+    cd "${BASE}" 2>/dev/null || { WHY="it cannot be opened"; return 1; }
+    if [ "$(pwd -P)" != "${BASE}" ]; then
+        WHY="it is not an absolute path free of symbolic links (it is $(pwd -P))"
+        return 1
+    fi
+    at="${BASE}"
+    entry=.
+    while :; do
+        meta=$(stat -c '%u %a' "${entry}" 2>/dev/null) || { WHY="${at} cannot be checked"; return 1; }
+        case "${meta%% *}" in
+            0|"${SELF}") ;;
+            *) WHY="${at} belongs to user ${meta%% *}"; return 1 ;;
+        esac
+        case "${meta#* }" in
+            *[2367]?|*[2367])
+                # In a sticky directory such as /tmp others cannot rename our entry. In the
+                # base itself they could still create a job's directory before we do.
+                case "${entry}:${meta#* }" in
+                    .:*) WHY="other users can write to it"; return 1 ;;
+                    *:[1357]???) ;;
+                    *) WHY="other users can write to ${at}"; return 1 ;;
+                esac ;;
+        esac
+        [ "${at}" != / ] || return 0
+        at="${at%/*}"
+        at="${at:-/}"
+        entry="${at}"
+    done
+}
+# --- end of the common part ---
+
+JOB_UID="${SLURM_JOB_UID}"
+SPOOL_DIR="${BASE}/${SLURM_JOB_ID}"
+
+no_spool() {
+    echo "[prolog] no spool at ${SPOOL_DIR}: $1; job ${SLURM_JOB_ID} runs without a NovaFabric spool" >&2
+    exit 0
+}
+
+is_number "${SLURM_JOB_ID}" || no_spool "SLURM_JOB_ID is not a number"
+is_number "${JOB_UID}" || no_spool "SLURM_JOB_UID is not a number"
+
+umask 022
+if [ ! -d "${BASE}" ]; then
+    # Users pass through the base to their own directory; they cannot list it. Not `mkdir -p`
+    # for the last step: it would take over what a user has just put there.
+    mkdir -p "${BASE%/*}/"
+    mkdir -m 0711 "${BASE}" || [ -d "${BASE}" ] || no_spool "cannot create ${BASE}"
+fi
+enter_base || no_spool "${BASE} is not used: ${WHY}"
+umask 077
+
+# From here on every path is relative to the base, in which only root can change an entry.
+JOB="./${SLURM_JOB_ID}"
+
+# True when the job's directory is there and belongs to the job's user: the job was
+# requeued, or the base is shared and another of its nodes made the directory.
+ours() {
+    [ ! -L "${JOB}" ] && [ -d "${JOB}" ] && [ "$(stat -c %u "${JOB}")" = "${JOB_UID}" ]
+}
+
+if ! ours; then
+    # What an earlier prolog made for root, or what another job with this id left, may hold
+    # unsent events: it is moved aside. An empty one of root's is a directory that another
+    # node's prolog is just giving to the user. (`ours` again, because it may have by now.)
+    if [ -e "${JOB}" ] || [ -L "${JOB}" ]; then
+        if [ ! -L "${JOB}" ] && [ "$(stat -c %u "${JOB}")" = "${SELF}" ] && [ -z "$(ls -A "${JOB}")" ]; then
+            chmod 0700 "${JOB}"
+        elif ! ours; then
+            KEPT="${JOB}.kept.$(date +%s).$$"
+            mv "${JOB}" "${KEPT}" || no_spool "cannot move aside what is there"
+            echo "[prolog] ${SPOOL_DIR} was not this job's; kept as ${BASE}/${KEPT#./}" >&2
+        fi
+    fi
+    [ -d "${JOB}" ] || mkdir -m 0700 "${JOB}" 2>/dev/null
+    chown -h "${JOB_UID}" "${JOB}" 2>/dev/null
+    if ! ours; then
+        rmdir "${JOB}" 2>/dev/null
+        no_spool "cannot create it for user ${JOB_UID}"
+    fi
+fi
+
+# Write per-job configuration file (no secrets; the job may read it)
+(umask 022 && cat > "${JOB}.conf") <<CONF
 job_id=${SLURM_JOB_ID}
 cluster_id=${NOVAFABRIC_CLUSTER_ID}
 node_id=${SLURMD_NODENAME:-unknown}
@@ -79,23 +151,17 @@ hub_address=${NOVAFABRIC_HUB_ADDRESS}
 spool_dir=${SPOOL_DIR}
 env=${NOVAFABRIC_ENV}
 CONF
-fi
-
-# Export spool path for child processes
-export NOVAFABRIC_JOB_SPOOL="${SPOOL_DIR}"
 
 # Start novafabric-hpc-hub leaf node if the binary is available. The epilog finds it
-# by the PID file, so without a usable log and PID file it is not started.
-if command -v novafabric-hpc-hub > /dev/null 2>&1 \
-    && usable "${LOG_FILE}" && usable "${PID_FILE}"; then
+# by the PID file. It runs as root, so it is not told the job's directory.
+if command -v novafabric-hpc-hub > /dev/null 2>&1; then
     novafabric-hpc-hub \
         --job-id "${SLURM_JOB_ID}" \
-        --spool "${SPOOL_DIR}" \
         --hub "${NOVAFABRIC_HUB_ADDRESS}" \
         --cluster-id "${NOVAFABRIC_CLUSTER_ID}" \
-        > "${LOG_FILE}" 2>&1 &
+        > "${JOB}.hub.log" 2>&1 &
     HUB_PID=$!
-    echo "${HUB_PID}" > "${PID_FILE}"
+    echo "${HUB_PID}" > "${JOB}.hub.pid"
 fi
 
 exit 0

@@ -6,10 +6,18 @@
 # The drain runs novafabric-spool-forwarder --drain-until-empty on the job's
 # spool before the leaf is stopped. It forwards what is there, stops at a pass or
 # wall-clock limit, and never deletes the spool: events it did not forward stay in
-# it, and epilog.log says so. If the hub is unreachable the drain fails and the spool
-# is kept whole. If the forwarder binary is not installed the drain is skipped and
-# logged. One forwarder drains a spool at a time: when the nodes of a job share one
-# (NOVAFABRIC_SPOOL_BASE on shared storage), the other nodes' drains stop at once.
+# it, and the log, <base>/<job id>.epilog.log, says so. If the hub is unreachable the drain
+# fails and the spool is kept whole. If the forwarder binary is not installed the drain is
+# skipped and logged. One forwarder drains a spool at a time: when the nodes of a job share
+# one (NOVAFABRIC_SPOOL_BASE on shared storage), the other nodes' drains stop at once.
+#
+# The spool belongs to the job's user (see prolog.sh for the layout), who can put a link, a
+# FIFO or a forged checkpoint there. So this script, which Slurm runs as root, opens, writes
+# and removes nothing inside the job's directory, and the forwarder becomes that user before
+# it touches the spool (--run-as). It has the node's NATS password from NOVA_NATS_URL, which
+# the user must not learn: with it they could read other jobs' events and forge
+# acknowledgements. Do not replace --run-as with setpriv, su or sudo in front of the
+# forwarder: the user could then read the password from its memory.
 #
 # The stream-info request is the other half. The nats CLI has no flush command (it once
 # called `nats stream flush`, which natscli rejects with "expected command but got
@@ -38,11 +46,14 @@
 #                                    what it sent.
 #   NOVAFABRIC_EPILOG_DRAIN_PASSES   Most drain passes (default: 100).
 #   NOVAFABRIC_SPOOL_FORWARDER       Forwarder binary (default: novafabric-spool-forwarder).
+#   NOVA_NATS_URL, NOVAFABRIC_SPOOL_NATS_CA, _STREAM, _SUBJECT, _HUB_DOMAIN and
+#   _CREATE_STREAM                   The forwarder's settings. The job's user must be able to
+#                                    read the certificate file (_NATS_CA).
 #
 # Exit codes: ALWAYS 0. A non-zero epilog exit causes Slurm to mark the node
 # as failed (slurmctld drain), which is never the right response to a missing or
 # slow evidence stream. The epilog can take up to NOVAFABRIC_EPILOG_FLUSH_TIMEOUT +
-# NOVAFABRIC_EPILOG_DRAIN_TIMEOUT + 15 s (105 s with the defaults), so keep that sum
+# NOVAFABRIC_EPILOG_DRAIN_TIMEOUT + 25 s (115 s with the defaults), so keep that sum
 # below Slurm's EpilogTimeout (or PrologEpilogTimeout): an epilog that times out
 # drains the node too.
 
@@ -57,32 +68,78 @@ if [ -f "${ENV_FILE}" ] && [ -r "${ENV_FILE}" ]; then
 fi
 
 FLUSH_TIMEOUT="${NOVAFABRIC_EPILOG_FLUSH_TIMEOUT:-50}"
-NOVAFABRIC_SPOOL_BASE="${NOVAFABRIC_SPOOL_BASE:-/tmp/novafabric}"
-NOVAFABRIC_CLUSTER_ID="${NOVAFABRIC_CLUSTER_ID:-local}"
 
-# Determine spool directory (must match prolog.sh logic)
+# --- same in prolog.sh and epilog.sh ---
+SELF=$(id -u)
 if [ "${NOVAFABRIC_HPC_STORAGE}" = "lustre" ] && [ -n "${LUSTRE_SPOOL_PATH}" ]; then
-    SPOOL_DIR="${LUSTRE_SPOOL_PATH}/${SLURM_CLUSTER_NAME:-cluster}/${SLURMD_NODENAME:-node}/${SLURM_JOB_ID}"
+    BASE="${LUSTRE_SPOOL_PATH%/}/${SLURM_CLUSTER_NAME:-cluster}/${SLURMD_NODENAME:-node}"
 else
-    SPOOL_DIR="${NOVAFABRIC_SPOOL_BASE}/${SLURM_JOB_ID}"
+    BASE="${NOVAFABRIC_SPOOL_BASE:-/tmp/novafabric}"
+    BASE="${BASE%/}"
 fi
 
-# Slurm runs the epilog as root, and the spool sits under a shared base (/tmp by
-# default) where another user can create the job's directory first. So the spool
-# is used only when it is a real directory owned by the epilog's own user, as
-# the prolog creates it; otherwise root would append to whatever file a planted
-# epilog.log symlink names, and signal whatever PID a planted hpc-hub.pid holds.
-SPOOL_OK=""
-if [ -d "${SPOOL_DIR}" ] && [ ! -L "${SPOOL_DIR}" ] && [ -O "${SPOOL_DIR}" ]; then
-    SPOOL_OK=1
-elif [ -e "${SPOOL_DIR}" ] || [ -L "${SPOOL_DIR}" ]; then
-    echo "[epilog] ${SPOOL_DIR} is not a directory owned by this user; not using it" >&2
+# True when $1 is a plain number, as a job id and a user id are.
+is_number() {
+    case "$1" in ''|*[!0-9]*) return 1 ;; esac
+}
+
+# Go to the spool base and stay there, or say why not in WHY. Only this script's user (root)
+# may be able to create, rename or replace anything in it, or in the path that leads to it:
+# otherwise a user could put another directory, or a link, in the place of a job's spool.
+enter_base() {
+    cd "${BASE}" 2>/dev/null || { WHY="it cannot be opened"; return 1; }
+    if [ "$(pwd -P)" != "${BASE}" ]; then
+        WHY="it is not an absolute path free of symbolic links (it is $(pwd -P))"
+        return 1
+    fi
+    at="${BASE}"
+    entry=.
+    while :; do
+        meta=$(stat -c '%u %a' "${entry}" 2>/dev/null) || { WHY="${at} cannot be checked"; return 1; }
+        case "${meta%% *}" in
+            0|"${SELF}") ;;
+            *) WHY="${at} belongs to user ${meta%% *}"; return 1 ;;
+        esac
+        case "${meta#* }" in
+            *[2367]?|*[2367])
+                # In a sticky directory such as /tmp others cannot rename our entry. In the
+                # base itself they could still create a job's directory before we do.
+                case "${entry}:${meta#* }" in
+                    .:*) WHY="other users can write to it"; return 1 ;;
+                    *:[1357]???) ;;
+                    *) WHY="other users can write to ${at}"; return 1 ;;
+                esac ;;
+        esac
+        [ "${at}" != / ] || return 0
+        at="${at%/*}"
+        at="${at:-/}"
+        entry="${at}"
+    done
+}
+# --- end of the common part ---
+
+JOB_UID="${SLURM_JOB_UID}"
+SPOOL_DIR="${BASE}/${SLURM_JOB_ID}"
+umask 077
+
+if ! is_number "${SLURM_JOB_ID}" || ! is_number "${JOB_UID}"; then
+    echo "[epilog] SLURM_JOB_ID or SLURM_JOB_UID is not a number; nothing done" >&2
+    exit 0
 fi
-LOG_FILE="${SPOOL_DIR}/epilog.log"
-LOG_OK=""
-if [ -n "${SPOOL_OK}" ] && [ ! -L "${LOG_FILE}" ] && { [ ! -e "${LOG_FILE}" ] || [ -O "${LOG_FILE}" ]; }; then
-    LOG_OK=1
+[ -d "${BASE}" ] || exit 0  # the prolog made no spool on this node
+if ! enter_base; then
+    echo "[epilog] ${BASE} is not used: ${WHY}; the spool of job ${SLURM_JOB_ID} was not drained" >&2
+    exit 0
 fi
+
+# From here on every path is relative to the base, in which only root can change an entry.
+JOB="./${SLURM_JOB_ID}"
+LOG_FILE="${JOB}.epilog.log"
+OWNER=""
+if [ -d "${JOB}" ] && [ ! -L "${JOB}" ]; then
+    OWNER=$(stat -c %u "${JOB}")
+fi
+LOG_OK="${OWNER}"
 
 log() {
     [ -n "${LOG_OK}" ] || return 0
@@ -139,24 +196,40 @@ case "${DRAIN_TIMEOUT}" in
         DRAIN_TIMEOUT=40
         ;;
 esac
-if [ -z "${SPOOL_OK}" ] || [ -z "${LOG_OK}" ]; then
-    :  # no usable spool, or no log to write to: the redirect below would never run
-elif ! command -v "${FORWARDER}" > /dev/null 2>&1; then
+FWD=$(command -v "${FORWARDER}" 2>/dev/null)
+
+CAP=""
+if command -v timeout > /dev/null 2>&1; then
+    CAP="timeout -k 5 $((DRAIN_TIMEOUT + 10))"
+fi
+AS_USER=""
+if [ "${JOB_UID}" != "${SELF}" ]; then
+    # A user who has been removed since the job started has no groups to look up.
+    IDS=$(${CAP:+timeout -k 1 1} id -G "${JOB_UID}" 2>/dev/null | tr ' ' ',')
+    AS_USER="--run-as ${JOB_UID}:${IDS:-65534}"
+fi
+
+if [ -z "${OWNER}" ]; then
+    :  # no spool
+elif [ "${OWNER}" != "${JOB_UID}" ]; then
+    log "spool ${SPOOL_DIR} belongs to user ${OWNER}, not to the job's user ${JOB_UID}; not drained, kept"
+elif [ -z "${FWD}" ]; then
     log "${FORWARDER} not found; the spool at ${SPOOL_DIR} was not drained (kept)"
+elif [ -n "${AS_USER}" ] && [ -z "${CAP}" ]; then
+    # The user can stop the forwarder; an epilog that then never ends drains the node.
+    log "timeout (coreutils) not found; the spool at ${SPOOL_DIR} was not drained (kept)"
 else
-    CAP=""
-    if command -v timeout > /dev/null 2>&1; then
-        CAP="timeout -k 5 $((DRAIN_TIMEOUT + 10))"
-    fi
-    # Its own stderr (slog) goes to epilog.log; the forwarder never deletes the spool.
-    { ${CAP} "${FORWARDER}" --spool "${SPOOL_DIR}" --drain-until-empty \
+    # Its own stderr (slog) goes to the log; the forwarder never deletes the spool.
+    { ${CAP} "${FWD}" --spool "${SPOOL_DIR}" ${AS_USER} --drain-until-empty \
         --max-passes "${DRAIN_PASSES}" --drain-timeout "${DRAIN_TIMEOUT}s" \
         >> "${LOG_FILE}" 2>&1; } 2>/dev/null
     rc=$?
     case "${rc}" in
         0) log "spool ${SPOOL_DIR} drained"
-           # A forwarder up to v0.123.0 exits 0 without a word about these.
-           ls "${SPOOL_DIR}" | grep -Eq '\.jsonl\.(staged|tmp)$' &&
+           # A forwarder up to v0.123.0 exits 0 without a word about these. (One that knows
+           # --run-as exits 3, and the user's directory is not for root to list.)
+           [ -z "${AS_USER}" ] && ls "${JOB}" |
+               grep -Eq '\.jsonl\.(staged|tmp)$' &&
                log "but it holds *.jsonl.staged or *.jsonl.tmp files, which can be unsent events; kept" ;;
         3) log "spool ${SPOOL_DIR} not empty after the drain limits; kept for a later drain (or it holds *.unreadable or *.jsonl.staged files)" ;;
         4) log "another forwarder is draining spool ${SPOOL_DIR}; not drained here, kept" ;;
@@ -166,8 +239,8 @@ else
 fi
 
 # Stop the hpc-hub leaf node using the PID file
-PID_FILE="${SPOOL_DIR}/hpc-hub.pid"
-if [ -n "${SPOOL_OK}" ] && [ -f "${PID_FILE}" ] && [ ! -L "${PID_FILE}" ] && [ -O "${PID_FILE}" ]; then
+PID_FILE="${JOB}.hub.pid"
+if [ -f "${PID_FILE}" ]; then
     HUB_PID=$(cat "${PID_FILE}" 2>/dev/null || true)
     case "${HUB_PID}" in
         ''|*[!0-9]*) HUB_PID="" ;;  # digits only: kill reads "-1" as every process
@@ -185,7 +258,7 @@ if [ -n "${SPOOL_OK}" ] && [ -f "${PID_FILE}" ] && [ ! -L "${PID_FILE}" ] && [ -
             kill -KILL "${HUB_PID}" 2>/dev/null || true
         fi
     elif [ -n "${HUB_PID}" ]; then
-        log "pid ${HUB_PID} in hpc-hub.pid is not novafabric-hpc-hub; not signalled"
+        log "pid ${HUB_PID} in ${PID_FILE#./} is not novafabric-hpc-hub; not signalled"
     fi
     rm -f "${PID_FILE}" || true
 fi

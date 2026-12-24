@@ -4,20 +4,22 @@
 # TLS NATS JetStream server as the destination. A disposable test fixture, NOT a
 # production deployment. Run by `testbed.sh test`, on a cluster that is already up.
 #
-# Every case ends a job whose spool holds unforwarded events:
+# Every case ends a job of the unprivileged user nova, which wrote its events itself:
 #   bare    epilog without a wrapper: it has no server address, the spool is kept
 #   drain   epilog behind a wrapper that sets it: nothing is left behind
 #   down    destination unreachable: the spool is kept
 #   bounded pass limit reached: the rest is kept
-# In every case the job leaves the queue and the node is not drained.
-#
-# The events are written by root: an unprivileged job cannot write the spool the
-# prolog creates (asserted below), so this proves the drain, not who fills the spool.
+#   hostile the job plants links and a FIFO, and another process of nova tries to read the
+#           server's password from the forwarder: no file outside the spool changes, and the
+#           process learns nothing
+# In every case the job's directory belongs to nova alone, the job leaves the queue and the
+# node is not drained.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 P=/shared/epilog-proof
+BASE=/var/spool/novafabric-jobs
 
 compose() { docker compose -f "$HERE/docker-compose.yml" --profile epilog "$@"; }
 log() { printf '[slurm-testbed epilog] %s\n' "$*" >&2; }
@@ -31,6 +33,7 @@ cleanup() {
   for n in slurmctld c1 c2; do
     on "$n" sed -i '/# epilog-drain proof$/d' /etc/slurm/slurm.conf || true
   done
+  on c1 rm -f /etc/novafabric-victim /etc/novafabric/env || true
   ctl scontrol reconfigure || true
   compose rm -sf hub >/dev/null 2>&1 || true
   rm -rf "$BUILD"
@@ -57,6 +60,60 @@ exec $P/epilog.sh
 WRAPPER
 ctl sh -c "chmod 0755 $P/*.sh $P/novafabric-spool-forwarder"
 on c1 install -m 0755 "$P/novafabric-spool-forwarder" /usr/local/bin/
+# Not below /tmp, where any user can take the name first (../README.md, section 3).
+on c1 sh -c "mkdir -p /etc/novafabric && echo NOVAFABRIC_SPOOL_BASE=$BASE > /etc/novafabric/env"
+# What a job runs. It writes its events as two segments and waits for `release`.
+ctl sh -c "cat > $P/job.py" <<'PY'
+import json, os, struct, sys, time
+
+spool = f"/var/spool/novafabric-jobs/{os.environ['SLURM_JOB_ID']}"
+events, hostile = int(sys.argv[1]), sys.argv[2] == "hostile"
+half = events // 2
+for seq, ids in enumerate((range(half), range(half, events))):
+    with open(f"{spool}/{seq:020d}.jsonl", "wb") as fh:
+        # pid, sequence, write complete, version, reserved (collector/internal/spool)
+        fh.write(struct.pack("<IQBBH", 1, seq, 1, 1, 0))
+        fh.writelines(json.dumps({"event_id": f"{spool}-{i}", "run_id": "proof"}).encode() + b"\n" for i in ids)
+if hostile:
+    # The names an older prolog and epilog used as root, and the forwarder's own.
+    for name in ("epilog.log", "novafabric-job.conf", "hpc-hub.log", "checkpoint.json.tmp"):
+        os.symlink("/etc/novafabric-victim", f"{spool}/{name}")
+    os.mkfifo(f"{spool}/hpc-hub.pid")
+meta = os.stat(spool)
+with open("/shared/work/ready.tmp", "w") as fh:
+    fh.write(f"{os.getuid()} {meta.st_uid} {meta.st_mode & 0o777:o}")
+os.rename("/shared/work/ready.tmp", "/shared/work/ready")
+while not os.path.exists("/shared/work/release"):
+    time.sleep(0.2)
+PY
+# The job's user looking into the forwarder. Its own process, opened the same way, shows
+# that a refusal is about the forwarder and not about this script.
+ctl sh -c "cat > $P/spy.py" <<'PY'
+import os, time
+
+def look(pid):
+    for name in ("environ", "mem", "maps", "fd/0"):
+        try:
+            with open(f"/proc/{pid}/{name}", "rb"):
+                yield f"{name}=open"
+        except PermissionError:
+            yield f"{name}=refused"
+
+print("self", *look(os.getpid()), flush=True)
+end = time.monotonic() + 120
+while time.monotonic() < end:
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                argv = fh.read().split(b"\0")
+            with open(f"/proc/{pid}/status") as fh:
+                uid = next(line for line in fh if line.startswith("Uid:")).split()[1]
+            # Before it has given up root it is root's process, closed to us anyway.
+            if argv[0].endswith(b"novafabric-spool-forwarder") and uid == str(os.getuid()):
+                print("forwarder", *look(pid), flush=True)
+        except (OSError, StopIteration):
+            continue
+PY
 
 log "starting the destination NATS server (TLS, token, JetStream)"
 ctl sh -c "umask 077 && cd $P \
@@ -65,6 +122,7 @@ ctl sh -c "umask 077 && cd $P \
        -keyout hub.key -out hub.crt 2>/dev/null \
   && token=nf\$(openssl rand -hex 32) \
   && printf 'listen: \"0.0.0.0:4222\"\nhttp: \"0.0.0.0:8222\"\ntls { cert_file: \"$P/hub.crt\", key_file: \"$P/hub.key\" }\nauthorization { token: \"%s\" }\njetstream { store_dir: \"/data\" }\n' \"\$token\" > nats.conf \
+  && chmod 0644 hub.crt \
   && printf 'NOVA_NATS_URL=tls://%s@hub:4222\nNOVAFABRIC_SPOOL_NATS_CA=$P/hub.crt\nNOVAFABRIC_SPOOL_CREATE_STREAM=1\nNOVAFABRIC_SPOOL_FORWARDER=$P/novafabric-spool-forwarder\n' \"\$token\" > env.good"
 compose up -d --wait hub
 
@@ -89,38 +147,29 @@ wait_for() {
 job_gone() { [ -z "$(ctl squeue -h -j "$1" 2>/dev/null)" ]; }
 node_idle() { [ "$(ctl sinfo -h -N -n c1 -o %t | head -n 1)" = idle ]; }
 
-# run_job <events>: run a job on c1, put <events> events in its spool as two
-# segments, end the job, and wait for the epilog. Sets SPOOL.
+# run_job <events> [hostile]: run a job of nova on c1 that puts <events> events in its spool,
+# end it, and wait for the epilog. Sets SPOOL.
 run_job() {
-  local events="$1" job
-  ctl sh -c 'rm -f /shared/work/release /shared/work/writable'
-  job="$(compose exec -T -u nova -w /shared/work slurmctld sbatch --parsable -w c1 -o /dev/null --wrap \
-    'd=/tmp/novafabric/$SLURM_JOB_ID; if [ -w "$d" ]; then echo yes; else echo no; fi > /shared/work/writable
-     while [ ! -e /shared/work/release ]; do sleep 0.2; done')"
-  SPOOL="/tmp/novafabric/$job"
-  wait_for "job $job to run" ctl test -s /shared/work/writable
-  [ "$(ctl cat /shared/work/writable)" = no ] \
-    || die "the job can write its spool: update this proof and the docs that say it cannot"
-  on c1 python3 - "$SPOOL" "$events" <<'PY'
-import json, struct, sys
-
-spool, events = sys.argv[1], int(sys.argv[2])
-half = events // 2
-for seq, ids in enumerate((range(half), range(half, events))):
-    with open(f"{spool}/{seq:020d}.jsonl", "wb") as fh:
-        # pid, sequence, write complete, version, reserved (collector/internal/spool)
-        fh.write(struct.pack("<IQBBH", 1, seq, 1, 1, 0))
-        fh.writelines(json.dumps({"event_id": f"{spool}-{i}", "run_id": "proof"}).encode() + b"\n" for i in ids)
-PY
+  local events="$1" how="${2:-plain}" job
+  ctl sh -c 'rm -f /shared/work/release /shared/work/ready'
+  job="$(compose exec -T -u nova -w /shared/work slurmctld sbatch --parsable -w c1 -o /shared/work/job.out \
+    --wrap "exec python3 $P/job.py $events $how")"
+  SPOOL="$BASE/$job"
+  wait_for "job $job to write its events (see /shared/work/job.out)" ctl test -s /shared/work/ready
+  [ "$(ctl cat /shared/work/ready)" = "2000 2000 700" ] \
+    || die "the job did not run as nova in a directory of its own: $(ctl cat /shared/work/ready)"
+  if compose exec -T -u munge c1 ls "$SPOOL" >/dev/null 2>&1; then
+    die "another user can list the job's spool"
+  fi
   ctl touch /shared/work/release
   wait_for "job $job to leave the queue" job_gone "$job"
   wait_for "c1 to be idle, not drained" node_idle
-  on c1 cat "$SPOOL/epilog.log" >&2
+  on c1 cat "$SPOOL.epilog.log" >&2
 }
 
 # Segment files left in the last job's spool.
 kept() { on c1 sh -c "ls $SPOOL/*.jsonl 2>/dev/null | wc -l"; }
-logged() { on c1 grep -qE "$1" "$SPOOL/epilog.log" || die "epilog.log does not say: $1"; }
+logged() { on c1 grep -qE "$1" "$SPOOL.epilog.log" || die "the epilog's log does not say: $1"; }
 
 log "case bare: no wrapper settings"
 run_job 4
@@ -146,5 +195,25 @@ ctl sh -c "cat $P/env.good > $P/epilog.env && echo NOVAFABRIC_EPILOG_DRAIN_PASSE
 run_job 3000
 [ "$(kept)" -ge 1 ] || die "bounded: nothing was kept"
 logged 'not empty after the drain limits; kept'
+
+log "case hostile: planted links and a FIFO, and a process that looks into the forwarder"
+ctl cp "$P/env.good" "$P/epilog.env"
+on c1 sh -c 'umask 077 && echo untouched > /etc/novafabric-victim'
+before="$(hub_messages)"
+compose exec -T -d -u nova c1 sh -c "exec python3 $P/spy.py > /shared/work/spy.log 2>&1"
+run_job 3000 hostile
+[ "$(on c1 sh -c 'cat /etc/novafabric-victim; stat -c "%u %a" /etc/novafabric-victim' | tr '\n' ' ')" = "untouched 0 600 " ] \
+  || die "hostile: a file outside the spool changed"
+on c1 test -p "$SPOOL/hpc-hub.pid" || die "hostile: root removed the job's FIFO"
+logged "spool .*$SPOOL"
+log "hostile: the destination got $(($(hub_messages) - before)) of 3000 events"
+ctl sort /shared/work/spy.log | uniq -c >&2
+on c1 pkill -f "^python3 $P/spy.py" || true
+[ "$(ctl grep -c '^self environ=open mem=open maps=open fd/0=open$' /shared/work/spy.log)" = 1 ] \
+  || die "hostile: the looking process does not work"
+ctl grep -q '^forwarder ' /shared/work/spy.log || die "hostile: the forwarder was never seen as nova"
+if ctl grep '^forwarder .*=open' /shared/work/spy.log; then
+  die "hostile: the job's user can look into the forwarder"
+fi
 
 log "PASS: the epilog drains a job's spool, or keeps it and says so"

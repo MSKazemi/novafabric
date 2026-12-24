@@ -1,0 +1,153 @@
+#!/bin/sh
+# prolog.sh and epilog.sh as root, with the spool of an ordinary user. Run by
+# test_hpc_job_user_spool.py inside a throwaway container (it adds users and changes /srv).
+#
+#   $1  the shell that runs the scripts
+#   $2  the forwarder to install; the default only succeeds. The real one has no server here,
+#       so it fails, but it leaves its lock file in the spool, which shows who it ran as.
+SH="${1:-sh}"
+FORWARDER="${2:-/usr/bin/true}"
+HPC=/hpc
+BASE=/srv/spool
+ALICE=2001
+BOB=2002
+failed=0
+
+ok() { [ "$2" = "$3" ] || { echo "FAIL [$SH] $1: got '$2', want '$3'"; failed=1; }; }
+has() { case "$2" in *"$3"*) ;; *) echo "FAIL [$SH] $1: '$2' does not contain '$3'"; failed=1 ;; esac; }
+as() { uid="$1"; shift; setpriv --reuid "$uid" --regid "$uid" --clear-groups "$@" 2>/dev/null; }
+can() { if "$@" >/dev/null 2>&1; then echo yes; else echo no; fi; }
+meta() { stat -c '%u %a' "$1" 2>/dev/null || echo none; }
+hook() { # hook <prolog|epilog> <job> <uid> [NAME=value...]
+    script="$1" job="$2" uid="$3"; shift 3
+    env -i PATH=/opt/nf:/usr/sbin:/usr/bin:/sbin:/bin SLURM_JOB_ID="$job" SLURM_JOB_UID="$uid" \
+        NOVAFABRIC_ENV_FILE=/none NOVAFABRIC_SPOOL_BASE="$BASE" NOVA_NATS_URL=tls://nf:s3cretpw@127.0.0.1:1 \
+        NOVAFABRIC_EPILOG_DRAIN_TIMEOUT=2 "$@" "$SH" "$HPC/$script.sh" 2>&1
+    ok "$script exit status, job $job" $? 0
+}
+log_of() { cat "$BASE/$1.epilog.log" 2>/dev/null; }
+
+rm -rf /srv/* /opt/nf
+mkdir -p /opt/nf
+id alice >/dev/null 2>&1 || { useradd -u $ALICE -m alice; useradd -u $BOB -m bob
+    groupadd -g 2100 project; usermod -aG project alice; }
+install -m 0755 "$FORWARDER" /opt/nf/novafabric-spool-forwarder
+echo untouched > /etc/victim; chmod 600 /etc/victim
+
+# A new job: the directory is its user's, everything around it is root's.
+ok "prolog says nothing" "$(hook prolog 1 $ALICE)" ""
+ok "base" "$(meta $BASE)" "0 711"
+ok "job directory" "$(meta $BASE/1)" "$ALICE 700"
+ok "settings file" "$(meta $BASE/1.conf)" "0 644"
+ok "the job's user writes" "$(can as $ALICE sh -c "echo e > $BASE/1/00000000000000000000.jsonl")" yes
+ok "the job's user renames it" "$(can as $ALICE mv $BASE/1 $BASE/9)" no
+ok "the job's user adds to the base" "$(can as $ALICE mkdir $BASE/9)" no
+ok "another user reads" "$(can as $BOB cat $BASE/1/00000000000000000000.jsonl)" no
+ok "another user lists" "$(can as $BOB ls $BASE/1)" no
+ok "another user writes" "$(can as $BOB touch $BASE/1/x)" no
+ok "another user lists the base" "$(can as $BOB ls $BASE)" no
+
+# A second job of an array has its own id and its own directory.
+hook prolog 2 $ALICE
+ok "array task" "$(meta $BASE/2) $(ls $BASE/2 | wc -l)" "$ALICE 700 0"
+
+# The user plants links and a FIFO where root used to read, write and remove.
+as $ALICE sh -c "cd $BASE/2 && ln -s /etc/victim epilog.log && ln -s /etc/victim novafabric-job.conf &&
+    mkfifo hpc-hub.pid && ln -s /etc/victim hpc-hub.log && echo '{\"last_ack_seq\":9}' > checkpoint.json"
+hook epilog 2 $ALICE
+ok "victim" "$(meta /etc/victim) $(cat /etc/victim)" "0 600 untouched"
+ok "planted files stay" "$(ls $BASE/2 | grep -v '^forwarder.lock$' | tr '\n' ' ')" \
+    "checkpoint.json epilog.log hpc-hub.log hpc-hub.pid novafabric-job.conf "
+ok "log" "$(meta $BASE/2.epilog.log)" "0 600"
+if [ "$FORWARDER" = /usr/bin/true ]; then
+    has "drain" "$(log_of 2)" "spool $BASE/2 drained"
+else
+    has "drain" "$(log_of 2)" "spool drain failed: exit 1; spool $BASE/2 kept"
+    ok "the forwarder ran as the user" "$(stat -c %u $BASE/2/forwarder.lock)" $ALICE
+fi
+ok "password in the log" "$(log_of 2 | grep -c s3cretpw)" 0
+
+# Requeued: the same id and user find the same directory, with what was not sent.
+before=$(stat -c %i $BASE/1)
+ok "requeue says nothing" "$(hook prolog 1 $ALICE)" ""
+ok "requeue" "$(stat -c %i $BASE/1) $(cat $BASE/1/00000000000000000000.jsonl)" "$before e"
+
+# The id was used by another user before (Slurm's counter was reset).
+has "reused id" "$(hook prolog 1 $BOB)" "kept as $BASE/1.kept."
+ok "reused id" "$(meta $BASE/1) $(ls $BASE/1 | wc -l)" "$BOB 700 0"
+ok "the first user's event" "$(cat $BASE/1.kept.*/00000000000000000000.jsonl) $(meta $BASE/1.kept.*)" "e $ALICE 700"
+
+# What the prolog up to v0.123.0 made: owned by root, with its own files inside.
+chmod 755 $BASE
+mkdir -m 755 $BASE/3 $BASE/4; echo e > $BASE/3/novafabric-job.conf
+hook epilog 3 $ALICE
+has "old layout, job started before the upgrade" "$(log_of 3)" "belongs to user 0, not to the job's user"
+has "old layout" "$(hook prolog 3 $ALICE)" "kept as $BASE/3.kept."
+ok "old layout" "$(meta $BASE/3) $(cat $BASE/3.kept.*/novafabric-job.conf)" "$ALICE 700 e"
+hook prolog 4 $ALICE
+ok "old layout, empty" "$(meta $BASE/4)" "$ALICE 700"
+
+# The user is removed while the job runs.
+hook prolog 5 4001
+hook epilog 5 4001
+ok "removed user" "$(meta $BASE/5)" "4001 700"
+[ "$FORWARDER" = /usr/bin/true ] || ok "removed user drains" "$(stat -c %u $BASE/5/forwarder.lock)" 4001
+
+# A job of root.
+hook prolog 6 0
+hook epilog 6 0
+ok "root's job" "$(meta $BASE/6)" "0 700"
+has "root's job" "$(log_of 6)" "spool $BASE/6 "
+
+# What the forwarder is told. A forwarder that does not know --run-as refuses it (exit 2)
+# before it touches the spool.
+printf '#!/bin/sh\necho "args: $*"\nexit 2\n' > /opt/nf/old
+chmod 755 /opt/nf/old
+hook prolog 7 $ALICE
+hook epilog 7 $ALICE NOVAFABRIC_SPOOL_FORWARDER=old
+has "user and groups" "$(log_of 7)" "args: --spool $BASE/7 --run-as $ALICE:$ALICE,2100 --drain-until-empty"
+has "older forwarder" "$(log_of 7)" "spool drain failed: exit 2; spool $BASE/7 kept"
+hook epilog 5 4001 NOVAFABRIC_SPOOL_FORWARDER=old
+has "removed user's groups" "$(log_of 5)" "--run-as 4001:65534 "
+hook epilog 6 0 NOVAFABRIC_SPOOL_FORWARDER=old
+has "root's job is not another user" "$(log_of 6)" "args: --spool $BASE/6 --drain-until-empty"
+if [ "$FORWARDER" != /usr/bin/true ]; then
+    hook epilog 7 $ALICE NOVAFABRIC_SPOOL_NATS_CA=/etc/victim
+    has "closed certificate" "$(log_of 7)" "cannot read --nats-ca"
+fi
+
+# A base that others can change is not used, by either script.
+refused() { # refused <what> <reason>
+    has "$1, prolog" "$(hook prolog 8 $ALICE)" "$2"
+    has "$1, epilog" "$(hook epilog 8 $ALICE)" "$2"
+    ok "$1, nothing made" "$(ls -A "$BASE" | grep -c '^8')" 0
+}
+BASE=/srv/b1; mkdir -m 0777 $BASE;                    refused "0777" "other users can write to it"
+BASE=/srv/b2; mkdir -m 1777 $BASE;                    refused "sticky" "other users can write to it"
+BASE=/srv/b3; mkdir -m 0775 $BASE;                    refused "group" "other users can write to it"
+BASE=/srv/b4; mkdir -m 0755 $BASE; chown bob $BASE;   refused "a user's" "belongs to user $BOB"
+BASE=/srv/b5; ln -s /etc $BASE;                       refused "link" "symbolic links"
+mkdir -m 0777 /srv/p; mkdir -m 0755 /srv/p/b;
+BASE=/srv/p/b;                                        refused "open parent" "other users can write to /srv/p"
+ok "/etc is unchanged" "$(ls -d /etc/8* 2>/dev/null) $(meta /etc)" " 0 755"
+BASE=/tmp/nf-base
+hook prolog 8 $ALICE
+ok "under /tmp" "$(meta $BASE) $(meta $BASE/8)" "0 711 $ALICE 700"
+rm -r $BASE
+
+# A prolog that cannot do its work says so, and the job starts.
+BASE=/srv/file; echo > $BASE
+has "base is a file" "$(hook prolog 8 $ALICE)" "runs without a NovaFabric spool"
+BASE=/srv/spool
+has "no user id" "$(hook prolog 8 '')" "runs without a NovaFabric spool"
+has "odd job id" "$(hook prolog ../8 $ALICE)" "runs without a NovaFabric spool"
+real_sh="$SH"; SH="setpriv --bounding-set -chown --inh-caps -chown $real_sh"
+out=$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin SLURM_JOB_ID=8 SLURM_JOB_UID=$ALICE NOVAFABRIC_ENV_FILE=/none \
+    NOVAFABRIC_SPOOL_BASE=$BASE $SH $HPC/prolog.sh 2>&1)
+ok "chown refused, status" $? 0
+SH="$real_sh"
+has "chown refused" "$out" "cannot create it for user $ALICE"
+ok "chown refused, nothing left" "$(meta $BASE/8)" none
+
+[ "$failed" = 0 ] && echo "PASS [$SH]"
+exit "$failed"
