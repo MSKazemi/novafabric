@@ -147,6 +147,8 @@ def test_a_port_variable_that_is_not_a_service_address_is_still_refused(
         ("", {"NOVAFABRIC_SERVER_RATE_LIMITS_INGEST_RATE": "5"}, "rate_limits.enabled"),
         ("", {"NOVAFABRIC_SERVER_RATELIMIT_ENABLED": SECRET}, "RATE_LIMITS_ENABLED"),
         ("", {OVERLAP: "5m"}, OVERLAP),
+        ("", {OVERLAP: "99999999999999"}, OVERLAP),
+        ("", {OVERLAP: "9" * 5000}, OVERLAP),
     ],
 )
 def test_a_limit_that_is_not_on_is_said(
@@ -217,7 +219,7 @@ def test_a_secret_file_others_can_read_is_said(
     assert pf.check_secret_files(config).status == "FAIL"
 
 
-@pytest.mark.parametrize("raw", ["5m", "-1", "1.5", "nan"])
+@pytest.mark.parametrize("raw", ["5m", "-1", "1.5", "nan", "99999999999999", "9" * 5000])
 def test_rotation_refuses_an_unusable_window(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw: str
 ) -> None:
@@ -235,6 +237,25 @@ def test_rotation_refuses_an_unusable_window(
     monkeypatch.setenv(OVERLAP, " 300 ")
     result = runner.invoke(app, args)
     assert result.exit_code == 0 and "window of 300s" in result.output
+
+
+def test_the_longest_window_is_a_date_and_one_second_more_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    db = tmp_path / "registry.db"
+    _, record = api_keys.create_key(owner="o", roles=["reader"], actor="t", db_path=db)
+    most = api_keys.MAX_ROTATE_OVERLAP_S
+    args = ["server", "api-key", "rotate", record["key_id"], "--db-path", str(db)]
+
+    result = runner.invoke(app, [*args, "--overlap-seconds", str(most + 1)])
+    assert result.exit_code == 2, result.output
+    assert str(most) in result.output and "No key was rotated" in result.output
+    assert len(api_keys.list_keys(db_path=db)) == 1
+
+    result = runner.invoke(app, [*args, "--overlap-seconds", str(most)])
+    assert result.exit_code == 0, result.output
+    assert len(api_keys.list_keys(db_path=db)) == 2
 
 
 def test_the_known_variables_are_the_ones_the_source_reads() -> None:

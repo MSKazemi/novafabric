@@ -57,7 +57,7 @@ processes and `nova doctor --check-server` apply the same checks:
 | any other unknown `NOVAFABRIC_SERVER_*` variable | warning |
 | `rate_limits` settings or quotas without `rate_limits.enabled` | warning |
 | the server token file, the `NOVAFABRIC_OFFLINE_KEY_PATH` private key or the `NOVAFABRIC_WEBHOOKS_KEK_PATH` file open to group or others | warning (`FAIL` in `nova doctor`) |
-| `NOVA_API_KEY_ROTATE_OVERLAP_S` that is not a whole number of 0 or more | warning at start; a rotation is refused, so the old key does not stay valid for the default 24 hours |
+| `NOVA_API_KEY_ROTATE_OVERLAP_S` that is not a whole number from 0 to 3153600000 (100 years) | warning at start; a rotation is refused, so the old key does not stay valid for the default 24 hours |
 
 The variables Kubernetes sets in a pod for each Service of its namespace are not settings and are
 skipped. For a Service called `nova-tls` they are `NOVA_TLS_PORT=tcp://…`, `NOVA_TLS_SERVICE_HOST`,

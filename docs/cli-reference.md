@@ -11301,7 +11301,7 @@ Arguments:
 - `KEY_ID` (required) — the public key identifier to rotate
 
 Options:
-- `--overlap-seconds INT` — overlap window in seconds (0 or more) during which BOTH keys
+- `--overlap-seconds INT` — overlap window in seconds (0 to 3153600000, 100 years) during which BOTH keys
   verify (default: `NOVA_API_KEY_ROTATE_OVERLAP_S`, or `86400` = 24h)
 - `--rotated-by TEXT` — actor recorded in the audit log (default: `cli`)
 - `--db-path PATH` — SQLite database path (overrides default)
@@ -11309,7 +11309,8 @@ Options:
 Exit codes:
 - `0` — success (successor printed once)
 - `1` — key_id not found, key already revoked or rotated, or other failure
-- `2` — `NOVA_API_KEY_ROTATE_OVERLAP_S` is not a whole number of 0 or more; no key is rotated
+- `2` — `--overlap-seconds` or `NOVA_API_KEY_ROTATE_OVERLAP_S` is not a whole number from 0 to
+  3153600000; no key is rotated
 
 > The successor key is shown once and cannot be recovered — store it
 > immediately. `last_used_at` (coarse, at most one write per
