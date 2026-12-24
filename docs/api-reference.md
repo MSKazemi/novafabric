@@ -680,7 +680,7 @@ and counts the records as rejected (`partialSuccess`).
 | `POST` | `/api/stream-ticket` | Mint a single-use ticket for one live stream (`read` scope). See [Live streams](#live-streams-tickets-and-token-re-checks). |
 | `GET` | `/api/stats` | Aggregate counts for the HomeTab. `incomplete_run_count` (additive, experimental, #273): runs whose capsule still carries `metadata.capture_incomplete` (the run list's `capture_incomplete`), also counted by recorded status. It is `null` when the run counts are refused (the runs index is behind the disk, or there is no index and the store is over the [no-index limit](#reads-with-no-runs-index)), and while a large store is being checked: each refresh reads at most 2,000 manifests or 64 MiB, so a store of N capsules reaches a number after about N / 2,000 refreshes (the stats refresh every few seconds). Absent on older servers. |
 | `POST` | `/api/validate-spec` | Validate an asset YAML spec without registering — mirrors `nova validate <spec>`. |
-| `GET` | `/api/version` | Server `version`, `build_sha` and `build_sha_source` (`stamp`: the commit a release build was stamped with, or `NOVA_BUILD_SHA`; `git`: a source checkout's commit, not a release build; `unknown`: an installed wheel without a stamp), dashboard API contract (`api_contract`, `MAJOR.MINOR`) and the `capabilities` it serves, read off the mounted routes (flag-dependent ones listed in `flag_dependent`), and an optional `identity` block ([what it carries](#the-identity-block-of-get-apiversion)). `read` scope. Experimental (#263); see "Version diagnostics" in [dashboard.md](dashboard.md). |
+| `GET` | `/api/version` | Server `version`, `build_sha` and `build_sha_source` (`stamp`: the commit a release build was stamped with, or `NOVA_BUILD_SHA`; `git`: a source checkout's commit, not a release build; `unknown`: an installed wheel without a stamp), dashboard API contract (`api_contract`, `MAJOR.MINOR`) and the `capabilities` it serves, read off the mounted routes (flag-dependent ones listed in `flag_dependent`), and an optional `identity` block ([what it carries](#the-identity-block-of-get-apiversion)) and an optional `access` block ([what the credential may not call](#the-access-block-of-get-apiversion)). `read` scope. Experimental (#263); see "Version diagnostics" in [dashboard.md](dashboard.md). |
 
 ## Runs & capsules  (34)
 
@@ -1506,6 +1506,22 @@ optional: an older server does not send it, and a reader treats its absence as "
 The TV-5 messages carry no version, so none is reported for them. The block does not identify the
 dashboard files the server serves and does not verify them. It grants nothing: the server authorizes
 every request whatever a client reads here.
+
+### The access block of `GET /api/version`
+
+*(experimental; contract `1.9`)*
+
+`access` tells the caller which writes its own credential does not hold the scope for, so a client can
+say so before it sends one.
+
+| Field | Meaning |
+|---|---|
+| `access.held_scope` | The scope of the credential that made this request. |
+| `access.refused` | A map from `METHOD /path/{template}` to the scope that route needs, for each mounted route other than `GET`, `HEAD` and `OPTIONS` whose scope the credential does not hold. Empty for `admin`. |
+
+It is a report, not a decision: the server authorizes every request with the same scope table. A
+route that is not listed may still refuse, for example on the content of the body. When the block is
+absent (an older server), nothing is known; that does not mean every write is allowed.
 
 The whole response is described by
 [`schemas/dashboard-version.schema.json`](../schemas/dashboard-version.schema.json). A later server

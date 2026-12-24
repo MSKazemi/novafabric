@@ -11,6 +11,8 @@ import { ErrorBox, Loading } from '../helpers';
 import { SuggestInput } from '../../ui/SuggestInput';
 import CopyButton from '../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 
 const LIMIT_OPTIONS = [
   { label: '50', value: 50 },
@@ -268,6 +270,7 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
 
 export function LineageImportPanel({ runIds }: { runIds: string[] }) {
   const [capsulePath, setCapsulePath] = useState('');
+  const gate = useActionAvailability(FEATURE_CAPABILITY.lineageImport);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{ ok: boolean; imported: number; skipped: number; file_count: number; note: string; seal_invalid_runs?: string[] } | null>(null);
@@ -314,22 +317,23 @@ export function LineageImportPanel({ runIds }: { runIds: string[] }) {
           suggestions={runIds}
           placeholder="run_2024_... or /absolute/path/to/capsule"
           className={inputClass + ' w-full'}
-          onEnter={run}
+          onEnter={gate.enabled ? run : undefined}
         />
       </div>
 
       <button
         onClick={run}
-        disabled={loading || !capsulePath.trim()}
+        disabled={loading || !capsulePath.trim() || !gate.enabled}
         className={[
           'text-xs font-mono px-4 py-1.5 rounded border transition-colors',
-          loading || !capsulePath.trim()
+          loading || !capsulePath.trim() || !gate.enabled
             ? 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-not-allowed'
             : 'border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-accent-fg)]',
         ].join(' ')}
       >
         {loading ? 'importing…' : 'Import'}
       </button>
+      <ActionGateNote availability={gate} />
 
       {error && (
         <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">

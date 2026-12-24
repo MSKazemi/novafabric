@@ -5,6 +5,8 @@ import { api, type ScoreSubmission } from '../../../../lib/api';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import { useMutation } from '../../../../lib/useMutation';
 import ActionButton from '../../../ui/ActionButton';
+import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 const FIELD = `${FIELD_EDGE} px-2 py-1 text-xs font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`;
 const LABEL = 'flex flex-col gap-1 text-[10px] text-[var(--color-text-faint)]';
@@ -45,6 +47,7 @@ function submission(f: Form): ScoreSubmission | null {
 
 export default function SubmitScoreForm() {
   const [form, setForm] = useState<Form>(BLANK);
+  const gate = useActionAvailability(FEATURE_CAPABILITY.scoreSubmit);
   const submit = useMutation(
     async (runId: string, body: ScoreSubmission) => ({
       runId,
@@ -105,7 +108,7 @@ export default function SubmitScoreForm() {
         <ActionButton
           onClick={() => { if (body) void submit.run(form.runId.trim(), body); }}
           pending={submit.pending}
-          disabled={!body}
+          disabled={!body || !gate.enabled}
           variant="primary"
           confirm={{
             title: 'Append this score?',
@@ -116,6 +119,7 @@ export default function SubmitScoreForm() {
           Submit score
         </ActionButton>
       </div>
+      <ActionGateNote availability={gate} />
       {submit.error && (
         <p role="alert" className="text-xs text-[var(--color-status-failure)]">{submit.error}</p>
       )}

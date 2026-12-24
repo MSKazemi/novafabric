@@ -5,6 +5,8 @@
  */
 import { useEffect, useState } from 'react';
 import { api, type SealPolicyResponse } from '../../../lib/api';
+import SuggestionsNotice from '../../ui/SuggestionsNotice';
+import { useRunIdSuggestions } from '../../../lib/useSuggestions';
 import {
   BypassSodPanel,
   CapsuleVerifyPanel,
@@ -21,20 +23,15 @@ import {
 export default function SealTab() {
   const [policy, setPolicy] = useState<SealPolicyResponse | null>(null);
   const [policyError, setPolicyError] = useState<unknown>(null);
-  const [runIds, setRunIds] = useState<string[]>([]);
+  // Run ids for the panels' SuggestInput
+  const runs = useRunIdSuggestions();
+  const runIds = runs.values;
 
   // Load policy on mount
   useEffect(() => {
     api.sealGetPolicy()
       .then(setPolicy)
       .catch(setPolicyError);
-  }, []);
-
-  // Load run IDs for SuggestInput
-  useEffect(() => {
-    api.listRuns()
-      .then((r) => setRunIds(r.runs.map((run) => run.run_id)))
-      .catch(() => {});
   }, []);
 
   return (
@@ -49,6 +46,7 @@ export default function SealTab() {
 
       {/* Policy panel */}
       <PolicyPanel policy={policy} error={policyError} />
+      <SuggestionsNotice what="run suggestions" suggestions={runs} />
 
       {/* Capsule lookup + proposals */}
       <ProposalsPanel runIds={runIds} />

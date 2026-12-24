@@ -3,8 +3,8 @@
  * The panels were extracted verbatim (behavior frozen); this file only owns
  * the run-id fetch, the header, the About card, and the render order.
  */
-import { useEffect, useState } from 'react';
-import { api } from '../../../lib/api';
+import SuggestionsNotice from '../../ui/SuggestionsNotice';
+import { useRunIdSuggestions } from '../../../lib/useSuggestions';
 import {
   ClassifyPanel,
   EuAiActExportPanel,
@@ -16,13 +16,8 @@ import {
 } from './governance';
 
 export default function GovernanceTab() {
-  const [runIds, setRunIds] = useState<string[]>([]);
-
-  useEffect(() => {
-    api.listRuns()
-      .then((r) => setRunIds(r.runs.map((run) => run.run_id)))
-      .catch(() => {});
-  }, []);
+  const runs = useRunIdSuggestions();
+  const runIds = runs.values;
 
   return (
     <div className="space-y-4">
@@ -45,6 +40,7 @@ export default function GovernanceTab() {
         </div>
       </div>
 
+      <SuggestionsNotice what="run suggestions" suggestions={runs} />
       <ClassifyPanel runIds={runIds} />
 
       <VocabulariesPanel />

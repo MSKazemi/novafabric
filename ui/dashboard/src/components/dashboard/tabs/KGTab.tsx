@@ -4,7 +4,9 @@
  * the status + run-id fetches, the header, the About card, and the render
  * order. (DB-KG-1 — Capsule Knowledge Graph tab, v0.18.0; ADR-0067)
  */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import SuggestionsNotice, { LoadFailedNotice } from '../../ui/SuggestionsNotice';
+import { useRunIdSuggestions } from '../../../lib/useSuggestions';
 import { api } from '../../../lib/api';
 import { FEATURE_EXTRAS, FEATURE_NEEDS, useExtraState } from '../../../lib/capabilities';
 import { FEATURE_CAPABILITY, isUnavailable, unavailableProps, useCapabilityState } from '../../../lib/featureGate';
@@ -27,7 +29,6 @@ import {
 export default function KGTab() {
   const [status, setStatus] = useState<KGStatus | null>(null);
   const [statusErr, setStatusErr] = useState<string | null>(null);
-  const [runIds, setRunIds] = useState<string[]>([]);
   // #283: the store panels need KuzuDB (`kuzu`, from the scale-kg extra). When
   // the server reports kuzu missing, say so once instead of eight panels that
   // each fail. A missing `cachetools` alone does not gate them. The alias table
@@ -38,16 +39,17 @@ export default function KGTab() {
   const kgRoute = useCapabilityState(FEATURE_CAPABILITY.knowledgeGraph.capability);
   // Held (no store call) until the first /api/version read answers.
   const routeHeld = isUnavailable(kgRoute) || kgRoute.state === 'pending';
+  const runs = useRunIdSuggestions(undefined, routeHeld);
+  const runIds = runs.values;
 
-  useEffect(() => {
-    if (routeHeld) return;
+  const loadStatus = useCallback(() => {
     api.kgStatus()
-      .then(setStatus)
+      .then((s) => { setStatus(s); setStatusErr(null); })
       .catch((e) => setStatusErr((e as Error).message));
-    api.listRuns()
-      .then((r) => setRunIds(r.runs.map((run) => run.run_id)))
-      .catch(() => {});
-  }, [routeHeld]);
+  }, []);
+  useEffect(() => {
+    if (!routeHeld) loadStatus();
+  }, [routeHeld, loadStatus]);
 
   return (
     <div className="space-y-4">
@@ -84,15 +86,18 @@ export default function KGTab() {
       ) : (
         <>
           <StatusPanel status={status} error={statusErr} />
+          <LoadFailedNotice
+            what="the KG store status"
+            effect={status ? 'The figures above are from the last successful read and may not be current.' : 'The store status is unknown.'}
+            error={statusErr}
+            onRetry={loadStatus}
+          />
+          <SuggestionsNotice what="run suggestions" suggestions={runs} />
           <TopologyLayerPanel />
           <AgentQueryPanel runIds={runIds} />
-          <KGInitPanel onDone={() => {
-            api.kgStatus().then(setStatus).catch(() => {});
-          }} />
+          <KGInitPanel onDone={loadStatus} />
           <KGIngestPanel capsuleDirs={runIds} />
-          <KGIngestAllPanel onDone={() => {
-            api.kgStatus().then(setStatus).catch(() => {});
-          }} />
+          <KGIngestAllPanel onDone={loadStatus} />
           <KGQueryPanel />
           <KGAuditPanel />
         </>

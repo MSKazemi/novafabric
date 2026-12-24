@@ -7,7 +7,7 @@ import {
 // #283: the launcher checks /api/version before opening a view the server does not mount.
 import TopologyLauncher, { requestTopology } from './TopologyLauncher';
 import { TabCapabilityGate } from '../ui/CapabilityGate';
-import { TAB_CAPABILITY, primeCapabilities } from '../../lib/featureGate';
+import { TAB_CAPABILITY, forgetCapabilities, primeCapabilities } from '../../lib/featureGate';
 import Sidebar, { type Tab, ALL_TABS, NAV_GROUPS, SHORTCUT_TAB, TAB_SHORTCUT } from './Sidebar';
 import ConnectPanel from './ConnectPanel';
 import { classifySupportFailure, type ConnectFailure } from '../../lib/supportFailure';
@@ -266,8 +266,10 @@ function DashboardInner() {
 
   // #283: start the one /api/version read as soon as we are connected, so it has
   // usually answered before a gated view mounts (they wait for it, bounded).
+  // Disconnected: forget it, the next credential may hold another scope.
   useEffect(() => {
     if (connected) primeCapabilities();
+    else forgetCapabilities();
   }, [connected]);
 
   // Populate sidebar counts on connect

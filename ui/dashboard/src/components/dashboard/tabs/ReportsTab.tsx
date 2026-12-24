@@ -6,6 +6,7 @@ import ReportChart, { type ReportChartSpec } from '../ReportChart';
 import '../../../styles/reports-print.css';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import SealCountNotice, { type SealCounts } from '../../ui/SealCountNotice';
+import { LoadFailedNotice } from '../../ui/SuggestionsNotice';
 
 interface ReportDef {
   id: string;
@@ -147,6 +148,8 @@ export default function ReportsTab() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [chartSpecs, setChartSpecs] = useState<Record<string, ReportChartSpec | null>>({});
+  const [chartsError, setChartsError] = useState<string | null>(null);
+  const [chartsTry, setChartsTry] = useState(0);
   // ADR-0234 D2 — a refused aggregate report is shown as its reason, not as "no data".
   const [verdict, setVerdict] = useState<AggregateVerdict | null>(null);
   const [seals, setSeals] = useState<SealCounts | null>(null);
@@ -164,14 +167,17 @@ export default function ReportsTab() {
         const specs: Record<string, ReportChartSpec | null> = {};
         for (const r of cat.reports) specs[r.report_id] = r.chart as ReportChartSpec | null;
         setChartSpecs(specs);
+        setChartsError(null);
       })
-      .catch(() => {
-        /* older server without /catalog — charts simply don't render */
+      .catch((e: unknown) => {
+        // An older server without /catalog has no charts to show; any other failure is said.
+        if (cancelled || (e as { status?: unknown } | null)?.status === 404) return;
+        setChartsError(e instanceof Error ? e.message : String(e));
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [chartsTry]);
 
   const selectReport = useCallback((def: ReportDef) => {
     setSelected(def);
@@ -399,6 +405,12 @@ export default function ReportsTab() {
           )}
           {!loading && rows !== null && rows.length > 0 && (
             <>
+              <LoadFailedNotice
+                what="the report charts"
+                effect="Whether this report has a chart is unknown; the rows below are complete without it."
+                error={chartsError}
+                onRetry={() => setChartsTry((n) => n + 1)}
+              />
               {chartSpecs[selected.id] && (
                 <ReportChart
                   spec={chartSpecs[selected.id] as ReportChartSpec}

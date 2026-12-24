@@ -785,6 +785,14 @@ export interface ServerVersionInfo {
   api_contract: string;
   capabilities: string[];
   flag_dependent: string[];
+  /** Which writes this credential may not call; absent on servers that predate it. */
+  access?: ServerAccess;
+}
+
+/** `refused`: `"METHOD /path/{template}"` of a mounted write → the scope it needs. */
+export interface ServerAccess {
+  held_scope: string;
+  refused: Record<string, string>;
 }
 
 export async function ping(base: string): Promise<{ ok: boolean; version: string }> {

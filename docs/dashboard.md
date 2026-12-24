@@ -915,9 +915,17 @@ cannot be undone, the request the confirm button sends, and the nearest terminal
 report file; no `nova` command closes an incident). Focus starts on **Cancel**, and **Esc**
 cancels. The dialog is not a permission check: the server requires the `operate` scope for the
 change and audits it, and a refusal is shown with the server's words while the list is read
-again. The server also accepts `open → closed` directly, which the dashboard does not offer.
+again. When the server says the credential lacks that scope, the two buttons are disabled and a
+note above the list gives the reason. The server also accepts `open → closed` directly, which the dashboard does not offer.
 Covered by `tests/unit/incident-transition-confirm.test.tsx`,
 `tests/e2e/dashboard-triage.spec.ts` and `tests/live/serve-smoke.spec.ts`.
+
+### What the Incidents list covers *(experimental — issue #276)*
+A line above the list names the read it came from (`GET /api/incidents`), when it was read, and the
+time range the listed incidents span, by when they occurred, in UTC. The request takes no time
+filter, and the line says so. It says "all" only when the server reported that nothing was left out;
+a capped list says how many of the total it shows, and with a server that does not report a cap the
+line says that is unknown. A failed read shows the error and no range.
 
 ### Alert and incident triage panel *(experimental — issue #276)*
 From a row in **Alerts** or **Incidents**, the **Triage** button opens a side panel — read-only
@@ -1029,8 +1037,10 @@ not serve incidents (its `/api/version` capability list lacks `incidents`), the 
 replaced by the shared "not available here" state with `nova incident open` as the CLI
 equivalent. When either answer is unknown (an older server), the button is offered and the
 server's own answer is shown if it refuses.
-**Not provided: acknowledge, silence or assign on an alert.** Alerts here are derived from the
-audit log and `ops.*` events and have no state of their own in NovaFabric; silencing,
+**Not provided: acknowledge, silence, assign or resolve on an alert.** Alerts here are derived from
+the audit log and `ops.*` events and have no state of their own in NovaFabric. In particular there
+is **no resolved state**: a row says that an alert was raised or delivered, never that its condition
+has ended, and an alert missing from the feed is not a resolved one. Silencing,
 acknowledgement, escalation and assignment belong in your alert receiver (Alertmanager,
 PagerDuty, …), which gets the alert through the `NOVA_ALERTS_*` delivery.
 Not in this slice — **future design** (tracked in issue #276, not implemented): tenant-scoped
@@ -1505,8 +1515,35 @@ older contract is not judged: the control stays enabled and the server answers.
 | Policy tab: capture level **Set**, **run policy check**, **Run tests**, **Sign & Store** | `policy_actions` | `nova policy capture-level set --level LEVEL`, `nova policy test`, `nova policy sign --key KEY_PEM --cert CERT_PEM`; the check has none |
 | Cost analysis **Compute** | `cost_analysis` | `nova cost attribute DOCUMENT` (or `fairness`, `usage-breakdown`) |
 
-As with every gate here, this is about what the server mounts, not what the connected token may do:
-the server authorizes each request.
+The capability gates above are about what the server mounts, not what the connected token may do.
+
+**Controls that follow the credential's scope** *(experimental — issue #276)*. `GET /api/version`
+also lists the writes the connected credential does not hold the scope for
+([`access`](api-reference.md#the-access-block-of-get-apiversion)). A control whose request is on that
+list is disabled, and a note says which scope it needs and which one the credential holds. This is a
+convenience: the server authorizes each request whatever the dashboard shows. When the server does
+not send the list (an older server) or the last answer is **stale**, the control stays enabled and
+the server answers. Disconnecting forgets the list, so the next credential is asked about afresh.
+
+| Tab | Controls | Scope |
+|---|---|---|
+| Incidents | **Open incident**, **→ reported**, **→ closed** | `operate` |
+| Ops | **Flush JWKS cache** | `admin` |
+| Holds | Place a hold; release a hold | `operate`; `admin` |
+| Infra → Maintenance | **Re-seed topology**, **Rebuild knowledge graph**; **Reindex runs cache** | `operate`; `admin` |
+| Seal | SoD bypass, Sigstore sign, key ratchet init and rotate | `admin` |
+| Evidence | Bind evidence | `operate` |
+| Storage | Metadata database upgrade and rebuild, system-card signing | `admin` |
+| Eval | Run a suite, submit a score | `operate` |
+| Governance, Compliance | Manual classification, AIBOM generation; GDPR erasure (both buttons) | `operate`; `admin` |
+| KG | Ingest, ingest all, alias, entity review; schema init | `operate`; `admin` |
+| Lineage | Import | `operate` |
+| Registry | Register, eval, promote, approve, rollback; delete | `operate`; `admin` |
+| Policy | **Sign & Store** | `admin` |
+
+Not covered: the dashboard editor's **Save**, the evidence cart, and the run explorer's row actions.
+They send the request and show the server's refusal. The Admin tab cannot be read without `admin`,
+so its controls have no separate note.
 
 **Stale** *(experimental)*. After a readable answer, the dashboard reads `/api/version` again when
 the page is shown again or the browser comes back online, at most once every 30 seconds and never on
@@ -2482,6 +2519,11 @@ field still holds it, so it never passes for an answer about the value typed aft
 
 | Tab → panel | A failed read | A result kept on screen |
 |---|---|---|
+| Home → evidence counts, 7-day cost, system health | *Could not load … (…)* with **Retry**; the figure is called unknown, not zero | — |
+| Home → status bar, recent runs | *Status unknown* with **Retry**; recent runs are called unknown, not "No runs yet." | — |
+| Infra, Seal, Governance, Cost, KG, Policy, Holds, Registry → **Register**, export center: suggestion lists | *Could not load … suggestions (…)* with **Retry**; the field still takes a typed value | — |
+| KG → store status | *Could not load the KG store status (…)* with **Retry**; the badge reads *unknown* | After a good read, the notice says the figures are from the last successful one |
+| Reports → charts | *Could not load the report charts (…)* with **Retry**; a server without the chart list (404) shows none | — |
 | Runs → **Load more** | *Loading runs failed (…)* above the list; cleared by the next successful page | — |
 | Admin → tokens | A failed reload shows *Refresh failed (…)* with a retry button; an open one-time-token dialog stays open | — |
 | Holds | A failed refresh keeps the list and says it is from the last successful load | — |

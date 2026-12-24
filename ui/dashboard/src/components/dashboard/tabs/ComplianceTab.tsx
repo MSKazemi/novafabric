@@ -39,6 +39,7 @@ export default function ComplianceTab({ runIds: initialRunIds }: { runIds?: stri
   // the run pickers below would otherwise look complete when they are not.
   const [runListError, setRunListError] = useState<string | null>(null);
   const [runTotal, setRunTotal] = useState<number | null>(null);
+  const [runListTry, setRunListTry] = useState(0);
   useEffect(() => {
     api.listRuns()
       .then((r) => {
@@ -46,11 +47,12 @@ export default function ComplianceTab({ runIds: initialRunIds }: { runIds?: stri
           setRunListError('the server reported a failure');
           return;
         }
+        setRunListError(null);
         setFetchedRunIds(r.runs.map((run) => run.run_id));
         setRunTotal(r.has_more && typeof r.total === 'number' ? r.total : null);
       })
       .catch((e: unknown) => setRunListError(e instanceof Error ? e.message : String(e)));
-  }, []);
+  }, [runListTry]);
   const ids = [...new Set([...(initialRunIds ?? []), ...fetchedRunIds])];
 
   const [rawSub, setSub] = useUrlState('sub', 'frameworks');
@@ -88,6 +90,8 @@ export default function ComplianceTab({ runIds: initialRunIds }: { runIds?: stri
         {runListError !== null && (
           <p role="alert" className="text-xs text-[var(--color-status-failure)]">
             Could not load the run list ({runListError}); run pickers list only the runs already known to this page.
+            {' '}
+            <button type="button" onClick={() => setRunListTry((n) => n + 1)} className="underline">Retry</button>
           </p>
         )}
         {runListError === null && runTotal !== null && (

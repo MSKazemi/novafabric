@@ -9,6 +9,8 @@ import { api } from '../../../lib/api';
 import { useMutation } from '../../../lib/useMutation';
 import TabShell from './TabShell';
 import ActionButton from '../../ui/ActionButton';
+import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 import SupportHandoff from '../SupportHandoff';
 import {
   classifySupportFailure,
@@ -54,6 +56,7 @@ export default function OpsTab() {
   useEffect(load, []);
 
   const flushJwks = useMutation(() => api.flushJwksCache(), { successMessage: 'JWKS cache flushed' });
+  const flushGate = useActionAvailability(FEATURE_CAPABILITY.jwksFlush);
 
   const okCount = checks.filter((c) => c.ok).length;
   // The Ops tab runs doctor on load, so its handoff never takes focus.
@@ -129,10 +132,12 @@ export default function OpsTab() {
         <ActionButton
           onClick={() => flushJwks.run()}
           pending={flushJwks.pending}
+          disabled={!flushGate.enabled}
           confirm={{ title: 'Flush JWKS cache?', body: 'Forces a re-fetch of OIDC signing keys on the next request.' }}
         >
           Flush JWKS cache
         </ActionButton>
+        <ActionGateNote availability={flushGate} />
       </section>
     </TabShell>
   );

@@ -8,6 +8,7 @@ import { usePolling } from '../../../lib/usePolling';
 import type { Tab } from '../Sidebar';
 import { FEATURE_CAPABILITY, isUnavailable, unavailableProps, useCapabilityStale, useCapabilityState } from '../../../lib/featureGate';
 import FeatureUnavailable from '../../ui/FeatureUnavailable';
+import { LoadFailedNotice } from '../../ui/SuggestionsNotice';
 
 // ── System Health types ───────────────────────────────────────────────
 
@@ -161,14 +162,23 @@ function ActivityRow({ run }: { run: RunSummary }) {
 
 // ── System Health Card ────────────────────────────────────────────────
 
-function SystemHealthCard({ health }: { health: SystemHealth | null }) {
+function SystemHealthCard({ health, error, onRetry }: { health: SystemHealth | null; error: string | null; onRetry: () => void }) {
   if (!health) {
     return (
       <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-hidden">
         <div className="px-4 py-2.5 border-b border-[var(--color-border)]">
           <h3 className="text-xs font-semibold text-[var(--color-text-muted)]">System Health</h3>
         </div>
-        <p className="px-4 py-4 text-xs text-[var(--color-text-faint)]">Loading…</p>
+        <div className="px-4 py-4 text-xs text-[var(--color-text-faint)]">
+          {error === null ? 'Loading…' : (
+            <LoadFailedNotice
+              what="system health"
+              effect="The state of the key store, OPA and NovaSeal is unknown."
+              error={error}
+              onRetry={onRetry}
+            />
+          )}
+        </div>
       </div>
     );
   }
@@ -266,6 +276,13 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
   const [error, setError] = useState<string | null>(null);
   const [evidenceCount, setEvidenceCount] = useState<{ total: number; verified: number; examined: number } | null>(null);
   const [systemHealth, setSystemHealth] = useState<SystemHealth | null>(null);
+  // Why each one-time read failed. A dash, a missing card or an endless "Loading…" says nothing.
+  const [evidenceError, setEvidenceError] = useState<string | null>(null);
+  const [costError, setCostError] = useState<string | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
+  const [evidenceTry, setEvidenceTry] = useState(0);
+  const [costTry, setCostTry] = useState(0);
+  const [healthTry, setHealthTry] = useState(0);
   const [costSummary, setCostSummary] = useState<{ cost_usd: number | null; calls: number | null; available: boolean; refusal: string | null; costAtLeast: boolean; callsAtLeast: boolean; unchecked: boolean } | null>(null);
 
   const load = useCallback(async () => {
@@ -310,6 +327,7 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
     if (skipEvidence) return;
     api.listEvidence()
       .then((data) => {
+        setEvidenceError(null);
         const verified = data.bundles.filter((b) => b.verified).length;
         const total = data.total ?? data.count;
         setEvidenceCount({
@@ -321,15 +339,16 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
           examined: data.truncated ? data.bundles.length : total,
         });
       })
-      .catch(() => { /* leave null — card shows '—' */ });
-  }, [skipEvidence]);
+      .catch((e) => setEvidenceError(e instanceof Error ? e.message : String(e)));
+  }, [skipEvidence, evidenceTry]);
 
   // 7-day cost summary from ClickHouse (graceful no-op when not configured)
   useEffect(() => {
     if (!getConnection().token) return;
     authedFetch('/api/cost/report?days=7')
-      .then(r => r.ok ? r.json() : Promise.reject())
+      .then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
       .then((data: { ok?: boolean; totals?: { cost_usd: number | null } | null; by_model?: Array<{ calls: number }>; aggregate?: CostAggregate }) => {
+        setCostError(null);
         if (data.ok) {
           // Capsules left unread: no calls were counted, which is not zero calls.
           const calls = data.aggregate?.condition === 'truncated_source'
@@ -349,20 +368,25 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
           });
         }
       })
-      .catch(() => { /* ClickHouse not configured — leave null */ });
-  }, []);
+      .catch((e) => setCostError(e instanceof Error ? e.message : String(e)));
+  }, [costTry]);
 
   // One-time system health fetch. The detail needs the credential: without it the server
   // answers only `ok` and `version`, and the card stays empty.
   useEffect(() => {
     if (!getConnection().token) return;
     authedFetch('/api/health')
-      .then(r => r.ok ? r.json() : Promise.reject(new Error('health failed')))
+      .then(r => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
       .then((data: Partial<SystemHealth>) => {
-        if (typeof data.db_path === 'string') setSystemHealth(data as SystemHealth);
+        if (typeof data.db_path === 'string') {
+          setSystemHealth(data as SystemHealth);
+          setHealthError(null);
+        } else {
+          setHealthError('the server answered without the detail');
+        }
       })
-      .catch(() => { /* leave null */ });
-  }, []);
+      .catch((e) => setHealthError(e instanceof Error ? e.message : String(e)));
+  }, [healthTry]);
 
   const evidence = evidenceAbsent ? null : evidenceCount;
   const newestOnly = evidence !== null && evidence.examined < evidence.total ? ` (newest ${evidence.examined})` : '';
@@ -407,10 +431,15 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
             <StatusPill ok={!error} label={error ? 'Registry unreachable' : 'Registry reachable'} />
           </>
         ) : (
-          <span className="text-[var(--color-text-faint)]">Loading status…</span>
+          <span className="text-[var(--color-text-faint)]">{error ? 'Status unknown: the server state could not be loaded.' : 'Loading status…'}</span>
         )}
         <span className="ml-auto flex items-center gap-4">
-          {error && <span className="text-[var(--color-status-failure)]">{error}</span>}
+          {error && (
+            <span className="text-[var(--color-status-failure)]">
+              {error}{' '}
+              <button type="button" onClick={() => void load()} className="underline" aria-label="Retry loading status">Retry</button>
+            </span>
+          )}
           <span className="text-[var(--color-text-faint)]">auto-refresh 30s</span>
         </span>
       </div>
@@ -494,6 +523,21 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
         <FeatureUnavailable {...unavailableProps(FEATURE_CAPABILITY.homeEvidence, evidenceAbsent)} />
       )}
 
+      {!evidenceAbsent && (
+        <LoadFailedNotice
+          what="evidence bundle counts"
+          effect="How many bundles exist is unknown."
+          error={evidenceError}
+          onRetry={() => setEvidenceTry((n) => n + 1)}
+        />
+      )}
+      <LoadFailedNotice
+        what="the 7-day cost summary"
+        effect="The cost is unknown, not zero."
+        error={costError}
+        onRetry={() => setCostTry((n) => n + 1)}
+      />
+
       {/* Bottom row: activity + resume */}
       <div className="grid gap-3 lg:grid-cols-2">
         {/* Recent activity */}
@@ -509,7 +553,11 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
           </div>
           {recentRuns.length > 0
             ? recentRuns.map((r) => <ActivityRow key={r.run_id} run={r} />)
-            : <p className="px-4 py-6 text-xs text-[var(--color-text-faint)]">No runs yet.</p>
+            : (
+              <p className="px-4 py-6 text-xs text-[var(--color-text-faint)]">
+                {counts ? 'No runs yet.' : error ? 'Recent runs could not be loaded, so whether there are any is unknown.' : 'Loading…'}
+              </p>
+            )
           }
         </div>
 
@@ -545,7 +593,7 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
       </div>
 
       {/* System Health card (DD-5) */}
-      <SystemHealthCard health={systemHealth} />
+      <SystemHealthCard health={systemHealth} error={healthError} onRetry={() => setHealthTry((n) => n + 1)} />
     </div>
   );
 }

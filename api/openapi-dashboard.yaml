@@ -1726,6 +1726,22 @@ components:
       - type
       title: ValidationError
       type: object
+    VersionAccess:
+      description: What the credential of this request may not call. A report, not a decision.
+      properties:
+        held_scope:
+          title: Held Scope
+          type: string
+        refused:
+          additionalProperties:
+            type: string
+          title: Refused
+          type: object
+      required:
+      - held_scope
+      - refused
+      title: VersionAccess
+      type: object
     VersionArtifactSchemas:
       description: The schema version each of the server's writers stamps.
       properties:
@@ -1739,6 +1755,9 @@ components:
     VersionContractResponse:
       description: '``GET /api/version`` — what this server is and what it serves.'
       properties:
+        access:
+          $ref: '#/components/schemas/VersionAccess'
+          title: Access
         api_contract:
           title: Api Contract
           type: string

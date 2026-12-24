@@ -5,10 +5,13 @@ import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import EmptyState from '../../../ui/EmptyState';
 import { inputClass, labelClass } from './shared';
+import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 export default function KGAliasPanel() {
   const [canonical, setCanonical] = useState('');
   const [loading, setLoading] = useState(false);
+  const gate = useActionAvailability(FEATURE_CAPABILITY.kgAlias);
   const [aliases, setAliases] = useState<Array<{
     alias: string; canonical: string; entity_type: string; confidence: number; source: string; created_at: string;
   }> | null>(null);
@@ -133,16 +136,17 @@ export default function KGAliasPanel() {
         </div>
         <button
           onClick={handleRegister}
-          disabled={regLoading || !regAlias.trim() || !regCanonical.trim() || !regEntityType.trim()}
+          disabled={regLoading || !regAlias.trim() || !regCanonical.trim() || !regEntityType.trim() || !gate.enabled}
           className={clsx(
             'text-xs font-mono px-4 py-1.5 rounded border transition-colors',
-            regLoading || !regAlias.trim() || !regCanonical.trim() || !regEntityType.trim()
+            regLoading || !regAlias.trim() || !regCanonical.trim() || !regEntityType.trim() || !gate.enabled
               ? 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-not-allowed'
               : 'border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-accent-fg)]',
           )}
         >
           {regLoading ? 'registering…' : 'Register'}
         </button>
+        <ActionGateNote availability={gate} />
         {regResult && (
           <p className={clsx(
             'text-[10px] font-mono',

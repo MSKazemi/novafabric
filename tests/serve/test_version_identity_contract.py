@@ -48,6 +48,7 @@ REJECTED_AT: dict[str, tuple[str, str]] = {
     "capsule-schema-not-a-version": ("identity/artifact_schemas/run_capsule", "pattern"),
     "topology-without-a-protocol": ("identity/topology_protocols/tdp", "minItems"),
     "identity-is-null": ("identity", "type"),
+    "access-is-null": ("access", "type"),
 }
 
 
@@ -113,6 +114,7 @@ class TestServedIdentity:
         Draft202012Validator(_schema()).validate(body)
         golden = _golden("valid", "current")
         assert body["identity"] == golden["identity"]
+        assert body["access"] == golden["access"]
         assert body["capabilities"] == golden["capabilities"]
         assert body["api_contract"] == golden["api_contract"]
         assert body["identity"]["artifact_schemas"]["run_capsule"] == CAPSULE_SCHEMA_VERSION

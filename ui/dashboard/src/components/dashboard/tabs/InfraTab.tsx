@@ -4,8 +4,8 @@
  * this file only owns the run-id fetch, the header/footer chrome, and the
  * render order.
  */
-import { useEffect, useState } from 'react';
-import { api } from '../../../lib/api';
+import SuggestionsNotice from '../../ui/SuggestionsNotice';
+import { useRunIdSuggestions } from '../../../lib/useSuggestions';
 import {
   BackupCard,
   Card,
@@ -21,10 +21,7 @@ import {
 } from './infra';
 
 export default function InfraTab() {
-  const [runIds, setRunIds] = useState<string[]>([]);
-  useEffect(() => {
-    api.listRuns().then(r => setRunIds(r.runs.map(run => run.run_id))).catch(() => {});
-  }, []);
+  const runs = useRunIdSuggestions();
   const shipped = COMPONENTS.filter(c => c.badge === 'shipped').length;
   const partial = COMPONENTS.filter(c => c.badge === 'partial').length + 3; // +3 for live cards (Collector, DockerRunner, ObjectStore)
   const cliOnly = 0;
@@ -60,7 +57,8 @@ export default function InfraTab() {
         <MaintenanceCard />
         <DockerRunnerCard />
         <ObjectStoreCard />
-        <StorageOpsCard runIds={runIds} />
+        <SuggestionsNotice what="run suggestions" suggestions={runs} />
+        <StorageOpsCard runIds={runs.values} />
         <LineageStoreProfilePanel />
         {COMPONENTS.map((c) => <Card key={c.title} c={c} />)}
       </div>
