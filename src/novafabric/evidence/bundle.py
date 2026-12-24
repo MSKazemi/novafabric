@@ -26,6 +26,7 @@ from novafabric._capsule_fs import (
     refuse_capsule_links,
 )
 from novafabric._capsule_incomplete import holds_unredacted_streams
+from novafabric._decode_error import without_document
 from novafabric._hashutil import sha256_file_prefixed, sha256_prefixed
 from novafabric._safe_path import (
     UnsafePathSegmentError,
@@ -317,7 +318,9 @@ def _envelope_payloads(obj: list[object], name: str) -> list[str]:
             if enveloped and key == "payload" and isinstance(value, str)
         ]
     except ValueError as exc:
-        raise _unscannable(name, "has a payload that is not base64 of UTF-8 text") from exc
+        raise _unscannable(
+            name, "has a payload that is not base64 of UTF-8 text"
+        ) from without_document(exc)
 
 
 def _held_documents(held: str) -> list[object] | None:
@@ -355,7 +358,7 @@ def _decoded_texts(data: bytes, name: str) -> list[str]:
         text = data.decode("utf-8")
         document = json.loads(text, object_pairs_hook=list)
     except (ValueError, RecursionError) as exc:
-        raise _unscannable(name, "is not UTF-8 JSON") from exc
+        raise _unscannable(name, "is not UTF-8 JSON") from without_document(exc)
     texts = [text]
     pending: list[tuple[object, int]] = [(document, 0)]
     while pending:

@@ -33,6 +33,8 @@ from dataclasses import dataclass
 
 from cryptography import x509
 
+from novafabric._decode_error import without_document
+
 __all__ = [
     "MAX_TOKEN_BYTES",
     "OID_CONTENT_TYPE",
@@ -296,7 +298,7 @@ def _gen_time(tlv: _Tlv) -> datetime.datetime:
     try:
         base = datetime.datetime.strptime(match.group(1).decode("ascii"), "%Y%m%d%H%M%S")
     except ValueError as exc:
-        raise TsaTokenError(f"TSTInfo.genTime: invalid date: {exc}") from exc
+        raise TsaTokenError(f"TSTInfo.genTime: invalid date: {exc}") from without_document(exc)
     fraction = match.group(2)
     micros = int(fraction.decode("ascii").ljust(6, "0")[:6]) if fraction else 0
     return base.replace(microsecond=micros, tzinfo=datetime.timezone.utc)

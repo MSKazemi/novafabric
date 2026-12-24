@@ -41,6 +41,7 @@ from typing import Any, Literal, NoReturn
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from novafabric._decode_error import without_document
 from novafabric.capture.finalize import FinalizeResult
 
 TOOL_REPORT_FORMAT = "1"
@@ -144,7 +145,7 @@ def _read(path: str | Path) -> tuple[bytes, str]:
     try:
         return data, data.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        raise ToolReportError("report is not UTF-8") from exc
+        raise ToolReportError("report is not UTF-8") from without_document(exc)
 
 
 def _sha256(data: bytes) -> str:

@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
+from novafabric._decode_error import without_document
 from novafabric._json_depth import (
     MAX_JSON_NESTING,
     NestingTooDeepError,
@@ -180,7 +181,7 @@ def _read_json(path: Path) -> Any:
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
-        raise WidgetValidationError(f"{path} is not UTF-8 text: {exc}") from exc
+        raise WidgetValidationError(f"{path} is not UTF-8 text: {exc}") from without_document(exc)
     except OSError as exc:
         raise DashboardError(f"cannot read {path}: {exc}") from exc
     try:

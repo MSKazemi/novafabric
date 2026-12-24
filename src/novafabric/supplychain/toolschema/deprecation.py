@@ -48,6 +48,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from novafabric._decode_error import without_document
 from novafabric.drift.collect import CollectError, read_trajectory
 from novafabric.query.errors import QueryIndexError
 from novafabric.query.indexer import scan_capsule
@@ -153,7 +154,9 @@ def scan_for_dependents(
                 continue
             calls = read_trajectory(child)
         except (QueryIndexError, CollectError, UnicodeDecodeError, OSError) as exc:
-            raise ToolDeprecationError(f"capsule {child.name} could not be read: {exc}") from exc
+            raise ToolDeprecationError(
+                f"capsule {child.name} could not be read: {exc}"
+            ) from without_document(exc)
         scanned += 1
         # The manifest's run_id wins over the directory name — taken from the scanner's own rows
         # rather than re-derived, so a capsule whose directory was renamed is still reported

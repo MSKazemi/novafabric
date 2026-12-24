@@ -4484,6 +4484,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "flag": "--accept-unsigned-scores"
       },
       {
+        "key": "accept-imported-scores",
+        "label": "--accept-imported-scores",
+        "type": "toggle",
+        "hint": "Count scores imported from another tool; without it they give UNKNOWN.",
+        "flag": "--accept-imported-scores"
+      },
+      {
         "key": "json",
         "label": "--json",
         "type": "toggle",
@@ -16349,7 +16356,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "id": "nova-validate",
     "name": "nova validate",
     "journey": "debug",
-    "description": "Validate an asset YAML spec file without writing to the registry.",
+    "description": "Validate a run capsule, a replay directory or an asset YAML spec file.",
     "fields": [
       {
         "key": "spec-file",

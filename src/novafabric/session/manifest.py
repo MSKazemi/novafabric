@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
+from novafabric._decode_error import without_document
 from novafabric._paths import nova_home
 from novafabric._safe_path import atomic_write_bytes
 from novafabric.capture._ulid import new_ulid
@@ -311,7 +312,9 @@ def load_manifest_file(path: Path) -> SessionManifest:
         raw = json.loads(path.read_text(encoding="utf-8"))
         manifest = SessionManifest.model_validate(raw)
     except (ValueError, OSError) as exc:  # json, pydantic, io
-        raise SessionIntegrityError(f"unreadable session manifest {path}: {exc}") from exc
+        raise SessionIntegrityError(
+            f"unreadable session manifest {path}: {exc}"
+        ) from without_document(exc)
     validate_ordering(manifest)
     return manifest
 

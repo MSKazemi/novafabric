@@ -68,6 +68,7 @@ from novafabric._capsule_incomplete import (
     incomplete_capsule_message,
     manifest_bytes_mark_incomplete,
 )
+from novafabric._decode_error import without_document
 from novafabric.evidence.bundle import (
     CURATION_FILENAME,
     MEMBERS_CERTIFICATE,
@@ -1370,7 +1371,9 @@ def read_bundle_manifest(zf: zipfile.ZipFile) -> dict[str, Any]:
     try:
         manifest = json.loads(raw)
     except ValueError as exc:
-        raise BundleArchiveError(f"manifest.json is not valid JSON: {exc}") from exc
+        raise BundleArchiveError(
+            f"manifest.json is not valid JSON: {exc}"
+        ) from without_document(exc)
     except RecursionError as exc:
         raise BundleArchiveError(too_deep) from exc
     if _nested_deeper_than(manifest, MAX_MANIFEST_DEPTH):

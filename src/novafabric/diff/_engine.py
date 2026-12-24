@@ -16,6 +16,7 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, read_capsule_file
 from novafabric._capsule_incomplete import capsule_streams_present, capture_incomplete_note
+from novafabric._decode_error import without_document
 from novafabric._record_limit import TooManyRecordsError, check_record_count
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.diff._align import align_model_calls, align_tool_calls
@@ -455,7 +456,7 @@ def _load_yaml(path: Path, budget: _ReadBudget | None = None) -> dict[str, Any]:
     except OSError as exc:
         raise _unreadable(path, exc) from exc
     except UnicodeDecodeError as exc:
-        raise CapsuleFileError(path, f"not UTF-8 (byte {exc.start})") from exc
+        raise CapsuleFileError(path, f"not UTF-8 (byte {exc.start})") from without_document(exc)
     try:
         data = _bounded_yaml.safe_load(text)
     except _bounded_yaml.YamlLimitError as exc:

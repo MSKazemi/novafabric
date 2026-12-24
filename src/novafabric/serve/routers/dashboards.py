@@ -72,6 +72,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+from novafabric._decode_error import without_document
 from novafabric._json_depth import (
     MAX_JSON_NESTING,
     NestingTooDeepError,
@@ -367,7 +368,9 @@ def _parse_request(raw: bytes) -> tuple[Any, str | None, str | None]:
         # One level for the object that carries `document`.
         body = loads_bounded(raw.decode("utf-8"), envelope_levels=1)
     except (ValueError, RecursionError) as exc:
-        raise _Refusal(f"request body is not valid JSON: {_decode_error(exc)}") from exc
+        raise _Refusal(
+            f"request body is not valid JSON: {_decode_error(exc)}"
+        ) from without_document(exc)
     if not isinstance(body, dict):
         raise _Refusal("request body must be a JSON object")
     text, document = body.get("text"), body.get("document")

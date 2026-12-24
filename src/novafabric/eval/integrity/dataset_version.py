@@ -40,6 +40,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from novafabric._decode_error import without_document
 from novafabric.trust.keyring import sign_payload, verify_sig
 
 #: The evaluation-integrity honesty line the NF-221-230 spec makes normative. A model
@@ -165,7 +166,7 @@ def parse_chain(raw: str | bytes) -> list[DatasetVersionEntry]:
     except ChainError:
         raise
     except (ValueError, RecursionError) as exc:
-        raise ChainError(f"not valid JSON: {exc}") from exc
+        raise ChainError(f"not valid JSON: {exc}") from without_document(exc)
     if not isinstance(doc, list):
         raise ChainError("the chain document must be a JSON array of entries")
     if len(doc) > MAX_ENTRIES:

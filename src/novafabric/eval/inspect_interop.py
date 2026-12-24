@@ -62,6 +62,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from novafabric._decode_error import without_document
 from novafabric._json_depth import NestingTooDeepError, check_nesting
 from novafabric.capture.secrets import (
     redact_identifiers,
@@ -289,7 +290,7 @@ def import_inspect_log(path: str | Path) -> InspectImportResult:
     except NestingTooDeepError as exc:
         raise InspectLogError(f"{p}: {exc}") from exc
     except (ValueError, RecursionError) as exc:
-        raise InspectLogError(f"{p}: not valid JSON: {exc}") from exc
+        raise InspectLogError(f"{p}: not valid JSON: {exc}") from without_document(exc)
     return import_inspect_data(data, str(p))
 
 

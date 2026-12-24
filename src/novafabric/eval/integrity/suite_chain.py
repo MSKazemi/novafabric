@@ -44,6 +44,7 @@ from typing import Annotated, Any
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file
+from novafabric._decode_error import decode_utf8
 from novafabric.eval.scores import Score, ScoreSource, imported_human_note
 
 __all__ = [
@@ -229,7 +230,7 @@ def load_suite_provenance(path: Path) -> SuiteProvenance:
     """
     data = _read_document_bytes(path)
     try:
-        raw = json.loads(data.decode("utf-8"), object_pairs_hook=_refuse_duplicate_keys)
+        raw = json.loads(decode_utf8(data), object_pairs_hook=_refuse_duplicate_keys)
     except UnicodeDecodeError:
         raise SuiteChainDocumentError(f"{path} is not UTF-8") from None
     except json.JSONDecodeError as exc:

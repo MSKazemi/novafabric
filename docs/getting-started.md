@@ -168,6 +168,8 @@ You should see:
 ✓ replay: nothing was recorded (0 model, 0 tool), so a strict mocked replay has no recorded call to serve and does not check that the workload made none (see nova replay --dry-run)
 ```
 
+`hello from nova` itself is not shown: capture writes what the command prints to
+`outputs/stdout.txt` and `outputs/stderr.txt` in the capsule instead of your terminal.
 The path is printed in full (your home directory, not `~`). The second line says what a
 strict mocked replay of this capsule would do. This one made no model or tool call, so it says
 nothing was recorded; for a run with recorded calls it reads `would serve every recorded call

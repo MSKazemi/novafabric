@@ -19,6 +19,7 @@ from typing import Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from novafabric._decode_error import without_document
 from novafabric._safe_path import UnsafePathSegmentError, require_path_segment
 
 SELECTION_FILENAME: Final = "selection.json"
@@ -205,7 +206,7 @@ def parse_selection(data: bytes) -> BundleSelection:
             f"({exc.error_count()} problem(s))"
         ) from exc
     except (ValueError, RecursionError) as exc:
-        raise SelectionError(f"{SELECTION_FILENAME} is not valid JSON") from exc
+        raise SelectionError(f"{SELECTION_FILENAME} is not valid JSON") from without_document(exc)
 
 
 def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

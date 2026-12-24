@@ -18,7 +18,8 @@ python examples/ray-serve-capture/demo.py --out ./ray-demo
 capsule and replays it in forensic mode, and matches the client's calls to the server's receipts.
 Then it sends concurrent requests, crashes a replica and retries, compares latency, and stops the
 server. It prints each check and writes `result.json`; the exit code is 1 when a check failed. It
-uses loopback only. It passed against Ray Serve 2.61.0 on one Linux machine (Python 3.12).
+uses loopback only. It needs NovaFabric 0.124.0 or later. It passed once, on 2026-12-24, against Ray
+Serve 2.61.0 on one Linux machine (Python 3.12); the receipts' handling of streams was changed after that.
 
 [`clean-install.sh`](clean-install.sh) does the same from a wheel built from this checkout, in a
 fresh environment and in a network namespace that has only the loopback device (Linux, `uv`, `sudo`).

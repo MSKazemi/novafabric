@@ -9154,7 +9154,8 @@ which no seal covers. It gives `UNKNOWN` (`score_unsigned`) unless you pass
 `--accept-unsigned-scores`. The whole record must be in the sealed log: a store record that reuses the
 id of a sealed score, or corrects or withdraws a sealed score for the metric, gives `UNKNOWN` too, also
 when the item does not list that score. So does any store record in a chain of corrections that a score
-for the metric is part of, whatever metric the record is for.
+for the metric is part of, whatever metric the record is for, and one that stands for a score the
+item lists but the sealed log does not hold.
 
 **Imported scores.** A score imported from another tool, such as Langfuse or MLflow, is that tool's
 claim: nothing here shows that the evaluation ran. If an item's result rests on one, the gate

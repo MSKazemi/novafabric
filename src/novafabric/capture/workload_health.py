@@ -74,6 +74,7 @@ from novafabric._capsule_fs import (
     open_capsule_file_for_write,
     read_capsule_file,
 )
+from novafabric._decode_error import without_document
 from novafabric.capture._locks import CaptureBusy, CaptureLock
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import EventRecorder, get_process_recorder
@@ -341,7 +342,7 @@ def _validated_counts(raw: bytes) -> dict[str, int]:
     try:
         doc = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise InvalidWorkloadHealthError("not UTF-8 JSON") from exc
+        raise InvalidWorkloadHealthError("not UTF-8 JSON") from without_document(exc)
     counts = doc.get("dropped_events") if isinstance(doc, dict) else None
     if not isinstance(counts, dict) or len(counts) > MAX_STREAMS:
         raise InvalidWorkloadHealthError("dropped_events is not a bounded mapping")

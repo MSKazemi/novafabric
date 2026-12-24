@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from novafabric._decode_error import without_document
 from novafabric.envelopes import _cbor
 from novafabric.evidence.bundle_verify import (
     DEFAULT_MAX_MEMBERS,
@@ -272,7 +273,7 @@ def verify_signed_statement(
     try:
         reference = json.loads(payload)
     except (ValueError, RecursionError) as exc:  # deep nesting is not a ValueError
-        raise ScittError("the payload is not JSON") from exc
+        raise ScittError("the payload is not JSON") from without_document(exc)
     if not isinstance(reference, dict) or reference.get("type") not in (
         STATEMENT_TYPE,
         EARLIER_STATEMENT_TYPE,

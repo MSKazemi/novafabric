@@ -71,6 +71,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from novafabric._decode_error import without_document
 from novafabric.capture._line_append import append_line
 from novafabric.capture.content_digest import DigestKeyUnavailableError, cached_digest_key
 from novafabric.capture.log_level import (
@@ -642,7 +643,7 @@ def ingest_otlp_logs_body(
             try:
                 payload = json.loads(body)
             except (ValueError, UnicodeDecodeError, RecursionError) as exc:
-                raise OTLPLogsIngestError(f"invalid JSON body: {exc}") from exc
+                raise OTLPLogsIngestError(f"invalid JSON body: {exc}") from without_document(exc)
             records = parse_otlp_logs_json(payload)
     except OTLPIngestError as exc:  # the value decoder shared with traces
         raise OTLPLogsIngestError(str(exc)) from exc

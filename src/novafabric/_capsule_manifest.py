@@ -29,6 +29,7 @@ import yaml
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
+from novafabric._decode_error import decode_utf8, without_document
 
 __all__ = [
     "MANIFEST_NAMES",
@@ -98,7 +99,7 @@ def parse_manifest_bytes(name: str, raw: bytes) -> object:
             too, instead of crashing on it).
         yaml.YAMLError: the bytes are not valid YAML.
     """
-    text = raw.decode("utf-8")
+    text = decode_utf8(raw)
     try:
         return json.loads(text) if name.endswith(".json") else _bounded_yaml.safe_load_capsule(text)
     except RecursionError:
@@ -119,7 +120,7 @@ def signed_payload(dsse_bytes: bytes) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 — any decode failure is one error kind
         raise CapsuleManifestError(
             f"cannot decode the signed payload: {exc}", rel=SEALED_ENVELOPE
-        ) from exc
+        ) from without_document(exc)
     if not isinstance(payload, dict):
         raise CapsuleManifestError(
             "the signed payload is not a manifest object", rel=SEALED_ENVELOPE

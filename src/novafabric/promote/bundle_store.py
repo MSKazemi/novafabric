@@ -10,6 +10,7 @@ import uuid
 from collections.abc import Sequence
 from pathlib import Path
 
+from novafabric._decode_error import without_document
 from novafabric._safe_path import (
     atomic_write_bytes,
     fsync_dir,
@@ -49,7 +50,7 @@ def _read_bundle_field(path: Path, field: str, what: str) -> str:
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
         raise DamagedBundleError(
             f"{what} is damaged: its {field!r} cannot be read ({type(exc).__name__})"
-        ) from exc
+        ) from without_document(exc)
     return value
 
 

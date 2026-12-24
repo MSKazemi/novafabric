@@ -423,7 +423,11 @@ def _try_offline_token(request: Request, config: ServerConfig) -> AuthContext | 
             raise _unauthenticated(f"Invalid offline token: {exc}")
         # The key file, or the token list beside it: its path is not for a caller
         # who is not signed in.
-        logger.error("Offline token not checked; refusing the request: %s", exc)
+        # The log names the key: an error about its content names no file.
+        logger.error(
+            "Offline token not checked with the key %s; refusing the request: %s: %s",
+            config.offline_key_path, type(exc).__name__, exc,
+        )
         raise _unauthenticated(
             "Invalid offline token: the server could not check it (see the server log)"
         ) from exc
