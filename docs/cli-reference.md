@@ -2174,6 +2174,12 @@ unresolvable capsule ref or unknown asset ref exited `1`, the same code as a dif
 same table is printed by `nova diff --help`. `--graph-shape`/`--assert-same-shape` only append
 a block; without them, no graph-shape output appears.
 
+When `--assert-no-regressions` exits `1`, one line on stderr names what differed, for example
+`failed: the two sides differ in outputs (1 changed)`. With `json` that is in the document
+instead: `assert_no_regressions` has `result` (`pass`, `fail` or `cannot_compare`), `failed_on`
+(each section with its `changed`, `added` and `removed` counts) and, for `cannot_compare`,
+`reason`. The key is present only when the gate flag was given.
+
 The `json` report carries the gate's verdict as a top-level boolean `has_changes`, so a CI step
 that keeps `diff.json` does not re-derive it from the counts. `has_changes: false` only means that
 no change was found. The top-level boolean `complete`, always present, says whether that is

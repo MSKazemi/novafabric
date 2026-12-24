@@ -64,6 +64,57 @@
       "type": "boolean",
       "description": "Whether the verdict is conclusive. False exactly when nova diff --assert-no-regressions would exit 2 because the comparison establishes no verdict; has_changes false then only means that no change was found. Optional."
     },
+    "assert_no_regressions": {
+      "type": "object",
+      "description": "The --assert-no-regressions gate: its result, the sections that made it fail with their counts, and the reason when it could not compare. Present only when the gate was asked for. Optional.",
+      "additionalProperties": true,
+      "required": [
+        "result",
+        "failed_on"
+      ],
+      "properties": {
+        "result": {
+          "type": "string",
+          "enum": [
+            "pass",
+            "fail",
+            "cannot_compare"
+          ]
+        },
+        "failed_on": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "section",
+              "changed",
+              "added",
+              "removed"
+            ],
+            "properties": {
+              "section": {
+                "type": "string"
+              },
+              "changed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "added": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "removed": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
     "approximate_alignment": {
       "type": "array",
       "items": {
