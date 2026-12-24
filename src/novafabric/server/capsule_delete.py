@@ -12,10 +12,11 @@ run this pipeline per item, so their semantics cannot drift (serve's
    override (parity with serve and ``retention/sweep.py`` D4). Honest limit:
    holds are registry-global today, so one active hold blocks all deletion;
    (checks 3-6 and the retention window are :func:`check_deletable`);
-4. WORM refusal — an unexpired ``LocalWormAdapter`` lock for the item
-   refuses with ``worm_hold``; a configured ``worm.db`` that cannot be read
-   refuses every item with ``worm_state_unavailable`` (fail closed, no override;
-   :mod:`novafabric.retention.worm_state`);
+4. WORM refusal — an unexpired ``LocalWormAdapter`` lock on the directory name or
+   on the manifest's ``run_id`` refuses with ``worm_hold``, and so does any unexpired
+   lock when the manifest does not say which run it has; a configured ``worm.db``
+   that cannot be read refuses every item with ``worm_state_unavailable`` (fail
+   closed, no override; :mod:`novafabric.retention.worm_state`);
 5. retention-policy refusal — a ``retention-policy.yaml`` in any registry that
    sets ``deletion_mode: prohibited`` refuses with ``deletion_prohibited``; one
    that cannot be read or validated refuses with ``retention_policy_unavailable``
@@ -81,6 +82,7 @@ if TYPE_CHECKING:
     from novafabric.metadata_store.interface import MetadataStore
     from novafabric.retention.derived import RunIdDirs
     from novafabric.retention.holds import HoldLocations
+    from novafabric.retention.worm_state import WormHold
     from novafabric.storage._retention import RetentionPolicy
 
 logger = logging.getLogger(__name__)
@@ -298,7 +300,19 @@ def active_hold_ids(
 def worm_locked_until(
     capsule_dir: Path, run_id: str, *, locations: HoldLocations | None = None
 ) -> datetime | None:
-    """Unexpired WORM lock expiry for *run_id*, or None.
+    """When the lock that :func:`active_worm_hold` finds ends, or None."""
+    hold = active_worm_hold(capsule_dir, run_id, locations=locations)
+    return hold.locked_until if hold is not None else None
+
+
+def active_worm_hold(
+    capsule_dir: Path, run_id: str, *, locations: HoldLocations | None = None
+) -> WormHold | None:
+    """The unexpired WORM lock that holds the capsule in directory *run_id*, or None.
+
+    The lock may name the directory or the run in its manifest; a manifest that does
+    not say which run it has is held by any lock
+    (:func:`novafabric.retention.worm_state.worm_hold`).
 
     Reads every configured ``worm.db`` in every registry, in the locations
     ``nova retention`` uses (:func:`novafabric.retention.worm_state.worm_db_paths`):
@@ -313,6 +327,7 @@ def worm_locked_until(
         WormStateUnavailableError,
         read_worm_locks,
         worm_db_paths,
+        worm_hold,
     )
 
     try:
@@ -325,11 +340,10 @@ def worm_locked_until(
             code=exc.code,
             details={"worm_db": str(exc.path), "reason": exc.reason},
         ) from exc
-    locked_until = locks.get(run_id)
+    # An id that is not one path segment is never looked up on disk.
+    path = capsule_dir / run_id if is_valid_run_id(run_id) else None
     # WormEntry.locked_until is tz-aware by model contract.
-    if locked_until is not None and locked_until > datetime.now(timezone.utc):
-        return locked_until
-    return None
+    return worm_hold(locks, run_id, path, now=datetime.now(timezone.utc))
 
 
 def computed_age_days(run_dir: Path) -> int | None:
@@ -458,6 +472,25 @@ def registry_policies(
     return found
 
 
+def _worm_refusal(run_id: str, lock: WormHold) -> DeleteBlockedError:
+    """The ``worm_hold`` refusal of the capsule in directory *run_id*."""
+    from novafabric.retention.worm_state import WORM_HOLD, run_unclear
+
+    details: dict[str, object] = {"locked_until": lock.locked_until.isoformat()}
+    if lock.run_id is None:
+        message = f"Deletion blocked: {run_unclear(run_id)}."
+        details["run_id_known"] = False
+    elif lock.run_id != run_id:
+        message = (
+            f"Deletion blocked by an unexpired WORM lock on '{lock.run_id}', "
+            f"the run in the manifest of '{run_id}'."
+        )
+        details["locked_run_id"] = lock.run_id
+    else:
+        message = f"Deletion blocked by an unexpired WORM lock on '{run_id}'."
+    return DeleteBlockedError(message, code=WORM_HOLD, details=details)
+
+
 def check_deletable(
     capsule_dir: Path,
     run_id: str,
@@ -490,13 +523,9 @@ def check_deletable(
             code="legal_hold_active",
             details={"hold_ids": holds[:3]},
         )
-    locked_until = worm_locked_until(capsule_dir, run_id, locations=locations)
-    if locked_until is not None:
-        raise DeleteBlockedError(
-            f"Deletion blocked by an unexpired WORM lock on '{run_id}'.",
-            code="worm_hold",
-            details={"locked_until": locked_until.isoformat()},
-        )
+    lock = active_worm_hold(capsule_dir, run_id, locations=locations)
+    if lock is not None:
+        raise _worm_refusal(run_id, lock)
     policies = registry_policies(capsule_dir, locations=locations) if retention_policies else []
     if policies:
         prohibiting = sorted(str(p) for p, pol in policies if pol.deletion_mode == "prohibited")

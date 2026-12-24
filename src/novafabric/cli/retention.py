@@ -79,6 +79,7 @@ from novafabric.retention.worm_state import (
     WormStateUnavailableError,
     read_worm_locks,
     worm_db_paths,
+    worm_hold,
 )
 from novafabric.storage._retention import RetentionPolicy, RetentionPolicyFileError
 
@@ -274,9 +275,10 @@ def _apply_time_hold_check(
             locks = read_worm_locks(paths, required=required)
         except WormStateUnavailableError as exc:
             return f"{exc.code}: {exc.path}: {exc.reason}"
-        locked_until = locks.get(decision.item.item_id)
-        if locked_until is not None and locked_until > datetime.now(tz=timezone.utc):
-            return "worm_hold"
+        item = decision.item
+        lock = worm_hold(locks, item.item_id, item.path, now=datetime.now(tz=timezone.utc))
+        if lock is not None:
+            return lock.reason(item.item_id)
         if decision.action is RetentionAction.PURGE:
             return _purge_refused_now(registry, locations, decision.item.created_at)
         return None
@@ -994,7 +996,8 @@ def explain_cmd(
         for b in bindings
         if b.enabled and matches(b, item, now)
     ]
-    locked_until = locks.get(capsule_id)
+    lock = worm_hold(locks, capsule_id, item.path, now=now)
+    locked_until = lock.locked_until if lock is not None else locks.get(capsule_id)
     # A hold on any registry stops a purge, so it is named when a purge binding matches.
     purges = any(m["action"] == RetentionAction.PURGE.value for m in matched)
     hold_ids = _read_active_hold_ids(None if purges else registry, locations)
@@ -1023,6 +1026,8 @@ def explain_cmd(
         console.print(f"  [yellow]Active legal holds:[/yellow] {hold_ids} — deletion blocked")
     if locked_until is not None:
         console.print(f"  [yellow]WORM locked until:[/yellow] {locked_until.isoformat()}")
+    if lock is not None and lock.run_id is None:
+        console.print(f"  {escape(lock.reason(capsule_id))}", soft_wrap=True)
     if item.expired:
         console.print("  Metadata already expired (retention-expired marker present).")
     if not matched:

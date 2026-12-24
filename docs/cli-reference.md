@@ -12152,8 +12152,11 @@ Options:
 Deletion is refused (exit 1, nothing reported or audited as deleted) when:
 - any legal hold is active — in **any** registry, `--force` included (holds are
   registry-global, as on the server delete routes; a damaged ledger counts as a hold)
-- an unexpired WORM lock or a NovaSeal seal protects the capsule
-  (`NOVAFABRIC_ALLOW_SEALED_DELETE=1` lifts the seal refusal only)
+- an unexpired WORM lock protects the capsule, by its directory name or by the `run_id` in its
+  manifest, or may protect it because the manifest does not say which run it has (`worm_hold`;
+  see below)
+- a NovaSeal seal protects the capsule (`NOVAFABRIC_ALLOW_SEALED_DELETE=1` lifts this refusal
+  only)
 - a configured `worm.db` cannot be read (`worm_state_unavailable`; see below)
 - a retention policy sets `deletion_mode: prohibited`, or a policy file cannot be read
   (`retention_policy_unavailable`)
@@ -12178,7 +12181,10 @@ capsule store's `../registries/*/`), the same files `nova retention` reads. What
 | On disk | Result |
 |---|---|
 | No `worm.db` in any location | No local WORM is configured; WORM does not block the delete |
-| A readable `worm.db` with an unexpired lock for the capsule | Refused, `worm_hold` |
+| A readable `worm.db` with an unexpired lock on the capsule's directory name | Refused, `worm_hold` |
+| A readable `worm.db` with an unexpired lock on the `run_id` in the capsule's manifest, when the directory has another name (experimental) | Refused, `worm_hold`; `locked_run_id` names the locked run |
+| A readable `worm.db` with an unexpired lock on **any** run, when the capsule's manifest is missing, unreadable, damaged or without a `run_id` (experimental) | Refused, `worm_hold` with `run_id_known: false`: the lock may be this capsule's. Repair the manifest so that it states the `run_id`, then retry. `locked_until` is the end of the last active lock |
+| A readable `worm.db` with only expired locks, or with locks on other runs while the manifest states its `run_id` | WORM does not block the delete |
 | A readable `worm.db` whose row for the capsule carries a legal hold (`LocalWormAdapter.lock`), whatever its retention date | Refused, `worm_hold` (`locked_until` reads `9999-12-31T23:59:59.999999+00:00`: a hold has no expiry) |
 | A `worm.db` entry that cannot be read: not SQLite, empty, no `worm_capsules` table, a `locked_until` that does not parse, a directory, a dangling symbolic link, permission denied, or locked by another writer for 2 s | Refused, `worm_state_unavailable`; nothing is deleted. There is no override (`--force` included) |
 | A registry directory, a whole `registries` location, or a folder above it (such as `$NOVAFABRIC_HOME`) that is a symbolic link which does not resolve, for example to unmounted storage | Refused. Holds are checked first, so `nova capsule delete` and the delete routes refuse as an active legal hold `__corrupt__:<registry>` (`__corrupt__:*` when the whole location is unreachable); `nova retention` refuses with `retention_policy_unavailable`; a WORM-only check reports `worm_state_unavailable` naming the link. Releases up to this one read such a registry as absent, so its holds and locks did not apply |
@@ -12433,7 +12439,9 @@ refuses under a hold is recorded `skipped` (`legal_hold_active`), never `applied
 Every check keys on the capsule **directory name**, which is the item id in the output and
 the audit log. A capsule whose manifest `run_id` names another run is never acted on
 (`skipped`, `identity_mismatch: …`): the WORM lock lookup and the deletion would otherwise
-disagree about which capsule it is. A `purge` skips a NovaSeal-sealed capsule (one with a
+disagree about which capsule it is. A capsule whose manifest has no `run_id` is `skipped`
+(`worm_hold: …`, with what to repair) by every action while any WORM lock that the command
+reads is active, because the lock may be on it (experimental). A `purge` skips a NovaSeal-sealed capsule (one with a
 `.seal/` directory, the same check `nova capsule delete` makes) with reason
 `sealed_capsule`, re-checked right before the deletion. With `--include-sealed` it is
 purged, and its audit record keeps `seal_root_digest`: the `sha256:` digest of the DSSE

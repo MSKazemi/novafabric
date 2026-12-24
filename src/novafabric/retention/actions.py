@@ -389,7 +389,10 @@ class SweepExecutor:
             else:
                 return None
         except capsule_delete.DeleteBlockedError as exc:
-            plain = exc.code in ("worm_hold", "deletion_prohibited")
+            # A lock that only may be the capsule's says why, and what to do.
+            plain = exc.code in ("worm_hold", "deletion_prohibited") and exc.details.get(
+                "run_id_known", True
+            )
             reason = exc.code if plain else f"{exc.code}: {exc}"
         except Exception as exc:  # noqa: BLE001 — fail closed, never destroy on doubt
             reason = f"delete_check_failed: {exc}"
