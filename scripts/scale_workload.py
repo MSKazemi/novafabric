@@ -79,7 +79,6 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-import yaml
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
@@ -706,6 +705,8 @@ def _seal_error(capsule: Path, trusted_cert: Path) -> str | None:
     ``evidence_digests`` are compared with the files on disk. The Merkle log is
     not checked here; ``nova verify`` in the CLI read-back covers it.
     """
+    from novafabric import _bounded_yaml
+
     dsse = capsule / ".seal" / "manifest.dsse"
     if not dsse.is_file() or dsse.is_symlink():
         return "no .seal/manifest.dsse"
@@ -725,7 +726,8 @@ def _seal_error(capsule: Path, trusted_cert: Path) -> str | None:
 
         signed = json.loads(payload)
         signed.pop("_novaseal", None)
-        if signed != yaml.safe_load((capsule / "capsule.yaml").read_text(encoding="utf-8")):
+        manifest_text = (capsule / "capsule.yaml").read_text(encoding="utf-8")
+        if signed != _bounded_yaml.safe_load(manifest_text):
             return "capsule.yaml differs from the signed manifest"
         digests = signed["evidence_digests"]
         on_disk = _evidence_files(capsule)

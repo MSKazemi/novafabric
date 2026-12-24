@@ -5,6 +5,6 @@ section: Security
 - **A redirect hop is recorded without its query and fragment** (works today). The server chooses
   a redirect target, and HTTP capture kept its query apart from the parameter names it knows to
   mask. Hops listed by the `httpx`, `aiohttp`, `requests` and `urllib3` hooks, and the calls
-  `urllib3` makes to follow a redirect, now keep scheme, host, port and path only. The URL the
+  `requests` and `urllib3` make to follow a redirect, now keep scheme, host, port and path only. The URL the
   program asked for is recorded as before. Capsules already written are unchanged: check their
   `network_events.jsonl` before sharing them.

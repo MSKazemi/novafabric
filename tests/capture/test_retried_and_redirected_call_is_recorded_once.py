@@ -53,11 +53,13 @@ class _Handler(BaseHTTPRequestHandler):
     to ``/v1/down``. ``/v1/away`` 307 to ``other`` (a second server), with a
     password, a query and a fragment in the URL; ``/v1/here`` 307 to ``/v1/ok`` with
     the same query; ``/v1/far`` 307 to ``other``'s
-    ``/v1/moved``, so the chain has two hops there."""
+    ``/v1/moved``, so the chain has two hops there. ``/v1/back`` 307 to the first
+    server (``home``), with the same query."""
 
     protocol_version = "HTTP/1.1"
     seen: list[str] = []
     other: str = ""
+    home: str = ""
 
     def do_POST(self) -> None:  # noqa: N802 -- http.server's name
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -66,6 +68,7 @@ class _Handler(BaseHTTPRequestHandler):
         away = {
             "/v1/away": self.other.replace("//", "//user:" + "pw@") + "/v1/flaky" + _SENT_QUERY,
             "/v1/far": self.other + "/v1/moved",
+            "/v1/back": self.home + "/v1/ok" + _SENT_QUERY,
         }.get(self.path)
         if self.path == "/v1/drop" and first:
             self.close_connection = True
@@ -126,7 +129,7 @@ def _captured(tmp_path: Path) -> Iterator[_Capture]:
     for server in servers:
         threading.Thread(target=server.serve_forever, daemon=True).start()
     base, other = (f"http://127.0.0.1:{s.server_address[1]}" for s in servers)
-    _Handler.other = other
+    _Handler.other, _Handler.home = other, base
     registry = UrlRegistry(patterns=[UrlRegistryEntry(match=base, gen_ai_system="openai")])
     writer = CapsuleWriter(run_id=RUN_ID, base_dir=tmp_path)
     writer.open()
@@ -432,6 +435,33 @@ def test_urllib3_pool_manager_records_a_followed_model_host_without_its_query(
     with _captured(tmp_path) as cap:
         assert _manager_post(cap.base + "/v1/here") == 200
         assert cap.calls() == ["success", "success"]
+        assert cap.network() == [("/v1/here", 307), ("/v1/ok", 200)]
+        assert not any(value in cap.written() for value in _UNLISTED)
+
+
+@pytest.mark.parametrize("post", [*_CLIENTS, _requests_post, _manager_post])
+def test_redirect_from_a_host_outside_the_registry_keeps_no_query(
+    tmp_path: Path, post: Any,
+) -> None:
+    """Whether or not the client's hook records the hop as a call of its own."""
+    with _captured(tmp_path) as cap:
+        assert post(cap.other + "/v1/back") == 200
+        assert cap.network() in ([], [("/v1/ok", 200)])
+        assert not any(value in cap.written() for value in _UNLISTED)
+
+
+def test_requests_redirect_from_outside_the_registry_is_a_call(tmp_path: Path) -> None:
+    with _captured(tmp_path) as cap:
+        assert _requests_post(cap.other + "/v1/back") == 200
+        assert (cap.calls(), cap.network()) == (["success"], [("/v1/ok", 200)])
+
+
+def test_requests_redirect_followed_by_hand_keeps_no_query(tmp_path: Path) -> None:
+    with _captured(tmp_path) as cap:
+        session = _session()
+        first = session.post(cap.base + "/v1/here", data=BODY, allow_redirects=False)
+        assert first.next is not None
+        session.send(first.next)
         assert cap.network() == [("/v1/here", 307), ("/v1/ok", 200)]
         assert not any(value in cap.written() for value in _UNLISTED)
 

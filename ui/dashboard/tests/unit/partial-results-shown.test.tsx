@@ -73,8 +73,15 @@ beforeEach(() => {
       ? { ok: true, json: async () => homeReport }
       : { ok: false, json: async () => ({}) }
   )));
+  // The run list is virtualized: in a 0 px scroller it draws no row.
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1024);
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(40);
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 describe('delete that left bytes on disk', () => {
   const remove = async (onFlash: () => void) => {

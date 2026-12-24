@@ -18,6 +18,9 @@ a network event of its own (:mod:`._hops`). A hop is known by the mark
 ``rebuild_method`` puts on its prepared request (:data:`_HOP_OF`), so a request a
 response hook makes meanwhile is still recorded. A ``Session`` subclass that
 overrides ``rebuild_method`` without calling ``super`` gets a record per hop.
+
+A redirect that is a call of its own (one sent by a host outside the registry, or
+``response.next`` sent by the program) is recorded without its query and fragment too.
 """
 from __future__ import annotations
 
@@ -33,6 +36,7 @@ from urllib.parse import urlparse
 
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import _is_ai_api, get_current_recorder, get_current_writer
+from novafabric.capture.events import url_without_query
 from novafabric.capture.hooks._bedrock import bedrock_surface
 from novafabric.capture.hooks._fail_open import (
     MODEL_CALLS_STREAM,
@@ -75,7 +79,8 @@ NETWORK_EVENTS_STREAM = "network_events.jsonl"
 _recording_send: ContextVar[HopTrail | None] = ContextVar(
     "novafabric_requests_send", default=None
 )
-#: On a redirect hop's ``PreparedRequest``: the trail of the ``send`` following it.
+#: On a redirect hop's ``PreparedRequest``: the trail of the ``send`` following it,
+#: ``None`` when nothing records that ``send``.
 _HOP_OF = "_novafabric_redirect_of"
 
 
@@ -88,11 +93,15 @@ def _sending(recorded: HopTrail | None) -> Iterator[None]:
         _recording_send.reset(token)
 
 
-def _take_own_hop(prepared_request: Any) -> HopTrail | None:
-    """The trail of the ``send`` being recorded, when this is one of its redirect
-    hops. Taken once, so that the same request sent again is recorded."""
-    owner: HopTrail | None = getattr(prepared_request, "__dict__", {}).pop(_HOP_OF, None)
-    return owner if owner is not None and owner is _recording_send.get() else None
+def _take_hop_mark(prepared_request: Any) -> tuple[bool, HopTrail | None]:
+    """Whether a redirect made this request, and the trail of the ``send`` being
+    recorded when it is one of that ``send``'s hops. Taken once, so that the same
+    request sent again is recorded."""
+    marks = getattr(prepared_request, "__dict__", {})
+    if _HOP_OF not in marks:
+        return False, None
+    owner: HopTrail | None = marks.pop(_HOP_OF)
+    return True, owner if owner is not None and owner is _recording_send.get() else None
 
 
 def _send_hop(
@@ -163,9 +172,7 @@ class RequestsHook:
             def patched_rebuild_method(
                 session_self: Any, prepared_request: Any, response: Any
             ) -> Any:
-                owner = _recording_send.get()
-                if owner is not None:
-                    getattr(prepared_request, "__dict__", {})[_HOP_OF] = owner
+                getattr(prepared_request, "__dict__", {})[_HOP_OF] = _recording_send.get()
                 return original(session_self, prepared_request, response)
 
             SessionRedirectMixin.rebuild_method = patched_rebuild_method  # type: ignore[method-assign, assignment]
@@ -208,7 +215,7 @@ class RequestsHook:
     def _wrapped_send(
         self, prepared_request: Any, original: Any = None, **kwargs: Any
     ) -> Any:
-        outer = _take_own_hop(prepared_request)
+        redirected, outer = _take_hop_mark(prepared_request)
         if outer is not None and original is not None:
             # The outer ``send`` records it, and still holds the layer claim.
             return _send_hop(outer, prepared_request, original, kwargs)
@@ -223,6 +230,8 @@ class RequestsHook:
                 with claim_higher_layer(), _sending(None):
                     return original(prepared_request, **kwargs)
             raise RuntimeError("original send function required")
+        if redirected:
+            url = url_without_query(url)
 
         call_done = begin_call(MODEL_CALLS)
         started = _now()
