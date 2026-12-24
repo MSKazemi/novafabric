@@ -137,4 +137,6 @@ For both ways:
   publishes one, pin it with `novafabric.provenance.pin_fingerprint`.
 - The registry is mutable. You get what it answered when it was read, not that
   it held the same when the run happened, nor that whoever can write to it is honest.
-- No approval, stage or promotion is implied.
+- No approval, stage or promotion is implied. To see the statement next to the
+  evaluation, human review and approver, use the
+  [promotion dossier](../cli-reference.md#nova-seal-verify-capsule-id---offline).
