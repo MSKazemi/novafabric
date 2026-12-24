@@ -11,6 +11,7 @@ import DataTable, { type Column } from '../../ui/DataTable';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import SealCountNotice from '../../ui/SealCountNotice';
 import UnusableCapsulesNotice from '../../ui/UnusableCapsulesNotice';
+import { useChartWidth } from '../../../lib/useChartWidth';
 
 // Analytics tab — time-bucketed run metrics from /api/analytics/summary.
 // Charts are plain SVG on the dashboard tokens; series colors are
@@ -79,7 +80,6 @@ function ChartTooltip({ tip }: { tip: TooltipState | null }) {
   );
 }
 
-const W = 640;
 const H = 180;
 const PAD_L = 44;
 const PAD_B = 22;
@@ -89,6 +89,7 @@ const PAD_T = 8;
 function RunVolumeBars({ buckets }: { buckets: AnalyticsBucket[] }) {
   const [tip, setTip] = useState<TooltipState | null>(null);
   const maxRuns = Math.max(1, ...buckets.map((b) => b.run_count));
+  const { ref, W } = useChartWidth();
   const innerW = W - PAD_L - 8;
   const innerH = H - PAD_T - PAD_B;
   const slot = innerW / Math.max(1, buckets.length);
@@ -96,7 +97,7 @@ function RunVolumeBars({ buckets }: { buckets: AnalyticsBucket[] }) {
   const yTicks = [0, Math.ceil(maxRuns / 2), maxRuns];
 
   return (
-    <div className="relative">
+    <div ref={ref} className="relative">
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="Runs per day">
         {yTicks.map((t) => {
           const y = PAD_T + innerH * (1 - t / maxRuns);
@@ -170,6 +171,7 @@ function DurationLines({ buckets }: { buckets: AnalyticsBucket[] }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const withDur = buckets.filter((b) => b.duration_ms_p50 != null);
   const maxDur = Math.max(1, ...withDur.map((b) => b.duration_ms_p95 ?? b.duration_ms_p50 ?? 0));
+  const { ref, W } = useChartWidth();
   const innerW = W - PAD_L - 8;
   const innerH = H - PAD_T - PAD_B;
   const xOf = (i: number) => PAD_L + (buckets.length <= 1 ? innerW / 2 : (i / (buckets.length - 1)) * innerW);
@@ -183,7 +185,7 @@ function DurationLines({ buckets }: { buckets: AnalyticsBucket[] }) {
       .join(' ');
 
   return (
-    <div className="relative">
+    <div ref={ref} className="relative">
       <svg
         viewBox={`0 0 ${W} ${H}`}
         className="w-full"

@@ -53,7 +53,7 @@ export default function KGTab() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-sm font-semibold text-[var(--color-text)]">Capsule Knowledge Graph</h2>
           <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
@@ -64,7 +64,7 @@ export default function KGTab() {
           {(['ADR-0067', 'v0.27.0'] as const).map((label) => (
             <span
               key={label}
-              className="text-2xs font-mono uppercase tracking-wider px-1.5 py-0.5 rounded border border-[var(--color-border)] text-[var(--color-text-faint)]"
+              className="whitespace-nowrap text-2xs font-mono uppercase tracking-wider px-1.5 py-0.5 rounded border border-[var(--color-border)] text-[var(--color-text-faint)]"
             >
               {label}
             </span>

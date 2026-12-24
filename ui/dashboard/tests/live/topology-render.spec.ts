@@ -7,6 +7,7 @@
  */
 import { join } from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
 import { seedConnection, skipReason, startServer, type LiveServer } from './serve-fixture';
 
 const reason = skipReason();
@@ -275,6 +276,23 @@ test.describe('topology viewer in a real browser', () => {
     for (const blob of calls.blobs) expect(blob.share).toBeLessThan(0.25);
     expect(errors).toEqual([]);
   });
+
+  // No rule is switched off: a finding here is one to fix.
+  for (const [width, name] of [[1440, 'Cluster'], [390, 'Cluster'], [390, 'Table']] as const) {
+    test(`axe finds nothing in the ${name} view at ${width}px, and its view buttons are inside the page`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await open(page, twoClusters!);
+      const button = page.getByRole('button', { name, exact: true });
+      await button.click();
+      await expect(button).toHaveAttribute('aria-pressed', 'true');
+      await expect(name === 'Table' ? page.getByRole('table') : page.getByLabel('Agent topology graph')).toBeVisible();
+      const { violations } = await new AxeBuilder({ page }).analyze();
+      expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
+      for (const view of ['Cluster', 'Call-graph', 'Table']) {
+        await expect(page.getByRole('button', { name: view, exact: true })).toBeInViewport({ ratio: 1 });
+      }
+    });
+  }
 
   test('without WebGL both clusters are in the table', async ({ page }) => {
     await withoutWebGL(page);

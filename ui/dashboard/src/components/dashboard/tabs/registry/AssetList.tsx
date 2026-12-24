@@ -163,7 +163,8 @@ export default function AssetList({
                             type="button"
                             onClick={() => onRetrySparkline(a.id)}
                             title={`Could not load the eval history: ${sparklineErrors[a.id]}`}
-                            aria-label={`Eval trend of ${a.name} ${sparklineHistory[a.id] ? 'may not be current' : 'unknown'}: ${sparklineErrors[a.id]}. Retry`}
+                            // Starts with the text the button shows (speech input finds it by that).
+                            aria-label={`${sparklineHistory[a.id] ? 'not current, retry' : 'unknown, retry'}: eval trend of ${a.name}. ${sparklineErrors[a.id]}`}
                             className="text-[10px] underline text-[var(--color-status-failure)]"
                           >
                             {sparklineHistory[a.id] ? 'not current, retry' : 'unknown, retry'}

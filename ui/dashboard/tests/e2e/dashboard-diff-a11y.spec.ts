@@ -135,7 +135,7 @@ for (const theme of ['light', 'dark'] as const) {
 }
 
 /** Content wider than its box must be scrollable, not clipped, and the page must not scroll sideways. */
-for (const width of [640, 320] as const) {
+for (const width of [640, 390, 320] as const) {
   test(`reflow at ${width}px: results neither scroll the page sideways nor clip the trace`, async ({ page }) => {
     await page.setViewportSize({ width, height: 700 });
     await mockDiff(page);
@@ -153,6 +153,16 @@ for (const width of [640, 320] as const) {
       return false;
     });
     expect(clipped).toBe(false);
+    // The table may scroll in its box; the fields opened in it are as wide as what is in view.
+    const fields = await page.getByTestId('pair-detail').first().evaluate((el) => {
+      const scroller = el.closest('.overflow-x-auto')!;
+      return el.getBoundingClientRect().width - scroller.clientWidth;
+    });
+    expect(fields).toBeLessThanOrEqual(1);
+    // The counts of the structural diff were cut off at the right edge.
+    const removed = page.locator('header').filter({ has: page.getByRole('heading', { name: 'Structural diff' }) }).getByText('removed', { exact: true });
+    const box = (await removed.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
 
     await gotoDashboard(page, runIds(5));
     await expect(multiTable(page, 5)).toBeVisible();

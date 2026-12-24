@@ -3,14 +3,17 @@
  * be checked without layout. The layout half is in tests/e2e/dashboard-a11y.spec.ts.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import DataTable, { type Column } from '@/components/ui/DataTable';
 import EvidenceList from '@/components/evidence/EvidenceList';
 import { rulerLabel } from '@/components/capsule/TraceWaterfall';
 import { SuggestInput } from '@/components/ui/SuggestInput';
 import SchemaTab from '@/components/dashboard/tabs/SchemaTab';
-import { shortId } from '@/lib/shortId';
-import { api } from '@/lib/api';
+import RunName from '@/components/ui/RunName';
+import RegistryBrowser from '@/components/registry/RegistryBrowser';
+import { shortId, shortIdBothEnds } from '@/lib/shortId';
+import { CHART_WIDTH, labelChars, useChartWidth } from '@/lib/useChartWidth';
+import { api, type RunSummary } from '@/lib/api';
 
 interface R { id: string }
 const rows: R[] = [{ id: 'a' }];
@@ -59,6 +62,54 @@ describe('names and texts', () => {
     const button = document.getElementById(`evidence-select-${id}`)!;
     expect(button.getAttribute('aria-label')!.startsWith(button.textContent!)).toBe(true);
     expect(button.getAttribute('aria-label')).toContain(id);
+  });
+
+  it('runs with one name are told apart by the short id and the start; the full id is in the text', () => {
+    const run = (run_id: string, created_at: string | null) =>
+      ({ run_id, created_at, command: ['python', 'demo/agent.py'], exit_code: 0 }) as unknown as RunSummary;
+    // Two ids made in the same minute differ only at the end of what a prefix would show.
+    const [a, b] = ['01MAKHHJ5T64DN9189S2MV7BXA', '01MAKHHJ7E44APVZ22D0VCPFMC'];
+    const { container } = render(
+      <><p><RunName run={run(a, '2026-07-21T10:00:00Z')} /></p><p><RunName run={run(b, null)} /></p></>,
+    );
+    const [first, second] = [...container.querySelectorAll('p')].map((p) => p.textContent!);
+    expect(first).toContain('demo');
+    expect(second).toContain('demo');
+    expect(first).toContain(shortIdBothEnds(a));
+    expect(second).toContain(shortIdBothEnds(b));
+    expect(shortIdBothEnds(a)).not.toBe(shortIdBothEnds(b));
+    expect(first).toContain(`run id ${a}`);
+    expect(first).toMatch(/21/);
+    expect(second).toContain('start time not recorded');
+    expect(shortIdBothEnds('perf-small-01')).toBe('perf-small-01');
+  });
+
+  it('one asset is not "1 assets"', () => {
+    const asset = { name: 'kube-rca-agent', version: 'v1.0.0', asset_type: 'agent', status: 'development' };
+    render(<RegistryBrowser assets={[asset] as never} evalResults={[]} />);
+    expect(screen.getByText('1 asset · 1 unique name')).toBeInTheDocument();
+  });
+
+  it('a chart in a narrow container is drawn narrower, so its text keeps its size', () => {
+    let report: (width: number) => void = () => {};
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: (e: unknown[]) => void) { report = (width) => cb([{ contentRect: { width } }]); }
+      observe() {}
+      disconnect() {}
+    });
+    function Probe() {
+      const { ref, W } = useChartWidth();
+      return <div ref={ref} data-testid="w">{W}</div>;
+    }
+    render(<Probe />);
+    expect(screen.getByTestId('w')).toHaveTextContent(String(CHART_WIDTH));
+    act(() => report(300));
+    expect(screen.getByTestId('w')).toHaveTextContent('300');
+    act(() => report(1200));
+    expect(screen.getByTestId('w')).toHaveTextContent(String(CHART_WIDTH));
+    vi.unstubAllGlobals();
+    expect(labelChars(588, 3, 16)).toBe(16);
+    expect(labelChars(248, 3, 16)).toBeLessThan(16);
   });
 
   it('a long trace counts its ruler in seconds', () => {

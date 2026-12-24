@@ -10,9 +10,9 @@
  */
 import { useId, type ReactElement } from 'react';
 import { formatSI } from '../../../lib/chartFormat';
+import { labelChars, useChartWidth } from '../../../lib/useChartWidth';
 import { SERIES_COLORS, formatValue, type ChartModel } from './model';
 
-const W = 640;
 const H = 220;
 const ML = 48;
 const MR = 12;
@@ -36,6 +36,7 @@ export default function WidgetChart({
   label: string;
 }) {
   const titleId = useId();
+  const { ref, W } = useChartWidth();
   const { categories, series } = model;
   const stack = kind === 'bar' && stacked && series.length > 1;
 
@@ -68,6 +69,7 @@ export default function WidgetChart({
 
   const ticks = hi === lo ? [lo] : [lo, (lo + hi) / 2, hi];
   const labelIdx = n <= 6 ? categories.map((_, i) => i) : [0, Math.floor(n / 2), n - 1];
+  const maxChars = labelChars(plotW, labelIdx.length, 18);
 
   const marks: ReactElement[] = [];
   if (kind === 'bar') {
@@ -163,43 +165,45 @@ export default function WidgetChart({
   }
 
   return (
-    <svg
-      viewBox={`0 0 ${W} ${H}`}
-      className="w-full h-auto text-[var(--color-text)]"
-      role="img"
-      aria-labelledby={titleId}
-      data-testid="widget-chart"
-    >
-      <title id={titleId}>{label}</title>
-      {ticks.map((v) => (
-        <g key={`t-${v}`}>
-          <line x1={ML} x2={W - MR} y1={yOf(v)} y2={yOf(v)} stroke="var(--color-border)" strokeWidth={1} />
+    <div ref={ref}>
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="w-full h-auto text-[var(--color-text)]"
+        role="img"
+        aria-labelledby={titleId}
+        data-testid="widget-chart"
+      >
+        <title id={titleId}>{label}</title>
+        {ticks.map((v) => (
+          <g key={`t-${v}`}>
+            <line x1={ML} x2={W - MR} y1={yOf(v)} y2={yOf(v)} stroke="var(--color-border)" strokeWidth={1} />
+            <text
+              x={ML - 6}
+              y={yOf(v) + 3}
+              textAnchor="end"
+              fontSize={9}
+              fill="var(--color-text-faint)"
+              fontFamily="var(--font-mono)"
+            >
+              {formatSI(Math.round(v * 1000) / 1000)}
+            </text>
+          </g>
+        ))}
+        {labelIdx.map((i) => (
           <text
-            x={ML - 6}
-            y={yOf(v) + 3}
-            textAnchor="end"
+            key={`x-${i}`}
+            x={xOf(i)}
+            y={H - 12}
+            textAnchor="middle"
             fontSize={9}
             fill="var(--color-text-faint)"
             fontFamily="var(--font-mono)"
           >
-            {formatSI(Math.round(v * 1000) / 1000)}
+            {categories[i].length > maxChars ? `${categories[i].slice(0, maxChars - 1)}…` : categories[i]}
           </text>
-        </g>
-      ))}
-      {labelIdx.map((i) => (
-        <text
-          key={`x-${i}`}
-          x={xOf(i)}
-          y={H - 12}
-          textAnchor="middle"
-          fontSize={9}
-          fill="var(--color-text-faint)"
-          fontFamily="var(--font-mono)"
-        >
-          {categories[i].length > 18 ? `${categories[i].slice(0, 17)}…` : categories[i]}
-        </text>
-      ))}
-      {marks}
-    </svg>
+        ))}
+        {marks}
+      </svg>
+    </div>
   );
 }
