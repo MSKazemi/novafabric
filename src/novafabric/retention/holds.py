@@ -208,7 +208,8 @@ class HoldLocations:
             roots = list(self._roots)
             for store in self._stores:
                 roots.extend(capsule_base_holds_roots(store))
-                if store.is_dir():
+                # Not ``store.is_dir()``: Python 3.12 raises when it cannot be examined.
+                if os.path.isdir(store):
                     self._seen[store.absolute()] = "*"
             for root in hold_roots(roots):
                 self._remember(root)

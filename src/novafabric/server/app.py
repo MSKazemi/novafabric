@@ -18,6 +18,8 @@ from typing import Any, AsyncGenerator
 
 from fastapi import Depends, FastAPI
 
+from novafabric._paths import default_capsule_dir
+from novafabric.retention.holds import HoldLocations
 from novafabric.serve.csp import NO_SCRIPT_POLICY
 from novafabric.serve.response_headers import SecurityHeadersMiddleware
 from novafabric.serve.routers.api_docs import build_api_docs_router
@@ -221,7 +223,6 @@ def create_app(config: ServerConfig) -> FastAPI:
         # process cannot have a live owner. Fail-open: never blocks startup.
         import time as _time
 
-        from novafabric._paths import default_capsule_dir
         from novafabric.server.ingest import SPOOL_DIR_NAME, reap_orphaned_spools
 
         try:
@@ -345,6 +346,10 @@ def create_app(config: ServerConfig) -> FastAPI:
     # Attach config so dependency providers can reach it
     app.state.config = config
 
+    # One per app, for every route that checks holds before it deletes: storage
+    # that was there at the start or at an earlier request and is gone refuses.
+    app.state.hold_locations = HoldLocations(default_capsule_dir())
+
     # ADR-0184: insecure opt-out must be loud — anonymous admin on every request.
     if config.insecure_no_auth and not config.oidc.enabled:
         logger.warning(
@@ -370,7 +375,6 @@ def create_app(config: ServerConfig) -> FastAPI:
     # missing bucket or a store that would overwrite stops the start.
     if config.capsule_store.backend == "s3":
         check_capsule_store_compatibility(config)
-        from novafabric._paths import default_capsule_dir
         from novafabric.server.ingest import SPOOL_DIR_NAME
         from novafabric.server.s3_capsule_store import build_s3_capsule_store
 

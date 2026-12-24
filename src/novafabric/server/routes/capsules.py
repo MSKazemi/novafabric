@@ -74,6 +74,7 @@ from novafabric.server.deps import (
     get_capsule_store,
     get_config,
     get_db_path,
+    get_hold_locations,
     get_metadata_store_dep,
     require_local_capsules,
 )
@@ -754,7 +755,9 @@ def _delete_one(
         if not capsule_delete.capsule_exists(capsule_dir, run_id):
             raise NotFoundError(f"Capsule '{run_id}' not found.")
         try:
-            capsule_delete.check_deletable(capsule_dir, run_id)
+            capsule_delete.check_deletable(
+                capsule_dir, run_id, locations=get_hold_locations(request)
+            )
         except capsule_delete.DeleteBlockedError as exc:
             _audit_append(
                 action="capsule_delete_refused",
@@ -910,8 +913,8 @@ def _bulk_delete(
 
     store, tenant_id = _index_store(auth)
     refusals: list[dict[str, Any]] = []
-    # One for the batch: storage that goes away part-way refuses the rest.
-    locations = HoldLocations(capsule_dir)
+    # The app's: storage lost before or during the batch refuses what is left.
+    locations = get_hold_locations(request)
     # One knowledge-graph purge for the whole batch, not one worker per capsule.
     # It comes first, so a graph that cannot be written keeps the capsules; a
     # capsule that is then refused or fails can be out of the graph while still
