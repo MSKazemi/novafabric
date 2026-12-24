@@ -24,7 +24,8 @@ A misspelt `merkle_db` means that the default log is looked up, not the one you 
 `previous_merkle_dbs` that an earlier log is not. So with any unknown key, `nova verify` does not say that a
 capsule was never sealed, but that a removed seal was not checked, and `nova assure` fails it (exit `1`,
 `unverifiable`). That is so for every unknown key, `crl_strct` too, and also when `merkle_db` or
-`NOVAFABRIC_SEAL_DB_PATH` names the log (works today). The logs that are named are still searched.
+`NOVAFABRIC_SEAL_DB_PATH` names the log (works today). Both name the key in the warning on stderr. The logs
+that are named are still searched.
 
 <a id="when-the-config-does-not-load"></a>
 **When the config does not load**, for an unknown key or another reason such as a missing key file or a

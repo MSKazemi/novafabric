@@ -326,12 +326,17 @@ def log_place_is_a_guess() -> bool:
     It may be a misspelt ``merkle_db`` or ``previous_merkle_dbs``, also with the current log
     known. What the known logs do not hold then proves nothing about the log it names. Every
     unknown key counts, as for the exports: ``merkel_path`` is as close to ``key_path``.
+    The key is named on stderr here too: with ``NOVAFABRIC_SEAL_DB_PATH`` set, looking the
+    log up does not read the file.
 
     Raises:
         SealConfigError: the config cannot be used.
     """
-    _, raw = _discovered_config()
-    return raw is not None and bool(unknown_seal_keys(raw))
+    config_path, raw = _discovered_config()
+    if raw is None or not (unknown := describe_unknown_keys(raw)):
+        return False
+    _warn_unknown_keys(config_path, unknown)
+    return True
 
 
 def resolve_merkle_db_path() -> Path:

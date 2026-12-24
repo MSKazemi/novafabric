@@ -13,6 +13,7 @@ import yaml
 from novafabric._export_refusal import collect_export_notes
 from novafabric.assure.integrity import check_integrity
 from novafabric.compliance.export._seal_guard import seal_is_valid_or_refuse
+from novafabric.trust.novaseal.config import _warn_unknown_keys
 from novafabric.trust.novaseal.merkle import MerkleLog
 from novafabric.trust.novaseal.removed_seal import (
     CONFIG_NOT_USABLE,
@@ -92,6 +93,28 @@ def _notes(*capsules: Path) -> list[str]:
         for capsule in capsules:
             assert seal_is_valid_or_refuse(capsule) is False
     return notes
+
+
+@pytest.mark.parametrize("variable", [False, True], ids=["default-log", "log-in-the-variable"])
+@pytest.mark.parametrize(
+    "command", [["verify"], ["verify", "--json"], ["assure", "--format", "json"]], ids=" ".join
+)
+def test_the_unknown_key_is_named_once(
+    host: Host, monkeypatch: pytest.MonkeyPatch, command: list[str], variable: bool  # noqa: F811
+) -> None:
+    never = _never_sealed(host)
+    if variable:
+        monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(host.log))
+    name, *options = command
+    _warn_unknown_keys.cache_clear()
+    assert "unknown key" not in _nova(name, str(never), *options).stderr
+    _add(host, note="hello")
+    done = _nova(name, str(never), *options)
+    assert done.exit_code == 1
+    assert done.stderr.count(f"unknown key in {host.config}: 'note'") == 1
+    assert "hello" not in done.output
+    if options:
+        json.loads(done.stdout)  # the warning is not in the answer
 
 
 def test_an_export_says_that_a_postgres_log_was_not_checked(
