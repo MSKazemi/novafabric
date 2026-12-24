@@ -10,6 +10,7 @@ and the KuzuDB bulk-COPY write path) was fully implemented and tested.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Annotated, Optional
 
 import typer
@@ -113,6 +114,9 @@ def consume_cmd(
         f"kuzu={safe(consumer.kuzu_path)} subject={safe(repr(subject))}[/dim]"
     )
     try:
+        # KuzuDB creates its file, not the directories above it; the default path
+        # (.nova/kg/lineage.kuzu) names two that a new working directory lacks.
+        Path(consumer.kuzu_path or ".").parent.mkdir(parents=True, exist_ok=True)
         asyncio.run(
             consumer.run_from_nats(
                 subject=subject,

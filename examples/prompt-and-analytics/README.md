@@ -105,7 +105,7 @@ variant    runs  avg_cost  p95_ms
 prompt-v1  1     0.000279  130
 prompt-v2  1     0.000429  170
 
-2 row(s) — 2 capsule(s) scanned, engine duckdb, window …
+2 row(s) — 2 capsule(s) scanned, engine sqlite, window …
 ```
 
 **Save that question as a named view** (`nova view`)
@@ -160,7 +160,11 @@ Variant groups (ADR-0116, recorded attribution):
 Cross-arm diff: prompt-rollout/prompt-v1 → prompt-rollout/prompt-v2
 
 Diff: 01KXMYTW33… → 01KXMYVA02…
-  changed=1  added=1  removed=1
+  changed=1  added=0  removed=0
+  First divergence: none in model or tool calls
+
+Outputs:
+  ~ outputs/stdout.txt
 ```
 
 ### 4. Roll out (or back) with one label move

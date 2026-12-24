@@ -99,11 +99,14 @@ from novafabric.server.pagination import (
 from novafabric.server.quotas import enforce_storage_quota
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.read_limits import hold_files
+from novafabric.server.resource_schemas import BulkDeleteResponse, CapsuleDeleted
 from novafabric.server.schemas import (
+    LEGACY_CURSOR_HEADERS,
     CapsuleDetail,
     CapsuleListResponse,
     CapsuleSummary,
     ScoreSubmissionResult,
+    answers,
     error_responses,
     request_body,
 )
@@ -293,6 +296,7 @@ async def _flag_broken_seals(request: Request, items: list[dict[str, Any]]) -> N
                 "A page of run capsules. `total` is present on the first page "
                 "only — keyset pages omit it by design (ADR-0206)."
             ),
+            "headers": LEGACY_CURSOR_HEADERS,
         },
         **error_responses(400, 401, 403),
     },
@@ -404,7 +408,7 @@ async def list_capsules(
     summary="Upload a run capsule archive",
     responses={
         201: {"model": CapsuleSummary, "description": "The stored capsule."},
-        **error_responses(400, 401, 403, 409, 413),
+        **error_responses(400, 401, 403, 409, 413, 422),
     },
 )
 async def upload_capsule(
@@ -648,7 +652,7 @@ def _index_and_meter(
     summary="Get a run capsule by run_id",
     responses={
         200: {"model": CapsuleDetail, "description": "The run capsule."},
-        **error_responses(401, 403, 404),
+        **error_responses(400, 401, 403, 404, 409, 413, 422),
     },
 )
 async def get_capsule(
@@ -722,6 +726,7 @@ def _external_stores(
         Depends(require_local_capsules),
         Depends(require_step_up("capsule.delete")),
     ],
+    responses=answers(200, CapsuleDeleted, 400, 404, 409, 500),
 )
 async def delete_capsule(
     request: Request,
@@ -867,6 +872,7 @@ class BulkDeleteRequest(BaseModel):
         Depends(require_local_capsules),
         Depends(require_step_up("capsule.bulk_delete")),
     ],
+    responses=answers(200, BulkDeleteResponse, 400, 422),
 )
 async def bulk_delete_capsules(
     request: Request,
@@ -1216,7 +1222,7 @@ def _bulk_delete(
             "model": ScoreSubmissionResult,
             "description": "Score appended.",
         },
-        **error_responses(400, 401, 403, 404, 409, 413),
+        **error_responses(400, 401, 403, 404, 409, 413, 422),
     },
 )
 async def submit_score(
@@ -1244,8 +1250,8 @@ async def submit_score(
     from pydantic import ValidationError as _PydanticValidationError
 
     from novafabric.eval.score_config import ScoreConfigViolation
+    from novafabric.eval.score_store import stored_score_files
     from novafabric.eval.score_submission import (
-        EVIDENCE_GLOBS,
         RETRY_AFTER_S,
         CapsuleNotFoundError,
         CapsuleSealBrokenError,
@@ -1256,6 +1262,7 @@ async def submit_score(
         SubjectNotFoundError,
         SubmissionInvalidError,
         SupersedesNotFoundError,
+        evidence_files,
         submit_request,
     )
     from novafabric.serve import audit
@@ -1282,12 +1289,10 @@ async def submit_score(
         raise BadRequestError(f"malformed score submission: {exc}")
 
     try:
-        # Each top-level evidence file is read whole for the digests it records.
-        await run_in_threadpool(
-            lambda: hold_files(
-                cdir, sorted({p.name for g in EVIDENCE_GLOBS for p in cdir.glob(g)})
-            )
-        )
+        # Each is read whole: the evidence files for the digests they record, and the
+        # scores of a sealed capsule, which are kept outside it.
+        await run_in_threadpool(lambda: hold_files(cdir, evidence_files(cdir)))
+        await run_in_threadpool(lambda: hold_files(*stored_score_files(cdir)))
     except PayloadTooLargeError as exc:
         _audit("error", str(exc))
         raise

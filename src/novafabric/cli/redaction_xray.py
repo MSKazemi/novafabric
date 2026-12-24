@@ -112,7 +112,7 @@ def redaction_xray_cmd(
                 )
                 doc = json.loads(capsule_text)
             except (json.JSONDecodeError, OSError, CapsuleRequiredFileError) as exc:
-                err_console.print(f"[red]Could not read redaction proof:[/red] {exc}")
+                err_console.print(f"[red]Could not read redaction proof:[/red] {escape(exc)}")
                 raise typer.Exit(2) from exc
             if not isinstance(doc, dict):
                 err_console.print("[red]The redaction proof is not a JSON object.[/red]")
@@ -138,7 +138,7 @@ def redaction_xray_cmd(
             try:
                 doc = json.loads(document.read_text())
             except (json.JSONDecodeError, OSError) as exc:
-                err_console.print(f"[red]Could not read document:[/red] {exc}")
+                err_console.print(f"[red]Could not read document:[/red] {escape(exc)}")
                 raise typer.Exit(2) from exc
         if not isinstance(doc, dict) or not ("fields" in doc or "findings" in doc):
             err_console.print(
@@ -152,7 +152,7 @@ def redaction_xray_cmd(
             else:
                 report = build_field_xray(doc["fields"], capsule_id=capsule_id)
         except (KeyError, ValueError, TypeError) as exc:
-            err_console.print(f"[red]Invalid field/finding record:[/red] {exc}")
+            err_console.print(f"[red]Invalid field/finding record:[/red] {escape(exc)}")
             raise typer.Exit(2) from exc
 
     if json_out:

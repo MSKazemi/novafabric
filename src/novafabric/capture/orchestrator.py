@@ -232,7 +232,11 @@ def check_asset_status(
     # Lazily import registry helpers to avoid a mandatory dependency at module
     # import time (keeps the orchestrator usable without a registry DB).
     try:
-        from novafabric.registry.service import AssetNotFoundError, get_asset
+        from novafabric.registry.service import (
+            AssetNotFoundError,
+            get_asset,
+            latest_selector_note,
+        )
     except ImportError as exc:
         _log.warning(
             "novafabric.registry not importable — skipping asset status check: %s",
@@ -259,6 +263,10 @@ def check_asset_status(
             )
         _log.warning(msg)
         return
+
+    note = latest_selector_note(name, version, asset["version"], db_path=db_path)
+    if note:
+        _log.warning("%s", note)
 
     current_status: str = asset["status"]
 

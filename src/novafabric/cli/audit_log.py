@@ -141,7 +141,7 @@ def export_cmd(
                 source=source, fmt=fmt, out=sys.stdout, since=since_ts, until=until_ts
             )
     except SiemExportError as exc:
-        err_console.print(f"[red]✗[/red] {exc}")
+        err_console.print(f"[red]✗[/red] {escape(exc)}")
         raise typer.Exit(code=2) from exc
 
     err_console.print(
@@ -293,7 +293,7 @@ def tail_cmd(
         elif syslog is not None:
             sink = SyslogSink(syslog, transport=syslog_transport, msgid=f"audit-{fmt}")
     except SinkError as exc:
-        err_console.print(f"[red]✗[/red] {exc}")
+        err_console.print(f"[red]✗[/red] {escape(exc)}")
         raise typer.Exit(code=2) from exc
 
     try:
@@ -310,7 +310,7 @@ def tail_cmd(
             if sink is not None:
                 sink.close()
     except SiemExportError as exc:
-        err_console.print(f"[red]✗[/red] {exc}")
+        err_console.print(f"[red]✗[/red] {escape(exc)}")
         raise typer.Exit(code=2) from exc
     except SinkError as exc:
         # A write, flush or close failed (ENOSPC, the syslog daemon gone):

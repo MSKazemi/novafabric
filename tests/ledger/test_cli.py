@@ -203,3 +203,23 @@ def test_verify_with_pubkey_says_the_signature_was_checked(tmp_path: Path) -> No
     assert res.exit_code == 0, res.output
     assert "ledger OK" in res.output
     assert "signature verified" in res.output
+
+
+def test_anchor_without_a_key_names_the_command_that_makes_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    capsule = _capsule(tmp_path)
+    made = tmp_path / "home" / "keys" / "signing_key.pem"  # where `nova init` writes it
+    res = runner.invoke(ledger_app, ["anchor", str(capsule), "--key", str(made)])
+    assert res.exit_code == 1
+    assert f"`nova init` creates a signing key at {made}" in res.output
+    assert not (capsule / ".ledger").exists()
+
+
+def test_a_damaged_key_is_not_reported_as_missing(tmp_path: Path) -> None:
+    key = tmp_path / "key.pem"
+    key.write_text("not a key\n", encoding="utf-8")
+    res = runner.invoke(ledger_app, ["anchor", str(_capsule(tmp_path)), "--key", str(key)])
+    assert res.exit_code == 1
+    assert "nova init" not in res.output

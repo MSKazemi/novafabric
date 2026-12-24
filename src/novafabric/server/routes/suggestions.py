@@ -16,6 +16,8 @@ from novafabric.server.auth import AuthContext
 from novafabric.server.deps import get_capsule_dir, get_db_path
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.read_limits import hold_files
+from novafabric.server.resource_schemas import SuggestionsResponse
+from novafabric.server.schemas import answers
 
 if TYPE_CHECKING:
     from novafabric.registry.suggestion_engine import RegistrationSuggestion
@@ -23,7 +25,11 @@ if TYPE_CHECKING:
 router = APIRouter(prefix="/runs", tags=["suggestions"])
 
 
-@router.get("/suggest-register", response_model=None)
+@router.get(
+    "/suggest-register",
+    response_model=None,
+    responses=answers(200, SuggestionsResponse, 413),
+)
 async def get_registration_suggestions(
     capsule_limit: int = Query(default=10, ge=1, le=50),
     capsule_dir: Annotated[Path, Depends(get_capsule_dir)] = None,  # type: ignore[assignment]

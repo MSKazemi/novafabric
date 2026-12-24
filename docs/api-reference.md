@@ -373,6 +373,12 @@ resets a connection whose response makes no progress (**experimental**). See
 missing or invalid credential is answered **401** whatever the body holds, and a body with a declared
 length is not read for it. Role and scope checks (**403**) apply as usual within the limit.
 
+On `nova server` every **401** of `/v0` and `/scim/v2` carries `WWW-Authenticate` *(works today)*:
+`Bearer realm="nova-server"` (`nova-server-scim` for SCIM), with `error="invalid_token"` when a
+bearer token was sent and refused, or `error="insufficient_user_authentication", max_age="<seconds>"`
+when step-up authentication wants a fresher sign-in. The scheme is always `Bearer`, for which
+browsers open no sign-in window of their own.
+
 `nova server` answers **503** `registry_unavailable`, with `Retry-After: 5`, when its registry
 cannot be read while it checks a credential or a role (API keys, SCIM de-provisioning, workspace
 bindings, offline-token revocation, service accounts, role bindings), or the caller's memberships
@@ -501,7 +507,7 @@ route table in `src/novafabric/serve/authz.py`.* User-facing behaviour is in
 | `POST` | `/api/dashboards/validate` | `read` | Dry run: the verdict and diff inputs; writes nothing. Body over 256 KiB is a 413; a body or document that does not decode (including an integer over 4,300 digits or a document nested more than 512 levels deep) is `ok: false` with the reason. So is a document whose stored (indented) form is over 2 MiB; `apply` refuses it with 422. A stored file over 2 MiB is not returned in `existing` (a warning says so), and a long refusal reason keeps its head and tail. |
 | `POST` | `/api/dashboards/apply` | `operate` | Validate then store atomically; 409 if the file changed since the preview digest; refuses `builtin`, symlinked targets, bad ids and undecodable JSON (422); audited as `dashboard_apply` whatever the outcome, an unexpected 500 included. |
 | `POST` | `/api/evidence/cart/export` | `admin` | Resolve a cart once and write one signed Evidence Bundle (ADR-0239); one export at a time (429). The bundle is `cart-<cart_id>-<UTC second>.zip`; an existing bundle is never replaced, so a second export of the same cart within that second is written as `…-2.zip`, `…-3.zip`. A cart holding a capsule whose `.seal/` fails verification is refused (409) and nothing is written; with `"require_seal": true` in the body, so is a capsule that has no `.seal` (**experimental**, off by default). |
-| `GET` | `/api/runs/{run_id}/replayability` | `read` | What a strict `mocked` replay of the run would do — `current`, classified now with the same rules as `nova replay` (servable / not-servable model and tool calls, the refusal, the reasons), and `recorded`, the capsule's own `replayability.json` (`present` / `absent` / `invalid`) — plus `dashboard_modes`, the replay modes the dashboard may start (`mocked` and `intervention` are always `false`: they re-run the workload), and `mode_access`, per startable mode the scope its `POST` route requires and whether the calling credential holds it (a hint; the route still enforces it). Executes and writes nothing; each member read is bounded at 16 MiB, and a call stream above that is not classified (`current: null`, `current_over_limit` names the member, its size and the bound); a classification error is returned in `current_error`, not as a 500. Also `recorded_replays` (additive, optional): replay results already written for the run — `replay_result.yaml` files whose `replay_of_run_id` is the run, in the top-level directories of `$NOVAFABRIC_HOME/replays` and of the capsule's parent — newest first, up to 10 (`recorded_replays_not_listed` counts the rest; a listing failure is `recorded_replays_error`); only a result in a directory named after its `replay_id` is listed, at most the 2,000 newest directory names per root are examined, and `recorded_replays_dirs_not_scanned` counts the rest (non-zero: an older replay may exist and not be listed). A result over 16 KiB is first read from its end: one whose `replay_of_run_id` names another run is not read further. Each has `replay_id`, `replay_dir`, `mode`, `status`, times, `exit_code`, the recorded `fidelity` block verbatim (`null` when the result has none), `counts` (the recorded not-served / not-observed counters) and, for a mocked replay, `calls`: one row per call of the replay capsule with `provenance` `served` / `live` / `refused` / `unmatched` (`unknown` for a placeholder value this server does not know) and only its id, name, provider, surface and mutation class — never a request, response or argument. `calls_state` is `present`, `absent` (no mocked replay capsule), `invalid` or `over_limit` (a stream over 4 MiB: no row is listed); up to 200 rows, the rest counted in `calls_not_listed`, which also counts any stream line that is not a JSON object (a truncated write, say). |
+| `GET` | `/api/runs/{run_id}/replayability` | `read` | What a strict `mocked` replay of the run would do — `current`, classified now with the same rules as `nova replay` (servable / not-servable model and tool calls, the refusal, the reasons), and `recorded`, the capsule's own `replayability.json` (`present` / `absent` / `invalid`) — plus `dashboard_modes`, the replay modes the dashboard may start (`mocked` and `intervention` are always `false`: they re-run the workload), and `mode_access`, per startable mode the scope its `POST` route requires and whether the calling credential holds it (a hint; the route still enforces it). Executes and writes nothing; each member read is bounded at 16 MiB, and a call stream above that is not classified (`current: null`, `current_over_limit` names the member, its size and the bound); a classification error is returned in `current_error`, not as a 500. Also `recorded_replays` (additive, optional): replay results already written for the run — `replay_result.yaml` files whose `replay_of_run_id` is the run, in the top-level directories of `$NOVAFABRIC_HOME/replays` and of the capsule's parent — newest first, up to 10 (`recorded_replays_not_listed` counts the rest; a listing failure is `recorded_replays_error`); only a result in a directory named after its `replay_id` is listed, at most the 2,000 newest directory names per root are examined, and `recorded_replays_dirs_not_scanned` counts the rest (non-zero: an older replay may exist and not be listed). A result over 16 KiB is first read from its end: one whose `replay_of_run_id` names another run is not read further. Each has `replay_id`, `replay_dir`, `mode`, `status`, times, `exit_code`, the recorded `fidelity` block verbatim (`null` when the result has none), `counts` (the recorded not-served / not-observed counters), `network_observation_coverage` and `network_observation_gaps` as recorded (additive; `null` and empty when the result has none: a `faithful` verdict beside `partial` was written before the coverage decided the verdict) and, for a mocked replay, `calls`: one row per call of the replay capsule with `provenance` `served` / `live` / `refused` / `unmatched` (`unknown` for a placeholder value this server does not know) and only its id, name, provider, surface and mutation class — never a request, response or argument. `calls_state` is `present`, `absent` (no mocked replay capsule), `invalid` or `over_limit` (a stream over 4 MiB: no row is listed); up to 200 rows, the rest counted in `calls_not_listed`, which also counts any stream line that is not a JSON object (a truncated write, say). |
 
 ## Conditional routes: TV-5 and WebSockets (experimental)
 
@@ -613,14 +619,38 @@ paged with an old offset cursor.
 `POST /v0/capsules/{run_id}/scores` and `GET /v0/runs/suggest-register` load capsule files whole, so
 they answer **413** `capsule_file_too_large` for a run over the
 [limits of a shared `nova serve`](#long-runs-paging-and-the-comparison-limits), and nothing is written.
-The message names the environment variable to raise (`NOVA_SERVE_MAX_DIFF_BYTES`, for example);
+A score submission also counts the stored scores of a sealed capsule, which are kept outside it. The
+message names the environment variable to raise (`NOVA_SERVE_MAX_DIFF_BYTES`, for example);
 `nova server` has no option for them. The `nova` command line has no such limit.
+
+**Unknown lineage refs** *(works today)*. `GET /v0/lineage/provenance` and `/blast-radius` take a
+stored ref (`local:my-agent@1.0.0`) or a bare `name@version`, which finds the local asset. They and
+`/replay-chain` answer 200 with an empty list for a ref without results, and `known` says how to read
+it: `true`, the graph holds the ref; `false`, it does not; `null`, the server cannot tell this caller.
+`null` comes only with an empty list, for a caller limited to a workspace or tenant (a
+workspace-bound API key, or a user whose role is only a membership): lineage records neither.
 
 **Rows left out** *(works today)*. `GET /v0/lineage/blast-radius` and `/provenance` return at most
 10,000 nodes: over that `nodes_truncated` and `truncated` are true (`truncated` alone means the depth
-limit). The lists of organizations, workspaces, service accounts, roles, API keys and webhooks return
+limit). `GET /v0/lineage/replay-chain` returns at most 10,000 rows, then `truncated` is true. The lists
+of organizations, workspaces, service accounts, roles, API keys and webhooks return
 at most 10,000 rows and say so in `truncated`; `total`, where present, counts the rows returned.
-`GET /scim/v2/Groups` is not bounded.
+`GET /v0/workspaces/{ws_id}` returns at most 10,000 `memberships` and says so in
+`memberships_truncated`.
+
+**Replay events** *(experimental)*. `GET /v0/replays/{replay_id}/events` numbers its progress events
+with `id`. After a lost connection a standard event-stream client sends the last one in the
+`Last-Event-ID` header and gets only what it missed. The query parameter of the same name does the
+same, and wins when both are sent. An id the stream did not send (not a number, or past its last
+event) starts it from the first event. The last event names the final state (`completed`, `failed` or
+`cancelled`) and has no `id`: close the client when it arrives, because a standard one reconnects
+whenever a stream ends.
+
+**SCIM lists** *(works today)*. `GET /scim/v2/Users` and `/scim/v2/Groups` are paged with `startIndex`
+(from 1) and `count` (RFC 7644, section 3.4.2.4). One answer holds at most 200 resources, also when
+`count` is larger or absent; `totalResults` is the whole number, and `count=0` returns only that. A
+page of groups also ends early when its groups have over 100,000 members together, so ask for the next
+page from `startIndex` + `itemsPerPage`. One group is always returned with all its members.
 
 ## Writes into a sealed capsule (works today)
 
@@ -840,16 +870,28 @@ one is answered **413**, naming the file and the limit, and no report is built f
 - `GET /api/compliance/annex-iv`, `GET /api/compliance/nis2`, `GET /api/governance/classify`
 - `POST /api/compliance/export/{ropa,nist-rmf,hipaa-proof}`
 - `POST /api/compliance/examiner/{bagit,pccp}`; `pccp` holds the baseline run too. `iso42001` reads
-  every run's `capsule.yaml` and leaves out one over the manifest limit, named in `omitted_capsules`
+  every run's `capsule.yaml` and leaves out one over the manifest limit, named in `omitted_capsules`;
+  it keeps the run id and asset name of each run in the period, and answers 413 when those are over
+  the byte limit together
 - `GET /api/runs/suggest-register` (`capsule.yaml`, `model-calls.jsonl` and `tool-calls.jsonl` of each
   recent run; the answer names the run), `POST /api/evidence/{run_id}/bind`
-- `POST /api/runs/{run_id}/redact` (`capsule.yaml` and the earlier `redaction-proof.json`). The scan
-  itself reads each file of the run, whatever its size
+- `POST /api/runs/{run_id}/redact` (`capsule.yaml`, the `.jsonl` record streams it scans and the
+  earlier `redaction-proof.json`). Any other file is scanned at most 64 MiB at a time
+- `POST /api/runs/{run_id}/scores` (the top-level `.jsonl`, `.json`, `.yaml` and `.lock` files, and
+  the stored scores of a sealed capsule)
+- `POST /api/runs/{run_id}/validate-distributed` (the parent's `capsule.json`)
+- `POST /api/kg/ingest` (`capsule.yaml` and the event files). `POST /api/kg/ingest-all` counts a run
+  over a limit in `failed` and ingests the others
 
 Two routes answer and say what they left out: `POST /api/topology/seed` names in `errors` a run whose
 `capsule.yaml` is over the manifest limit (its status is then unknown), and
 `POST /api/runs/{run_id}/replay/dry-run` gives `dry_run_report_omitted` in place of a report text over
 the byte limit, or of one that is not UTF-8. The `nova` command line has no such limit.
+
+**Lineage graph routes** *(works today)*. `GET /api/lineage/provenance/{ref}` and `/blast-radius/{ref}`
+return at most 10,000 nodes: over that `nodes_truncated` and `truncated` are true (`truncated` alone
+means the depth limit). `/api/lineage/replay-chain/{run_id}` and `GET /api/admin/roles` return at most
+10,000 rows and say so in `truncated`.
 
 **Lineage routes** *(works today)*. `POST /api/kg/{detect,attack-path,blast-radius}` and
 `GET /api/lineage/{run_id}/emit-openlineage` load one run's `lineage.jsonl` whole. On a shared
@@ -1521,12 +1563,14 @@ document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
 - This document covers the **local, experimental** `nova serve --experimental` HTTP surface —
   a read-first (Layer A) dashboard over capsules on your own machine. The separate
   multi-user `nova server` API is specified in `api/openapi.yaml`.
-- **`api/openapi.yaml` is a hand-curated spec, not a generated one — but is now essentially
-  complete.** As of this pass it documents 76 operations, matching all 76 always-mounted
-  `nova server` routes (the resource routers under `/v0` plus the `/scim/v2/*` surface;
-  previously-noted gaps — `/v0/orgs`, `/v0/workspaces`, `/v0/service-accounts`,
-  `/v0/admin/roles`, `/v0/runs/suggest-register`, `/v0/seal/*`, `/v0/auth/saml/*`, SCIM — are
-  all present now). The one real remaining gap: the RFC 8628 device-authorization-grant demo
+- **`api/openapi.yaml` is generated from the `nova server` routes** by
+  `scripts/gen_openapi.py`; do not edit it by hand. It documents all 77 operations that are
+  always mounted (the resource routers under `/v0` plus the `/scim/v2/*` surface). For each
+  `/v0` operation it states the status codes, response bodies, error bodies, headers and
+  accepted parameters, and `tests/server/test_openapi_matches_server.py` compares them with
+  what the running app answers. The `/scim/v2/*` operations are described and compared the
+  same way, with the SCIM error body and the `application/scim+json` media type. One group is
+  absent: the RFC 8628 device-authorization-grant demo
   trio (`POST /v0/auth/device/code`, `POST /v0/auth/token`, `POST /v0/auth/approve`,
   `src/novafabric/server/routes/auth.py`) is absent from the spec. That's arguably correct
   scoping rather than drift — those three are unauthenticated demo scaffolding mounted only

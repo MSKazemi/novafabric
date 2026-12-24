@@ -495,7 +495,7 @@ def capture_cmd(
                     # in-process, as if no daemon were running.
                     Console(stderr=True).print(
                         "[yellow]warning:[/yellow] a capture daemon is running but "
-                        f"`novacap` could not be started ({exc.strerror or exc}); "
+                        f"`novacap` could not be started ({escape(exc.strerror or exc)}); "
                         "capturing in-process instead."
                     )
 
@@ -573,7 +573,7 @@ def capture_cmd(
             session_sequence=session_sequence,
         )
     except AssetStatusCheckError as exc:
-        console.print(f"[red]Asset status check failed:[/red] {exc}")
+        console.print(f"[red]Asset status check failed:[/red] {escape(exc)}")
         raise typer.Exit(code=1)
     except InvalidDeploymentEnvironmentError as exc:
         raise typer.BadParameter(str(exc), param_hint="'--environment'") from exc
@@ -600,7 +600,7 @@ def capture_cmd(
             raise
         console.print(
             f"[red]✗ nova capture stopped:[/red] {escape(exc.strerror or str(exc))} "
-            f"(errno {exc.errno}) while writing under {escape(str(base_dir))}. A capsule "
+            f"(errno {escape(exc.errno)}) while writing under {escape(str(base_dir))}. A capsule "
             "it did not finish has no capsule.yaml or carries "
             "metadata.capture_incomplete, and `nova validate` and `nova verify` fail "
             "it. Free space and capture again.",

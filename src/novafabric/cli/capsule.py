@@ -112,7 +112,7 @@ def capsule_delete(
     try:
         validate_registry_name(registry)
     except InvalidRegistryNameError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(exc)}[/red]")
         raise typer.Exit(code=1) from None
     if not core.is_valid_run_id(capsule_id):
         console.print(f"[red]Invalid capsule id: {capsule_id!r}[/red]")
@@ -136,7 +136,8 @@ def capsule_delete(
                 extra = "" if exc.code == "worm_state_unavailable" else f" {exc.details}"
                 reason = str(exc).removeprefix("Deletion blocked").removeprefix(": ").strip()
                 console.print(
-                    f"[red]Deletion blocked ({what}):[/red] {escape(reason)}{escape(extra)}",
+                    f"[red]Deletion blocked ({escape(what)}):[/red] "
+                    f"{escape(reason)}{escape(extra)}",
                     soft_wrap=True,
                 )
                 core.audit_index_event(
@@ -208,7 +209,7 @@ def capsule_delete(
         )
     except core.DeleteFailedError as exc:
         console.print(
-            f"[red]Delete failed ({exc.code}):[/red] {escape(str(exc))}", soft_wrap=True
+            f"[red]Delete failed ({escape(exc.code)}):[/red] {escape(str(exc))}", soft_wrap=True
         )
         raise typer.Exit(code=1) from None
     finally:

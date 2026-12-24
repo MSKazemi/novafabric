@@ -1314,8 +1314,8 @@ unsupported surface (`parse`, legacy completions, `with_raw_response`), an MCP o
 `record.tool` call whose record cannot be served (`tool_result_not_servable`), or a
 recorded response that is never requested makes the replay `failure` with a
 `divergence_reason`. A model request with no recorded answer is not sent, also when
-it goes around the SDK to a model-API path such as `/v1/chat/completions` on any
-host (experimental;
+it goes around the SDK to a model-API path such as `/v1/chat/completions`, or with a
+JSON body that names a model and its input, on any host (experimental;
 [which requests, and what is not detected](architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304)).
 `--permissive` keeps the older warn-and-continue behaviour: it sends such a request,
 prints it and only reports — except that an unmatched MCP or `record.tool` call runs live only if
@@ -1622,7 +1622,8 @@ NovaFabric's custom facets to the COMPLETE event — `novafabric_capsule` (capsu
 and hash), `novafabric_eval` (verdict + suite + metrics), `novafabric_policy` (promotion
 gate decision), and the standard `executionParameters` facet. Add `--otel-correlation`
 (implies `--with-facets`) to also attach `novafabric_otel_correlation` (`trace_id` /
-`span_id`) so a lineage node links to its OTel GenAI spans. Facets are additive and
+`span_id`) so a lineage node links to its OTel GenAI spans: the ids are those of the
+`invoke_agent` span that `nova capture --emit-otel-genai` writes for the run. Facets are additive and
 schema-validated before emission, so a consumer that ignores them still sees unchanged
 core OpenLineage events:
 

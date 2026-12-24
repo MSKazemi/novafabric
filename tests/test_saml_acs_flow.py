@@ -174,6 +174,7 @@ def test_acs_rejects_tampered_assertion(tmp_path: Path) -> None:
         "/v0/auth/saml/acs", data={"SAMLResponse": base64.b64encode(signed).decode()}
     )
     assert resp.status_code == 401
+    assert resp.headers["www-authenticate"] == 'Bearer realm="nova-server"'
     assert resp.json()["error"]["code"] == "saml_assertion_rejected"
 
 

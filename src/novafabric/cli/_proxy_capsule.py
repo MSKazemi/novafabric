@@ -24,6 +24,7 @@ records into any other capsule redacts each record before appending it.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import typer
@@ -50,6 +51,31 @@ def proxy_writer(capsule_dir: Path) -> CapsuleWriter:
     )
     writer = CapsuleWriter if scanned_later else _RedactingWriter
     return writer(run_id=capsule_dir.name, base_dir=capsule_dir.parent)
+
+
+_SPAN_ID_RE = re.compile(r"[0-9a-f]{16}")
+
+
+def parse_span_id(span_id: str | None) -> str:
+    """The parent span id: ``--span-id``, else ``$NOVAFABRIC_SPAN_ID``, else zeros.
+
+    Every record carries it as ``parent_span_id``, which the tool-call and model-call
+    schemas require to be 16 lowercase hex characters; any other value made every
+    record of the session fail validation. Upper-case hex is lowered; anything else
+    is refused before a capsule is created.
+    """
+    from_option = span_id is not None
+    value = span_id if from_option else os.environ.get("NOVAFABRIC_SPAN_ID")
+    if not value:
+        return "0" * 16
+    lowered = value.strip().lower()
+    if not _SPAN_ID_RE.fullmatch(lowered):
+        source = "--span-id" if from_option else "$NOVAFABRIC_SPAN_ID"
+        raise typer.BadParameter(
+            f"{source} must be 16 hex characters (an OTel span id), got {value!r}",
+            param_hint="'--span-id'",
+        )
+    return lowered
 
 
 def _unsealed(capsule_dir: Path, source: str) -> Path:

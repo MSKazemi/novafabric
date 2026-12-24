@@ -29,8 +29,6 @@ HTTP example::
 """
 from __future__ import annotations
 
-import os
-import re
 import sys
 from pathlib import Path
 from typing import Annotated
@@ -39,7 +37,7 @@ import typer
 
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.cli._path_arg import require_local_path
-from novafabric.cli._proxy_capsule import proxy_writer, resolve_proxy_capsule
+from novafabric.cli._proxy_capsule import parse_span_id, proxy_writer, resolve_proxy_capsule
 from novafabric.proxy._url import upstream_url_error
 from novafabric.proxy.mcp_proxy import MCPHttpProxy, MCPProxy
 from novafabric.serve.allowed_hosts import AllowedHostError, resolve_allowed_hosts
@@ -69,31 +67,6 @@ def _parse_listen(spec: str) -> tuple[str, int]:
             param_hint="'--listen'",
         )
     return host, port
-
-
-_SPAN_ID_RE = re.compile(r"[0-9a-f]{16}")
-
-
-def _parse_span_id(span_id: str | None) -> str:
-    """The parent span id: ``--span-id``, else ``$NOVAFABRIC_SPAN_ID``, else zeros.
-
-    Every record carries it as ``parent_span_id``, which the tool-call schema
-    requires to be 16 lowercase hex characters; any other value made every record
-    of the session fail validation. Upper-case hex is lowered; anything else is
-    refused before a capsule is created.
-    """
-    from_option = span_id is not None
-    value = span_id if from_option else os.environ.get("NOVAFABRIC_SPAN_ID")
-    if not value:
-        return "0" * 16
-    lowered = value.strip().lower()
-    if not _SPAN_ID_RE.fullmatch(lowered):
-        source = "--span-id" if from_option else "$NOVAFABRIC_SPAN_ID"
-        raise typer.BadParameter(
-            f"{source} must be 16 hex characters (an OTel span id), got {value!r}",
-            param_hint="'--span-id'",
-        )
-    return lowered
 
 
 def _open_writer(cap_dir: Path) -> CapsuleWriter:
@@ -201,7 +174,7 @@ def mcp_proxy_cmd(
     # Every argument is checked before the capsule is created: a refused invocation
     # used to leave an empty capsule behind (in the store root, when
     # NOVAFABRIC_CAPSULE_DIR names one).
-    resolved_span = _parse_span_id(span_id)
+    resolved_span = parse_span_id(span_id)
 
     # HTTP mode dispatch.
     if listen is None and upstream_url is not None:
@@ -267,9 +240,12 @@ def mcp_proxy_cmd(
     )
     try:
         code = proxy.run()
-    except (FileNotFoundError, PermissionError) as exc:
+    except OSError as exc:
         # Raised by spawning the upstream, before any message crossed the proxy.
-        # Exit codes as a shell gives them: 127 not found, 126 not executable.
+        # Exit codes as a shell gives them: 127 not found, 126 not executable (no
+        # permission, or a file the system cannot run). Only a failed spawn names a file.
+        if exc.filename is None and not isinstance(exc, (FileNotFoundError, PermissionError)):
+            raise
         typer.echo(f"Error: cannot start the upstream MCP server {upstream_cmd[0]!r}: {exc}",
                    err=True)
         raise typer.Exit(code=127 if isinstance(exc, FileNotFoundError) else 126) from exc

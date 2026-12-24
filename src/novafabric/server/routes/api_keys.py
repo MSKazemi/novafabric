@@ -27,6 +27,13 @@ from novafabric.server.errors import BadRequestError, NotFoundError
 from novafabric.server.key_binding import bound_workspace, enforce_bound_credential
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.read_limits import MAX_LIST_ROWS
+from novafabric.server.resource_schemas import (
+    ApiKeyCreated,
+    ApiKeyListResponse,
+    ApiKeyRevoked,
+    ApiKeyRotated,
+)
+from novafabric.server.schemas import answers
 from novafabric.server.step_up import require_step_up
 
 router = APIRouter(prefix="/api-keys", tags=["api-keys"])
@@ -66,6 +73,7 @@ def _enforce_bound_key(request: Request, auth: AuthContext, key_id: str) -> None
 @router.post(
     "",
     status_code=201,
+    responses=answers(201, ApiKeyCreated, 400),
     dependencies=[Depends(require_step_up("role.assign"))],
 )
 async def create_api_key(
@@ -94,7 +102,7 @@ async def create_api_key(
     }
 
 
-@router.get("")
+@router.get("", responses=answers(200, ApiKeyListResponse))
 async def list_api_keys(
     request: Request,
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
@@ -108,7 +116,7 @@ async def list_api_keys(
     return {"api_keys": rows, "total": len(rows), "truncated": len(found) > MAX_LIST_ROWS}
 
 
-@router.delete("/{key_id}")
+@router.delete("/{key_id}", responses=answers(200, ApiKeyRevoked, 404))
 async def revoke_api_key(
     key_id: str,
     request: Request,
@@ -126,6 +134,7 @@ async def revoke_api_key(
 @router.post(
     "/{key_id}/rotate",
     status_code=201,
+    responses=answers(201, ApiKeyRotated, 400, 404),
     dependencies=[Depends(require_step_up("role.assign"))],
 )
 async def rotate_api_key(

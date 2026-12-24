@@ -11,6 +11,7 @@ from rich.console import Console
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric._oneline import printable
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 from novafabric.eval.regression_diff import (
     DEFAULT_ALPHA,
@@ -824,7 +825,7 @@ def _run_media_diff(
             pillow_decoder(b"")
         except MediaDiffError as exc:
             if "not installed" in str(exc):
-                console.print(f"[red]--perceptual unavailable:[/red] {exc}")
+                console.print(f"[red]--perceptual unavailable:[/red] {safe(exc)}")
                 raise typer.Exit(2) from exc
             decoder = pillow_decoder  # a decode failure here just means the probe bytes were bad
         else:  # pragma: no cover - the empty probe never decodes successfully
@@ -835,7 +836,7 @@ def _run_media_diff(
             ref_a, ref_b, perceptual=perceptual, decoder=decoder, threshold=threshold
         )
     except MediaDiffError as exc:
-        console.print(f"[red]Could not diff media:[/red] {exc}")
+        console.print(f"[red]Could not diff media:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
     if json_out:

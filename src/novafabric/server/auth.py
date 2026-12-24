@@ -663,9 +663,12 @@ def _unauthenticated(message: str) -> _Unauthenticated:
 
 
 async def unauthenticated_handler(request: Request, exc: _Unauthenticated) -> JSONResponse:
+    from novafabric.server.challenge import bearer_challenge
     from novafabric.server.errors import error_response
 
-    return error_response(401, "unauthenticated", str(exc))
+    answer = error_response(401, "unauthenticated", str(exc))
+    answer.headers.update(bearer_challenge(request))
+    return answer
 
 
 # ---------------------------------------------------------------------------

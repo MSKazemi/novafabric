@@ -12,6 +12,7 @@ from typer.core import TyperGroup
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._capsule_manifest import CapsuleManifestError
+from novafabric._paths import looks_like_url
 from novafabric.buildinfo import detect_build
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.capsule.cli import capsule_phase3_app
@@ -211,8 +212,24 @@ def _input_error(exc: Exception) -> str:
     if isinstance(exc, OSError):
         # A read through a file descriptor names the number, not the path.
         named = f": {exc.filename}" if isinstance(exc.filename, (str, os.PathLike)) else ""
+        if named and looks_like_url(exc.filename):
+            named = ": a URL was given as a path (not shown: it may hold a password)"
         return f"{exc.strerror or exc}{named}"
     return str(exc)
+
+
+def _is_path_error(exc: OSError | RuntimeError) -> bool:
+    """Whether *exc* says that a named path cannot be used.
+
+    No permission, a link loop, a name that is too long, a file where a directory
+    is needed. An ``OSError`` that names no file (a socket, a full disk under an
+    open file) is not one: its text alone would not say what to change.
+    """
+    if isinstance(exc, OSError):
+        named = isinstance(exc.filename, (str, os.PathLike))
+        return named and not isinstance(exc, ConnectionError)
+    # Path.resolve() before Python 3.13 reports a link loop this way.
+    return str(exc).startswith("Symlink loop from ")
 
 
 class _NovaGroup(TyperGroup):
@@ -294,6 +311,11 @@ class _NovaGroup(TyperGroup):
                     raise
                 typer.echo(message, err=True)
                 raise typer.Exit(code=1) from exc
+            except (OSError, RuntimeError) as exc:
+                if not _is_path_error(exc):
+                    raise
+                typer.echo(f"error: {_input_error(exc)}", err=True)
+                raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from exc
             finally:
                 # stderr: stdout may carry the exported document.
                 for note in notes:

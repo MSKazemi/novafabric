@@ -33,12 +33,13 @@ from collections import deque
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
 from novafabric.jobs import Job, JobNotFoundError, JobState, JobStore, StaleWorkerError
+from novafabric.serve.event_ids import next_event_index
 from novafabric.serve.refusal_text import path_refusal
 from novafabric.serve.safe_errors import client_error_text
 from novafabric.server.auth import AuthContext
@@ -51,6 +52,13 @@ from novafabric.server.errors import (
 )
 from novafabric.server.rbac import Role, check_role, require_role
 from novafabric.server.read_limits import hold_run
+from novafabric.server.resource_schemas import ReplayJob, ScheduleReplayRequest
+from novafabric.server.schemas import (
+    ErrorEnvelope,
+    answers,
+    error_responses,
+    request_body,
+)
 from novafabric.server.stream_recheck import guard_stream, run_bounded
 
 router = APIRouter(prefix="/replays", tags=["replays"])
@@ -143,11 +151,14 @@ def _require_server_execution(request: Request, auth: AuthContext) -> None:
     "",
     status_code=202,
     response_model=None,
+    openapi_extra=request_body(ScheduleReplayRequest),
     responses={
+        **answers(202, ReplayJob, 400, 404, 413),
         403: {
+            "model": ErrorEnvelope,
             "description": "Role too low, or `mocked` mode while `replays.allow_mocked` is "
-            "off (`server_execution_disabled`)."
-        }
+            "off (`server_execution_disabled`).",
+        },
     },
 )
 async def schedule_replay(
@@ -210,7 +221,7 @@ async def schedule_replay(
 # ---------- get ----------
 
 
-@router.get("/{replay_id}", response_model=None)
+@router.get("/{replay_id}", response_model=None, responses=answers(200, ReplayJob, 404))
 async def get_replay(
     replay_id: str,
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
@@ -221,7 +232,9 @@ async def get_replay(
 # ---------- cancel ----------
 
 
-@router.delete("/{replay_id}", response_model=None)
+@router.delete(
+    "/{replay_id}", response_model=None, responses=answers(200, ReplayJob, 404, 409)
+)
 async def cancel_replay(
     replay_id: str,
     _auth: Annotated[AuthContext, Depends(require_role(Role.writer))] = None,  # type: ignore[assignment]
@@ -239,24 +252,47 @@ async def cancel_replay(
 # ---------- SSE events ----------
 
 
-@router.get("/{replay_id}/events", response_model=None)
+@router.get(
+    "/{replay_id}/events",
+    response_model=None,
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "description": "Server-sent events, until the replay ends.",
+            "content": {"text/event-stream": {"schema": {"type": "string"}}},
+        },
+        **error_responses(404),
+    },
+)
 async def replay_events(
     request: Request,
     replay_id: str,
-    last_event_id: str | None = Query(default=None, alias="Last-Event-ID"),
+    last_event_id: str | None = Query(
+        default=None,
+        alias="Last-Event-ID",
+        description="Resume after this event id. It wins over the header of the same name.",
+    ),
+    last_event_id_header: str | None = Header(
+        default=None,
+        alias="Last-Event-ID",
+        description="Resume after this event id; a standard event-stream client sends it when "
+        "it reconnects. An id this stream did not send starts it from the first event.",
+    ),
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
 ) -> StreamingResponse:
-    """Replay progress. The stream ends if the credential stops being accepted."""
+    """Replay progress. The stream ends if the credential stops being accepted.
+
+    Progress events are numbered with `id`. The last event names the final state
+    (`completed`, `failed` or `cancelled`) and has no `id`: close the client on it,
+    because a standard one reconnects whenever a stream ends.
+    """
     _get_job(replay_id)  # validates existence
 
     async def event_generator() -> Any:
-        from_idx = 0
-        if last_event_id is not None:
-            try:
-                from_idx = int(last_event_id) + 1
-            except ValueError:
-                from_idx = 0
-
+        from_idx = next_event_index(
+            last_event_id if last_event_id is not None else last_event_id_header
+        )
+        resuming = True
         max_polls = 300  # safety bound (~30 s at 100 ms intervals)
         polls = 0
         while polls < max_polls:
@@ -280,6 +316,10 @@ async def replay_events(
 
             with _EVENTS_LOCK:
                 events = list(_EVENTS.get(replay_id, ()))
+            if resuming and from_idx > len(events):
+                # Not an id of this log: a restarted server, or another one, sent it.
+                from_idx = 0
+            resuming = False
             for i, event in enumerate(events[from_idx:], start=from_idx):
                 data = json.dumps(event)
                 yield f"id: {i}\ndata: {data}\n\n"

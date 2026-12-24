@@ -419,6 +419,7 @@ def list_memberships(
     scope_id: str | None = None,
     principal: str | None = None,
     db_path: Path | None = None,
+    limit: int | None = None,
 ) -> list[dict[str, Any]]:
     conn = _get_conn(db_path)
     try:
@@ -435,8 +436,8 @@ def list_memberships(
             params.append(principal)
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = conn.execute(
-            f"SELECT * FROM memberships{where} ORDER BY principal, role",  # noqa: S608
-            params,
+            f"SELECT * FROM memberships{where} ORDER BY principal, role LIMIT ?",  # noqa: S608
+            [*params, _rows(limit)],
         ).fetchall()
         return [dict(row) for row in rows]
     finally:

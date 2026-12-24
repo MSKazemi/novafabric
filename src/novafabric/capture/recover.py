@@ -118,6 +118,23 @@ def unrecovered_capsules(store: Path) -> list[str]:
     return out
 
 
+def unreadable_capsules(store: Path) -> list[str]:
+    """Names of the directories in *store* that cannot be looked into.
+
+    :func:`recover_capsules` skips them, and an unreadable store has no capsule at all
+    to it, so a caller that reports "nothing to recover" asks here first. Raises
+    ``OSError`` when *store* itself cannot be listed.
+    """
+    return [
+        entry.name
+        for entry in sorted(store.iterdir())
+        if not entry.name.startswith(".")
+        and not entry.is_symlink()
+        and entry.is_dir()
+        and not os.access(entry, os.R_OK | os.X_OK)
+    ]
+
+
 def recover_capsules(
     store: Path, *, legacy: bool = False, only: str | None = None
 ) -> list[Outcome]:

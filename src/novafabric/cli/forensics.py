@@ -87,7 +87,7 @@ def timeline_cmd(
     try:
         doc = json.loads(evidence.read_text())
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read evidence document:[/red] {exc}")
+        err_console.print(f"[red]Could not read evidence document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict) or "incident_id" not in doc:
         err_console.print("[red]Document must be a JSON object with 'incident_id'.[/red]")
@@ -108,7 +108,7 @@ def timeline_cmd(
             str(doc["incident_id"]), events, gaps=gaps, source_checks=checks
         )
     except (KeyError, ValueError, TypeError) as exc:
-        err_console.print(f"[red]Invalid evidence record:[/red] {exc}")
+        err_console.print(f"[red]Invalid evidence record:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     unverified = [
         c for c in timeline.source_checks or () if c.status in UNVERIFIED_STATUSES

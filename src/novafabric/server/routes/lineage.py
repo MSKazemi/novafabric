@@ -10,7 +10,7 @@ Implements:
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Response
 
@@ -26,8 +26,17 @@ from novafabric.server.pagination import (
     encode_keyset_cursor,
     parse_cursor,
 )
-from novafabric.server.rbac import Role, require_role
+from novafabric.server.rbac import Role, reads_every_workspace, require_role
 from novafabric.server.read_limits import MAX_LIST_ROWS
+from novafabric.server.resource_schemas import (
+    LineageNodeListResponse,
+    LineageWalkResponse,
+    ReplayChainResponse,
+)
+from novafabric.server.schemas import LEGACY_CURSOR_HEADERS, answers, error_responses
+
+if TYPE_CHECKING:
+    from novafabric.lineage._store import LineageStore
 
 router = APIRouter(prefix="/lineage", tags=["lineage"])
 
@@ -35,7 +44,14 @@ router = APIRouter(prefix="/lineage", tags=["lineage"])
 # ---------- nodes ----------
 
 
-@router.get("/nodes", response_model=None)
+@router.get(
+    "/nodes",
+    response_model=None,
+    responses={
+        200: {"model": LineageNodeListResponse, "headers": LEGACY_CURSOR_HEADERS},
+        **error_responses(400),
+    },
+)
 async def list_lineage_nodes(
     response: Response,
     limit: int = Query(default=50, ge=1, le=500),
@@ -167,7 +183,9 @@ def _node_item(r: Any) -> dict[str, Any]:
 # ---------- blast-radius ----------
 
 
-@router.get("/blast-radius", response_model=None)
+@router.get(
+    "/blast-radius", response_model=None, responses=answers(200, LineageWalkResponse, 400)
+)
 async def blast_radius(
     ref: str = Query(...),
     kind: str | None = Query(default=None),
@@ -175,21 +193,29 @@ async def blast_radius(
     db_path: Annotated[Path | None, Depends(get_db_path)] = None,
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
+    """What depends on *ref*. A bare ``name@version`` finds a local asset.
+
+    An empty ``nodes`` means "nothing depends on it" only when ``known`` is true.
+    ``known`` is false for a ref the graph does not hold, and null for a caller
+    limited to a workspace when there are no nodes: lineage records no workspace.
+    """
     if not ref:
         raise BadRequestError("ref is required")
     from novafabric.lineage._store import LineageStore
 
     store = LineageStore(db_path=db_path)
-    results = store.blast_radius(ref, kind, depth, limit=MAX_LIST_ROWS + 1)
+    stored = store.resolve_ref(ref, kind)
+    results = store.blast_radius(stored, kind, depth, limit=MAX_LIST_ROWS + 1)
     more = len(results) > MAX_LIST_ROWS
     nodes = _to_nodes(results[:MAX_LIST_ROWS])
     return {
         "ref": ref,
         "kind": kind,
         "depth": depth,
+        "known": _known(store, stored, kind, nodes, _auth, db_path),
         "nodes": nodes,
         "truncated": more
-        or store.cut_by_depth(ref, kind, depth, downstream=True, limit=MAX_LIST_ROWS + 1),
+        or store.cut_by_depth(stored, kind, depth, downstream=True, limit=MAX_LIST_ROWS + 1),
         "nodes_truncated": more,  # over the row limit, which a greater depth cannot help
     }
 
@@ -197,7 +223,9 @@ async def blast_radius(
 # ---------- provenance ----------
 
 
-@router.get("/provenance", response_model=None)
+@router.get(
+    "/provenance", response_model=None, responses=answers(200, LineageWalkResponse, 400)
+)
 async def provenance(
     ref: str = Query(...),
     kind: str | None = Query(default=None),
@@ -205,21 +233,29 @@ async def provenance(
     db_path: Annotated[Path | None, Depends(get_db_path)] = None,
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
+    """What *ref* was derived from. A bare ``name@version`` finds a local asset.
+
+    An empty ``nodes`` means "no ancestors" only when ``known`` is true. ``known``
+    is false for a ref the graph does not hold, and null for a caller limited to a
+    workspace when there are no nodes: lineage records no workspace.
+    """
     if not ref:
         raise BadRequestError("ref is required")
     from novafabric.lineage._store import LineageStore
 
     store = LineageStore(db_path=db_path)
-    results = store.provenance(ref, kind, depth, limit=MAX_LIST_ROWS + 1)
+    stored = store.resolve_ref(ref, kind)
+    results = store.provenance(stored, kind, depth, limit=MAX_LIST_ROWS + 1)
     more = len(results) > MAX_LIST_ROWS
     nodes = _to_nodes(results[:MAX_LIST_ROWS])
     return {
         "ref": ref,
         "kind": kind,
         "depth": depth,
+        "known": _known(store, stored, kind, nodes, _auth, db_path),
         "nodes": nodes,
         "truncated": more
-        or store.cut_by_depth(ref, kind, depth, limit=MAX_LIST_ROWS + 1),
+        or store.cut_by_depth(stored, kind, depth, limit=MAX_LIST_ROWS + 1),
         "nodes_truncated": more,  # over the row limit, which a greater depth cannot help
     }
 
@@ -227,23 +263,57 @@ async def provenance(
 # ---------- replay-chain ----------
 
 
-@router.get("/replay-chain", response_model=None)
+@router.get(
+    "/replay-chain", response_model=None, responses=answers(200, ReplayChainResponse, 400)
+)
 async def replay_chain(
     run_id: str = Query(...),
     db_path: Annotated[Path | None, Depends(get_db_path)] = None,
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
+    """The runs *run_id* was replayed from.
+
+    An empty ``chain`` means "not a replay" only when ``known`` is true. ``known``
+    is false for a run the graph does not hold, and null for a caller limited to a
+    workspace when there is no chain: lineage records no workspace.
+    """
     if not run_id:
         raise BadRequestError("run_id is required")
     from novafabric.lineage._store import LineageStore
 
     store = LineageStore(db_path=db_path)
-    results = store.replay_chain(run_id)
-    nodes = _to_nodes(results)
-    return {"run_id": run_id, "chain": nodes, "truncated": store.replay_chain_cut(run_id)}
+    results = store.replay_chain(run_id, limit=MAX_LIST_ROWS + 1)
+    more = len(results) > MAX_LIST_ROWS
+    nodes = _to_nodes(results[:MAX_LIST_ROWS])
+    return {
+        "run_id": run_id,
+        "known": _known(store, run_id, "run", nodes, _auth, db_path),
+        "chain": nodes,
+        "truncated": more or store.replay_chain_cut(run_id, limit=MAX_LIST_ROWS + 1),
+    }
 
 
 # ---------- helpers ----------
+
+
+def _known(
+    store: LineageStore,
+    stored: str,
+    kind: str | None,
+    nodes: list[dict[str, Any]],
+    auth: AuthContext,
+    db_path: Path | None,
+) -> bool | None:
+    """Does the graph hold *stored*? ``None`` when the caller may not be told.
+
+    A lineage node records no workspace or tenant, so for a caller limited to one
+    "yes, but it has no neighbours" could name a node of another.
+    """
+    if nodes:
+        return True  # the answer itself says so
+    if not reads_every_workspace(auth, db_path=db_path):
+        return None
+    return store.has_node(stored, kind)
 
 
 def _to_nodes(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

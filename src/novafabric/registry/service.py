@@ -1131,7 +1131,7 @@ def _check_promote_gates(
             details={
                 "decision_id": decision.decision_id,
                 "gate": gate,
-                "to_status": to_status.value,
+                "to_status": AssetStatus(to_status).value,
                 "reason": reason,
             },
         )

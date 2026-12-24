@@ -12,8 +12,11 @@ coverage ``complete``, verdict ``faithful``):
 A UDP datagram or a direct ``_socket`` connect to an IPv4/IPv6 address is now counted like any
 other connection attempt. An AF_UNIX connection is not an IP destination, so it is not counted
 as a live connection; it is named in ``network_observation_gaps`` (``unix_socket``) and the
-coverage reads ``partial``. ``nova replay --require-faithful`` then refuses the run (exit 4).
-The fidelity verdict value is not changed by the gap: that decision is the owner's (S1).
+coverage reads ``partial``: the fidelity verdict is then ``not_compared``, and ``nova replay
+--require-faithful`` refuses the run (exit 4).
+
+A name lookup may ask a name server. It is reported (``network_name_lookups``, never the
+name); it is not a connection, not a gap, and does not change the verdict.
 
 Real ``nova capture`` + ``nova replay`` runs; the oracle is a listener in the test process that
 counts what it receives, independent of the replay's own counters.
@@ -97,6 +100,17 @@ elif STEP == "child-unix":
     subprocess.run([sys.executable, "-c",
         "import socket,os;s=socket.socket(socket.AF_UNIX);s.connect(os.environ['UNIX_PATH'])"],
         check=True)
+elif STEP == "lookup":  # reserved names (RFC 2606): asked for, never found
+    for look in (socket.gethostbyname, lambda name: socket.getaddrinfo(name, 443)):
+        try:
+            look("model-host.invalid")
+        except OSError:
+            pass
+elif STEP == "lookup-local":  # an address, and the local host: nothing is asked
+    socket.getaddrinfo("127.0.0.1", 443)
+    socket.getaddrinfo("192.0.2.1", 443)
+    socket.getaddrinfo("localhost", 443)
+    socket.getaddrinfo(None, 443)
 elif STEP == "nothing":
     pass
 with open(os.environ["AGENT_OUT"], "w") as f:
@@ -261,7 +275,8 @@ def test_a_unix_socket_connection_is_a_reported_gap_not_a_zero_count(work: Workl
     assert contract["network_observation_gaps"] == ["unix_socket"]
     assert contract["network_observation_coverage"] == "partial"
     assert "unix_socket" in " ".join(result.output.split())
-    # reported only: the verdict value and the exit code are not changed by the gap
+    assert doc["fidelity"]["verdict"] == "not_compared", doc["fidelity"]
+    # the exit code still says how the replayed process ended
     assert result.exit_code == 0, result.output
 
 
@@ -275,6 +290,27 @@ def test_require_faithful_refuses_a_run_that_used_a_unix_socket(work: Workload) 
 def test_a_run_without_a_unix_socket_has_no_such_gap(work: Workload) -> None:
     _, doc = work.run("tcp")
     assert "network_observation_gaps" not in doc["replay_contract"]
+
+
+# ── reported: a name lookup, which is neither ──────────────────────────────
+
+
+def test_a_name_lookup_is_reported_without_the_name(work: Workload) -> None:
+    result, doc = work.run("lookup", "--require-faithful")
+    contract = doc["replay_contract"]
+    assert contract["network_name_lookups"] == 2, contract
+    assert "model-host" not in json.dumps(doc)
+    assert "name lookups: 2" in " ".join(result.output.split())
+    assert contract["network_connections_live"] == 0
+    assert contract["network_observation_coverage"] == "complete"
+    assert doc["fidelity"]["verdict"] == "faithful", doc["fidelity"]
+    assert result.exit_code == 0, result.output
+
+
+def test_an_address_or_the_local_host_is_not_a_name_lookup(work: Workload) -> None:
+    result, doc = work.run("lookup-local")
+    assert "network_name_lookups" not in doc["replay_contract"]
+    assert "name lookups" not in result.output
 
 
 # ── the same, in a Python child the replay observes through its bootstrap ───

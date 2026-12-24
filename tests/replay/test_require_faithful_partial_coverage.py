@@ -1,14 +1,13 @@
-"""``--require-faithful`` refuses a replay whose network observation coverage is ``partial``.
+"""A replay whose network observation coverage is ``partial`` is never ``faithful``.
 
 Partial coverage means ``network_connections_live`` is a lower bound, so a ``faithful`` verdict
-cannot rule out a live call the observer did not see. The gate reads coverage, whatever made it
-partial: a native transport (``grpcio``, ``uvloop``) loaded by an observed process -- itself or a
-Python child -- or a child process that could not report in. Loading a module is not proof of
-use, so the fidelity verdict itself is unchanged: such a run can read ``faithful`` and still be
-refused by the gate, which is the opt-in strict mode (no new flag, no new verdict value).
+could not rule out a live call the observer did not see. The rule reads coverage, whatever made
+it partial: a native transport in an observed process -- itself or a Python child -- or a child
+process that could not report in. The verdict is then ``not_compared`` (cannot tell), unless a
+real difference makes it ``diverged``; ``--require-faithful`` exits 4 for both.
 
-The transports here are stand-in modules on the workload's ``sys.path``: only the *load* is
-under test, so no real grpcio or uvloop is needed. The real-transport end-to-end runs, with a
+The transports here are stand-in modules on the workload's ``sys.path``. Their use cannot be
+watched, so loading them is the gap and no real grpcio or uvloop is needed. The real-transport end-to-end runs, with a
 loopback server as the oracle, are in ``test_native_transport_gap.py``.
 """
 
@@ -84,7 +83,7 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, *flags: str)
 
 
 @pytest.mark.parametrize(("how", "module"), [("here", "grpc"), ("child", "uvloop")])
-def test_replay_reports_partial_coverage_and_keeps_the_verdict(
+def test_partial_coverage_is_not_compared_never_faithful(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, module: str
 ) -> None:
     result, written = _run(tmp_path, monkeypatch, how)
@@ -92,7 +91,14 @@ def test_replay_reports_partial_coverage_and_keeps_the_verdict(
     contract = written["replay_contract"]
     assert contract["network_observation_coverage"] == "partial", contract
     assert contract["network_observation_gaps"] == [module]
-    assert written["fidelity"]["verdict"] == "faithful", written["fidelity"]
+    fidelity = written["fidelity"]
+    assert fidelity["verdict"] == "not_compared", fidelity
+    # Nothing else stood in the way: the coverage alone decided it, and the reason says so.
+    undecided = [
+        c["name"] for c in fidelity["checks"] if c["equal"] is not True and not c.get("advisory")
+    ]
+    assert set(undecided) == {"network_coverage", "tool_result_echo"}, fidelity
+    assert "network_observation_coverage is partial" in fidelity["reason"]
     shown = " ".join(result.output.split())
     assert f"native transport {module} loaded" in shown, result.output
     assert "network_observation_coverage: partial" in shown
@@ -105,11 +111,10 @@ def test_require_faithful_refuses_partial_coverage_and_names_the_transport(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, module: str
 ) -> None:
     result, written = _run(tmp_path, monkeypatch, how, "--require-faithful")
-    assert written["fidelity"]["verdict"] == "faithful", written["fidelity"]  # unchanged
     assert result.exit_code == 4, result.output
     shown = " ".join(result.output.split())
     assert "--require-faithful" in shown
-    assert "coverage is partial" in shown
+    assert "fidelity verdict is not_compared: network_observation_coverage is partial" in shown
     assert f"native transport {module}" in shown
 
 
@@ -133,12 +138,8 @@ def test_require_faithful_still_passes_when_nothing_unobservable_was_loaded(
 def test_require_faithful_also_refuses_partial_coverage_from_an_unobserved_child(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The gate reads coverage, whatever made it partial.
-
-    An unobserved child already fails the verdict (``live_calls``), so exit 4 is not new for
-    this run; this pins that partial coverage and the strict gate stay together, and that the
-    reason it names is not a transport when there was none.
-    """
+    """An unobserved child already fails the verdict (``live_calls``): partial coverage does
+    not soften a real ``diverged`` to ``not_compared``."""
     result, written = _run(tmp_path, monkeypatch, "unobserved-child", "--require-faithful")
     contract = written["replay_contract"]
     assert contract["child_processes_unobserved"] >= 1, contract

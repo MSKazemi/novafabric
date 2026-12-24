@@ -149,6 +149,7 @@ from novafabric.serve.download_tickets import (
     TicketBundleMismatchError,
     TicketInvalidError,
 )
+from novafabric.serve.event_ids import next_event_index
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.inflight_bodies import install_body_budget
 from novafabric.serve.inflight_bodies import (
@@ -4262,13 +4263,17 @@ def create_app(
 
         store = LineageStore(db_path=db_path)
         stored = store.resolve_ref(ref, kind)
+        most = _reports.MAX_REPORT_ROWS
+        rows = store.provenance(stored, kind, depth, limit=most + 1)
+        more = len(rows) > most
         return {
             "ref": ref,
             "depth": depth,
             # An empty list means "no ancestors" only when the graph knows the ref.
             "known": store.has_node(stored, kind),
-            "ancestors": store.provenance(stored, kind, depth),
-            "truncated": store.cut_by_depth(stored, kind, depth),
+            "ancestors": rows[:most],
+            "truncated": more or store.cut_by_depth(stored, kind, depth, limit=most + 1),
+            "nodes_truncated": more,  # over the row limit: a greater depth cannot help
         }
 
     @app.get("/api/lineage/blast-radius/{ref:path}", dependencies=[Depends(verify_token)])
@@ -4279,13 +4284,18 @@ def create_app(
 
         store = LineageStore(db_path=db_path)
         stored = store.resolve_ref(ref, kind)
+        most = _reports.MAX_REPORT_ROWS
+        rows = store.blast_radius(stored, kind, depth, limit=most + 1)
+        more = len(rows) > most
         return {
             "ref": ref,
             "depth": depth,
             # An empty list means "nothing depends on it" only when the graph knows it.
             "known": store.has_node(stored, kind),
-            "descendants": store.blast_radius(stored, kind, depth),
-            "truncated": store.cut_by_depth(stored, kind, depth, downstream=True),
+            "descendants": rows[:most],
+            "truncated": more
+            or store.cut_by_depth(stored, kind, depth, downstream=True, limit=most + 1),
+            "nodes_truncated": more,  # over the row limit: a greater depth cannot help
         }
 
     @app.get("/api/lineage/replay-chain/{run_id}", dependencies=[Depends(verify_token)])
@@ -4293,11 +4303,13 @@ def create_app(
         from novafabric.lineage._store import LineageStore
 
         store = LineageStore(db_path=db_path)
+        most = _reports.MAX_REPORT_ROWS
+        rows = store.replay_chain(run_id, limit=most + 1)
         return {
             "run_id": run_id,
             "known": store.has_node(run_id, "run"),
-            "chain": store.replay_chain(run_id),
-            "truncated": store.replay_chain_cut(run_id),
+            "chain": rows[:most],
+            "truncated": len(rows) > most or store.replay_chain_cut(run_id, limit=most + 1),
         }
 
     @app.get("/api/lineage/time-travel/{ref:path}", dependencies=[Depends(verify_token)])
@@ -4326,7 +4338,8 @@ def create_app(
             truncated = False
         except ValueError:
             raise HTTPException(
-                status_code=400, detail="'at' is not an ISO-8601 timestamp"
+                status_code=400,
+                detail="'at' is not an ISO-8601 timestamp in the years 1 to 9999 (UTC)",
             ) from None
         return {
             "ref": ref,
@@ -6064,7 +6077,7 @@ def create_app(
         try:
             from novafabric.capsule._manifest_write import is_sealed
             from novafabric.capsule._unseal import has_unfinished_unseal
-            from novafabric.capture.secrets import SecretScannerV0
+            from novafabric.capture.secrets import STREAMS_READ_WHOLE, SecretScannerV0
             from novafabric.cli.redact import (
                 SEALED_REFUSAL,
                 _read_proof,
@@ -6109,7 +6122,8 @@ def create_app(
                 ),
             )
 
-        await _hold_files_to_limits(cdir, request, ["capsule.yaml"])
+        # The scanner reads these whole; of any other file at most 64 MiB at a time.
+        await _hold_files_to_limits(cdir, request, STREAMS_READ_WHOLE)
         await _hold_proof_to_limits(cdir, request)
 
         # The proof is bound to the capsule's own run id, as `nova redact` does:
@@ -6335,6 +6349,7 @@ def create_app(
     @app.post("/api/runs/{run_id}/scores", status_code=201)
     async def submit_score_endpoint(
         run_id: str,
+        http_request: Request,
         body: dict = Body(...),  # type: ignore[type-arg]
         actor_fp: str = Depends(verify_token),
     ) -> JSONResponse:
@@ -6353,6 +6368,7 @@ def create_app(
         from pydantic import ValidationError as _PydanticValidationError  # noqa: PLC0415
 
         from novafabric.eval.score_config import ScoreConfigViolation  # noqa: PLC0415
+        from novafabric.eval.score_store import stored_score_files  # noqa: PLC0415
         from novafabric.eval.score_submission import (  # noqa: PLC0415
             RETRY_AFTER_S,
             CapsuleNotFoundError,
@@ -6364,6 +6380,7 @@ def create_app(
             SubjectNotFoundError,
             SubmissionInvalidError,
             SupersedesNotFoundError,
+            evidence_files,
             submit_request,
         )
 
@@ -6385,6 +6402,14 @@ def create_app(
                 extra=extra or None,
             )
 
+        try:
+            await _hold_files_to_limits(cdir, http_request, lambda: evidence_files(cdir))
+            # The scores of a sealed capsule are kept outside it.
+            home, stored = await asyncio.to_thread(stored_score_files, cdir)
+            await _hold_files_to_limits(home, http_request, stored)
+        except HTTPException as exc:
+            _audit("error", error=str(exc.detail))
+            raise
         try:
             # Off the event loop: the append may wait (bounded) for the stream lock.
             result = await asyncio.to_thread(submit_request, cdir, request, db_path=db_path)
@@ -6721,13 +6746,15 @@ def create_app(
         from novafabric.server import rbac_store
 
         oidc = oidc_configured()
-        assignments = rbac_store.list_assignments()
+        most = _reports.MAX_REPORT_ROWS
+        assignments = rbac_store.list_assignments(limit=most + 1)
         enriched = [
-            {**row, "effective_now": not oidc} for row in assignments
+            {**row, "effective_now": not oidc} for row in assignments[:most]
         ]
         return {
             "server_mode": oidc,
             "roles": enriched,
+            "truncated": len(assignments) > most,
             "message": (
                 ""
                 if oidc
@@ -7224,6 +7251,7 @@ def create_app(
             from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
             from novafabric.compliance.export.examiner import (
                 BagItExporter,
+                CapsuleIndexTooLargeError,
                 ISO42001Exporter,
                 PCCPExporter,
             )
@@ -7308,6 +7336,7 @@ def create_app(
                         max_manifest_bytes=(
                             None if bounds is None or bounds[4] == sys.maxsize else bounds[4]
                         ),
+                        max_index_bytes=_byte_limit(bounds),
                     )
                     out = iso_exp.export(output_path=Path(tmp) / "iso42001.zip")
                     size = out.stat().st_size
@@ -7332,6 +7361,9 @@ def create_app(
 
         except HTTPException:
             raise
+        except CapsuleIndexTooLargeError as exc:
+            over = whole_file_detail("bytes", exc.limit, "the list of runs in the period")
+            raise HTTPException(status_code=413, detail=f"Not done: {over}") from exc
         except CapsuleSealInvalidError as exc:
             # A capsule whose .seal fails verification is refused: the request conflicts
             # with the capsule's state, it is not a server fault.
@@ -9357,8 +9389,12 @@ def create_app(
         # edges verified (review serve-09).
         from novafabric.compliance.export._seal_guard import seal_verdict
         from novafabric.kg.capsule_ingest import capsule_event_files as _event_files
+        from novafabric.kg.capsule_ingest import files_read_whole
         from novafabric.trust.novaseal.capsule_verify import seal_status_of
 
+        await _hold_files_to_limits(
+            target, request, functools.partial(files_read_whole, target)
+        )
         # must_cover: a seal that does not name the streams about to be read cannot
         # vouch for them, so it is not "valid" here (a stream added after sealing, or a
         # seal made before evidence digests).
@@ -9649,6 +9685,8 @@ def create_app(
                 detail=f"Capsule base directory not found: {base}",
             )
 
+        from novafabric.kg.capsule_ingest import files_read_whole
+
         kg_path = str(_kg_db_path())
         # KG ingest reads event files directly (not capsule.yaml), so discover
         # by ingestable event files — a strict superset of the manifest scan.
@@ -9660,8 +9698,17 @@ def create_app(
         pending = [d for d in dirs if new_store or not tracker.contains(str(d.resolve()))]
         outcomes: list[tuple[Path, dict[str, Any]]] = []
         failure: dict[str, str] = {}
+        readable: list[Path] = []
+        for d in pending:  # one over a read limit is a failed one; the others go in
+            try:
+                await _hold_files_to_limits(
+                    d, request, functools.partial(files_read_whole, d)
+                )
+                readable.append(d)
+            except HTTPException as exc:
+                outcomes.append((d, {"error": exc.detail}))
         try:
-            await _kg_ingest_dirs(pending, tracker, outcomes)
+            await _kg_ingest_dirs(readable, tracker, outcomes)
         except ImportError as exc:
             failure = {
                 "error": client_error_text(exc, where="KG ingest-all"),
@@ -10111,7 +10158,7 @@ def create_app(
         }
 
     @app.post("/api/runs/{run_id}/validate-distributed", dependencies=[Depends(verify_token)])
-    async def validate_distributed_endpoint(run_id: str) -> dict[str, Any]:
+    async def validate_distributed_endpoint(run_id: str, request: Request) -> dict[str, Any]:
         """Validate a distributed parent capsule + its workers (nova run validate-distributed)."""
         parent_dir = capsule_dir / _require_path_segment(run_id, "run_id")
         if not parent_dir.is_dir():
@@ -10126,6 +10173,7 @@ def create_app(
             ) from exc
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
 
+        await _hold_files_to_limits(parent_dir, request, ["capsule.json"])
         # A read: the validator's answer stands, and says when the seal does not verify.
         seal = (await asyncio.to_thread(broken_seal, parent_dir)).fields()
         try:
@@ -12853,11 +12901,8 @@ def create_app(
             """SSE metrics stream (FR-21: Last-Event-ID reconnect support)."""
             import time as _t
 
-            last_event_id_hdr = request.headers.get("last-event-id", "0")
-            try:
-                _event_id = int(last_event_id_hdr) + 1
-            except ValueError:
-                _event_id = 1
+            # A summary replaces the one before it, so only the numbering goes on.
+            _event_id = max(next_event_index(request.headers.get("last-event-id")), 1)
 
             async def _generate():  # type: ignore[no-untyped-def]
                 nonlocal _event_id

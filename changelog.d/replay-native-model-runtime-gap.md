@@ -8,4 +8,4 @@ section: Fixed
   module in `network_observation_gaps`, and `--require-faithful` exits `4`. These open their
   connections outside Python, so replay did not count them while reporting complete coverage.
   The new names extend the `network_observation_gaps` enum in `replay-result.schema.json`.
-  The fidelity verdict is unchanged, and the list is not every native client.
+  The fidelity verdict is then not `faithful`. The list is not every native client.
