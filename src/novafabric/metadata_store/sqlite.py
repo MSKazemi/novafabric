@@ -26,6 +26,7 @@ from novafabric.metadata_store._keyset import (
     parse_store_cursor,
     seek_predicate,
 )
+from novafabric.metadata_store._signature_key import TENANT_KEY, rekey_sqlite_signatures
 from novafabric.metadata_store.interface import BackendModeError, MetadataStore
 from novafabric.server.pagination import encode_keyset_cursor
 
@@ -151,7 +152,7 @@ class SQLiteMetadataStore(MetadataStore):
                     tenant_id      TEXT,
                     signature_hash TEXT,
                     payload_json   TEXT,
-                    PRIMARY KEY (run_id, signature_hash)
+                    PRIMARY KEY (run_id, tenant_id, signature_hash)
                 );
 
                 CREATE TABLE IF NOT EXISTS retention_policies (
@@ -160,6 +161,7 @@ class SQLiteMetadataStore(MetadataStore):
                 );
                 """
             )
+            rekey_sqlite_signatures(conn, TENANT_KEY)  # a file from an earlier release
         self._ensure_indexes()
 
     def _ensure_indexes(self) -> None:
@@ -342,7 +344,7 @@ class SQLiteMetadataStore(MetadataStore):
         signature_hash: str,
         payload: dict[str, Any],
     ) -> None:
-        """Index a NovaSeal signature.  Idempotent on (run_id, signature_hash)."""
+        """Index a NovaSeal signature.  Idempotent on (run_id, tenant_id, signature_hash)."""
         with self._connect() as conn:
             conn.execute(
                 """

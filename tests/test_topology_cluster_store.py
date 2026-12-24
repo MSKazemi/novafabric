@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pyarrow.ipc as pa_ipc
@@ -111,3 +113,47 @@ def test_concurrent_writes_do_not_deadlock(store: ClusterStore) -> None:
 
     asyncio.run(_concurrent())
     # No exception means success
+
+
+def test_reads_during_a_refresh_succeed_and_see_whole_layers(store: ClusterStore) -> None:
+    """The dashboard reads while the background refresh writes from a worker thread."""
+    clusters = [
+        {"cluster_id": i, "centroid_x": 0.0, "centroid_y": 0.0, "agent_count": 1,
+         "inter_cluster_edges": 0}
+        for i in range(4)
+    ]
+    nodes = [{"node_id": f"n{i}", "cluster_id": i} for i in range(4)]
+    edges = [{"source_id": "n0", "target_id": "n1", "cluster_id": 0}]
+    store.write_all_sync(clusters, nodes, edges)
+    stop = threading.Event()
+
+    def refresh() -> int:
+        writes = 0
+        while not stop.is_set():
+            store.write_all_sync(clusters, nodes, edges)
+            writes += 1
+        return writes
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        refreshing = pool.submit(refresh)
+        try:
+            for _ in range(50):
+                assert store.cluster_count() == 4
+                assert len(store.list_clusters()) == 4
+                assert store.fetch_inter_cluster_edges() == [
+                    {"source_cluster": 0, "target_cluster": 1, "count": 1}
+                ]
+                store.fetch_subgraph_arrow(0)
+        finally:
+            stop.set()
+        assert refreshing.result(timeout=60) > 0
+
+
+def test_a_failed_refresh_keeps_the_last_layer(store: ClusterStore) -> None:
+    layer = [{"cluster_id": 7, "centroid_x": 0.0, "centroid_y": 0.0, "agent_count": 1,
+              "inter_cluster_edges": 0}]
+    store.write_all_sync(layer, [], [])
+    with pytest.raises(KeyError):
+        store.write_all_sync(layer, [{"cluster_id": 7}], [])  # a node without an id
+    assert [c["cluster_id"] for c in store.list_clusters()] == [7]
+    store.write_all_sync(layer, [{"node_id": "n", "cluster_id": 7}], [])  # still writable

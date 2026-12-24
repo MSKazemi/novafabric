@@ -362,8 +362,16 @@ export interface RedactionProof {
   chain_hash: string;
 }
 
+/** A version a refused automatic rollback lists as one that can be named. */
+export interface RollbackVersion {
+  version: string;
+  /** null: the status history does not say how it left production. */
+  archived_by_operator: boolean | null;
+}
+
 export class ServeApiError extends Error {
-  constructor(public status: number, message: string, public retryAfterS?: number) {
+  /** `body`: the refusal's JSON body, when a caller needs more of it than the message. */
+  constructor(public status: number, message: string, public retryAfterS?: number, public body?: unknown) {
     super(message);
     this.name = 'ServeApiError';
   }
@@ -575,10 +583,12 @@ async function postJson<T>(path: string, body: unknown, signal?: AbortSignal): P
   if (res.status === 401) throw await refused401(token, base);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
+    let refusal: unknown;
     try {
-      message = bodyMessage(await res.json(), message);
+      refusal = await res.json();
+      message = bodyMessage(refusal, message);
     } catch { /* ignore */ }
-    throw new ServeApiError(res.status, message);
+    throw new ServeApiError(res.status, message, undefined, refusal);
   }
   return res.json() as Promise<T>;
 }
@@ -1745,6 +1755,9 @@ export interface RecordedReplay {
   divergence_reason: string | null;
   /** The recorded verdict block, verbatim; null when the result has none. */
   fidelity: ReplayFidelity | null;
+  /** `complete`, `partial` or `none`, as recorded; absent from an older server. */
+  network_observation_coverage?: string | null;
+  network_observation_gaps?: string[];
   counts: Record<string, number | null>;
   calls: ReplayCallProvenance[];
   calls_state: 'present' | 'absent' | 'invalid' | 'over_limit';
@@ -2187,10 +2200,12 @@ export const api = {
     }>('/api/infra/backups'),
 
   // ---------- rollback (DD-3) ----------
-  rollbackAsset: (name: string, reason = '', confirmed = true) =>
+  // Without `toVersion` the server chooses. A 409 body then carries `versions`
+  // (RollbackVersion[]): what can be named instead.
+  rollbackAsset: (name: string, reason = '', toVersion?: string) =>
     postJson<{ ok: boolean; result: { archived_version: string; restored_version: string; rollback_id: string; skipped_archived: boolean } }>(
       `/api/assets/${encodeURIComponent(name)}/rollback`,
-      { reason, actor: 'dashboard', confirmed },
+      { reason, actor: 'dashboard', confirmed: true, ...(toVersion ? { to_version: toVersion } : {}) },
     ),
 
   // ---------- approvals (DD-4) ----------

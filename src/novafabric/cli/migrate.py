@@ -7,7 +7,8 @@ Exit codes
 0 — success (all row counts verified)
 1 — verification failure (Postgres row count lower than SQLite, or a source row
     not in Postgres under its primary key)
-2 — connection / import error
+2 — connection / import error, a source that cannot be read, a --log that cannot be
+    written, or a write Postgres refused (rolled back)
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ from rich.table import Table
 from novafabric import _paths as _nf_paths
 from novafabric._dsn import redact_dsn
 from novafabric.cli._markup import safe
-from novafabric.storage._migration import MigrationSummary, run_migration
+from novafabric.cli._path_arg import require_local_path, require_writable_file
+from novafabric.storage._migration import _TABLE_ORDER, MigrationSummary, run_migration
 
 console = Console()
 
@@ -79,6 +81,8 @@ def migrate_to_postgres_cmd(
       nova migrate-to-postgres --target postgresql://user:pass@localhost/nova
       NOVAFABRIC_POSTGRES_DSN=postgresql://user:pass@localhost/nova nova migrate-to-postgres
     """
+    require_local_path(source, "--source")
+    require_local_path(log, "--log")
     if not dry_run and not target:
         console.print(
             "[red]Error:[/red] --target <postgres-dsn> is required "
@@ -96,6 +100,9 @@ def migrate_to_postgres_cmd(
     if (problem := _source_problem(source)) is not None:
         console.print(f"[red]Error:[/red] {safe(problem)}", soft_wrap=True)
         raise typer.Exit(code=2)
+
+    # Written last, and appended to: naming the source would damage the source.
+    require_writable_file(log, "--log", source=source)
 
     if dry_run:
         console.print(
@@ -116,10 +123,10 @@ def migrate_to_postgres_cmd(
             log_path=log,
         )
     except ConnectionError as exc:
-        console.print(f"[red]Connection error:[/red] {exc}")
+        console.print(f"[red]Connection error:[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=2) from exc
     except RuntimeError as exc:
-        console.print(f"[red]Error:[/red] {exc}")
+        console.print(f"[red]Error:[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=2) from exc
 
     _print_summary(summary)
@@ -144,6 +151,11 @@ def _source_problem(source: Path) -> str | None:
         return f"Source database cannot be read: {source} ({exc})"
     if not tables:
         return f"Source database holds no tables, so there is nothing to migrate: {source}"
+    if tables.isdisjoint(_TABLE_ORDER):
+        return (
+            f"Source database holds no registry table ({', '.join(_TABLE_ORDER)}), "
+            f"so there is nothing to migrate: {source}"
+        )
     return None
 
 

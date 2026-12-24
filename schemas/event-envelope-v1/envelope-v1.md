@@ -8,7 +8,7 @@
 
 ## 1. Overview
 
-Event Envelope v1 is the canonical wire format for all evidence events in NovaFabric. Every event emitted by an AI agent, captured by a collector, or stored in the evidence fabric is encoded as an `EventEnvelope`. The format is designed to be forward-compatible: unknown fields are tolerated (the JSON Schema sets `additionalProperties: true`), and all downstream consumers are required to ignore fields they do not recognise.
+Event Envelope v1 is the canonical wire format for all evidence events in NovaFabric. Every event emitted by an AI agent, captured by a collector, or stored in the evidence fabric is encoded as an `EventEnvelope`. The format is designed to be forward-compatible: unknown fields are tolerated (the JSON Schema sets `additionalProperties: true`), and all downstream consumers are required to ignore fields they do not recognise. A component that reads an envelope and writes it again keeps them: the Python model and the Go type both do.
 
 The envelope carries both the identity context of the event (who emitted it, in which run, on which cluster) and the observability context (W3C Trace Context IDs) needed to correlate it with OTel spans and logs. Payload content is event-type-specific and intentionally left open: the envelope is a routing and integrity layer, not a data-modelling layer. Downstream case studies — parent/child capsule, object capsule store, metadata database, lineage-at-scale — each extract only the fields they need and ignore the rest.
 
@@ -35,9 +35,30 @@ All fields listed are top-level properties of the `EventEnvelope` JSON object. R
 | `started_at` | ISO 8601 date-time string | Yes | Event start time with timezone offset, millisecond precision. Best-effort; do not use for strict ordering — use `event_id` (ULID) for monotonic ordering within a node. |
 | `emitter_node_id` | string or `null` | No | Hostname or node identifier of the emitting process. `null` when unavailable (e.g., local mode). |
 | `payload` | object or `null` | No | Event-type-specific payload. Schema is defined per `event_type`, not in this envelope schema. Consumers must tolerate unknown keys. |
-| `payload_hash` | `"sha256:<64 hex chars>"` or `null` | No | SHA-256 of the canonical serialized payload bytes, in `sha256:<hex>` form. Attached by the collector before forwarding; `null` if not yet hashed. |
+| `payload_hash` | `"sha256:<64 hex chars>"` or `null` | No | SHA-256 of the payload in the form that section 2.1 gives, as `sha256:<hex>`. `null` if not hashed. |
 | `nova.batch.signature` | 88-char base64 string or `null` | No | Base64-encoded Ed25519 detached signature over the batch, attached by the NovaSeal Batch Processor. `null` before signing. |
 | `nova.batch.signing_key_id` | UUID string or `null` | No | UUID identifying the NovaSeal signing key used to produce `nova.batch.signature`. `null` before signing. |
+
+### 2.1 What `payload_hash` covers
+
+The hash is over the payload's **value**, not over the bytes of the envelope that carried it. It is the
+SHA-256 of the payload written as JSON with the keys of every object sorted by code point, no
+whitespace, and every non-ASCII character as a `\uXXXX` escape. In Python:
+
+```python
+form = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+payload_hash = "sha256:" + hashlib.sha256(form).hexdigest()
+```
+
+Every hash in the reference corpus is made this way.
+
+To verify, parse the payload, write it in this form, and hash that. Do not hash the bytes received: a
+writer may change them without changing the value. The Go encoder drops whitespace and writes `<`, `>`,
+`&`, U+2028 and U+2029 as escapes. Integers keep all their digits. Floating-point numbers are written as
+Python writes them (`1e3` as `1000.0`), so a verifier in another language has to do the same.
+
+**Status:** the format is defined, but no NovaFabric component computes or checks the hash today. The
+Python event writers send `null`, and the Go collector passes on a hash it receives.
 
 ---
 
@@ -82,6 +103,12 @@ When events are delivered over CloudEvents (e.g., via NATS CloudEvents bridge), 
 | `started_at` | `time` | CloudEvents `time` attribute (RFC 3339). |
 | `"1.0"` | `specversion` | Always `"1.0"` for CloudEvents v1.0. |
 | `trace_id` + `span_id` | `traceparent` (extension) | W3C traceparent: `00-{trace_id}-{span_id}-01`. Carried as a CloudEvents extension attribute. |
+
+**Attributes without an envelope field.** A reader keeps every other extension attribute, and a producer's `subject`, `dataschema` and `datacontenttype`, in the envelope under `cloudevents_extensions`, and a writer sends them again. CloudEvents 1.0.2 says that an intermediary SHOULD forward optional attributes. An attribute with a `null` value is unset and is not kept. An entry of `cloudevents_extensions` never sets an attribute that comes from an envelope field: with a null `tenant_id`, it cannot name a tenant. `cloudevents_extensions` is not in the JSON Schema, which allows it as an unknown field.
+
+CloudEvents has no type for a fraction, an array, an object or an integer beyond 32 bits, and a name holds only letters and digits. The Go writer refuses such an entry with an error; the Python writer sends it as it is. Send a large integer as a string.
+
+**Not carried.** Neither mapping (OTLP in section 3, CloudEvents here) carries an unknown top-level envelope field, the OTLP mapping does not carry `cloudevents_extensions`, and the flags of `traceparent` always read `01` after a round trip. Only the JSON form of the envelope keeps everything.
 
 ---
 

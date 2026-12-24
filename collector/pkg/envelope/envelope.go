@@ -7,7 +7,10 @@
 package envelope
 
 import (
+	"bytes"
 	"encoding/json"
+	"reflect"
+	"strings"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -107,30 +110,109 @@ type EventEnvelope struct {
 	// because the schema makes it an object: a []byte is a base64 string in JSON.
 	Payload json.RawMessage `json:"payload,omitempty"`
 
-	// PayloadHash is the SHA-256 of the serialized payload bytes in
-	// "sha256:<hex>" form, or empty if absent.
+	// PayloadHash is "sha256:<hex>" over the payload's value, or empty if absent. It is
+	// not the hash of the Payload bytes, which differ between writers (Marshal drops
+	// whitespace and escapes <, > and &). The hashed form has sorted keys and no
+	// whitespace: "payload_hash" in schemas/event-envelope-v1/envelope-v1.md. This
+	// package copies the hash; it neither computes nor checks it.
 	PayloadHash string `json:"payload_hash,omitempty"`
 
 	// EmitterNodeID is the hostname or node identifier of the emitting node.
 	// Empty/nil when unavailable.
 	EmitterNodeID string `json:"emitter_node_id,omitempty"`
 
-	// CloudEventsExtensions keeps CloudEvents context attributes that have no envelope
-	// field, under the key the Python mapper uses, so a round-trip does not lose them.
+	// CloudEventsExtensions keeps the CloudEvents attributes that have no envelope field
+	// (extensions, and the producer's subject, dataschema and datacontenttype), under the
+	// key the Python mapper uses, so that forwarding an event does not lose them. Decoding
+	// JSON gives numbers as [json.Number], which keeps every digit.
 	CloudEventsExtensions map[string]interface{} `json:"cloudevents_extensions,omitempty"`
+
+	// UnknownFields holds the top-level JSON fields this version does not define, which the
+	// schema allows and a service that forwards an envelope must not lose. MarshalJSON
+	// writes them again; one named like a defined field is not written. The OTLP and
+	// CloudEvents mappings have no place for them.
+	UnknownFields map[string]json.RawMessage `json:"-"`
 }
+
+// extensionsField is the JSON name of CloudEventsExtensions.
+const extensionsField = "cloudevents_extensions"
+
+// definedFields are the JSON names of the EventEnvelope fields.
+var definedFields = func() map[string]bool {
+	names := map[string]bool{}
+	for _, f := range reflect.VisibleFields(reflect.TypeFor[EventEnvelope]()) {
+		if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name != "-" {
+			names[name] = true
+		}
+	}
+	return names
+}()
 
 // UnmarshalJSON decodes an envelope. A null payload is an absent one, as in the
 // Python model; a json.RawMessage would keep the four bytes "null".
+//
+// Names are matched exactly. encoding/json ignores case, so an unknown "Run_ID" used to
+// replace run_id. A cloudevents_extensions that is not an object goes to UnknownFields:
+// the schema does not define the field, so any value is allowed.
 func (e *EventEnvelope) UnmarshalJSON(data []byte) error {
-	type plain EventEnvelope // without this method
-	if err := json.Unmarshal(data, (*plain)(e)); err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
+	var defined bytes.Buffer // the received bytes: json.Marshal would rewrite the payload
+	defined.WriteByte('{')
+	var unknown map[string]json.RawMessage
+	for name, value := range fields {
+		if !definedFields[name] || (name == extensionsField && value[0] != '{') {
+			if unknown == nil {
+				unknown = map[string]json.RawMessage{}
+			}
+			unknown[name] = value
+			continue
+		}
+		if defined.Len() > 1 {
+			defined.WriteByte(',')
+		}
+		defined.WriteString(`"` + name + `":`)
+		defined.Write(value)
+	}
+	defined.WriteByte('}')
+
+	type plain EventEnvelope // without this method
+	dec := json.NewDecoder(&defined)
+	dec.UseNumber()
+	if err := dec.Decode((*plain)(e)); err != nil {
+		return err
+	}
+	e.UnknownFields = unknown
 	if string(e.Payload) == "null" {
 		e.Payload = nil
 	}
 	return nil
+}
+
+// MarshalJSON encodes an envelope with its UnknownFields.
+func (e EventEnvelope) MarshalJSON() ([]byte, error) {
+	type plain EventEnvelope // without this method
+	out, err := json.Marshal(plain(e))
+	if err != nil {
+		return nil, err
+	}
+	unknown := map[string]json.RawMessage{}
+	for name, value := range e.UnknownFields {
+		if !definedFields[name] || (name == extensionsField && len(e.CloudEventsExtensions) == 0) {
+			unknown[name] = value
+		}
+	}
+	if len(unknown) == 0 {
+		return out, nil
+	}
+	rest, err := json.Marshal(unknown)
+	if err != nil {
+		return nil, err
+	}
+	out[len(out)-1] = ','
+	return append(out, rest[1:]...), nil
 }
 
 // New constructs a minimal EventEnvelope with mandatory fields pre-filled.

@@ -495,7 +495,7 @@ def capture_cmd(
                     # in-process, as if no daemon were running.
                     Console(stderr=True).print(
                         "[yellow]warning:[/yellow] a capture daemon is running but "
-                        f"`novacap` could not be started ({exc.strerror or exc}); "
+                        f"`novacap` could not be started ({escape(exc.strerror or exc)}); "
                         "capturing in-process instead."
                     )
 
@@ -573,7 +573,7 @@ def capture_cmd(
             session_sequence=session_sequence,
         )
     except AssetStatusCheckError as exc:
-        console.print(f"[red]Asset status check failed:[/red] {exc}")
+        console.print(f"[red]Asset status check failed:[/red] {escape(exc)}")
         raise typer.Exit(code=1)
     except InvalidDeploymentEnvironmentError as exc:
         raise typer.BadParameter(str(exc), param_hint="'--environment'") from exc
@@ -600,7 +600,7 @@ def capture_cmd(
             raise
         console.print(
             f"[red]✗ nova capture stopped:[/red] {escape(exc.strerror or str(exc))} "
-            f"(errno {exc.errno}) while writing under {escape(str(base_dir))}. A capsule "
+            f"(errno {escape(exc.errno)}) while writing under {escape(str(base_dir))}. A capsule "
             "it did not finish has no capsule.yaml or carries "
             "metadata.capture_incomplete, and `nova validate` and `nova verify` fail "
             "it. Free space and capture again.",
@@ -620,8 +620,13 @@ def capture_cmd(
         console.print(f"[red]✗[/red] Workload never started: {escape(detail)}")
     console.print(
         f"{status_icon} Capsule written: {escape(str(result.capsule_dir))}  "
-        f"(run_id={result.run_id})"
+        f"(run_id={result.run_id})",
+        # One line: a hard wrap splits the path (and the run id in it) for anyone who
+        # copies it or reads it from a log.
+        soft_wrap=True,
     )
+    if result.exit_code != 0 and result.runner_status != "failed_setup":
+        console.print(_failed_command_line(result.capsule_dir, result.exit_code), soft_wrap=True)
     if result.unsealed_reason:
         # Review capture-runners-21: a configured seal that failed is not a ✓ alone.
         console.print(
@@ -669,6 +674,20 @@ def capture_cmd(
             soft_wrap=True,
         )
         raise typer.Exit(code=REQUIRE_REPLAYABLE_EXIT)
+
+
+def _failed_command_line(capsule_dir: Path, exit_code: int) -> str:
+    """Where to read why the command failed.
+
+    Capture stores the command's output instead of passing it through, so without this
+    line a failed run shows no reason at all. It names the file and never quotes it.
+    """
+    outputs = capsule_dir / "outputs"
+    status = f"  The command exited with status {process_exit_status(exit_code)}"
+    for name in ("stderr.txt", "stdout.txt"):
+        if (outputs / name).is_file():
+            return f"{status}. Its output is in {escape(str(outputs / name))}"
+    return f"{status} and printed nothing."
 
 
 #: ``errno`` values that mean the capsule's filesystem is full (or over quota).

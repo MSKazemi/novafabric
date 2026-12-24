@@ -20,6 +20,7 @@ export interface ConfirmDialogProps {
   size?: 'md' | 'lg';
   confirmLabel?: string;
   busy?: boolean;
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -33,6 +34,7 @@ export default function ConfirmDialog({
   tone = 'default',
   confirmLabel = 'Confirm',
   busy = false,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -44,6 +46,7 @@ export default function ConfirmDialog({
       tone={tone === 'destructive' ? 'danger' : 'default'}
       confirmLabel={confirmLabel}
       pending={busy}
+      confirmDisabled={confirmDisabled}
       onConfirm={onConfirm}
       onCancel={onCancel}
       body={

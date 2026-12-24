@@ -289,7 +289,8 @@ def test_golden_reference_only_capsule_round_trips() -> None:
     capsule = json.loads(
         (FIXTURES / "valid-source-authority-reference-only.json").read_text()
     )
-    facet = fp.FetchProvenanceFacet(**capsule["facets"]["fetch_provenance"])
+    facet = fp.facet_from_capsule(capsule)
+    assert facet is not None
     record = facet.fetches[0]
     assert record.http_status == 200
     assert [h.status for h in record.redirect_chain] == [301, 302]
@@ -359,3 +360,57 @@ def test_a_deeply_nested_extra_is_refused_not_walked_forever() -> None:
         deep = {"a": deep}
     with pytest.raises(ForbiddenFetchFieldError, match="nest"):
         _fetch(meta=deep)
+
+
+# The guard also refuses the names of the shared credential list.
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"passphrase": "x"},
+        {"pwd": "x"},
+        {"sig": "x"},
+        {"accessKey": "x"},
+        {"request": [{"params": {"X-Amz-Signature": "x"}}]},
+    ],
+)
+def test_shared_credential_names_are_refused(extra: dict[str, object]) -> None:
+    with pytest.raises(ForbiddenFetchFieldError):
+        _fetch(**extra)
+    with pytest.raises(ForbiddenFetchFieldError):
+        _fetch(redirect_chain=[{"url": "https://news.example/a", "status": 301, **extra}])
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"cache_key": "k"},
+        {"error_code": "none"},
+        {"tls_signature_algorithm": "ecdsa_secp256r1_sha256"},
+        {"signature": "sig1=:MEUCIQ:"},
+        {"headers": {"Signature": "sig1=:MEUCIQ:"}},
+        {"passphrase_digest": "sha256:" + "a" * 64},  # a digest reference, as for token_digest
+    ],
+)
+def test_ordinary_names_near_the_shared_ones_are_accepted(extra: dict[str, object]) -> None:
+    assert _fetch(**extra).model_extra == extra
+
+
+def test_a_stored_fetch_with_a_later_refused_name_is_still_readable() -> None:
+    fetch = {
+        **_fetch().model_dump(exclude_none=True),
+        "pwd": "/srv/agent",
+        "redirect_chain": [{"url": "https://news.example/a", "status": 301, "sig": "s"}],
+    }
+    capsule = {"facets": {"fetch_provenance": {"schema_version": "0.1.0", "fetches": [fetch]}}}
+    facet = fp.facet_from_capsule(capsule)
+    assert facet is not None
+    assert facet.model_dump(exclude_none=True)["fetches"] == [fetch]
+    assert fp.facet_from_capsule({"capsule_id": "cap-a"}) is None
+
+
+def test_a_stored_fetch_is_still_held_to_the_first_names() -> None:
+    fetch = {**_fetch().model_dump(exclude_none=True), "cookie": "sid=1"}
+    with pytest.raises(ForbiddenFetchFieldError):
+        fp.facet_from_capsule({"facets": {"fetch_provenance": {"fetches": [fetch]}}})

@@ -18,6 +18,11 @@ from novafabric.serve import audit
 from novafabric.server.auth import AuthContext
 from novafabric.server.deps import DbPath
 from novafabric.server.rbac import Role, require_role
+from novafabric.server.resource_schemas import (
+    FlushJwksResponse,
+    RevokedOfflineToken,
+)
+from novafabric.server.schemas import answers
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -30,7 +35,7 @@ class RevokeOfflineTokenRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=1024)
 
 
-@router.post("/flush-jwks", response_model=None)
+@router.post("/flush-jwks", response_model=None, responses=answers(200, FlushJwksResponse))
 async def flush_jwks(
     _auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
 ) -> dict[str, Any]:
@@ -44,7 +49,11 @@ async def flush_jwks(
     return {"ok": True, "message": "JWKS cache flushed"}
 
 
-@router.post("/offline-tokens/{token_id}/revoke", response_model=None)
+@router.post(
+    "/offline-tokens/{token_id}/revoke",
+    response_model=None,
+    responses=answers(200, RevokedOfflineToken),
+)
 async def revoke_offline_token(
     token_id: Annotated[str, PathParam(pattern=_TOKEN_ID_PATTERN)],
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],

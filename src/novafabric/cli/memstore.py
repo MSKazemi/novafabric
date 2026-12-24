@@ -50,6 +50,7 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
+from novafabric.capture._credential_names import STORED_CONTEXT
 from novafabric.cli._markup import safe as escape
 from novafabric.memstore import (
     IN_MISSION_BOUNDARY,
@@ -184,7 +185,7 @@ def _load_sidecar(path: Path) -> list[MutationRecord]:
     if len(rows) > MAX_LEDGER_RECORDS:
         _fail(f"{path} holds over {MAX_LEDGER_RECORDS} records.")
     try:
-        return [MutationRecord.model_validate(r) for r in rows]
+        return [MutationRecord.model_validate(r, context={STORED_CONTEXT: True}) for r in rows]
     except (ValidationError, MemstoreError) as exc:
         err_console.print(f"[red]Malformed ledger sidecar:[/red] {escape(str(exc))}")
         console.print(IN_MISSION_BOUNDARY)

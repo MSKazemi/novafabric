@@ -76,6 +76,7 @@ def _check(capsule_dir: Path) -> IntegrityResult:
         if unread is None:
             from novafabric.trust.novaseal.removed_seal import (  # noqa: PLC0415
                 removed_seal_finding_here,
+                removed_seal_not_checked,
                 unexplained_seal_finding,
             )
 
@@ -83,7 +84,8 @@ def _check(capsule_dir: Path) -> IntegrityResult:
                 capsule_dir
             )
             if removed is None:
-                return IntegrityResult("unsealed")
+                not_checked = removed_seal_not_checked(capsule_dir)
+                return IntegrityResult("unsealed", [not_checked] if not_checked else [])
             # Not through _failed: it clips a line, and the finding ends in its verdict.
             return IntegrityResult("seal_invalid", [visible(removed)])
         return _failed("unverifiable", unread.failure_reasons())

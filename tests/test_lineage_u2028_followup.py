@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from novafabric._lines import split_lines
@@ -14,7 +15,7 @@ from novafabric.lineage._facets import facets_from_tool_calls
 from novafabric.lineage._store import LineageStore
 from novafabric.lineage._types import LineageEdge
 from novafabric.lineage._writer import _source_records
-from novafabric.serve.app import create_app
+from novafabric.serve.app import _file_response, create_app
 
 _SEPARATORS = "\u2028\u2029\x85"
 
@@ -43,6 +44,21 @@ def test_facets_are_read_from_a_record_holding_u2028(tmp_path: Path) -> None:
     )
 
     assert [f.table for f in facets_from_tool_calls(tmp_path)] == ["t"]
+
+
+def test_the_file_view_keeps_a_record_holding_u2028_and_refuses_a_torn_one(
+    tmp_path: Path,
+) -> None:
+    record = {"ref": f"a{_SEPARATORS}b"}
+    path = tmp_path / "lineage.jsonl"
+    path.write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    with path.open("rb") as handle:
+        assert _file_response(path.name, handle, 4096)["lines"] == [record]
+    path.write_text("{torn\n", encoding="utf-8")
+    with path.open("rb") as handle, pytest.raises(HTTPException) as refused:
+        _file_response(path.name, handle, 4096)
+    assert refused.value.status_code == 422
 
 
 def _time_travel(tmp_path: Path, ref: str) -> dict[str, Any]:

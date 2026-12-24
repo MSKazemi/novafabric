@@ -141,7 +141,7 @@ def trust_radar_cmd(
     try:
         flags = json.loads(verification.read_text())
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read verification file:[/red] {exc}")
+        err_console.print(f"[red]Could not read verification file:[/red] {escape(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(flags, dict):
         err_console.print("[red]Verification file must be a JSON object.[/red]")

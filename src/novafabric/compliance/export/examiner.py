@@ -630,6 +630,14 @@ _ISO42001_CONTROLS: dict[str, dict[str, str]] = {
 _DEFAULT_CONTROLS = list(_ISO42001_CONTROLS.keys())
 
 
+class CapsuleIndexTooLargeError(Exception):
+    """The runs of an audit period are more than one export may hold in memory."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(f"the list of runs in the period is over {limit} bytes")
+        self.limit = limit
+
+
 class ISO42001Exporter:
     """ISO/IEC 42001:2023 AI Management System evidence package exporter.
 
@@ -661,8 +669,12 @@ class ISO42001Exporter:
         period_start: datetime,
         period_end: datetime,
         max_manifest_bytes: int | None = None,
+        max_index_bytes: int | None = None,
     ) -> None:
         self.data_dir = data_dir
+        #: The most the index of the period may hold: over it :meth:`export` raises
+        #: :class:`CapsuleIndexTooLargeError` and writes nothing.
+        self.max_index_bytes = max_index_bytes
         #: A larger ``capsule.yaml`` is not read: its capsule is in :attr:`omitted`.
         self.max_manifest_bytes = max_manifest_bytes
         self.period_start = period_start
@@ -714,6 +726,7 @@ class ISO42001Exporter:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         selected = controls if controls is not None else _DEFAULT_CONTROLS
 
+        evidence_refs = self._evidence_refs(in_period)
         # Build control-evidence map
         evidence_map: dict[str, Any] = {}
         for clause in selected:
@@ -730,11 +743,11 @@ class ISO42001Exporter:
                 "title": ctrl["title"],
                 "status": "documented",
                 "narrative": ctrl["narrative"],
-                "evidence_refs": self._gather_evidence_refs(clause),
+                "evidence_refs": evidence_refs,
             }
 
         # Build capsule index for the audit period
-        capsule_index = self._build_capsule_index()
+        capsule_index = self._index(in_period)
 
         # Build top-level package document
         package: dict[str, Any] = {
@@ -806,14 +819,26 @@ class ISO42001Exporter:
     ) -> tuple[list[tuple[Path, dict[str, Any], datetime]], list[dict[str, str]]]:
         """The capsules inside the audit period, and those that cannot be placed.
 
+        Of each manifest only what the package shows is kept: ``run_id`` and
+        ``asset_name``, counted against :attr:`max_index_bytes`.
+
         A ``period_end`` at exactly midnight is a date-only bound: that whole day is
         inside the period.
         """
         found: list[tuple[Path, dict[str, Any], datetime]] = []
         omitted: list[dict[str, str]] = []
+        held = 0
+
+        def count(*kept: Any) -> None:
+            nonlocal held
+            if self.max_index_bytes is not None:
+                held += len(json.dumps(kept, default=str))
+                if held > self.max_index_bytes:
+                    raise CapsuleIndexTooLargeError(self.max_index_bytes)
 
         def omit(capsule_dir: Path, reason: str) -> None:
             logger.debug("capsule %s not placed in the period: %s", capsule_dir.name, reason)
+            count(capsule_dir.name, reason)
             omitted.append({"capsule_id": capsule_dir.name, "reason": reason})
 
         if not self.data_dir.exists():
@@ -857,23 +882,29 @@ class ISO42001Exporter:
             end = self.period_end
             on_end_date = end.time() == time.min and created_at - end < timedelta(days=1)
             if self.period_start <= created_at and (created_at <= end or on_end_date):
-                found.append((child, data, created_at))
+                kept = {k: data[k] for k in ("run_id", "asset_name") if k in data}
+                count(child.name, kept)
+                found.append((child, kept, created_at))
         return found, omitted
 
-    def _gather_evidence_refs(self, clause: str) -> list[str]:
-        """Return a list of evidence references for *clause*."""
+    @staticmethod
+    def _evidence_refs(in_period: list[tuple[Path, dict[str, Any], datetime]]) -> list[str]:
+        """The evidence references, the same for every clause."""
         return [
-            f"capsule:{data.get('run_id', child.name)}"
-            for child, data, _created_at in self._period_capsules()
+            f"capsule:{data.get('run_id', child.name)}" for child, data, _created_at in in_period
         ]
 
     def _build_capsule_index(self) -> list[dict[str, Any]]:
         """Build an index of capsules within the audit period."""
+        return self._index(self._period_capsules())
+
+    @staticmethod
+    def _index(in_period: list[tuple[Path, dict[str, Any], datetime]]) -> list[dict[str, Any]]:
         return [
             {
                 "run_id": data.get("run_id", child.name),
                 "asset_name": data.get("asset_name"),
                 "created_at": created_at.isoformat(),
             }
-            for child, data, created_at in self._period_capsules()
+            for child, data, created_at in in_period
         ]

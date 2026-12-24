@@ -42,7 +42,8 @@ def _edge_type_clause(edge_type: EdgeTypeFilter, column: str) -> tuple[str, tupl
 def _utc_instant(value: str) -> str:
     """*value*, an ISO-8601 timestamp, as fixed-width UTC text that sorts by instant.
 
-    A timestamp without an offset is read as UTC.
+    A timestamp without an offset is read as UTC. Raises :class:`ValueError` when
+    *value* is not a timestamp, or is outside the years 1 to 9999 in UTC.
     """
     try:
         moment = datetime.fromisoformat(value)
@@ -50,14 +51,19 @@ def _utc_instant(value: str) -> str:
         raise ValueError(f"not an ISO-8601 timestamp: {value!r}") from None
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")
+    try:
+        moment = moment.astimezone(timezone.utc)
+    except OverflowError:
+        raise ValueError(f"an ISO-8601 timestamp out of range: {value!r}") from None
+    # Not strftime: its %Y does not pad, so the year 999 sorted after 2026.
+    return moment.replace(tzinfo=None).isoformat(timespec="microseconds")
 
 
 def _stored_instant(value: str) -> str:
     """:func:`_utc_instant` for a stored ``created_at``; an unreadable one is kept as is."""
     try:
         return _utc_instant(value)
-    except (ValueError, OverflowError):
+    except ValueError:
         return value
 
 
@@ -353,8 +359,11 @@ class LineageStore:
             return []
         root_filter, et_param = _edge_type_clause(edge_type, "edge_type")
         edge_filter, _ = _edge_type_clause(edge_type, "e.edge_type")
+        # A walk holds one row per node and depth, so one that finds fewer than *limit*
+        # nodes never reaches the inner bound, and one that reaches it has *limit* nodes.
         params: tuple[Any, ...] = (
-            start, *et_param, depth, *et_param, -1 if limit is None else limit
+            start, *et_param, depth, *et_param,
+            *((-1, -1) if limit is None else (limit * depth, limit)),
         )
         rows = self._conn.execute(
             f"""
@@ -365,6 +374,7 @@ class LineageStore:
                 SELECT e.source_id, b.depth + 1
                 FROM lineage_edges e JOIN blast b ON e.target_id = b.source_id
                 WHERE b.depth < ? {edge_filter}
+                LIMIT ?
             )
             SELECT DISTINCT n.node_id, n.kind, n.ref, n.payload
             FROM blast JOIN lineage_nodes n ON n.node_id = blast.source_id
@@ -389,8 +399,11 @@ class LineageStore:
             return []
         root_filter, et_param = _edge_type_clause(edge_type, "edge_type")
         edge_filter, _ = _edge_type_clause(edge_type, "e.edge_type")
+        # A walk holds one row per node and depth, so one that finds fewer than *limit*
+        # nodes never reaches the inner bound, and one that reaches it has *limit* nodes.
         params: tuple[Any, ...] = (
-            start, *et_param, depth, *et_param, -1 if limit is None else limit
+            start, *et_param, depth, *et_param,
+            *((-1, -1) if limit is None else (limit * depth, limit)),
         )
         rows = self._conn.execute(
             f"""
@@ -401,6 +414,7 @@ class LineageStore:
                 SELECT e.target_id, p.depth + 1
                 FROM lineage_edges e JOIN prov p ON e.source_id = p.target_id
                 WHERE p.depth < ? {edge_filter}
+                LIMIT ?
             )
             SELECT DISTINCT n.node_id, n.kind, n.ref, n.payload
             FROM prov JOIN lineage_nodes n ON n.node_id = prov.target_id
@@ -425,11 +439,14 @@ class LineageStore:
             walk(ref, kind, depth, edge_type, limit=limit)
         )
 
-    def replay_chain(self, run_id: str, max_steps: int = 100) -> list[dict[str, Any]]:
+    def replay_chain(
+        self, run_id: str, max_steps: int = 100, *, limit: int | None = None
+    ) -> list[dict[str, Any]]:
         """The runs *run_id* was replayed from, following ``replayed_from`` edges.
 
         At most *max_steps* steps (:meth:`replay_chain_cut` says whether that left any
-        out); each row also carries its ``step``.
+        out); each row also carries its ``step``. A run replayed from several runs has a
+        row per path, so the rows can double at each step: *limit* keeps the nearest.
         """
         start = self._node_id_for_ref(run_id, "run")
         if start is None:
@@ -447,19 +464,25 @@ class LineageStore:
                 FROM lineage_edges e JOIN chain c ON e.source_id = c.target_id
                 WHERE e.edge_type = 'replayed_from' AND c.step < ?
                   AND instr(c.path, ',' || e.target_id || ',') = 0
+                LIMIT ?
             )
             SELECT n.node_id, n.kind, n.ref, n.payload, c.step
             FROM chain c JOIN lineage_nodes n ON n.node_id = c.target_id
             ORDER BY c.step
             """,
-            (start, max_steps),
+            (start, max_steps, -1 if limit is None else limit),
         ).fetchall()
         return self._rows_to_dicts(rows)
 
-    def replay_chain_cut(self, run_id: str, max_steps: int = 100) -> bool:
-        """Does :meth:`replay_chain` stop before the end of the chain?"""
-        return len(self.replay_chain(run_id, max_steps + 1)) > len(
-            self.replay_chain(run_id, max_steps)
+    def replay_chain_cut(
+        self, run_id: str, max_steps: int = 100, *, limit: int | None = None
+    ) -> bool:
+        """Does :meth:`replay_chain` stop before the end of the chain?
+
+        *limit* bounds both walks; the answer holds when the chain itself is under it.
+        """
+        return len(self.replay_chain(run_id, max_steps + 1, limit=limit)) > len(
+            self.replay_chain(run_id, max_steps, limit=limit)
         )
 
     def insert_edge(self, edge: LineageEdge) -> None:

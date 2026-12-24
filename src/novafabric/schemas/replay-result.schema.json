@@ -309,7 +309,12 @@
             "partial",
             "none"
           ],
-          "description": "ADR-0319: Process coverage, not connection coverage: it says which processes reported in, never that every connection was seen (see network_connections_live). complete -- every child process started through the audited calls reported its own connections (within network_observation_scope); partial -- at least one did not (child_processes_unobserved), the child count was capped, or children were not counted, or an observed process loaded a native transport or used a unix socket (network_observation_gaps), so network_connections_live is a lower bound; none -- no network observer was installed."
+          "description": "ADR-0319: Process coverage, not connection coverage: it says which processes reported in, never that every connection was seen (see network_connections_live). complete -- every child process started through the audited calls reported its own connections (within network_observation_scope); partial -- at least one did not (child_processes_unobserved), the child count was capped, or children were not counted, or an observed process may have used a native transport or used a unix socket (network_observation_gaps), so network_connections_live is a lower bound; none -- no network observer was installed. With partial or none the fidelity verdict is never faithful."
+        },
+        "network_name_lookups": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Experimental, additive: name lookups the observed Python processes made through the socket module (getaddrinfo, gethostbyname, gethostbyaddr, getnameinfo), at most 1000 per process. A name server may have been asked; the names are not recorded, and literal addresses and the local host's own names are not counted. Not connections: they are in no other counter, make no coverage partial and never change the fidelity verdict. Lookups native code makes itself are not seen. Absent when there was none."
         },
         "network_observation_gaps": {
           "type": "array",
@@ -334,7 +339,7 @@
             ]
           },
           "uniqueItems": true,
-          "description": "Experimental, additive: native transports an observed process loaded (grpc = grpcio, uvloop, curl_cffi, primp, pycurl, pyreqwest, rnet, smithy_http.aio.crt, wreq, impit, httpr, tls_client, baml_py, tensorzero) and socket paths it used that are not counted (unix_socket = an AF_UNIX connection). They are not seen by the connect observer, so network_connections_live is a lower bound and network_observation_coverage is partial. A transport is loaded, not necessarily used; unix_socket is a connection that was made. Absent when there is none. Reported only: it does not change the fidelity verdict or model_calls_live."
+          "description": "Experimental, additive: native transports an observed process loaded and may have used (grpc = grpcio, uvloop, curl_cffi, primp, pycurl, pyreqwest, rnet, smithy_http.aio.crt, wreq, impit, httpr, tls_client, baml_py, tensorzero) and socket paths it used that are not counted (unix_socket = an AF_UNIX connection). They are not seen by the connect observer, so network_connections_live is a lower bound and network_observation_coverage is partial. grpc and uvloop are named when the process opened a channel (grpc), or asked the event loop for a connection, a name lookup or a child process (uvloop), or when that cannot be watched; importing them, or running a uvloop loop that does none of these, is not a gap. The others are named as soon as they are loaded, used or not. unix_socket is a connection that was made. Absent when there is none. The fidelity verdict is then never faithful; model_calls_live is not changed."
         },
         "network_connections_live_children": {
           "type": "integer",
@@ -708,7 +713,7 @@
             "failed",
             "not_compared"
           ],
-          "description": "faithful: every required comparison was made and none differs -- every computed check equal, every recorded file effect compared and matching (or a complete record listing none), no divergence, no live or unintercepted call that replay can observe, in a launched Python process replay observed, with something beyond the exit code compared; never for a zero live-call count alone. diverged: a computed check is unequal. failed: the replayed command did not run to completion (refused, timed out, not launched, dispatcher not installed). not_compared: a required check could not be computed, for any reason: no recorded exit code or output; no usable file-effects record (an older release, a workload that is not Python, a container or batch runner, incomplete, redacted, not matching its digest); a record that did not observe every operation; a recorded file effect not compared (a served tool's write, a file written and then deleted, or one the replay did not change included); the launched process not observed; or nothing beyond the exit code compared. Never faithful by default."
+          "description": "faithful: every required comparison was made and none differs -- every computed check equal, every recorded file effect compared and matching (or a complete record listing none), no divergence, no live or unintercepted call that replay can observe, in a launched Python process replay observed, with something beyond the exit code compared; never for a zero live-call count alone. diverged: a computed check is unequal. failed: the replayed command did not run to completion (refused, timed out, not launched, dispatcher not installed). not_compared: a required check could not be computed, for any reason: no recorded exit code or output; no usable file-effects record (an older release, a workload that is not Python, a container or batch runner, incomplete, redacted, not matching its digest); a record that did not observe every operation; a recorded file effect not compared (a served tool's write, a file written and then deleted, or one the replay did not change included); the launched process not observed; nothing beyond the exit code compared; or network_observation_coverage not complete, so a live call cannot be ruled out (check network_coverage). Results written before that rule can say faithful with partial coverage: read network_observation_coverage beside the verdict. Never faithful by default."
         },
         "normalization": {
           "type": "string",
@@ -720,7 +725,7 @@
         },
         "reason": {
           "type": "string",
-          "description": "Why the verdict is failed, or, when not_compared, why a served stream could not be compared and what to do."
+          "description": "Why the verdict is failed, or, when not_compared, why a served stream could not be compared and what to do, or why the network observation coverage is not complete."
         },
         "recorded_call_substitution_exercised": {
           "type": "boolean",
@@ -744,7 +749,7 @@
             "properties": {
               "name": {
                 "type": "string",
-                "description": "exit_code, stdout_normalized_sha256, stdout_sha256, stderr_sha256, file_effects, file_writes_not_recorded, model_call_sequence, tool_call_sequence, divergence, live_calls, tool_result_echo, model_request_content, observation, outcome_evidence, stream_bytes (only when a streamed call was served), undeclared_tool_calls (advisory; only when a served model reply asked for a function the capsule holds no result for); more may be added."
+                "description": "exit_code, stdout_normalized_sha256, stdout_sha256, stderr_sha256, file_effects, file_writes_not_recorded, model_call_sequence, tool_call_sequence, divergence, live_calls, tool_result_echo, model_request_content, observation, outcome_evidence, stream_bytes (only when a streamed call was served), network_coverage (only when network_observation_coverage is not complete, and then null), undeclared_tool_calls (advisory; only when a served model reply asked for a function the capsule holds no result for); more may be added."
               },
               "equal": {
                 "type": [

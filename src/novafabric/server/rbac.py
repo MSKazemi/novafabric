@@ -189,6 +189,26 @@ def _scoped_satisfies(
         return _satisfies(list(effective), minimum)
 
 
+def reads_every_workspace(auth: AuthContext, *, db_path: Path | None = None) -> bool:
+    """Is *auth* a reader of the whole server, not of one workspace or tenant?
+
+    False for a workspace-bound API key (also while enforcement is off), a caller
+    that carries a tenant, and a user whose reading right is only a workspace or
+    organization membership. For a route that passed ``require_role(Role.reader)``
+    and must decide what it may say about data that records no workspace.
+    """
+    if auth.workspace is not None or getattr(auth, "tenant_id", None) is not None:
+        return False
+    if _satisfies(auth.roles, Role.reader):
+        return True
+    if not auth.inherits_subject_roles:
+        return False
+    with registry_check("Role-binding lookup"):
+        from novafabric.server import rbac_store
+
+        return _satisfies(rbac_store.get_roles(auth.subject, db_path=db_path), Role.reader)
+
+
 def require_role(minimum: Role) -> Callable[..., AuthContext]:
     """Return a FastAPI dependency that enforces *minimum* role.
 

@@ -189,7 +189,7 @@ def card_new(
             calibration=calibration,
         )
     except ValueError as exc:
-        console.print(f"[red]Invalid card:[/red] {exc}")
+        console.print(f"[red]Invalid card:[/red] {escape(exc)}")
         raise typer.Exit(code=1) from exc
     payload = card.model_dump_json(exclude_none=True, indent=2)
     if out is None:
@@ -232,7 +232,7 @@ def card_register(
     try:
         digest = register_card(card)
     except EvalCardError as exc:
-        console.print(f"[red]Registration refused:[/red] {exc}")
+        console.print(f"[red]Registration refused:[/red] {escape(exc)}")
         raise typer.Exit(code=1) from exc
     console.print(f"[green]Registered[/green] {asset_ref(card)}\n  digest={digest}")
 
@@ -246,7 +246,7 @@ def card_show(
     try:
         card = get_card(card_id, version)
     except EvalCardNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(exc)}[/red]")
         raise typer.Exit(code=1) from exc
     emit_json(card.model_dump_json(exclude_none=True))
     err_console.print(f"digest={card_digest(card)}")
@@ -342,7 +342,7 @@ def card_verify(
     try:
         card = get_card(card_id, version)
     except EvalCardNotFoundError as exc:
-        console.print(f"[red]{exc}[/red]")
+        console.print(f"[red]{escape(exc)}[/red]")
         raise typer.Exit(code=1) from exc
     if pinned is not None:
         pinned_fp = fingerprint_of(pinned)
@@ -459,7 +459,9 @@ def score_add(
     try:
         eval_card = get_card(card_id, version)
     except EvalCardNotFoundError as exc:
-        console.print(f"[red]{exc}[/red] — register it first with `nova eval card register`")
+        console.print(
+            f"[red]{escape(exc)}[/red] — register it first with `nova eval card register`"
+        )
         raise typer.Exit(code=1) from exc
     digest = card_digest(eval_card)
     if not card_exists(digest):
@@ -478,7 +480,7 @@ def score_add(
             run_id=run_id,
         )
     except ValueError as exc:
-        console.print(f"[red]Invalid score:[/red] {exc}")
+        console.print(f"[red]Invalid score:[/red] {escape(exc)}")
         raise typer.Exit(code=1) from exc
     if validate_scores:
         config = find_config_for_score(name)
@@ -486,7 +488,7 @@ def score_add(
             try:
                 validate_score_against_config(score, config)
             except ScoreConfigViolation as exc:
-                console.print(f"[red]Score config violation:[/red] {exc} — not appended")
+                console.print(f"[red]Score config violation:[/red] {escape(exc)} — not appended")
                 raise typer.Exit(code=1) from exc
     try:
         if target is not None:

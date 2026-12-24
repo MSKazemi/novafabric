@@ -160,7 +160,8 @@ whether it **reproduced** the recording: exit code, normalized stdout, the files
 workload wrote, and the model and tool call sequence, with no divergence and no live
 call that replay can observe (it observes only part of the network). A zero count is not enough:
 the verdict is `not_compared` unless the launched program was a Python interpreter or script
-that replay observed, something beyond the exit code was compared, and every file the run
+that replay observed, the network observation has no known gap (a request made through
+`grpcio` or `uvloop` is one), something beyond the exit code was compared, and every file the run
 wrote, renamed or removed was compared — a file a served tool wrote is not, so such a run reads
 `not_compared` (see
 [what `faithful` covers](architecture/replay-modes.md#what-faithful-covers-the-supported-scope)).
@@ -188,8 +189,9 @@ see [Lineage Graph](concepts.md#lineage-graph).
 That is deliberate: a run that never started is evidence too. When the runner could
 not start the workload (for example, the command does not exist), `nova capture`
 prints `✗ Workload never started: <reason>` before the `Capsule written` line and
-exits `127`. A workload that ran and failed gets only the `✗ Capsule written` line
-and exits with the workload's own code.
+exits `127`. A workload that ran and failed gets the `✗ Capsule written` line, then a line
+that names its exit status and the file holding its output, and exits with the workload's
+own code.
 
 ### `nova verify` says "No .seal/ directory found"
 

@@ -1120,6 +1120,17 @@ components:
           - type: string
           - type: 'null'
           title: Mode
+        network_observation_coverage:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Network Observation Coverage
+        network_observation_gaps:
+          default: []
+          items:
+            type: string
+          title: Network Observation Gaps
+          type: array
         replay_dir:
           title: Replay Dir
           type: string
@@ -1278,6 +1289,12 @@ components:
           default: ''
           title: Reason
           type: string
+        to_version:
+          anyOf:
+          - minLength: 1
+            type: string
+          - type: 'null'
+          title: To Version
       title: RollbackRequest
       type: object
     SaveViewRequest:

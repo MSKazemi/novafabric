@@ -31,6 +31,7 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Request
 
 from novafabric.server.auth import AuthContext, verify_token
+from novafabric.server.challenge import step_up_challenge
 
 #: The destructive-action registry (ADR-0246 D1). Additions are reviewed
 #: design changes, not incidental edits — each name is asserted at dependency
@@ -82,6 +83,8 @@ def require_step_up(
                         "re-authenticate and retry"
                     ),
                 },
+                headers=step_up_challenge(step_up.max_age_seconds),
             )
 
+    _dep.step_up_action = action  # type: ignore[attr-defined]  # read by openapi_document
     return _dep

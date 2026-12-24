@@ -32,6 +32,13 @@ CAPSULE_BASE="${NOVAFABRIC_CAPSULE_DIR:-${NOVAFABRIC_HOME:-$HOME/.novafabric}/ca
 sep() { printf '\n────────────────────────────────────────────────────────────────────\n'; }
 step() { sep; printf 'STEP %s — %s\n' "$1" "$2"; sep; }
 die() { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
+# The agent's own error is inside the capsule, so name the usual cause here.
+die_capture() {
+    if ! "$PYTHON" -c 'import openai' >/dev/null 2>&1; then
+        die "$1: the demo agent needs the openai package, which $PYTHON cannot import. Install it with: $PYTHON -m pip install openai"
+    fi
+    die "$1"
+}
 
 # ── mock server ────────────────────────────────────────────────────────────
 step "0" "Starting loopback mock LLM server (requested port $DEMO_PORT)"
@@ -77,7 +84,7 @@ if BAD_CAPTURE=$("$NOVA" capture --output-dir "$CAPSULE_BASE" -- "$PYTHON" "$DEM
     printf '%s\n' "$BAD_CAPTURE" >&2
 else
     printf '%s\n' "$BAD_CAPTURE" >&2
-    die "bad-run capture failed"
+    die_capture "bad-run capture failed"
 fi
 BAD_RUN=$(capsule_path "$CAPSULE_BASE" "$BAD_CAPTURE") \
     || die "No capsule found: nova capture printed no run_id, or $CAPSULE_BASE/<run_id> does not exist"
@@ -113,7 +120,7 @@ if FIXED_CAPTURE=$("$NOVA" capture --output-dir "$CAPSULE_BASE" -- "$PYTHON" "$D
     printf '%s\n' "$FIXED_CAPTURE" >&2
 else
     printf '%s\n' "$FIXED_CAPTURE" >&2
-    die "fixed-run capture failed"
+    die_capture "fixed-run capture failed"
 fi
 FIXED_RUN=$(capsule_path "$CAPSULE_BASE" "$FIXED_CAPTURE") \
     || die "No capsule found: nova capture printed no run_id, or $CAPSULE_BASE/<run_id> does not exist"

@@ -145,17 +145,18 @@ def asset_diff_cmd(
 
     for line in diff_lines:
         # Colour the diff for terminals that support it; Rich strips codes
-        # when the output is not a TTY.
+        # when the output is not a TTY. soft_wrap: a wrapped line has no +/- prefix,
+        # so the output was no longer a diff.
         stripped = line.rstrip("\n")
         if stripped.startswith("+++") or stripped.startswith("---"):
-            console.print(f"[bold]{safe(stripped)}[/bold]")
+            console.print(f"[bold]{safe(stripped)}[/bold]", soft_wrap=True)
         elif stripped.startswith("+"):
-            console.print(f"[green]{safe(stripped)}[/green]")
+            console.print(f"[green]{safe(stripped)}[/green]", soft_wrap=True)
         elif stripped.startswith("-"):
-            console.print(f"[red]{safe(stripped)}[/red]")
+            console.print(f"[red]{safe(stripped)}[/red]", soft_wrap=True)
         elif stripped.startswith("@@"):
-            console.print(f"[cyan]{safe(stripped)}[/cyan]")
+            console.print(f"[cyan]{safe(stripped)}[/cyan]", soft_wrap=True)
         else:
-            console.print(safe(stripped))
+            console.print(safe(stripped), soft_wrap=True)
 
     raise typer.Exit(code=1)

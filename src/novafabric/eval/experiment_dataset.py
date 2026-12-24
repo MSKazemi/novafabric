@@ -116,6 +116,12 @@ def load_dataset(
             obj = json.loads(stripped)
         except json.JSONDecodeError as exc:
             raise DatasetError(f"{p}:{line_no}: invalid JSON: {exc}") from exc
+        except RecursionError:
+            raise DatasetError(f"{p}:{line_no}: invalid JSON: nested too deeply") from None
+        except ValueError:  # an integer over Python's digit limit
+            raise DatasetError(
+                f"{p}:{line_no}: invalid JSON: a number has too many digits"
+            ) from None
         try:
             item = DatasetItem.model_validate(obj)
         except ValidationError as exc:

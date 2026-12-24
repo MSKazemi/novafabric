@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 import pytest
 
@@ -107,7 +108,7 @@ def test_rollback_requires_token(client: TestClient) -> None:
 
 
 def test_rollback_success(client: TestClient, env: dict[str, Path]) -> None:
-    """v1 was in production, then archived for v2; rollback restores v1.
+    """v1 then v2 went to production; rollback restores v1.
 
     Set up through the registry service (not raw SQL) so the status history
     records v1's time in production -- the evidence an ungated rollback needs
@@ -120,7 +121,6 @@ def test_rollback_success(client: TestClient, env: dict[str, Path]) -> None:
     _register_asset(client, "rollback-model", "2.0.0")
     for version, status in (
         ("1.0.0", AssetStatus.production),
-        ("1.0.0", AssetStatus.archived),
         ("2.0.0", AssetStatus.production),
     ):
         promote_asset("rollback-model", version, status, actor="owner", db_path=env["db"])
@@ -138,6 +138,56 @@ def test_rollback_success(client: TestClient, env: dict[str, Path]) -> None:
     assert result["archived_version"] == "2.0.0"
     assert result["restored_version"] == "1.0.0"
     assert "rollback_id" in result
+
+
+def _rollback(client: TestClient, **body: object) -> Any:
+    return client.post(
+        "/api/assets/rollback-model/rollback",
+        headers=AUTH_HEADERS,
+        json={"confirmed": True, **body},
+    )
+
+
+def test_a_refused_automatic_rollback_lists_the_versions_that_can_be_named(
+    client: TestClient, env: dict[str, Path]
+) -> None:
+    from novafabric.registry.service import get_asset, promote_asset
+    from novafabric.spec.models import AssetStatus
+
+    for version in ("1.0.0", "2.0.0", "3.0.0"):
+        _register_asset(client, "rollback-model", version)
+    for version, status in (
+        ("1.0.0", AssetStatus.production),
+        ("1.0.0", AssetStatus.archived),
+        ("2.0.0", AssetStatus.production),
+    ):
+        promote_asset("rollback-model", version, status, actor="owner", db_path=env["db"])
+
+    refused = _rollback(client)
+    assert refused.status_code == 409, refused.text
+    assert "an operator archived" in refused.json()["detail"]
+    assert refused.json()["versions"] == [{"version": "1.0.0", "archived_by_operator": True}]
+
+    # The gates of `nova rollback --to`: no policy allow, so not a version never in production.
+    assert _rollback(client, to_version="3.0.0").status_code == 403
+    assert _rollback(client, to_version="9.9.9").status_code == 404
+    same = _rollback(client, to_version="2.0.0")
+    assert (same.status_code, same.json()["versions"]) == (409, [])
+    assert _rollback(client, to_version="").status_code == 422  # never the automatic choice
+    assert get_asset("rollback-model", "2.0.0", db_path=env["db"])["status"] == "production"
+
+    done = _rollback(client, to_version="1.0.0")
+    assert done.status_code == 200, done.text
+    assert done.json()["result"]["restored_version"] == "1.0.0"
+    assert done.json()["result"]["gate"] == "previously_production"
+
+    entries = [json.loads(line) for line in env["audit"].read_text().splitlines()]
+    rollbacks = [e for e in entries if e["action"] == "rollback_asset"]
+    assert [(e["args"].get("to_version"), e["result"]) for e in rollbacks] == [
+        (None, "error"), ("3.0.0", "error"), ("9.9.9", "error"), ("2.0.0", "error"),
+        ("1.0.0", "ok"),
+    ]
+    assert rollbacks[-1]["cli_equivalent"] == "nova rollback rollback-model --to 1.0.0"
 
 
 def test_rollback_no_previous_version_returns_409(

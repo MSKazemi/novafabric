@@ -1,14 +1,17 @@
 """ClusterStore — DuckDB in-process store for the topology cluster layer.
 
 Holds the materialized Louvain cluster layer and per-cluster agent/edge data.
-All writes are serialized via an asyncio.Lock to prevent concurrent write races.
+Writes take turns on one connection, each in one transaction. Every read opens its own
+cursor: a DuckDB connection serves one call at a time and refuses a second one, and a
+cursor sees the last committed layer without waiting for a write.
 """
 
 from __future__ import annotations
 
-import asyncio
 import os
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -72,16 +75,30 @@ class ClusterStore:
         self._conn.execute("BEGIN")
         self._conn.execute(_DDL)
         self._conn.execute("COMMIT")
-        self._lock = asyncio.Lock()
-        # Used by _louvain_sync (runs in ThreadPoolExecutor — no asyncio loop available)
-        self._thread_lock = threading.Lock()
+        # A thread lock, not an asyncio one: _louvain_sync writes from a worker thread.
+        self._write_lock = threading.Lock()
 
     def close(self) -> None:
         self._conn.close()
 
+    @contextmanager
+    def _writing(self) -> Iterator[duckdb.DuckDBPyConnection]:
+        """The connection inside one transaction: a reader sees all of a write or none."""
+        with self._write_lock:
+            self._conn.execute("BEGIN")
+            try:
+                yield self._conn
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
+
+    def _read(self, sql: str, params: list[Any] | None = None) -> list[Any]:
+        with self._conn.cursor() as cursor:
+            return cursor.execute(sql, params or []).fetchall()
+
     # ------------------------------------------------------------------
-    # Synchronous writes — called from ThreadPoolExecutor (_louvain_sync).
-    # Uses threading.Lock; DuckDB connection is shared but protected.
+    # Synchronous write — called from ThreadPoolExecutor (_louvain_sync).
     # ------------------------------------------------------------------
 
     def write_all_sync(
@@ -90,47 +107,47 @@ class ClusterStore:
         nodes: list[dict[str, Any]],
         edges: list[dict[str, Any]],
     ) -> None:
-        with self._thread_lock:
-            self._conn.execute("DELETE FROM cluster_layer")
+        with self._writing() as conn:
+            conn.execute("DELETE FROM cluster_layer")
             for c in clusters:
-                self._conn.execute(
+                conn.execute(
                     "INSERT OR REPLACE INTO cluster_layer VALUES (?, ?, ?, ?, ?)",
                     [c["cluster_id"], c["centroid_x"], c["centroid_y"],
                      c["agent_count"], c["inter_cluster_edges"]],
                 )
-            self._conn.execute("DELETE FROM agent_nodes")
+            conn.execute("DELETE FROM agent_nodes")
             for n in nodes:
-                self._conn.execute(
+                conn.execute(
                     "INSERT OR REPLACE INTO agent_nodes VALUES (?, ?, ?, ?, ?, ?)",
                     [n["node_id"], n.get("agent_type", "unknown"), n.get("status", "idle"),
                      n["cluster_id"], n.get("pos_x", 0.0), n.get("pos_y", 0.0)],
                 )
-            self._conn.execute("DELETE FROM agent_edges")
+            conn.execute("DELETE FROM agent_edges")
             for e in edges:
-                self._conn.execute(
+                conn.execute(
                     "INSERT OR REPLACE INTO agent_edges VALUES (?, ?, ?, ?)",
                     [e["source_id"], e["target_id"], e.get("edge_type", "calls"), e["cluster_id"]],
                 )
 
     # ------------------------------------------------------------------
-    # Writes (async-serialised)
+    # Writes from async code
     # ------------------------------------------------------------------
 
     async def write_cluster_layer(self, clusters: list[dict[str, Any]]) -> None:
-        async with self._lock:
-            self._conn.execute("DELETE FROM cluster_layer")
+        with self._writing() as conn:
+            conn.execute("DELETE FROM cluster_layer")
             if clusters:
                 for c in clusters:
-                    self._conn.execute(
+                    conn.execute(
                         "INSERT OR REPLACE INTO cluster_layer VALUES (?, ?, ?, ?, ?)",
                         [c["cluster_id"], c["centroid_x"], c["centroid_y"],
                          c["agent_count"], c["inter_cluster_edges"]],
                     )
 
     async def write_agent_nodes(self, nodes: list[dict[str, Any]]) -> None:
-        async with self._lock:
+        with self._writing() as conn:
             for n in nodes:
-                self._conn.execute(
+                conn.execute(
                     "INSERT OR REPLACE INTO agent_nodes VALUES (?, ?, ?, ?, ?, ?)",
                     [
                         n["node_id"],
@@ -143,9 +160,9 @@ class ClusterStore:
                 )
 
     async def write_agent_edges(self, edges: list[dict[str, Any]]) -> None:
-        async with self._lock:
+        with self._writing() as conn:
             for e in edges:
-                self._conn.execute(
+                conn.execute(
                     "INSERT OR REPLACE INTO agent_edges VALUES (?, ?, ?, ?)",
                     [e["source_id"], e["target_id"], e.get("edge_type", "calls"), e["cluster_id"]],
                 )
@@ -155,10 +172,10 @@ class ClusterStore:
     # ------------------------------------------------------------------
 
     def fetch_cluster_layer_arrow(self) -> bytes:
-        rows = self._conn.execute(
+        rows = self._read(
             "SELECT cluster_id, centroid_x, centroid_y, agent_count, inter_cluster_edges "
             "FROM cluster_layer ORDER BY cluster_id"
-        ).fetchall()
+        )
         dicts = [
             {
                 "cluster_id": r[0],
@@ -172,16 +189,16 @@ class ClusterStore:
         return encode_cluster_layer(dicts)
 
     def fetch_subgraph_arrow(self, cluster_id: int) -> tuple[bytes, bytes]:
-        node_rows = self._conn.execute(
+        node_rows = self._read(
             "SELECT node_id, agent_type, status, cluster_id, pos_x, pos_y "
             "FROM agent_nodes WHERE cluster_id = ?",
             [cluster_id],
-        ).fetchall()
-        edge_rows = self._conn.execute(
+        )
+        edge_rows = self._read(
             "SELECT source_id, target_id, edge_type, cluster_id "
             "FROM agent_edges WHERE cluster_id = ?",
             [cluster_id],
-        ).fetchall()
+        )
 
         node_dicts = [
             {"node_id": r[0], "agent_type": r[1], "status": r[2],
@@ -196,7 +213,7 @@ class ClusterStore:
 
     def fetch_inter_cluster_edges(self) -> list[dict[str, Any]]:
         """Return cross-cluster edge aggregates as {source_cluster, target_cluster, count}."""
-        rows = self._conn.execute("""
+        rows = self._read("""
             SELECT
                 src.cluster_id AS source_cluster,
                 tgt.cluster_id AS target_cluster,
@@ -206,25 +223,24 @@ class ClusterStore:
             JOIN agent_nodes tgt ON e.target_id = tgt.node_id
             WHERE src.cluster_id != tgt.cluster_id
             GROUP BY src.cluster_id, tgt.cluster_id
-        """).fetchall()
+        """)
         return [
             {"source_cluster": int(r[0]), "target_cluster": int(r[1]), "count": int(r[2])}
             for r in rows
         ]
 
     def cluster_count(self) -> int:
-        row = self._conn.execute("SELECT COUNT(*) FROM cluster_layer").fetchone()
-        return int(row[0]) if row else 0
+        return int(self._read("SELECT COUNT(*) FROM cluster_layer")[0][0])
 
     def list_clusters(self) -> list[dict[str, Any]]:
         """Return clusters as plain JSON rows for the dashboard Table/Treemap views.
 
         Ordered largest-first so the most significant clusters surface at the top.
         """
-        rows = self._conn.execute(
+        rows = self._read(
             "SELECT cluster_id, agent_count, inter_cluster_edges "
             "FROM cluster_layer ORDER BY agent_count DESC, cluster_id ASC"
-        ).fetchall()
+        )
         return [
             {
                 "cluster_id": int(r[0]),

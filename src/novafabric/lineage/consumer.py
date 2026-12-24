@@ -43,7 +43,6 @@ import os
 import tempfile
 import time
 from collections import OrderedDict
-from datetime import timedelta
 from typing import Any, Callable
 
 from novafabric._dsn import redact_url_credentials
@@ -333,7 +332,8 @@ class LineageConsumer:
             await js.add_stream(
                 name=stream_name,
                 subjects=[subject],
-                duplicate_window=timedelta(seconds=self.duplicate_window_s),
+                # Seconds as a number: nats-py multiplies it by 1e9, so a timedelta raised.
+                duplicate_window=float(self.duplicate_window_s),
             )
 
         # Acks are held until the flush, so a new consumer is allowed a whole

@@ -195,8 +195,9 @@ routes listed in the [API reference](../api-reference.md#long-runs-paging-and-th
 and not the size of `outputs/` or `inputs/`. The energy, ledger, safety-case, Annex IV, NIS2, RoPA,
 NIST AI RMF, governance-classify, HIPAA-proof, examiner, suggest-register, evidence-bind and
 topology-seed routes are among them (works today): each file they load whole is held to the limits on
-its own. Their memory has not been measured. The limits are per file, so an ISO 42001 examiner export,
-which keeps the manifest of every run in its period, still grows with the number of runs. `nova server`
+its own. Their memory has not been measured. The limits are per file. An ISO 42001 examiner export keeps
+only the run id and asset name of each run in its period, and those are held to the byte limit
+together. `nova server`
 holds evidence export, replay, score submission and suggest-register to the same limits (works today;
 memory not measured).
 

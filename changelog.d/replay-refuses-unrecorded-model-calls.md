@@ -32,8 +32,8 @@ section: Changed
   native code opens itself (`grpcio`, `uvloop`), Unix sockets and DNS lookups are still not
   detected.
 
-  **A live call can still happen** through other paths on hosts with no recorded call (for example
-  Ollama `/api/embed`, Bedrock `/async-invoke`, Cohere `/v1/chat`), `GET` requests, WebSockets,
+  **A live call can still happen** through other paths on hosts with no recorded call (unless the
+  JSON body names a model and its input), `GET` requests, WebSockets,
   `urllib.request`, `http.client`, `pycurl`, `grpcio`, `aiohttp` redirects and client middleware
   that rewrites the URL, a hooked library re-imported or reloaded mid-run, non-Python programs,
   children without the replay environment and `python -S` / `-I`; in-process stand-ins are not seen

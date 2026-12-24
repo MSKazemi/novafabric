@@ -84,7 +84,7 @@ def _capsule_dir(ref: str) -> Path:
     try:
         return resolve_capsule_ref(ref)
     except CapsuleRefError as exc:
-        err_console.print(f"[red]{exc}[/red]")
+        err_console.print(f"[red]{escape(exc)}[/red]")
         raise typer.Exit(2) from exc
 
 
@@ -111,7 +111,7 @@ def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
     try:
         data = _bounded_yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
-        err_console.print(f"[red]Could not read {_MANIFEST_NAME}:[/red] {exc}")
+        err_console.print(f"[red]Could not read {_MANIFEST_NAME}:[/red] {escape(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(data, dict):
         err_console.print(f"[red]{_MANIFEST_NAME} is not a mapping.[/red]")
@@ -209,7 +209,7 @@ def receipt_build(
             capsule_root=facet.bound_root if facet is not None else None,
         )
     except ScienceProvenanceError as exc:
-        err_console.print(f"[red]Invalid receipt input:[/red] {exc}")
+        err_console.print(f"[red]Invalid receipt input:[/red] {escape(exc)}")
         raise typer.Exit(2) from exc
 
     # attach_receipt() leaves the manifest unchanged for a receipt with no material.
@@ -282,7 +282,7 @@ def receipt_verify(
         check_receipt_block(manifest)
         receipt = receipt_from_capsule(manifest)
     except (ValidationError, ScienceProvenanceError) as exc:
-        err_console.print(f"[red]Malformed reproducibility_receipt:[/red] {exc}")
+        err_console.print(f"[red]Malformed reproducibility_receipt:[/red] {escape(exc)}")
         _boundary()
         raise typer.Exit(1) from exc
     if receipt is None:
@@ -333,7 +333,7 @@ def _load_lab(manifest: dict[str, Any]) -> Any:
         return lab_from_capsule(manifest)
     except (ValidationError, ScienceProvenanceError) as exc:
         # The message names the field and rule, never a rejected value.
-        err_console.print(f"[red]Malformed lab / instrument provenance:[/red] {exc}")
+        err_console.print(f"[red]Malformed lab / instrument provenance:[/red] {escape(exc)}")
         _lab_boundary()
         raise typer.Exit(1) from exc
 

@@ -294,7 +294,7 @@ export default function RegistryTab({
         onEval={actions.setEvalTarget}
         onPromote={onPromoteOpen}
         onCompareOpen={actions.onCompareOpen}
-        onRollback={(a) => { actions.setRollbackTarget(a); actions.setRollbackReason(''); }}
+        onRollback={actions.onRollbackOpen}
         onApprovalOpen={actions.onApprovalOpen}
         onUnregister={(a) => { actions.setUnregisterTarget(a); actions.setUnregisterForce(false); }}
         bulkBusy={actions.bulkBusy}
@@ -373,9 +373,13 @@ export default function RegistryTab({
         target={actions.rollbackTarget}
         reason={actions.rollbackReason}
         setReason={actions.setRollbackReason}
+        error={actions.rollbackError}
+        versions={actions.rollbackVersions}
+        toVersion={actions.rollbackTo}
+        setToVersion={actions.setRollbackTo}
         busy={actions.rollbackBusy}
         onConfirm={actions.onRollbackConfirm}
-        onCancel={() => { actions.setRollbackTarget(null); actions.setRollbackReason(''); }}
+        onCancel={() => actions.onRollbackOpen(null)}
       />
 
       {/* v0.20.0: Unregister dialog */}

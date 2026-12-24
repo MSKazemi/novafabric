@@ -7,6 +7,7 @@ all in a single atomic DB transaction with a full audit trail.
 from __future__ import annotations
 
 import logging
+import shlex
 from pathlib import Path
 from typing import Optional
 
@@ -27,6 +28,27 @@ from novafabric.registry.service import (
 console = Console()
 log = logging.getLogger(__name__)
 
+_DEFAULT_ACTOR = "cli-user"
+
+
+def _print_versions_to_name(
+    asset_name: str, exc: RollbackError, actor: str, db_path: Path | None
+) -> None:
+    """The command that restores each version *exc* says can be named."""
+    if not exc.versions:
+        return
+    options = [] if actor == _DEFAULT_ACTOR else ["--actor", actor]
+    if db_path is not None:
+        options += ["--db", str(db_path)]
+    console.print("To restore a version by name, latest in production first:")
+    for v in exc.versions:
+        command = shlex.join(["nova", "rollback", asset_name, "--to", v["version"], *options])
+        console.print(f"  {safe(command)}", soft_wrap=True, highlight=False)
+        if v["archived_by_operator"] is None:
+            console.print("    [yellow]its history does not say how it left production[/yellow]")
+        elif v["archived_by_operator"]:
+            console.print("    [yellow]an operator archived this version[/yellow]")
+
 
 def rollback_cmd(
     asset_name: str = typer.Argument(..., help="Asset name to roll back"),
@@ -35,12 +57,12 @@ def rollback_cmd(
         "--to",
         help="Explicit target version to restore (e.g. v1.8.0). "
         "If omitted, the most recent previous production version is used, "
-        "skipping any that an earlier rollback withdrew. "
+        "skipping any that an earlier rollback withdrew or an operator archived. "
         "A version the registry never recorded in production needs an explicit "
         "'promote_direct' policy allow, like `nova promote direct` (ADR-0312).",
     ),
     actor: str = typer.Option(
-        "cli-user",
+        _DEFAULT_ACTOR,
         "--actor",
         help="Identity of the operator performing the rollback (for audit trail).",
     ),
@@ -92,6 +114,8 @@ def rollback_cmd(
         raise typer.Exit(code=1)
     except (RollbackError, InvalidLifecycleTransitionError) as exc:
         console.print(f"[red]Rollback failed:[/red] {safe(exc)}", soft_wrap=True)
+        if isinstance(exc, RollbackError):
+            _print_versions_to_name(asset_name, exc, actor, db_path)
         raise typer.Exit(code=1)
     except PromotionBlockedError as exc:  # incl. DirectPromotionDeniedError (ADR-0312)
         console.print(f"[red]Rollback refused:[/red] {safe(exc)}", soft_wrap=True)

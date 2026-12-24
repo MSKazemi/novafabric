@@ -54,6 +54,7 @@ from novafabric.server.errors import (
     unsupported_with_object_store_handler,
 )
 from novafabric.server.observability import install_server_observability
+from novafabric.server.openapi_document import install_openapi_document
 from novafabric.server.quotas import install_quota_enforcement
 from novafabric.server.rate_limit import install_rate_limiting
 from novafabric.server.rbac import _Forbidden, forbidden_handler
@@ -508,5 +509,6 @@ def create_app(config: ServerConfig) -> FastAPI:
 
     # Outside every route: caller first, then the body, bounded.
     install_server_admission(app, config)
+    install_openapi_document(app)
 
     return app

@@ -562,7 +562,9 @@ URL (`view=replay-modes`), so a link opens on the same report.
   shown as a pass only when the result records served calls and nothing not served or
   not observed; otherwise it carries a note saying which: no recorded call was served
   (the verdict covers only the process outcome), the served count is not recorded,
-  the result also records calls not served or not observed (each named, with its count), or
+  the result also records calls not served or not observed (each named, with its count),
+  the recorded network observation coverage is not `complete` (shown beside the verdict with
+  the gaps; replays made now never read `faithful` then), or
   it was written before replay required evidence that the launched process was observed
   (it has no `observation` check).
   Then the counters of what was not served or not observed (calls that ran live, refused

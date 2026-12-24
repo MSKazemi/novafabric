@@ -106,7 +106,7 @@ def subject_proof_cmd(
     try:
         from novafabric.compliance.pii.index import RedactionSubjectIndex
     except ImportError as exc:
-        console.print(f"[red]✗[/red] compliance module not available: {exc}")
+        console.print(f"[red]✗[/red] compliance module not available: {escape(exc)}")
         raise typer.Exit(code=1) from exc
 
     pepper = _get_pepper()
@@ -245,10 +245,14 @@ def _try_seal_proof_report(report_path: Path, proof_bytes: bytes) -> None:
         from novafabric.trust.novaseal.config import SealConfigError, load_signing_profile
         profile = load_signing_profile()
     except SealConfigError as exc:
-        console.print(f"[yellow]⚠[/yellow] NovaSeal config error — proof report not sealed: {exc}")
+        console.print(
+            f"[yellow]⚠[/yellow] NovaSeal config error — proof report not sealed: {escape(exc)}"
+        )
         return
     except Exception as exc:
-        console.print(f"[yellow]⚠[/yellow] NovaSeal unavailable — proof report not sealed: {exc}")
+        console.print(
+            f"[yellow]⚠[/yellow] NovaSeal unavailable — proof report not sealed: {escape(exc)}"
+        )
         return
 
     if profile is None or profile.cert_path is None:
@@ -293,7 +297,7 @@ def _try_seal_proof_report(report_path: Path, proof_bytes: bytes) -> None:
         console.print(f"[green]✓[/green] Proof report sealed: {seal_path}")
     except Exception as exc:
         console.print(
-            f"[yellow]⚠[/yellow] NovaSeal signing failed — proof report not sealed: {exc}"
+            f"[yellow]⚠[/yellow] NovaSeal signing failed — proof report not sealed: {escape(exc)}"
         )
 
 
@@ -306,7 +310,7 @@ def _read_proof(path: Path) -> dict[str, Any]:
         proof = None
     if not isinstance(proof, dict) or not _is_usable_proof(proof):
         console.print(
-            f"[red]✗[/red] {path.name} cannot be used: expected a regular file "
+            f"[red]✗[/red] {escape(path.name)} cannot be used: expected a regular file "
             "holding a redaction proof with a findings list"
         )
         raise typer.Exit(code=2)
@@ -546,7 +550,7 @@ def redact_cmd(
     if metadata_only:
         if not os.path.lexists(proof_path):
             console.print(
-                f"[red]✗[/red] missing redaction-proof.json in {capsule_dir}"
+                f"[red]✗[/red] missing redaction-proof.json in {escape(capsule_dir)}"
             )
             raise typer.Exit(code=1)
         proof = _read_proof(proof_path)
@@ -559,7 +563,7 @@ def redact_cmd(
             for fid in mark_unsafe_skip:
                 if fid not in existing_ids:
                     console.print(
-                        f"[red]✗[/red] finding_id {fid} not present in current proof"
+                        f"[red]✗[/red] finding_id {escape(fid)} not present in current proof"
                     )
                     raise typer.Exit(code=1)
                 rule_id = next(

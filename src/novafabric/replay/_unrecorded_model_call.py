@@ -16,6 +16,8 @@ that was not already counted above the seam (``handled_upstream``), when either
   ``/model/<modelId>/converse`` or ``invoke`` route), whatever the host --
   so a request sent through a proxy on this machine is judged by the URL it asks for,
   not by the address it connects to; or
+* its body is a JSON object that names a model and holds what to ask it
+  (:func:`is_model_request_body`), whatever the host and path; or
 * it goes to a ``host:port`` the capsule recorded a model call to (its ``endpoint``) or
   names in a network event (a redirect target has only that), or
   to a host a URL-registry entry names for a ``gen_ai.system`` the capsule recorded
@@ -29,7 +31,7 @@ recorded host's paths that are not model-API paths (:func:`json_rpc_exempts`): M
 transport posts its handshake to ``/messages/``, and a client whose POST is refused there
 waits for a reply for good. Every other model-API path is judged whatever the body holds.
 
-Both are the ``unrecorded_model_call`` divergence. Under the strict policy the request
+Each is the ``unrecorded_model_call`` divergence. Under the strict policy the request
 is refused; under ``--permissive`` (``warn``) it runs and is counted in
 ``model_calls_live``. Hosts are compared exactly, as ``host:port`` in one spelling (lower
 case, no trailing dot, punycode, the scheme's default port): never as a substring of the
@@ -38,9 +40,10 @@ query does not count, see :func:`registry_model_system`.
 
 Limits -- none of these is seen, so such a request is still sent:
 
-* another path on a host the capsule recorded no call to and the rule above does not
-  name (Ollama ``/api/embed``, Bedrock ``/async-invoke``, Cohere ``/v1/chat`` and
-  ``/v2/embed``, a rerank or image endpoint), and any ``GET`` or websocket;
+* on another path of a host the capsule recorded no call to, a body the rule above does
+  not recognise: a stream, a file or a form (never consumed to look), a compressed body,
+  one over :data:`MAX_JUDGED_BODY`, and JSON that names no model beside its input (the
+  model is in the URL, or a server default); and any ``GET`` or websocket;
 * a client other than ``httpx`` / ``httpx2``, ``aiohttp``, ``requests`` and ``urllib3``
   (``urllib.request``, ``http.client``, ``urllib3``'s ``HTTPConnection.request`` without a
   pool, ``pycurl``, ``grpcio``), a program that is not Python, and a child process that
@@ -66,17 +69,21 @@ from urllib.parse import unquote, urlsplit
 from novafabric.capture.hooks._url_registry import _env_bedrock_match
 
 __all__ = [
+    "MAX_JUDGED_BODY",
     "MODEL_API_PATHS",
     "MODEL_API_SURFACE",
+    "MODEL_BODY_SURFACE",
     "UNRECORDED_MODEL_CALL",
     "UNRECORDED_MODEL_SURFACE",
     "is_json_rpc_message",
+    "is_model_request_body",
     "json_rpc_exempts",
     "model_api_path",
     "model_host",
     "recorded_model_hosts",
     "recorded_model_systems",
     "registry_model_system",
+    "sends_model_request",
     "unrecorded_model_call_divergence",
 ]
 
@@ -88,6 +95,13 @@ UNRECORDED_MODEL_SURFACE = "HTTP request to a recorded model host"
 
 #: ... and for one recognised by its path only.
 MODEL_API_SURFACE = "HTTP request to a model-API path"
+
+#: ... and for one recognised by its body only.
+MODEL_BODY_SURFACE = "HTTP request with a model-request body"
+
+#: The largest body parsed to see whether it is a model request. A larger one is not
+#: recognised by its body, so a workload's big upload costs replay no parse.
+MAX_JUDGED_BODY = 16 * 1024 * 1024
 
 #: A request path ending in one of these asks a model for something, on any host.
 MODEL_API_PATHS = (
@@ -138,6 +152,57 @@ def json_rpc_exempts(path: str | None, read_body: Callable[[], Any]) -> bool:
         return False
     try:
         return is_json_rpc_message(read_body())
+    except Exception:  # noqa: BLE001 -- e.g. a streaming body nobody has read
+        return False
+
+
+def is_model_request_body(body: Any) -> bool:
+    """*body* (bytes or text, already in memory) is a JSON object that names a model and
+    holds what to ask it, in the shape a model API takes. ``model`` alone is far too
+    common (a device, a car, a database table), and so is ``model`` with a ``message``:
+    each input is held to its type, and Cohere v1's ``message`` to a field beside it."""
+    if isinstance(body, memoryview):
+        body = bytes(body)
+    if not isinstance(body, (bytes, bytearray, str)) or len(body) > MAX_JUDGED_BODY:
+        return False
+    try:
+        asked = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(asked, dict):
+        return False
+    if _is_name(asked.get("modelId")) and isinstance(asked.get("modelInput"), dict):
+        return True  # Bedrock async invoke
+    if not _is_name(asked.get("model")):
+        return False
+    given = asked.get("input")
+    if isinstance(given, dict):  # DashScope nests the chat under ``input``
+        given = given.get("messages", given.get("prompt"))
+    text_or_list = (asked.get("prompt"), asked.get("inputs"), given)
+    return (
+        any(isinstance(asked.get(name), list) for name in ("messages", "contents", "texts"))
+        or any(isinstance(value, (str, list)) for value in text_or_list)
+        or (isinstance(asked.get("query"), str) and isinstance(asked.get("documents"), list))
+        or (
+            isinstance(asked.get("message"), str)
+            and (
+                isinstance(asked.get("stream"), bool)
+                or isinstance(asked.get("chat_history"), list)
+                or isinstance(asked.get("preamble"), str)
+            )
+        )
+    )
+
+
+def _is_name(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def sends_model_request(read_body: Callable[[], Any]) -> bool:
+    """:func:`is_model_request_body` of a request; one whose body cannot be read without
+    consuming it (*read_body* raises) is not recognised."""
+    try:
+        return is_model_request_body(read_body())
     except Exception:  # noqa: BLE001 -- e.g. a streaming body nobody has read
         return False
 
@@ -292,13 +357,15 @@ def registry_model_system(registry: Any, url: Any) -> str | None:
 
 def unrecorded_model_call_divergence(
     *, divergence_policy: str, host: str, method: str, path: str | None = None,
-    blocked: bool = False,
+    blocked: bool = False, by_body: bool = False,
 ) -> dict[str, Any]:
     """The ``unrecorded_model_call`` divergence for one such request: refused unless
-    *divergence_policy* is ``warn``. *path* is the matched model-API path, if any.
+    *divergence_policy* is ``warn``. *path* is the matched model-API path, if any;
+    *by_body*: neither path nor host matched, only the body (whose text is never quoted).
     *blocked*: the sandbox lets no send out, so a request let through was not sent."""
     what = (
         f"a model-API request ({path})" if path
+        else "whose JSON body names a model and its input" if by_body
         else "to a model host of a provider the capsule recorded calls to"
     )
     if divergence_policy != "warn":

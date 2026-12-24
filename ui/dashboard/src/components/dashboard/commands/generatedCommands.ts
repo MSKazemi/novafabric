@@ -8085,7 +8085,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "cost-db",
         "label": "--cost-db",
         "type": "text",
-        "hint": "Optional evidence-fabric DuckDB accumulator to aggregate cost hotspots from (best-effort).",
+        "hint": "Optional evidence-fabric DuckDB accumulator to aggregate cost hotspots from. A file that cannot be read is an error.",
         "flag": "--cost-db"
       }
     ],
@@ -11541,7 +11541,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "image",
         "label": "--image",
         "type": "number",
-        "hint": "Image-unit price (priced per_image).",
+        "hint": "Price per image; not applied to image tokens.",
         "flag": "--image"
       },
       {
@@ -13099,7 +13099,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "to",
         "label": "--to",
         "type": "text",
-        "hint": "Explicit target version to restore (e.g. v1.8.0). If omitted, the most recent previous production version is used. A version the registry never recorded in production needs an explicit 'promote_direct' policy allow, like `nova promote direct` (ADR-0312).",
+        "hint": "Explicit target version to restore (e.g. v1.8.0). If omitted, the most recent previous production version is used, skipping any that an earlier rollback withdrew or an operator archived. A version the registry never recorded in production needs an explicit 'promote_direct' policy allow, like `nova promote direct` (ADR-0312).",
         "flag": "--to"
       },
       {
@@ -16400,7 +16400,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "id": "nova-view-list",
     "name": "nova view list",
     "journey": "debug",
-    "description": "List saved views in the project (empty when none — never an error).",
+    "description": "List saved views in the project (empty when none is not an error).",
     "fields": [
       {
         "key": "json",

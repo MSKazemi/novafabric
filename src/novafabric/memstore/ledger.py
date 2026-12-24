@@ -74,7 +74,16 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+
+from novafabric.capture._credential_names import STORED_CONTEXT, is_stored_read
 
 FACET_NAME = "memstore_mutation"
 SCHEMA_VERSION = "0.1.0"
@@ -218,7 +227,7 @@ def digest_value(content: str | bytes) -> str:
     return f"sha256:{hashlib.sha256(raw).hexdigest()}"
 
 
-def _guard_extra_fields(model: type[BaseModel], data: object) -> None:
+def _guard_extra_fields(model: type[BaseModel], data: object, info: ValidationInfo) -> None:
     """Refuse store content carried in an undeclared (``extra="allow"``) key (I-2).
 
     The declared fields have their own validators, but ``extra="allow"`` also
@@ -233,7 +242,9 @@ def _guard_extra_fields(model: type[BaseModel], data: object) -> None:
         # Deferred import: access.py imports this module at load time.
         from novafabric.memstore.access import guard_payload
 
-        guard_payload(data, known=frozenset(model.model_fields))
+        guard_payload(
+            data, known=frozenset(model.model_fields), stored=is_stored_read(info.context)
+        )
 
 
 # ── Objects ───────────────────────────────────────────────────────────────
@@ -255,8 +266,8 @@ class MutationActor(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _guard(cls, data: Any) -> Any:
-        _guard_extra_fields(cls, data)
+    def _guard(cls, data: Any, info: ValidationInfo) -> Any:
+        _guard_extra_fields(cls, data, info)
         return data
 
     @field_validator("agent", mode="before")
@@ -305,8 +316,8 @@ class MutationRecord(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _guard(cls, data: Any) -> Any:
-        _guard_extra_fields(cls, data)
+    def _guard(cls, data: Any, info: ValidationInfo) -> Any:
+        _guard_extra_fields(cls, data, info)
         return data
 
     @field_validator("store_id", "namespace", "entry_id", mode="before")
@@ -649,7 +660,7 @@ def facet_from_capsule(capsule: dict[str, Any]) -> MemstoreMutationFacet | None:
     block = facets.get(FACET_NAME)
     if not isinstance(block, dict):
         return None
-    return MemstoreMutationFacet.model_validate(block)
+    return MemstoreMutationFacet.model_validate(block, context={STORED_CONTEXT: True})
 
 
 def verify_facet_binding(

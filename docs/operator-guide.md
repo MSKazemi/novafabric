@@ -324,7 +324,8 @@ runners:
 mount the Docker socket, and does not enable host namespaces (`hostNetwork`,
 `hostPID`, `hostIPC`). These are hard restrictions in the runner code.
 
-The runner only forwards `NOVAFABRIC_*` environment variables and any keys
+The runner only forwards `NOVAFABRIC_*` environment variables, except those named like a
+credential (`NOVAFABRIC_API_KEY`, a `..._PASSPHRASE`), and any keys
 specified in `extra_env` into the container. It does not pass through the
 full host environment, which would risk leaking credentials into the container
 at runtime.
@@ -695,7 +696,8 @@ runners:
 > release), `--runner slurm`, or `--runner local`.
 
 **Environment variables (changed in v0.102.0 — ADR-0270):** the pod receives
-**only** `NOVAFABRIC_*` variables plus anything you name in `extra_env`. The
+**only** `NOVAFABRIC_*` variables, except those named like a credential (a token, password,
+passphrase or key), plus anything you name in `extra_env` or `secret_env`. The
 environment of the shell you ran `nova capture` in is *not* forwarded.
 
 Previously every variable of the submitting shell was written into the

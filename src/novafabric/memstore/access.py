@@ -68,8 +68,21 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
+from novafabric.capture._credential_names import (
+    STORED_CONTEXT,
+    credential_name_in,
+    is_stored_read,
+)
 from novafabric.memstore.ledger import (
     FACET_NAME,
     MAX_ID_LENGTH,
@@ -175,6 +188,10 @@ _CREDENTIAL_MARKERS: tuple[str, ...] = (
     "apikey",
     "privatekey",
 )
+#: Names of the shared credential list that are ordinary data in a ledger row: a
+#: ``token_id`` or ``token_digest`` (still shape-checked, see :data:`_CONTENT_MARKERS`)
+#: and the signature over a row.
+_ORDINARY_NAMES = frozenset({"token", "sig", "signature"})
 #: A key ending in one of these names a reference, and is allowed provided its
 #: *value* is shape-valid for that suffix — see :func:`_guard_reference`.
 _DIGEST_SUFFIXES: tuple[str, ...] = ("digest", "hash")
@@ -301,6 +318,7 @@ def guard_payload(
     known: frozenset[str],
     path: str = "",
     depth: int = 0,
+    stored: bool = False,
     _budget: _WalkBudget | None = None,
 ) -> None:
     """Raise :class:`ContentCaptureError` if *payload* smuggles store content.
@@ -310,7 +328,9 @@ def guard_payload(
 
     - at most :data:`MAX_EXTRA_KEYS` extras per mapping, and (at the top level)
       at most :data:`MAX_EXTRA_BYTES` of canonical JSON across all extras;
-    - keys must be ASCII and must not contain a credential marker;
+    - keys must be ASCII and must not contain a credential marker or, unless the row
+      is a *stored* one being read back, a name of the shared credential list (a
+      ``…count`` such as ``session_token_count`` is a number, not a credential);
     - a content-marker key is refused unless reference-shaped (``…id`` /
       ``…ref`` / ``…digest`` / ``…count``), and then only if its *value* has
       the shape the suffix promises;
@@ -333,7 +353,11 @@ def guard_payload(
         key = _check_key(raw_key, path=path)
         where = f"{path}.{key}" if path else key
         norm = normalise_key(key)
-        if any(marker in norm for marker in _CREDENTIAL_MARKERS):
+        if any(marker in norm for marker in _CREDENTIAL_MARKERS) or (
+            not stored
+            and not norm.endswith(_COUNT_SUFFIXES)
+            and credential_name_in(key, ordinary=_ORDINARY_NAMES)
+        ):
             raise ContentCaptureError(
                 f"field {where!r} names a credential; the access ledger never "
                 "records one, even by reference (ADR-0009, ADR-0171 I-2)"
@@ -347,7 +371,7 @@ def guard_payload(
                 "references, digests, keys and counts only — never entry content, "
                 "embeddings, or PII (ADR-0171 I-2)"
             )
-        _guard_value(value, where=where, depth=depth, budget=budget)
+        _guard_value(value, where=where, depth=depth, budget=budget, stored=stored)
     if depth == 0 and extras:
         _check_extras_size({k: payload[k] for k in extras})
 
@@ -363,10 +387,14 @@ def _check_extras_size(extras: Mapping[str, Any]) -> None:
         )
 
 
-def _guard_value(value: object, *, where: str, depth: int, budget: _WalkBudget) -> None:
+def _guard_value(
+    value: object, *, where: str, depth: int, budget: _WalkBudget, stored: bool
+) -> None:
     budget.take(where)
     if isinstance(value, Mapping):
-        guard_payload(value, known=frozenset(), path=where, depth=depth + 1, _budget=budget)
+        guard_payload(
+            value, known=frozenset(), path=where, depth=depth + 1, stored=stored, _budget=budget
+        )
     elif isinstance(value, (list, tuple)):
         # The same cap a mapping gets from guard_payload: before, a list of
         # lists recursed with no depth check at all.
@@ -380,7 +408,9 @@ def _guard_value(value: object, *, where: str, depth: int, budget: _WalkBudget) 
                 "the ledger (ADR-0171 I-2)"
             )
         for index, item in enumerate(value):
-            _guard_value(item, where=f"{where}[{index}]", depth=depth + 1, budget=budget)
+            _guard_value(
+                item, where=f"{where}[{index}]", depth=depth + 1, budget=budget, stored=stored
+            )
     else:
         _guard_scalar(value, path=where)
 
@@ -474,9 +504,11 @@ class AccessRecord(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _guard(cls, data: Any) -> Any:
+    def _guard(cls, data: Any, info: ValidationInfo) -> Any:
         if isinstance(data, Mapping):
-            guard_payload(data, known=frozenset(cls.model_fields))
+            guard_payload(
+                data, known=frozenset(cls.model_fields), stored=is_stored_read(info.context)
+            )
         return data
 
     @field_validator("agent", "store_id", "namespace", "entry_id", mode="before")
@@ -550,9 +582,11 @@ class AccessLedgerBlock(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _guard(cls, data: Any) -> Any:
+    def _guard(cls, data: Any, info: ValidationInfo) -> Any:
         if isinstance(data, Mapping):
-            guard_payload(data, known=frozenset(cls.model_fields))
+            guard_payload(
+                data, known=frozenset(cls.model_fields), stored=is_stored_read(info.context)
+            )
         return data
 
     @field_validator("store_id", mode="before")
@@ -771,7 +805,7 @@ def access_block_from_capsule(capsule: Mapping[str, Any]) -> AccessLedgerBlock |
     block = facet.get(ACCESS_BLOCK) if isinstance(facet, Mapping) else None
     if block is None:
         return None
-    return AccessLedgerBlock.model_validate(block)
+    return AccessLedgerBlock.model_validate(block, context={STORED_CONTEXT: True})
 
 
 # ── C2 composition ────────────────────────────────────────────────────────

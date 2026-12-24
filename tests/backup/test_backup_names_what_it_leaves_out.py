@@ -99,3 +99,66 @@ def test_a_tenant_with_no_chain_is_named(tmp_path: Path) -> None:
 
     [row] = _rows(result, "object-store")
     assert "typo-tenant" in (row.detail or "")
+
+
+_META = "metadata-postgres"
+_PW = "not-a-" + "real-pw"
+
+
+def _metadata_in_postgres(monkeypatch: pytest.MonkeyPatch, dsn: str) -> None:
+    monkeypatch.setenv("NOVAFABRIC_METADATA_BACKEND", "postgres")
+    monkeypatch.setenv("NOVAFABRIC_METADATA_DSN", dsn)
+
+
+def test_a_metadata_store_in_postgres_is_named_in_a_local_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _metadata_in_postgres(monkeypatch, f"postgresql://nova:{_PW}@metadb/runs")
+
+    result = _create(tmp_path, _home(tmp_path / "home"))
+
+    [row] = _rows(result, _META)
+    assert row.status == "skipped"
+    assert "metadb/runs" in (row.detail or "") and "NOT in this set" in (row.detail or "")
+    assert _PW not in result.manifest.model_dump_json()
+
+
+def test_a_pg_set_names_a_metadata_store_in_another_database_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.backup import create
+
+    def _dump(dsn: str, dump_path: Path) -> tuple[None, None]:
+        dump_path.write_bytes(b"PGDMP")
+        return None, None
+
+    monkeypatch.setattr(create, "_dump_with_consistent_counts", _dump)
+    dumped = f"postgresql://nova:{_PW}@db/registry"
+    home = _home(tmp_path / "home")
+
+    _metadata_in_postgres(monkeypatch, f"postgresql://nova:{_PW}@db/runs")
+    [row] = _rows(_create(tmp_path, home, profile="pg", dsn=dumped), _META)
+    assert "db/runs" in (row.detail or "") and "db/registry" in (row.detail or "")
+
+    _metadata_in_postgres(monkeypatch, dumped)
+    (tmp_path / "set.tar.gz").unlink()
+    assert _rows(_create(tmp_path, home, profile="pg", dsn=dumped), _META) == []
+
+
+def test_no_row_when_the_metadata_store_is_the_local_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_METADATA_DSN", "postgresql://db/unused")
+
+    assert _rows(_create(tmp_path, _home(tmp_path / "home")), _META) == []
+
+
+def test_a_seal_log_in_postgres_is_not_said_to_be_covered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", "postgresql://db/seals")
+
+    [row] = _rows(_create(tmp_path, _home(tmp_path / "home")), "seal-merkle")
+
+    assert row.status == "skipped"
+    assert "NOT in this set unless the pg profile dumped that same database" in (row.detail or "")

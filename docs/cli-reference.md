@@ -366,7 +366,10 @@ self-initialising via its entrypoint).
 
 Creates the directory structure under `NOVAFABRIC_HOME` and generates an Ed25519 signing
 keypair (used to sign Evidence Bundle exports, `nova export-evidence --key`). Safe to run
-multiple times — existing keys are never overwritten unless `--force` is passed.
+multiple times — existing keys are never overwritten unless `--force` is passed. A second run checks
+the pair: a private key that cannot be read or is not Ed25519, or a public key that is damaged or
+belongs to another key, exits `1`; a missing public key is written again. A public key without its
+private half is archived, not overwritten.
 
 `nova init` does **not** turn on capsule sealing. It prints `nova seal init` as an optional
 next step and reports whether sealing is configured; sealing stays opt-in (ADR-0301).
@@ -438,7 +441,9 @@ Options:
     variables into the workload, plus `PATH` for `slurm` and whatever you name in
     `extra_env` for `docker`/`kubernetes`/`slurm`/`lsf`/`pbs` (ADR-0270, ADR-0311), e.g.
     `--runner-option extra_env=LOG_LEVEL=debug`. `local` runs as you, on your
-    machine, and keeps your full environment.
+    machine, and keeps your full environment. A `NOVAFABRIC_*` variable whose name says
+    it holds a credential (token, password, passphrase, secret, DSN, access or other key)
+    is **not** forwarded: name it in `extra_env`, or on `kubernetes` in `secret_env`.
   - `extra_env` (and `kubernetes`'s `node_selector`) takes either
     `K=V,K2=V2` or a JSON object of strings,
     `--runner-option extra_env='{"LOG_LEVEL":"debug","HF_HOME":"/a,b"}'`; use the
@@ -608,6 +613,14 @@ apart, so the never-started case prints an extra line naming the reason:
 ```
 ✗ Workload never started: command not found: my-agnet
 ✗ Capsule written: ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX  (run_id=01HXAY7M5JZ8R7K4P9DPBYK2WX)
+```
+
+A command that ran and failed prints no reason of its own, because its output goes into the
+capsule. The line after `Capsule written` says where to read it (works today):
+
+```
+✗ Capsule written: ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX  (run_id=01HXAY7M5JZ8R7K4P9DPBYK2WX)
+  The command exited with status 1. Its output is in ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/outputs/stderr.txt
 ```
 
 The capsule says the same thing: its `error` block carries
@@ -932,7 +945,7 @@ Options:
 - `--upstream-url URL` (required) — upstream LLM API base URL (e.g. `https://api.openai.com`)
 - `--listen host:port` — listener address (default: `127.0.0.1:8765`)
 - `--capsule-dir PATH` — active capsule directory. Without it: inside a `nova capture` child (where the runner sets `NOVAFABRIC_SPAN_ID`) the capture's capsule `$NOVAFABRIC_CAPSULE_DIR`; otherwise `$NOVAFABRIC_CAPSULE_DIR` is the capsule store root and a fresh ULID capsule is created under it; with neither, under `$PWD/.novafabric/runs/`. A sealed capsule takes no more records, so naming one (with the flag, or as the capture's capsule) exits `2` and writes nothing. Same rules as `nova mcp-proxy`
-- `--span-id HEX` — parent OTel span id (16 hex chars); falls back to `$NOVAFABRIC_SPAN_ID`
+- `--span-id HEX` — parent OTel span id (16 hex chars); falls back to `$NOVAFABRIC_SPAN_ID`. Any other value, from either, exits `2` before a capsule is created
 - `--upstream-timeout FLOAT` — timeout in seconds for each upstream read, not for the whole call (default: `60.0`); connecting gives up after at most 5 s per upstream address
 
 The proxy performs base-URL-override only — no TLS MITM, no local CA. Both
@@ -1658,7 +1671,7 @@ Options:
 - `--permissive` — `mocked` and `intervention` (ADR-0300): do **not** fail on divergence, and **send** a model call that has no recorded answer instead of refusing it (each one is printed and counted). On a served SDK surface whose recordings are exhausted it gets an empty reply with a warning (the pre-ADR-0300 behaviour), unsupported model surfaces run **live**, an unmatched MCP, `record.tool`, ADK, Agents SDK or LangChain tool call runs live only if a ladder flag permits its mutation class — `--allow-unknown-mutation` for MCP, the declared class for `record.tool`, ADK, Agents SDK and LangChain tools — and never when `replay.yaml` says `allow: false` (otherwise it is refused and counted in `replay_contract.tool_calls_refused`), and unconsumed recordings are only reported. *Changed in v0.105.0 (ADR-0306 Q3):* `--permissive` alone used to run every unmatched MCP call live. Every divergence is still recorded in `replay_result.yaml` (`divergence_reason`, `replay_contract.divergences`) and `--permissive` is listed in `policy_flags_used`. Exit 1 with any other mode than `mocked` and `intervention`; in `intervention`, which gates no tool, it only lets model calls be sent.
 - `--refuse-undeclared` — `mocked` mode only, **experimental**, opt-in: a recorded model reply that asks for a function the capsule holds no result for is refused before the reply is served, so that function never runs. The replay ends `status: aborted` with `error.type: UndeclaredToolRefused` (exit `2`), naming the call. It covers the OpenAI Chat Completions, OpenAI Responses and Anthropic Messages SDKs. Default off: such a function runs live, as before. It permits no tool and is listed in `policy_flags_used`. Exit 1 with any other mode. See [undeclared functions](architecture/replay-modes.md#undeclared-functions-experimental).
 - `--allow-request-changes` — `mocked` mode only, **experimental**: a replayed model request whose model or messages differ from the recorded one is only reported (advisory `model_request_content` check and a `warning:` line). Without it such a request is the divergence `model_request_mismatch`: the recorded response is served, and the replay ends `status: failure` (exit `1`, verdict `diverged`). Messages that differ only in text written like a date or a time of day are noted (`request changed: time values only`), not failed — a heuristic. Use it when you changed a prompt or model on purpose. It permits no tool and is listed in `policy_flags_used`. Exit 1 with any other mode. See [changed model requests](architecture/replay-modes.md#changed-model-requests-experimental).
-- `--require-faithful` — `mocked` mode only, **experimental** (ADR-0321): exit `4` unless the replay's `fidelity.verdict` is `faithful` and `replay_contract.network_observation_coverage` is not `partial` (the verdict means: it replays the recorded exit code, stdout — RFC 4122 UUIDs masked —, every file effect of the recorded run and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process replay observed, with something beyond the exit code compared — see [what `faithful` covers](architecture/replay-modes.md#what-faithful-covers-the-supported-scope); raw stdout and stderr bytes are advisory; anything required that was not compared, such as a file a served tool wrote or a capsule with no file-effects record, is `not_compared`), and exit `0` when it is — also for a faithful replay of a run that failed at capture. A `partial` coverage (a child that could not report in, or a loaded native transport such as `grpc` or `uvloop`) exits `4` even under a `faithful` verdict, with the reason printed, because the live-call count is then a lower bound; this gate is opt-in and the verdict value is unchanged. It replaces the replay's own exit code; a replay refused before it ran keeps its refusal code. Exit 1 with any other mode.
+- `--require-faithful` — `mocked` mode only, **experimental** (ADR-0321): exit `4` unless the replay's `fidelity.verdict` is `faithful` (it means: it replays the recorded exit code, stdout — RFC 4122 UUIDs masked —, every file effect of the recorded run and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process replay observed, with something beyond the exit code compared — see [what `faithful` covers](architecture/replay-modes.md#what-faithful-covers-the-supported-scope); raw stdout and stderr bytes are advisory; anything required that was not compared, such as a file a served tool wrote or a capsule with no file-effects record, is `not_compared`), and exit `0` when it is — also for a faithful replay of a run that failed at capture. When `replay_contract.network_observation_coverage` is not `complete` (a child that could not report in, a request made through `grpc` or `uvloop`, a Unix socket) the verdict is never `faithful`, because the live-call count is then a lower bound: exit `4`, with the reason printed. It replaces the replay's own exit code; a replay refused before it ran keeps its refusal code. Exit 1 with any other mode.
 - `--hermetic` — `mocked` mode only, **experimental**, Linux (ADR-0322, new in v0.109.0): run the replayed process tree in a sandbox with no network beyond its own loopback (host loopback services included), a read-only host filesystem, and only a private copy of the working directory and a temporary directory of the replay writable (the directory you run from is **not written**; the workload's outputs are discarded with the copy, and a directory over 100,000 entries or 2 GiB is refused with `check: workspace`); served model/tool calls still work. Reads are not limited: the command can read any file your user can, outside the masked directories. Nor is the environment: the command gets all of your variables, API keys included, except `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS` and `DOCKER_HOST` (a server replay is limited to what its program needs; see the [server administration guide](ops/server-admin-guide.md)). The file-effects check reads only that copy: a recorded file anywhere else, or behind a symbolic link, is not compared. Under bubblewrap, `strace` (when installed and able to trace the sandbox) counts from outside it the IPv4/IPv6 `connect()` calls that failed with `ENETUNREACH`, `EHOSTUNREACH`, `EACCES` or `EPERM` (`counting: strace`, `connections_blocked`, ADR-0367); `EINPROGRESS`, `ECONNREFUSED` and a blocked UDP `sendto` with no `connect()` are not counted. Otherwise, and under Landlock, `counting` is `none` and the count is `null`, never 0. Two backends, chosen by preflight: bubblewrap (`bwrap`: a private network namespace; `/run`, `/tmp`, `/var/tmp` and `$XDG_RUNTIME_DIR` masked) and, where unprivileged user namespaces are restricted (stock Ubuntu 24.04), Landlock + seccomp (Linux >= 6.7, Landlock ABI >= 4: every TCP connect/bind denied, loopback included; UDP, raw, MPTCP and Unix socket creation denied; host `/tmp` and `/run` stay readable; `TMPDIR` points into the replay's temp dir; permissions, ownership, timestamps and extended attributes of the user's files **can still be changed**). The result carries a `hermetic` block naming the `mechanism` and what it does (`enforced`) and does not (`not_enforced`) enforce, and the summary a `hermetic:` line. If no backend can be set up (not Linux, no `bwrap` or its namespaces denied and no usable Landlock, or the working directory is `/`, a masked directory or under `/run`, or an adapter capsule records a working directory other than the one you run `nova replay` from) the replay is refused before anything runs: `error.type: HermeticUnavailable` with the failed `check` (`no-backend` lists every `attempts` entry), exit `5`, also under `--dry-run`. See [Hermetic replay](architecture/replay-modes.md#hermetic-replay---hermetic-experimental-adr-0322). Exit 1 with any other mode.
 - `--hermetic-backend auto|bwrap|landlock` — with `--hermetic` only, **experimental** (ADR-0322 amendment, new in v0.109.0): `auto` (default) tries bwrap, then Landlock + seccomp; `bwrap` or `landlock` is the only backend tried, refused with exit `5` if unavailable. A named backend appears in `policy_flags_used` as `--hermetic-backend=<name>`. Exit 1 without `--hermetic`.
 - `--output-dir, -o PATH` — base directory for replay output (default: `$NOVAFABRIC_HOME/replays/`, the directory `nova init` creates; up to v0.106.0 it was `./.novafabric/replays/` under the current directory)
@@ -1798,17 +1811,18 @@ Only `connect`/`connect_ex` on IPv4/IPv6 Python sockets is counted.
 `replay_contract.child_processes_spawned` and named in `child_processes_argv0`; those that
 did not report their own connections are counted in `child_processes_unobserved`, and
 `network_observation_coverage: partial` marks the connection count as a lower bound —
-`nova replay` says so in words. A process that loads `grpcio`, `uvloop`, a native HTTP client
+`nova replay` says so in words. A process that opens a `grpcio` channel, that asks a `uvloop`
+loop for a connection, a name lookup or a child process, or that loads a native HTTP client
 (`curl_cffi`, `primp`, `pycurl`, `pyreqwest`, `rnet`, `smithy_http.aio.crt`, `wreq`, `impit`,
 `httpr`, `tls_client`) or a native model runtime (`baml_py`, `tensorzero`) is named in
-`replay_contract.network_observation_gaps` (experimental; the transport was *loaded*, not proven
-used) and makes the coverage `partial` too (`--hermetic` still blocks such a transport at the kernel); `nova replay` prints the gap next to the fidelity
-verdict. The verdict is not changed by it, so such a run can read `faithful`; `--require-faithful`
-exits `4` on it, as on any `partial` coverage (experimental). Only the modules listed here are
+`replay_contract.network_observation_gaps` (experimental; importing `grpcio` or `uvloop` without
+using it is not a gap) and makes the coverage `partial` too (`--hermetic` still blocks such a transport at the kernel). With
+`partial` coverage the fidelity verdict is never `faithful` (experimental): it is `not_compared`, or
+`diverged` when something differs, and `nova replay` prints the gap as the reason. Only the modules listed here are
 recognised, so `complete` coverage is still no proof that every connection was seen. File activity is not observed. Neither is a connection that
 native code opens itself, without Python's `socket` module (`grpcio`, `uvloop`'s own TCP
-connect, other native extensions), nor are Unix sockets (named in `network_observation_gaps`; the coverage reads `partial`) and DNS lookups: none is counted or fails a strict replay, and the verdict can
-still read `faithful`; a datagram sent with `sendto` / `sendmsg` and a direct `_socket` connect are counted (experimental); `--hermetic` (experimental, Linux) runs the replay without network
+connect, other native extensions), nor are Unix sockets (named in `network_observation_gaps`; the coverage reads `partial`) and DNS lookups (those made through Python's `socket` module are reported in
+`network_name_lookups`, without the name, and do not change the verdict): none is counted as a connection or fails a strict replay; a datagram sent with `sendto` / `sendmsg` and a direct `_socket` connect are counted (experimental); `--hermetic` (experimental, Linux) runs the replay without network
 access. A command that is not Python is not observed itself; when no Python process reports
 in, `network_observed` is `false` and `nova replay` prints `network: not observed`. A zero
 count never shows that nothing reached the network. In a strict replay, any observed
@@ -1850,6 +1864,12 @@ Besides the served model surfaces, this covers a `POST` that replay does not ser
   `:generateContent`, `:streamGenerateContent`, `/api/chat`, `/api/generate` or `/v2/chat`, or is
   a Bedrock runtime `/model/<modelId>/converse` or `invoke` route (streamed ones included), on
   **any** host, loopback and through `HTTP_PROXY` included; or
+- its body is a JSON object that names a model and holds its input, on any host and path (Cohere
+  `/v1/chat`, Ollama `/api/embed`): `model` with `messages`, `prompt`, `input`, `inputs`,
+  `contents`, `texts`, `query` and `documents`, or Cohere v1's `message`; or Bedrock's `modelId`
+  with `modelInput`
+  ([exact rule](architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304)).
+  A `model` field alone does not count; or
 - it goes to a `host:port` the capsule recorded a model call to or names in a network event (the
   target of a redirect at capture, for example), or to a host the URL registry
   classifies as a provider the capsule recorded calls for, on any path except metadata and
@@ -1864,12 +1884,13 @@ and whatever it really sends underneath (an in-process app, a rewritten URL).
 
 The path alone decides the first rule, so a `POST` to such a path that runs no model (an
 application's own `/messages`, `/api/chat`, `/api/generate` or `/v2/chat` endpoint, or a call
-into an `httpx.MockTransport` or a `TestClient`) is refused too; `--permissive` sends it.
+into an `httpx.MockTransport` or a `TestClient`) is refused too, and so is a model-request body sent
+to an application's own API; `--permissive` sends it.
 
 **What is not detected** — these still leave the process:
 
-- a `POST` to any other path on a host the capsule recorded no call to (for example Ollama
-  `/api/embed`, a Bedrock `/async-invoke`, Cohere `/v1/chat`);
+- a `POST` to any other path on a host the capsule recorded no call to, whose body is a stream, a
+  file, a form, compressed, over 16 MiB, or JSON that does not name the model beside its input;
 - `GET` requests and WebSockets;
 - clients other than those above: `urllib.request`, `http.client`, `urllib3`'s
   `HTTPConnection.request` without a pool, `pycurl`, `grpcio` and other native transports;
@@ -2783,7 +2804,8 @@ means is indexed as it is) — "which run
 mentioned invoice INV-2291?", "where did the agent call `rm -rf`?". Local-first:
 reads the registry DB (SQLite FTS5) and capsule directory directly, no server
 needed. The index is populated automatically when capsules are ingested by
-`nova serve` / `nova ingest-capsule`; pre-existing capsules need one backfill.
+`nova serve` / `nova ingest-capsule`. `nova capture` does not index: run
+`nova search --reindex` after it. A search of an index that holds no capsule says so.
 
 ```bash
 nova search "invoice INV-2291"                 # all terms must match (AND)
@@ -3851,7 +3873,7 @@ command exits `1`.
 - `<path>` — a single capsule directory or a parent `runs/` directory (all capsules inside are emitted)
 - `--output, -o TARGET` — destination: `-` for stdout, an `http://...` URL, or a file path. A redirect from the URL is not followed: it is reported as a failed delivery, so give the final URL
 - `--with-facets` — **(NF-036, [ADR-0096](./decisions.md))** attach NovaFabric custom run facets to the COMPLETE event: `novafabric_capsule` (capsule id/run id/hash), `novafabric_eval` (verdict `passed`/`failed`/`n/a` + suite + metrics; an `eval_result.json` that is unreadable, not a JSON object, or not a regular file gives `n/a`, and a non-string `suite_id` or non-list `metrics` is omitted), `novafabric_policy` (promotion gate + decision), and the standard `executionParameters` facet (reproducibility run params). Additive — a consumer that ignores custom facets sees unchanged core OL events. Every facet is schema-validated before emission.
-- `--otel-correlation` — also attach the `novafabric_otel_correlation` facet (`trace_id`/`span_id`) when the capsule records them, so a lineage node links to its OTel GenAI spans (NF-037). Implies `--with-facets`.
+- `--otel-correlation` — also attach the `novafabric_otel_correlation` facet (`trace_id`/`span_id`), so a lineage node links to its OTel GenAI spans (NF-037). The ids are those of the `invoke_agent` span that `nova capture --emit-otel-genai` writes to the capsule's `otel-genai-spans.json`; they resolve in your tracing backend only after you have sent those spans there. A capsule that records its own `trace_id` and `span_id` keeps them. Implies `--with-facets`.
 
 If `--output` is omitted, the target is resolved from `OPENLINEAGE_URL` → `OPENLINEAGE_FILE` → stdout.
 
@@ -3891,8 +3913,8 @@ Requires the `scale` extra (nats-py) and the `scale-kg` extra (kuzu):
 `pip install 'novafabric[scale,scale-kg]'`.
 
 - `--nats-url` — defaults to `$NOVA_NATS_URL`
-- `--kuzu-path` — defaults to `$NOVA_KUZU_PATH` or `.nova/kg/lineage.kuzu`
-- `--subject` — NATS subject pattern (default `novafabric.lineage.>`)
+- `--kuzu-path` — defaults to `$NOVA_KUZU_PATH` or `.nova/kg/lineage.kuzu`; missing parent directories are created
+- `--subject` — NATS subject pattern (default `novafabric.lineage.>`). When no stream carries it, the command creates the stream `novafabric-lineage`
 - `--batch-size` — max messages pulled per NATS fetch (default 500)
 - `--fetch-timeout` — seconds per NATS fetch (default 1.0)
 - `--flush-batch-size` — edges accumulated before a KuzuDB COPY flush (default
@@ -4998,7 +5020,12 @@ shipped v0.10; see [v0.10.0 release notes](releases/v0.10.0.md).
 nova verify ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/
 nova verify <capsule> --seal-config ~/.novafabric/novaseal.yaml
 NOVAFABRIC_SEAL_CONFIG=./novaseal.yaml nova verify <capsule>
+nova verify 01HXAY7M5JZ8R7K4P9DPBYK2WX     # the run id, looked up in your capsule store
 ```
+
+`<capsule>` is a path or a run id, as for `nova validate` and `nova replay`. A path that
+exists always wins. For a run id, a note on stderr names the copy that is verified, so a pass
+on your store's copy is not mistaken for a pass on an archive you meant to check.
 
 Checks (all must pass for exit 0; a check that could not run is printed `⊘ … NOT CHECKED/NOT PRESENT` and does not fail):
 
@@ -9391,7 +9418,8 @@ Further `run` options: `--target-kind asset|prompt|agent` (default `agent`) and 
 LABEL` (the deployment label the ref was resolved through) are recorded on the experiment;
 `--dataset-name` (default: the file stem) and `--dataset-version` (default: the first 12 hex of the
 content hash) label the pinned dataset; `--timeout SECONDS` bounds each item; `--out, -o PATH`
-also writes the finalized record to a file.
+also writes the finalized record to a file. The `--out` path and the experiment store are checked
+before the first item runs: one that cannot be written, or an `--out` that names the dataset, exits `2`.
 
 **Maskers (experimental, ADR-0135).** Each item capsule is masked by `.novafabric/masking.yaml`
 from the directory you run the command in, as `nova capture` there would mask it. An item with an
@@ -9962,8 +9990,11 @@ Steps performed in one DB transaction:
    Without `--to`, a version an earlier rollback withdrew is skipped, so a second rollback goes
    further back and does not restore the version you just withdrew. `--to` still restores it,
    and the version that rollback had put in its place can still be chosen later (works today).
-   When the history does not say whether a version was withdrawn, the command writes nothing
-   and asks for `--to`.
+   A version an operator archived while it was in production is skipped too, until `--to` restores
+   it. If nothing is left to choose, or the history does not say whether a version was
+   withdrawn, the command writes nothing, exits 1 and prints the `nova rollback … --to` command
+   for each version that can be named, with a note on those an operator archived. The dashboard's
+   rollback dialog offers the same list.
 3. Archive the current production version.
 4. Promote the prior version back to `production`.
 5. Write an audit log entry with a `rollback_reason` and a `gate` field.
@@ -10102,7 +10133,9 @@ nova doctor --recover --legacy
   and `redaction-proof.json` what was masked.
 - POSIX only: on Windows there is no lock, so a capsule is recovered only with `--legacy`.
 
-`--capsules` names the capsule store (default: the configured capsule directory).
+`--capsules` names the capsule store (default: the configured capsule directory). A store, or a
+capsule directory in it, that cannot be read exits **1** and says so: what is in it was not checked.
+A store that does not exist yet has nothing to recover (exit `0`).
 
 ### nova doctor [--check-extras] [--check-storage] [--check-scheduler] [--check-tokens] [--check-server] [--check-cves]
 
@@ -10143,7 +10176,7 @@ old ones in the clear.
 operator who does not already know such records exist is exactly the operator who will not
 think to ask about them. Only the explicit `--check-tokens` makes it affect the exit code
 (**1** when any are found, or when the token store cannot be read), so no existing invocation
-changes its result. An unreadable store is reported as `cannot read token store: <reason>`,
+changes its result. An unreadable store, or one with a damaged record, is reported as `cannot read token store: <reason>`,
 never as OK. The report counts
 the affected records and never prints a secret.
 
@@ -10428,7 +10461,7 @@ Options:
 - `--source PATH` — source SQLite database (default: the registry every other command uses — `$NOVAFABRIC_DB_PATH`, else `$NOVAFABRIC_HOME/registry.db`, resolved when the command runs). It is opened read-only whatever its path holds; a `#`, `?` or `%` in a directory name used to make the command read an empty database elsewhere and report success with zero rows
 - `--target TEXT` — Postgres DSN; can also be set via `NOVAFABRIC_POSTGRES_DSN`
 - `--dry-run` — list capsules that would be migrated without writing
-- `--log PATH` — optional JSONL log file (one record per table)
+- `--log PATH` — optional JSONL log file (one record per table). It is checked before anything is migrated: a path that cannot be written, or the source database itself, exits `2`
 
 It migrates five tables: `assets`, `eval_results`, `lineage_nodes`, `lineage_edges` and
 `asset_status_history`. Any other source table that holds rows — label protections,
@@ -10439,7 +10472,8 @@ Releases up to v0.107.0 dropped those rows and reported success.
 
 Exit codes: `0` = success (row counts verified, every source row found in Postgres under
 its primary key, nothing left behind), `1` = verification failure or a table left behind,
-`2` = connection error.
+`2` = connection error, a source that cannot be read or holds none of the five tables, a `--log`
+that cannot be written, or a row Postgres refused (every table is rolled back).
 
 The SQLite file is never modified or deleted. Upsert semantics prevent
 duplicates on re-run after a partial failure. A source row the insert skips because it
@@ -10695,16 +10729,23 @@ Options:
 - `--source PATH` — source SQLite metadata.db (**required**)
 - `--target TEXT` — Postgres DSN (**required**)
 - `--batch-size INT` — rows per INSERT batch (default: 1000, at least 1; a smaller value exits 2)
-- `--report PATH` — write a JSON migration report to this path
+- `--report PATH` — write a JSON migration report to this path. A path that cannot be written, or the source database itself, exits `2` before anything is migrated
 
 `written` counts the rows this run inserted; rows already in Postgres are not counted, so a re-run
 reports 0.
 
 Exit codes: `0` = success (row counts verified), `1` = count mismatch, a sampled row missing in Postgres, or a row Postgres refused, `2` = connection/import error, or a
 source that is not a MetadataStore database (not SQLite, or none of the four tables) — Postgres is not
-contacted and nothing is reported as passed.
+contacted and nothing is reported as passed. A source table that cannot be read part way (damaged
+pages, missing key columns) also exits `2`; the tables before it stay migrated.
 
 A row that Postgres already holds is skipped, so the command is safe to re-run after a partial failure. A run without a start time gets the time of the migration, and a start time without a UTC offset is read as UTC. The source SQLite file is never modified.
+
+A connection lost part way exits `2`: run the command again. A table in Postgres whose ids are not of
+type `uuid` also exits `2`. An earlier version of this command created such tables, with text ids, and the
+server cannot use them. The command names them and stops before it copies or changes anything. It never
+drops them: use an empty database as `--target` or, if they hold nothing you still need, drop them
+yourself and run it again.
 
 Requires `pip install novafabric[server]` (psycopg3).
 
@@ -10839,7 +10880,10 @@ request can be traced across access logs, audit events, and SIEM egress.
 **Connection pooling (ADR-0221, experimental, opt-in).** Set `NOVAFABRIC_METADATA_DB_POOL=1` to
 back the Postgres metadata store with a psycopg pool (`NOVAFABRIC_METADATA_DB_POOL_MIN` /
 `_MAX`, default `1`/`10`). Off by default; SQLite is unaffected. Pool utilisation is exported as
-the `nova_db_pool_in_use` / `nova_db_pool_size` gauges, sampled at scrape time.
+the `nova_db_pool_in_use` / `nova_db_pool_size` gauges, sampled at scrape time. Each request
+first checks its pooled connection (one round trip) and replaces one that Postgres closed, so a
+Postgres restart does not fail the next requests. A request cut off inside its transaction still
+fails and is not retried.
 
 ---
 
@@ -12741,7 +12785,7 @@ Mandatory flag: `--experimental`. Without it the command prints the gate banner 
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `--experimental` | (required) | Acknowledges the experimental gate. |
-| `--port` | `4321` | TCP port. |
+| `--port` | `4321` | TCP port. When another process holds it, the command exits `3` and says how to get a link to a dashboard already running there, or to choose another port. |
 | `--host` | `127.0.0.1` | Bind address. Refuses non-localhost without `--insecure`. |
 | `--capsule-dir` | `$NOVAFABRIC_CAPSULE_DIR`, else `$NOVAFABRIC_HOME/capsules/` | Where to look for capsules (the store `nova capture` writes to). A capsule whose `capsule.yaml` is not valid UTF-8 YAML holding a mapping is left out of the run list rather than failing it. |
 | `--db-path` | `$NOVAFABRIC_DB_PATH`, else `$NOVAFABRIC_HOME/registry.db` | Registry/lineage SQLite path; the startup panel prints the resolved path. |
@@ -12846,7 +12890,7 @@ make serve-topology-only
 |---|---|---|
 | `GET /topology/clusters` | HTTP + Apache Arrow IPC | Returns the full cluster layer (`ads.v1.cluster_layer`). Auth required. |
 | `WS /topology/stream` | WebSocket — TDP v1 | Live graph delta stream. Requires `Sec-WebSocket-Protocol: nova-tdp-v1` header; rejects with code `4400` otherwise. Supports `subgraph_expand`, `subgraph_collapse`, and `resume_from` client messages. |
-| `GET /metrics/stream` | SSE | Opened with a [stream ticket](api-reference.md#live-streams-tickets-and-token-re-checks) or a header. Real-time metric frames (`ads.v1.metric_frame`). Supports `Last-Event-ID` for reconnect gap recovery. |
+| `GET /metrics/stream` | SSE | Opened with a [stream ticket](api-reference.md#live-streams-tickets-and-token-re-checks) or a header. Real-time metric frames (`ads.v1.metric_frame`). Each frame is a whole summary; with `Last-Event-ID` a reconnecting client keeps the numbering, and frames it missed are not repeated. |
 
 **Dependencies** (added automatically via `novafabric[serve]` if `--topology` is used): `duckdb`, `pyarrow`, `networkx`, `python-louvain`.
 

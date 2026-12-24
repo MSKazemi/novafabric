@@ -150,9 +150,9 @@ a capsule marked as failed, and exits 127.
 nova capture python -c "print('hello from nova')"
 ```
 
-Capture prints `✓ Capsule written: <directory>  (run_id=<id>)`. `nova validate`
-and `nova replay` accept either the directory or the run ID. The run ID is easier
-to copy, because a long path can wrap across terminal lines:
+Capture prints `✓ Capsule written: <directory>  (run_id=<id>)`. `nova validate`,
+`nova replay` and `nova verify` accept either the directory or the run ID. The run ID is
+shorter to copy:
 
 ```bash
 RUN=01HXAY7M5JZ8R7K4P9DPBYK2WX   # replace with the run_id capture printed

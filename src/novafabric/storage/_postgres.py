@@ -58,7 +58,7 @@ class PostgresBackend:
         except Exception as exc:  # noqa: BLE001 — any failure is reported, scrubbed
             # ``from None``: the original exception's text is exactly what must not
             # reach a log or a traceback.
-            raise PostgresUnavailableError(_connect_failure(psycopg, self._dsn, exc)) from None
+            raise PostgresUnavailableError(connect_failure(psycopg, self._dsn, exc)) from None
 
         try:
             with connection as conn:
@@ -92,7 +92,7 @@ def _dsn_secrets(dsn: str) -> list[str] | None:
     return sorted((s for s in secrets if s), key=len, reverse=True)
 
 
-def _connect_failure(psycopg: Any, dsn: str, exc: Exception) -> str:
+def connect_failure(psycopg: Any, dsn: str, exc: Exception) -> str:
     """A message for a failed ``psycopg.connect`` that never echoes the DSN.
 
     libpq's DSN-parse errors (psycopg raises them as ``ProgrammingError``) quote the

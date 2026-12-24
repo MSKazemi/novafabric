@@ -33,6 +33,7 @@ from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_
 from novafabric.trust.novaseal.removed_seal import (
     ConfiguredLog,
     removed_seal_finding_here,
+    removed_seal_not_checked,
     unexplained_seal_finding,
 )
 
@@ -102,7 +103,12 @@ def _check_one(root: Path, name: str, verifier: Verifier, log: ConfiguredLog) ->
             )
         if removed is not None:
             return SourceCheck(capsule=name, status="failed", detail=visible(removed))
-        return SourceCheck(capsule=name, status="unsealed", detail="no .seal/ directory")
+        not_checked = removed_seal_not_checked(directory)
+        return SourceCheck(
+            capsule=name,
+            status="unsealed",
+            detail="no .seal/ directory" + (f"; {not_checked}" if not_checked else ""),
+        )
     if not stat.S_ISDIR(seal_mode):
         # NovaFabric never writes a linked or special .seal: it is refused, not followed.
         return SourceCheck(

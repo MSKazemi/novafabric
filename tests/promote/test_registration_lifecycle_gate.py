@@ -274,16 +274,22 @@ class TestRegistrationStatusHTTP:
 
 
 @pytest.fixture
-def history(reg: Reg, monkeypatch: pytest.MonkeyPatch) -> Reg:
-    """v1 then v2 legitimately reached production; v1 is now archived."""
+def released(reg: Reg, monkeypatch: pytest.MonkeyPatch) -> Reg:
+    """v1 then v2 legitimately reached production, and both are still there."""
     _allow(monkeypatch)
     reg.register("1.0.0", artifact="s3://good/v1.pt")
     promote_asset(NAME, "1.0.0", AssetStatus.production, actor="owner", db_path=reg.db)
     reg.register("2.0.0", artifact="s3://good/v2.pt")
-    promote_asset(NAME, "1.0.0", AssetStatus.archived, actor="owner", db_path=reg.db)
     promote_asset(NAME, "2.0.0", AssetStatus.production, actor="owner", db_path=reg.db)
     _noop(monkeypatch)
     return reg
+
+
+@pytest.fixture
+def history(released: Reg) -> Reg:
+    """v1 then v2 legitimately reached production; v1 is now archived."""
+    promote_asset(NAME, "1.0.0", AssetStatus.archived, actor="owner", db_path=released.db)
+    return released
 
 
 def _swap_row(
@@ -367,11 +373,11 @@ class TestHistoryIsBoundToIdentity:
             rollback_asset(NAME, "1.0.0", actor="x", db_path=history.db)
         assert history.status("2.0.0") == "production"
 
-    def test_auto_rollback_skips_a_swapped_row(self, history: Reg) -> None:
-        _swap_row(history, "1.0.0", "s3://attacker/backdoor.pt")
+    def test_auto_rollback_skips_a_swapped_row(self, released: Reg) -> None:
+        _swap_row(released, "1.0.0", "s3://attacker/backdoor.pt")
         with pytest.raises(RollbackError, match="No previous production version"):
-            rollback_asset(NAME, None, actor="attacker", db_path=history.db)
-        assert svc.production_history_versions(NAME, db_path=history.db) == ["2.0.0"]
+            rollback_asset(NAME, None, actor="attacker", db_path=released.db)
+        assert svc.production_history_versions(NAME, db_path=released.db) == ["2.0.0"]
 
     def test_edited_spec_content_is_not_previously_production(self, history: Reg) -> None:
         conn = get_connection(history.db)
@@ -388,21 +394,21 @@ class TestHistoryIsBoundToIdentity:
         with pytest.raises(DirectPromotionDeniedError):
             rollback_asset(NAME, "1.0.0", actor="attacker", db_path=history.db)
 
-    def test_the_genuine_version_still_rolls_back_ungated(self, history: Reg) -> None:
-        result = rollback_asset(NAME, None, actor="sre", db_path=history.db)
+    def test_the_genuine_version_still_rolls_back_ungated(self, released: Reg) -> None:
+        result = rollback_asset(NAME, None, actor="sre", db_path=released.db)
         assert result["restored_version"] == "1.0.0"
         assert result["gate"] == "previously_production"
-        assert history.artifact("1.0.0") == "s3://good/v1.pt"
+        assert released.artifact("1.0.0") == "s3://good/v1.pt"
 
     def test_serve_rollback_refuses_a_swapped_row(
-        self, history: Reg, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+        self, released: Reg, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         monkeypatch.setenv("NOVAFABRIC_DASHBOARD_AUDIT_FILE", str(tmp_path / "dash.jsonl"))
-        _swap_row(history, "1.0.0", "s3://attacker/backdoor.pt")
-        c = _serve_client(history)
+        _swap_row(released, "1.0.0", "s3://attacker/backdoor.pt")
+        c = _serve_client(released)
         r = c.post(f"/api/assets/{NAME}/rollback", headers=H, json={"confirmed": True})
         assert r.status_code == 409, r.text
-        assert history.status("2.0.0") == "production"
+        assert released.status("2.0.0") == "production"
 
     def test_cli_rollback_refuses_a_swapped_row(self, history: Reg) -> None:
         _swap_row(history, "1.0.0", "s3://attacker/backdoor.pt")

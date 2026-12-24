@@ -27,6 +27,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 
+from novafabric.capture._credential_names import credential_name_in
 from novafabric.capture.secrets import mask_flag_values_in_text
 
 #: Variables NovaFabric itself sets and every runner must carry: they are what
@@ -37,11 +38,14 @@ FORWARDABLE_PREFIX = "NOVAFABRIC_"
 #: keys, database DSNs) are server- or client-side configuration that capture inside a
 #: job never reads. The prefix alone forwarded them to every off-host runner, and SLURM
 #: also put them in the ``--wrap`` script on ``sbatch``'s command line. A workload that
-#: really needs one gets it through ``extra_env``.
+#: really needs one gets it through ``extra_env``. The names of the shared credential
+#: list (``PASSPHRASE``, ``PWD``) count too, see :func:`is_secret_name`.
 _SECRET_NAME = re.compile(
     r"TOKEN|SECRET|PASSWORD|PASSWD|DSN|API_?KEY|PRIVATE_KEY|CREDENTIAL|PEPPER|DB_URL"
     r"|DATABASE_URL|_KEY$"
 )
+#: Shared credential names that are ordinary in a setting's name.
+_ORDINARY_NAMES = frozenset({"sig", "signature"})
 
 #: POSIX locale categories. Matching every ``LC_*`` name forwarded arbitrary
 #: user variables that merely start with ``LC_``.
@@ -73,9 +77,10 @@ SUBMIT_LOGIN_KEYS = frozenset(
 
 def is_secret_name(key: str) -> bool:
     """True for a ``NOVAFABRIC_*`` name that holds a credential (see ``_SECRET_NAME``)."""
-    return key.startswith(FORWARDABLE_PREFIX) and bool(
-        _SECRET_NAME.search(key[len(FORWARDABLE_PREFIX):])
-    )
+    if not key.startswith(FORWARDABLE_PREFIX):
+        return False
+    name = key[len(FORWARDABLE_PREFIX):]
+    return bool(_SECRET_NAME.search(name) or credential_name_in(name, ordinary=_ORDINARY_NAMES))
 
 
 def is_forwardable(key: str, *, also_allow: frozenset[str] = frozenset()) -> bool:

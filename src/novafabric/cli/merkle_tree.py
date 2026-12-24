@@ -24,6 +24,8 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 err_console = Console(stderr=True)
 
@@ -64,7 +66,7 @@ def merkle_tree_cmd(
     try:
         doc = json.loads(document.read_text())
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict) or "leaf_hashes" not in doc:
         err_console.print("[red]Document must be a JSON object with 'leaf_hashes'.[/red]")
@@ -82,7 +84,7 @@ def merkle_tree_cmd(
             tree_size=doc.get("tree_size"),
         )
     except (ValueError, TypeError) as exc:
-        err_console.print(f"[red]Invalid Merkle document:[/red] {exc}")
+        err_console.print(f"[red]Invalid Merkle document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
     mismatch = any(n.verify_state is VerifyState.mismatch for n in tree.nodes)

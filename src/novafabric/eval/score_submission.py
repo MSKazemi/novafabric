@@ -112,6 +112,11 @@ _SHA256_HEX_RE = re.compile(r"sha256:[0-9a-f]{64}")
 EVIDENCE_GLOBS = ("*.jsonl", "*.json", "*.yaml", "*.lock")
 
 
+def evidence_files(capsule_dir: Path) -> list[str]:
+    """The capsule files a submission reads whole, for a caller with a read limit."""
+    return sorted({p.name for glob in EVIDENCE_GLOBS for p in capsule_dir.glob(glob)})
+
+
 # ── Errors (named, mapped to transport codes by the callers) ──────────────────
 
 
@@ -310,6 +315,8 @@ def submit_request(
     # Score defaults mint a fresh ULID / receipt timestamp for omitted fields.
     try:
         score = Score(**request.model_dump(exclude_none=True))
+        # A lone surrogate passes as ``str`` and fails only when the line is written.
+        score.model_dump_json()
     except (ValidationError, ValueError) as exc:
         raise SubmissionInvalidError(f"invalid score: {exc}") from exc
 

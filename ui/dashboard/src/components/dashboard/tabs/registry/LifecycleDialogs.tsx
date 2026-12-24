@@ -4,7 +4,7 @@
  * Extracted verbatim from the former RegistryTab monolith — behavior frozen.
  */
 import { clsx } from 'clsx';
-import type { AssetSummary, RegistrationSuggestion } from '../../../../lib/api';
+import type { AssetSummary, RegistrationSuggestion, RollbackVersion } from '../../../../lib/api';
 import type { EvalHistoryEntry } from '../../EvalSparkline';
 import { relativeTime } from '../../../../lib/time';
 import ConfirmDialog from '../../ConfirmDialog';
@@ -214,6 +214,10 @@ export function RollbackDialog({
   target,
   reason,
   setReason,
+  error = null,
+  versions = [],
+  toVersion = '',
+  setToVersion = () => {},
   busy,
   onConfirm,
   onCancel,
@@ -221,30 +225,69 @@ export function RollbackDialog({
   target: AssetSummary | null;
   reason: string;
   setReason: (v: string) => void;
+  /** Why the last attempt was refused. */
+  error?: string | null;
+  /** The versions that can be named, once the server refused to choose one. */
+  versions?: RollbackVersion[];
+  toVersion?: string;
+  setToVersion?: (v: string) => void;
   busy: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const chosen = versions.find(v => v.version === toVersion);
   return (
     <ConfirmDialog
       open={!!target}
       title="Roll back asset"
-      description={target ? `Archive the current production version of ${target.name}@${target.version} and restore the most recent previous production version. This action is recorded in the audit trail.` : ''}
-      cliEquivalent={target ? `nova rollback ${target.name}` : ''}
+      description={target ? `Archive the current production version of ${target.name} and restore ${toVersion ? `version ${toVersion}` : versions.length > 0 ? 'the version you choose' : 'the most recent previous production version'}. This action is recorded in the audit trail.` : ''}
+      cliEquivalent={target ? `nova rollback ${target.name}${toVersion ? ` --to ${toVersion}` : ''}` : ''}
       details={target && (
-        <label className="block mt-2">
-          <span className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)]">Reason (optional)</span>
-          <input
-            type="text"
-            value={reason}
-            onChange={e => setReason(e.target.value)}
-            placeholder="e.g. regression in production"
-            className={`${FIELD_EDGE} mt-1 w-full rounded bg-[var(--color-bg)] px-3 py-2 text-xs focus:outline-none`}
-          />
-        </label>
+        <div className="mt-2 space-y-2">
+          {error && (
+            <p id="rollback-error" role="alert" className="text-[var(--color-status-failure)]">{error}</p>
+          )}
+          {versions.length > 0 && (
+            <label className="block">
+              <span className="text-2xs uppercase tracking-wider text-[var(--color-text-faint)]">Version to restore</span>
+              <select
+                autoFocus
+                value={toVersion}
+                onChange={e => setToVersion(e.target.value)}
+                aria-describedby={error ? 'rollback-error' : undefined}
+                className={`${FIELD_EDGE} mt-1 w-full rounded bg-[var(--color-bg)] px-2 py-1.5 font-mono text-xs`}
+              >
+                <option value="">Choose a version…</option>
+                {versions.map(v => (
+                  <option key={v.version} value={v.version}>
+                    {v.version}{v.archived_by_operator ? ' (archived by an operator)' : v.archived_by_operator === null ? ' (history unclear)' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {chosen && chosen.archived_by_operator !== false && (
+            <p role="alert" className="text-[var(--color-status-warning)] bg-[color-mix(in_oklab,var(--color-status-warning)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-warning)_25%,transparent)] rounded px-3 py-2">
+              {chosen.archived_by_operator
+                ? `An operator archived ${chosen.version} while it was in production. Restore it only if you know why it was archived.`
+                : `The status history does not say how ${chosen.version} left production. Check why before you restore it.`}
+            </p>
+          )}
+          <label className="block">
+            <span className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)]">Reason (optional)</span>
+            <input
+              type="text"
+              value={reason}
+              onChange={e => setReason(e.target.value)}
+              placeholder="e.g. regression in production"
+              className={`${FIELD_EDGE} mt-1 w-full rounded bg-[var(--color-bg)] px-3 py-2 text-xs focus:outline-none`}
+            />
+          </label>
+        </div>
       )}
-      confirmLabel="Roll back"
+      confirmLabel={toVersion ? `Roll back to ${toVersion}` : 'Roll back'}
       busy={busy}
+      confirmDisabled={versions.length > 0 && !toVersion}
       onConfirm={onConfirm}
       onCancel={onCancel}
       tone="destructive"

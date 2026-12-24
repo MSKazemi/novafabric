@@ -111,7 +111,7 @@ def ingest_capsule_cmd(
             resolved_dir, db_path=resolved_db, interval=interval, backend=backend
         )
     except WatcherConfigError as exc:
-        console.print(f"[red]error:[/red] {exc}")
+        console.print(f"[red]error:[/red] {escape(exc)}")
         raise typer.Exit(code=2) from None
 
     # ── --watch mode ─────────────────────────────────────────────────────
