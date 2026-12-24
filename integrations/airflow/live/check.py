@@ -52,6 +52,8 @@ CONF_TOKEN = "glpat-" + "aB3dE5gH7jK9mN1pQ2rS"
 CONNECTION_PASSWORD = "Pw" + "9xK2mQ7vL4"
 SECRET_RUN_ID = "rerun-" + "ghp" + "_" + "a1B2" * 9
 ENVIRONMENTS = ("nova-venv", "airflow-venv", "mlflow-venv")
+DAGS = ("nova_live_operators", "nova_live_interrupt", "nova_live_gate",
+        "nova_live_daily", "nova_live_security", "novafabric_synthetic_agent")
 START_TIMEOUT_S = 240
 RUN_TIMEOUT_S = 420
 
@@ -175,15 +177,14 @@ class Live:
         os.environ.update(self.env)
         _run([self.nova, "seal", "init"], env=self.env)
 
-    def start(self) -> None:
+    def start(self, wanted: tuple[str, ...] = DAGS) -> None:
+        """Start Airflow and wait until it has parsed the DAGs in *wanted*."""
         log_file = self.work / "standalone.log"
         log = log_file.open("wb")
         self.server = subprocess.Popen(
             [self.airflow, "standalone"], env=self.env, stdin=subprocess.DEVNULL,
             stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
         )
-        wanted = ("nova_live_operators", "nova_live_interrupt", "nova_live_gate",
-                  "nova_live_daily", "nova_live_security", "novafabric_synthetic_agent")
 
         def ready() -> bool:
             assert self.server is not None
