@@ -2037,6 +2037,7 @@ model_id  basis      layer    currency  calls  amount
 qwen3:8b  estimated  project  USD       1      0.000216
 
 estimated total: 0.000216 USD
+distinct tokens: 300
 estimated amounts are derived from the local pricing catalog (sha256:adc56cc2d8d6…)
 — estimates, not billing records
 ```
