@@ -194,6 +194,13 @@ class BoundedSafeLoader(yaml.SafeLoader):
         # Without the text around it, which PyYAML would print under the message.
         return yaml.Mark(self.name, self.index, self.line, self.column, None, 0)
 
+    def update(self, length: int) -> None:
+        try:
+            super().update(length)
+        except yaml.reader.ReaderError as exc:
+            exc.__context__ = None  # the decoding error, which holds all the bytes
+            raise
+
     def get_single_node(self) -> Any:
         try:
             return super().get_single_node()

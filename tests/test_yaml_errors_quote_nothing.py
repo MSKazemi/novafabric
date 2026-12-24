@@ -6,6 +6,7 @@ message, the name of an alias, anchor or tag, and the text that is no number.
 
 from __future__ import annotations
 
+import io
 import logging
 import traceback
 from collections.abc import Callable
@@ -88,6 +89,40 @@ def test_composing_only_quotes_nothing(broken: str) -> None:
     with pytest.raises(yaml.YAMLError) as info:
         yaml.compose(_text(broken), Loader=_bounded_yaml.BoundedSafeLoader)
     assert _pieces_in(_said(info.value)) == []
+
+
+#: Bytes that cannot be decoded; the last fails only after the first part has been read.
+NOT_TEXT = {
+    "utf-8": f"run_id: {KEY}\n".encode() + b"a: \xff\n",
+    "utf-16": b"\xff\xfe" + f"run_id: {KEY}\n".encode("utf-16-le") + b"\x00\xdc\x00\x00",
+    "utf-8-late": b"a: b\n" + b"# filler\n" * 1000 + f"run_id: {KEY}\n".encode() + b"c: \xff\n",
+}
+
+
+def _parsed(stream: Any) -> list[Any]:
+    return list(yaml.parse(stream, Loader=_bounded_yaml.BoundedSafeLoader))
+
+
+def _composed(stream: Any) -> Any:
+    return yaml.compose(stream, Loader=_bounded_yaml.BoundedSafeLoader)
+
+
+@pytest.mark.parametrize(
+    "load", [_bounded_yaml.safe_load, _bounded_yaml.safe_load_capsule, _composed, _parsed]
+)
+@pytest.mark.parametrize("opened", [bytes, io.BytesIO], ids=["bytes", "file"])
+@pytest.mark.parametrize("broken", NOT_TEXT)
+def test_bytes_that_are_no_text_leave_no_document_in_the_error(
+    broken: str, opened: Callable[[bytes], Any], load: Callable[[Any], Any]
+) -> None:
+    """The decoding error behind it holds all the bytes, and its ``repr`` shows them."""
+    with pytest.raises(yaml.reader.ReaderError) as info:
+        load(opened(NOT_TEXT[broken]))
+
+    assert info.value.__context__ is None and info.value.__cause__ is None
+    said = _said(info.value).replace("\\x00", "")
+    assert _pieces_in(said) == []
+    assert "unacceptable character" in str(info.value) and "position " in str(info.value)
 
 
 def test_the_error_still_says_what_is_wrong() -> None:
