@@ -68,6 +68,115 @@ def test_a_user_name_with_an_at_sign_keeps_host_and_database() -> None:
     assert redact_dsn(f"postgresql://us@er:{SECRET}@db.internal/nova") == "db.internal/nova"
 
 
+@pytest.mark.parametrize(("dsn", "password", "clean"), [
+    # An unescaped # or ? is part of the password for libpq, which looks for the "@" first.
+    ("postgresql://nova:a#hidden@db/nova", "a#hidden", "postgresql://nova@db/nova"),
+    ("postgresql://nova:a?hidden@db:5432/nova?sslmode=require", "a?hidden",
+     "postgresql://nova@db:5432/nova?sslmode=require"),
+    # A character that urlsplit refuses in a host and libpq accepts in a password.
+    ("postgresql://nova:hidden\u2100@db/nova", "hidden\u2100", "postgresql://nova@db/nova"),
+    ("host=db password=hidden://x dbname=nova", "hidden://x", "host=db dbname=nova"),
+    # libpq: a "+" is a plus, and the query wins over the user info.
+    ("postgresql://nova@db/nova?password=hid+den&options=-c%20a%3Db", "hid+den",
+     "postgresql://nova@db/nova?options=-c%20a%3Db"),
+    ("postgresql://nova:other@db/nova?password=hidden", "hidden", "postgresql://nova@db/nova"),
+    ("postgresql://nova@db/nova?password=hid@den", "hid@den", "postgresql://nova@db/nova"),
+    ("postgresql://:hidden@db?application_name=me@h", "hidden",
+     "postgresql://db?application_name=me%40h"),
+    ("postgresql://us@er:hidden@db/nova", "hidden", "postgresql://us%40er@db/nova"),
+    ("postgres://:hidden@[::1]:5432,b:1/nova", "hidden", "postgres://[::1]:5432,b:1/nova"),
+])
+def test_libpq_args_reads_a_dsn_as_libpq_does(dsn: str, password: str, clean: str) -> None:
+    assert libpq_args(dsn) == (clean, {"PGPASSWORD": password})
+
+
+@pytest.mark.parametrize("dsn", [
+    "postgresql://nova@db:5432/nova?application_name=me@host&sslmode=require",
+    "postgresql:///nova?host=/run/postgresql",
+    "postgresql://%2Frun%2Fpostgresql/nova",
+    "postgresql://a:1,b:,[::1]:3/nova",
+    "postgresql://",
+])
+def test_a_url_without_a_password_is_unchanged(dsn: str) -> None:
+    assert libpq_args(dsn) == (dsn, {})
+
+
+REFUSED = [
+    "postgresql://nova:a/hidden@db/nova",
+    "postgresql://nova:1/hidden@db/nova",
+    "postgresql://nova:1/a?b=hidden@db/nova",
+    "postgresql://nova:p@a/hidden@db/nova",
+    "postgresql://nova:p@a?hidden@db/nova",
+    "postgresql://nova:hidden",
+    "postgresql://nova%3Ahidden%40db/nova",
+    "postgresql://db?user=nova&password=hidden@x/nova",
+    "postgresql://nova@db/nova?PASSWORD=hidden",
+    "postgresql+psycopg://nova:hidden@db/nova?sslmode=require",
+    "host=db PASSWORD=hidden dbname=nova",
+    '"postgresql://nova:hidden@db/nova?a=b"',
+]
+
+
+@pytest.mark.parametrize("dsn", REFUSED)
+def test_a_dsn_whose_password_cannot_be_located_is_refused(dsn: str) -> None:
+    """Passed on, it would show the password in the arguments of the client tool."""
+    with pytest.raises(ValueError, match="DSN") as caught:
+        libpq_args(dsn)
+    assert "hidden" not in str(caught.value)
+    assert "hidden" not in redact_dsn(dsn)
+
+
+def test_redaction_reads_a_keyword_password_that_looks_like_a_url() -> None:
+    assert redact_dsn("host=db password=hidden://x dbname=nova") == "db/nova"
+
+
+@pytest.mark.parametrize(("dsn", "spellings"), [
+    ("postgresql://nova:a#hidden@db/nova", ["a#hidden"]),
+    ("postgresql://nova:a%23b@db/nova?password=c%23d", ["a%23b", "a#b", "c%23d", "c#d"]),
+    ("postgresql://nova@db/nova?sslpassword=key%20word", ["key%20word", "key word"]),
+    ("host=db password=one sslpassword=two", ["one", "two"]),
+])
+def test_every_spelling_of_a_secret_is_known(dsn: str, spellings: list[str]) -> None:
+    from novafabric.storage._postgres import dsn_secrets
+
+    found = dsn_secrets(dsn)
+    assert found is not None
+    assert set(found) == {dsn, *spellings}
+    assert found == sorted(found, key=len, reverse=True)
+
+
+@pytest.mark.parametrize("dsn", [
+    "postgresql://nova:p@hidden@127.0.0.1:1/nova?connect_timeout=2", *REFUSED,
+])
+def test_no_error_text_is_shown_when_libpq_reads_the_password_elsewhere(dsn: str) -> None:
+    """libpq ends the password at the first "@", so its text names the rest as the host."""
+    from novafabric.backup import create
+    from novafabric.storage import _postgres
+
+    class OperationalError(Exception):
+        pass
+
+    error = OperationalError("failed to resolve host 'hidden@127.0.0.1'")
+    for shown in (
+        create._database_error_text(error, dsn),
+        _postgres.connect_failure(object(), dsn, error),
+        _postgres._read_failure(dsn, error),
+    ):
+        assert "hidden" not in shown
+
+
+def test_restore_does_not_show_a_password_with_an_at_sign() -> None:
+    pytest.importorskip("psycopg")
+    from novafabric.backup import restore
+
+    with pytest.raises(restore.RestoreError) as caught:
+        restore._check_target_db(
+            "postgresql://nova:p@hidden@127.0.0.1:1/nova?connect_timeout=2", force=False
+        )
+    assert "hidden" not in str(caught.value)
+    assert "percent-encode" in str(caught.value)
+
+
 def test_pg_dump_argv_carries_no_password(tmp_path: Path) -> None:
     from novafabric.backup import create
 

@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import urlsplit
 
-from novafabric._dsn import connect_bounds, libpq_args, redact_dsn
+from novafabric._dsn import connect_bounds, dsn_passwords, redact_dsn
 from novafabric.storage._base import StorageInfo
 
 _KNOWN_TABLES = (
@@ -79,17 +78,12 @@ class PostgresBackend:
 def dsn_secrets(dsn: str) -> list[str] | None:
     """Every spelling of *dsn*'s password plus the DSN itself, longest first.
 
-    ``None`` when the DSN cannot be parsed, so its password cannot be located.
+    ``None`` when the password cannot be located (:func:`dsn_passwords`).
     """
-    try:
-        _, env = libpq_args(dsn)
-        raw_url_password = (
-            urlsplit(dsn).netloc.rpartition("@")[0].partition(":")[2] if "://" in dsn else ""
-        )
-    except ValueError:
+    passwords = dsn_passwords(dsn)
+    if passwords is None:
         return None
-    secrets = {dsn, env.get("PGPASSWORD", ""), raw_url_password}
-    return sorted((s for s in secrets if s), key=len, reverse=True)
+    return sorted((s for s in {dsn, *passwords} if s), key=len, reverse=True)
 
 
 def connect_failure(psycopg: Any, dsn: str, exc: Exception) -> str:
@@ -112,7 +106,10 @@ def connect_failure(psycopg: Any, dsn: str, exc: Exception) -> str:
         )
     secrets = dsn_secrets(dsn)
     if secrets is None:
-        return f"cannot connect to Postgres at {target} ({kind}); the DSN is malformed"
+        return (
+            f"cannot connect to Postgres at {target} ({kind}); the DSN is malformed: "
+            "percent-encode special characters in its password"
+        )
     message = str(exc)
     for secret in secrets:
         message = message.replace(secret, "***")

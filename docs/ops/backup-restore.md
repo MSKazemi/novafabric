@@ -112,6 +112,11 @@ in the client's argv (`/proc/<pid>/cmdline`). Prefer `NOVA_DSN` over `--dsn` for
 the same reason: `--dsn` puts the password in `nova`'s own argv. Releases up to
 v0.107.0 passed the full DSN as `--dbname`.
 
+Percent-encode special characters in a URL DSN (`@` is `%40`, `/` is `%2F`). A DSN whose
+password cannot be located is refused. The passphrase of an encrypted client key
+(`sslpassword`) has no environment variable, so it does stay in the argv; put it in a
+libpq service file and name that with `service=` instead.
+
 **Restore — the automated command (experimental, ADR-0217):**
 
 ```bash

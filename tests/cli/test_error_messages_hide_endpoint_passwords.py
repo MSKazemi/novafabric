@@ -67,6 +67,39 @@ def test_revoke_token_confirms_without_the_password(
     assert SECRET in asked[0]  # the request itself still uses the URL as given
 
 
+HOSTILE = "\x1b[2J\x1b[H\nToken 'jti-1' revoked.\u202e" + "x" * 2000
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (403, HOSTILE),
+        (200, HOSTILE),
+        (200, {"revoked": True, "already_revoked": True, "revoked_at": HOSTILE}),
+    ],
+)
+def test_revoke_token_shows_the_answer_of_a_server_on_one_line(
+    status: int, body: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def post(*_args: Any, **_kwargs: Any) -> httpx.Response:
+        if isinstance(body, str):
+            return httpx.Response(status, text=body)
+        return httpx.Response(status, json=body)
+
+    monkeypatch.setattr(httpx, "post", post)
+    result = runner.invoke(
+        app,
+        ["server", "revoke-token", "jti-1", "--server", PLAIN, "--token", "t"],
+        color=True,  # else the runner removes the escape sequences itself
+    )
+    assert result.exit_code == (0 if isinstance(body, dict) else 1)
+    lines = result.output.splitlines()
+    assert len(lines) == 1
+    assert lines[0].isprintable()
+    assert "revoked." in lines[0]
+    assert len(lines[0]) < 800
+
+
 # -- S3 ---------------------------------------------------------------------------
 
 
@@ -161,6 +194,61 @@ def test_an_s3_destination_keeps_the_details_of_a_plain_endpoint(s3_env: None) -
     destination = S3Destination("bucket", "p/", "s3://bucket/p", endpoint_url=PLAIN)
     with pytest.raises(DestinationError, match="Could not connect to the endpoint URL"):
         destination.blob_exists("sha256:" + "a" * 64)
+
+
+MALFORMED = [f"http://nova:{SECRET}", f"http://nova%3A{SECRET}%40h.invalid:9000"]
+
+
+def _aws_config(url: str, folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Set the endpoint in the AWS config file, where only the client itself sees it."""
+    import boto3
+
+    path = folder / "aws-config"
+    path.write_text(f"[default]\nendpoint_url = {url}\n", encoding="utf-8")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(path))
+    monkeypatch.setattr(boto3, "DEFAULT_SESSION", None)
+
+
+@pytest.mark.parametrize("source", ["option", "NOVA_S3_ENDPOINT_URL", "AWS_ENDPOINT_URL", "file"])
+@pytest.mark.parametrize("url", [*MALFORMED, *WITH_SECRET, f"h.invalid:9000?key={SECRET}"])
+def test_storage_validate_hides_an_endpoint_from_every_source(
+    url: str, source: str, s3_env: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    extra: list[str] = []
+    if source == "option":
+        extra = ["--endpoint", url]
+    elif source == "file":
+        _aws_config(url, tmp_path, monkeypatch)
+    else:
+        monkeypatch.setenv(source, url)
+    result = runner.invoke(app, ["storage", "validate", *extra])
+    assert result.exit_code == 1
+    assert SECRET not in result.output
+    assert "may hold a password" in result.output
+
+
+@pytest.mark.parametrize("url", [*MALFORMED, WITH_SECRET[1]])
+def test_an_s3_destination_hides_an_endpoint_of_the_config_file(
+    url: str, s3_env: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.export_blob.destinations import DestinationError, S3Destination
+
+    _aws_config(url, tmp_path, monkeypatch)
+    with pytest.raises(DestinationError, match="may hold a password") as caught:
+        S3Destination("bucket", "p/", "s3://bucket/p").blob_exists("sha256:" + "a" * 64)
+    assert SECRET not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.parametrize("text", ["Expecting value: line 1 column 1", "Region is missing"])
+def test_an_error_that_names_no_endpoint_keeps_its_text(
+    text: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.storage._s3_errors import s3_failure_text
+
+    monkeypatch.delenv("AWS_ENDPOINT_URL", raising=False)
+    monkeypatch.delenv("AWS_ENDPOINT_URL_S3", raising=False)
+    assert s3_failure_text(ValueError(text)) == text
+    assert s3_failure_text(ValueError(text), PLAIN) == text
 
 
 # -- restore and backup ------------------------------------------------------------

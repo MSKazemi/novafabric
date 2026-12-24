@@ -2,10 +2,18 @@
 section: Security
 ---
 
-- **Messages no longer show a password that is part of an endpoint URL or a DSN** (works today).
+- **Messages no longer show a password that is part of an endpoint URL or a DSN** (works today). A key in the path of an
+  endpoint URL is still shown.
   - `nova server revoke-token` names the server without user info, query or fragment, in errors and in the
-    confirmation.
+    confirmation. It prints the server's answer on one line, without control characters.
   - `nova storage validate` and `nova export-blob --dest s3://…` leave out the S3 client's own text when the
-    endpoint URL holds user info, a query or a fragment. For any other endpoint the text is unchanged.
-  - `nova restore` and `nova backup create --profile pg` say that a DSN could not be parsed without quoting it, and
-    replace the password in what the database and its client tools report.
+    endpoint URL holds user info, a query or a fragment, or is malformed. This includes an endpoint that is set in the
+    AWS config file. For any other endpoint the text is unchanged.
+  - `nova restore`, `nova backup create --profile pg` and `nova doctor --check-storage` say that a DSN could not be
+    parsed without quoting it, and replace the password in what the database and its client tools report. When the
+    password holds an unescaped `@`, that text is left out, because the database client reads a part of it as the host.
+- **The password of a DSN stays out of the arguments of `pg_dump`, `pg_restore` and `psql` in more cases** (works today).
+  A URL password with an unescaped `#` or `?`, and a keyword password that contains `://`, were passed on in the
+  arguments. A DSN whose password cannot be located, for example one with an unescaped `/`, is now refused with the
+  advice to percent-encode it. So is one with an unescaped `@` in the database name. The passphrase of a client key
+  (`sslpassword`) is still passed on in the arguments, because the client tools read it from nowhere else.

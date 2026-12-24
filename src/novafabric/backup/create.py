@@ -691,7 +691,10 @@ def _without_dsn(text: str, dsn: str) -> str:
     """*text* of a client tool or server without *dsn* or any spelling of its password."""
     hidden = dsn_secrets(dsn)
     if hidden is None:
-        return "details not shown: the DSN is malformed and they can quote it"
+        return (
+            "details not shown: the DSN is malformed and they can quote it; percent-encode "
+            "special characters in its password"
+        )
     text = text.replace(dsn, "<dsn redacted>")
     for secret in hidden:
         text = text.replace(secret, "***")

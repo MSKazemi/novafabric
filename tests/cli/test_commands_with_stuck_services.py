@@ -163,6 +163,8 @@ def _kms_backends(folder: Path) -> list[Any]:
         f"http://127.0.0.1:1/#{SECRET}",
         f"nova:{SECRET}@127.0.0.1",
         f"http://nova:{SECRET}@127.0.0.1:1/a b",
+        f"http://nova:{SECRET}",
+        f"http://nova%3A{SECRET}%40127.0.0.1:1",
     ],
 )
 def test_a_kms_error_does_not_quote_a_password_of_the_endpoint_url(

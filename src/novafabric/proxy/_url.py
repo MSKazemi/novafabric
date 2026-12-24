@@ -23,7 +23,8 @@ def redacted_url(url: str) -> str:
 
     A URL that does not parse as an http(s) one is not shown at all: with no scheme,
     or a password holding ``/``, ``?`` or ``#``, the secret is not where userinfo is
-    stripped from. An ``@`` after the host is the trace such a password leaves.
+    stripped from. An ``@`` after the host is the trace such a password leaves, and an
+    encoded one in the host that of user info whose separators are encoded too.
     """
     try:
         parts = urlsplit(url)
@@ -37,6 +38,8 @@ def redacted_url(url: str) -> str:
     ):
         return _NOT_SHOWN
     netloc = parts.netloc.rpartition("@")[2]
+    if "@" in unquote(netloc):
+        return _NOT_SHOWN
     return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
 
 
