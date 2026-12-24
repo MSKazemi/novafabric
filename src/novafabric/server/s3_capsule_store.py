@@ -8,7 +8,9 @@ One capsule is a set of content-addressed file objects and one commit object::
 The commit is created last, with ``If-None-Match: *``, so a capsule is there
 whole or not at all and a stored one is never replaced. Publishing reads every
 file back before the commit. Reading downloads into a temporary directory and
-checks the sizes, the digests, the run id and the capsule's own seal.
+checks the sizes, the digests, the run id and the capsule's own seal. Only
+``max_concurrent_downloads`` copies exist at once in one server process; a read
+beyond that is refused at once and never queued.
 
 The list and the parent check download no capsule. They compare the commit with
 what the bucket lists: a commit that is unreadable, or names a file that is gone
@@ -39,7 +41,9 @@ import shutil
 import sqlite3
 import stat
 import tempfile
-from collections.abc import Iterator
+import threading
+import weakref
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -57,6 +61,7 @@ from novafabric.server.capsule_store import (
     CapsuleNotSealedError,
     CapsuleNotStoredError,
     CapsuleRejectedError,
+    CapsuleStoreBusyError,
     CapsuleStoreError,
     CapsuleStoreIntegrityError,
     CapsuleStoreUnavailableError,
@@ -186,11 +191,13 @@ class S3CapsuleStore:
         prefix: str,
         staging_dir: Path,
         require_object_lock: bool = False,
+        max_concurrent_downloads: int = 16,
     ) -> None:
         self._objects = objects
         self._prefix = f"{prefix}/" if prefix else ""
         self._staging_dir = staging_dir
         self._require_lock = require_object_lock
+        self._download_slots = threading.BoundedSemaphore(max_concurrent_downloads)
 
     @property
     def staging_dir(self) -> Path:
@@ -327,7 +334,22 @@ class S3CapsuleStore:
             CapsuleNotStoredError: no commit for *run_id*.
             CapsuleStoreIntegrityError: what is stored fails a check.
             CapsuleStoreUnavailableError: the store did not answer.
+            CapsuleStoreBusyError: every download slot is taken. A slot is held from
+                the first read until the lent copy is removed.
         """
+        slots = self._download_slots
+        if not slots.acquire(blocking=False):
+            logger.info("capsule_store_busy: no download slot for run_id=%r", run_id)
+            raise CapsuleStoreBusyError("every download slot is taken")
+        try:
+            capsule, scratch = self._fetch(run_id)
+        except BaseException:
+            slots.release()
+            raise
+        return _Lease(capsule, lambda: _discard(scratch, slots))
+
+    def _fetch(self, run_id: str) -> tuple[Path, Path]:
+        """Download and check the capsule; return it and the directory to remove."""
         commit = self._load_commit(run_id)
         self._staging_dir.mkdir(parents=True, exist_ok=True)
         scratch = Path(tempfile.mkdtemp(prefix="materialized-", dir=self._staging_dir))
@@ -346,7 +368,7 @@ class S3CapsuleStore:
         except BaseException:
             shutil.rmtree(scratch, ignore_errors=True)
             raise
-        return _lent(capsule, scratch)
+        return capsule, scratch
 
     def open_index(self, db_path: Path | None) -> sqlite3.Connection:
         """A database of its own, so no row of a local capsule is ever listed or pruned."""
@@ -588,12 +610,26 @@ class S3CapsuleStore:
         return {**manifest, "run_id": run_id}, files
 
 
-@contextmanager
-def _lent(capsule: Path, scratch: Path) -> Iterator[Path]:
+def _discard(scratch: Path, slots: threading.BoundedSemaphore) -> None:
     try:
-        yield capsule
-    finally:
         shutil.rmtree(scratch, ignore_errors=True)
+    finally:
+        slots.release()
+
+
+class _Lease(AbstractContextManager[Path]):
+    """A downloaded copy, discarded once: when the context exits, or when the lease
+    is dropped without being entered (a request cancelled between the two)."""
+
+    def __init__(self, capsule: Path, discard: Callable[[], None]) -> None:
+        self._capsule = capsule
+        self._close = weakref.finalize(self, discard)
+
+    def __enter__(self) -> Path:
+        return self._capsule
+
+    def __exit__(self, *exc_info: object) -> None:
+        self._close()
 
 
 def build_s3_capsule_store(config: CapsuleStoreConfig, staging_dir: Path) -> S3CapsuleStore:
@@ -610,6 +646,7 @@ def build_s3_capsule_store(config: CapsuleStoreConfig, staging_dir: Path) -> S3C
         prefix=config.prefix,
         staging_dir=staging_dir,
         require_object_lock=config.require_object_lock,
+        max_concurrent_downloads=config.max_concurrent_downloads,
     )
     store.check()
     return store

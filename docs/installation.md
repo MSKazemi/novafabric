@@ -855,7 +855,7 @@ do not fork the capsule format for an enterprise or cloud variant.
   before capturing production workloads.
 - **The shared server serves capsule bytes from a filesystem by default.**
   An opt-in [S3 capsule store](ops/server-deployment.md#s3-capsule-store-experimental)
-  (experimental) covers upload, get and list only.
+  (experimental) covers upload, get, list, evidence export and seal verification only.
   Do not claim stateless replicas or automatic failover.
 - **Compose's `prod` profile is an advanced integration/example stack**, with
   optional ClickHouse, NATS, Kafka, PgBouncer and JanusGraph. It is **not

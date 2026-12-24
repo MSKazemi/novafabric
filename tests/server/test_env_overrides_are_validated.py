@@ -20,6 +20,11 @@ from novafabric.server.config import ServerConfig
         ("NOVAFABRIC_SERVER_INGEST_SPOOL_CHUNK_BYTES", "0", "ingest.spool_chunk_bytes"),
         ("NOVAFABRIC_SERVER_INGEST_SPOOL_CHUNK_BYTES", "-1", "ingest.spool_chunk_bytes"),
         ("NOVAFABRIC_SERVER_INGEST_MAX_CONCURRENT_UNPACK", "0", "ingest.max_concurrent_unpack"),
+        (
+            "NOVAFABRIC_SERVER_CAPSULE_STORE_MAX_CONCURRENT_DOWNLOADS",
+            "0",
+            "capsule_store.max_concurrent_downloads",
+        ),
         ("NOVAFABRIC_SERVER_RATE_LIMITS_READ_RATE", "0", "rate_limits.read.rate"),
         ("NOVAFABRIC_SERVER_RATE_LIMITS_ADMIN_BURST", "0", "rate_limits.admin.burst"),
         ("NOVAFABRIC_SERVER_WEBHOOKS_MAX_ATTEMPTS", "1000", "webhooks.max_attempts"),

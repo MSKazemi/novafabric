@@ -57,6 +57,10 @@ class CapsuleStoreUnavailableError(CapsuleStoreError):
     """The store did not answer or did not confirm; nothing may be concluded. Retry."""
 
 
+class CapsuleStoreBusyError(CapsuleStoreUnavailableError):
+    """The server is at its download limit; the store was not asked. Retry."""
+
+
 class CapsuleStoreIntegrityError(CapsuleStoreError):
     """What the store holds is not the capsule that was published."""
 
