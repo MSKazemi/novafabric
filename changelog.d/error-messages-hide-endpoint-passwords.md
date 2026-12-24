@@ -15,5 +15,6 @@ section: Security
 - **The password of a DSN stays out of the arguments of `pg_dump`, `pg_restore` and `psql` in more cases** (works today).
   A URL password with an unescaped `#` or `?`, and a keyword password that contains `://`, were passed on in the
   arguments. A DSN whose password cannot be located, for example one with an unescaped `/`, is now refused with the
-  advice to percent-encode it. So is one with an unescaped `@` in the database name. The passphrase of a client key
-  (`sslpassword`) is still passed on in the arguments, because the client tools read it from nowhere else.
+  advice to percent-encode it. So is one with an unescaped `@` in the database name of a URL, and one whose `host` or
+  `dbname` is itself a DSN. Other secrets, such as the passphrase of a client key (`sslpassword`) and
+  `oauth_client_secret`, are still passed on in the arguments, because there is no environment variable for them.

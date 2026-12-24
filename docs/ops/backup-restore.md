@@ -113,9 +113,11 @@ the same reason: `--dsn` puts the password in `nova`'s own argv. Releases up to
 v0.107.0 passed the full DSN as `--dbname`.
 
 Percent-encode special characters in a URL DSN (`@` is `%40`, `/` is `%2F`). A DSN whose
-password cannot be located is refused. The passphrase of an encrypted client key
-(`sslpassword`) has no environment variable, so it does stay in the argv; put it in a
-libpq service file and name that with `service=` instead.
+password cannot be located is refused, and so is one whose `host` or `dbname` is itself a
+DSN. The passphrase of an encrypted client key (`sslpassword`) and the other secrets of
+libpq 18 (`oauth_client_secret`, `scram_client_key`, `scram_server_key`) have no environment
+variable, so they do stay in the argv; put them in a libpq service file and name that with
+`service=` instead.
 
 **Restore — the automated command (experimental, ADR-0217):**
 

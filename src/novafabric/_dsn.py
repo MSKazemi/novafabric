@@ -47,12 +47,21 @@ _ANY_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 #: only after the DSN has been on a command line.
 _KEY = re.compile(r"[a-z][a-z0-9_]*")
 
-#: The keys whose value is a secret.
-_SECRET_KEYS = frozenset({"password", "sslpassword"})
+#: The keys whose value is a secret: those libpq marks as such, and the keys of SCRAM.
+_SECRET_KEYS = frozenset({
+    "password", "sslpassword", "oauth_client_secret", "scram_client_key", "scram_server_key",
+})
 
 #: The keys whose value may hold an unescaped ``@``. In another place it is more likely
 #: the end of a password that holds a ``/`` or ``?``.
-_KEYS_WITH_AT = _SECRET_KEYS | {"user", "application_name", "fallback_application_name"}
+_KEYS_WITH_AT = _SECRET_KEYS | {
+    "user", "application_name", "fallback_application_name", "options", "host", "passfile",
+    "sslcert", "sslcrl", "sslcrldir", "sslkey", "sslkeylogfile", "sslrootcert",
+}
+
+#: A host or database name that is a whole DSN, or the user info of one. libpq takes it
+#: for the name as it is, password included.
+_DSN_AS_NAME = re.compile(r"://|:.*@", re.DOTALL)
 
 #: What may stand before ``://`` in a log: a scheme the NATS client accepts, alone or
 #: after the words of an error message. Anything else may be a password.
@@ -99,8 +108,8 @@ def libpq_args(dsn: str) -> tuple[str, dict[str, str]]:
 
     *env* is ``{"PGPASSWORD": password}`` when the DSN carried one, else empty;
     merge it into the child's environment. A DSN without a password is returned
-    unchanged. The passphrase of a client key (``sslpassword``) stays in the DSN:
-    libpq reads it from nowhere else.
+    unchanged. The other secrets (:data:`_SECRET_KEYS`, for example the passphrase of a
+    client key) stay in the DSN: libpq has no environment variable for them.
 
     Raises:
         ValueError: a DSN that libpq cannot read, or a URL whose password may be in
@@ -183,6 +192,7 @@ def _split_url(dsn: str, scheme: re.Pattern[str]) -> _Url:
             raise ValueError("malformed DSN: expected key=value, in lower case, after the '?'")
         if "@" in value and key not in _KEYS_WITH_AT:
             raise _misplaced("@")
+        _check_name(key, unquote(value))
         params.append((key, value))
     return _Url(match[0], user, password, hosts, slash + path, params)
 
@@ -191,6 +201,12 @@ def _misplaced(mark: str) -> ValueError:
     return ValueError(
         f"malformed DSN: unexpected {mark!r}; percent-encode special characters in its parts"
     )
+
+
+def _check_name(key: str, value: str) -> None:
+    """Refuse a host or database name that may hold a password."""
+    if key in ("host", "dbname") and _DSN_AS_NAME.search(value):
+        raise ValueError(f"malformed DSN: the value of {key} is a DSN, not a name")
 
 
 def _check_hosts(hosts: str) -> None:
@@ -277,6 +293,7 @@ def _parse_keywords(dsn: str) -> list[tuple[str, str]]:
                 else:
                     value.append(dsn[i])
                     i += 1
+        _check_name(key, "".join(value))
         pairs.append((key, "".join(value)))
 
 
