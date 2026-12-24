@@ -78,6 +78,15 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
           message: `Signed content verifies, but ${unsigned.length} member(s) are not covered by any signature (legacy bundle).`,
           details: unsigned,
         });
+      } else if (r.scope_note) {
+        // Before every other note: a selection must never read as the whole.
+        setVerify({
+          status: 'warn',
+          message:
+            `Signed content verifies. ${r.scope_note}.` +
+            (r.signer_trust === 'anchored' ? '' : ' The signer is not pinned.'),
+          details: notes,
+        });
       } else if (notes.length > 0) {
         setVerify({
           status: 'warn',

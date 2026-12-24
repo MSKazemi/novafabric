@@ -33,6 +33,7 @@ yourself.
 |---|---|---|
 | PASSED | PASSED | Every file is covered by a signature and matches |
 | PASSED: signed content only | same | An older bundle: some files are signed by nothing, and are listed |
+| PASSED … PARTIAL hand-over | PASSED — PARTIAL hand-over | The bundle's signed `selection.json` names runs in scope that it does not hold. They are listed |
 | FAILED | FAILED, or an error | At least one check did not hold |
 | NOT VERIFIED | no equivalent | The page could not run a check. This is not a pass |
 
@@ -48,6 +49,12 @@ lineage, redaction and energy subjects against the bundle's own files, the manif
 claims, the `derived/` files a run statement signs as carried, and the signed members
 statement. A bundle needs at least one verified run statement, and each certificate in it must
 be one PEM public key and nothing else.
+
+It also reads `selection.json` (experimental), which
+[`nova evidence export-selection`](../cli-reference.md#nova-evidence-export-selection-experimental)
+writes: the counts and lists must agree with each other and with the runs the bundle signs. A page
+released before this file existed answers PASSED and does not say the bundle is
+partial. A bundle without the file says nothing about what was left out.
 
 The page from an earlier release (v0.111.0 to v0.122.0) does not check the redaction or energy
 subjects or the carried files, and does not require a run statement, so it can answer PASSED on

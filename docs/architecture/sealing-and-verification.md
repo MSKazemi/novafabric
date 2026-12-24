@@ -497,6 +497,10 @@ manifest hash, the member list and the capsule root (`nova verify` runs all of i
    the manifest's fields hash to its `manifest_core_sha256`.
 6. For a bundle with `derived/`: each file there has the `sha256` the run statement lists for
    that `bundle_path`, and `derived/` holds no other file.
+7. For a bundle with `selection.json` (experimental): it is covered by step 5, `held_run_ids`
+   are exactly the `run_id`s of the verified run statements, no run is listed twice, and the
+   counts match the lists. When `left_out_run_ids` is not empty the bundle is a **partial
+   hand-over**. Without the file, the bundle says nothing about what was left out.
 
 These steps verify the bundle's signatures and members. They do **not** verify the
 capsule's own seal. For that, run `nova verify` on the unzipped `run-capsule/`

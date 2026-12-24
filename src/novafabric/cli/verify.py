@@ -1801,6 +1801,7 @@ def _verify_evidence_bundle(
             console.print(f"    [red]✗[/red] {_archive_text(line)}", soft_wrap=True)
     for note in signed.seal_notes:
         console.print(f"  [yellow]![/yellow] {_archive_text(note)}", soft_wrap=True)
+    _print_scope(outcome)
     if public_key is not None:
         _print_check("Signer is the --public-key", not signed.signer_not_trusted)
     elif signed.signer_fingerprints:
@@ -1845,6 +1846,13 @@ def _verify_evidence_bundle(
             f"({len(outcome.unsigned_members)} member(s) not covered by any signature)"
         )
         return
+    if outcome.selection is not None and outcome.selection.partial:
+        counts = outcome.selection.counts
+        console.print(
+            "[yellow]Evidence Bundle verification PASSED — PARTIAL hand-over[/yellow] "
+            f"({counts.held} of {counts.listed} listed runs; {counts.left_out} left out)"
+        )
+        return
     console.print("[green]Evidence Bundle verification PASSED[/green]")
 
 
@@ -1864,8 +1872,19 @@ def _bundle_report(
         if outcome.incomplete_captures
         else {}
     )
+    scope_fields: dict[str, Any] = {}
+    # Only when the bundle declares it, so other reports are unchanged.
+    if outcome.scope_note is not None:
+        scope_fields["scope_note"] = outcome.scope_note
+    if outcome.selection is not None:
+        scope_fields["selection"] = {
+            "partial": outcome.selection.partial,
+            **outcome.selection.counts.model_dump(),
+            "left_out_run_ids": list(outcome.selection.left_out_run_ids),
+        }
     return {
         **incomplete_fields,
+        **scope_fields,
         "kind": "evidence_bundle",
         "valid": bool(outcome.ok and tsa_ok),
         "bundle_id": outcome.manifest.get("bundle_id"),
@@ -1934,6 +1953,24 @@ def _newer_version_member(path: Path) -> str | None:
             return raw.decode("utf-8" if flags & 0x800 else "cp437", errors="replace")
         pos += 46 + name_len + extra_len + comment_len
     return None
+
+
+#: Left-out runs the text report names; ``--json`` and ``selection.json`` have them all.
+_LEFT_OUT_SHOWN = 20
+
+
+def _print_scope(outcome: Any) -> None:
+    """Say when the bundle is a selection, and which listed runs it leaves out."""
+    if outcome.scope_note is None:
+        return
+    console.print(f"  [yellow]![/yellow] {_archive_text(outcome.scope_note)}", soft_wrap=True)
+    left_out = outcome.selection.left_out_run_ids if outcome.selection is not None else []
+    for run_id in left_out[:_LEFT_OUT_SHOWN]:
+        console.print(f"    left out: {_archive_text(run_id)}", soft_wrap=True)
+    if len(left_out) > _LEFT_OUT_SHOWN:
+        console.print(
+            f"    … and {len(left_out) - _LEFT_OUT_SHOWN} more (selection.json names them all)"
+        )
 
 
 def _print_members(outcome: Any) -> None:

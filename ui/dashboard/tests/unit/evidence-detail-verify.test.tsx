@@ -84,6 +84,14 @@ describe('EvidenceDetail verify', () => {
     expect(await screen.findByText(/did not cover every file.*not pinned/)).toBeTruthy();
   });
 
+  it('says a selection is partial, before anything else, even with a trusted signer', async () => {
+    const scope = 'PARTIAL hand-over: this bundle holds 2 of the 5 runs its producer listed; 3 left out';
+    await verifyWith({ ...OK, scope_note: scope, seal_notes: ['run r1: note'] });
+    expect(await screen.findByText(/holds 2 of the 5 runs/)).toBeTruthy();
+    expect(screen.getByText('run r1: note')).toBeTruthy();
+    expect(screen.queryByText(/operator-trusted key/)).toBeNull();
+  });
+
   it('fails with the server errors for an invalid bundle', async () => {
     await verifyWith({ ...OK, valid: false, errors: ['README.md: digest mismatch'] });
     expect(await screen.findByText(/Verification FAILED/)).toBeTruthy();

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import socket
 import sys
@@ -11,12 +12,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from typer.testing import CliRunner, Result
 
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.cli.main import app
+from novafabric.evidence.bundle import EvidenceBundleBuilder
 from novafabric.evidence.intoto import dsse_sign
-from novafabric.evidence.sample_index import select_seeded
+from novafabric.evidence.sample_index import SampleStatus, _sample_status, select_seeded
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 
 runner = CliRunner()
@@ -163,3 +166,76 @@ def test_ambiguous_input_is_refused_and_nothing_is_written(
 
     assert result.exit_code == 1, result.output
     assert not (tmp_path / "index.json").exists()
+
+
+def test_an_unsigned_and_an_unfinished_bundle_each_have_their_own_status(
+    tmp_path: Path,
+) -> None:
+    key, pub = _key(tmp_path)
+    keys = [pub.read_bytes()]
+    signed, _ = _bundle(tmp_path, key, "signed.zip")
+    unsigned = signed.with_name("unsigned.zip")
+    with zipfile.ZipFile(signed) as src, zipfile.ZipFile(unsigned, "w") as dst:
+        for name in src.namelist():
+            data = src.read(name)
+            if name == "manifest.json":
+                data = json.dumps({**json.loads(data), "attestations": []}).encode()
+            dst.writestr(name, data)
+    run = CaptureOrchestrator(base_dir=tmp_path / "stopped").run(
+        command=[sys.executable, "-c", "pass"]
+    )
+    manifest = run.capsule_dir / "capsule.yaml"
+    recorded = yaml.safe_load(manifest.read_text())
+    recorded["metadata"] = {
+        **(recorded.get("metadata") or {}), "capture_incomplete": "stopped part way",
+    }  # fmt: skip
+    manifest.write_text(yaml.safe_dump(recorded))
+    unfinished = signed.with_name("unfinished.zip")
+    EvidenceBundleBuilder(run.capsule_dir, LocalSigner(key), unfinished).build()
+
+    statuses = {}
+    for path in (signed, unsigned, unfinished):
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        entry = {"run_id": "r", "bundle": path.name, "sha256": digest}
+        with zipfile.ZipFile(path) as zf:
+            envelope = json.loads(zf.read("attestations/run.intoto.json"))
+        entry["run_id"] = json.loads(base64.b64decode(envelope["payload"]))["predicate"]["run_id"]
+        statuses[path.stem] = _sample_status(entry, path.parent, keys)[0]
+
+    assert statuses == {
+        "signed": SampleStatus.VALID,
+        "unsigned": SampleStatus.UNSIGNED,
+        "unfinished": SampleStatus.INCOMPLETE,
+    }
+
+
+def test_a_resigned_index_that_repeats_a_sample_is_reported(tmp_path: Path) -> None:
+    key, pub = _key(tmp_path)
+    result = _index(tmp_path, key, ["run-a", "run-b"], "--select", "run-a")
+    assert result.exit_code == 0, result.output
+    statement = _statement(tmp_path / "index.json")
+    statement["predicate"]["samples"] *= 2
+    (tmp_path / "index.json").write_text(json.dumps(dsse_sign(statement, LocalSigner(key))))
+    (tmp_path / "bundles").mkdir()
+
+    result = _verify(pub)
+
+    assert result.exit_code == 1
+    assert "a run is listed twice" in result.output
+
+
+def test_the_index_holds_no_content_of_the_run(tmp_path: Path) -> None:
+    key, _ = _key(tmp_path)
+    run = CaptureOrchestrator(base_dir=tmp_path / "runs").run(
+        command=[sys.executable, "-c", "print('canary-run-content')"]
+    )
+    run_id = yaml.safe_load((run.capsule_dir / "capsule.yaml").read_text())["run_id"]
+    bundle = tmp_path / "a.zip"
+    EvidenceBundleBuilder(run.capsule_dir, LocalSigner(key), bundle).build()
+    result = _index(tmp_path, key, [run_id], "--select", run_id, "--bundle", str(bundle))
+    assert result.exit_code == 0, result.output
+
+    text = json.dumps(_statement(tmp_path / "index.json"))
+
+    assert run_id in text
+    assert "canary" not in text and str(tmp_path) not in text

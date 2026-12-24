@@ -56,6 +56,7 @@ from novafabric.evidence.sample_index import (
     decode_predicate,
     verify_sample_index,
 )
+from novafabric.evidence.selection import SelectionError
 from novafabric.evidence.signing import LocalSigner
 
 console = Console()
@@ -774,6 +775,114 @@ def evidence_check_admissibility_cmd(
     console.print(f"admissibility_status: [bold]{safe(result.status)}[/bold]")
     if result.status != "self-authenticating":
         raise typer.Exit(code=3)
+
+
+@evidence_app.command("export-selection")
+def evidence_export_selection_cmd(
+    capsule: Annotated[
+        list[Path],
+        typer.Argument(
+            exists=True, file_okay=False, help="Run Capsule directories to hand over"
+        ),
+    ],
+    population: Annotated[
+        Path,
+        typer.Option(
+            "--population",
+            exists=True,
+            dir_okay=False,
+            help="Text file of every run ID in scope, one per line",
+        ),
+    ],
+    key: Annotated[
+        Path,
+        typer.Option(
+            "--key", exists=True, dir_okay=False, help="PEM-encoded ed25519 private key"
+        ),
+    ],
+    output: Annotated[
+        Path, typer.Option("--output", "-o", help="Evidence Bundle ZIP to write")
+    ],
+    require_seal: Annotated[
+        bool,
+        typer.Option("--require-seal", help="Refuse (exit 2) a capsule that carries no .seal"),
+    ] = False,
+    allow_unsafe_skips: Annotated[
+        bool,
+        typer.Option(
+            "--allow-unsafe-skips",
+            help="Permit export when redaction-proof.json contains unsafe_skips entries",
+        ),
+    ] = False,
+) -> None:
+    """Export some of the runs in scope as one bundle that says what it leaves out (experimental).
+
+    The bundle carries selection.json, covered by its signature: every run ID in
+    --population, split into the runs it holds and the runs it leaves out, with the counts.
+    `nova verify` then reports a PARTIAL hand-over, offline. The recipient sees the IDs of
+    the runs left out. Every capsule must be in the list.
+
+    Scope: the named capsules; writes one ZIP.
+
+    \b
+    Examples:
+      nova evidence export-selection runs/<run-id> runs/<run-id> --population runs.txt \\
+        --key signing_key.pem --output handover.zip
+    """
+    from novafabric.cli.export_evidence import _staging_folder  # noqa: PLC0415
+    from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+        CapsuleSealInvalidError,
+    )
+    from novafabric.evidence.bundle import (  # noqa: PLC0415
+        CapsuleSetBundleBuilder,
+        CapsuleValidationError,
+        PolicyAuditUnavailableError,
+        UnsafeSkipsError,
+        UnusableProofError,
+    )
+    from novafabric.policy import PolicyDeniedError  # noqa: PLC0415
+
+    if output.exists() and any(output.samefile(p) for p in (population, key)):
+        console.print("[red]Error:[/red] --output is one of the input files")
+        raise typer.Exit(code=1)
+    signer = _load_signer(key)
+    try:
+        lines = population.read_text(encoding="utf-8").splitlines()
+        with _staging_folder() as work:
+            builder = CapsuleSetBundleBuilder(
+                capsule,
+                signer,
+                output,
+                allow_unsafe_skips=allow_unsafe_skips,
+                require_seal=require_seal,
+                workspace=work,
+                population=[line.strip() for line in lines if line.strip()],
+            )
+            builder.build()
+    except CapsuleSealInvalidError as exc:
+        # As `nova export-evidence` does: exit 2, no file written.
+        raise typer.BadParameter(str(exc)) from exc
+    except (UnsafeSkipsError, UnusableProofError) as exc:
+        console.print(f"[red]Error:[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=2) from exc
+    except (
+        CapsuleEntryError,
+        CapsuleValidationError,
+        PolicyAuditUnavailableError,
+        PolicyDeniedError,
+        SelectionError,
+        OSError,
+        UnicodeDecodeError,
+    ) as exc:
+        console.print(f"[red]Error:[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
+    assert builder.selection is not None  # build() sets it whenever a population is given
+    console.print(f"evidence bundle written: {safe(output)}", soft_wrap=True)
+    console.print(safe(builder.selection.note()), soft_wrap=True)
+    if builder.selection.partial:
+        console.print("The recipient sees the IDs of the runs left out.", soft_wrap=True)
+    for note in builder.seal_notes:
+        console.print(f"[yellow]![/yellow] {safe(note)}", soft_wrap=True)
 
 
 @evidence_app.command("sample-index")
