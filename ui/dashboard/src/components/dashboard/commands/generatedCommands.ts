@@ -16462,6 +16462,26 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Fail unless --key has this id (sha256:<64 hex>), obtained from the signer separately from the envelope and the key.",
         "flag": "--expected-key-id"
+      },
+      {
+        "key": "bundle",
+        "label": "--bundle",
+        "type": "text",
+        "hint": "With an incident handover: a bundle file you received (repeatable). Fails unless these are exactly the files the signer named. (repeatable — add more in your terminal)",
+        "flag": "--bundle"
+      },
+      {
+        "key": "format",
+        "label": "--format",
+        "type": "select",
+        "hint": "text, or report: an incident handover as plain text (what is stated, by whom, what was checked, what it does not prove).",
+        "flag": "--format",
+        "defaultValue": "text",
+        "options": [
+          "",
+          "text",
+          "report"
+        ]
       }
     ],
     "docsPath": "/docs/cli-reference/",

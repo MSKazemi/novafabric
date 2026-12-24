@@ -100,8 +100,17 @@ def test_handover_binds_the_incident_to_its_bundle_and_verifies(tmp_path: Path) 
     assert predicate["does_not_prove"]
     assert _TITLE not in json.dumps(statement)
 
-    verified = runner.invoke(app, ["verify-envelope", str(out), "--key", str(pub)])
+    verify = ["verify-envelope", str(out), "--key", str(pub)]
+    verified = runner.invoke(app, verify)
     assert verified.exit_code == 0, verified.output
+
+    # The recipient's step, on the real bundle: this file and no other.
+    checked = runner.invoke(app, [*verify, "--bundle", str(bundle), "--format", "report"])
+    assert checked.exit_code == 0, checked.output
+    assert "Bundle file MATCH: evidence.zip" in checked.output
+    # One key signed both, and its id is written in two forms.
+    assert "(the key that signed this handover)" in checked.output
+    assert "not know" not in checked.output  # the report shows every field that is written
 
 
 def test_an_edited_handover_fails_verification(tmp_path: Path) -> None:
