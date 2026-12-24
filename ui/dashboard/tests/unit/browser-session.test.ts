@@ -82,6 +82,32 @@ describe('signInFromUrl', () => {
     expect(localStorage.length).toBe(0);
   });
 
+  it.each([
+    ['access_token', '/dashboard?access_token=long-lived&tab=runs#x', '?tab=runs#x'],
+    ['a name in capitals', '/dashboard?TOKEN=long-lived&tab=runs', '?tab=runs'],
+    ['the fragment', '/dashboard?tab=runs#token=long-lived&view=1', '?tab=runs#view=1'],
+  ])('removes a token written as %s from the address bar', async (_form, href, left) => {
+    window.history.replaceState({}, '', href);
+    answer(200);
+    expect(await signInFromUrl(BASE)).toEqual({ kind: 'token-link' });
+    expect(calls).toHaveLength(0);
+    expect(window.location.search + window.location.hash).toBe(left);
+  });
+
+  it('removes an empty ticket without calling it a token', async () => {
+    window.history.replaceState({}, '', '/dashboard?ticket=&tab=runs');
+    answer(200);
+    expect(await signInFromUrl(BASE)).toEqual({ kind: 'none' });
+    expect(window.location.search).toBe('?tab=runs');
+  });
+
+  it('leaves an address without a credential as it is written', async () => {
+    window.history.replaceState({}, '', '/dashboard?tab=runs&q=a%20b#trace');
+    answer(200);
+    expect(await signInFromUrl(BASE)).toEqual({ kind: 'none' });
+    expect(window.location.search + window.location.hash).toBe('?tab=runs&q=a%20b#trace');
+  });
+
   it('asks nothing when the URL carries no credential', async () => {
     window.history.replaceState({}, '', '/dashboard?tab=runs');
     answer(200);

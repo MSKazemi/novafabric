@@ -158,9 +158,10 @@ itself are `admin`.
 running server, without restarting it; it needs the server's `NOVAFABRIC_HOME` and user. It writes a
 new mark to `$NOVAFABRIC_HOME/serve-sessions-ended`, which the server reads on its next request (and
 while that file cannot be read, no session is honoured). It also revokes every token labelled
-`dashboard-link`, which exists only to back such a session. Other tokens stay valid: a script that
-holds one, a token the dashboard holds in memory, and a live event stream already open on the server token are
-not cut. Revoke an issued token to end its access.
+`dashboard-link`, which exists only to back such a session, and every token labelled `topology-viewer`,
+the short-lived ones for a viewer on another origin. Other tokens stay valid: a script that
+holds one, a token the dashboard holds in memory, and an event stream or WebSocket already open on the
+server token are not cut. Revoke an issued token to end its access.
 
 **A pasted token** is exchanged the same way (`POST /api/session` with `Authorization: Bearer`), and
 the dashboard stores only the page key; a token stored by an earlier version is removed when it
