@@ -193,6 +193,22 @@ def test_relative_delta_zero_baseline_is_inf() -> None:
 
 # ── metric name mismatch is handled gracefully ────────────────────────────────
 
+@pytest.mark.parametrize(
+    ("baseline", "candidate", "expected"),
+    [(-0.5, -0.6, -0.2), (-0.5, -0.4, 0.2), (0.0, -0.1, -math.inf), (0.5, 0.4, -0.2)],
+)
+def test_relative_delta_has_the_sign_of_the_change(
+    baseline: float, candidate: float, expected: float
+) -> None:
+    report = RegressionDetector().compare(
+        _make_result(metrics=[_make_metric(value=baseline)]),
+        _make_result(metrics=[_make_metric(value=candidate)]),
+    )
+    (mc,) = report.metrics
+    assert mc.relative_delta == pytest.approx(expected)
+    assert mc.significant is (expected < 0)  # the verdict and the number agree
+
+
 def test_compare_metric_name_mismatch_skips_unmatched() -> None:
     baseline = _make_result(metrics=[_make_metric("accuracy", 0.90)])
     candidate = _make_result(metrics=[_make_metric("f1_score", 0.88)])

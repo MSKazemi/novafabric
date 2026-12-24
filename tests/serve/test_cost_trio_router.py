@@ -143,11 +143,11 @@ class TestUsageBreakdown:
         assert body["counted_tokens"] == 100
         assert abs(sum(body["composition"].values()) - 1.0) < 1e-9
 
-    def test_empty_totals_safe(self, client: TestClient) -> None:
+    def test_empty_totals_are_unknown(self, client: TestClient) -> None:
         res = client.post(
             "/api/cost/usage-breakdown",
             headers=AUTH_HEADERS,
             json={"usage_totals": {}},
         )
         assert res.status_code == 200
-        assert res.json()["counted_tokens"] == 0
+        assert res.json()["counted_tokens"] is None

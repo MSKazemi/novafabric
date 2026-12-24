@@ -2758,6 +2758,8 @@ nova trend --metric cost --view prod-summarizer
   `skipped_count` with a warning — the report is never aborted by one bad
   capsule. An empty directory, or a window no capsule falls in, succeeds with
   an empty series.
+- A capsule where only some calls have a recorded cost is counted, and a warning says how many
+  calls have none: its cost is then a lower bound.
 
 Exit codes: usage errors (unknown metric/group-by, `--stat` on a non-latency
 metric, unparsable or pathological window) exit 2; runtime errors (missing
@@ -9090,6 +9092,10 @@ second import would replace the first one's record. Import each log into its own
 `completed_samples` of the imported log, so samples that errored before they were scored still
 count in the total. Those samples are not written to `samples`, which lists scored ones only.
 
+**Sample ids** (works today): the JSON export gives each sample the `id` and `epoch` of the
+imported log. The import record keeps them (`samples`), with any secret in an id masked. Samples
+it does not name, such as those of a capsule imported by an earlier version, are numbered from 1.
+
 **Input bounds** (works today): the log must be a regular file of at most 256 MiB, nested no more
 than 512 levels; otherwise the command exits 2 and writes nothing.
 
@@ -13820,6 +13826,11 @@ sum. The same applies to `POST /api/cost/usage-breakdown`.
 of the prompt for OpenAI-style counts. For Anthropic-style counts it is not, and
 it can exceed 1.0.
 
+**No usage reported is unknown, not zero.** When the document reports no category (a manifest
+with no `usage_totals`, or one with only `total_tokens`), the text output says `unknown`. With
+`--json` and over the API, `counted_tokens`, `has_reasoning_tokens`, `is_multimodal` and
+`extra_total` are `null`.
+
 Exit codes: `0` rendered; `2` the input is missing or malformed.
 
 ### nova pricing list|show|add (experimental, ADR-0133)
@@ -13874,7 +13885,8 @@ Prices are keyed by the ADR-0132 usage types (`--input`, `--output`,
 (default USD, never converted), and an optional `--effective-from` date —
 the resolver picks the entry in force at the capsule's capture time.
 A `per_image` price is stored and shown but not used to price a call: a capsule records image
-**tokens**, not a number of images. `--image` always writes `per_image`; to price image tokens,
+**tokens**, not a number of images. `--image` always writes `per_image`, and the command says on stderr that the
+price is not used; to price image tokens,
 set the `image` price's `unit` to `per_1k` or `per_1m` in the catalog file. Otherwise
 `nova cost estimate` lists image tokens that no rate covers as `not charged`.
 `nova pricing add` writes the project catalog (`./.novafabric/pricing.yaml`) unless `--user`

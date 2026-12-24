@@ -44,7 +44,8 @@ def cost_usage_breakdown_cmd(
 
     Shares are of the sum of the reported categories. Categories can overlap
     (OpenAI counts cached and reasoning tokens inside input and output), so the
-    sum is not a distinct or billable token count.
+    sum is not a distinct or billable token count. A document that reports no
+    category gives unknown (null with --json), not zero.
 
     \b
     Examples:
@@ -75,6 +76,13 @@ def cost_usage_breakdown_cmd(
 
     if json_out:
         print(json.dumps(breakdown.model_dump(mode="json"), indent=2))
+        raise typer.Exit(0)
+
+    if breakdown.counted_tokens is None:
+        console.print(
+            "Token usage breakdown: unknown. The document reports no token usage category, "
+            "which does not mean that no tokens were used."
+        )
         raise typer.Exit(0)
 
     console.print(

@@ -89,6 +89,18 @@ def _two_sample_z_stat(
     return (mean2 - mean1) / se
 
 
+def _relative_change(baseline: float, candidate: float) -> float:
+    """The change relative to the size of ``baseline``; positive = the candidate is better.
+
+    Divides by ``abs(baseline)``, so the sign is that of the change for a
+    negative baseline too. Infinite, with that sign, when the baseline is 0.
+    """
+    change = candidate - baseline
+    if baseline == 0.0:
+        return math.copysign(math.inf, change) if change else 0.0
+    return change / abs(baseline)
+
+
 def _conflicting_names(result: EvalResult) -> set[str]:
     """Metric names ``result`` lists more than once with different values."""
     first: dict[str, float] = {}
@@ -134,10 +146,7 @@ class RegressionDetector:
             cm = candidate_by_name[name]
 
             delta = cm.value - bm.value
-            if bm.value == 0.0:
-                relative_delta = math.inf if delta != 0.0 else 0.0
-            else:
-                relative_delta = delta / bm.value
+            relative_delta = _relative_change(bm.value, cm.value)
 
             p_value, stat_ctx, significant, improved = self._assess_significance(
                 bm.value, cm.value, baseline.statistical_context, candidate.statistical_context
@@ -266,10 +275,5 @@ class RegressionDetector:
                 improved = (1.0 - p_value) < self.alpha  # the upper tail
                 return p_value, candidate_ctx, regressed, improved
 
-        # Relative-change fallback, signed: positive = the candidate is better.
-        change = candidate_value - baseline_value
-        if baseline_value == 0.0:
-            relative_change = math.copysign(math.inf, change) if change else 0.0
-        else:
-            relative_change = change / abs(baseline_value)
+        relative_change = _relative_change(baseline_value, candidate_value)
         return None, None, relative_change < -self.alpha, relative_change > self.alpha

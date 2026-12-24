@@ -51,6 +51,7 @@ remain planned.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -61,7 +62,11 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from novafabric._json_depth import NestingTooDeepError, check_nesting
-from novafabric.capture.secrets import redact_json_strings, redact_secrets_in_text
+from novafabric.capture.secrets import (
+    redact_identifiers,
+    redact_json_strings,
+    redact_secrets_in_text,
+)
 from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.eval.score_store import capsule_scores as scores_of_capsule
 from novafabric.eval.scores import (
@@ -159,12 +164,27 @@ class InspectImportResult(BaseModel):
     unmapped: dict[str, Any] = Field(default_factory=dict)
     #: Content-bearing fields enumerated by name but not copied (ADR-0021 §4).
     omitted: list[str] = Field(default_factory=list)
+    #: ``{subject, id, epoch}`` of each sample: a score holds only the digest of them.
+    samples: list[dict[str, Any]] = Field(default_factory=list)
 
 
 def _digest(obj: Any) -> str:
     """``sha256:<hex>`` over the canonical JSON of *obj* (content-addressed)."""
     canonical = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _sample_identity(subject: str, sample: dict[str, Any]) -> dict[str, Any] | None:
+    """The import-record entry that gives *subject* its id and epoch back on export."""
+    sample_id, epoch = sample.get("id"), sample.get("epoch", 1)
+    if any(isinstance(v, bool) for v in (sample_id, epoch)) or not isinstance(epoch, int):
+        return None
+    if not isinstance(sample_id, (int, str)):
+        return None
+    masked = redact_identifiers(str(sample_id))
+    if masked != str(sample_id):
+        sample_id = f"{masked}~{subject[7:15]}"  # two masked ids stay distinct
+    return {"subject": subject, "id": sample_id, "epoch": epoch}
 
 
 def _scorer_card_digest(scorer: str) -> str:
@@ -322,6 +342,7 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
     unmapped: dict[str, Any] = {}
     omitted: list[str] = []
     scores: list[Score] = []
+    identities: list[dict[str, Any]] = []
     names: dict[str, str] = {}
 
     def score_name(value: Any) -> str:
@@ -356,6 +377,9 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
         sample_id = sample.get("id", idx)
         epoch = sample.get("epoch", 1)
         subject = _digest({"task": provenance.task, "sample_id": sample_id, "epoch": epoch})
+        identity = _sample_identity(subject, sample)
+        if identity is not None:
+            identities.append(identity)
         sample_scores = sample.get("scores")
         if sample_scores is not None and not isinstance(sample_scores, dict):
             # Not the shape Inspect writes; it may hold anything, so name it only.
@@ -466,6 +490,7 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
         scores=scores,
         unmapped=_json_safe(redact_json_strings(unmapped)),
         omitted=redact_json_strings(omitted),
+        samples=identities,
     )
 
 
@@ -479,6 +504,22 @@ def _read_import_record(capsule_dir: Path) -> dict[str, Any]:
     except (json.JSONDecodeError, UnicodeDecodeError):
         return {}
     return loaded if isinstance(loaded, dict) else {}
+
+
+def _source_identities(kept: object) -> dict[str, tuple[int | str, int]]:
+    """``subject -> (id, epoch)`` from the import record; malformed entries are ignored."""
+    found: dict[str, tuple[int | str, int]] = {}
+    for entry in kept if isinstance(kept, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        subject, sample_id, epoch = (entry.get(k) for k in ("subject", "id", "epoch"))
+        if (
+            isinstance(subject, str)
+            and isinstance(sample_id, (int, str))
+            and isinstance(epoch, int)
+        ):
+            found[subject] = (sample_id, epoch)
+    return found
 
 
 def _source_total(kept: object, key: str) -> int | None:
@@ -496,7 +537,8 @@ def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
     A capsule without a score log exports a valid, honest, empty log (additive-
     first). When the capsule was itself imported from Inspect, the preserved
     ``org.inspect`` header (task/model/run id) is restored so the Inspect-native
-    header portion round-trips. So are its sample totals: a sample that errored
+    header portion round-trips. So are the ids and epochs of its samples; a sample the
+    record does not name is numbered. So are its sample totals: a sample that errored
     before it was scored has no score here, and counting only scored samples would
     make an incomplete run read as a complete one.
     """
@@ -521,8 +563,12 @@ def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
         if s.subject not in subjects:
             subjects.append(s.subject)
 
+    identities = _source_identities(record.get("samples"))
+    taken = {str(sample_id) for sample_id, _ in identities.values()}
+    numbers = (n for n in itertools.count(1) if str(n) not in taken)
+
     samples: list[dict[str, Any]] = []
-    for i, subject in enumerate(subjects, start=1):
+    for subject in subjects:
         sample_scores: dict[str, Any] = {}
         for s in span_scores:
             if s.subject != subject:
@@ -538,7 +584,8 @@ def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
                     "dev.novafabric.eval_card_digest": s.eval_card_digest,
                 },
             }
-        samples.append({"id": i, "epoch": 1, "scores": sample_scores})
+        sample_id, epoch = identities.get(subject) or (next(numbers), 1)
+        samples.append({"id": sample_id, "epoch": epoch, "scores": sample_scores})
 
     # Aggregate metrics: booleans → accuracy (pass rate), numerics → mean.
     results_scores: list[dict[str, Any]] = []

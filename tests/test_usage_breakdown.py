@@ -59,13 +59,21 @@ def test_extra_keys_in_composition_and_total() -> None:
     assert b.composition["extra.video_input_tokens"] == pytest.approx(0.1)
 
 
-def test_empty_usage_is_safe_zero() -> None:
-    b = compute_usage_breakdown({})
-    assert b.counted_tokens == 0
+@pytest.mark.parametrize("totals", [{}, {"extra": {}}, {"total_tokens": 100}])
+def test_no_reported_category_is_unknown_not_zero(totals: dict[str, object]) -> None:
+    b = compute_usage_breakdown(totals)
+    assert b.counted_tokens is None
     assert b.composition == {}
     assert b.cached_read_ratio is None
+    assert b.has_reasoning_tokens is None
+    assert b.is_multimodal is None
+    assert b.extra_total is None
+
+
+def test_a_reported_zero_stays_zero() -> None:
+    b = compute_usage_breakdown({"input_tokens": 0})
+    assert b.counted_tokens == 0
     assert b.has_reasoning_tokens is False
-    assert b.is_multimodal is False
     assert b.extra_total == 0
 
 
