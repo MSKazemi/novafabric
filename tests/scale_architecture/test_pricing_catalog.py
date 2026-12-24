@@ -726,6 +726,17 @@ class TestPerImagePriceAndImageTokens:
         )
         assert cost is None
 
+    def test_input_and_output_without_a_rate_do_not_make_the_call_free(
+        self, tmp_path: Path
+    ) -> None:
+        cost, gaps = self._cost(
+            tmp_path,
+            {"image": {"amount": 0.04, "unit": "per_image"}},
+            {"input_tokens": 1000, "output_tokens": 500, "image_input_tokens": 765},
+        )
+        assert cost is None  # was 0.0, "estimated"
+        assert gaps == (["image_input_tokens", "input_tokens", "output_tokens"], [])
+
     def test_a_per_token_image_price_still_applies(self, tmp_path: Path) -> None:
         cost, _ = self._cost(
             tmp_path,
