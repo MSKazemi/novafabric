@@ -144,7 +144,7 @@ class SweepExecutor:
         audit_log: AuditLog | None,
         dek_store: DEKStore | None = None,
         receipt_dir: Path | None = None,
-        retention_months: int = 6,
+        retention_months: int | None = None,
         hold_check: HoldCheck | None = None,
         hold_roots: Iterable[Path] = (),
         pepper: bytes | None = None,
@@ -155,6 +155,7 @@ class SweepExecutor:
         self._audit_log = audit_log
         self._dek_store = dek_store
         self._receipt_dir = receipt_dir
+        #: ``None``: the window of ``NOVA_AI_ACT_RETENTION_MONTHS``, read at the shred.
         self._retention_months = retention_months
         #: Never a fixed list: storage lost during the sweep must refuse the rest.
         self._hold_roots = (
