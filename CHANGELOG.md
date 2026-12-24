@@ -13,6 +13,8 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [0.123.0] - 2026-12-25
 
+**Not tagged or published.** These changes ship in v0.124.0.
+
 A security and correctness minor release with behaviour changes; **read the upgrade notes.** Server replay of a
 mocked run is now sandboxed and passes no server environment, `nova verify` fails a capture that stopped part way,
 a killed capture stays private until `nova doctor --recover` redacts it, and capture below `forensic`, replay
