@@ -320,7 +320,8 @@ config loads.
 The Go KMS keystore behind `keystore_endpoint` (`novaseal.NewKeystore` in
 `collector/pkg/novaseal`, used by no binary yet) refuses a negative `CacheTTL` or
 `RotationInterval` when it is constructed, before contacting the KMS; zero means the default
-(5 minutes, 1 hour).
+(5 minutes, 1 hour). It also refuses an endpoint, or a redirect, that is not `https://`, because
+the KMS answers with the private key; `http://` is accepted only on a loopback address.
 
 The processor drops log records whose JSON body carries an `envelope_version` other than
 `"1"`, then writes the signature into the resource attributes `nova.batch.signature`
