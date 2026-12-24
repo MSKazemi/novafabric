@@ -562,10 +562,24 @@ def resolve_asset_ref_read_only(
         UnresolvableRefError: *ref* does not resolve.
         OSError, sqlite3.Error: the registry cannot be read this way.
     """
+    resolution, status, _ = resolve_asset_text_read_only(ref, db_path=db_path)
+    return resolution, status
+
+
+def resolve_asset_text_read_only(
+    ref: str,
+    *,
+    db_path: Path,
+) -> tuple[dict[str, Any], str, str | None]:
+    """:func:`resolve_asset_ref_read_only` plus the version's text template.
+
+    The third item is ``None`` for a version without one (not a text-form
+    prompt). It is the content the resolved hash was recomputed from.
+    """
     asset_type, asset_name, _ = parse_asset_ref(ref)
     reader = NoWriteReader(db_path)
 
-    def query(conn: sqlite3.Connection) -> tuple[dict[str, Any], str]:
+    def query(conn: sqlite3.Connection) -> tuple[dict[str, Any], str, str | None]:
         conn.row_factory = sqlite3.Row
         resolution = _resolve(conn, ref)
         row = _asset_version_row(
@@ -573,7 +587,9 @@ def resolve_asset_ref_read_only(
         )
         if row is None:
             raise UnresolvableRefError(f"Reference {ref!r} names a missing version.")
-        return resolution, str(row["status"])
+        template = json.loads(row["spec_json"]).get("template")
+        text = template if isinstance(template, str) else None
+        return resolution, str(row["status"]), text
 
     try:
         return reader.read(query)
