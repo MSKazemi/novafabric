@@ -190,6 +190,12 @@ It records the tenant in `revoked-tenants.txt` in the KEK directory, then delete
 `acme.kek`. Later writes for the tenant fail closed, and so do reads of objects
 wrapped under its KEK. Destroy any other copies of the key file too.
 
+While a legal hold is active in any registry, or one cannot be read, a tenant that has a
+key file is not revoked: the call raises `TenantKeyHeldError` and changes nothing. Each
+revocation appends one `tenant_key.revoke` entry to the hash-chained audit log before the
+key is deleted; when the log cannot take it, the key stays. Pass `actor="<name>"` to say who
+revoked it.
+
 > **Deleting `<tenant>.kek` by hand is not revocation.** A process that never
 > loaded that key treats the tenant as one without a KEK: its new capsules are
 > wrapped under the **default** KEK, with no warning or log line, and anyone

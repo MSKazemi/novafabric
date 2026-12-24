@@ -162,6 +162,8 @@ OCSF_CLASS_MAP: Final[dict[str, tuple[int, str, int]]] = {
     # through the product's API surface — DEK destruction, so Delete; failed
     # and deferred outcomes ride the same event with state in details).
     "erasure.request": (_API_ACTIVITY, "API Activity", 4),  # Delete
+    # ADR-0243: a tenant was revoked and its key-encryption key deleted.
+    "tenant_key.revoke": (_API_ACTIVITY, "API Activity", 4),  # Delete
     # ADR-0205: webhook subscription registry lifecycle + delivery trail
     # (all through the product's /v0/webhooks API surface — API Activity).
     "webhook.create": (_API_ACTIVITY, "API Activity", 1),  # Create
