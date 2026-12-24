@@ -11,7 +11,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
+from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.runners import _poll
 from novafabric.runners._lsf import LSFRunner
 from novafabric.runners._pbs import PBSRunner
@@ -92,15 +94,49 @@ def test_a_finished_pbs_job_the_server_forgot_keeps_its_exit_code(
     assert not list(spec.capsule_dir.glob(".nova-exit*"))
 
 
-def test_a_forgotten_pbs_job_that_recorded_no_exit_status_is_not_a_success(
-    stub, tmp_path: Path
+def test_a_forgotten_pbs_job_that_recorded_no_exit_status_is_unknown(
+    stub, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     _forgetful_pbs(stub)
     # The job's shell is killed with the workload, as at a walltime limit.
-    result = PBSRunner().run(_spec(tmp_path, ["sh", "-c", "kill -9 $PPID"]))
+    with caplog.at_level("WARNING"):
+        result = PBSRunner().run(_spec(tmp_path, ["sh", "-c", "kill -9 $PPID"]))
+
+    assert (result.exit_code, result.runner_status) == (1, "unknown")
+    assert "its outcome is unknown" in (result.runner_error or "")
+    assert "its outcome is unknown" in caplog.text
+
+
+def test_a_successful_pbs_job_whose_exit_status_is_not_visible_is_not_killed(
+    stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _forgetful_pbs(stub)
+    # The job wrote 0, but the submit host does not see the file while it waits.
+    stub("qsub", QSUB.replace(
+        "echo 77.head", f'mv {tmp_path}/caps/*/.nova-exit.* {tmp_path}/hidden; echo 77.head'
+    ))
+    monkeypatch.chdir(tmp_path)
+
+    result = CaptureOrchestrator(base_dir=tmp_path / "caps", runner=PBSRunner()).run(
+        command=["true"], runner_options={"poll_interval_s": 0.01}
+    )
+
+    assert (tmp_path / "hidden").read_text() == "0\n"
+    assert result.runner_status == "unknown"
+    manifest = yaml.safe_load((result.capsule_dir / "capsule.yaml").read_text())
+    assert manifest["status"] == "aborted"
+    assert manifest["error"]["type"] == "OutcomeUnknown"
+
+
+def test_a_pbs_job_listed_as_finished_without_an_exit_status_is_still_killed(
+    stub, tmp_path: Path
+) -> None:
+    stub("qsub", QSUB)
+    stub("qstat", "#!/bin/sh\necho '    job_state = F'\n")
+
+    result = PBSRunner().run(_spec(tmp_path, ["true"]))
 
     assert (result.exit_code, result.runner_status) == (1, "killed")
-    assert "without an exit status" in (result.runner_error or "")
 
 
 def test_an_unreachable_pbs_server_does_not_end_the_wait(stub, tmp_path: Path) -> None:
@@ -138,6 +174,7 @@ def test_the_lsf_job_report_does_not_put_secrets_in_the_capsule(stub, tmp_path: 
         assert b"export SETTING=***" in text
         assert b"s3cr3t" not in text
         assert password.encode() not in text
+    assert "job_report_unmasked" not in result.runner_metadata
 
 
 def test_masking_the_lsf_report_does_not_follow_a_link(stub, tmp_path: Path) -> None:
@@ -148,9 +185,43 @@ def test_masking_the_lsf_report_does_not_follow_a_link(stub, tmp_path: Path) -> 
     target.write_bytes(text)
     (tmp_path / "log").symlink_to(target)
 
-    _mask_job_report(tmp_path / "log", [(b"export K=value", b"export K=*****")], 0.01)
+    metadata: dict[str, object] = {}
+    _mask_job_report(tmp_path / "log", [(b"export K=value", b"export K=*****")], 0.01, metadata)
 
     assert target.read_bytes() == text
+    assert metadata == {"job_report_unmasked": True}
+
+
+@pytest.mark.parametrize("case", ["late report", "cut report", "read-only log"])
+def test_an_lsf_report_that_was_not_masked_is_said(
+    stub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    case: str,
+) -> None:
+    bsub = BSUB
+    if case == "late report":
+        bsub = bsub.replace("printf ", "false && printf ").replace("echo 'The output", "# '")
+    elif case == "cut report":
+        bsub = bsub.replace("echo 'The output", "# '")
+    else:
+        real = os.open
+
+        def refuse(path, flags, *args, **kwargs):
+            if str(path).endswith("stdout.42.log") and flags & os.O_RDWR:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", refuse)
+    stub("bsub", bsub)
+    stub("bjobs", "#!/bin/sh\necho '42 me DONE normal h n x Dec 24 10:00'\n")
+    value = "it's-" + "s3cr3t"
+
+    with caplog.at_level("WARNING"):
+        result = LSFRunner().run(_spec(tmp_path, ["true"], extra_env={"SETTING": value}))
+
+    assert result.runner_metadata["job_report_unmasked"] is True
+    assert "stdout.42.log was not masked" in caplog.text
+    assert "s3cr3t" not in caplog.text
+    assert b"s3cr3t" not in result.stdout
 
 
 def test_no_batch_job_may_be_requeued_into_the_same_capsule(

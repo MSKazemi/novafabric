@@ -683,8 +683,8 @@ def cost_for_model_call_record(
       the source layer and catalog digest for auditability.
     - A ``per_image`` price is not applied: the record holds image tokens, not a
       number of images.
-    - No or incomplete usage evidence (:func:`usage_incomplete`) or no catalog
-      entry -> ``None`` (unpriced), exactly today's behavior for unmatched models.
+    - No or incomplete usage evidence (:func:`usage_incomplete`), no catalog
+      entry, or no rate in it for any reported usage type -> ``None`` (unpriced).
 
     Pure function: the record is never mutated.
     """
@@ -732,8 +732,8 @@ def cost_for_model_call_record(
         if getattr(resolved.entry.pricing, usage_type) is None
         or _prices_tokens(resolved.entry, usage_type)
     }
-    if not counts:
-        return None
+    if not any(_prices_tokens(resolved.entry, usage_type) for usage_type in counts):
+        return None  # nothing reported has a rate: unpriced, not free
     return {
         "currency": resolved.entry.currency,
         "amount": price_usage(resolved.entry, counts),

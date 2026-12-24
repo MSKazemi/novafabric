@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
+import sys
 import tarfile
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import pytest
 
 from novafabric.audit import AuditEventType, AuditLog
 from novafabric.backup import create_backup, restore_backup
+from novafabric.backup.create import BackupCreateError
 from novafabric.pii.erasure_queue import ErasureQueue
 from novafabric.registry.store import get_connection, init_schema
 
@@ -137,6 +139,38 @@ def test_tokens_and_legacy_holds_stay_out_and_the_set_says_so(
     with tarfile.open(result.archive_path) as tar:
         names = tar.getnames()
     assert not [n for n in names if "token" in n or "holds" in n]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows does not remove a working directory"
+)
+def test_a_set_is_refused_when_the_legacy_holds_cannot_be_located(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+
+    with pytest.raises(BackupCreateError, match="working directory is gone"):
+        create_backup(tmp_path / "set.tar.gz", home=home)
+
+    assert not (tmp_path / "set.tar.gz").exists()
+
+
+def test_a_hold_location_behind_a_broken_link_is_not_absent(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    link = tmp_path / "cwd" / ".novafabric" / "registries"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(tmp_path / "unmounted")
+    monkeypatch.chdir(tmp_path / "cwd")
+
+    result = create_backup(tmp_path / "set.tar.gz", home=home)
+
+    [row] = [c for c in result.manifest.coverage if c.component == "legacy-holds"]
+    assert row.status == "skipped"
+    assert str(link) in (row.detail or "")
 
 
 def test_no_legacy_hold_ledgers_reads_as_absent(

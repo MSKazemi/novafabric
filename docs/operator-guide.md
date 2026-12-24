@@ -803,7 +803,10 @@ script to `bsub` on stdin and never writes it to disk, because it carries the
 `extra_env` values (as for `slurm`, above). LSF itself quotes the script in the job report it
 adds to `stdout.<jobid>.log`; the runner masks the `extra_env` values and secret arguments
 there once the job ends, so until then they are readable in that file by anyone who can read
-`output_dir`. With `lsf`, a `PYTHONPATH` in `extra_env`
+`output_dir`. It waits only a few seconds for the report. If the complete report is not in the
+log by then, or the log cannot be rewritten, the values can stay readable in that file (and in
+the capsule, where the log is by default): a warning names the file, and `runner_metadata` in the
+Python API has `job_report_unmasked: true`. Check the file before you share it. With `lsf`, a `PYTHONPATH` in `extra_env`
 is kept behind the hook loader, and the runner's `NOVAFABRIC_CAPSULE_DIR` and
 `NOVAFABRIC_SPAN_ID` take precedence over `extra_env`. `pbs` treats `extra_env` the same
 way and pipes its script to `qsub` on stdin (works today, unit-tested only). It also keeps

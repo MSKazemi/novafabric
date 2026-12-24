@@ -122,7 +122,7 @@ def _pointer_line(record: dict[str, Any]) -> str:
     if record.get("registered") is False:
         suffix += "  (unregistered: does not resolve)"
     if archived := _archived_suffix(record.get("target_status")):
-        suffix += f" {archived}"
+        suffix += f" {escape(archived)}"
     return (
         f"{escape(str(record['label']))} → {escape(str(record['target_version']))}  "
         f"({escape(_short_hash(record['content_hash']))}){suffix}"
@@ -197,14 +197,14 @@ def label_set_cmd(
         console.print(
             f"[yellow]=[/yellow] '{escape(label)}' already points at "
             f"{escape(str(record['target_version']))}"
-            f"{archived} — no move recorded."
+            f"{escape(archived)} — no move recorded."
         )
         return
     previous = record["previous_version"] or "(unset)"
     console.print(
         f"[green]✓[/green] moved {escape(label)}: {escape(str(previous))} → "
         f"{escape(str(record['target_version']))}"
-        f"{archived}  "
+        f"{escape(archived)}  "
         f"(moved_by={escape(str(record['moved_by']))}, at {record['moved_at']})"
     )
 
@@ -578,7 +578,7 @@ def label_propose_move_cmd(
     console.print(
         f"[green]✓[/green] proposed move {record['move_id']}: "
         f"{escape(label)} {escape(str(previous))} → "
-        f"{escape(str(record['proposed_version']))}{archived} "
+        f"{escape(str(record['proposed_version']))}{escape(archived)} "
         f"(proposed_by={escape(str(record['proposed_by']))})\n"
         f"  Awaiting approval — run [bold]nova label approve-move {escape(asset)} "
         f"{escape(label)} {record['move_id']}[/bold] as a different identity."
@@ -683,7 +683,7 @@ def label_approve_move_cmd(
         console.print(
             f"[green]✓[/green] applied move {escape(move_id)}: "
             f"{escape(label)} {escape(str(previous))} → "
-            f"{escape(str(record['proposed_version']))}{archived} "
+            f"{escape(str(record['proposed_version']))}{escape(archived)} "
             f"(approvals: {len(record['approvals'])})"
         )
     elif record["state"] == "rejected":
