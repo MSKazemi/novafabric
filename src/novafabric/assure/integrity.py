@@ -75,6 +75,7 @@ def _check(capsule_dir: Path) -> IntegrityResult:
         unread = capsule_digest_binding(capsule_dir)
         if unread is None:
             from novafabric.trust.novaseal.removed_seal import (  # noqa: PLC0415
+                CONFIG_NOT_USABLE,
                 ConfiguredLog,
                 removed_seal_finding_here,
                 removed_seal_not_checked,
@@ -87,6 +88,10 @@ def _check(capsule_dir: Path) -> IntegrityResult:
             )
             if removed is None:
                 not_checked = removed_seal_not_checked(capsule_dir, log)
+                if not_checked == CONFIG_NOT_USABLE:
+                    # Somebody configured sealing here, and nobody knows which log to ask. A
+                    # gate that reads the exit code must not take that for "never sealed".
+                    return _failed("unverifiable", [not_checked])
                 return IntegrityResult("unsealed", [not_checked] if not_checked else [])
             # Not through _failed: it clips a line, and the finding ends in its verdict.
             return IntegrityResult("seal_invalid", [visible(removed)])

@@ -159,7 +159,7 @@ def test_a_named_file_that_is_missing_is_not_no_config(
         with pytest.raises(SealConfigUnusableError, match="missing file: .*nowhere.yaml"):
             read()
     found = check_integrity(host.stripped)
-    assert (found.state, found.reasons) == ("unsealed", [CONFIG_NOT_USABLE])
+    assert (found.state, found.reasons) == ("unverifiable", [CONFIG_NOT_USABLE])
     # A log named by the environment needs no config, and an empty variable names no file.
     monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(host.log))
     assert resolve_merkle_db_uri() == str(host.log)
@@ -215,7 +215,7 @@ def test_assure_says_it_could_not_check(host: Host) -> None:
     assert check_integrity(host.stripped).state == "seal_invalid"
     host.config.write_text(BAD["yaml-error"])
     found = check_integrity(host.stripped)
-    assert (found.state, found.reasons) == ("unsealed", [CONFIG_NOT_USABLE])
+    assert (found.state, found.reasons) == ("unverifiable", [CONFIG_NOT_USABLE])
     assert check_integrity(host.signed).state == "unverifiable"
 
 
@@ -380,7 +380,7 @@ def test_verify_and_assure_say_not_checked_with_a_misspelt_merkle_db(host: Host)
         text = _nova("verify", str(capsule)).output
         assert "Not checked" in text and "was not sealed" not in text
         found = check_integrity(capsule)
-        assert (found.state, found.reasons) == ("unsealed", [CONFIG_NOT_USABLE])
+        assert (found.state, found.reasons) == ("unverifiable", [CONFIG_NOT_USABLE])
         assert removed_seal_not_checked(capsule, ConfiguredLog()) == CONFIG_NOT_USABLE
 
 
@@ -406,3 +406,32 @@ def test_a_removed_seal_found_in_the_default_log_stays_a_finding(host: Host) -> 
     _misspell(host)
     assert _refusal(host.stripped) == "seal_removed"
     assert check_integrity(host.stripped).state == "seal_invalid"
+
+
+@pytest.mark.parametrize("log", ["default", "configured"])
+def test_assure_fails_a_removed_seal_it_cannot_look_for(
+    unusable_host: Host, log: str
+) -> None:
+    """A CI gate reads the exit code. Before the lookup refused such a config it read the
+    default log, and failed the capsule when that was the log it was sealed into."""
+    if log == "default":
+        shutil.copy(unusable_host.log, unusable_host.default_log)
+    done = _nova("assure", str(unusable_host.stripped), "--format", "json")
+    report = json.loads(done.stdout)
+    assert done.exit_code == 1
+    assert (report["integrity"], report["overall_status"]) == ("unverifiable", "FAIL")
+    assert report["integrity_detail"] == [CONFIG_NOT_USABLE]
+    text = _nova("assure", str(unusable_host.stripped))
+    assert text.exit_code == 1
+    assert "FAIL" in text.output and "a seal is present" not in text.output
+
+
+def test_assure_fails_a_removed_seal_with_a_misspelt_merkle_db(host: Host) -> None:
+    _misspell(host)
+    assert _nova("assure", str(host.stripped)).exit_code == 1
+
+
+def test_assure_does_not_fail_an_unsealed_capsule_without_a_seal_config(host: Host) -> None:
+    host.config.unlink()
+    done = _nova("assure", str(host.stripped), "--format", "json")
+    assert (done.exit_code, json.loads(done.stdout)["integrity"]) == (0, "unsealed")

@@ -21,11 +21,12 @@ looks up the log does not stop: it ignores the key, prints a warning on stderr t
 goes on (works today). `nova doctor --troubleshoot` names the key too.
 
 A misspelt `merkle_db` means that the default log is looked up, not the one you seal into. So with an
-unknown key and no `merkle_db`, `nova verify` and `nova assure` do not say that a capsule was never
-sealed, but that a removed seal was not checked. Exports refuse **every capsule without a seal** on
-a host whose `novaseal.yaml` does not load, for an unknown key or another reason such as a missing key
-file. This includes capsules that were never sealed: nothing tells them from one whose seal was
-removed.
+unknown key and no `merkle_db`, `nova verify` does not say that a capsule was never sealed, but that
+a removed seal was not checked, and `nova assure` fails it (exit `1`, `unverifiable`).
+
+Exports refuse **every capsule without a seal** on a host whose `novaseal.yaml` does not load, for an
+unknown key or another reason such as a missing key file. Both this and the failure of `nova assure`
+include capsules that were never sealed: nothing tells them from one whose seal was removed.
 
 ## Table of contents
 
@@ -375,7 +376,8 @@ only a missing file at the default place means "no config".
 - `nova seal init` exits `1` and changes nothing, with `--force` too: a rotation would move the log
   to the default place. Fix the file, or move it away first;
 - exports refuse with reason `seal_config_unusable`, also a capsule that was never sealed;
-- `nova verify`, `nova assure` and the verify routes say what was not checked;
+- `nova verify` and the verify routes say what was not checked;
+- `nova assure` exits `1` (`unverifiable`), also for a capsule that was never sealed;
 - a capture goes on. The capsule is not sealed, and `metadata.finalization_error` says why;
 - `nova backup create` writes an unsigned set and gives the reason.
 

@@ -295,7 +295,8 @@ unknown (`novaseal.yaml` is there and cannot be used, `NOVAFABRIC_SEAL_CONFIG` n
 or the file has an unknown key and no `merkle_db`, which may be misspelt), when the log holds an entry
 that cannot be read and none for this run (the damaged entry may be this run's), and when
 `capsule.yaml` is missing or has no `run_id` while the log names any run. It is not a finding: the verdict and the
-exit code stay those of a capsule without a seal. Where the log's place is known and no file is there, nothing is said. The
+exit code stay those of a capsule without a seal. One exception: `nova assure` fails (exit `1`,
+`unverifiable`) when the log's place is unknown. Where the log's place is known and no file is there, nothing is said. The
 [MCP evidence server](../integrations/mcp-evidence-server.md#the-digest-to-quote) answers with the
 status `removal_not_checked` in the same cases. An export refuses every capsule without a seal
 when the NovaSeal config does not load, for these or any other reason (`seal_config_unusable`). In the other cases exports do not say it, and regulatory reports and the
