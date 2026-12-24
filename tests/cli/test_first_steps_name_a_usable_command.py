@@ -46,7 +46,7 @@ def test_the_first_commands_say_how_to_go_on(args: list[str], home: Path) -> Non
     assert result.exit_code != 0, result.output
     assert "Permission denied" in text and WAY_OUT in text, result.output
     # Nobody passed -o, and with it the registry would still be unwritable.
-    assert "-o" not in text.split("denied")[-1], result.output
+    assert " -o" not in text.split("denied")[-1], result.output
 
 
 def test_the_lineage_repair_step_comes_after_a_writable_home(

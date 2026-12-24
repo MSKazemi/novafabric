@@ -61,7 +61,10 @@ PACK_NAME = "gitleaks-core-v0"
 # 0.12.3: no new rule; `url-credential` reads more password, token and key names
 #        (`passwd`, `password_confirmation`, `session_token`, `secret_key`, ...) and
 #        `x-goog-credential`.
-PACK_VERSION = "0.12.3"
+# 0.12.4: no new rule; `aws-secret-access-key` reads any mix of the characters that can
+#        stand between the key name and the value (`${NAME:-value}`, `name,value`), and a
+#        line break or tab between them in a JSON line.
+PACK_VERSION = "0.12.4"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -115,18 +118,20 @@ _AWS_NAME = r"(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?secret[_-]?key)
 # A look-ahead first, as in :func:`_guarded`: every name starts with one of the two.
 _AWS_SECRET = (
     r"(?=(?i:[as]))" + _AWS_NAME
-    # `name=value`, `name value`, and the two serialized argv forms:
-    # `"name", "value"` (JSON) and `- name` / `- value` (YAML).
-    + rf"(?:[\s\\\"']{{0,{_GAP_MAX}}}+[:=]{{1,{_GAP_MAX}}}+[\s\\\"']{{0,{_GAP_MAX}}}+"
-    rf"|\\?[\"']\s{{0,{_GAP_MAX}}}+,\s{{0,{_GAP_MAX}}}+\\?[\"']"
-    rf"|[^\S\n]{{0,{_GAP_MAX}}}+\n\s{{0,{_GAP_MAX}}}+-\s{{1,{_GAP_MAX}}}+"
-    rf"|\s{{1,{_GAP_MAX}}}+)"
+    # Any mix of the characters below, so that no order of them hides the value:
+    # `name=value`, `name value`, `name,value`, `${NAME:-value}`, `"name", "value"` (JSON)
+    # and `- name` / `- value` (YAML). Hyphens alone are no gap: they join the words of
+    # one identifier (`aws-secret-access-key-<commit>`). In a JSON line a line break is
+    # written `\n`; its letter is the value's own when just 39 characters follow it.
+    + r"(?!-++[A-Za-z0-9/+])"
+    + rf"(?:\\[nrtf](?![A-Za-z0-9/+]{{39}}(?![A-Za-z0-9/+=]))|[\s\\\"':=,\-]){{1,{_GAP_MAX}}}+"
     r"([A-Za-z0-9/+]{40})"
 )
 # A name followed by more than ``_GAP_MAX`` characters that could only be the gap
-# (whitespace, quotes, ``: = , -``, control sequences): the value after it is not
+# (whitespace, also escaped, quotes, ``: = , -``, control sequences): the value after it is not
 # looked for, it is refused with the gap and the word after it. The two patterns
-# together leave no gap that keeps a value in clear. It reads the name and the word
+# together leave no gap of these characters that keeps a value in clear, other than up
+# to ``_GAP_MAX`` hyphens and nothing else. It reads the name and the word
 # after the gap the way the pattern does in the view: a control sequence may sit
 # between any two characters.
 _SEQ = rf"(?:{SEQUENCE_PATTERN})*"
@@ -145,7 +150,7 @@ _AWS_NAME_RAW = (
 )
 _AWS_LONG_GAP = re.compile(
     r"(?=[aAsS])" + _AWS_NAME_RAW
-    + rf"((?:{SEQUENCE_PATTERN}|[\s\\\"':=,\-]){{{_GAP_MAX + 1},}}+)"
+    + rf"((?:{SEQUENCE_PATTERN}|\\[nrtf]|[\s\\\"':=,\-]){{{_GAP_MAX + 1},}}+)"
     # The word after the gap, up to the next key name: that name, with its own gap
     # and value, is what the next match (or the pattern) reads.
     + rf"(?:(?!{_AWS_NAME_RAW})(?:{SEQUENCE_PATTERN}|\S))*"

@@ -21,7 +21,11 @@ from tests.serve.test_inflight_body_budget import KIB, _app, _Call  # noqa: E402
 
 from novafabric.capture import secrets  # noqa: E402
 from novafabric.otel import genai_ingest, logs_ingest  # noqa: E402
-from novafabric.otel.content_gate import MAX_SCANNED_NAME_CHARS, bound_name  # noqa: E402
+from novafabric.otel.content_gate import (
+    MAX_REQUEST_NAME_CHARS,
+    MAX_SCANNED_NAME_CHARS,
+    bound_name,
+)  # noqa: E402
 
 TRACES = "/api/otlp/v1/traces"
 LOGS = "/api/otlp/v1/logs"
@@ -138,6 +142,84 @@ def test_no_name_of_a_log_export_is_searched_beyond_the_limit(
     (row,) = logs_ingest.read_log_records(tmp_path / "logs", trace_id="a" * 32)
     assert row["attribute_keys"] == [WITHHELD]
     assert (row["severity_text"], row["service_name"], row["event_name"]) == (WITHHELD,) * 3
+
+
+def _long_names(count: int, prefix: str = "") -> list[str]:
+    """Different names, each as long as a searched name may be."""
+    return [f"{prefix}{n:06}".ljust(MAX_SCANNED_NAME_CHARS, "n") for n in range(count)]
+
+
+#: Twice as many as fit in the total.
+MANY = 2 * MAX_REQUEST_NAME_CHARS // MAX_SCANNED_NAME_CHARS
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_the_names_of_one_trace_request_are_searched_up_to_a_total(
+    split: bool, scanned: list[int]
+) -> None:
+    spans = [
+        {**_span(n, {**TOOL, "gen_ai.tool.name": name}), "traceId": f"{n % 4 + 1:032x}"}
+        for n, name in enumerate(_long_names(MANY), 1)
+    ]
+    payload = _export(*spans)
+
+    results = (
+        genai_ingest.ingest_otlp_json_by_trace(payload)
+        if split
+        else [genai_ingest.ingest_otlp_json(payload)]
+    )
+
+    assert len(results) == (4 if split else 1)
+    assert MAX_REQUEST_NAME_CHARS // 2 < sum(scanned) <= MAX_REQUEST_NAME_CHARS
+    names = [call["tool_name"] for result in results for call in result.tool_calls]
+    withheld = names.count(f"[withheld: {MAX_SCANNED_NAME_CHARS} characters]")
+    assert len(names) == MANY and withheld >= MANY // 2
+    assert sum(result.names_withheld for result in results) == withheld
+
+
+def test_the_names_of_one_log_request_are_searched_up_to_a_total(
+    scanned: list[int], tmp_path: Path
+) -> None:
+    records = [
+        {"traceId": "a" * 32, "attributes": [{"key": name, "value": {"stringValue": "v"}}]}
+        for name in _long_names(MANY)
+    ]
+    payload = {"resourceLogs": [{"scopeLogs": [{"logRecords": records}]}]}
+
+    result = logs_ingest.ingest_otlp_logs(
+        logs_ingest.parse_otlp_logs_json(payload), tmp_path / "logs", store_body=False
+    )
+
+    assert MAX_REQUEST_NAME_CHARS // 2 < sum(scanned) <= MAX_REQUEST_NAME_CHARS
+    assert result.records_stored == MANY
+    assert result.to_response()["names_withheld"] == MANY // 2
+
+
+def test_a_name_that_repeats_is_searched_once(scanned: list[int]) -> None:
+    """Thousands of calls of one tool do not use up the total."""
+    (name,) = _long_names(1)
+
+    result = genai_ingest.ingest_otlp_json(
+        _export(*[_span(n, {**TOOL, "gen_ai.tool.name": name}) for n in range(1, 101)])
+    )
+
+    assert scanned.count(MAX_SCANNED_NAME_CHARS) == 1
+    assert result.names_withheld == 0
+    assert {call["tool_name"] for call in result.tool_calls} == {name[:255] + "…"}
+
+
+def test_the_answer_and_the_manifest_say_how_many_names_were_withheld(tmp_path: Path) -> None:
+    client = TestClient(_app(tmp_path), base_url="http://127.0.0.1:4321")
+    headers = {"authorization": "Bearer " + "test-token-1234567890abcdef"}
+    payload = _export(_span(1, {**TOOL, "gen_ai.tool.name": LONG}), _span(2, TOOL, name="t"))
+
+    answer = client.post(TRACES, json=payload, headers=headers).json()
+    plain = client.post(TRACES, json=_export(_span(3, TOOL)), headers=headers).json()
+
+    assert answer["names_withheld"] == 1
+    manifest = (tmp_path / "runs" / answer["capsule_id"] / "capsule.yaml").read_text()
+    assert "otlp.names_withheld: '1'" in manifest
+    assert "names_withheld" not in plain
 
 
 # ── 2. not on the event loop ─────────────────────────────────────────────────

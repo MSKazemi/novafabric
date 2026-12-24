@@ -323,6 +323,10 @@ nested `key` or `code` (`filter[key]`) is kept too, as it usually holds a plain 
   under these names is recorded as `[REDACTED:url-credential]`. A value a scanner rule
   masks whole keeps that rule's name instead. The URL of a redirect hop is stricter: the
   server chose it, so it is recorded without any query or fragment (works today).
+- Below the `forensic` capture level a network event `url` has no query, fragment or
+  `;name=value` path parameter at all: scheme, host, port and path only (experimental). The
+  path is kept as sent, so a secret in it that no scanner rule matches is recorded. The
+  `endpoint` of a model call keeps its query at every level, masked as above.
 - In any other captured text, such as an exception message in `outputs/stderr.txt`, the
   `url-credential` rule (pack 0.12.0; `access_token` has its own rule) masks them after `?`,
   `&` or `#`. It reads a value up to the next `&`, `#`, space, quote, backslash, `<` or `>`,

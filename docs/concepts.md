@@ -408,8 +408,8 @@ Retries and redirects that the HTTP library handles inside that call (`urllib3` 
 `requests`, `httpx` and `aiohttp` redirects) are not listed as calls of their own. When
 `requests`, `urllib3`, `httpx`/`httpx2` or `aiohttp` follows a redirect to another scheme,
 host or port, each such hop also gets a network event with its own URL and status, with URL
-credentials masked as in every event. A hop on the scheme, host and port you asked for, and
-a retry, add no event. Strict `nova replay` refuses an unserved `POST` to such a redirect
+credentials masked as in every event, and without a query or fragment. A hop on the scheme,
+host and port you asked for, and a retry, add no event. Strict `nova replay` refuses an unserved `POST` to such a redirect
 target (**works today**).
 
 `urllib3.PoolManager` follows a redirect with a new request per hop: a hop to a URL-registry
@@ -674,7 +674,7 @@ Before a capsule is finalized, `SecretScannerV0` scans every capsule file agains
 `gitleaks-core-v0` rule pack — LLM provider keys (Anthropic, OpenAI, HuggingFace,
 Replicate, Langfuse, and others), since v0.105.0 AWS and GitHub credentials, and since
 v0.111.0 the password in a `user:password@` URL, and private keys, JWTs, bearer tokens and
-more vendor tokens (31 rules in pack 0.12.3). Detected
+more vendor tokens (31 rules in pack 0.12.4). Detected
 values are redacted in-place as `[REDACTED:rule-id]`. The scan is pattern-based: formats it does not detect (passwords
 outside a URL, keys without a known shape, …) are listed in
 [the Run Capsule reference](architecture/run-capsule.md). In one field, the `signature` of an
@@ -1399,9 +1399,10 @@ The registry is entirely local. There is no server, no credentials, and no
 network dependency for local mode.
 
 In server mode (`nova server start`, experimental — not the single-user
-`nova serve` dashboard), the same data lives in the server's database (SQLite by
-default, Postgres via `backend: postgres`) and is accessible via the REST API
-under `/v0/assets`, guarded by bearer-token auth (OIDC, offline tokens, API keys
+`nova serve` dashboard), the same data lives in the server's SQLite `registry.db`,
+with `backend: postgres` too
+([what is stored where](ops/server-deployment.md#what-is-stored-where)), and is accessible via
+the REST API under `/v0/assets`, guarded by bearer-token auth (OIDC, offline tokens, API keys
 or the local token) and an RBAC model (`reader < writer < admin`, plus an
 orthogonal `auditor`). Server mode is strictly additive: **local mode never requires it.**
 

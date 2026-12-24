@@ -83,6 +83,7 @@ __all__ = [
     "DIGEST_ALG",
     "MAX_LABEL_CHARS",
     "MAX_NAME_CHARS",
+    "MAX_REQUEST_NAME_CHARS",
     "MAX_SCANNED_NAME_CHARS",
     "MAX_SUMMARY_ITEMS",
     "STATUS_MESSAGE_FIELD",
@@ -91,6 +92,7 @@ __all__ = [
     "WITHHELD_RECORD_KEY",
     "ContentDigester",
     "ContentMode",
+    "NameScan",
     "bound_name",
     "canonical_content",
     "describe",
@@ -99,6 +101,7 @@ __all__ = [
     "resolve_content_mode",
     "resolve_digester",
     "summarize",
+    "withheld_name",
 ]
 
 _log = logging.getLogger(__name__)
@@ -120,6 +123,9 @@ MAX_NAME_CHARS: Final[int] = 256
 #: Longest name searched for secrets. The search takes seconds on a megabyte, so a
 #: longer name is withheld unread.
 MAX_SCANNED_NAME_CHARS: Final[int] = 4096
+
+#: Characters of names searched for secrets in one request; the same name counts once.
+MAX_REQUEST_NAME_CHARS: Final[int] = 128 * 1024
 
 #: Longest role, finish reason, part type, tool-call id or name kept in a summary.
 MAX_LABEL_CHARS: Final[int] = 64
@@ -305,19 +311,56 @@ def resolve_digester(key: bytes | None = None) -> ContentDigester:
     return ContentDigester.from_key(installation_key)
 
 
-def bound_name(name: str) -> str:
-    """*name* cut to :data:`MAX_NAME_CHARS` characters (the last one becomes ``…``).
+@dataclass
+class NameScan:
+    """The search for secrets in the names of one request, bounded in total.
 
-    A longer name is redacted whole before the cut. One over
-    :data:`MAX_SCANNED_NAME_CHARS` is replaced by its length.
+    A name over :data:`MAX_SCANNED_NAME_CHARS`, and one that would take the total
+    past :data:`MAX_REQUEST_NAME_CHARS`, is withheld without being read.
     """
-    if len(name) > MAX_SCANNED_NAME_CHARS:
-        return f"[withheld: {len(name)} characters]"
-    if len(name) > MAX_NAME_CHARS:
-        name = redact_text(name)
-    if len(name) <= MAX_NAME_CHARS:
-        return name
-    return name[: MAX_NAME_CHARS - 1] + "…"
+
+    #: Characters searched so far.
+    searched: int = 0
+    #: Times a name was withheld.
+    withheld: int = 0
+    _redacted: dict[str, str] = field(default_factory=dict)
+
+    def redact(self, name: str) -> str | None:
+        """*name* redacted; ``None``, counted in :attr:`withheld`, when it is not read."""
+        if name in self._redacted:
+            return self._redacted[name]
+        if (
+            len(name) > MAX_SCANNED_NAME_CHARS
+            or self.searched + len(name) > MAX_REQUEST_NAME_CHARS
+        ):
+            self.withheld += 1
+            return None
+        self.searched += len(name)
+        safe = self._redacted[name] = redact_text(name)
+        return safe
+
+    def bound(self, name: str, *, search_short: bool = False) -> str:
+        """*name* cut to :data:`MAX_NAME_CHARS` characters (the last one becomes ``…``).
+
+        A longer name is redacted whole before the cut, a shorter one only with
+        *search_short*. A withheld name is replaced by its length.
+        """
+        safe: str | None = name
+        if search_short or len(name) > MAX_NAME_CHARS:
+            safe = self.redact(name)
+        if safe is None:
+            return withheld_name(name)
+        return safe if len(safe) <= MAX_NAME_CHARS else safe[: MAX_NAME_CHARS - 1] + "…"
+
+
+def withheld_name(name: str) -> str:
+    """What stands for a name that was not searched for secrets."""
+    return f"[withheld: {len(name)} characters]"
+
+
+def bound_name(name: str) -> str:
+    """:meth:`NameScan.bound` for a name on its own, not one of many in a request."""
+    return NameScan().bound(name)
 
 
 def _is_number_or_flag(value: Any) -> bool:

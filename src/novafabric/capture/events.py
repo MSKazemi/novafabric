@@ -49,6 +49,16 @@ def url_without_query(url: str) -> str:
     return url_without_userinfo(url).partition("#")[0].partition("?")[0]
 
 
+def url_without_parameters(url: str) -> str:
+    """:func:`url_without_query`, also without the ``;name=value`` of a path segment.
+
+    What a network event keeps below a payload capture level: a query can hold a search
+    text. Scheme, host, port and path say where the request went. Never raises.
+    """
+    return _PATH_PARAMETERS.sub("", url_without_query(url))
+
+
+_PATH_PARAMETERS = re.compile(r";[^/]*")
 _URL_CREDENTIAL_MARKER = "[REDACTED:url-credential]"
 
 
@@ -114,7 +124,9 @@ class NetworkEvent(BaseModel):
     capsule_id: str
     timestamp_utc: str
     method: str  # GET, POST, etc.
-    url: str  # without userinfo and credential query values; the rest is secret-scanned
+    #: Without userinfo and credential query values; the rest is secret-scanned. The
+    #: recorder drops the whole query below ``forensic``.
+    url: str
     host: str
     port: int | None = None
     status_code: int | None = None

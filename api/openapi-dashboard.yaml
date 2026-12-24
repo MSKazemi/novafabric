@@ -1160,6 +1160,9 @@ components:
         linked_traces:
           title: Linked Traces
           type: integer
+        names_withheld:
+          title: Names Withheld
+          type: integer
         partialSuccess:
           additionalProperties: true
           title: Partialsuccess
@@ -1195,6 +1198,7 @@ components:
       - unlinked
       - sealed_runs
       - redacted_fields
+      - names_withheld
       - store_body
       - capsule_amended
       - storage
