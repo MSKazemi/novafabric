@@ -48,10 +48,10 @@ NOVA_HOME_ENV = "NOVAFABRIC_HOME"
 
 
 def _cli_default_port() -> int:
-    """The port `nova serve` binds when none is given, read from its signature."""
+    """The port `nova serve` binds when none is given: the constant its signature uses."""
     src = SERVE_CLI.read_text(encoding="utf-8")
-    match = re.search(r"\]\s*=\s*(\d{2,5}),", src)
-    assert match, (
+    match = re.search(r"^DEFAULT_PORT = (\d{2,5})$", src, flags=re.M)
+    assert match and re.search(r"\]\s*=\s*DEFAULT_PORT,", src), (
         f"could not find the default port in {SERVE_CLI.relative_to(REPO_ROOT)} — "
         "the signature shape changed, so this guard needs updating rather than deleting"
     )
