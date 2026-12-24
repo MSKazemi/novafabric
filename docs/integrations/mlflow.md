@@ -481,3 +481,7 @@ or the capsule of a run. By hand, for runs that `link_run` or `publish_run` tagg
 - **Run to capsule:** read the two `novafabric.capsule.*` tags from the run, find the capsule with
   that run id, and confirm it with `check_link` if you kept a link receipt. A tag alone proves
   nothing, because anyone who can write to the run can change it.
+
+For captures made by an Airflow task, the experimental
+[Airflow join](../../integrations/airflow/README.md#join-to-mlflow-runs) (first ships in 0.125.0)
+checks offline that saved receipts tie a task try, a capsule and an MLflow run together.
