@@ -141,8 +141,8 @@ def euaiact_export_cmd(
         summary = skipped_summary(skipped)
         more = " …" if summary["count"] > len(summary["names"]) else ""
         Console(stderr=True).print(
-            f"Notice: not in this export, {summary['reason']}: {summary['count']} "
-            f"directory(ies): {escape(', '.join(summary['names']))}{more}",
+            f"Notice: not in this export, {escape(summary['reason'])}: {int(summary['count'])} "
+            f"directory(ies): {escape(', '.join(summary['names']))}{escape(more)}",
             soft_wrap=True,
         )
 
