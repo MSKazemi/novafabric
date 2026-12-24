@@ -4,8 +4,8 @@ section: Fixed
 
 - **A custody block binds only audit entries known to be about its run.** `nova evidence
   bind-custody` took every entry filed under the capsule's folder name, and two runs can have
-  had the same folder name. `capsule.rewrite` entries and the policy decision of `nova evidence
-  bundle` now record the `run_id`, and a block binds the entries of that run. An entry that
+  had the same folder name. `capsule.rewrite` entries and the policy decision of `nova
+  export-evidence` now record the `run_id`, and a block binds the entries of that run. An entry that
   names no run is listed under the new, optional `unattributed_events` and in a note, not bound.
   `nova evidence check-admissibility` now also accepts the custody events of a bundle made from
   a renamed capsule.
