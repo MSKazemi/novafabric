@@ -19,11 +19,16 @@ from novafabric.evidence.assessment_cycle import (
 )
 
 OLD = Path(__file__).parents[1] / "fixtures" / "assessment-cycle" / "0.1"
+#: The public half of the key that signed the committed files.
+SIGNER = b"""-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAq5YqlIIIUK2hKtVToShJqFnuMLiBKtm91QXwpNnJAcA=
+-----END PUBLIC KEY-----
+"""
 
 
 def _read(name: str) -> CycleManifest:
     envelope = json.loads((OLD / name).read_text(encoding="utf-8"))
-    return _open_envelope(envelope, [(OLD / "signer.pub.pem").read_bytes()], name)
+    return _open_envelope(envelope, [SIGNER], name)
 
 
 def test_an_older_cycle_file_still_reads() -> None:
