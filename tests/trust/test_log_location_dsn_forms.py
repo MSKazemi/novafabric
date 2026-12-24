@@ -23,7 +23,12 @@ from novafabric.trust.novaseal.log_location import (
     redact_location,
     shown_location,
 )
-from novafabric.trust.novaseal.merkle import MerkleError, MerkleLog, open_merkle_log
+from novafabric.trust.novaseal.merkle import (
+    MerkleError,
+    MerkleLog,
+    open_existing_merkle_log,
+    open_merkle_log,
+)
 
 
 @pytest.mark.parametrize(
@@ -130,8 +135,8 @@ def test_an_address_without_a_password_is_unchanged(location: str) -> None:
     assert redact_location(location) == location
 
 
-# Without a scheme "user:password@host" is a legal file name, so it is still opened as a
-# file; a message that names it must not repeat the password.
+# Without a scheme "user:password@host" is a legal file name, so an existing file of that
+# name is still read; a message that names it must not repeat the password.
 @pytest.mark.parametrize(
     ("location", "shown"),
     [
@@ -173,14 +178,69 @@ def test_a_log_that_is_not_one_is_named_without_the_password(
     assert "nova:***@dbhost" in str(exc.value) and _PASSWORD not in str(exc.value)
 
 
-def test_a_log_that_cannot_be_created_is_named_without_the_password(
+@pytest.mark.parametrize(
+    "location",
+    [
+        f"nova:{_PASSWORD}@dbhost",
+        f"nova:{_PASSWORD}@dbhost:5432/nova",
+        f"nova:ab/{_PASSWORD}@dbhost/nova",
+        f"me@srv:{_PASSWORD}@dbhost",
+    ],
+)
+def test_an_address_without_a_scheme_is_refused_before_anything_is_created(
+    location: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for open_it in (open_merkle_log, normalize_location, lambda v: MerkleLog(Path(v))):
+        with pytest.raises(MerkleLocationError) as exc:
+            open_it(location)
+        assert "postgresql://" in str(exc.value) and _PASSWORD not in str(exc.value)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("form", ["./{name}", "{cwd}/{name}"])
+def test_an_explicit_path_of_that_shape_is_still_a_file(
+    form: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    location = normalize_location(form.format(name="name:x@y.db", cwd=tmp_path))
+    # A resolved location is read again from its string form, which stays accepted.
+    open_merkle_log(str(location)).close()
+    assert (tmp_path / "name:x@y.db").is_file()
+
+
+def test_an_existing_file_of_that_name_is_read_and_never_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    Path(f"nova:{_PASSWORD}@dbhost").write_text("a file, so no directory of this name")
-    with pytest.raises(OSError) as exc:
-        open_merkle_log(f"nova:{_PASSWORD}@dbhost/nova")
-    assert "nova:***@dbhost" in str(exc.value) and _PASSWORD not in str(exc.value)
+    name = f"nova:{_PASSWORD}@dbhost"
+    log = MerkleLog(tmp_path / name)
+    log.append({"event": "e"})
+    log.close()
+    before = (tmp_path / name).read_bytes()
+
+    existing = open_existing_merkle_log(name, read_only=True)
+    assert isinstance(existing, MerkleLog)
+    assert existing.verify_consistency().leaf_count == 1
+    existing.close()
+    with pytest.raises(MerkleLocationError) as exc:
+        open_merkle_log(name)
+    assert _PASSWORD not in str(exc.value)
+    assert (tmp_path / name).read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == [name]
+
+
+def test_the_command_line_refuses_it_with_one_masked_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(
+        app, ["seal", "log", "verify", "--db", f"nova:{_PASSWORD}@dbhost"]
+    )
+    assert result.exit_code == 2, result.output
+    assert result.output.startswith("error: ") and "nova:***@dbhost" in result.output
+    assert _PASSWORD not in result.output
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_an_ordinary_log_that_cannot_be_created_keeps_its_own_error(tmp_path: Path) -> None:

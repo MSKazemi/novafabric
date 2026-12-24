@@ -276,6 +276,17 @@ class _NovaGroup(TyperGroup):
                 # An export that carries files or signs refuses a broken seal.
                 typer.echo(f"error: {exc}", err=True)
                 raise typer.Exit(code=2) from exc
+            except ValueError as exc:
+                # A refused Merkle log location: its message masks the password,
+                # which a traceback would show.
+                from novafabric.trust.novaseal.log_location import (  # noqa: PLC0415
+                    MerkleLocationError,
+                )
+
+                if not isinstance(exc, MerkleLocationError):
+                    raise
+                typer.echo(f"error: {exc}", err=True)
+                raise typer.Exit(code=2) from exc
             except ImportError as exc:
                 # A command that needs an extra this install does not have.
                 message = missing_extra_message(exc, command)

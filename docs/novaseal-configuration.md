@@ -463,6 +463,15 @@ with). A DSN stays a string from the config to the connection. Any other
 `mysql://`, or a DSN missing a slash (`postgres:/…`) — is a `SealConfigError`, never
 a file path. The `NOVAFABRIC_SEAL_DB_PATH` env var accepts the same values.
 
+**An address without a scheme** (works today). A value such as
+`user:password@host:5432/db` is refused: opened as a file it created one named with
+the password. Write `postgresql://` in front. The rule: the first path component
+holds a `:` and an `@` follows. If you really have a file named like that, write it
+as `./name:x@y.db` or as an absolute path. A file that already exists under exactly
+the configured name is still read (verification and backup), but no log entry is
+appended to it: sealing reports the refusal and the capture itself continues.
+Rename the file, or prefix `./` to keep appending to it.
+
 **Secrets.** NovaFabric never writes the DSN to disk (no directory or file is
 created from it) and never prints its password: error messages,
 `nova seal log verify` and the `/api/doctor` row show `user:***@host`. Prefer

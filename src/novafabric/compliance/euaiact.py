@@ -331,6 +331,19 @@ def parse_range_bound(value: str, *, end: bool = False) -> datetime:
         raise ValueError(f"date is out of range once converted to UTC: {value!r}") from exc
 
 
+#: Most names of skipped directories a report lists; the count is of all of them.
+SKIPPED_NAMES_SHOWN = 20
+
+
+def skipped_summary(names: list[str]) -> dict[str, Any]:
+    """What a report says of the directories the export left out for lack of a manifest."""
+    return {
+        "count": len(names),
+        "names": names[:SKIPPED_NAMES_SHOWN],
+        "reason": "no capsule.yaml",
+    }
+
+
 class EuAiActExporter:
     """Scan capsule directories and produce Art.12 structured log export.
 
@@ -371,12 +384,17 @@ class EuAiActExporter:
         self,
         from_dt: datetime | None = None,
         to_dt: datetime | None = None,
+        *,
+        skipped: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Return Art.12 log event records for capsules within the date range.
 
         Args:
             from_dt: Inclusive lower bound (UTC).  ``None`` means no lower bound.
             to_dt: Inclusive upper bound (UTC).  ``None`` means now.
+            skipped: Receives the name of each directory with no ``capsule.yaml``.
+                It gets no record and has no date, so the date range does not apply.
+                Hidden directories are NovaFabric's own working folders, not runs.
 
         Returns:
             List of dicts, one per capsule, with Art.12-required fields.
@@ -395,6 +413,8 @@ class EuAiActExporter:
                 continue
             manifest_path = capsule_dir / "capsule.yaml"
             if not os.path.lexists(manifest_path):
+                if skipped is not None and not capsule_dir.name.startswith("."):
+                    skipped.append(capsule_dir.name)
                 continue
             # Present but unusable (a link, FIFO, directory) raises
             # CapsuleRequiredFileError: the Art.12 log never silently omits a run.

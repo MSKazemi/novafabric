@@ -7843,8 +7843,13 @@ The Art. 50 transparency duties are separate and kept 2 August 2026.
 
 A run whose capture stopped part way (`metadata.capture_incomplete`) is listed with the status it
 had reached and a `capture_incomplete` field saying that it did not finish; `--pretty` and
-`--output` also print a notice, and the HTTP endpoint counts it in `incomplete_records`. A capsule
-directory with record streams and no `capsule.yaml` is not listed.
+`--output` also print a notice, and the HTTP endpoint counts it in `incomplete_records`.
+
+A directory with no `capsule.yaml` gets no record. *(works today)* The command names such
+directories on stderr with their number (the first 20 names), and the HTTP endpoint answers
+`skipped_directories: {count, names, reason}`. They have no date, so `--from` and `--to` do not
+apply to them; hidden directories are not counted. The JSON written by `--output` or to stdout is
+still the list of records and does not carry this.
 
 ```bash
 nova euaiact export --from 2026-01-01 --to 2026-06-30 --output euaiact-report.json
@@ -11459,6 +11464,8 @@ digits, `_` or `-`, with at least one letter and one digit) is replaced too.
 From `v11` Groq (`gsk_`) and Perplexity (`pplx-`) keys are replaced too.
 From `v13` (works today) a URL password is also replaced when the user name holds `@`, and a
 PostgreSQL, MySQL or MariaDB URL password when it holds an unescaped `/`, `?` or `#`.
+From `v14` (works today) a secret parameter name written with percent escapes
+(`?pass%77ord=`) is read as written out, so its value is replaced too.
 Only regular `*.log` files are read; a symbolic link is skipped. Every
 archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v1`) replaces your home directory with `~`;
 the name after any home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped
@@ -12611,7 +12618,7 @@ Start the experimental local dashboard. Read-only browsing of capsules, registry
 | Endpoint | What it does |
 |---|---|
 | `GET /api/compliance/euaiact/status` | EU AI Act Art.12 configuration — `high_risk`, `provider_mode`, `retention_months` (retention applied), `log_retention_floor_months` (6, Art. 19(1)/26(6)), `documentation_retention_months` (120 in provider mode, Art. 18(1), else `null`), `deadline` (the Art. 50 date, 2026-08-02; not the Art. 12 high-risk date). Mirrors `nova euaiact status`. Dashboard: **GovernanceTab → EU AI Act Art.12 Status**. |
-| `POST /api/compliance/euaiact/export` | Art.12 structured log export. Body: `{from_date?, to_date?}` (ISO 8601). Both bounds are inclusive; a bare date covers its whole UTC day, a UTC offset is converted, and a time without one is read as UTC. Returns `{ok, records[], count, retention_months, log_retention_floor_months, documentation_retention_months, mode}`. Mirrors `nova euaiact export`. Dashboard: **GovernanceTab → EU AI Act Export**. |
+| `POST /api/compliance/euaiact/export` | Art.12 structured log export. Body: `{from_date?, to_date?}` (ISO 8601). Both bounds are inclusive; a bare date covers its whole UTC day, a UTC offset is converted, and a time without one is read as UTC. Returns `{ok, records[], count, retention_months, log_retention_floor_months, documentation_retention_months, mode}`, plus `incomplete_records` and `skipped_directories` when there are any. Mirrors `nova euaiact export`. Dashboard: **GovernanceTab → EU AI Act Export**. |
 | `POST /api/compliance/export/rocrate` | RO-Crate v1.1 ZIP export for a run ID. Body: `{run_id}`. Returns `{ok, filename, zip_base64, size_bytes, note}`. Mirrors `nova export-rocrate`. Dashboard: **ComplianceTab → RO-Crate Export** (one-click browser download). |
 | `POST /api/lineage/export-prov` | W3C PROV-JSON lineage document for a run ID. Body: `{run_id}`. Returns `{ok, run_id, document, note}`. Mirrors `nova lineage export-prov`. Dashboard: **LineageTab → PROV-JSON Export**. |
 | `POST /api/compliance/export/c2pa` | C2PA v2.3 manifest for a run ID. Body: `{run_id, include_training_mining?}`. Returns `{ok, run_id, manifest, note}`. Mirrors `nova export-c2pa`. Dashboard: **ComplianceTab → C2PA Export**. |

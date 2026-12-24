@@ -9,6 +9,8 @@ password, or a bare token under a neutral key shipped verbatim in
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from novafabric.support_bundle._redact import (
@@ -79,6 +81,37 @@ def test_a_url_without_a_password_is_unchanged() -> None:
 
 def test_the_ruleset_version_says_so() -> None:
     assert REDACTION_RULESET_VERSION == "v14"
+
+
+@pytest.mark.parametrize(("line", "expected"), [
+    ("GET /x?pass%77ord=" + _PW, f"GET /x?password={REDACTED}"),
+    ("a=1&%70assword=" + _PW, f"a=1&password={REDACTED}"),
+    ("GET /x?%74oken=" + _PW, f"GET /x?token={REDACTED}"),
+    ("GET /x?n=1&%73ig=" + _PW, f"GET /x?n=1&sig={REDACTED}"),
+    (
+        "postgresql://db:5432/x?pass%77ord=a@" + _PW,
+        f"postgresql://db:5432/x?password={REDACTED}",
+    ),
+])
+def test_a_percent_encoded_secret_name_is_redacted(line: str, expected: str) -> None:
+    assert redact_line(line) == expected
+    assert redact_value({"u": line}) == {"u": expected}
+
+
+@pytest.mark.parametrize("line", [
+    "GET /x?application%5Fname=nova&n=%31",
+    "GET /x?password%0A=1",
+    "100% of the password rules ran",
+])
+def test_a_name_no_rule_goes_by_is_left_as_written(line: str) -> None:
+    assert redact_line(line) == line
+
+
+@pytest.mark.parametrize("run", ["?" + "%" * 200_000, "?a%" * 60_000, "&%41" * 50_000])
+def test_a_long_run_of_percent_escapes_is_read_in_linear_time(run: str) -> None:
+    started = time.perf_counter()
+    assert redact_line(run) == run
+    assert time.perf_counter() - started < 5.0
 
 
 @pytest.mark.parametrize(("line", "expected"), [

@@ -94,7 +94,10 @@ from typing import Any, TypeVar, Union, cast
 
 from novafabric._sqlite_snapshot import NoWriteReader
 from novafabric._sqlite_util import connect_sqlite, ensure_wal
-from novafabric.trust.novaseal.log_location import shown_location
+from novafabric.trust.novaseal.log_location import (
+    refuse_address_without_scheme,
+    shown_location,
+)
 
 #: Legacy root (through v0.105): odd levels padded by duplicating the last node.
 #: Does not commit to the tree size; verified only with ``tree_size`` (ADR-0313).
@@ -935,13 +938,8 @@ class MerkleLog:
             self._open_read_only(db_path, root_version)
             return
         _refuse_inside_capsule(db_path)
-        try:
-            db_path.parent.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            # The error names the directory, which may be part of a mistyped DSN.
-            if shown_location(db_path) == str(db_path):
-                raise
-            raise type(exc)(exc.errno, exc.strerror, shown_location(db_path)) from None
+        refuse_address_without_scheme(db_path)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = connect_sqlite(str(db_path), check_same_thread=False)
         # Two captures may open a new log at the same moment. An unconditional
         # ``PRAGMA journal_mode=WAL`` returns SQLITE_BUSY to the loser (the busy
