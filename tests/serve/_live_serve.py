@@ -66,17 +66,23 @@ class LiveServe:
         with self.log.open("ab") as out:
             self.process = subprocess.Popen(
                 [sys.executable, "-c", "from novafabric.cli.main import app; app()",
-                 "serve", "--no-browser", "--port", str(port), "--capsule-dir", str(self.runs)],
+                 "serve", "--experimental", "--no-browser", "--port", str(port), "--capsule-dir", str(self.runs)],
                 env=isolated_env(self.home), cwd=self.home, stdout=out, stderr=subprocess.STDOUT,
             )
-        deadline = time.monotonic() + 120
+        deadline = time.monotonic() + 60
         while True:
-            assert self.process.poll() is None, self.log.read_text()
+            code = self.process.poll()
+            assert code is None, f"nova serve exited {code} at once:\n{self.log.read_text()}"
             try:
                 urllib.request.urlopen(f"{self.base}/api/health", timeout=2).close()
                 return self
-            except OSError:
-                assert time.monotonic() < deadline, self.log.read_text()
+            except OSError as exc:
+                # An answer that is an error stays one; only "not listening yet" is waited for.
+                if isinstance(exc, urllib.error.HTTPError) or time.monotonic() > deadline:
+                    self.stop()
+                    raise AssertionError(
+                        f"nova serve is not healthy ({exc}); its output:\n{self.log.read_text()}"
+                    ) from exc
                 time.sleep(0.1)
 
     def stop(self, sig: int = signal.SIGTERM) -> None:

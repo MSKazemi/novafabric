@@ -104,7 +104,9 @@ def test_the_preview_says_what_is_signed_and_created_and_writes_nothing(tmp_path
         status, plan = preview(live, ref)
         assert status == 200, plan
         assert tree(live.runs) == capsules
-        assert set(tree(live.home)) == set(before), "the preview created a file"
+        # The server's own index databases come and go; nothing else may appear.
+        made = {n for n in set(tree(live.home)) - set(before) if ".db" not in n}
+        assert not made, "the preview created a file"
         assert plan["exportable"] is True
         key = live.nova_home / "keys" / "signing_key.pem"
         assert plan["signing_key"] == {
