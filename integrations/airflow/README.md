@@ -234,7 +234,7 @@ for row in report.rows:
   and DAG run is joined on its own.
 - **Supply every MLflow receipt you have.** A contradiction in one that is left
   out cannot be seen. A receipt of either kind that cannot be read leaves no row
-  `JOINED`. A dry run that names another MLflow run for the same capsule is a
+  `JOINED`, and a receipt directory that cannot be listed raises `OSError`. A dry run that names another MLflow run for the same capsule is a
   `CONFLICT`.
 - **Source trust.** Both kinds of receipt are unsigned, and a join is what they
   claimed when they were written. MLflow tags can change later; `check_link`

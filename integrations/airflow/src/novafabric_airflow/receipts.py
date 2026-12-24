@@ -25,6 +25,7 @@ import re
 import stat
 import uuid
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -244,6 +245,20 @@ def _read(path: Path) -> Receipt | None:
     return receipt if well_formed else None
 
 
+def _receipt_files(receipt_root: str) -> Iterator[Path]:
+    """Every ``.json`` entry of every directory in the store.
+
+    ``Path.glob`` is not used: it takes a directory it may not read for an empty
+    one, and the receipt it hides may be the contradicting one.
+    """
+    for directory in sorted(Path(receipt_root).iterdir()):
+        try:
+            entries = sorted(directory.iterdir())
+        except (NotADirectoryError, FileNotFoundError):
+            continue  # a stray file, or a link to nothing
+        yield from (path for path in entries if path.suffix == ".json")
+
+
 def load(
     receipt_root: str, *, dag_id: str, dag_run_id: str, task_id: str, map_index: int
 ) -> Loaded:
@@ -253,23 +268,23 @@ def load(
     task or map index is never returned.
 
     Raises:
-        OSError: *receipt_root* cannot be listed, which is not "no receipts".
+        OSError: *receipt_root*, or a directory in it, cannot be listed, which is
+            not "no receipts".
     """
     wanted = (dag_id, dag_run_id, task_id, map_index)
     found: list[Receipt] = []
     rejected = 0
     claimed_elsewhere: set[str] = set()
-    for directory in Path(receipt_root).iterdir():
-        for path in directory.glob("*.json"):
-            receipt = _read(path)
-            if receipt is None:
-                rejected += 1
-            elif (
-                receipt.dag_id, receipt.dag_run_id, receipt.task_id, receipt.map_index
-            ) == wanted:
-                found.append(receipt)
-            else:
-                claimed_elsewhere.add(receipt.capsule_run_id)
+    for path in _receipt_files(receipt_root):
+        receipt = _read(path)
+        if receipt is None:
+            rejected += 1
+        elif (
+            receipt.dag_id, receipt.dag_run_id, receipt.task_id, receipt.map_index
+        ) == wanted:
+            found.append(receipt)
+        else:
+            claimed_elsewhere.add(receipt.capsule_run_id)
     found.sort(key=lambda r: (r.try_number, r.receipt_id))
     per_try = Counter(r.try_number for r in found)
     return Loaded(
@@ -285,25 +300,17 @@ def load_run(
 ) -> tuple[tuple[Receipt, ...], int]:
     """Every receipt of one DAG run, and the number of rejected files in the store.
 
-    For a caller that must not miss one: unlike :func:`load`, a directory that
-    cannot be listed is an error and not an empty one.
-
     Raises:
         OSError: the store, or a directory in it, cannot be listed.
     """
     found: list[Receipt] = []
     rejected = 0
-    for directory in sorted(Path(receipt_root).iterdir()):
-        if not directory.is_dir():
-            continue
-        for path in sorted(directory.iterdir()):
-            if path.suffix != ".json":
-                continue
-            receipt = _read(path)
-            if receipt is None:
-                rejected += 1
-            elif (receipt.dag_id, receipt.dag_run_id) == (dag_id, dag_run_id):
-                found.append(receipt)
+    for path in _receipt_files(receipt_root):
+        receipt = _read(path)
+        if receipt is None:
+            rejected += 1
+        elif (receipt.dag_id, receipt.dag_run_id) == (dag_id, dag_run_id):
+            found.append(receipt)
     return tuple(found), rejected
 
 
