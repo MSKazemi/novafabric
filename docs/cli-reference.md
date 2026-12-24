@@ -12754,7 +12754,7 @@ Mandatory flag: `--experimental`. Without it the command prints the gate banner 
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `--experimental` | (required) | Acknowledges the experimental gate. |
-| `--port` | `4321` | TCP port. |
+| `--port` | `4321` | TCP port. When another process holds it, the command exits `3` and says how to get a link to a dashboard already running there, or to choose another port. |
 | `--host` | `127.0.0.1` | Bind address. Refuses non-localhost without `--insecure`. |
 | `--capsule-dir` | `$NOVAFABRIC_CAPSULE_DIR`, else `$NOVAFABRIC_HOME/capsules/` | Where to look for capsules (the store `nova capture` writes to). A capsule whose `capsule.yaml` is not valid UTF-8 YAML holding a mapping is left out of the run list rather than failing it. |
 | `--db-path` | `$NOVAFABRIC_DB_PATH`, else `$NOVAFABRIC_HOME/registry.db` | Registry/lineage SQLite path; the startup panel prints the resolved path. |

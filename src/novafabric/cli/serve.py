@@ -6,6 +6,7 @@ fastapi + uvicorn) and gated behind --experimental (mandatory flag).
 
 from __future__ import annotations
 
+import errno
 import os
 import socket
 import sys
@@ -45,6 +46,10 @@ every dashboard view surfaces the equivalent `nova` command.
 #: Hosts ``nova serve`` binds without ``--insecure``. Anything else exposes the
 #: shared admin-scope token beyond this machine (ADR-0230), so it is refused.
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+#: The port ``nova serve`` binds, and ``--new-link`` looks at, without ``--port``.
+DEFAULT_PORT = 4321
 
 
 class LinkScope(str, Enum):
@@ -92,7 +97,7 @@ def serve_cmd(
             max=65535,
             help="TCP port for the HTTP server.",
         ),
-    ] = 4321,
+    ] = DEFAULT_PORT,
     capsule_dir: Annotated[
         Path | None,
         typer.Option(
@@ -545,7 +550,7 @@ def serve_cmd(
         token_note = (
             f"\n[dim]Each link works once, within {int(LINK_TICKET_TTL_S // 60)} minutes. "
             "For another, run:[/dim]\n"
-            "    nova serve --new-link\n"
+            f"    nova serve --new-link{_port_option(port)}\n"
             f"[dim]or open {escape(base_url)}/dashboard and paste the token from "
             f"{safe(token_path)} (mode 0600).[/dim]\n"
         )
@@ -555,7 +560,8 @@ def serve_cmd(
         token_note = (
             f"\n[bold]Token:[/bold]     fingerprint {token_fingerprint(token)}, not shown "
             "because stdout is not a terminal.\n"
-            "[dim]Run `nova serve --new-link` for a link, or read the token from "
+            f"[dim]Run `nova serve --new-link{_port_option(port)}` for a link, or read "
+            "the token from "
             f"{safe(token_path)} (mode 0600), open "
             f"{escape(base_url)}/dashboard and paste it there.[/dim]\n"
         )
@@ -622,11 +628,49 @@ def serve_cmd(
         )
     except KeyboardInterrupt:
         pass
+    except SystemExit:
+        # uvicorn logs the bind error and exits; it does not say what to do about it.
+        if _address_in_use(host, port):
+            console.print(
+                f"\n[red]error:[/red] port {safe(port)} on {safe(host)} is already in use. If that "
+                f"is your dashboard, run `nova serve --new-link{safe(_port_option(port))}` for "
+                "a link to it; otherwise choose another port with --port.",
+                soft_wrap=True,
+            )
+        raise
     finally:
         # Token file intentionally NOT cleared here: generate_token() reuses it on
         # the next start so process restarts (e.g. docker restart) keep the same
         # token. (Cookie sessions opened from a link live in memory and end here.)
         console.print("\n[dim]nova serve stopped.[/dim]")
+
+
+def _port_option(port: int) -> str:
+    """`` --port N`` when the server is not on the port ``--new-link`` looks at."""
+    return "" if port == DEFAULT_PORT else f" --port {port}"
+
+
+def _address_in_use(host: str, port: int) -> bool:
+    """True when another process holds *host*:*port*.
+
+    Any other problem with the address is left for uvicorn to report.
+    """
+    try:
+        infos = socket.getaddrinfo(
+            host, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE
+        )
+    except OSError:
+        return False
+    for family, kind, proto, _name, address in infos:
+        try:
+            with socket.socket(family, kind, proto) as probe:
+                if os.name == "posix":  # as asyncio binds: a port in TIME_WAIT is free
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                probe.bind(address)
+        except OSError as exc:
+            if exc.errno == errno.EADDRINUSE:
+                return True
+    return False
 
 
 def _used_link_dir() -> Path:

@@ -353,3 +353,38 @@ def test_proxy_headers_are_trusted_only_when_asked(
     assert result.exit_code == 0, result.output
     assert served["run"]["forwarded_allow_ips"] == trusted
     assert served["run"]["proxy_headers"] is bool(trusted)
+
+
+def test_new_link_command_names_a_non_default_port(
+    tmp_path: Path, served: dict[str, Any]
+) -> None:
+    """``--new-link`` looks at 4321, so the printed command found no server on another port."""
+    result = _serve(tmp_path, "--port", "4399")
+    text = " ".join(result.output.replace("│", " ").split())
+    assert "nova serve --new-link --port 4399" in text
+    assert "--new-link --port" not in _serve(tmp_path).output
+
+
+def test_a_port_in_use_says_what_to_do(
+    tmp_path: Path, served: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+
+    import uvicorn
+
+    def _cannot_start(app_obj: object, **kwargs: Any) -> None:
+        raise SystemExit(3)  # what uvicorn does after a bind error
+
+    monkeypatch.setattr(uvicorn, "run", _cannot_start)
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        port = other.getsockname()[1]
+        result = _serve(tmp_path, "--port", str(port))
+    assert result.exit_code == 3
+    assert f"port {port} on 127.0.0.1 is already in use" in result.output
+    assert f"nova serve --new-link --port {port}" in result.output
+    # Another startup failure is not blamed on the port.
+    result = _serve(tmp_path, "--port", str(port))
+    assert result.exit_code == 3
+    assert "already in use" not in result.output
