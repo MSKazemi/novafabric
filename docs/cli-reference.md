@@ -10269,7 +10269,12 @@ nova doctor --recover --legacy
 - Pass `--legacy` once you know nothing is still writing. It overrides `detached`,
   `no-lock` and the process group check (a group id can be reused), never a held lock.
 - `finished` means the run completed while the command was looking; nothing was changed.
-- A recovered capsule stays incomplete and unsealed. `recovered.json` records when and why,
+- `unfinished` means a run stopped before it recorded anything, and its lock file says which call it
+  was. There is nothing to redact and nothing is changed.
+- A `call:` line under each run (experimental) names the call it belonged to: the framework and, for
+  Ray, `logical_id` and `parent_run_id`. The framework adapters record these in the lock file when
+  they start. `not known` means the run recorded none, as `nova capture` and older versions do.
+- A recovered capsule stays incomplete and unsealed. `recovered.json` records when, why and the call,
   and `redaction-proof.json` what was masked.
 - POSIX only: on Windows there is no lock, so a capsule is recovered only with `--legacy`.
 

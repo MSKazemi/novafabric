@@ -676,7 +676,7 @@ def _capture_incomplete_message(capsule_dir: Path) -> str | None:
     )
 
     kind = incomplete_capsule_kind(capsule_dir)
-    return None if kind is None else incomplete_capsule_message(kind)
+    return None if kind is None else incomplete_capsule_message(kind, capsule_dir)
 
 
 def _report_removed_seal(capsule_dir: Path, *, json_out: bool) -> None:

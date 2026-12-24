@@ -177,7 +177,13 @@ def _with_context_parameter(signature: inspect.Signature) -> inspect.Signature:
 def _begin(spec: _Spec, context: object) -> tuple[Any, contextvars.Token[str | None]]:
     invocation, source = _resolve_invocation(context)
     try:
-        cap = begin_capture(framework="ray", run_name=spec.name, data_dir=spec.data_dir)
+        # Recorded at once, so that a worker killed in the call still says which call it was.
+        identity = {"logical_id": invocation.logical_id}
+        if invocation.parent_run_id is not None:
+            identity["parent_run_id"] = invocation.parent_run_id
+        cap = begin_capture(
+            framework="ray", run_name=spec.name, data_dir=spec.data_dir, identity=identity
+        )
     except (ConcurrentCaptureRefused, ReplayDivergenceError):
         raise  # both are refusals the user asked for, not capture failures
     except Exception as exc:  # noqa: BLE001 -- e.g. the working directory was removed
