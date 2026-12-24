@@ -342,15 +342,16 @@ class Urllib3Hook:
         finally:
             self._original_urlopen = None
 
-    def _target_url(self, pool_self: Any, url_path: Any) -> str | None:
-        """The URL to record, or ``None`` to pass the call through. Never raises:
-        a classification failure loses the record, never the user's request."""
+    def _target_url(self, pool_self: Any, url_path: Any) -> tuple[str | None, bool]:
+        """The URL to record, or ``None`` to pass the call through, and whether its
+        loss was counted. Never raises: a classification failure loses the record,
+        never the user's request."""
         try:
             full_url = _build_url(pool_self, url_path)
-            return full_url if self._registry.is_known(full_url) else None
+            return (full_url if self._registry.is_known(full_url) else None), False
         except Exception as exc:  # noqa: BLE001 -- capture must never block the workload
             note_capture_failure(_LIBRARY, MODEL_CALLS_STREAM, exc)
-            return None
+            return None, True
 
     def _count_unlisted(
         self, pool_self: Any, method: str, url_path: str,
@@ -391,10 +392,11 @@ class Urllib3Hook:
             raise RuntimeError("original urlopen function required")
 
         chain = _take_chain_hop()
-        full_url = self._target_url(pool_self, url_path)
+        full_url, counted = self._target_url(pool_self, url_path)
         if full_url is None:
             if original is not None:
-                self._count_unlisted(pool_self, method, url_path, args, kwargs)
+                if not counted:
+                    self._count_unlisted(pool_self, method, url_path, args, kwargs)
                 if chain is not None and chain.asked_url is not None:
                     return _send_listed_hop(chain.asked_url, pool_self, method,
                                             url_path, args, kwargs, original)
