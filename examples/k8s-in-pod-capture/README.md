@@ -10,7 +10,10 @@ NOVA_IN_POD_OUT=/tmp/in-pod scripts/k8s_in_pod_kind_smoke.sh
 It needs Docker, [kind](https://kind.sigs.k8s.io/) v0.33.0 and `kubectl`, and about 5 GB of free disk.
 It creates a throwaway cluster and always deletes it.
 
-**Status: not yet run on a cluster.** The tests run the Jobs' own commands as local processes.
+**Status: run once, on 2026-12-24**, on a kind cluster with one node (kind v0.33.0, Kubernetes v1.37.0) on
+one virtual machine, from commit `29283d0c530`. Both Jobs completed, all 32 files copied from the volume
+matched the SHA-256 computed in the cluster, and the offline check passed. What that does not show is under
+[Not covered](#not-covered). The tests in this repository run the Jobs' own commands as local processes.
 
 ## What happens
 
