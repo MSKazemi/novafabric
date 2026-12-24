@@ -163,11 +163,17 @@ def build_dossier(
         candidate, candidate_evidence.run_id, policy_store, bundle_store, trust, gaps
     )
     version_evidence = model_version_signal(candidate, model_version, gaps)
+
+    def held(capsule: Path) -> bool:
+        # The scores of every item carry the verdict, so each capsule is held to the
+        # candidate's standard. The gate reports the ones that fall short.
+        return _capsule(capsule, "item", ca_bundle, tsa_ca_bundle, []).verification == "verified"
+
     evaluation_evidence = evaluation_signal(
         candidate,
         baseline,
         evaluation,
-        candidate_verified=candidate_evidence.verification == "verified",
+        verified=held,
         gaps=gaps,
     )
     review_evidence = human_review_signal(candidate, data_dir, gaps)

@@ -9,7 +9,7 @@ A signal that is absent, unreadable or about another capsule is never a good res
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -137,8 +137,6 @@ def _item_counts(
     experiment: Experiment,
     query: EvaluationQuery,
     report: EvidenceGateReport,
-    candidate: Path,
-    candidate_verified: bool,
 ) -> SignalCounts:
     """Outcome of each candidate item. A score counts only if its capsule bears it out."""
     doubted = {finding.evidence_ref for finding in report.findings}
@@ -162,7 +160,6 @@ def _item_counts(
             value_type is not ScoreValueType.BOOLEAN
             or query.direction != "higher-better"
             or run.capsule_ref in doubted
-            or (not candidate_verified and capsule.resolve() == candidate.resolve())
         ):
             tally["unevaluable"] += 1
         else:
@@ -182,9 +179,10 @@ def evaluation_signal(
     baseline: Path | None,
     query: EvaluationQuery | None,
     *,
-    candidate_verified: bool,
+    verified: Callable[[Path], bool],
     gaps: list[str],
 ) -> EvaluationEvidence:
+    """*verified* holds every capsule of the experiments to the caller's trust anchors."""
     if query is None:
         return EvaluationEvidence("not_checked", message="no evaluation was given")
 
@@ -204,20 +202,16 @@ def evaluation_signal(
             direction=query.direction,
             experiments_dir=query.experiments_dir,
             accept_unsigned_scores=query.accept_unsigned_scores,
+            verified=verified,
         )
-        counts = _item_counts(experiment, query, report, candidate, candidate_verified)
+        counts = _item_counts(experiment, query, report)
     except Exception as exc:  # noqa: BLE001 - cannot evaluate is a gap, never a pass
         return unchecked(f"the experiment could not be evaluated ({type(exc).__name__})")
 
     verdict = report.verdict
     codes = tuple(dict.fromkeys(finding.code for finding in report.findings))
     message = ""
-    if verdict is GateVerdict.PASS_CANDIDATE and not candidate_verified:
-        # The gate checks seals without the caller's trust anchors, so it can be more lenient.
-        verdict = GateVerdict.UNKNOWN
-        message = "the candidate capsule is not verified, so its scores support nothing"
-        gaps.append(f"evaluation: UNKNOWN: {message}")
-    elif verdict is not GateVerdict.PASS_CANDIDATE:
+    if verdict is not GateVerdict.PASS_CANDIDATE:
         message = "the evidence gate did not support a pass"
         gaps.append(f"evaluation: {verdict.value}: {', '.join(codes)}")
     if query.accept_unsigned_scores:

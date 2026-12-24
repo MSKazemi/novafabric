@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -29,15 +30,18 @@ from novafabric.eval.experiment import (
     ItemRun,
     TargetKind,
     finalize_experiment,
+    load_experiment,
     save_experiment,
 )
 from novafabric.eval.registry import register_card
+from novafabric.eval.score_store import score_store, stored_score_keys
 from novafabric.eval.scores import (
     SCORES_FILENAME,
     Score,
     ScoreSource,
     ScoreValueType,
     append_score,
+    read_scores,
 )
 from novafabric.trust.novaseal import KeyConfig, NovaSeal
 
@@ -93,7 +97,9 @@ def _experiment(
     seal: bool = True,
     source: ScoreSource = ScoreSource.CODE,
     card: str = _DIGEST,
+    second: str | None = None,
 ) -> Path:
+    """One capsule and score per value. *second* names a true score sealed after it."""
     config = _key(tmp_path)
     runs = []
     for index, value in enumerate(values):
@@ -109,12 +115,19 @@ def _experiment(
             evaluator_id="ev",
             eval_card_digest=card,
         )
+        ids = [score.score_id]
         append_score(capsule / SCORES_FILENAME, score)
+        if second is not None:
+            fields = score.model_dump(exclude={"score_id"}) | {"name": second, "value": True}
+            ids.append((other := Score(**fields)).score_id)
+            append_score(capsule / SCORES_FILENAME, other)
         if seal:
             _seal(capsule, config, tmp_path / "merkle.db")
-        runs.append(
-            ItemRun(item_id=f"i{index}", capsule_ref=str(capsule), score_ids=[score.score_id])
-        )
+        runs.append(ItemRun(item_id=f"i{index}", capsule_ref=str(capsule), score_ids=ids))
+    return _record(tmp_path, tag, runs)
+
+
+def _record(tmp_path: Path, tag: str, runs: list[ItemRun]) -> Path:
     experiment = finalize_experiment(
         Experiment(
             dataset_ref=_DATASET,
@@ -329,3 +342,47 @@ def test_an_item_only_one_side_scored_is_not_a_pass(tmp_path: Path) -> None:
     base = _experiment(tmp_path, "base", [True] * 30)
     cand = _experiment(tmp_path, "cand", [True] * 30 + [False] * 10)
     assert _gate(base, cand) == ("UNKNOWN", {"items_differ", "item_unpaired"})
+
+
+@pytest.mark.parametrize("second", ["other", "exact_match"])
+def test_a_store_record_cannot_stand_in_for_a_sealed_score(tmp_path: Path, second: str) -> None:
+    base = _experiment(tmp_path, "base", [True] * 30)
+    cand = _experiment(tmp_path, "cand", [False] * 30, second=second)
+    assert _gate(base, cand) == ("FAIL", {"regression"})
+    for index in range(30):
+        capsule = tmp_path / "cand" / f"i{index}"
+        judged, other = read_scores(capsule / SCORES_FILENAME)
+        if second == "other":  # a correction that has the id of another sealed score
+            changes = {"score_id": other.score_id, "value": True}
+        else:  # the failing one of two sealed scores is withdrawn
+            fresh = Score(**other.model_dump(exclude={"score_id"}))
+            changes = {"score_id": fresh.score_id, "withdrawn": True}
+        record = judged.model_copy(update={**changes, "supersedes": judged.score_id})
+        score_store().append(stored_score_keys(capsule)[-1], record)
+    assert _gate(base, cand) == ("UNKNOWN", {"score_unsigned"})
+
+
+@pytest.mark.parametrize("case", ["listed_again", "copied", "taken_from_the_baseline"])
+def test_one_score_is_not_the_result_of_two_runs(tmp_path: Path, case: str) -> None:
+    base = _experiment(tmp_path, "base", [True] * 30)
+    one, *_ = load_experiment(str(_experiment(tmp_path, "one", [True]))).runs
+    runs = []
+    for index in range(30):
+        capsule = one.capsule_ref
+        if case == "copied":
+            capsule = str(shutil.copytree(capsule, tmp_path / "copies" / str(index)))
+        runs.append(one.model_copy(update={"item_id": f"i{index}", "capsule_ref": capsule}))
+    if case == "taken_from_the_baseline":
+        runs = load_experiment(str(base)).runs
+    cand = _record(tmp_path, "cand", runs)
+    assert _gate(base, cand) == ("UNKNOWN", {"score_repeated"})
+
+
+def test_a_capsule_the_caller_cannot_verify_supports_no_pass(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * 30)
+    cand = _experiment(tmp_path, "cand", [True] * 30)
+    assert _gate(base, cand, verified=lambda _: True) == ("PASS_CANDIDATE", set())
+    unknown = ("UNKNOWN", {"capsule_not_verified"})
+    for side in ("base", "cand"):
+        own = tmp_path / side / "i7"
+        assert _gate(base, cand, verified=lambda path, own=own: path != own) == unknown
