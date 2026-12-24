@@ -15,11 +15,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import tarfile
 from pathlib import Path
 from typing import Optional
 
 from novafabric._decode_error import without_document
+from novafabric.backup._archive import open_set
 from novafabric.backup.models import (
     RestoreResult,
     RestoreStepResult,
@@ -211,7 +211,7 @@ def restore_manifest_backup(
 # ---------------------------------------------------------------------------
 
 def _read_listing(set_path: Path) -> ObjectStoreListing:
-    with tarfile.open(set_path, "r:gz") as tar:
+    with open_set(set_path) as tar:
         fh = tar.extractfile(OBJECT_STORE_MANIFEST_NAME)
         if fh is None:
             raise RestoreError(

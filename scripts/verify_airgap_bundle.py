@@ -62,6 +62,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -94,6 +95,21 @@ _ONE_PUBLIC_KEY = re.compile(
     rb"\s*-----BEGIN PUBLIC KEY-----\r?\n([A-Za-z0-9+/=\s]+)-----END PUBLIC KEY-----\s*"
 )
 _ED25519_DER_PREFIX = bytes.fromhex("302a300506032b6570032100")  # 32 key bytes follow
+
+
+# What tarfile reads in front of an entry, before the signature can be checked. The same
+# as novafabric/_bounded_tar.py, which explains the numbers (a test pins them).
+MAX_EXTENDED_HEADER_BYTES = 1024 * 1024
+MAX_TOTAL_EXTENDED_HEADER_BYTES = 16 * 1024 * 1024
+MAX_TOTAL_GLOBAL_HEADER_BYTES = 1024 * 1024
+MAX_HEADER_CHAIN = 16
+_EXTENDED_HEADER_TYPES = (
+    tarfile.XHDTYPE,
+    tarfile.XGLTYPE,
+    tarfile.SOLARIS_XHDTYPE,
+    tarfile.GNUTYPE_LONGNAME,
+    tarfile.GNUTYPE_LONGLINK,
+)
 
 
 class SignatureUnavailable(Exception):
@@ -302,6 +318,58 @@ def _check_manifest_shape(manifest: Any) -> list[str]:
     return errors
 
 
+def bounded_tarinfo() -> type[tarfile.TarInfo]:
+    """A ``TarInfo`` class for one bundle, which refuses its headers over the limits.
+
+    ``tarfile`` reads an extended header whole into memory and parses a row of them
+    recursively, before it yields the entry behind them. ``_proc_member`` is where it
+    looks at the type of a header, before it reads the rest. A sparse entry announces no
+    size for its map, and the builder writes none, so it is refused.
+    """
+    read = {"all": 0, "global": 0, "chain": 0}
+
+    class BoundedTarInfo(tarfile.TarInfo):
+        def _proc_member(self, tf: tarfile.TarFile) -> tarfile.TarInfo:
+            if self.type == tarfile.GNUTYPE_SPARSE:
+                self._refuse_sparse()
+            if self.type in _EXTENDED_HEADER_TYPES:
+                self._count_header()
+            else:
+                read["chain"] = 0
+            result: tarfile.TarInfo = super()._proc_member(tf)  # type: ignore[misc]
+            return result
+
+        def _count_header(self) -> None:
+            read["chain"] += 1
+            if read["chain"] > MAX_HEADER_CHAIN:
+                raise tarfile.TarError("too many extended tar headers in a row; refused")
+            if not 0 <= self.size <= MAX_EXTENDED_HEADER_BYTES:
+                raise tarfile.TarError(
+                    f"extended tar header of {self.size} bytes exceeds "
+                    f"{MAX_EXTENDED_HEADER_BYTES}; refused"
+                )
+            read["all"] += self.size
+            if self.type == tarfile.XGLTYPE:
+                read["global"] += self.size
+            for what, most in (
+                ("all", MAX_TOTAL_EXTENDED_HEADER_BYTES),
+                ("global", MAX_TOTAL_GLOBAL_HEADER_BYTES),
+            ):
+                if read[what] > most:
+                    raise tarfile.TarError(
+                        f"the extended tar headers ({what}) together exceed {most} bytes; refused"
+                    )
+
+        def _refuse_sparse(self, *_args: object) -> None:
+            raise tarfile.TarError("sparse tar entry; refused")
+
+        _proc_gnusparse_00 = _refuse_sparse
+        _proc_gnusparse_01 = _refuse_sparse
+        _proc_gnusparse_10 = _refuse_sparse
+
+    return BoundedTarInfo
+
+
 def _has_trailing_data(tar: tarfile.TarFile) -> bool:
     """Whether anything but zero padding follows the last entry *tar* listed.
 
@@ -350,7 +418,7 @@ def verify_bundle(
                 return report
             st = os.lstat(extract_to)
             claim = (st.st_dev, st.st_ino)
-        with tarfile.open(bundle, "r:*") as tar:
+        with tarfile.open(bundle, "r:*", tarinfo=bounded_tarinfo()) as tar:
             infos = tar.getmembers()
             by_name: dict[str, tarfile.TarInfo] = {}
             for info in infos:
@@ -477,7 +545,7 @@ def verify_bundle(
                             f"{SUMS_NAME} disagrees with the signed manifest for {path!r}"
                         )
         completed = True  # keep last: an exception or interrupt above leaves it False
-    except (tarfile.TarError, OSError, ValueError) as exc:
+    except (tarfile.TarError, OSError, ValueError, EOFError, zlib.error) as exc:
         report.errors.append(f"cannot read the bundle: {exc}")
     finally:
         # Runs on every path, KeyboardInterrupt included: the target receives the

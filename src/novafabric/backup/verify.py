@@ -30,6 +30,7 @@ from cryptography.hazmat.primitives import serialization
 from pydantic import ValidationError
 
 from novafabric._decode_error import without_document
+from novafabric.backup._archive import open_set
 from novafabric.backup.create import MANIFEST_DSSE_NAME, MANIFEST_NAME, is_denied
 from novafabric.backup.models import BackupManifest, MemberCheck, VerifyResult
 from novafabric.trust.novaseal.envelope import EnvelopeError, verify_envelope
@@ -89,7 +90,7 @@ def verify_backup(path: Path, *, signer_key: str | None = None) -> VerifyResult:
         raise BackupVerifyError(f"Backup set not found: {path}")
 
     try:
-        with tarfile.open(path, "r:gz") as tar:
+        with open_set(path) as tar:
             manifest = _read_manifest(tar, path)
             errors: list[str] = []
             signers: list[str] = []
@@ -251,7 +252,7 @@ def read_manifest(path: Path) -> BackupManifest:
     origins, and sensitivity — fields VerifyResult does not carry.
     """
     try:
-        with tarfile.open(path, "r:gz") as tar:
+        with open_set(path) as tar:
             return _read_manifest(tar, path)
     except _ARCHIVE_READ_ERRORS as exc:
         raise BackupVerifyError(f"Cannot read backup archive {path}: {exc}") from exc

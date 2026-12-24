@@ -22,6 +22,16 @@ MAX_TOTAL_EXTENDED_HEADER_BYTES = 16 * 1024 * 1024
 #: packer writes at most one.
 MAX_TOTAL_GLOBAL_HEADER_BYTES = 1024 * 1024
 
+#: For an archive that may honestly hold any number of entries, the total grows with the
+#: file. Such an entry compresses to tens of bytes (its digest and time differ from the
+#: next one's), and its headers hold a path and a time, so this is far above a real one.
+HEADER_BYTES_PER_ARCHIVE_BYTE = 32
+
+#: Extended headers in a row, in front of one entry. An honest entry has four at most.
+#: ``tarfile`` parses each one's successor recursively, so some hundred of them raise
+#: ``RecursionError``.
+MAX_HEADER_CHAIN = 16
+
 _EXTENDED_HEADER_TYPES = frozenset(
     {
         tarfile.XHDTYPE,
@@ -39,8 +49,12 @@ class TarHeaderError(tarfile.TarError):
     """The headers in front of a member are over a bound, or of a kind that is not read."""
 
 
-def bounded_tarinfo() -> type[tarfile.TarInfo]:
+def bounded_tarinfo(*, archive_bytes: int = 0) -> type[tarfile.TarInfo]:
     """A ``TarInfo`` class for **one** archive: it counts that archive's headers.
+
+    Give *archive_bytes*, the size of the file, only for a kind of archive whose number of
+    entries has no limit: all extended headers together may then hold
+    :data:`HEADER_BYTES_PER_ARCHIVE_BYTE` times as much, when that is more.
 
     It refuses an oversized header before reading it. Sparse entries are refused too: the
     packer writes none, and a sparse map has no declared length to check, so ``tarfile``
@@ -50,7 +64,8 @@ def bounded_tarinfo() -> type[tarfile.TarInfo]:
     before the header's body is read, and ``_proc_gnusparse_*`` read the pax sparse maps.
     They are private, so ``tests/import_blob`` pins that they exist.
     """
-    read = {"all": 0, "global": 0}
+    read = {"all": 0, "global": 0, "chain": 0}
+    most = max(MAX_TOTAL_EXTENDED_HEADER_BYTES, HEADER_BYTES_PER_ARCHIVE_BYTE * archive_bytes)
 
     class BoundedTarInfo(tarfile.TarInfo):
         def _proc_member(self, tf: tarfile.TarFile) -> tarfile.TarInfo:
@@ -58,20 +73,24 @@ def bounded_tarinfo() -> type[tarfile.TarInfo]:
                 raise TarHeaderError(f"sparse tar entry {self.name!r:.200} {_SPARSE_REFUSED}")
             if self.type in _EXTENDED_HEADER_TYPES:
                 self._count_header()
+            else:
+                read["chain"] = 0
             result: tarfile.TarInfo = super()._proc_member(tf)  # type: ignore[misc]
             return result
 
         def _count_header(self) -> None:
+            read["chain"] += 1
+            if read["chain"] > MAX_HEADER_CHAIN:
+                raise TarHeaderError("too many extended tar headers in a row; refused")
             if not 0 <= self.size <= MAX_EXTENDED_HEADER_BYTES:
                 raise TarHeaderError(
                     f"extended tar header of {self.size} bytes exceeds "
                     f"{MAX_EXTENDED_HEADER_BYTES}; refused"
                 )
             read["all"] += self.size
-            if read["all"] > MAX_TOTAL_EXTENDED_HEADER_BYTES:
+            if read["all"] > most:
                 raise TarHeaderError(
-                    "the extended tar headers together exceed "
-                    f"{MAX_TOTAL_EXTENDED_HEADER_BYTES} bytes; refused"
+                    f"the extended tar headers together exceed {most} bytes; refused"
                 )
             if self.type == tarfile.XGLTYPE:
                 read["global"] += self.size

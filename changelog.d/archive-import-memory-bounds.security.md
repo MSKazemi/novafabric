@@ -2,7 +2,8 @@
 section: Security
 ---
 
-- **Archives from others can no longer use far more memory than their size suggests** (works today).
+- **Archives from others can no longer use far more memory than their size suggests** (works today), in the
+  readers named here.
   - An upload to `POST /v0/capsules`, a session bundle (`nova session verify-bundle` and `import`), an
     Inspect `.eval` log and a capsule archive read by `nova kg ingest` are read only when their members
     are stored or deflated (`.eval` also Zstandard). A bzip2 or LZMA member is refused, because some
