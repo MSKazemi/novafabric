@@ -41,13 +41,13 @@ class LoopbackProvider:
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
-            def do_POST(self) -> None:  # noqa: N802
+            def _answer(self) -> None:
                 raw = self.rfile.read(int(self.headers.get("content-length", 0)))
                 parts = urlsplit(self.path)
                 with provider._lock:
                     provider.requests.append(
                         {
-                            "method": "POST",
+                            "method": self.command,
                             "path": parts.path,
                             "query": parts.query,
                             "headers": {k.lower(): v for k, v in self.headers.items()},
@@ -63,6 +63,9 @@ class LoopbackProvider:
                     self._sse(response)
                 else:
                     self._json(response["status"], response.get("headers", {}), response["body"])
+
+            # Every method is logged: a replay that sent a GET reached the provider too.
+            do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _answer  # noqa: N815
 
             def _json(self, status: int, headers: dict[str, str], body: Any) -> None:
                 data = json.dumps(body).encode()
@@ -164,31 +167,71 @@ TOOLS = [{"type": "function", "function": {
     "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}]
 
 
-def client(retries):
-    return openai.OpenAI(api_key=KEY, base_url=BASE + "/openai-compatible/v1",
-                         max_retries=retries)
+def client(retries, kind=openai.OpenAI):
+    return kind(api_key=KEY, base_url=BASE + "/openai-compatible/v1", max_retries=retries)
+
+
+def add_chunk(entry, chunk):
+    if chunk.model not in entry["models"]:
+        entry["models"].append(chunk.model)
+    for choice in chunk.choices:
+        entry["text"] += choice.delta.content or ""
+        if choice.finish_reason:
+            entry["finish"].append(choice.finish_reason)
+
+
+def seen(reply):
+    message = reply.choices[0].message
+    return {"text": message.content, "model": reply.model,
+            "tool_calls": [[c.id, c.function.name, json.loads(c.function.arguments)]
+                           for c in message.tool_calls or []]}
+
+
+async def call_async(kwargs, entry):
+    async with client(0, openai.AsyncOpenAI) as sdk:
+        reply = await sdk.chat.completions.create(**kwargs)
+        if not kwargs.get("stream"):
+            return seen(reply)
+        async for chunk in reply:
+            add_chunk(entry, chunk)
+
+
+def call(op, prompt):
+    kwargs = {"model": MODEL, "messages": [{"role": "user", "content": prompt}]}
+    if op == "legacy":  # an SDK method mocked replay does not serve
+        reply = client(0).completions.create(model=MODEL, prompt=prompt)
+        OUT.append({"text": reply.choices[0].text, "model": reply.model})
+        return
+    if op.endswith("tool"):
+        kwargs["tools"] = TOOLS
+    entry = None
+    if op.endswith("stream"):
+        kwargs["stream"] = True
+        entry = {"text": "", "models": [], "finish": []}
+        OUT.append(entry)  # before the read: what a broken stream delivered is kept
+    if op.startswith("async"):
+        reply = asyncio.run(call_async(kwargs, entry))
+        if entry is None:
+            OUT.append(reply)
+        return
+    reply = client(1 if op == "retry" else 0).chat.completions.create(**kwargs)
+    if entry is None:
+        OUT.append(seen(reply))
+        return
+    for chunk in reply:
+        add_chunk(entry, chunk)
 
 
 for step in PLAN:
-    op, prompt = step["op"], step["prompt"]
-    kwargs = {"model": MODEL, "messages": [{"role": "user", "content": prompt}]}
-    if op == "stream":
-        text, models, finishes = "", set(), []
-        for chunk in client(0).chat.completions.create(stream=True, **kwargs):
-            models.add(chunk.model)
-            for choice in chunk.choices:
-                text += choice.delta.content or ""
-                if choice.finish_reason:
-                    finishes.append(choice.finish_reason)
-        OUT.append({"text": text, "models": sorted(models), "finish": finishes})
-        continue
-    if op == "tool":
-        kwargs["tools"] = TOOLS
-    reply = client(1 if op == "retry" else 0).chat.completions.create(**kwargs)
-    message = reply.choices[0].message
-    OUT.append({"text": message.content, "model": reply.model,
-                "tool_calls": [[c.id, c.function.name, json.loads(c.function.arguments)]
-                               for c in message.tool_calls or []]})
+    before = len(OUT)
+    try:
+        call(step["op"], step["prompt"])
+    except Exception as exc:
+        if not step.get("catch"):
+            raise
+        if len(OUT) == before:
+            OUT.append({})
+        OUT[-1].update(failed(exc))
 finish()
 '''
 
@@ -224,8 +267,15 @@ def seen(reply):
             "function_call": [call.name, dict(call.args)] if call else None}
 
 
-async def generate_async(prompt):
-    return await client(False).aio.models.generate_content(model=MODEL, contents=prompt)
+async def generate_async(op, prompt):
+    models = client(False).aio.models
+    if op == "async_stream":
+        parts = []
+        async for chunk in await models.generate_content_stream(model=MODEL, contents=prompt):
+            parts.append(seen(chunk)["text"])
+        return {"parts": parts}
+    config = types.GenerateContentConfig(tools=TOOLS) if op == "async_tool" else None
+    return seen(await models.generate_content(model=MODEL, contents=prompt, config=config))
 
 
 for step in PLAN:
@@ -237,8 +287,8 @@ for step in PLAN:
             for chunk in client(False).models.generate_content_stream(
                     model=MODEL, contents=prompt):
                 entry["parts"].append(seen(chunk)["text"])
-        elif op == "async":
-            OUT.append(seen(asyncio.run(generate_async(prompt))))
+        elif op.startswith("async"):
+            OUT.append(asyncio.run(generate_async(op, prompt)))
         else:
             config = types.GenerateContentConfig(tools=TOOLS) if op == "tool" else None
             OUT.append(seen(client(op == "retry").models.generate_content(
