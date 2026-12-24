@@ -108,7 +108,7 @@ def test_the_report_is_of_the_tenant_this_deployment_has(
 def test_calls_stored_under_default_are_said_when_the_tenant_is_named(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Up to v0.123.0 every call went under ``default``; naming the tenant read as a cost of 0."""
+    """Up to v0.122.0 every call went under ``default``; naming the tenant read as a cost of 0."""
     monkeypatch.setenv("NOVA_COLLECTOR_TENANT", "acme")
     body = _report(client, "")
     assert body["totals"]["cost_usd"] is None

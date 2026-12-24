@@ -63,7 +63,7 @@ func decodeHeader(buf [headerSize]byte) (segmentHeader, error) {
 }
 
 // Suffixes of a file that holds an event its writer has not committed yet. Writers up to
-// v0.123.0 used oldStagedSuffix; recovery accepts both.
+// v0.122.0 used oldStagedSuffix; recovery accepts both.
 const (
 	stagedSuffix    = ".jsonl.staged"
 	oldStagedSuffix = ".jsonl.tmp"

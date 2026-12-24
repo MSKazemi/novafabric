@@ -2,7 +2,7 @@
 section: Changed
 ---
 
-- **`/readyz` says when NovaFabric cannot store anything.** Two new checks: `disk_space`
+- **`/readyz` says when NovaFabric cannot store anything** (experimental). Two new checks: `disk_space`
   (a volume of the capsule store, the audit log or `registry.db`, with the Postgres backend too, is full) and `storage_writable` (one
   of them is read-only). They report `degraded`, in the body, in `nova_readyz_check_status` (0) and in the
   log with the path. The status stays 200, so stored capsules can still be read; only a database or

@@ -2,7 +2,7 @@
 section: Changed
 ---
 
-- **A ledger whose key was rotated accepts only the current key.** With `--root-pubkey`,
+- **A ledger whose key was rotated accepts only the current key** (experimental). With `--root-pubkey`,
   `nova ledger anchor` and `nova evidence attest-replay --anchor` now refuse any other `--key`,
   including on a capsule without attestation lines, where the current key is the root. A
   `--root-pubkey` file that holds no Ed25519 public key is refused. `attest-replay --anchor` no
