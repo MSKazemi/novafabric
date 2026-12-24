@@ -8,6 +8,7 @@ to be imported.
 
 from __future__ import annotations
 
+import functools
 import importlib
 import importlib.machinery
 import importlib.util
@@ -109,8 +110,72 @@ def test_a_child_that_imports_nothing_loads_no_sdk(tmp_path: Path) -> None:
         spec.loader.exec_module(httpx)
         call(httpx, 1)
         """,
+        # Executed by the program itself, as importlib's documentation shows it.
+        """
+        import importlib.util, sys
+        spec = importlib.util.find_spec("httpx")
+        httpx = importlib.util.module_from_spec(spec)
+        sys.modules["httpx"] = httpx
+        spec.loader.exec_module(httpx)
+        call(httpx, 1)
+        """,
+        # Found by a finder in front of every other, which answers from PathFinder.
+        """
+        import sys
+        from importlib.machinery import PathFinder
+        class Front:
+            find_spec = staticmethod(lambda *a: PathFinder.find_spec(*a))
+        sys.meta_path.insert(0, Front)
+        import httpx
+        call(httpx, 1)
+        """,
+        # The same, and lazy.
+        """
+        import importlib.util, sys
+        from importlib.machinery import PathFinder
+        spec = PathFinder.find_spec("httpx")
+        spec.loader = importlib.util.LazyLoader(spec.loader)
+        httpx = importlib.util.module_from_spec(spec)
+        sys.modules["httpx"] = httpx
+        spec.loader.exec_module(httpx)
+        call(httpx, 1)
+        """,
+        # The workload put the finders back as Python starts with them.
+        """
+        import sys
+        from importlib.machinery import BuiltinImporter, FrozenImporter, PathFinder
+        sys.meta_path[:] = [BuiltinImporter, FrozenImporter, PathFinder]
+        import httpx
+        call(httpx, 1)
+        """,
+        # A loader with only load_module (deprecated, and still valid).
+        """
+        import importlib.machinery, importlib.util, sys
+        class Legacy:
+            def __init__(self, real):
+                self.real = real
+            def load_module(self, name):
+                spec = importlib.util.spec_from_file_location(name, self.real.path)
+                module = sys.modules[name] = importlib.util.module_from_spec(spec)
+                exec(compile(open(self.real.path).read(), self.real.path, "exec"), vars(module))
+                return module
+        class Finder:
+            @staticmethod
+            def find_spec(name, path=None, target=None):
+                spec = importlib.machinery.PathFinder.find_spec(name, path)
+                if name == "httpx":
+                    spec.loader = Legacy(spec.loader)
+                return spec
+        sys.meta_path.insert(0, Finder)
+        import httpx
+        call(httpx, 1)
+        """,
     ],
-    ids=["plain", "thread", "probed", "reloaded", "package-evicted", "lazy-loader"],
+    ids=[
+        "plain", "thread", "probed", "reloaded", "package-evicted", "lazy-loader",
+        "executed-by-hand", "finder-in-front", "lazy-past-the-finders", "meta-path-reset",
+        "load-module-only",
+    ],
 )
 def test_a_call_is_recorded_once_however_the_library_was_imported(
     tmp_path: Path, body: str
@@ -152,6 +217,82 @@ def test_the_workload_cannot_change_the_url_registry_before_it_imports(tmp_path:
         """,
     )
     assert _models(capsule) == ["m1"]
+
+
+def test_every_sdk_executed_by_hand_is_patched(tmp_path: Path) -> None:
+    out = tmp_path / "patched.json"
+    capsule = _capture(
+        tmp_path,
+        f"""
+        import importlib.util, json, sys
+        from novafabric.capture import hooks
+        found = {{}}
+        for name in ("openai", "requests", "aiohttp", "urllib3", "mcp", "httpx"):
+            spec = importlib.util.find_spec(name)
+            if spec is None:
+                continue
+            sys.modules[name] = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(sys.modules[name])
+            found[name] = hooks._is_patched(name)
+        with open({str(out)!r}, "w") as f:
+            json.dump(found, f)
+        """,
+    )
+    found = json.loads(out.read_text())
+    assert found == dict.fromkeys(found, True)
+    assert {"requests", "httpx"} <= set(found)
+    assert not (capsule / "capture-health.json").exists()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # Its code is run with exec, which no part of importlib sees: patched at the next
+        # import, and whether a call came before that is not known.
+        """
+        import importlib.util, sys
+        spec = importlib.util.find_spec("httpx")
+        httpx = sys.modules["httpx"] = importlib.util.module_from_spec(spec)
+        exec(spec.loader.get_code("httpx"), vars(httpx))
+        call(httpx, 1)
+        """,
+        # Something took the patch off again.
+        """
+        import httpx
+        call(httpx, 1)
+        httpx.Client.send = httpx.Client.send.__wrapped__
+        call(httpx, 2)
+        """,
+    ],
+    ids=["patched-late", "patch-taken-off"],
+)
+def test_an_sdk_used_without_its_hook_leaves_a_gap(tmp_path: Path, body: str) -> None:
+    capsule = _capture(tmp_path, body)
+    assert _models(capsule) == ["m1"]
+    health = json.loads((capsule / "capture-health.json").read_text())
+    assert health["dropped_events"] == {"model-calls.jsonl": 1}
+
+
+def test_an_sdk_is_imported_at_startup_when_importlib_cannot_be_watched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    from novafabric.capture.capsule import CapsuleWriter
+
+    _deferred._reset_for_testing()
+    bootstrap: Any = importlib._bootstrap  # type: ignore[attr-defined]
+    # Still works, but is not the function we know how to replace.
+    monkeypatch.setattr(bootstrap, "_load_unlocked", functools.partial(bootstrap._load_unlocked))
+    before = httpx.Client.send
+    writer = CapsuleWriter("run", tmp_path)
+    writer.open()
+    token = hooks.install_all(writer=writer, parent_span_id="p" * 16, process_wide=True)
+    try:
+        assert not hooks._deferred_layer
+        assert httpx.Client.send is not before
+    finally:
+        hooks.uninstall_all(token)
 
 
 def test_a_hook_that_cannot_patch_its_sdk_is_counted(tmp_path: Path) -> None:
@@ -212,7 +353,7 @@ def test_the_named_method_is_one_the_hook_patches(sdk: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# The finder, with once=False
+# Noticing the load, with once=False
 # --------------------------------------------------------------------------- #
 
 
@@ -238,33 +379,105 @@ def _wait_for(name: str) -> list[ModuleType]:
     return fired
 
 
-def test_a_namespace_package_is_noticed_at_the_next_import(sdk_dir: Path) -> None:
+def test_a_namespace_package_is_noticed(sdk_dir: Path) -> None:
     (sdk_dir / "wait_ns").mkdir()
-    (sdk_dir / "wait_ns" / "part.py").write_text("VALUE = 1\n")
     fired = _wait_for("wait_ns")
     importlib.import_module("wait_ns")
-    assert fired == []  # it has no code to run after
-    importlib.import_module("wait_ns.part")
     assert fired == [sys.modules["wait_ns"]]
 
 
-def test_a_module_another_finder_loaded_is_noticed_at_the_next_import(sdk_dir: Path) -> None:
-    (sdk_dir / "wait_other.py").write_text("")
-    (sdk_dir / "wait_next.py").write_text("")
-    fired = _wait_for("wait_other")
+def test_a_callback_is_used_up_only_when_it_succeeds(sdk_dir: Path) -> None:
+    """Loaded unseen and still empty, then complete: tried at each, and not in between."""
+    for n in range(4):
+        (sdk_dir / f"wait_tick{n}.py").write_text("")
+    tries: list[bool] = []
+    late: list[bool] = []
 
-    class Ahead:
-        @staticmethod
-        def find_spec(name: str, path: Any = None, target: Any = None) -> Any:
-            if name != "wait_other":
-                return None
-            return importlib.machinery.PathFinder.find_spec(name, path, target)
+    def patch(module: ModuleType) -> bool:
+        tries.append(hasattr(module, "Client"))
+        return tries[-1]
 
-    sys.meta_path.insert(0, Ahead())
-    importlib.import_module("wait_other")
-    assert fired == []
-    importlib.import_module("wait_next")
-    assert fired == [sys.modules["wait_other"]]
+    _deferred.register_post_import_hook(
+        "wait_half", patch, once=False, late=lambda: late.append(True)
+    )
+    module = sys.modules["wait_half"] = ModuleType("wait_half")
+    module.__spec__ = importlib.machinery.ModuleSpec("wait_half", None)
+    importlib.import_module("wait_tick0")
+    importlib.import_module("wait_tick1")  # nothing new in it: not tried
+    assert (tries, late) == ([False], [])
+    module.Client = object  # type: ignore[attr-defined]
+    importlib.import_module("wait_tick2")
+    importlib.import_module("wait_tick3")
+    assert (tries, late) == ([False, True], [True])
+
+
+def test_an_sdk_still_being_executed_is_left_alone(sdk_dir: Path) -> None:
+    """Its own imports end before its code does: a hook would find half of it."""
+    (sdk_dir / "wait_inner.py").write_text("")
+    (sdk_dir / "wait_outer.py").write_text("import wait_inner\nREADY = True\n")
+    fired: list[bool] = []
+    _deferred.register_post_import_hook(
+        "wait_outer", lambda m: fired.append(hasattr(m, "READY")), once=False
+    )
+    spec = importlib.util.find_spec("wait_outer")
+    assert spec is not None and spec.loader is not None
+    module = sys.modules["wait_outer"] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert fired == [True]
+
+
+def test_what_a_callback_imports_is_handled_after_it_and_is_not_late(sdk_dir: Path) -> None:
+    (sdk_dir / "wait_a.py").write_text("")
+    (sdk_dir / "wait_b.py").write_text("")
+    order: list[str] = []
+
+    def patch_a(_module: ModuleType) -> bool:
+        importlib.import_module("wait_b")
+        order.append("a")
+        return True
+
+    late = functools.partial(order.append, "late")
+    _deferred.register_post_import_hook("wait_a", patch_a, once=False, late=late)
+    _deferred.register_post_import_hook(
+        "wait_b", lambda _m: order.append("b"), once=False, late=late
+    )
+    importlib.import_module("wait_a")
+    assert order == ["a", "b"]
+
+
+def test_a_callback_can_reach_a_submodule_through_its_package(sdk_dir: Path) -> None:
+    """Python binds it only after the load, and again for a new module object."""
+    (sdk_dir / "wait_pkg").mkdir()
+    (sdk_dir / "wait_pkg" / "__init__.py").write_text("")
+    (sdk_dir / "wait_pkg" / "sub.py").write_text("")
+    bound: list[bool] = []
+    _deferred.register_post_import_hook(
+        "wait_pkg.sub", lambda m: bound.append(sys.modules["wait_pkg"].sub is m), once=False
+    )
+    importlib.import_module("wait_pkg.sub")
+    del sys.modules["wait_pkg.sub"]
+    importlib.import_module("wait_pkg.sub")
+    assert bound == [True, True]
+
+
+def test_imports_can_be_watched_on_this_python() -> None:
+    """If this fails on a new Python, every SDK is imported at startup again."""
+    assert _deferred.can_watch()
+
+
+def test_an_import_error_and_a_warning_look_as_they_do_without_us(sdk_dir: Path) -> None:
+    (sdk_dir / "wait_error.py").write_text("raise RuntimeError('theirs')\n")
+    (sdk_dir / "wait_warn.py").write_text(
+        "import warnings\nwarnings.warn('old', DeprecationWarning, stacklevel=2)\n"
+    )
+    _wait_for("wait_error")
+    with pytest.raises(RuntimeError, match="theirs") as failure:
+        import wait_error  # type: ignore[import-not-found]  # noqa: F401
+    files = [Path(entry.path).name for entry in failure.traceback]
+    assert files == [Path(__file__).name, "wait_error.py"]
+    with pytest.warns(DeprecationWarning) as caught:
+        import wait_warn  # type: ignore[import-not-found]  # noqa: F401
+    assert Path(caught[0].filename).name == Path(__file__).name
 
 
 def test_a_missing_module_stays_missing_and_a_stand_in_does_not_count(sdk_dir: Path) -> None:

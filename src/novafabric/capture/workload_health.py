@@ -59,6 +59,7 @@ import itertools
 import json
 import logging
 import os
+import sys
 import time
 from collections import deque
 from contextlib import suppress
@@ -157,6 +158,10 @@ def flush_workload_drops(capsule_dir: Path, recorder: EventRecorder | None) -> P
 def _flush_at_exit(capsule_dir: Path, registered_pid: int) -> None:
     if os.getpid() != registered_pid:
         return  # a fork() child: its counts include the parent's; never double-count
+    # Imported by the time a process that installed the hooks exits; if not, none wait.
+    hooks = sys.modules.get("novafabric.capture.hooks")
+    if hooks is not None:
+        hooks.note_unpatched_sdks()
     flush_workload_drops(capsule_dir, get_process_recorder())
 
 

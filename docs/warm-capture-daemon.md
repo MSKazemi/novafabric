@@ -148,7 +148,10 @@ saving there is much larger than the warm-fs laptop numbers above.
 **Cost #2 no longer includes SDKs the workload does not use (works today).** Releases
 up to v0.122.0 imported *every* present SDK (`openai`, `mcp`, `requests`, …) at the
 workload's startup purely to patch it. Now each SDK is patched when the workload itself
-imports it, on the direct path and in the daemon's runs alike. `--fast-emit` (v0.54.0)
+imports it, on the direct path and in the daemon's runs alike. At exit the process checks
+every SDK it loaded; one that is not patched, or was patched late, counts as a lost record in
+`capture-health.json`. (A process that ends with `os._exit`, or a forked child, makes no such
+check.) `--fast-emit` (v0.54.0)
 was the first form of this; what it still leaves out is binding the capture to the whole
 process and following the workload's threads. The figures below were measured when only
 `--fast-emit` deferred the imports, and show what the imports cost:

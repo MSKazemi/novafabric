@@ -8,252 +8,280 @@ the workload never called those SDKs. That is "startup cost #2" in the
 warm-capture-daemon design (slice A removed cost #1, the orchestrator cold-start;
 this module removes cost #2).
 
-The fix is a **post-import hook**: instead of importing the SDK to patch it, we
-register a one-shot callback on ``sys.meta_path`` that fires *the moment the
-workload itself imports the SDK* — and never fires (so the SDK is never
-imported) if the workload doesn't use it. When it does fire, the SDK import is
-the workload's own, which it would have paid anyway; patching adds ~nothing.
+The fix is a **post-import hook**: a callback that runs *when the workload itself
+has loaded the SDK* — and never runs (so the SDK is never imported) if the workload
+does not use it.
 
-This is the ``sys.meta_path``-based deferred install flagged as future work in
-:func:`novafabric.capture.hooks._is_sdk_available`. Stdlib only (ADR-0024).
+Where it watches: the two functions of ``importlib`` that every load goes through,
+replaced by :func:`_watch` with a version that calls the original first.
+
+* ``_LoaderBasics.exec_module`` runs the code of every module loaded from a file or a
+  zip archive, whoever found it: another finder, a ``LazyLoader`` at first use, or a
+  program that calls ``spec.loader.exec_module`` itself.
+* ``_load_unlocked`` loads every module the import system finds, also a namespace
+  package and one from a loader with its own ``exec_module`` or only ``load_module``.
+
+A finder on ``sys.meta_path`` sees less: one in front of it answers first, a workload
+may replace the list, and wrapping the loader it returns breaks the unusual ones.
+Both names are private to ``importlib`` (the same in Python 3.12 to 3.14), so
+:func:`can_watch` says whether they are there; if not, the caller must import the SDKs
+at startup instead. Stdlib only (ADR-0024).
+
+Each load takes two more stack frames, so the longest possible chain of nested imports
+is shorter: 124 modules instead of 165 at the default recursion limit (measured, 3.12).
 
 Safety invariants (never violated):
 
 * **Never block the workload.** A callback that raises is swallowed — a broken
-  hook must not break the workload's own import of its SDK.
-* **Once per module.** A callback runs when the module has executed, not when its
-  spec is found: a probe such as ``importlib.util.find_spec`` imports nothing. By
-  default it runs for the first import only. With ``once=False`` it runs again for
-  a *new* module object (the workload removed the SDK from ``sys.modules`` and
-  imported it again, as ``mock.patch.dict(sys.modules)`` does), never for a reload.
-* **Loaded past the finder.** With ``once=False``, a target that is in
-  ``sys.modules`` without having come through here (a namespace package has nothing
-  to execute; another finder answered first; a thread was already importing it) is
-  noticed at the next import of any module, and its callback runs after that one.
-* **Leaves no trace.** The module's ``__loader__`` and ``__spec__.loader`` are the
-  real ones by the time its code runs.
+  hook must not break the workload's own import of its SDK. What the original raises
+  is raised unchanged; the added frames carry importlib's file name, so the interpreter
+  leaves them out of a traceback and of a warning's ``stacklevel`` as it does its own.
+* **Used up only by success.** A callback that returns ``False`` or raises has not done
+  its work: it runs again at the next load after the SDK's module gained a name.
+* **Once per module.** By default a callback is used up by the first load. With
+  ``once=False`` it stays, and runs again when the module's code runs again: a reload,
+  or a *new* module object (``mock.patch.dict(sys.modules)`` forgets the first one).
+* **Loaded unseen.** A target that is in ``sys.modules`` without its load having been
+  seen (executed by hand with a loader of its own) is noticed after the next load of
+  any module.
 * **Already-imported is honored.** If the target is already in ``sys.modules``
   when registered (rare at sitecustomize time, but possible), the callback
-  fires immediately so no import is missed.
-* **No recursion.** A finder asks the others for the spec, so it must not answer
-  again while it is asking: two finders that delegate would otherwise call each
-  other until ``RecursionError``. A second one appears when this module is
-  imported anew (evicted from ``sys.modules``, or reloaded) while the finder of
-  the first copy is still on ``sys.meta_path``.
+  runs immediately so no import is missed.
 """
 from __future__ import annotations
 
 import functools
+import importlib
+import logging
+import os
 import sys
 import threading
 import weakref
-from types import ModuleType
-from typing import TYPE_CHECKING, Callable
+from types import FunctionType, ModuleType
+from typing import Any, Callable
 
-if TYPE_CHECKING:
-    from importlib.machinery import ModuleSpec
+_log = logging.getLogger(__name__)
 
-PostImportCallback = Callable[["ModuleType"], None]
-
-
-class _PostImportLoader:
-    """Wrap a real module loader and run ``callback`` after the module executes.
-
-    Delegates every loader responsibility to the wrapped real loader; the only
-    added behavior is the post-``exec_module`` callback. The callback is
-    fail-open: an exception in it never propagates into the workload's import.
-    """
-
-    def __init__(self, real_loader: object, callback: PostImportCallback) -> None:
-        self._real = real_loader
-        self._callback = callback
-
-    def create_module(self, spec: "ModuleSpec") -> "ModuleType | None":
-        create = getattr(self._real, "create_module", None)
-        if create is not None:
-            return create(spec)  # type: ignore[no-any-return]
-        return None
-
-    def exec_module(self, module: "ModuleType") -> None:
-        self._step_aside(module)
-        self._real.exec_module(module)  # type: ignore[attr-defined]
-        try:
-            self._callback(module)
-        except Exception:
-            # Fail-open: a hook-install failure must never break the workload's
-            # own import of its SDK. The default eager path is equally defensive.
-            pass
-
-    def _step_aside(self, module: "ModuleType") -> None:
-        """Give *module* its real loader back: some code asks for its type."""
-        try:
-            # Not getattr: on a module of importlib.util.LazyLoader that would load it.
-            names = object.__getattribute__(module, "__dict__")
-            if names.get("__loader__") is self:
-                names["__loader__"] = self._real
-            spec = names.get("__spec__")
-            if getattr(spec, "loader", None) is self:
-                spec.loader = self._real
-        except Exception:  # noqa: BLE001 -- cosmetic: never fail the import for it
-            pass
-
-    def __getattr__(self, item: str) -> object:
-        # Forward any other loader protocol method (get_filename, is_package,
-        # get_source, …) to the wrapped real loader for full compatibility.
-        return getattr(self._real, item)
+#: Returns ``False`` when it could not do its work yet; anything else is success.
+PostImportCallback = Callable[["ModuleType"], "bool | None"]
 
 
 class _Target:
-    """What to call for one module name, and the module objects it was called for."""
+    """One callback waiting for one module, and the module objects it has handled."""
 
-    def __init__(self, callback: PostImportCallback, once: bool) -> None:
-        self.callback = callback
+    def __init__(
+        self, name: str, callback: PostImportCallback, once: bool, late: Callable[[], None] | None
+    ) -> None:
+        self.name = name
         self.once = once
-        self._seen: weakref.WeakKeyDictionary[ModuleType, object] = weakref.WeakKeyDictionary()
+        self.late = late
+        self._callback = callback
+        self._done: weakref.WeakSet[ModuleType] = weakref.WeakSet()
+        #: How many names a module had when the callback last failed on it.
+        self._failed: weakref.WeakKeyDictionary[ModuleType, int] = weakref.WeakKeyDictionary()
+        #: Who runs the callback now, by process: a forked child inherits no claim.
+        self._running: dict[int, object] = {}
 
-    def claim(self, module: "ModuleType") -> bool:
-        """True for the first caller with this module object, whatever the thread."""
-        mine = object()
-        try:
-            return self._seen.setdefault(module, mine) is mine
-        except TypeError:  # not a real module (a test double): nothing to remember it by
-            return True
+    def waits_for(self, module: ModuleType) -> bool:
+        return module not in self._done and self._failed.get(module) != len(_names(module))
 
-    def missed(self, module: object) -> bool:
-        """Whether *module*, found in ``sys.modules``, was loaded without a call here."""
-        # The exact type: a LazyLoader module is not loaded yet, and a stand-in that a
-        # test put there is no SDK.
-        if type(module) is not ModuleType or module in self._seen:
+    def run(self, module: ModuleType) -> bool:
+        """Run the callback; True if it is done.
+
+        A callback imports modules itself. What that loads waits until it has returned:
+        the hook of ``urllib.request`` cannot be made while its own module is importing it.
+        """
+        nested: list[tuple[_Target, ModuleType]] | None = getattr(_thread, "nested", None)
+        if nested is not None:
+            nested.append((self, module))
             return False
-        spec = module.__spec__
-        return spec is not None and not getattr(spec, "_initializing", False)
-
-
-class _PostImportFinder:
-    """A ``sys.meta_path`` finder that runs callbacks on import.
-
-    It never *loads* anything itself: for a registered target it asks the other
-    finders for the real spec, then wraps that spec's loader so the callback
-    runs immediately after the module's own code executes.
-    """
-
-    def __init__(self) -> None:
-        self._targets: dict[str, _Target] = {}
-        # Per thread: another thread's lookup must still be answered.
-        self._looking_up = threading.local()
-
-    def register(self, name: str, callback: PostImportCallback, *, once: bool = True) -> None:
-        self._targets[name] = _Target(callback, once)
-
-    def find_spec(
-        self,
-        fullname: str,
-        path: object = None,
-        target: object = None,
-    ) -> "ModuleSpec | None":
-        if fullname not in self._targets and not self._missed():
-            return None
-        busy: set[str] = self._looking_up.__dict__.setdefault("names", set())
-        if fullname in busy:
-            return None
-        busy.add(fullname)
+        claim, pid = object(), os.getpid()
+        if self._running.setdefault(pid, claim) is not claim:
+            return False
+        nested = _thread.nested = []
         try:
-            return self._wrapped_spec(fullname, path, target)
+            done = _fail_open(self._callback, module) is not False
+            if done:
+                self._done.add(module)
+                if self.once and self in _targets.get(self.name, ()):
+                    _targets[self.name].remove(self)
+            else:
+                self._failed[module] = len(_names(module))
         finally:
-            busy.discard(fullname)
+            _thread.nested = None
+            self._running.pop(pid, None)
+        for target, loaded in nested:
+            if target.waits_for(loaded):
+                target.run(loaded)
+        return done
 
-    def _wrapped_spec(
-        self,
-        fullname: str,
-        path: object,
-        target: object,
-    ) -> "ModuleSpec | None":
-        for finder in sys.meta_path:
-            if finder is self:
-                continue
-            find = getattr(finder, "find_spec", None)
-            if find is None:
-                continue
-            spec: "ModuleSpec | None" = find(fullname, path, target)
-            if spec is not None and spec.loader is not None:
-                fire = functools.partial(self._executed, fullname)
-                spec.loader = _PostImportLoader(spec.loader, fire)  # type: ignore[assignment]
-                return spec
+
+_targets: dict[str, list[_Target]] = {}
+#: Targets whose code is running now, once per load: they are not ready to be patched.
+_loading: list[str] = []
+#: ``nested``: what was loaded while a callback runs on this thread, None if none does.
+_thread = threading.local()
+#: What :func:`_watch` replaced: owner, attribute, original, replacement.
+_watched: list[tuple[Any, str, Any, Any]] = []
+
+
+def _names(module: ModuleType) -> dict[str, Any]:
+    """The module's namespace, without triggering a lazy module's load."""
+    names: dict[str, Any] = object.__getattribute__(module, "__dict__")
+    return names
+
+
+def _fail_open(callback: PostImportCallback, module: ModuleType) -> bool | None:
+    try:
+        return callback(module)
+    except Exception:  # noqa: BLE001 — never block the workload's import
+        return False
+
+
+def loaded_module(name: str) -> ModuleType | None:
+    """*name* from ``sys.modules`` if it is a module that has finished loading.
+
+    Not a stand-in a test put there (it has no spec), nor a lazy module still unused.
+    """
+    module = sys.modules.get(name)
+    if not isinstance(module, ModuleType) or type(module).__name__ == "_LazyModule":
         return None
+    spec = _names(module).get("__spec__")
+    if spec is None or name in _loading or getattr(spec, "_initializing", False):
+        return None
+    return module
 
-    def _missed(self) -> list[tuple[str, "ModuleType"]]:
-        """Targets that are loaded and were never announced. Runs on every import."""
-        return [
-            (name, module)
-            # A copy: another thread may be registering.
-            for name, target in list(self._targets.items())
-            if not target.once
-            and (module := sys.modules.get(name)) is not None
-            and target.missed(module)
-        ]
 
-    def _executed(self, fullname: str, module: "ModuleType") -> None:
-        # After the module that was being imported, never while its spec is looked up:
-        # a callback imports, and could load that very module a second time.
-        for name, loaded in [(fullname, module), *self._missed()]:
-            try:
-                self._fire(name, loaded)
-            except Exception:  # noqa: BLE001 -- see _PostImportLoader; the others still run
-                pass
+def _after_exec(name: str) -> None:
+    """The code of target *name* has run: run its callbacks, before anyone can use it."""
+    module = sys.modules.get(name)
+    if isinstance(module, ModuleType):
+        parent, _, child = name.rpartition(".")
+        spec = _names(module).get("__spec__")
+        if parent in sys.modules and getattr(spec, "_initializing", False):
+            # The import system does this next: too late for a hook that imports ``a.b``.
+            setattr(sys.modules[parent], child, module)
+        for target in tuple(_targets.get(name, ())):
+            target.run(module)
 
-    def _fire(self, fullname: str, module: "ModuleType") -> None:
-        target = self._targets.get(fullname)
-        if target is None:
+
+def _after_load(name: str) -> None:
+    """Target *name* was imported: run the callbacks that :func:`_after_exec` did not."""
+    module = sys.modules.get(name)
+    if isinstance(module, ModuleType) and type(module).__name__ != "_LazyModule":
+        for target in tuple(_targets.get(name, ())):
+            if target.waits_for(module):
+                target.run(module)
+
+
+def _sweep() -> None:
+    """Run the callback of every target that is loaded and still waits."""
+    for name, waiting in tuple(_targets.items()):
+        if name not in sys.modules or not waiting:
+            continue
+        module = loaded_module(name)
+        if module is not None:
+            for target in tuple(waiting):
+                if target.waits_for(module) and target.run(module) and target.late is not None:
+                    target.late()
+
+
+def _seen(step: Callable[..., None], *args: Any) -> None:
+    try:
+        step(*args)
+    except Exception:  # noqa: BLE001 — never block the workload's import
+        pass
+
+
+def _watch(owner: Any, attribute: str, make: Callable[[Any], Any]) -> None:
+    original = getattr(owner, attribute)
+    replacement: Any = functools.wraps(original)(make(original))
+    replacement.__code__ = replacement.__code__.replace(
+        co_filename=original.__code__.co_filename
+    )
+    setattr(owner, attribute, replacement)
+    _watched.append((owner, attribute, original, replacement))
+
+
+def _watching_exec(original: Any) -> Any:
+    def exec_module(self: Any, module: Any) -> None:
+        name = module.__name__
+        if name not in _targets:
+            original(self, module)
             return
-        if target.once:
-            # Popped before the call, so the callback (which may import the SDK's
-            # submodules, or the SDK again) cannot fire a second time.
-            target = self._targets.pop(fullname, None)
-            if target is None:
-                return
-        elif not target.claim(module):
-            return
-        target.callback(module)
+        _loading.append(name)
+        try:
+            original(self, module)
+            _seen(_after_exec, name)
+        finally:
+            _loading.remove(name)
+
+    return exec_module
 
 
-_finder: _PostImportFinder | None = None
+def _watching_load(original: Any) -> Any:
+    def _load_unlocked(spec: Any) -> Any:
+        name = spec.name
+        if name not in _targets:
+            module = original(spec)
+            _seen(_sweep)
+            return module
+        _loading.append(name)
+        try:
+            module = original(spec)
+            _seen(_after_load, name)
+            return module
+        finally:
+            _loading.remove(name)
+
+    return _load_unlocked
+
+
+def can_watch() -> bool:
+    """Start watching imports; False if this interpreter's ``importlib`` is not the known one."""
+    if _watched:
+        return True
+    bootstrap = getattr(importlib, "_bootstrap", None)
+    basics = getattr(getattr(importlib, "_bootstrap_external", None), "_LoaderBasics", None)
+    if not (
+        isinstance(getattr(bootstrap, "_load_unlocked", None), FunctionType)
+        and isinstance(getattr(basics, "exec_module", None), FunctionType)
+    ):
+        return False
+    _watch(basics, "exec_module", _watching_exec)
+    _watch(bootstrap, "_load_unlocked", _watching_load)
+    return True
 
 
 def register_post_import_hook(
-    name: str, callback: PostImportCallback, *, once: bool = True
+    name: str,
+    callback: PostImportCallback,
+    *,
+    once: bool = True,
+    late: Callable[[], None] | None = None,
 ) -> None:
-    """Run ``callback(module)`` when ``name`` is imported.
+    """Run ``callback(module)`` when the module ``name`` has been imported.
 
-    If ``name`` is already imported, ``callback`` fires immediately. Otherwise a
-    single shared finder is installed at the front of ``sys.meta_path`` and the
-    callback fires on the workload's own import of ``name``: the first one, or with
-    ``once=False`` each one that makes a new module object. The target is never
-    imported by this function — that is the whole point.
+    If ``name`` is already imported, ``callback`` runs immediately. Otherwise it runs
+    after the workload first imports ``name``, or never if it does not. *once* says
+    whether a later import of a *new* module object runs it again. *late* is called when
+    the callback succeeded only some time after the load: what used ``name`` meanwhile
+    did so without it.
     """
-    global _finder
-    if _finder is None:
-        _finder = _PostImportFinder()
-        sys.meta_path.insert(0, _finder)
-    # Registered before looking: an import on another thread is then seen by one or
-    # the other, and _fire() lets only one of them through.
-    _finder.register(name, callback, once=once)
-    existing = sys.modules.get(name)
-    if existing is not None:
-        try:
-            _finder._fire(name, existing)
-        except Exception:
-            pass
+    if not can_watch():
+        _log.warning("capture: imports cannot be watched on this Python; %s is not followed", name)
+    target = _Target(name, callback, once, late)
+    _targets.setdefault(name, []).append(target)
+    # Listed first, then looked for: another thread's import cannot fall between the two.
+    module = loaded_module(name)
+    if module is not None:
+        target.run(module)
 
 
 def _reset_for_testing() -> None:
-    """Remove the shared finder from ``sys.meta_path`` and clear callbacks.
-
-    Test-only: keeps meta_path clean between tests. Not part of the public API.
-    """
-    global _finder
-    if _finder is not None:
-        try:
-            sys.meta_path.remove(_finder)
-        except ValueError:
-            pass
-        _finder = None
+    """Forget every callback and stop watching, unless someone replaced us (test isolation)."""
+    _targets.clear()
+    for owner, attribute, original, replacement in _watched:
+        if getattr(owner, attribute) is replacement:
+            setattr(owner, attribute, original)
+    _watched.clear()

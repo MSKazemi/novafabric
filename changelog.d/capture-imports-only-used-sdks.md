@@ -6,6 +6,8 @@ section: Changed
   `nova capture -- python …` imported every installed SDK it can record (`openai`, `anthropic`, `mcp`,
   `requests`, `httpx`, `aiohttp`, …) before the workload started, only to patch it. Each is now
   patched when the workload imports it. The same calls are recorded. An SDK that becomes importable
-  only after the workload changes `sys.path` is now recorded too. If a hook cannot patch its SDK at
-  that moment, the workload goes on and `capture-health.json` counts the loss. Captures started inside a
-  program with the Python API are unchanged.
+  only after the workload changes `sys.path` is now recorded too. This holds however the SDK is loaded:
+  by another import finder, lazily, or by code that executes the module itself. When the process ends,
+  each SDK it loaded is checked: if one is not patched, or was patched only some time after its load,
+  `capture-health.json` counts a lost record. Captures started inside a program with the Python API are
+  unchanged.
