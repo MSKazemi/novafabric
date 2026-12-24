@@ -357,9 +357,13 @@ def _post(endpoint: str, headers: Mapping[str, str], body: bytes, timeout_s: flo
     merged["accept-encoding"] = "identity"
     status: int | None = None
     try:
+        client = httpx.Client(trust_env=False, follow_redirects=False, timeout=timeout_s)
+    except OSError:  # it reads its CA file here: no file handle left, say
+        return _Reply("unreachable", None)
+    try:
         with (
+            client,
             _TimeLimit(_STEPS * timeout_s) as limit,
-            httpx.Client(trust_env=False, follow_redirects=False, timeout=timeout_s) as client,
             client.stream(
                 "POST",
                 endpoint,

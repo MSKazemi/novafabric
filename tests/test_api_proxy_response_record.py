@@ -7,12 +7,15 @@ model only, and a Claude Code call's 18,497 cache-write tokens were nowhere in i
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from novafabric.capture.capsule import CapsuleWriter
-from novafabric.proxy.api_proxy import ApiProxy
+from novafabric.proxy.api_proxy import ApiProxy, _merge_streaming_response
 
 RUN_ID = "01HXAY7M5JZ8R7K4P9DPBYK2WX"
 ANTHROPIC = ("https://api.anthropic.com", "/v1/messages")
@@ -114,3 +117,77 @@ def test_a_reply_that_is_not_json_still_leaves_a_record(tmp_path: Path) -> None:
 
     assert record["status"] == "error"
     assert record["gen_ai.response.choices"] == []
+
+
+@pytest.mark.parametrize("system", ["openai", "anthropic"])
+def test_merging_a_long_stream_takes_time_in_proportion_to_its_length(system: str) -> None:
+    """A stop records streams of any length. Joining each piece to the text so far copied
+    the whole text each time: 8 MB took 10 s."""
+    pieces, piece = 20_000, "x" * 200
+    if system == "openai":
+        event: dict[str, Any] = {"choices": [{"index": 0, "delta": {"content": piece}}]}
+    else:
+        event = {"type": "content_block_delta", "index": 0,
+                 "delta": {"type": "text_delta", "text": piece}}
+    line = json.dumps(event).encode()
+    body = (b"data: " + line + b"\n\n") * pieces
+
+    started = time.thread_time()
+    for _ in range(pieces):
+        json.loads(line)
+    reading = time.thread_time() - started
+    started = time.thread_time()
+    merged = _merge_streaming_response(body, system)
+    merging = time.thread_time() - started
+
+    text = (merged["choices"][0]["message"]["content"] if system == "openai"
+            else merged["content"][0]["text"])
+    assert text == piece * pieces
+    # Relative to reading the same events, so that a slow computer does not matter.
+    assert merging < 10 * reading
+
+
+def test_every_streamed_text_is_joined_in_order() -> None:
+    def openai(**delta: Any) -> dict[str, Any]:
+        return {"choices": [{"index": 0, "delta": delta}]}
+
+    def call(name: str, arguments: str) -> dict[str, Any]:
+        return openai(tool_calls=[
+            {"index": 0, "id": "call_1", "function": {"name": name, "arguments": arguments}}
+        ])
+
+    def merge(system: str, *events: dict[str, Any]) -> dict[str, Any]:
+        body = b"".join(b"data: " + json.dumps(e).encode() + b"\n\n" for e in events)
+        return _merge_streaming_response(body, system)
+
+    [choice] = merge("openai", openai(role="assistant"), openai(content="a"), call("get_", '{"a"'),
+                     openai(content="b"), call("it", ":1}"))["choices"]
+    assert choice["message"] == {
+        "role": "assistant", "content": "ab",
+        "tool_calls": [{"id": "call_1", "type": "function",
+                        "function": {"name": "get_it", "arguments": '{"a":1}'}}],
+    }
+    [refused] = merge("openai", openai(refusal="I "), openai(refusal="cannot"))["choices"]
+    assert refused["message"] == {"role": "assistant", "content": None, "refusal": "I cannot"}
+
+    def block(index: int, **fields: Any) -> dict[str, Any]:
+        return {"type": "content_block_start", "index": index, "content_block": fields}
+
+    def delta(index: int, **fields: Any) -> dict[str, Any]:
+        return {"type": "content_block_delta", "index": index, "delta": fields}
+
+    assert merge(
+        "anthropic",
+        block(0, type="text", text="a"), delta(0, type="text_delta", text="b"),
+        block(1, type="tool_use", id="t1", name="f", input={}),
+        delta(1, type="input_json_delta", partial_json='{"a"'),
+        delta(0, type="text_delta", text="c"),
+        delta(1, type="input_json_delta", partial_json=":1}"),
+        block(2, type="tool_use", id="t2", name="g", input={"kept": True}),
+        block(3, type="text"),
+    )["content"] == [
+        {"type": "text", "text": "abc"},
+        {"type": "tool_use", "id": "t1", "name": "f", "input": {"a": 1}},
+        {"type": "tool_use", "id": "t2", "name": "g", "input": {"kept": True}},
+        {"type": "text", "text": ""},
+    ]

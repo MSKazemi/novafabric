@@ -185,6 +185,10 @@ def _merge_anthropic_streaming_response(body: bytes) -> dict[str, Any]:
     """
     response: dict[str, Any] = {}
     blocks: dict[int, dict[str, Any]] = {}
+    # The pieces of each block, joined once at the end: joining each piece to the text so
+    # far would copy the whole text every time.
+    texts: dict[int, list[str]] = {}
+    inputs: dict[int, list[str]] = {}
 
     for raw in _iter_sse_data_payloads(body):
         try:
@@ -214,19 +218,12 @@ def _merge_anthropic_streaming_response(body: bytes) -> dict[str, Any]:
                 block = {}
             # Initialize the slot with a copy of the declared block.
             blocks[idx] = dict(block)
-            # Ensure text blocks have a string slot to accumulate into.
-            if blocks[idx].get("type") == "text":
-                blocks[idx].setdefault("text", "")
-            elif blocks[idx].get("type") == "tool_use":
-                # Anthropic tool_use blocks: input is built up from
-                # input_json_delta events; we accumulate the JSON string
-                # then parse at end.
-                blocks[idx].setdefault("_input_json", "")
+            texts[idx], inputs[idx] = [], []
         elif ev_type == "content_block_delta":
             idx = event.get("index", 0)
             if not isinstance(idx, int):
                 idx = 0
-            slot = blocks.setdefault(idx, {"type": "text", "text": ""})
+            blocks.setdefault(idx, {"type": "text", "text": ""})
             delta = event.get("delta") or {}
             if not isinstance(delta, dict):
                 continue
@@ -234,11 +231,11 @@ def _merge_anthropic_streaming_response(body: bytes) -> dict[str, Any]:
             if delta_type == "text_delta":
                 text = delta.get("text")
                 if isinstance(text, str):
-                    slot["text"] = (slot.get("text") or "") + text
+                    texts.setdefault(idx, []).append(text)
             elif delta_type == "input_json_delta":
                 partial = delta.get("partial_json")
                 if isinstance(partial, str):
-                    slot["_input_json"] = (slot.get("_input_json") or "") + partial
+                    inputs.setdefault(idx, []).append(partial)
         elif ev_type == "message_delta":
             delta = event.get("delta") or {}
             if isinstance(delta, dict):
@@ -256,12 +253,15 @@ def _merge_anthropic_streaming_response(body: bytes) -> dict[str, Any]:
     # never sent input deltas keeps the block's declared ``input``; invalid JSON
     # is kept verbatim under ``_unparsed`` (the same rule as the SDK hooks).
     for idx, block in blocks.items():
-        if block.get("type") == "tool_use" and "_input_json" in block:
-            raw_input = block.pop("_input_json")
-            if raw_input:
-                block["input"] = parse_tool_arguments(raw_input)
-            else:
-                block["input"] = parse_tool_arguments(block.get("input"))
+        if texts.get(idx) or block.get("type") == "text":
+            declared = block.get("text")
+            block["text"] = "".join(
+                [declared if isinstance(declared, str) else "", *texts.get(idx, [])]
+            )
+        if block.get("type") == "tool_use":
+            block["input"] = parse_tool_arguments(
+                "".join(inputs.get(idx, [])) or block.get("input")
+            )
 
     if blocks:
         response["content"] = [blocks[i] for i in sorted(blocks.keys())]
@@ -342,7 +342,8 @@ def _merge_openai_streaming_response(body: bytes) -> dict[str, Any]:
     capture is a recorder, not a validator.
     """
     response: dict[str, Any] = {}
-    # Per-choice accumulators keyed by index.
+    # Per-choice accumulators keyed by index. Texts are lists of pieces, joined once at
+    # the end: joining each piece to the text so far would copy the whole text every time.
     choices: dict[int, dict[str, Any]] = {}
 
     for raw in _iter_sse_data_payloads(body):
@@ -377,7 +378,7 @@ def _merge_openai_streaming_response(body: bytes) -> dict[str, Any]:
                 idx = 0
             slot = choices.setdefault(idx, {
                 "index": idx,
-                "message": {"role": "assistant", "content": ""},
+                "message": {"role": "assistant", "content": []},
                 "finish_reason": None,
             })
             delta = choice.get("delta") or {}
@@ -390,15 +391,12 @@ def _merge_openai_streaming_response(body: bytes) -> dict[str, Any]:
 
             refusal_delta = delta.get("refusal")
             if isinstance(refusal_delta, str) and refusal_delta:
-                slot["message"]["refusal"] = (
-                    slot["message"].get("refusal", "") + refusal_delta
-                )
+                slot["message"].setdefault("refusal", []).append(refusal_delta)
 
             content_delta = delta.get("content")
             if isinstance(content_delta, str):
-                # OpenAI sends content as bare strings. Concatenate.
-                existing = slot["message"].get("content") or ""
-                slot["message"]["content"] = existing + content_delta
+                # OpenAI sends content as bare strings.
+                slot["message"]["content"].append(content_delta)
 
             # Tool call deltas: each delta has tool_calls[i].index and
             # may add to id/function.name/function.arguments piecewise.
@@ -414,7 +412,7 @@ def _merge_openai_streaming_response(body: bytes) -> dict[str, Any]:
                     target = tc_acc.setdefault(position, {
                         "id": "",
                         "type": "function",
-                        "function": {"name": "", "arguments": ""},
+                        "function": {"name": [], "arguments": []},
                     })
                     if isinstance(tc.get("id"), str):
                         target["id"] = tc["id"]
@@ -422,26 +420,26 @@ def _merge_openai_streaming_response(body: bytes) -> dict[str, Any]:
                         target["type"] = tc["type"]
                     fn = tc.get("function") or {}
                     if isinstance(fn, dict):
-                        if isinstance(fn.get("name"), str):
-                            target["function"]["name"] = (
-                                target["function"].get("name", "") + fn["name"]
-                            )
-                        if isinstance(fn.get("arguments"), str):
-                            target["function"]["arguments"] = (
-                                target["function"].get("arguments", "") + fn["arguments"]
-                            )
+                        for key, pieces in target["function"].items():
+                            if isinstance(fn.get(key), str):
+                                pieces.append(fn[key])
 
             finish = choice.get("finish_reason")
             if isinstance(finish, str) and finish:
                 slot["finish_reason"] = finish
 
     for slot in choices.values():
-        if "tool_calls" in slot["message"]:
-            by_index = slot["message"]["tool_calls"]
-            slot["message"]["tool_calls"] = [by_index[i] for i in sorted(by_index)]
-        # A refused choice delivered no content: null, not the empty accumulator.
-        if "refusal" in slot["message"] and not slot["message"].get("content"):
-            slot["message"]["content"] = None
+        message = slot["message"]
+        message["content"] = "".join(message["content"])
+        if "tool_calls" in message:
+            by_index = message["tool_calls"]
+            message["tool_calls"] = [by_index[i] for i in sorted(by_index)]
+            for call in message["tool_calls"]:
+                call["function"] = {k: "".join(v) for k, v in call["function"].items()}
+        if "refusal" in message:
+            message["refusal"] = "".join(message["refusal"])
+            # A refused choice delivered no content: null, not the empty text.
+            message["content"] = message["content"] or None
     if choices:
         response["choices"] = [choices[i] for i in sorted(choices.keys())]
     return response
@@ -630,8 +628,8 @@ class _Flight:
     streaming: bool = False
     status: int = 200
     relayed: list[bytes] = dataclasses.field(default_factory=list)
-    #: Held while a piece goes to the client and into ``relayed``, and while the call is
-    #: recorded, so that a stop does neither in between.
+    #: Held while the answer begins, while a piece goes to the client and into ``relayed``,
+    #: and while the call is recorded, so that a stop finds none of these half done.
     passing: threading.Lock = dataclasses.field(default_factory=threading.Lock)
     _claimed: threading.Lock = dataclasses.field(default_factory=threading.Lock)
 
@@ -639,8 +637,21 @@ class _Flight:
         """True for the one caller that is to record this call."""
         return self._claimed.acquire(blocking=False)
 
+    def begin(
+        self, sink: _ResponseSink, status: int, content_type: str,
+        headers: list[tuple[str, str]],
+    ) -> bool:
+        """Begin to send the client a stream. False once a stop has claimed the call: then
+        nothing is sent, as the record says that no response came."""
+        with self.passing:
+            if self._claimed.locked():
+                return False
+            self.status, self.streaming = status, True
+            sink.start(status, content_type, headers + self.account.headers(), None)
+            return True
+
     def pass_on(self, piece: bytes, sink: _ResponseSink) -> bool:
-        """Send *piece* and keep it for the record. False once the call is recorded:
+        """Send *piece* and keep it for the record. False once the call is claimed:
         then neither, as the client must not get what the record cannot say."""
         with self.passing:
             if self._claimed.locked():
@@ -843,7 +854,6 @@ class ApiProxy:
         status = 502
         content_type = "application/json"
         relayed_headers: list[tuple[str, str]] = []
-        streaming = False
         client_gone = False
         failure: Exception | None = None
         account = flight.account
@@ -860,13 +870,11 @@ class ApiProxy:
                 if content_type != "text/event-stream":
                     flight.relayed.append(response.read())
                 else:
-                    flight.status = status
-                    streaming = flight.streaming = True
                     try:
-                        sink.start(status, content_type, relayed_headers + account.headers(), None)
-                        for piece in _iter_stream(response):
-                            if not flight.pass_on(piece, sink):
-                                return  # stopped, and recorded as far as it got
+                        if flight.begin(sink, status, content_type, relayed_headers):
+                            for piece in _iter_stream(response):
+                                if not flight.pass_on(piece, sink):
+                                    return  # stopped, and recorded as far as it got
                     except OSError:
                         # The client hung up (or stopped reading past the write
                         # timeout): leaving the block closes the upstream stream
@@ -880,6 +888,7 @@ class ApiProxy:
                          full_upstream.split("?", 1)[0].split("#", 1)[0],
                          type(exc).__name__, failure_text(exc))
         failed_with = failure_text(failure) if failure is not None else None
+        streaming = flight.streaming  # False also when a stop came before the stream began
 
         if failure is not None and not streaming:
             if not self._land(
@@ -954,11 +963,15 @@ class ApiProxy:
         with self._flight_lock:
             self._stopped = True
             flights = list(self._flights.values())
-        for flight in flights:
+        # All at once, before the first is recorded: a claimed stream sends nothing more,
+        # while one that went on would grow, and slow down the recording of the others.
+        claimed = [(flight, flight.claim()) for flight in flights]
+        # The calls whose own thread is recording them come last: they have the most time.
+        for flight, mine in sorted(claimed, key=lambda item: not item[1]):
             # Bounded: a client that takes no bytes must not hold up the stop.
             got = flight.passing.acquire(timeout=max(0.0, deadline - time.monotonic()))
             try:
-                if not flight.claim():
+                if not mine:
                     if not got:
                         _log.warning("api-proxy: a call was still being recorded at exit")
                 elif flight.streaming:
