@@ -46,7 +46,10 @@ def _not_checked(capsule: Path) -> None:
     assert (done.exit_code, json.loads(done.stdout)["integrity"]) == (1, "unverifiable")
 
 
-@pytest.mark.parametrize("key", ["previous_merkle_db", "previous_merkel_dbs", "old_seal_logs"])
+@pytest.mark.parametrize(
+    "key",
+    ["previous_merkle_db", "previous_merkel_dbs", "old_seal_logs", "merkle_path", "db_path"],
+)
 def test_a_misspelt_list_of_previous_logs_is_not_checked(host: Host, key: str) -> None:  # noqa: F811
     never = _never_sealed(host)
     _add(host, merkle_db=str(host.log.with_name("v2.db")), **{key: [str(host.log)]})
