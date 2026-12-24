@@ -226,6 +226,8 @@ from novafabric.serve.seal_listing import (
 from novafabric.serve.shown_paths import (
     full_paths,
     shown_fields,
+    shown_manifest,
+    shown_manifest_text,
     shown_path,
     shown_record,
     shown_text,
@@ -3179,7 +3181,9 @@ def create_app(
         findings = await asyncio.to_thread(seal_findings, cdir)
         if findings:  # the records are still returned, never without saying this
             detail["findings"] = findings
-        detail = shown_fields(detail, "capsule_path", full=full_paths(request))
+        full = full_paths(request)
+        detail = shown_fields(detail, "capsule_path", full=full)
+        detail["manifest"] = shown_manifest(detail["manifest"], full=full)
         # Sent in chunks: a long run's records are tens of megabytes (#270).
         return await streamed_json_response(detail)
 
@@ -3188,7 +3192,7 @@ def create_app(
         dependencies=[Depends(verify_token)],
         response_model=None,
     )
-    async def get_run_file(run_id: str, filepath: str) -> Any:
+    async def get_run_file(request: Request, run_id: str, filepath: str) -> Any:
         parts = filepath.split("/")
         if len(parts) == 1:
             if ".." in parts[0] or parts[0].startswith("."):
@@ -3215,6 +3219,11 @@ def create_app(
 
         with handle:
             body = _file_response(filepath, handle, _max_file_response_bytes())
+        if filepath == "capsule.yaml":
+            # Parsed off the event loop: a manifest can be megabytes long.
+            body["content"] = await asyncio.to_thread(
+                shown_manifest_text, body["content"], full=full_paths(request)
+            )
         seal = await asyncio.to_thread(broken_seal, cdir)
         return {**body, **seal.fields()}
 
@@ -11831,11 +11840,17 @@ def create_app(
                 detail = rocrate_too_large_detail(bounds[1], size)
                 raise HTTPException(status_code=413, detail=detail)
 
+        full = full_paths(request)
+
         def build_zip() -> tuple[str, int]:
             """The crate in base64 and its size. Blocking: runs off the event loop."""
             with tempfile.TemporaryDirectory() as tmp:
                 zip_path = Path(tmp) / f"{cap_dir.name}.rocrate.zip"
-                export_ro_crate(cap_dir, zip_path)
+                export_ro_crate(
+                    cap_dir,
+                    zip_path,
+                    shown_manifest=functools.partial(shown_manifest_text, full=full),
+                )
                 zip_bytes = zip_path.read_bytes()
             return base64.b64encode(zip_bytes).decode(), len(zip_bytes)
 
