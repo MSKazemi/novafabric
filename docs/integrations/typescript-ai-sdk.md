@@ -15,7 +15,7 @@ key or real data):
 | `@ai-sdk/openai-compatible` | 3.0.111 |
 | `@ai-sdk/otel` (`OpenTelemetry` integration) | 1.0.209 |
 | `@opentelemetry/api` | 1.9.1, the version `@ai-sdk/otel` depends on |
-| `@opentelemetry/exporter-trace-otlp-http` (OTLP/JSON) | 0.223.3 (0.303.0 asks for `api` 1.10 and was not tried) |
+| `@opentelemetry/exporter-trace-otlp-http` (OTLP/JSON) | 0.223.3 (0.301 and later ask for `api` 1.10, which npm refuses here) |
 | `@opentelemetry/sdk-trace-node` | 2.12.0 |
 | `@novafabric/sdk` | 0.1.0, built from [`packages/nova-sdk-ts`](https://github.com/MSKazemi/novafabric/tree/main/packages/nova-sdk-ts); not on the npm registry as of 2026-12-23 |
 
