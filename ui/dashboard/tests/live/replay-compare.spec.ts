@@ -35,7 +35,7 @@ test.describe('live comparison of a run and its replay', () => {
     // The seeded job runs `python3`. Its replay needs an interpreter that has novafabric,
     // or the replay dispatcher cannot be installed and the replay rightly fails.
     const py = pythonBin();
-    const PATH = isAbsolute(py) ? `${dirname(py)}${delimiter}${process.env.PATH ?? ''}` : process.env.PATH;
+    const PATH = isAbsolute(py) ? `${dirname(py)}${delimiter}${process.env.PATH ?? ''}` : process.env.PATH ?? '';
     server = await startServer(1, { env: { PATH } });
     [runId] = readdirSync(join(server.home, 'capsules')).filter((name) => /^[0-9A-Z]{26}$/.test(name));
     const forensic = nova(['replay', runId, '--mode', 'forensic']);

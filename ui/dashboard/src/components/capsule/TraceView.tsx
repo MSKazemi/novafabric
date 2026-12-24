@@ -1,9 +1,11 @@
-import { useState, useMemo, useRef } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import { clsx } from 'clsx';
 import TraceWaterfall, { type TraceSync } from './TraceWaterfall';
 import ConversationThread from './ConversationThread';
 import AgentSwimlane from './AgentSwimlane';
 import Button from '../ui/primitives/Button';
+import PartNotice from '../ui/PartNotice';
+import { describeTracePart, type TracePart } from './tracePart';
 import { recordedDuration } from './callFacts';
 
 type TraceTab = 'waterfall' | 'thread' | 'swimlane';
@@ -16,7 +18,7 @@ interface ToolStat {
   timed: number;
 }
 
-function ToolAnalyticsStrip({ toolCalls }: { toolCalls: unknown[] }) {
+function ToolAnalyticsStrip({ toolCalls, partial }: { toolCalls: unknown[]; partial: boolean }) {
   const stats = useMemo<ToolStat[]>(() => {
     const groups = new Map<string, { total: number; count: number; timed: number }>();
     for (const raw of toolCalls) {
@@ -48,7 +50,8 @@ function ToolAnalyticsStrip({ toolCalls }: { toolCalls: unknown[] }) {
     : `avg ${s.avgMs}ms${s.timed < s.count ? ` over ${s.timed}` : ''}`);
 
   return (
-    <div className="flex flex-wrap gap-1.5 px-3 py-2 border-t border-[var(--color-border)]">
+    <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 border-t border-[var(--color-border)]">
+      {partial && <span className="text-2xs text-[var(--color-text-muted)]">Loaded tool calls only:</span>}
       {stats.map(s => (
         <span
           key={s.toolName}
@@ -66,17 +69,28 @@ interface TraceViewProps {
   trace: unknown[];
   modelCalls: unknown[];
   toolCalls: unknown[];
+  /** Set when only the first records of the run are loaded. */
+  part?: TracePart;
   /** Selection shared with the Events view (#268); all three tabs follow it. */
   sync?: TraceSync;
 }
 
-export default function TraceView({ trace, modelCalls, toolCalls, sync }: TraceViewProps) {
+export default function TraceView({ trace, modelCalls, toolCalls, part, sync }: TraceViewProps) {
   const [activeTab, setActiveTab] = useState<TraceTab>('waterfall');
   // #268 third slice — "Jump to first failure" moves focus to the selected
   // call once (the tab then says nothing more: the focused button speaks).
   const [focusJump, setFocusJump] = useState(false);
   const [jumpNote, setJumpNote] = useState('');
   const panelRef = useRef<HTMLDivElement>(null);
+  const shown = part ? describeTracePart(part, { spans: trace.length, modelCalls: modelCalls.length, toolCalls: toolCalls.length }) : '';
+  // Said when more was loaded, not when the trace opens.
+  const [loadNote, setLoadNote] = useState('');
+  const lastShown = useRef(shown);
+  useEffect(() => {
+    if (lastShown.current === shown) return;
+    lastShown.current = shown;
+    setLoadNote(shown || 'All calls loaded.');
+  }, [shown]);
 
   const viewSync: TraceSync | undefined = sync && {
     ...sync,
@@ -141,6 +155,9 @@ export default function TraceView({ trace, modelCalls, toolCalls, sync }: TraceV
         ))}
         {firstFailure && (
           <div className="ml-auto flex items-center gap-2 pb-1" data-testid="trace-first-failure">
+            {part && firstFailure.kind === 'found' && (
+              <span className="text-2xs text-[var(--color-text-muted)]">Of the calls loaded:</span>
+            )}
             {firstFailure.kind === 'found' ? (
               <Button
                 size="sm"
@@ -161,18 +178,27 @@ export default function TraceView({ trace, modelCalls, toolCalls, sync }: TraceV
 
       <div className="pt-2" ref={panelRef}>
         {sync && <p className="sr-only" aria-live="polite">{jumpNote}</p>}
+        <p className="sr-only" aria-live="polite" data-testid="trace-load-note">{loadNote}</p>
         {activeTab === 'waterfall' && (
-          <TraceWaterfall trace={trace} modelCalls={modelCalls} toolCalls={toolCalls} sync={viewSync} />
+          <TraceWaterfall trace={trace} modelCalls={modelCalls} toolCalls={toolCalls} part={part} sync={viewSync} />
         )}
         {activeTab === 'thread' && (
-          <ConversationThread modelCalls={modelCalls} toolCalls={toolCalls} sync={callSync} />
+          <ConversationThread modelCalls={modelCalls} toolCalls={toolCalls} part={part} sync={callSync} />
         )}
         {activeTab === 'swimlane' && (
-          <AgentSwimlane modelCalls={modelCalls} toolCalls={toolCalls} sync={callSync} />
+          <AgentSwimlane modelCalls={modelCalls} toolCalls={toolCalls} part={part} sync={callSync} />
         )}
       </div>
 
-      {toolCalls.length > 0 && <ToolAnalyticsStrip toolCalls={toolCalls} />}
+      {part && (
+        <div className="mt-3">
+          <PartNotice testId="trace-part" shown={shown} more={part.more}>
+            The first records of each kind, in recorded order. An empty stretch of the timeline can hold calls that are not loaded.
+          </PartNotice>
+        </div>
+      )}
+
+      {toolCalls.length > 0 && <ToolAnalyticsStrip toolCalls={toolCalls} partial={!!part && part.totals.toolCalls > toolCalls.length} />}
     </div>
   );
 }
