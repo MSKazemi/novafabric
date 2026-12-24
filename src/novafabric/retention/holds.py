@@ -667,7 +667,8 @@ def unread_holds_line(hold_id: str, registry: str, locations: Iterable[str]) -> 
             "registry": registry,
             "reason": (
                 "a restore replaced the capsule store link and could not read the legal "
-                f"holds at {', '.join(locations)}; check them, then release this hold"
+                f"holds at {', '.join(locations)}; check the holds and WORM locks there, "
+                "then release this hold"
             ),
             "duration_days": None,
             "created_at": datetime.now(tz=timezone.utc).isoformat(),
