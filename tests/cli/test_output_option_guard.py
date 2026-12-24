@@ -313,6 +313,7 @@ _OTHER_PATHS = frozenset(
     """
     --also-capsule --attestation --audit-log --baseline --bundle --bundle-dir --bundle-key --ca-bundle --candidate
     --capsule --capsule-dir --capsule-root --capsules --capsules-dir --card --cert --chain
+    --current-bundles --previous-bundles
     --check-redaction --root-pubkey --config --corpus --cost-db --crl-dir --data-dir --dataset --db
     --db-path --delegation --env --exclusions --experiments-dir --facet --facts --fields
     --file --findings --from-capsule --from-schema --home --input --intervention-file --key
