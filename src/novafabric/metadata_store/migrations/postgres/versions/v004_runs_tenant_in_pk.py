@@ -121,14 +121,12 @@ _COLUMNS = (
 )
 
 
-def _swap(op: Any, *, pkey_columns: str, dedupe_on: str) -> None:
+def _swap(op: Any, *, pkey_columns: str, dedupe_on: str | None = None) -> None:
     """Rebuild ``runs`` with *pkey_columns* as its primary key, preserving rows.
 
-    *dedupe_on* must cover the key being enforced. Getting this wrong is not
-    theoretical: deduping on ``(run_id, tenant_id)`` protects the upgrade but not
-    the downgrade, whose target key is ``(run_id, started_at)`` — two tenants
-    sharing a timestamp then collide and the copy aborts halfway. Caught by
-    ``test_v004_downgrade_returns_to_the_narrow_key``.
+    With *dedupe_on*, only the earliest row per value of those columns is copied.
+    Without it, a row that does not fit the key fails the copy: Postgres names the
+    key, and the migration rolls back with nothing changed.
     """
     from novafabric.metadata_store.migrations._copy_guard import (  # noqa: PLC0415
         lock_against_writes,
@@ -144,12 +142,14 @@ def _swap(op: Any, *, pkey_columns: str, dedupe_on: str) -> None:
 
     # DISTINCT ON collapses any duplicate the looser key allowed to exist,
     # keeping the earliest row rather than aborting the migration.
+    distinct = f"DISTINCT ON ({dedupe_on})" if dedupe_on else ""
+    order = f"ORDER BY {dedupe_on}, started_at" if dedupe_on else ""
     op.execute(
         f"""
         INSERT INTO runs_rekeyed ({_COLUMNS})
-        SELECT DISTINCT ON ({dedupe_on}) {_COLUMNS}
+        SELECT {distinct} {_COLUMNS}
         FROM runs
-        ORDER BY {dedupe_on}, started_at
+        {order}
         """  # noqa: S608
     )
 
@@ -176,14 +176,12 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Return to v002's (run_id, started_at) key.
+    """Return to the (run_id, started_at) key v002 made until 2026-12-24.
 
-    Lossy in principle: two tenants that legitimately share a ``run_id`` at the
-    same ``started_at`` cannot both survive the narrower key. ``DISTINCT ON``
-    keeps one and drops the other rather than aborting, which is the documented
-    behaviour of this downgrade — do not run it on a multi-tenant deployment
-    without checking for that collision first.
+    Two tenants that share a ``run_id`` at the same ``started_at`` do not both fit it.
+    The copy then fails and names the key, and nothing is changed. It used to keep one
+    row and drop the other tenant's.
     """
     from alembic import op  # noqa: PLC0415
 
-    _swap(op, pkey_columns="run_id, started_at", dedupe_on="run_id, started_at")
+    _swap(op, pkey_columns="run_id, started_at")
