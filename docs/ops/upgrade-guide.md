@@ -19,11 +19,77 @@ when you need to go back. Labels follow the
 ## This release: before, during, after, going back
 
 **Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. This list is
-for a working v0.122.0 installation. 0.123.0 was never published, so its
-[release note](../releases/v0.123.0.md#behaviour-changes-and-upgrade-notes) applies as well. From an older release, read
-the entries in [§6](#6-version-specific-upgrade-notes) between yours and this one first.
+for a working installation of the release before this one. From v0.122.0, work through
+[the list for v0.122.0](#from-v01220-before-during-after-going-back) as well, and through its database migration. From an
+older release, read the entries in [§6](#6-version-specific-upgrade-notes) first.
 
 ### Before
+
+Install this release in a second virtualenv (here `new/`), so that you can run its checks while the old release serves.
+
+| Do this | Check |
+|---|---|
+| Take a backup with the **old** release. It leaves out the same files as before: see [the list for v0.122.0](#before-from-v01220). | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`) exits 0 |
+| `nova api-proxy` in a systemd unit of your own: add `SuccessExitStatus=143` to its `[Service]` section. Stopped by SIGTERM it now exits 143, and by SIGHUP 129, after it has recorded the calls still open. Without the line a normal stop is shown as failed. | after the upgrade: `systemctl stop <unit>`, then `systemctl status <unit>` does not say `failed` |
+| Verify the Evidence Bundles you rely on with the new release. It also checks the parts of `manifest.json` that no signature covers, and fails a bundle in which one was edited or added, or whose `signed_at` is not a UTC time such as `2026-01-31T10:11:12Z`. The API, the MCP evidence server and the browser verifier do the same. | `new/bin/nova verify <bundle>.zip` exits 0 |
+| OTLP/JSON that you write by hand (experimental): add a `service.name` to the resource. When a span names no service, no instrumentation scope and no NovaFabric mark, the run is now `partial`, not `success`. Exports written by an OpenTelemetry SDK name a scope. | `source_missing` in `metadata.otlp.status_reasons` of the capsule |
+| Your own Python programs that use `KGStore`: close a store before you open the same file again. The second open in one process now raises `StoreAlreadyOpenError`; before, it could damage the file. | your tests |
+
+### During
+
+This release has no database migration.
+
+| Step | Check |
+|---|---|
+| 1. Stop all servers, proxies and captures. | `pgrep -af 'nova (server\|serve\|capture\|api-proxy\|mcp-proxy)'` prints nothing |
+| 2. Install the new release. Never replace the package under a running server. | `nova --version` |
+| 3. Start one server, and reload open dashboard pages. | `curl -fsS http://127.0.0.1:7433/readyz` |
+| 4. Replace saved copies of the offline browser verifier. An older copy does not check the unsigned parts of `manifest.json`. | open a known good bundle with the new page |
+
+### After
+
+| What is different | Check |
+|---|---|
+| **CI replay gates: capture the recorded run again.** The secret rules changed (rule pack 0.14.0). When anything was masked in the output of the recorded run or of the replay, a mocked replay of an older capsule reads `not_compared`, and `--require-faithful` exits 4. | `grep -l 'REDACTED:' <capsule store>/*/outputs/stdout.txt` lists the capsules |
+| **`nova capture` masks a value directly after a name** such as `API_KEY=…` or `password=…`, also in the recorded command. `nova replay` in mocked mode refuses such a new capsule (exit 1, `argv_redacted`). Pass the value in a file, or in an environment variable that you also set for the replay. | `nova capture` prints `strict mocked replay would refuse` |
+| Capsules that exist are not changed and can still hold such a value in clear text. Look before you share them, and change a credential you find. The command lists the files and prints no value. | `grep -rliE '(api_?key\|password\|secret\|token)[=:]' <capsule store>` |
+| Redaction masks more URL passwords. A few URLs that hold none are masked too, such as `http://api:v1/users/a@b.example/x`; the [Run Capsule reference](../architecture/run-capsule.md) says when. | `grep -rl 'REDACTED:url-password' <capsule>` |
+| A recorded call line that cannot be read, or a lost tool call, counts. A mocked replay of a capsule with an unreadable line reads `not_compared` (check `recorded_calls_read`), `--mode exact` is not eligible, `replayability.json` says `partial`, and `nova capture --require-replayable` exits 4. Such capsules could read `faithful` or `full` before. | `fidelity.checks` in `replay_result.yaml`; `reasons` in `replayability.json` |
+| A mocked replay diverges with `tool_result_not_servable` when a recorded tool result has no `value`. Before, the program got `None`. Capture the run again. | `nova replay <run_id> --mode mocked --require-faithful` |
+| A time limit that your program sets with a signal, for example `signal.setitimer`, now also works while capture or replay notes a file, a connection or a started program. A program that ran past its limit under `nova capture` can now stop at it. | run one job that has a limit |
+| A model call through `nova api-proxy` whose stream delivers an `error` event is recorded with `status: error`. Counts of failed calls can go up. | `grep -c '"status": *"error"' <capsule>/model-calls.jsonl` |
+| Parallel tool calls that a gateway streams without an `index` are recorded as separate calls, by `nova api-proxy` and the OpenAI SDK hook. They were merged into one. Counts of tool calls can go up. | capture one run and compare its tool calls |
+| A delete is refused, with the capsule whole, when the volume of the audit log has no room for the entry. `nova capsule delete` and `nova retention apply` exit 1; the delete routes answer 507 `storage_full`. See [Deleting on a full volume](incident-runbook.md#deleting-on-a-full-volume). | `df -h` on the volume of the audit log |
+| `nova redact`, `POST /api/runs/{run_id}/redact` and `nova migrate-schema` change nothing while a legal hold is active in any registry or a WORM lock is on the run. `nova migrate-schema` exits 1 for such a capsule: run it before you place a hold. | `nova migrate-schema --dry-run` lists what would be left as it is |
+| A `nova capture` capsule names the active hooks in `metadata.wire_capture_hooks` (experimental), or says `wire_capture: not-reported` or `none-active`. A call count of `0` with one of these two does not mean that no call was made. | `grep -A3 '^metadata:' <capsule>/capsule.yaml` |
+| `nova verify` exits 1, no longer 2, for a `.seal` that cannot be read, and `--json` then prints a result with `valid: false`. | `nova verify <capsule> --json` |
+| Airflow completeness gate (experimental): it answers `UNKNOWN` with `tries_out_of_order`, not `PASS`, when a later try did not start later than an earlier one. A wrong clock can cause this too. | the `findings` of the verdict |
+| `cli_cmd` of `GET /api/admin/new-run-id` now suggests `nova capture --emit-spool` (experimental). | scripts that run or parse this text |
+| Log watchers: `nova server start` logs the missing migration stamp of its own SQLite registry as information, no longer as a warning, and a first `nova serve` in a new home prints a hint instead of a warning. | your alert rules |
+| Support bundles, `nova serve` logs and SIEM exports mask more (ruleset `v17`). Make a support bundle again before you share it. | `nova support-bundle` |
+
+Then run the general checks in [§8](#8-post-upgrade-verification).
+
+### Going back
+
+Stop the servers and install the release you came from. There is no migration to undo. That release reads and validates
+the capsules, and verifies the Evidence Bundles, that this one wrote. Two differences remain:
+
+| What to know | Check |
+|---|---|
+| Its mocked replay of a capsule made by this release reads `not_compared` when anything in the output was masked. Capture again for a CI gate. | `fidelity.verdict` in `replay_result.yaml` |
+| It does not mask a value after a name, so new captures can hold one again. | keep credentials out of commands and output |
+
+---
+
+## From v0.122.0: before, during, after, going back
+
+**Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. This list is
+for a working v0.122.0 installation. "This release" in it means the first release after v0.122.0 and every later one.
+0.123.0 was never published, so its [release note](../releases/v0.123.0.md#behaviour-changes-and-upgrade-notes) applies as well. From an older release, read
+the entries in [§6](#6-version-specific-upgrade-notes) between yours and this one first.
+
+### Before (from v0.122.0)
 
 Install this release in a second virtualenv (here `new/`) and run its checks against your current configuration, while
 the old release still serves. If you never run `nova server`, `--check-server` still checks your seal key; without the
@@ -58,7 +124,7 @@ the old release still serves. If you never run `nova server`, `--check-server` s
 | The `docker`, `kubernetes`, `slurm` and `lsf` runners no longer forward a `NOVAFABRIC_*` variable named like a passphrase, `PWD` or access key. Name it with `extra_env`, or `secret_env` on Kubernetes. | `env \| grep -iE 'NOVAFABRIC_.*(PASSPHRASE\|PWD\|ACCESS_?KEY)'` |
 | The reference policy `budget_gate.rego` now counts cache tokens, and denies a call without usage under `require_measured`. Raise the ceiling if you need to. An asset release process that archives the old version before it promotes the new one: `nova rollback` then needs `--to`. | run the policy on a known good run |
 
-### During
+### During (from v0.122.0)
 
 One database migration is new: MetadataStore `v006` on Postgres and `v002` on SQLite. The registry track has none.
 **Stop every old server before you migrate**: on Postgres, a server on v0.122.0 cannot store signatures in the migrated
@@ -82,7 +148,7 @@ you run no server. `nova db upgrade` exits 2 there and changes nothing; the loca
 | 8. Use the dashboard that ships with this server, and reload open pages. | the page loads without a version warning |
 | 9. NovaSeal log on Postgres: open it once as the owner of its tables, which adds the triggers that refuse changes. | `nova seal log verify` prints no trigger warning |
 
-### After
+### After (from v0.122.0)
 
 | What is different | Check |
 |---|---|
@@ -147,12 +213,6 @@ you run no server. `nova db upgrade` exits 2 there and changes nothing; the loca
 | `nova import` reports a member with a broken seal, or without `capsule.yaml`, as `failed` (exit 6). Export it again from an unaltered copy. | `nova import --dry-run` gives the same exit code |
 | `nova seal log verify` fails when entries are missing from the end of the log, `nova ledger verify` exits 9 for a wrong local anchor, and a ledger whose key was rotated accepts only the current key. | run both once on stored evidence |
 | `nova api-proxy` and `nova mcp-proxy` answer 411 to a chunked request body. | the client sends `Content-Length` |
-| `nova api-proxy` stopped by SIGTERM exits 143, and by SIGHUP 129, after it has recorded the calls still open. In a systemd unit of your own, set `SuccessExitStatus=143`, or a normal stop is shown as failed. | `systemctl stop <unit>`, then `systemctl status <unit>` |
-| A model call through `nova api-proxy` whose stream delivers an `error` event is recorded with `status: error`. Counts of failed calls can go up. | `grep -c '"status": *"error"' <capsule>/model-calls.jsonl` |
-| A delete is refused, with the capsule whole, when the volume of the audit log has no room for the entry. `nova capsule delete` and `nova retention apply` exit 1; the delete routes answer 507 `storage_full`. See [Deleting on a full volume](incident-runbook.md#deleting-on-a-full-volume). | `df -h` on the volume of the audit log |
-| `nova redact`, `POST /api/runs/{run_id}/redact` and `nova migrate-schema` change nothing while a legal hold is active in any registry or a WORM lock is on the run. `nova migrate-schema` exits 1 for such a capsule: run it before you place a hold. | `nova migrate-schema --dry-run` lists what would be left as it is |
-| A `nova capture` capsule names the active hooks in `metadata.wire_capture_hooks` (experimental), or says `wire_capture: not-reported` or `none-active`. A call count of `0` with one of these two does not mean that no call was made. | `grep -A3 '^metadata:' <capsule>/capsule.yaml` |
-| Redaction masks more URL passwords. A few URLs that hold none are masked too, such as `http://api:v1/users/a@b.example/x`; the [Run Capsule reference](../architecture/run-capsule.md) says when. | `grep -rl 'REDACTED:url-password' <capsule>` |
 | `POST /api/evidence/{run_id}` with a `key_path` needs an `admin` token. | leave `key_path` out to use the default key |
 | `nova serve` answers 503 with `Retry-After` while it indexes a shared store, and `nova server` answers 507 or 503 to an upload it cannot store. An unsupported SCIM filter is a 400. | clients retry a 503 |
 | `/readyz` has two new checks, `disk_space` and `storage_writable`. They read `degraded` with status 200. | alert on `nova_readyz_check_status` too |
@@ -162,7 +222,7 @@ you run no server. `nova db upgrade` exits 2 there and changes nothing; the loca
 
 Then run the general checks in [§8](#8-post-upgrade-verification).
 
-### Going back
+### Going back (from v0.122.0)
 
 `nova db upgrade` of v0.122.0 stops on the migrated database (`Can't locate revision identified by 'v006'`, or `'v002'`
 on SQLite). The image, the chart and the systemd unit run it first, so they do not start. A local SQLite installation that
@@ -357,7 +417,8 @@ backends:
 - **ahead/foreign** (old code, newer schema) → refuses with `E-SKEW-AHEAD`:
   upgrade the `novafabric` package; do **not** downgrade the schema.
 - **unstamped** (bootstrapped by `init_schema()`, no Alembic stamp — every
-  pre-ADR-0211 deployment) → starts with a structured warning — except an
+  pre-ADR-0211 deployment) → starts, and logs it: as information for SQLite,
+  which a normal start leaves unstamped, and as a warning for Postgres — except an
   unstamped **Postgres** database with no application tables at all, which
   refuses to start with `E-SKEW-EMPTY` (same `NOVAFABRIC_ALLOW_SCHEMA_SKEW`
   override); its fix is `nova db upgrade --track registry --backend postgres`

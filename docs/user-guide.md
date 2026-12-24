@@ -753,8 +753,9 @@ capsule: the call and event streams, `env.lock`, `assets.jsonl`,
 `lineage.jsonl`, everything under `inputs/` and `outputs/`, and the manifest. A
 final pass rescans the finished capsule before it is digested and sealed. The
 rule pack matches known key formats (LLM providers, vector stores, AWS, GitHub,
-NovaFabric's own keys); a secret in a format it does not know is not detected —
-for example `password=…` assignments and Azure keys.
+NovaFabric's own keys), URL passwords and a value directly after a name such as
+`password=` when it has 8 characters or more, a digit and a letter; a secret in a
+format it does not know is not detected — for example a password of only letters.
 The full list is in [what the scanner does not detect](architecture/run-capsule.md#what-the-scanner-detects-and-what-it-does-not),
 so read a clean proof as "scanned", not "secret-free". A capsule that lacks this
 proof is invalid to `nova validate` and cannot be exported as an Evidence
@@ -2135,7 +2136,12 @@ reply text, tool calls, finish reason and token counts. For a Responses call, th
 request's `input` and `instructions` are not yet recorded. A stream that did not run to its end
 (the upstream failed part-way, or the client hung up, which closes the upstream
 stream) keeps what reached the client and is flagged
-`extensions."io.novafabric.stream_complete": false`.
+`extensions."io.novafabric.stream_complete": false`. A stream that delivers an `error`
+event is recorded with `status: error`.
+
+**Stopping the proxy.** SIGINT, SIGTERM and SIGHUP record the calls still open, a call without
+an answer as `NoResponse`. The exit code is 128 plus the signal number, so 143 after SIGTERM; in a
+systemd unit of your own, set `SuccessExitStatus=143`.
 
 The proxy sends every call through one HTTP client, so upstream connections are
 reused; it stores no cookies. On a host whose IPv6 route silently drops packets,

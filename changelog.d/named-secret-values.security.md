@@ -8,6 +8,7 @@ section: Security
   letter. Before, such a value was kept unless its own shape was known. Paging tokens (`next_token`),
   digests, references, placeholders, code and values under a quoted JSON key stay readable; the
   [Run Capsule reference](docs/architecture/run-capsule.md) lists what is still missed. A recorded command
-  with such an argument (`API_KEY=…`) can no longer be re-run by a replay, and a replay whose output holds
-  such a value differs from a capsule written before. Capsules already written are unchanged: check any
-  whose output printed a credential this way, and change the credential.
+  with such an argument (`API_KEY=…`) can no longer be re-run by a mocked replay. **CI replay gates:** a
+  capsule written before, or its replay, with anything masked in the output now reads `not_compared`, because the
+  rules differ, and `--require-faithful` exits 4: capture it again. Capsules already written are unchanged: check
+  any whose output printed a credential this way, and change the credential.
