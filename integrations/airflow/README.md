@@ -199,6 +199,49 @@ for row in result.rows:
   and this has not been run with the Airflow OpenLineage provider or an
   OpenLineage backend.
 
+## Join to MLflow runs
+
+*Status: experimental. First ships in NovaFabric 0.125.0.* `mlflow_join.join`
+checks, for one task instance, whether each try, its capsule and an MLflow run
+refer to each other. It reads the correlation receipts, the capsules and the
+[MLflow link or publish receipts](../../docs/integrations/mlflow.md) you saved.
+It needs no Airflow, MLflow or network, and writes nothing.
+
+```python
+import json
+from pathlib import Path
+from novafabric_airflow import mlflow_join
+
+report = mlflow_join.join(
+    "/mnt/receipts", "/mnt/capsules",
+    [json.loads(p.read_text()) for p in Path("/mnt/mlflow-receipts").glob("*.json")],
+    dag_id="agent_with_evidence", dag_run_id=run_id, task_id="run_agent",
+    map_index=-1, expected_tries=[1],
+)
+for row in report.rows:
+    print(row.try_number, row.state, row.reason or row.mlflow_run_id)
+```
+
+| `state` | `reason` |
+|---|---|
+| `JOINED` | none: one unchanged capsule for the try, and one MLflow run that was seen to carry its tags (`published`, `already_linked` or `already_published`) |
+| `UNKNOWN` | `no_airflow_receipt`, `capsule_unavailable`, `no_mlflow_receipt`, `mlflow_not_confirmed` (for example only an offline or dry-run link), `unreadable_receipt` |
+| `CONFLICT` | `several_capsules`, `capsule_claimed_twice`, `capsule_changed`, `digest_differs`, `mlflow_conflict`, `several_mlflow_runs`, `mlflow_run_shared` |
+
+- Only a `JOINED` row carries the capsule run id, MLflow run id and digest. The
+  report never carries the tracking URI.
+- A repeated delivery of the same receipt changes nothing. Each try, map index
+  and DAG run is joined on its own.
+- **Supply every MLflow receipt you have.** A contradiction in one that is left
+  out cannot be seen. A receipt of either kind that cannot be read leaves no row
+  `JOINED`. A dry run that names another MLflow run for the same capsule is a
+  `CONFLICT`.
+- **Source trust.** Both kinds of receipt are unsigned, and a join is what they
+  claimed when they were written. MLflow tags can change later; `check_link`
+  reads them again. No seal is verified here, and no scheduler state is read.
+- **Not covered:** no `nova` command, no search of an MLflow server, no join
+  over a whole DAG run in one call, and no run on a real Airflow or MLflow.
+
 ## Limits
 
 - Without `require_seal`, the check is structural and does **not** detect edited
