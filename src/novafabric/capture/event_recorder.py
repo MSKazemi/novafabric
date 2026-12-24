@@ -40,7 +40,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar, Token
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
 from novafabric._capsule_fs import open_capsule_file_for_write, replace_capsule_file
 from novafabric.capture._line_append import append_line
@@ -57,6 +57,9 @@ from novafabric.capture.events import (
     VectorRetrievalEvent,
     url_without_parameters,
 )
+
+if TYPE_CHECKING:
+    from novafabric.capture._content_policy import RunContentPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -543,6 +546,8 @@ def bind_capture(
     this function was added to close. A half passed as ``None`` resolves to the
     enclosing binding's, exactly as if this capture had not bound it.
     """
+    if recorder is not None and recorder.content_policy is None:
+        recorder.content_policy = getattr(writer, "content_policy", None)
     handle = secrets.token_urlsafe(16)
     scope = _CaptureScope(
         handle=handle,
@@ -768,7 +773,13 @@ class EventRecorder:
     swallowed so a bookkeeping failure can never block the agent workflow.
     """
 
-    def __init__(self, capsule_dir: Path, run_id: str, capsule_id: str) -> None:
+    def __init__(
+        self, capsule_dir: Path, run_id: str, capsule_id: str,
+        *, content_policy: RunContentPolicy | None = None,
+    ) -> None:
+        #: What of an event's content is stored: the policy of the capsule's writer, which
+        #: :func:`bind_capture` fills in when it is ``None``. Without one, all of it.
+        self.content_policy = content_policy
         self._capsule_dir = capsule_dir
         self._run_id = run_id
         self._capsule_id = capsule_id
@@ -871,6 +882,12 @@ class EventRecorder:
         if self._refuse_ambiguous(filename):
             return
         try:
+            if self.content_policy is not None and not self.content_policy.is_legacy:
+                from novafabric.capture._event_content_projection import (
+                    apply_event_content_policy,
+                )
+
+                data = apply_event_content_policy(filename, data, self.content_policy)
             line = json.dumps(data, separators=(",", ":")) + "\n"
             with self._lock as held:
                 if not held:

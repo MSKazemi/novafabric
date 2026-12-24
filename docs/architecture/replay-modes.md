@@ -292,9 +292,13 @@ with an unservable model call keeps the `ModelSurfaceNotServable` refusal above,
 also says the content was withheld and that nothing ran live. A call made inside a
 tool call that replay serves is never made, so it refuses nothing.
 
-The same policy applies to A2A task entries, Bedrock AgentCore traces and the run's error
-message. Replay serves none of them, so they refuse nothing. `nova diff` names what was withheld,
-unless equal keyed digests show that it is the same, and `--assert-no-regressions` then exits `2`.
+The same policy applies to A2A task entries, Bedrock AgentCore traces, the event streams (network,
+file, memory, guardrail, evaluator, retrieval and the like) and the run's error message. Replay serves
+none of them, so they refuse nothing. `nova diff` names the task entries, traces and error message that
+were withheld, unless equal digests show that they are the same, and `--assert-no-regressions` then
+exits `2`. Without a content policy, what a run below `forensic` leaves out of them is a note that does
+not change the exit code: an A2A digest covers the message and task ids, so it differs between any two
+runs that use new ids.
 
 ## Replayability at capture time (experimental)
 

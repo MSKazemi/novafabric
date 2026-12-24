@@ -40,7 +40,7 @@ from novafabric._lines import split_lines
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.adapters._context import leave as leave  # re-exported for the adapters on this core
 from novafabric.capture._content_policy import withholds_content
-from novafabric.capture._content_projection import WITHHELD_TEXT
+from novafabric.capture._content_projection import NOT_RECORDED_TEXT, WITHHELD_TEXT
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.hooks._lifecycle import finaliser_safe
@@ -119,7 +119,7 @@ class AdapterCapture:
         content; the type alone then says what failed.
         """
         self.exit_code = 1
-        message = "(not recorded at this capture level)"
+        message = NOT_RECORDED_TEXT
         if withholds_content(self.writer):
             message = WITHHELD_TEXT
         elif run_settings(self.writer).level in PAYLOAD_LEVELS:
