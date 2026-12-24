@@ -966,13 +966,13 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `POST` | `/api/assets/register-from-yaml` | Register an asset from a YAML spec string (used by suggest-register panel). |
 | `GET` | `/api/assets/{asset_id}` | Asset detail with its recent eval history (bounded: `eval_limit` default 50, max 500; adds `eval_results_total`/`eval_results_truncated`). |
 | `GET` | `/api/assets/{asset_id}/approvals` | Return approval records for an asset (by UUID). |
-| `POST` | `/api/assets/{asset_id}/approve` | approve asset endpoint |
+| `POST` | `/api/assets/{asset_id}/approve` | Record an approval sign-off. A refused call (**404**, **409**) is written to the dashboard audit log too, with `result: error`. |
 | `POST` | `/api/assets/{asset_id}/eval` | Eval by UUID — resolves name+version from the registry then delegates. |
 | `GET` | `/api/assets/{asset_id}/eval-history` | eval history endpoint |
 | `POST` | `/api/assets/{asset_id}/promote` | Promote by UUID — resolves name+version from the registry then delegates (same ADR-0312 gate). |
 | `GET` | `/api/assets/{name}/diff` | Field diff of two registered specs (`from_version`, `to_version`). `true` and `1` differ; an added or removed empty object is listed (works today). `latest` means the newest registration; when the `latest` label names another version, `latest_notes` says so. |
 | `POST` | `/api/assets/{name}/rollback` | Roll back to the most recent version the registry's status history shows was in production (ADR-0312 D1); never to a version without production history, nor to one an earlier rollback withdrew. 409 when there is none; a gated target without a `promote_direct` allow is 403. |
-| `DELETE` | `/api/assets/{name}/{version}` | Hard-delete an asset from the registry (nova unregister). |
+| `DELETE` | `/api/assets/{name}/{version}` | Hard-delete an asset from the registry (nova unregister). A refused or failed call is written to the dashboard audit log too, with `result: error`. |
 | `GET` | `/api/assets/{name}/{version}` | One asset with its eval results. `latest` means the newest registration; when the `latest` label names another version, `latest_note` says so (works today). |
 | `POST` | `/api/assets/{name}/{version}/eval` | eval asset endpoint |
 | `POST` | `/api/assets/{name}/{version}/promote` | Single-actor promotion, gated exactly like `nova promote direct` (ADR-0312): `production` needs an explicit `promote_direct` policy allow (403 otherwise); `force` does not bypass it. |

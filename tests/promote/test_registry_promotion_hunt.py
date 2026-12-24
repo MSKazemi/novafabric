@@ -326,3 +326,32 @@ def test_an_unusable_bypass_limit_honours_no_bypass(
 
     assert (result.bypass_used, result.passed) == (honoured, honoured)
     assert stored_bypass_limit_hours(policies.get_latest()) == (limit if honoured else None)
+
+
+def test_refused_approve_and_unregister_calls_are_audited(tmp_path: Path, db: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from novafabric.serve.app import create_app as create_serve_app
+
+    _register(tmp_path, db, "1.0.0")
+    service.promote_asset("t", "1.0.0", AssetStatus.staging, "ci", db_path=db)
+    asset_id = service.get_asset("t", "1.0.0", db_path=db)["id"]
+    client = TestClient(
+        create_serve_app(capsule_dir=tmp_path / "capsules", db_path=db, token="t" * 32),
+        headers={"host": "localhost", "Authorization": "Bearer " + "t" * 32},
+    )
+    body = {"actor": "sre", "role": "owner", "confirmed": True}
+
+    codes = [
+        client.post(f"/api/assets/{asset_id}/approve", json=body).status_code,
+        client.post("/api/assets/no-such-id/approve", json=body).status_code,
+        client.delete("/api/assets/t/1.0.0").status_code,
+        client.delete("/api/assets/t/9.9.9").status_code,
+    ]
+    refused = [e for e in client.get("/api/audit").json()["entries"] if e["result"] == "error"]
+
+    assert codes == [409, 404, 409, 404]
+    assert sorted(e["action"] for e in refused) == (
+        ["approve_asset"] * 2 + ["unregister_asset"] * 2
+    )
+    assert all(e["error"] for e in refused)
