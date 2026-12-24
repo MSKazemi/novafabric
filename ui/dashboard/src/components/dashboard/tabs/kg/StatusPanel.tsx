@@ -63,6 +63,17 @@ export default function StatusPanel({ status, error }: { status: KGStatus | null
         </div>
       )}
 
+      {status?.left_out && status.left_out.length > 0 && (
+        <div className="text-[10px] font-mono text-[var(--color-status-pending)] space-y-1">
+          <p>{status.left_out_count ?? status.left_out.length} capsule(s) left out of this graph:</p>
+          <ul className="max-h-40 overflow-y-auto space-y-0.5">
+            {status.left_out.map((entry) => (
+              <li key={`${entry.capsule} ${entry.since}`}>{entry.capsule}: {entry.reason}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {status?.note && (
         <p className="text-[10px] font-mono text-[var(--color-text-faint)]">{status.note}</p>
       )}

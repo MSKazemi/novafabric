@@ -1,9 +1,10 @@
 name: Optional integrations
 
 # Status: experimental. The tests that need the real Ray, MLflow, smolagents (all
-# Apache-2.0) or inspect-ai (MIT) skip everywhere else, because uv.lock does not hold those
+# Apache-2.0), inspect-ai or Pydantic AI (both MIT) skip everywhere else, because uv.lock does not hold those
 # libraries. This workflow installs their latest stable releases (inspect-ai: a pinned one)
-# over the locked environment and runs exactly those tests. It is not a required check and
+# over the locked environment and runs exactly those tests, and the MCP capture and replay
+# tests with the latest MCP SDK (MIT), where the lock has an older major. It is not a required check and
 # gates nothing.
 #
 # A skip fails the job: here a skip means the test did not see the library. Tests that
@@ -76,6 +77,23 @@ jobs:
             package: inspect-ai==0.3.298
             path: tests/eval/test_inspect_real_reader.py
             select: real_inspect
+          # `also`: the MCP cases build a server, which needs all of fastmcp (Apache-2.0),
+          # not only the client that the [mcp] extra brings. scripts/license_gate.py passed
+          # on both and all they pull in (65 packages, 2026-12-24): Tier A, and certifi,
+          # which .license-policy.toml declares.
+          - suite: pydantic-ai
+            package: pydantic-ai-slim[mcp]
+            also: fastmcp
+            path: >-
+              tests/replay/test_pydantic_ai_tool_seam_probe.py
+              tests/replay/test_pydantic_ai_tool_replay_e2e.py
+              tests/adapters/test_streaming_real_frameworks.py
+            select: test_pydantic_ai_tool or TestRealPydanticAI
+          # The locked environment has the 1.x SDK and runs the same file in the unit job.
+          - suite: mcp
+            package: mcp
+            path: tests/replay/test_mcp_sdk_versions_e2e.py
+            select: test_
 
     steps:
       - name: Checkout
@@ -98,8 +116,9 @@ jobs:
       - name: Install the library
         env:
           PACKAGE: ${{ matrix.package }}
+          ALSO: ${{ matrix.also }}
         run: |
-          uv pip install --python .venv/bin/python --upgrade "$PACKAGE"
+          uv pip install --python .venv/bin/python --upgrade "$PACKAGE" ${ALSO:+"$ALSO"}
           uv pip show --python .venv/bin/python "${PACKAGE%%[=[]*}"
 
       # .venv/bin/python, not `uv run`: `uv run` would sync the environment back to the
@@ -112,9 +131,10 @@ jobs:
           RAY_USAGE_STATS_ENABLED: "0"
         run: |
           set -euo pipefail
+          read -ra paths <<< "$TEST_PATH"
           args=()
           for name in $DESELECT; do args+=(--deselect "$TEST_PATH::$name[real]"); done
-          .venv/bin/python -m pytest -v -rsx -p no:cacheprovider "$TEST_PATH" -k "$SELECT" \
+          .venv/bin/python -m pytest -v -rsx -p no:cacheprovider "${paths[@]}" -k "$SELECT" \
             "${args[@]}" | tee "$RUNNER_TEMP/pytest.log"
           if grep -qE '[0-9]+ (skipped|xfailed|xpassed)' "$RUNNER_TEMP/pytest.log"; then
             echo "::error::every selected test must run; one was skipped or xfailed"

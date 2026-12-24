@@ -38,8 +38,9 @@ from typing import Any
 import yaml
 
 from novafabric import _bounded_yaml
-from novafabric._capsule_fs import read_capsule_file
+from novafabric._capsule_fs import is_capsule_regular_file, read_capsule_file
 from novafabric._capsule_incomplete import record_incomplete_reason
+from novafabric._capsule_manifest import SEALED_ENVELOPE
 from novafabric.capsule.ulid_util import is_valid_ulid, new_ulid
 from novafabric.eval.significance import wilson_interval
 from novafabric.evidence.intoto import (
@@ -861,11 +862,18 @@ class SafetyCaseCompiler:
         )
         from novafabric.trust.novaseal.config import load_signing_profile  # noqa: PLC0415
 
-        path = capsule_dir / ".seal" / "manifest.dsse"
-        if not path.is_file():
+        try:
+            digest = (
+                _sha256_file(capsule_dir / SEALED_ENVELOPE)
+                if is_capsule_regular_file(capsule_dir, SEALED_ENVELOPE)
+                else None
+            )
+        except OSError:
+            digest = None
+        if digest is None:
             if not self._seal_broken:
                 return None
-            # A removed seal is contested, not a claim nobody has evidence for yet.
+            # A removed or unreadable seal is contested, not a claim nobody has evidence for yet.
             return _Resolved(
                 None,
                 BackingState.CONTESTED,
@@ -876,8 +884,8 @@ class SafetyCaseCompiler:
             evidence_kind=EvidenceKind.SEAL,
             artifact_ref=ArtifactRef(
                 kind="seal",
-                path_in_bundle=".seal/manifest.dsse",
-                sha256=_sha256_file(path),
+                path_in_bundle=SEALED_ENVELOPE,
+                sha256=digest,
             ),
             attestation_ref=None,
         )

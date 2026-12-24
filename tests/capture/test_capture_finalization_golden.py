@@ -30,6 +30,8 @@ EXPECTED_MANIFEST_KEYS = {
     "finished_at",
     "host",
     "inputs",
+    # 2026-12-24: only `wire_capture_hooks`, the hooks that were active in the workload.
+    "metadata",
     "model_call_count",
     "model_calls_ref",
     "mutating_tool_count",

@@ -259,6 +259,40 @@ for (const theme of ['light', 'dark'] as const) {
   });
 }
 
+const EDGE_TYPES = [
+  'consumed', 'produced_by', 'replayed_from', 'evaluated_by', 'derived_from', 'attested_by',
+  'contains', 'delegated_to', 'spawned',
+];
+
+for (const theme of THEMES) {
+  test(`Lineage, ${theme} theme: every type of edge stands out from the canvas`, async ({ page }) => {
+    await page.addInitScript((t) => {
+      try { localStorage.setItem('novafabric.theme', t); } catch { /* storage unavailable */ }
+    }, theme);
+    const edges = EDGE_TYPES.map((edge_type, i) => ({
+      edge_id: `E${i}`, edge_type, source: 'run:run-001', target: `run:run-10${i}`, capsule_run_id: 'run-001',
+      confidence: 'declared', created_at: '2026-07-22T10:00:00Z', direction: 'forward',
+      schema_version: '1', emitter: { name: 'nova', version: '0.95.0' },
+    }));
+    await mockApi(page, { ...VIEW_ROUTES, '/api/lineage/edges': { body: { count: edges.length, total: edges.length, edges } } });
+    await gotoDashboard(page, 'tab=lineage');
+    const paths = page.locator('.react-flow__edge-path');
+    await expect(paths).toHaveCount(EDGE_TYPES.length);
+    const ratios = await paths.evaluateAll((els) => {
+      const lum = (c: string) => {
+        const [r, g, b] = c.match(/[\d.]+/g)!.map(Number).map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const canvas = lum(getComputedStyle(els[0].closest('.react-flow')!).backgroundColor);
+      return els.map((el) => {
+        const line = lum(getComputedStyle(el).stroke);
+        return (Math.max(line, canvas) + 0.05) / (Math.min(line, canvas) + 0.05);
+      });
+    });
+    expect(Math.min(...ratios), ratios.map((r) => r.toFixed(2)).join(' ')).toBeGreaterThanOrEqual(3);
+  });
+}
+
 // 1280 x 800 at 200 % zoom: the dialog is taller than the window.
 test('zoomed to 200 %, a tall dialog shows its title and its buttons', async ({ page }) => {
   await page.setViewportSize({ width: 640, height: 400 });
@@ -414,14 +448,22 @@ test('single-key shortcuts can be turned off (WCAG 2.1.4)', async ({ page }) => 
   await expect(page.getByRole('dialog', { name: 'Command palette' })).toBeVisible();
 });
 
-test('reduced motion: the dashboard renders with prefers-reduced-motion', async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: 'reduce' });
+test('reduced motion: nothing on the page moves, and without the setting it does', async ({ page }) => {
   await mockApi(page);
   await gotoDashboard(page, 'tab=runs');
-  // The global CSS rule collapses transitions to ~0ms.
-  const duration = await page.getByRole('navigation').evaluate((el) => {
-    const btn = el.querySelector('button');
-    return btn ? getComputedStyle(btn).transitionDuration : '0s';
+  /** The longest transition or repeating animation of any element, in seconds. */
+  const longest = () => page.evaluate(() => {
+    let max = 0;
+    for (const el of document.querySelectorAll('*')) {
+      const s = getComputedStyle(el);
+      const animated = s.animationName !== 'none' ? s.animationDuration : '0s';
+      for (const d of `${s.transitionDuration},${animated}`.split(',')) max = Math.max(max, parseFloat(d));
+    }
+    return max;
   });
-  expect(duration.split(',').every((d) => parseFloat(d) < 0.01)).toBe(true);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  // The control: with nothing to stop, the check below could not fail.
+  expect(await longest()).toBeGreaterThan(0.05);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  expect(await longest()).toBeLessThan(0.01);
 });

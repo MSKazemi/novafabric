@@ -28,7 +28,7 @@ const INTEGRITY_TEXT: Record<string, string> = {
   digest_mismatch: 'FAIL — the capsule differs from what was sealed',
   seal_invalid: 'FAIL — the seal does not verify',
   unbound_evidence: 'FAIL — the seal does not cover evidence the checks read',
-  unverifiable: 'FAIL — a seal is present and cannot be checked',
+  unverifiable: 'FAIL — the seal, or its removal, cannot be checked',
 };
 const FAILING_INTEGRITY = new Set(['digest_mismatch', 'seal_invalid', 'unbound_evidence', 'unverifiable']);
 

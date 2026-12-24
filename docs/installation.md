@@ -694,11 +694,13 @@ the README's `pg_dump` backup, unpacks the new bundle beside it with the old
 `.env`, runs its preflight while the old stack still holds the port (only the
 port check may fail), stops the old stack and starts the new one. The token,
 capsule and row must survive, and the new release must capture and verify.
-Then it rolls back. If the old release does not start on the migrated schema
-(a `WARN`), it runs the README's restore commands verbatim: a dump of the
-current database, a fresh PostgreSQL volume, the two roles the migrations
-create, and a single-transaction `pg_restore`. The old release must then
-capture and verify again. A startup error the old release already logged
+Then it rolls back and runs the README's restore commands verbatim: a dump of
+the current database, a fresh PostgreSQL volume, the two roles the migrations
+create, and a single-transaction `pg_restore`. If the old release does not
+start on the migrated schema (a `WARN`), the restore is what brings it back.
+If it does start, it is checked first and the restore runs after that, so
+every run tests the restore. A table created after the backup must be gone
+afterwards. The old release must then capture and verify again. A startup error the old release already logged
 before the upgrade is a `WARN` (its own defect); any other startup error fails,
 as does one in the new release.
 

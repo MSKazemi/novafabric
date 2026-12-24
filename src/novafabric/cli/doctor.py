@@ -7,6 +7,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric._oneline import printable
 from novafabric._paths import seal_data_dir, seal_fallback_data_dirs
 from novafabric.capsule.env_contract import SchedulerEnvDiagnosis, diagnose_scheduler_env
 from novafabric.cli._extras import (
@@ -130,7 +131,8 @@ def doctor_cmd(
                 "maskers apply, withhold its files instead. "
                 "A run that is still alive is never touched; a raw file is replaced only "
                 "by a redacted one already written to disk, and any failure keeps the raw "
-                "file and is reported. Exits 1 if any capsule could not be recovered."
+                "file and is reported. A legal hold or WORM lock keeps the capsule as it is. "
+                "Exits 1 if any capsule could not be recovered."
             ),
         ),
     ] = False,
@@ -404,19 +406,32 @@ def _print_recovery(capsules: Optional[Path], *, legacy: bool) -> bool:
     if not outcomes and ok:
         console.print("recover: no unfinished capsule needs recovery.", style="green", markup=False)
     for outcome in outcomes:
-        detail = f": {outcome.detail}" if outcome.detail else ""
+        # Names on disk: a terminal may not take them, and the outcomes after it must be shown.
+        run = printable(outcome.run_id)
+        detail = f": {printable(outcome.detail)}" if outcome.detail else ""
         if outcome.status == "failed":
             ok = False
             console.print(
-                f"recover failed {outcome.run_id}{detail} "
+                f"recover failed {run}{detail} "
                 f"({'the files were withheld' if outcome.withheld else 'the raw files were kept'})",
                 style="red", markup=False,
             )
+        elif outcome.status == "unrecorded":  # the detail holds the record to keep, as JSON
+            ok = False
+            console.print(
+                f"recovered {run}, but not recorded{detail}",
+                style="red", markup=False, highlight=False, soft_wrap=True,
+            )
+        elif outcome.status == "held":
+            ok = False
+            console.print(
+                f"held {run}{detail}", style="yellow", markup=False, soft_wrap=True
+            )
         elif outcome.status == "recovered":
-            console.print(f"recovered {outcome.run_id}{detail}", style="green", markup=False)
+            console.print(f"recovered {run}{detail}", style="green", markup=False)
         else:
             console.print(
-                f"{outcome.status} {outcome.run_id}{detail}", style="yellow", markup=False
+                f"{outcome.status} {run}{detail}", style="yellow", markup=False
             )
         if outcome.status != "finished":
             call = unfinished_call_text(store / outcome.run_id) or "not known"

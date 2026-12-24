@@ -121,7 +121,9 @@ nova consent verify --capsule <dir|run-id>      # 0 intact · 1 defective · 2 n
 `consent record` (and `withdraw`) rewrite `capsule.yaml` atomically, which changes the capsule
 Merkle root. On a NovaSeal-sealed capsule (`.seal/` present) they **refuse** unless you pass
 `--force-unseal`; forcing breaks the existing seal, which you must then re-issue, together with
-any other signature made over the capsule.
+any other signature made over the capsule. They also refuse, whatever the flags, while a legal hold
+or WORM lock covers the capsule (experimental): keep your own record of a withdrawal that arrives
+then, and run `consent withdraw --withdrawn-at` once the hold is released.
 
 **Handoff receipt (NF-189).** Records that responsibility for a `scope` (short codes) passed from
 `from_party` to `to_party` at a turn. The two parties must differ, compared after Unicode

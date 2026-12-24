@@ -735,6 +735,8 @@ module = [
     "google.cloud.*",
     "google.adk.*",
     "agents.*",
+    # pydantic-ai (MIT) is no NovaFabric extra: imported only when the workload has it.
+    "pydantic_ai.*",
     "a2a.*",
     "watchdog",
     "watchdog.*",

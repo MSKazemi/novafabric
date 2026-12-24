@@ -21,7 +21,7 @@ import type {
   WidgetDataResponse,
   UnusableCapsules,
 } from './dashboardTypes';
-import type { FilterRunsResponse } from './apiTypes.gen';
+import type { FilterParseResponse, FilterRunsResponse, FilterSuggestResponse } from './apiTypes.gen';
 import type { SigstoreTrust } from '../components/dashboard/tabs/seal/sigstoreTrust';
 import { isCookieSession, queryString, withBearer } from './bearer';
 import { bodyMessage } from './bodyMessage';
@@ -217,31 +217,17 @@ export interface RunSummary {
 
 // ---------- filter bar (ADR-0232 D1/D3, ADR-0233) ----------
 
-export interface FilterParseResult {
-  filter: string;
-  predicates: string[];
-  where: string;
-  cli_equivalent: string;
-}
+// The wire shapes are generated from the server's schema (scripts/gen_dashboard_types.py).
+export type FilterParseResult = FilterParseResponse;
 
-/** The wire shape is generated; the server declares `scope` and `items` loosely. */
-export interface FilterRunsResult extends Omit<FilterRunsResponse, 'scope' | 'items'> {
-  scope: 'node' | 'root' | 'tree';
+/** Only `items` is named here: the server declares run summaries as plain objects. */
+export interface FilterRunsResult extends Omit<FilterRunsResponse, 'items'> {
   items: RunSummary[];
-  /** Sent only when some capsules could not be read; not in the OpenAPI schema. */
-  unusable_capsules?: UnusableCapsules;
 }
 
-export interface FilterSuggestResult {
-  dimension: string;
-  values: string[];
-  /** True when more values exist than were returned — the list is partial. */
-  truncated: boolean;
-  since: string;
-  until: string;
-  /** Why whole runs were left out of `values`. Sent only then. */
-  incomplete_reasons?: string[];
-}
+/** `truncated`: more values exist than were returned. The two optional fields are sent
+ *  only when runs were left out of `values`. */
+export type FilterSuggestResult = FilterSuggestResponse;
 
 /** The DSL's filterable dimensions (query/model.py DIMENSIONS). */
 export const FILTER_DIMENSIONS = [
@@ -632,6 +618,18 @@ async function postJson<T>(path: string, body: unknown, signal?: AbortSignal): P
     throw new ServeApiError(res.status, message, retryAfterSeconds(res.headers), refusal);
   }
   return res.json() as Promise<T>;
+}
+
+/**
+ * An action's answer, or a rejection with the server's reason when a 200 body says
+ * `ok: false`: for the callers that announce success once the promise resolves.
+ */
+async function accepted<T extends object>(answer: Promise<T>): Promise<T> {
+  const body = await answer;
+  if ((body as { ok?: unknown } | null)?.ok === false) {
+    throw new ServeApiError(200, bodyMessage(body as Record<string, unknown>, 'the server answered ok: false'));
+  }
+  return body;
 }
 
 /** A replay POST's answer once it has been checked: always `ok: true` with a result. */
@@ -1229,6 +1227,8 @@ export interface OpenLineageExportResult {
   run_id: string;
   event_count: number;
   events: unknown[];
+  /** Lines of lineage.jsonl that could not be read and are not in the events. */
+  skipped_lines?: number;
   error?: string;
   seal_status?: string;
   seal_reason?: string;
@@ -1773,6 +1773,8 @@ export interface ReplayabilitySummary {
   model_calls: Record<string, number>;
   tool_calls: Record<string, number>;
   reasons: ReplayabilityReason[];
+  /** Only ever `true`: the call streams are empty and were read completely. Absent = not established. */
+  nothing_recorded?: true;
 }
 export interface ReplayabilityView {
   run_id: string;
@@ -2049,7 +2051,7 @@ export const api = {
     postJson<DashboardValidateResponse>('/api/dashboards/validate', body),
   /** Validate then store atomically (operate scope, audited). A refusal is a ServeApiError carrying the reason. */
   applyDashboardDocument: (body: DashboardWriteRequest) =>
-    postJson<DashboardApplyResponse>('/api/dashboards/apply', body),
+    accepted(postJson<DashboardApplyResponse>('/api/dashboards/apply', body)),
   getWidgetData: (id: string) =>
     request<WidgetDataResponse>(`/api/dashboard-widgets/${encodeURIComponent(id)}/data`),
   /** The stored file's bytes, verbatim (ADR-0235 D6) — unknown fields survive. */
@@ -2123,7 +2125,7 @@ export const api = {
 
   // ---------- Layer B mutations (per ADR-0027 §1) ----------
   registerAsset: (spec_yaml: string, confirmed = true) =>
-    postJson<{ ok: boolean; asset: AssetSummary }>('/api/assets', { spec_yaml, confirmed }),
+    accepted(postJson<{ ok: boolean; asset: AssetSummary }>('/api/assets', { spec_yaml, confirmed })),
   evalAsset: (id: string, confirmed = true) =>
     postJson<{ ok: boolean; result: { passed: boolean; suites: Array<{ suite_name: string; passed: boolean; reason?: string }> } }>(
       `/api/assets/${encodeURIComponent(id)}/eval`,
@@ -2145,10 +2147,10 @@ export const api = {
     items: Array<{ kind: string; ref: string; added_at: string; added_from?: string; note?: string }>,
   ) => postCart<CartPreviewOk>('preview', { items }),
   exportEvidence: (run_id: string, opts: { output_path?: string; key_path?: string; allow_unsafe_skips?: boolean } = {}, confirmed = true) =>
-    postJson<{ ok: boolean; bundle_path: string; size_bytes: number; key_autogenerated?: boolean }>(
+    accepted(postJson<{ ok: boolean; bundle_path: string; size_bytes: number; key_autogenerated?: boolean }>(
       `/api/evidence/${encodeURIComponent(run_id)}`,
       { ...opts, confirmed },
-    ),
+    )),
   forensicReplay: (run_id: string, confirmed = true) =>
     postReplay(`/api/runs/${encodeURIComponent(run_id)}/replay/forensic`, confirmed),
   dryRunReplay: (run_id: string, confirmed = true) =>
@@ -2160,10 +2162,10 @@ export const api = {
   exactReplay: (run_id: string, confirmed = true) =>
     postReplay(`/api/runs/${encodeURIComponent(run_id)}/replay/exact`, confirmed),
   redact: (run_id: string, confirmed = true) =>
-    postJson<{ ok: boolean; findings_count: number; proof_path: string }>(
+    accepted(postJson<{ ok: boolean; findings_count: number; proof_path: string }>(
       `/api/runs/${encodeURIComponent(run_id)}/redact`,
       { confirmed },
-    ),
+    )),
   getRedactionProof: (run_id: string) =>
     request<RedactionProof>(`/api/runs/${encodeURIComponent(run_id)}/redaction-proof`),
 
@@ -2400,7 +2402,7 @@ export const api = {
 
   // ---------- DB-KG-1: Capsule Knowledge Graph (v0.18.0 — ADR-0067) ----------
   kgStatus: () =>
-    request<{ store: string; store_health: string; db_path: string; edge_count: number; node_counts?: Record<string, number>; note?: string }>(
+    request<{ store: string; store_health: string; db_path: string; edge_count: number; node_counts?: Record<string, number>; note?: string; left_out_count?: number; left_out?: Array<{ capsule: string; reason: string; since: string }> }>(
       '/api/kg/status'
     ),
   kgTopology: (max_nodes = 500) =>
@@ -2713,10 +2715,10 @@ export const api = {
 
   // ---------- v0.27.0: capsule delete ----------
   deleteRun: (run_id: string, force = false) =>
-    deleteRequest<{ ok: boolean; run_id: string; note: string; not_erased?: string[]; residue?: string }>(
+    accepted(deleteRequest<{ ok: boolean; run_id: string; note: string; not_erased?: string[]; residue?: string }>(
       `/api/runs/${encodeURIComponent(run_id)}`,
       force ? { force: 'true' } : {},
-    ),
+    )),
 
   // ---------- v0.27.0: admin completions (assign/revoke-role, flush-jwks, db-upgrade, capsule-migrate) ----------
   assignRole: (subject: string, role: string) =>

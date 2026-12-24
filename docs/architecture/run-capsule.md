@@ -121,7 +121,7 @@ line, since v0.124.0 (v0.122.0 and earlier pass it).
   and its four first streams `0600`, when the workload runs as the same user (the local
   runner); a finished capsule has the usual modes. `nova doctor --recover` redacts it
   (where the run had maskers or `--pii-subject`, it withholds the files instead), and
-  leaves alone a run that may still be alive (see
+  leaves alone a run that may still be alive or that a legal hold or WORM lock covers (see
   the [CLI reference](../cli-reference.md#nova-doctor---recover)). Until then the
   evidence, RO-Crate, C2PA and compliance exports refuse it, and so do `nova graph agent`,
   `nova kg ingest`, `nova cost estimate` and `nova eval offline` when the run's lock file is
@@ -312,6 +312,27 @@ so every key a writer adds must be registered in all three schema copies
 `tests/capture/test_event_stream_refs_schema.py` checks the event-stream refs
 against the orchestrator and validates a real capture end to end.
 
+### Which hooks were active (experimental)
+
+`nova capture` cannot see into the workload's interpreter, so each Python process that loads the
+hooks writes their names to a hidden `.capture-hooks.workload.<pid>-<random>.json`.
+`nova capture` merges and deletes these files before it writes the manifest
+(`capture/workload_hooks.py`). An older NovaFabric on the host does not know the files, so it does
+not ask a newer one in the workload's image to write them. The result is a string in the free-form `metadata`, so the schema
+is unchanged:
+
+- `wire_capture_hooks`: the hooks at least one process had in place. An SDK hook is listed only
+  when the SDK's method is really patched. A third-party hook is listed as `plugin`.
+- `wire_capture: not-reported` or `none-active`, with `wire_capture_reason`, when there is none.
+  A call count of `0` then does not mean that no call was made. When calls were recorded all the
+  same (by `nova api-proxy`, or by an older NovaFabric in the image), the reason says so, and that
+  others may be missing.
+
+A runner that knows it loads no hooks (Kubernetes) writes `wire_capture: unavailable` instead. A
+workload that never started gets no entry. The reports come from the recorded process, so they
+are untrusted: only the known names are accepted, and nothing shows that a listed hook saw every
+call.
+
 ### The `host` block
 
 **Works today (since v0.105.0; v0.104.0 adapter and decorator capsules still carry
@@ -426,7 +447,7 @@ call and event streams (`capture/secrets.py:SCAN_TARGETS`), `env.lock`,
 that carries a key-shaped match is dropped. A final residual pass rescans every
 file in the finished capsule before `evidence_digests` is computed, and the final
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
-0.11.0, which matches known key formats only. Its proof file records:
+0.14.0, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
 
 - the SHA-256 of each scanned file before redaction and as finally written;
 - for each finding: the rule ID, byte offset, length, redaction strategy, and the
@@ -454,7 +475,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.13.1 (32 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.14.0 (33 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
@@ -473,7 +494,9 @@ the name and the value may be on two lines); GitHub tokens (`ghp_`, `gho_`, `ghu
 `match_hash` for it is keyed, so it is not a plain SHA-256 of the password), and from pack
 0.12.1 (works today) a PostgreSQL, MySQL or MariaDB URL password that holds an unencoded
 `/`, `?` or `#`, from pack 0.13.1 (works today) one in any URL but an `http(s)`, `ws(s)` or
-`ssh` one (`redis://`, `mongodb://`, `amqp://`, `nats://`, …); from
+`ssh` one (`redis://`, `mongodb://`, `amqp://`, `nats://`, …), and from pack 0.13.2 (works today)
+one that starts like a port (`redis://:123/…@host`) and one in an `http(s)` or `ws(s)` URL, where
+the text after the `@` shows a login; from
 pack 0.10.0 a token alone in an `http(s)` URL (`https://<token>@host`: 20 or more letters,
 digits, `_` or `-`, with a letter and a digit, so `git@` and `ssh://` user names stay); from
 pack 0.9.0 the body of a PEM private key (also when each line carries a short prefix: a line
@@ -489,11 +512,36 @@ prefixes), Stripe live keys (`sk_live_`, `rk_live_`), the value of an
 more), in any text such as an exception message, and from pack 0.12.2 (works today) the value
 of a nested one by its innermost name (`?user[password]=`, `user%5Bpassword%5D=`), and from
 pack 0.12.3 (works today) more names, such as `passwd`, `password_confirmation`,
-`session_token`, `secret_key` and `x-goog-credential`. Colour,
+`session_token`, `secret_key` and `x-goog-credential`; from pack 0.14.0 (works today) `auth`, and a name with an
+index (`?key[]=`), percent-encoded letters (`?k%65y=`) or a `;` before it (`?a=1;key=`), and a value directly after
+a name (rule `named-secret-value`, below). Colour,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 
-**Not detected** by the default pack (checked against pack 0.13.1):
+**A value after a name** (works today, rule `named-secret-value`). In plain text the value directly after
+`password`, `passwd`, `passphrase`, `secret`, `token`, `api_key`, `access_key` or `secret_key` is masked
+whatever its shape: `api_key=…`, `API_KEY: …`, `client_secret="…"`, `host=… password=…`. The name may be the
+end of a longer one (`DB_PASSWORD`) and in any letter case. The value needs 8 characters or more, with a digit
+and a letter among the first 64. It is read up to a space, a quote, a backslash or one of `, ; & $ ( ) [ ] { } < > |`,
+so the rest of a password that holds one of these is kept, and all of it when only letters, digits, `_` and `.` come
+before a `(`, `[` or `{`, which reads as code. When another rule knows the value, that rule names
+it; if the value goes on after the known key (`password=<key>!rest`), a text line keeps the rest, and the manifest
+and the digests of arguments hide it. Kept, because they are usually no secret: `token=None`, `max_tokens: 100`, a call or an attribute
+(`token=make_token2(x)`), a URL or a path, a digest (`sha256:…`), a reference (`vault:…`, `env:…`), a
+placeholder (`your-…`, `xxxx…`, `${VAR}`, `<token>`), and a Helm `existingSecret`. Something else in this form is masked
+although it is no secret, such as the name of a Kubernetes object in `secret=web-tls-1`; a replay then
+[cannot tell two such values apart](replay-modes.md#masked-values). A value in quotes is also found in JSON text
+that is itself a JSON string, at any depth. A recorded command
+argument such as `API_KEY=…` is masked too, and a replay that would re-run that command is refused.
+
+**Masked although it is no password:** when a URL can be read both ways, the `url-password`
+rule masks. This happens when the text after `host:` holds an `@` further on and is not only a
+port number or a placeholder of one, as in `http://api:v1/users/a@b.example/x`, and for a real
+port in other URLs when a login could follow, as in `amqp://mq:5672/vhost@prod/`. The host
+stays readable. The text directly before an `@`, up to the colon, is always masked, also when
+it is a placeholder (`https://user:$PASSWORD@host`).
+
+**Not detected** by the default pack (checked against pack 0.14.0):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
@@ -510,16 +558,35 @@ listed under "Not detected".
 - a PEM private key whose lines carry any other prefix, such as a log level, a host or
   process name, a month name, a context line of `grep -C` (`key.pem-3-…`) or a file name
   with spaces;
-- passwords outside a URL, such as `password=…` assignments, keyword connection
-  strings (`host=… password=…`) and a user name given as the only credential
+- a value after a name (`password=…`) that is shorter than 8 characters, has only letters or only digits, or
+  starts with any other character than a letter, a digit or one of `_ + / ~ ! @ # % ^ * -`; one after
+  ` = ` without quotes that reads as code (lower-case words joined by `_` or `.`); one after a quoted name,
+  as in JSON (`"password": "…"`); one after a name of a place in a list (`next_token`, `page_token`,
+  `continuation_token`); and one after any other name (`DB_PASS=…`, `pwd=…`);
+- the rest of a value after a name when it is split: over two chunks of a streamed answer, two events or two
+  lines, each part is read alone, so the part that follows the name is masked only when it is long enough by
+  itself, and the part without the name is kept;
+- any other password outside a URL, and a user name given as the only credential
   (`https://token@host`); also a nested name with plain brackets and no `?`, `&` or `#`
   before it (`user[password]=…`), which reads as an assignment in code;
 - a nested `key` or `code` parameter (`filter[key]=…`), which usually holds a plain name;
-- a URL password that contains an unencoded space, quote `"`, backslash, `<` or `>`, and,
-  in an `http(s)`, `ws(s)` or `ssh` URL (`git+https://` and `git+ssh://` too), an unencoded
-  `/`, `?` or `#`;
-- in any other URL, a password with a `/`, `?` or `#` when it starts like a port (1 to 5
-  digits, then `/`, `?`, `#` or `,`), when it holds `?name=` or `://`, or when it holds a
+- a URL password that contains an unencoded space, quote `"`, backslash, `<` or `>`, or,
+  in an `ssh` URL (`git+ssh://` too), an unencoded `/`, `?` or `#`;
+- a URL password that holds an unencoded `/`, `?` or `#` and reads as a path:
+  - it starts like a port (1 to 5 digits up to 65535, then `/`, `?`, `#` or `,`) after a user
+    name, only a bare host name follows the `@` (no port, path or query), and the password has
+    no digit before a letter and none of `+ = ! % * ~`;
+  - it starts with a port number in a web URL (`http(s)`, `ws(s)`, `git+https`), as in
+    `https://host:8443/users/a@b.example/x`, or with what stands for one: a word that ends in `port`, with or
+    without a number (`PORT1`), `http`, `https`, `x…`, `n…` or `p`, or a template (`{port}`,
+    `{{port}}`, `${PORT}`, `$(PORT)`, `$PORT`, `%(port)s`, `%d`);
+  - it starts with a template that names a port (`$PORT`, `${MQ_PORT:-5672}`, `{{port}}`,
+    `$(PORT)`, `%(port)s`) after a user name, in any other URL;
+  - only a bare host name in a web URL follows the `@`, under the same condition on its characters;
+  - it has only letters in an object-store, registry or gRPC URL (`s3://`, `gs://`, `docker://`,
+    `oci://`, `grpc://`) and no port follows the host, or a version or digest follows the `@`
+    there, as in `docker://registry:latest/img@v1`;
+- in any URL, a password with a `/`, `?` or `#` when it holds `?name=` or `://`, or when it holds a
   quote `'` followed by punctuation such as `,`, `.` or `)`; and one that holds `@` before
   its first `/` and a quote, `,`, `;`, `:`, `|` or bracket after it (only the part before
   that `@` is masked);
@@ -729,6 +796,11 @@ its timeout scan skips, with a warning, a child whose manifest or named parent i
 unusable. The commands
 are `nova run new-run-id | validate-distributed | show | lineage`
 (`capsule/cli.py`).
+
+Only this writer records `NOVAFABRIC_GLOBAL_RUN_ID`, `NOVAFABRIC_PARENT_RUN_ID`,
+`NOVAFABRIC_RANK` and `NOVAFABRIC_WORLD_SIZE`, and your program has to call it. `nova capture`
+writes none of them to `capsule.yaml`: started once for each rank, it leaves ordinary capsules
+that share the SLURM job id and do not say which rank they are.
 
 > Two classes named `CapsuleWriter` exist: `capture/capsule.py` writes ordinary
 > run capsules, and `capsule/writer.py` writes the distributed parent/child

@@ -465,14 +465,13 @@ def _require_rotation_of_this_seal(
     there is nothing to hold a line that names none; a line that names one must name a
     seal this capsule had removed.
     """
-    from novafabric._capsule_manifest import SEALED_ENVELOPE  # noqa: PLC0415
     from novafabric.trust.ledger._seal_binding import (  # noqa: PLC0415
         carried_seal_ids,
         current_seal_id,
     )
 
     named = record.get("seal_capsule_id")
-    if os.path.lexists(capsule_dir / SEALED_ENVELOPE):
+    if os.path.lexists(capsule_dir / ".seal"):
         if named is not None and named == current_seal_id(capsule_dir):
             return
         if _seal_covers_attestations(capsule_dir):
@@ -621,7 +620,7 @@ def rotate_key(
     refuse_rewriting_sealed_files(capsule_dir, appending=True, remedy=_NO_ROTATION_REMEDY)
     require_writable_ledger(capsule_dir, appending=True)
     seal_id = current_seal_id(capsule_dir)
-    if seal_id is None and os.path.lexists(capsule_dir / SEALED_ENVELOPE):
+    if seal_id is None and os.path.lexists(capsule_dir / ".seal"):
         raise ValueError(
             f"{SEALED_ENVELOPE} holds no readable seal to sign into the rotation line. "
             "Nothing was written."

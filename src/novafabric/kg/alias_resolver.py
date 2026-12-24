@@ -68,7 +68,8 @@ ON CONFLICT(alias, entity_type)
 DO UPDATE SET
     canonical   = excluded.canonical,
     confidence  = excluded.confidence,
-    source      = excluded.source
+    source      = excluded.source,
+    created_at  = excluded.created_at
 """
 
 
@@ -211,10 +212,16 @@ class AliasTableResolver:
 
             return None
 
-    def register(self, entry: AliasEntry) -> None:
-        """Insert or update a single alias entry."""
-        with self._lock:
-            conn = self._get_conn()
+    def register(self, entry: AliasEntry) -> AliasEntry | None:
+        """Insert or update a single alias entry; return the entry it replaced, if any."""
+        with self._lock, self._get_conn() as conn:
+            # One transaction: the entry returned is the one this write replaced.
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT alias, canonical, entity_type, confidence, source, created_at "
+                "FROM alias_table WHERE alias = ? AND entity_type = ?",
+                (entry.alias, entry.entity_type),
+            ).fetchone()
             conn.execute(
                 _INSERT_SQL,
                 (
@@ -226,7 +233,6 @@ class AliasTableResolver:
                     entry.created_at.isoformat(),
                 ),
             )
-            conn.commit()
             # Invalidate cache for this key
             self._cache.pop((entry.alias, entry.entity_type), None)
             logger.debug(
@@ -235,6 +241,7 @@ class AliasTableResolver:
                 entry.canonical,
                 entry.entity_type,
             )
+        return AliasEntry(**dict(row)) if row is not None else None
 
     def bulk_register(self, entries: list[AliasEntry]) -> None:
         """Insert or update multiple alias entries in a single transaction."""

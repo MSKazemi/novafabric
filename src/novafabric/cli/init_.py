@@ -189,17 +189,21 @@ def _print_sealing_status(root: Path) -> None:
 
 def _refuse_if_sealing_uses(root: Path, key_path: Path) -> None:
     """Exit 1 when novaseal.yaml signs with this key: rotating it would orphan the cert."""
+    from novafabric.trust.novaseal.config import (  # noqa: PLC0415
+        SealConfigError,
+        read_seal_config,
+    )
+
     config = root / "novaseal.yaml"
-    if not config.exists():
-        return
     try:
-
-        from novafabric import _bounded_yaml  # noqa: PLC0415
-
-        raw = _bounded_yaml.safe_load(config.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 — an unreadable config cannot reference the key
-        return
-    if not isinstance(raw, dict) or not raw.get("key_path"):
+        raw = read_seal_config(config)
+    except SealConfigError as exc:
+        err_console.print(
+            f"[red]nova init --force:[/red] {safe(exc)}, so it cannot be told whether it signs "
+            f"with {safe(key_path)}. Nothing was changed. Fix the file or move it away first."
+        )
+        raise typer.Exit(code=1) from None
+    if not raw or not raw.get("key_path"):
         return
     configured = Path(str(raw["key_path"])).expanduser()
     try:

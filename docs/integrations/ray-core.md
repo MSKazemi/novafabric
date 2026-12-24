@@ -4,9 +4,9 @@ An opt-in decorator that writes one Run Capsule for each observed execution of a
 actor method. Ray is not a NovaFabric dependency; install it yourself (`pip install "ray>=2.61"`).
 
 **Tested with Ray 2.61.0** on Python 3.12, one local node: tasks, nested tasks, retries, a worker
-crash, actor restarts, reused workers, and plain, `async def` and inherited actor methods. No other
-Ray version was tested. A model call inside a task was only checked by calling a decorated function
-without Ray, not inside a real Ray worker. In NovaFabric 0.122.0 and earlier, passing `nova_context`
+crash, actor restarts, reused workers, plain, `async def` and inherited actor methods, a model call
+inside a task, and a capsule that is sealed in the worker and verified later without the key or a
+network. No other Ray version was tested. In NovaFabric 0.122.0 and earlier, passing `nova_context`
 to an **actor method** fails with a `TypeError`; tasks are not affected.
 
 ```python
@@ -82,6 +82,14 @@ The capsule's own `run_id` identifies this one execution attempt.
 | | The outcome when the worker process dies: a directory without `capsule.yaml` is left |
 | | Arguments and return values (not recorded by this adapter) |
 
+## What it costs
+
+The capsule is written before the call returns, so its cost is added to every call. Measured once,
+on 2026-12-24 (Ray 2.61.0, Python 3.12.16, one Linux VM with 32 virtual CPUs and an ext4 disk), 100
+tasks that do nothing, one at a time: 92 ms at the median with capture, 4.5 ms without. All 100
+capsules were there, about 15 KB each and 45 KB of disk space. That build wrote each capsule more
+slowly than this one. Capture tasks that run for seconds, not tasks that run for milliseconds.
+
 ## Actor restarts and reused workers
 
 When an actor process dies and Ray starts it again (`max_restarts`), or a worker runs one call
@@ -111,7 +119,7 @@ from novafabric.evidence.ray_attempts import aggregate_ray_attempts
 context = new_invocation()  # keep the ids you send: they are the expected set
 ray.get(score.remote("a", nova_context=context))
 
-# Pass directories only. Keep the hidden lock file beside the directory of a process that died.
+# Pass directories only. Keep the hidden lock file beside the directory of an unfinished attempt.
 capsules = [d for d in Path("capsules").iterdir() if d.is_dir()]
 report = aggregate_ray_attempts(capsules, expected_logical_ids=[context.logical_id])
 print(report.completeness)

@@ -8,7 +8,7 @@ import json
 import socket
 import sys
 import zipfile
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +24,7 @@ from novafabric.evidence.sample_index import (
     SampleStatus,
     _recorded,
     _sample_status,
+    build_sample_index,
     select_seeded,
 )
 from novafabric.evidence.signing import LocalSigner, generate_keypair
@@ -213,6 +214,54 @@ def test_an_unsigned_and_an_unfinished_bundle_each_have_their_own_status(
         "unsigned": SampleStatus.UNSIGNED,
         "unfinished": SampleStatus.INCOMPLETE,
     }
+
+
+def test_the_order_of_the_input_does_not_change_the_index(tmp_path: Path) -> None:
+    key, _ = _key(tmp_path)
+    first, first_id = _bundle(tmp_path, key, "a.zip")
+    second, second_id = _bundle(tmp_path, key, "b.zip")
+    runs = [first_id, second_id, *(f"run-{i}" for i in range(6))]
+
+    def build(population: list[str], bundles: list[Path], controls: list[str]) -> dict[str, Any]:
+        envelope = build_sample_index(
+            population, bundles, LocalSigner(key), now=datetime(2026, 1, 2, tzinfo=timezone.utc),
+            size=len(runs), seed="s1", controls=controls, control_release="2026-Q4",
+        )  # fmt: skip
+        statement: dict[str, Any] = json.loads(base64.b64decode(envelope["payload"]))
+        return statement
+
+    once = build(runs, [first, second], ["E015.1", "E015.2"])
+    again = build(runs[::-1], [second, first], ["E015.2", "E015.1"])
+
+    assert once["predicate"]["counts"]["with_bundle"] == 2
+    assert again == once
+
+
+def test_a_bundle_of_another_tenant_never_stands_in_for_a_sampled_run(tmp_path: Path) -> None:
+    """Both tenants' bundles are genuine and signed with one key; only the run differs."""
+    key, pub = _key(tmp_path)
+    ours, our_run = _bundle(tmp_path, key, "ours.zip")
+    theirs, their_run = _bundle(tmp_path, key, "theirs.zip")
+
+    # The index cannot be built with a bundle that holds no sampled run ...
+    args = [our_run, "--select", our_run, "--bundle"]
+    refused = _index(tmp_path, key, [args[0]], *args[1:], str(theirs))
+    assert refused.exit_code == 1
+    assert "holds no sampled run" in refused.output
+
+    # ... and an index that is signed over it all the same does not verify.
+    built = _index(tmp_path, key, [args[0]], *args[1:], str(ours))
+    assert built.exit_code == 0, built.output
+    statement = _statement(tmp_path / "index.json")
+    [sample] = statement["predicate"]["samples"]
+    sample.update(bundle="theirs.zip", sha256=hashlib.sha256(theirs.read_bytes()).hexdigest())
+    (tmp_path / "index.json").write_text(json.dumps(dsse_sign(statement, LocalSigner(key))))
+
+    result = _verify(pub)
+
+    assert result.exit_code == 1
+    assert "the bundle does not hold this run" in result.output
+    assert their_run not in result.output
 
 
 def test_a_resigned_index_that_repeats_a_sample_is_reported(tmp_path: Path) -> None:

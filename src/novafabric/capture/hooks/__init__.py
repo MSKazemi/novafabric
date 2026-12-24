@@ -263,6 +263,8 @@ def owner_was_contended(token: str) -> bool:
 #   - Wire-level higher-layer before lower (requests > urllib3) so the
 #     layering guard in _layering.py prevents double-recording
 #   - Plugin discovery happens separately, after all built-ins
+# A new hook is also named in capture/workload_hooks.py:HOOK_NAMES, or a capsule would
+# refuse the report that lists it.
 _BUILT_IN_HOOKS: tuple[tuple[str, str, str], ...] = (
     ("openai",     "novafabric.capture.hooks._openai",     "OpenAIHook"),
     ("anthropic",  "novafabric.capture.hooks._anthropic",  "AnthropicHook"),
@@ -279,6 +281,9 @@ _BUILT_IN_HOOKS: tuple[tuple[str, str, str], ...] = (
     # ADR-0306 slice 3: the capture sink of `langchain_tools.wrap_tools`.
     # Installed when langchain_core is importable; it imports nothing from it.
     ("langchain_core", "novafabric.adapters._langchain_tool_seam", "LangChainToolHook"),
+    # ADR-0306 slice 3: the capture sink of `pydantic_ai.make_tool_capability`.
+    # Installed when pydantic_ai is importable; it imports nothing from it.
+    ("pydantic_ai", "novafabric.adapters._pydantic_ai_tool_seam", "PydanticAiToolHook"),
     ("requests",   "novafabric.capture.hooks._requests",   "RequestsHook"),
     ("httpx",      "novafabric.capture.hooks._httpx",      "HttpxHook"),
     # openai 3.x builds its default client on httpx2, not httpx; without this
@@ -800,6 +805,23 @@ def _is_patched(sdk_module: str) -> bool:
             return True
         function = getattr(function, "__wrapped__", None)
     return False
+
+
+def active_hooks() -> list[str]:
+    """The hooks in place in this process now, by the names of ``capture/workload_hooks.py``.
+
+    A hook that patches an SDK counts only when the SDK's method is really patched: some
+    install nothing, and raise nothing, on a version they do not know. The others are
+    sinks that serve a call made to them, so being installed is all there is to check.
+    """
+    from novafabric.capture.workload_hooks import PLUGIN
+
+    installed = {(type(h).__module__, type(h).__name__) for h in tuple(_installed)}
+    names = [
+        sdk for sdk, module, cls in _BUILT_IN_HOOKS
+        if (module, cls) in installed and (sdk not in _PATCHED_METHOD or _is_patched(sdk))
+    ]
+    return [*names, PLUGIN] if _plugin_writers else names
 
 
 def _install_listed(hook: Any) -> None:

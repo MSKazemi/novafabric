@@ -55,7 +55,6 @@ import inspect
 import tempfile
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
@@ -68,6 +67,9 @@ from novafabric._capsule_incomplete import (
     record_incomplete_reason,
     unredacted_capsule_message,
 )
+from novafabric._export_refusal import CapsuleSealInvalidError as CapsuleSealInvalidError
+from novafabric._export_refusal import add_export_note as add_export_note
+from novafabric._export_refusal import collect_export_notes as collect_export_notes
 from novafabric.trust.ledger._anchor import anchor_outputs_outside_seal
 from novafabric.trust.novaseal.capsule_verify import (
     FILES_NOT_COVERED,
@@ -80,35 +82,12 @@ from novafabric.trust.novaseal.capsule_verify import (
     seal_predates_file_digests,
     uncovered_files,
 )
-from novafabric.trust.novaseal.removed_seal import CANNOT_TELL_SEALED
 
 from .models import CompletenessSummaryEntry
 from .provenance import CAPSULE_REF_FILES, EvidenceSource
 
 if TYPE_CHECKING:
     from novafabric.trust.novaseal.removed_seal import ConfiguredLog
-
-
-class CapsuleSealInvalidError(ValueError):
-    """A capsule carries a ``.seal`` that fails verification; refuse to export it."""
-
-    def __init__(self, capsule_dir: Path, reason: str = "seal_failed", detail: str = "") -> None:
-        self.capsule_dir = capsule_dir
-        self.detail = detail
-        #: A :data:`~novafabric.trust.novaseal.capsule_verify.SEAL_REASONS` code.
-        self.reason = reason
-        if detail == CANNOT_TELL_SEALED:
-            problem = detail.rstrip(".")
-        elif reason == "seal_removed":
-            problem = "the capsule's .seal was removed and no record explains it"
-        else:
-            problem = "the capsule carries a .seal that failed seal verification"
-        super().__init__(
-            f"{capsule_dir}: {problem} "
-            f"(reason: {reason}); refusing to export evidence from it — "
-            f"run `nova verify {capsule_dir}` to list the problem. The capsule's files "
-            "stay readable in that directory."
-        )
 
 
 class CapsuleUnredactedError(CapsuleSealInvalidError):
@@ -224,14 +203,36 @@ def _verdict(
     return verdict if finding is None else SealVerdict("invalid", "seal_removed", finding)
 
 
-def seal_verdict(
+def seal_verdict(capsule_dir: Path, must_cover: Sequence[str] = ()) -> SealVerdict:
+    """The verdict every export acts on, for a caller that words its own refusal.
+
+    ``invalid`` with reason ``seal_config_unusable`` for a capsule without a seal, or whose
+    seal could not be checked, while this host's NovaSeal configuration cannot be used, also
+    for an unknown key: nothing then tells a removed seal from one that was never made. What
+    only shows a capsule asks :func:`seal_verdict_for_reading`.
+    """
+    from novafabric.trust.novaseal.config import seal_config_problem  # noqa: PLC0415
+
+    verdict = _verdict(capsule_dir, must_cover)
+    if verdict.coverage != "absent" and verdict.reason != "verification_error":
+        return verdict
+    problem = seal_config_problem()
+    return verdict if problem is None else SealVerdict("invalid", "seal_config_unusable", problem)
+
+
+def seal_verdict_for_reading(
     capsule_dir: Path,
     must_cover: Sequence[str] = (),
     *,
     profile_loader: Callable[[], Any] | None = None,
     run_log: ConfiguredLog | None = None,
 ) -> SealVerdict:
-    """The verdict every export acts on, for a caller that words its own refusal."""
+    """The verdict for a list, page or report that shows a capsule and lets nothing out.
+
+    As :func:`seal_verdict`, but ``absent`` stays ``absent`` when the NovaSeal configuration
+    cannot be used: a run that was never sealed would be shown with a broken seal. Never for
+    a decision to export, link, attest or accept.
+    """
     return _verdict(capsule_dir, must_cover, profile_loader, run_log)
 
 
@@ -254,11 +255,13 @@ def seal_is_valid_or_refuse(
 
     With *require*, a capsule that carries no ``.seal`` raises :class:`CapsuleSealRequiredError`
     instead of answering ``False``. A seal that verifies but does not name every *must_cover*
-    file answers ``False``: it exists, so it is not refused.
+    file answers ``False``: it exists, so it is not refused. A NovaSeal configuration that
+    is there and cannot be used, also for an unknown key, refuses every capsule without a
+    valid seal: neither a seal nor its removal can be relied on to have been checked.
     """
     if holds_unredacted_streams(capsule_dir):
         raise CapsuleUnredactedError(capsule_dir)
-    verdict = _verdict(capsule_dir, must_cover)
+    verdict = seal_verdict(capsule_dir, must_cover)
     if verdict.coverage == "invalid":
         raise CapsuleSealInvalidError(capsule_dir, verdict.reason, verdict.detail)
     if require and verdict.coverage == "absent":
@@ -280,26 +283,6 @@ class ExcludedFile:
 #: Why an export left a file out, as recorded beside it.
 EXCLUDED_REASON = "added after sealing; not exported"
 _OPERATION = "an export"
-
-#: What the running command left out or could not cover, for the CLI to say once.
-_NOTES: ContextVar[list[str] | None] = ContextVar("nova_export_notes", default=None)
-
-
-def add_export_note(text: str) -> None:
-    notes = _NOTES.get()
-    if notes is not None and text not in notes:
-        notes.append(text)
-
-
-@contextmanager
-def collect_export_notes() -> Iterator[list[str]]:
-    """The notes exports make while this block runs."""
-    notes: list[str] = []
-    token = _NOTES.set(notes)
-    try:
-        yield notes
-    finally:
-        _NOTES.reset(token)
 
 
 def files_outside_seal(capsule_dir: Path) -> tuple[ExcludedFile, ...]:
@@ -535,13 +518,14 @@ def seal_for_log_claims(capsule_dir: Path) -> LogSealState:
       vouches for was changed, so the export is not refused, but it must not claim
       the logs are tamper-evident.
 
-    Raises :class:`CapsuleSealInvalidError` for a seal that fails verification.
+    Raises :class:`CapsuleSealInvalidError` for a seal that fails verification, and as
+    :func:`seal_verdict` when the NovaSeal configuration cannot be used.
 
     The capsule is verified **once** (:func:`capsule_seal_verdict`). Asking twice, bare
     and then with the files to cover, let a capsule edited in between turn a seal that
     had just stopped verifying into ``"unbound"``.
     """
-    verdict = _verdict(capsule_dir, CAPSULE_REF_FILES)
+    verdict = seal_verdict(capsule_dir, CAPSULE_REF_FILES)
     if verdict.coverage == "invalid":
         raise CapsuleSealInvalidError(capsule_dir, verdict.reason, verdict.detail)
     return verdict.coverage

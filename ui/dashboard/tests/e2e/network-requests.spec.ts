@@ -20,7 +20,7 @@
  * (run-stream-backoff.spec.ts covers the backoff).
  */
 import { test, expect, type Page } from '@playwright/test';
-import { gotoDashboard, mockApi } from './fixtures/dashboard';
+import { gotoDashboard, mockApi, RUNS_LIST } from './fixtures/dashboard';
 import { DASHBOARD_TAB_IDS, watchNetwork, type NetworkLog } from './fixtures/network';
 import { BROWSER_BUDGET, localeNumber, reportAndCheck, routeRunSearch } from './fixtures/scale';
 
@@ -44,10 +44,25 @@ function watchStream(page: Page): { count: number } {
 /** Wait until the page has made no request for a moment, so lazy chunks are counted. */
 const quiet = (page: Page) => page.waitForLoadState('networkidle');
 
-test('boot and every tab make no request outside the app origin', async ({ page, baseURL }, testInfo) => {
+/** The most runs the server gives at once, and what the Policy view's suggestions ask for. */
+const RUNS_PER_REQUEST = 500;
+
+test('boot and every tab make no request outside the app origin, and none reads every run', async ({ page, baseURL }, testInfo) => {
   test.setTimeout(180_000);
   const log = await watchNetwork(page, new URL(baseURL!).origin);
-  await mockApi(page);
+  // A store with far more runs than any page, on both list routes: a view that wanted them
+  // all would ask for a large page or for the next one.
+  await mockApi(page, { '/api/runs': { body: { ...RUNS_LIST, total: fixture.serverRunTotal, has_more: true } } });
+  await routeRunSearch(page, fixture.serverRunTotal, fixture.runPageSize);
+  let runLists = 0;
+  const everyRun: string[] = [];
+  page.on('request', (request) => {
+    const { pathname, search, searchParams } = new URL(request.url());
+    if (pathname !== '/api/runs' && pathname !== '/api/runs/search') return;
+    runLists += 1;
+    const next = Number(searchParams.get('offset') ?? '0') > 0 || searchParams.has('cursor');
+    if (next || Number(searchParams.get('limit') ?? '0') > RUNS_PER_REQUEST) everyRun.push(`${pathname}${search}`);
+  });
   const stream = watchStream(page);
 
   await gotoDashboard(page, 'tab=home');
@@ -67,6 +82,9 @@ test('boot and every tab make no request outside the app origin', async ({ page,
     expect(log.summary().external, `after opening the ${tab} tab`).toEqual([]);
     perTab[tab] = log.summary().api - stream.count;
   }
+
+  expect(runLists, 'no view listed runs, so nothing was checked').toBeGreaterThan(DASHBOARD_TAB_IDS.length);
+  expect(everyRun, 'requests for a large page or for a next page nobody asked for').toEqual([]);
 
   // Named per tab in the log, so a sweep over budget says which tab grew.
   console.log(`network-requests API calls per tab ${JSON.stringify(perTab)}`);

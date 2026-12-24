@@ -145,8 +145,15 @@ for receipt in found.receipts:
 - **Format.** New receipts have schema version 0.2.0, which adds the optional
   `deployment`. Receipts of version 0.1.0 are still read. An older copy of this
   package rejects 0.2.0, so update the readers first.
-- Not covered: task-loop occurrence. For a gate over a whole DAG run, see the
-  section after the next.
+- **Task loops (Airflow 3.4).** The receipt of a task in a loop has a `loop` part with the
+  `region_id`, `trajectory` and `iteration` that Airflow gives as `ti.loop`, and schema version
+  0.3.0, which an older copy of this package rejects. The `loop` part is also in the XCom reference
+  and in the capsule's directory name. Outside a loop nothing changes. A position that cannot be
+  read never fails the task: it is left out of the receipt, with a warning in the task log, and the
+  XCom reference says `"loop": "unreadable"`, which `NovaVerifyOperator` never accepts. `load`, the OpenLineage
+  correlation and the MLflow join do not tell iterations apart: two iterations with the same try
+  number are conflicting tries there. For a gate over a whole DAG run, see the section after the
+  next.
 
 ## Several Airflow deployments
 
@@ -207,24 +214,66 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
 | Verdict | Reasons in `report.findings` |
 |---|---|
 | `FAIL` | `missing_capsule`, `capsule_unavailable` (gone or unreadable), `capsule_changed`, `capsule_invalid` (rejected by `nova`, including a bad signature, or not in that try's directory under the capsule root), `conflicting_capsules`, `shared_capsule`, `unexpected_instance`, `unexpected_try`, `not_reported`, `reported_twice`, `removed`, `never_ran`, `no_attempt` (finished without a try, for example marked by hand), `skipped_not_allowed` |
-| `UNKNOWN` | `scheduler_unavailable`, `receipt_store_unavailable`, `unreadable_receipt`, `deployment_unknown`, `check_unavailable` (no `nova`, or it timed out), `not_finished`, `try_number_out_of_range` (over 1000) |
+| `UNKNOWN` | `scheduler_unavailable`, `receipt_store_unavailable`, `unreadable_receipt`, `deployment_unknown`, `check_unavailable` (no `nova`, or it timed out), `not_finished`, `try_number_out_of_range` (over 1000), `may_have_reattached`, `tries_out_of_order`, `loop_unknown`, `loop_region_unknown`, `loop_rerun` and `iterations_out_of_order` (see below) |
 
 - **`PASS` is about evidence, not success.** A failed task with its capsule is
   complete. Use Airflow trigger rules for task success.
 - **Any unreadable receipt in the store** gives `UNKNOWN`, also for other DAG
-  runs, because it cannot be told whose it is.
+  runs, because it cannot be told whose it is. The finding's `detail`, also in the message of
+  `require_pass`, names up to three such files and says that they may belong to another DAG run,
+  deployment or owner. So in a shared store one owner's broken file holds up everybody's gate:
+  give owners who do not trust each other a store each.
 - `report.to_dict()` holds identifiers, digests and reasons, no capsule content. It also
-  lists the policy's exceptions, `may_skip` and `not_captured`.
+  lists the policy's exceptions, `may_skip`, `not_captured` and `may_reattach`. It has at most 500
+  findings, failures first, and 500 capsules; `findings_omitted` and `evidence_omitted` count the
+  rest. The verdict is about all of them, and `report.findings` and `report.evidence` hold them.
+- **A retry can reconnect to the job of an earlier try**, as `KubernetesPodOperator` does
+  with a pod that still runs. If you capture inside the pod and write the receipt yourself,
+  one capsule then covers two tries, and the other try is `missing_capsule`. Name such
+  tasks in `may_reattach`: if another try of the same task instance has an accepted capsule, the try
+  without one is `may_have_reattached` and the verdict `UNKNOWN`. It is never `PASS`, because the
+  gate cannot tell this from a lost capsule. Checked with made receipts, not with a real pod.
+  The operators in this package do not reconnect.
+- **Exchanged tries.** A sealed capsule does not name its try, but it holds its start time. If a
+  later try's capsule did not start later than an earlier one's, or a start cannot be read, the
+  task instance is `tries_out_of_order` and the verdict `UNKNOWN`: the capsules were exchanged,
+  or the clock of a worker is wrong. A capsule of another task or map index is not noticed this
+  way. `receipts.tries_in_order` answers the same question for receipts you loaded yourself.
 - **Source trust.** The expected set and task states are only as good as where you
   got them. Receipts are unsigned, and a seal does not name the task: without
   `ca_bundle` a self-made key passes. A forged receipt cannot claim a capsule where
   another run or try left it, but whoever can write the capsule root can copy a
   signed capsule into this try's directory. A removed receipt of an unexpected child that the
   scheduler does not report is not detected.
-- **A task loop (Airflow 3.4) with more than one iteration never passes.** All
-  iterations of a task have the same map index and try number, so they give
-  `conflicting_capsules` or `reported_twice`. A loop that ran once can pass, if the loop's
-  own gate task (`<group>.__loop_gate`) is in `not_captured`.
+- **Task loops (Airflow 3.4).** Every iteration that the scheduler reports needs its own
+  capsules, one for each try. Name the task once in `expected`; that covers all its iterations, and
+  findings and references name the `iteration`. `task_states` reads it from `loop_iteration` of the
+  REST answer. A mapped task in a loop can have another number of map indexes in each iteration: name
+  every index you accept, and one that no iteration has is `not_reported`. How many iterations a loop
+  should have is decided at run time, so the gate takes the scheduler's word for it.
+  - `loop_unknown`: only one of a receipt and the scheduler places the task in a loop, for example
+    because an older copy of this package wrote the receipt.
+  - **Reruns.** A rerun of a loop replaces iterations, and the new ones have another `region_id`.
+    `task_states` reads it from the REST answer, and a receipt of another region than its iteration
+    does not count: if the new capsule is lost, the old one does not hide that, and the try is
+    `missing_capsule`.
+  - `loop_rerun`: a receipt is of a rerun (trajectory 2 or later) or of another region. The gate does
+    not decide whether the replaced iterations are complete, so this is never `PASS`. If the rerun
+    left no receipt at all, replaced iterations that the scheduler no longer reports can also be
+    `unexpected_instance`.
+  - `loop_region_unknown`: the region cannot be compared, so an old capsule could stand in for a new
+    one. This is so for **every mapped task in a loop**, because Airflow then gives the region of the
+    expansion, and for states you made yourself without `region_id`. Such a run is never `PASS`.
+  - `iterations_out_of_order`: a try of a later iteration did not start later than every try of an
+    earlier one, as for exchanged tries. Running one early iteration again by itself, after a later
+    one, gives this too.
+  - Put the loop's own gate task in `not_captured`. Airflow names it after the `until` function, for
+    example `refine.good_enough`; it is `<group>.__loop_gate` only when `until` is missing or has no
+    usable name, as for a lambda.
+  - A `NovaVerifyOperator` must be in the loop too, and accepts only a capsule of its own iteration.
+    If it cannot read its own position, the answer is `UNKNOWN`.
+  - Checked with made receipts and task instances shaped like those of Airflow 3.4.1, not with a real
+    loop.
 - **Not covered:** no operator that asks Airflow for the task states, no Evidence
   Bundle for the DAG run, no comparison of a capsule's own status with the
   scheduler's state.
@@ -341,7 +390,9 @@ for task in report.rows:
 [completeness gate](#dag-run-completeness-gate). With that list, each try
 that Airflow counted and that left no receipt is an `UNKNOWN` row, also for a task you never
 meant to capture. Without it (`states=None`) such a try is not shown, and
-`missing_tries_checked` is false. Airflow stays the system of record for what ran.
+`missing_tries_checked` is false. It is also false if any task of the run was in a task loop: the
+rows do not tell iterations apart, so a missing try can be hidden by the same try of another
+iteration. Airflow stays the system of record for what ran.
 
 ## Check it on a real Airflow
 
@@ -369,7 +420,7 @@ python3 integrations/airflow/live/check.py --work ~/nova-airflow-live
 - If Airflow does not start, it stops at once and prints the end of the log.
 - On a failure, look at `standalone.log` and `airflow-home/logs` in the work folder.
 
-**Overhead.** *Experimental; no result is published yet.* `live/overhead.py` times a command that
+**Overhead.** *Experimental.* `live/overhead.py` times a command that
 does nothing: started directly, under `nova capture`, in `NovaCaptureOperator`, and the two forms of
 `NovaVerifyOperator`. It uses the environments that `check.py` left:
 
@@ -380,7 +431,27 @@ $W/airflow-venv/bin/python integrations/airflow/live/overhead.py \
 ```
 
 It calls the operators directly, so Airflow's scheduling and its XCom requests are not in the
-numbers. `--work` must be a new or empty folder on a disk.
+numbers. `--work` must be a new or empty folder on a disk. The file from `--out` holds every sample,
+the versions and the machine. Measure on a machine that does nothing else.
+
+One run on 2026-12-24, 50 rounds, with an unreleased build of NovaFabric that calls itself 0.123.0,
+Airflow 3.4.1 and Python 3.12.3 on an AWS `c7i.8xlarge` (32 virtual CPUs, Xeon Platinum 8488C). The
+machine had finished another check just before, so its load was still falling when the run began:
+
+| Form | Median | 95th percentile |
+|---|---|---|
+| the command alone | 9.3 ms | 9.8 ms |
+| `nova capture` around it | 685 ms | 699 ms |
+| `NovaCaptureOperator` | 710 ms | 711 ms |
+| `NovaVerifyOperator` | 524 ms | 532 ms |
+| `NovaVerifyOperator` with `require_seal` and a CA bundle | 872 ms | 877 ms |
+
+So a captured task costs about 0.7 s more, and a verify task takes 0.5 to 0.9 s, for a command with
+almost no output. Larger outputs were not measured.
+
+A [comparison with Airflow alone and with OpenLineage](compare/README.md) was run once.
+OpenLineage with a few lines of code answered as many cases as NovaFabric beside Airflow, for
+less; only NovaFabric could tell that a record was changed later.
 
 ## What it touches
 
@@ -407,7 +478,8 @@ numbers. `--work` must be a new or empty folder on a disk.
 - **Secrets in `arguments`.** The capsule masks a value with a known token shape, a password in a URL,
   the value after a flag such as `--password`, and the value of a key such as `password` in an argument
   that is a JSON object (`{{ dag_run.conf | tojson }}`). A password without a known shape is **kept**
-  as a bare argument or in the command's output. See
+  as a bare argument, and in the command's output unless it stands directly after a name such as `password=`
+  and has 8 characters or more, a digit and a letter. See
   [what capture masks](../../docs/architecture/run-capsule.md). Airflow also stores and shows the
   rendered `arguments` itself. Let the command read a secret from its environment instead.
 - A worker that ends without a signal the task can handle (SIGKILL, out of memory,

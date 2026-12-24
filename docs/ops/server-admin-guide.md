@@ -452,8 +452,10 @@ registry schema change with no ROADMAP target).
   **On a full volume** the answer is 507 `storage_full` (503 `storage_not_writable` on a
   read-only one) and the capsule is kept: a delete first needs a little space for its marker, the
   index and its audit entry. So a volume that is completely full cannot be freed through the API.
-  Free a few megabytes outside NovaFabric or grow the volume, then delete. If the capsule was
-  deleted and only the audit entry could not be written, the answer is 500 `audit_append_failed`.
+  Free a few megabytes outside NovaFabric or grow the volume, then delete. Room for the audit entry is
+  claimed before the capsule is touched, so a full volume of the audit log alone refuses the delete too
+  ([details](incident-runbook.md#deleting-on-a-full-volume)). If the capsule was
+  deleted and only the audit entry could not be written, the answer is 500 `audit_append_failed`, and `nova serve` says the same.
   When the capsule directory is its own mount, or its parent cannot be written,
   the tombstone is `<capsule-dir>/.novafabric/deleting/` instead (works today;
   removed once empty), and the `<data>/.deleting/` paths below mean that
@@ -647,7 +649,8 @@ track; both `sqlite` and `postgres` backends):
   schema;
 - **unstamped** DB (any `init_schema()`-bootstrapped deployment) or an
   **unknown** state → starts with one structured warning — never a refusal
-  based on ignorance, never a fake `ok`.
+  based on ignorance, never a fake `ok`. For an unstamped SQLite registry, which
+  is what the server creates itself, the line is `INFO`, not a warning.
 
 Break-glass: `NOVAFABRIC_ALLOW_SCHEMA_SKEW=1` downgrades refusals to a
 structured warning (`event=schema_skew_overridden`) and starts — for

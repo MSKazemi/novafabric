@@ -13,7 +13,8 @@ import time
 
 import pytest
 
-from novafabric.capture._url_params import CREDENTIAL_PARAMS
+from novafabric.capture._url_params import RECORDED_CREDENTIAL_PARAMS
+from novafabric.capture.secrets import redact_secrets_in_text
 from novafabric.support_bundle._redact import (
     REDACTED,
     REDACTION_RULESET_VERSION,
@@ -134,7 +135,7 @@ def test_a_url_without_a_password_is_unchanged() -> None:
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v16"
+    assert REDACTION_RULESET_VERSION == "v19"
 
 
 @pytest.mark.parametrize(("line", "expected"), [
@@ -178,17 +179,119 @@ def test_a_nested_secret_parameter_is_redacted(name: str, shown: str) -> None:
     assert redact_value({"u": line}) == {"u": expected}
 
 
-@pytest.mark.parametrize("name", CREDENTIAL_PARAMS)
+@pytest.mark.parametrize("name", RECORDED_CREDENTIAL_PARAMS)
 def test_every_name_a_capsule_masks_is_redacted(name: str) -> None:
     value = _PW * 2 + ",tail"  # over the 16 characters ``code`` needs
     forms = [name, name.upper()]
-    if name != "code":  # nested, it usually holds a plain code
+    if name not in ("code", "auth"):  # nested, a capsule keeps these two
         forms += [f"user[{name}]", f"user%5B{name}%5D"]
     for form in forms:
         shown = redact_line(f"GET /x?n=1&{form}={value} 200")
         assert _PW not in shown and shown.endswith(" 200"), form
         if name != "key":  # the key rule ends its value at a comma
             assert "tail" not in shown, form
+
+
+@pytest.mark.parametrize("name", [
+    "auth", "AUTH", "auth[]", "auth[0]", "auth%5B%5D", "au%74h", "au%74h%5B%5D", "code[]",
+    "code%5B0%5D", "key[]", "key%5B%5D", "k%65y", "c%6fde",
+])
+@pytest.mark.parametrize("before", ["", "a=1&", "a=1;", "a=1&amp;"])
+def test_a_spelling_a_capsule_masks_is_redacted(before: str, name: str) -> None:
+    line = f"GET /x?{before}{name}={_PW * 2}&page=2 200"
+    assert _PW not in redact_secrets_in_text(line)  # the capsule's rule
+    shown = redact_line(line)
+    assert _PW not in shown
+    assert shown.startswith(f"GET /x?{before}") and shown.endswith(" 200")
+    assert redact_line(shown) == shown
+
+
+@pytest.mark.parametrize("name", [
+    "author", "auth_type", "filter[auth]", "filter%5Bauth%5D", "auth[name]", "filter[code]",
+])
+def test_a_parameter_a_capsule_keeps_is_kept(name: str) -> None:
+    line = f"GET /x?a=1&{name}={'plainvalue' * 2}&code[]=short 200"
+    assert redact_secrets_in_text(line) == redact_line(line) == line
+
+
+def _encoded(text: str, times: int) -> str:
+    """*text* with its URL punctuation percent-encoded *times* times."""
+    for _ in range(times):
+        text = "".join(f"%{ord(c):02X}" if c in "%?&;#=[]/:" else c for c in text)
+    return text
+
+
+@pytest.mark.parametrize("times", [1, 2, 3, 6])
+@pytest.mark.parametrize("before", ["?", "?a=1&", "?a=1;", "#", "?a=1&amp;"])
+@pytest.mark.parametrize("name", [
+    *RECORDED_CREDENTIAL_PARAMS, "ticket", "AUTH", "key[]", "auth[0]", "code[]", "user[password]",
+])
+def test_a_secret_parameter_in_an_encoded_url_is_redacted(
+    name: str, before: str, times: int
+) -> None:
+    inner = _encoded(f"https://h/cb{before}{name}=", times)
+    line = f"GET /x?next={inner}{_PW * 2}&page=2 200"
+    expected = f"GET /x?next={inner}{REDACTED}&page=2 200"
+    assert redact_line(line) == expected
+    assert redact_line(expected) == expected
+    assert redact_value({"u": line}) == {"u": expected}
+
+
+@pytest.mark.parametrize(("line", "expected"), [
+    # only one of the separator and the "=" is encoded
+    ("/x?a=1&auth%3D{s}&b=2", "/x?a=1&auth%3D{r}&b=2"),
+    (r"/x?a=1\u0026auth%3D{s}\u0026b=2", r"/x?a=1\u0026auth%3D{r}\u0026b=2"),
+    ("/x?token%3d{s} 200", "/x?token%3d{r} 200"),
+    ("/x?next=%2Fcb%26auth={s}&b=2", "/x?next=%2Fcb%26auth={r}&b=2"),
+    # no separator: the names the key rule goes by
+    ("/x?state=password%3D{s}", "/x?state=password%3D{r}"),
+    ("sent password%3D{s} twice", "sent password%3D{r} twice"),
+    # letters of the name are encoded too, also more often than the rest
+    ("/x?next=%2Fcb%26au%74h%3D{s}", "/x?next=%2Fcb%26au%74h%3D{r}"),
+    ("/x?next=%2Fcb%26%2561uth%3D{s}", "/x?next=%2Fcb%26%2561uth%3D{r}"),
+    # an encoded "&" may be part of the value, so what follows it goes as well
+    ("/x?next=%2Fcb%3Fsig%3D{s}%26{s}&b=2", "/x?next=%2Fcb%3Fsig%3D{r}&b=2"),
+])
+def test_a_partly_encoded_secret_parameter_is_redacted(line: str, expected: str) -> None:
+    shown = expected.format(r=REDACTED)
+    assert redact_line(line.format(s=_PW * 2)) == shown
+    assert redact_line(shown) == shown
+
+
+@pytest.mark.parametrize(("line", "expected"), [
+    ("dsn%3Dpostgresql://u:a&{s}@h/x", "dsn%3D{r}@h/x"),
+    ("/x?u=%26auth%3Dpostgresql://u:a#{s}@h/x", "/x?u=%26auth%3D{r}@h/x"),
+])
+def test_a_url_password_that_starts_in_an_encoded_parameter_is_masked_to_its_end(
+    line: str, expected: str
+) -> None:
+    assert redact_line(line.format(s=_PW * 2)) == expected.format(r=REDACTED)
+
+
+@pytest.mark.parametrize("line", [
+    "/x?next=%2Fcb%3Fauthor%3Dnova-dev-team-one%26page%3D2",
+    "/x?next=%2Fcb%3Fcode%3D404%26page%3Da-long-page-name",
+    "/x?next=%2Fcb%253Fcode%253DIT%2526lang%253Den-US-and-more",
+    "/x?next=%2Fcb%3Ffilter%5Bcode%5D%3Dplain%26filter%5Bauth%5D%3Dplainvalueplainvalue",
+    "/x?next=%2Fcb%3Ftoken_filter%5Bstatus%5D%3Dactive",
+    "/x?q=auth%3Dbasic",  # no separator before it, so it may be a search text
+    "/x?next=%2Fcb%3Fa%3D1%26token",
+    "/x?next=%2Fcb%3Fa%3D1%26token%3D",
+    "100%25 of 26auth%3Dx and %zz",
+])
+def test_an_encoded_url_without_a_secret_parameter_is_kept(line: str) -> None:
+    assert redact_line(line) == line
+
+
+@pytest.mark.parametrize("run", [
+    "%26" * 60_000, "%26a%3D" * 30_000, "%3Fcode%3Da" * 20_000, "?code%3Da" * 25_000,
+    "%" + "25" * 100_000, "%26" + "%2541" * 40_000, "%26code%3D%25" * 20_000,
+    "%26%" + "25" * 100_000 + "41%3Dx", "a%5B" * 50_000, r"\u0026a%3D" * 20_000,
+])
+def test_a_long_run_of_encoded_parameters_is_read_in_linear_time(run: str) -> None:
+    started = time.perf_counter()
+    assert redact_line(run) == run
+    assert time.perf_counter() - started < 5.0
 
 
 @pytest.mark.parametrize("before", ["#", "/cb#a=1&", r"/x?a=1\u0026", r"/x\u0026", "/x?a[b]=/cb?",
@@ -210,6 +313,36 @@ def test_the_first_parameter_of_an_encoded_body_is_redacted(name: str) -> None:
     assert redact_line(f"{name}={_PW}&page=2") == f"{name}={REDACTED}&page=2"
 
 
+@pytest.mark.parametrize(("line", "expected"), [
+    ("user[password]=x&a=1", f"user[password]={REDACTED}&a=1"),
+    (r"user[password]=x\u0026a=1", rf"user[password]={REDACTED}\u0026a=1"),
+    ("curl -d 'n[a][token][0]=x&c=2'", f"curl -d 'n[a][token][0]={REDACTED}&c=2'"),
+    (f"user[password]={_PW}7", f"user[password]={REDACTED}"),  # alone, but it looks like a secret
+    ("client_assertion=x", f"client_assertion={REDACTED}"),
+    ("client_assertion=x&a=1", f"client_assertion={REDACTED}&a=1"),
+    ("GET /x?client_assertion=x&page=2", f"GET /x?client_assertion={REDACTED}&page=2"),
+    ('{"client_assertion": "x"}', f'{{"client_assertion": "{REDACTED}"}}'),
+])
+def test_a_form_body_needs_no_separator_before_its_first_parameter(
+    line: str, expected: str
+) -> None:
+    assert redact_line(line) == expected
+    assert redact_line(expected) == expected
+
+
+@pytest.mark.parametrize("line", [
+    "cfg[token]=load(x)",
+    "cfg[token]=make_token2(x)",
+    "mask[key]=bits&flag==1",
+    "names[key]=value",
+    "page[next_token]=" + "Zq9xLm4v" + "Tr8pKw2s",
+    "client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+    "status[code]=ok&a=1",
+])
+def test_code_that_looks_like_a_form_body_is_kept(line: str) -> None:
+    assert redact_line(line) == line
+
+
 @pytest.mark.parametrize("line", [
     "token_filter%5Bstatus%5D=active&ids%5B0%5D=8",
     "see #token_filter[status]=active",
@@ -223,7 +356,8 @@ def test_what_names_no_secret_after_the_new_separators_is_kept(line: str) -> Non
 @pytest.mark.parametrize("run", [
     "#" + "a[" * 100_000, "#a[b]" * 40_000, r"\u0026" * 30_000, r"\u0026a[b]" * 20_000,
     r"\u0026a%" * 25_000, "%5B0%5D" * 30_000, "%5Ba%5D" * 30_000, "%5B" * 60_000,
-    "%5Btoken%5D%5B0%5D" * 10_000, "\\" * 200_000,
+    "%5Btoken%5D%5B0%5D" * 10_000, "\\" * 200_000, "a[]" * 70_000, "a[b]=" * 40_000,
+    " a[token]=b" * 20_000,
 ])
 def test_a_long_run_of_the_new_forms_is_read_in_linear_time(run: str) -> None:
     started = time.perf_counter()

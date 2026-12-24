@@ -64,6 +64,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import threading
 import time
@@ -160,6 +161,33 @@ LOG_WRITER_KEY = "log_writer"
 LOG_LEDGER_SUFFIX = ".ledger"
 
 
+def _raised_by_a_signal_handler(exc: BaseException) -> bool:
+    """Did *exc* come out of a signal handler that ran while the observer did?
+
+    Python calls a handler with the frame it interrupted. In the traceback that is the
+    frame before the handler's own, and nothing the observer calls is given that one.
+    """
+    at = exc.__traceback__
+    while at is not None and at.tb_next is not None:
+        for value in at.tb_next.tb_frame.f_locals.values():
+            given = value if isinstance(value, tuple) else (value,)  # ``def handler(*args)``
+            if any(one is at.tb_frame for one in given):
+                return True
+        at = at.tb_next
+    return False
+
+
+def _stat(path: str, *, follow: bool) -> os.stat_result | None:
+    """``None`` when nothing is there. ``os.path.isdir`` and ``lexists`` would also take
+    a signal handler's ``TimeoutError`` for that."""
+    try:
+        return os.stat(path, follow_symlinks=follow)
+    except (OSError, ValueError) as exc:
+        if _raised_by_a_signal_handler(exc):
+            raise
+        return None
+
+
 def _in_sealed_capsule(path: str) -> bool:
     """As ``capsule._manifest_write.sealed_capsule_containing`` (a test pins the two)."""
     try:
@@ -204,7 +232,8 @@ def _append_event_line(path: str, line: str) -> None:
 
 
 class EventLog:
-    """Append one JSON line per event to the replay's event log; never raises.
+    """Append one JSON line per event to the replay's event log; never raises an error
+    of its own (what a signal handler of the workload raises meanwhile passes through).
 
     Each line carries this writer's id and its next sequence number. The writer also
     keeps a ledger beside the log: opened once, at its first event in a process, and then
@@ -230,18 +259,20 @@ class EventLog:
         if self._path is None:
             return
         pid, seq = os.getpid(), next(self._seq)
-        line = json.dumps(
-            {
-                "event": event, "pid": pid, **fields,
-                LOG_SEQ_KEY: seq, LOG_WRITER_KEY: self._writer,
-            },
-            default=str,
-        )
         try:
+            line = json.dumps(
+                {
+                    "event": event, "pid": pid, **fields,
+                    LOG_SEQ_KEY: seq, LOG_WRITER_KEY: self._writer,
+                },
+                default=str,
+            )
             _append_event_line(self._path, line)
-        except OSError:
-            pass
-        self._account(pid, seq)
+        except OSError as exc:
+            if _raised_by_a_signal_handler(exc):
+                raise
+        finally:  # also when a signal handler raised: the line may be missing
+            self._account(pid, seq)
 
     def _account(self, pid: int, seq: int) -> None:
         """Record *seq* as tried in this process's ledger, after its line. Never raises.
@@ -266,15 +297,18 @@ class EventLog:
             record = f"{pid} {self._writer} {ledger[2]:020d} {self._last:020d}\n".encode()
             try:
                 os.pwrite(ledger[1], record, 0)  # same length every time: in place
-            except OSError:
-                pass
+            except OSError as exc:
+                if _raised_by_a_signal_handler(exc):
+                    raise
 
     def _open_ledger(self, pid: int, first: int) -> tuple[int, int, int] | None:
         path = f"{self._path}.{pid}.{self._writer}{LOG_LEDGER_SUFFIX}"
         flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_CLOEXEC", 0)
         try:
             fd = os.open(path, flags, 0o600)
-        except OSError:
+        except OSError as exc:
+            if _raised_by_a_signal_handler(exc):
+                raise
             return None
         weakref.finalize(self, _close_quietly, fd)
         return pid, fd, first
@@ -351,8 +385,9 @@ class ProcessObserver:
             return
         try:
             self._seen(event, args, sys._getframe(1))
-        except Exception:  # noqa: BLE001 -- observation must never break the workload
-            pass
+        except Exception as exc:  # noqa: BLE001 -- observation must never break the workload
+            if _raised_by_a_signal_handler(exc):
+                raise
 
     def _seen(self, event: str, args: tuple[Any, ...], frame: Any = None) -> None:
         probe = False
@@ -469,8 +504,9 @@ class ConnectCounter:
             if not self._unserved_after_cap and not is_loopback_host(host):
                 self._unserved_after_cap = True
                 self._events.emit(UNSERVED_NETWORK_AFTER_CAP_EVENT, host=host, port=port)
-        except Exception:  # noqa: BLE001 -- observation must never break the workload
-            pass
+        except Exception as exc:  # noqa: BLE001 -- observation must never break the workload
+            if _raised_by_a_signal_handler(exc):
+                raise
         return False
 
     def outcome(self, address: Any, outcome: str) -> None:
@@ -478,8 +514,9 @@ class ConnectCounter:
         try:
             self._events.emit(CONNECT_OUTCOME_EVENT, host=str(address[0]),
                               port=int(address[1]), outcome=outcome)
-        except Exception:  # noqa: BLE001 -- observation must never break the workload
-            pass
+        except Exception as exc:  # noqa: BLE001 -- observation must never break the workload
+            if _raised_by_a_signal_handler(exc):
+                raise
 
 
 def _errno_outcome(code: int) -> str:
@@ -600,8 +637,9 @@ class SocketPathObserver:
                 self._seen(event, args)
             elif event in _LOOKUP_AUDIT_EVENTS:
                 self._looked_up(event, args)
-        except Exception:  # noqa: BLE001 -- observation must never break the workload
-            pass
+        except Exception as exc:  # noqa: BLE001 -- observation must never break the workload
+            if _raised_by_a_signal_handler(exc):
+                raise
 
     def _seen(self, event: str, args: tuple[Any, ...]) -> None:
         import socket
@@ -791,7 +829,9 @@ class NativeTransportObserver:
                             if spec is not None:
                                 observer._after_exec(spec, fullname)
                                 return spec
-                    except Exception:  # noqa: BLE001 -- never break the import
+                    except Exception as exc:  # noqa: BLE001 -- never break the import
+                        if _raised_by_a_signal_handler(exc):
+                            raise
                         return None
                     finally:
                         observer._guard.busy = False
@@ -853,7 +893,9 @@ class NativeTransportObserver:
                     self._replace(module, class_name, cls, self._reporting_class(cls, name))
                 for method, original in methods_found:
                     self._replace(cls, method, original, self._reporting(original, name))
-        except Exception:  # noqa: BLE001 -- reported as loaded instead
+        except Exception as exc:  # noqa: BLE001 -- reported as loaded instead
+            if _raised_by_a_signal_handler(exc):
+                raise
             return False
         return True
 
@@ -888,8 +930,9 @@ class NativeTransportObserver:
                     return
                 self._reported.add(key)
             self._events.emit(NATIVE_TRANSPORT_EVENT, transport=name)
-        except Exception:  # noqa: BLE001 -- observation must never break the workload
-            pass
+        except Exception as exc:  # noqa: BLE001 -- observation must never break the workload
+            if _raised_by_a_signal_handler(exc):
+                raise
 
     def sweep(self) -> None:
         """Report every native transport in ``sys.modules`` not reported yet, except the
@@ -966,7 +1009,9 @@ def _reaches_loader(env: Any, site: str | None) -> bool:
         value = mapping["PYTHONPATH"] if "PYTHONPATH" in mapping else mapping.get(b"PYTHONPATH", "")
         entries = os.fsdecode(value).split(os.pathsep)
         return any(e and os.path.realpath(e) == site for e in entries)
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return False
 
 
@@ -1009,7 +1054,9 @@ def observed_program(
             )
         real = os.path.basename(os.path.realpath(name))
         return bool(_PYTHON_NAME.fullmatch(real)) and not _skips_site(options)
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return False
 
 
@@ -1054,7 +1101,9 @@ def _loads_or_logs(env: Any) -> bool:
             _process_environment_names() if env is None
             else [os.fsdecode(key) for key, _ in env.items()]  # as subprocess reads it
         )
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return True
     return any(name.startswith(_LOADER_ENV_PREFIXES) for name in names)
 
@@ -1071,7 +1120,9 @@ def popen_without_preexec(frame: Any) -> bool:
             and os.path.basename(frame.f_code.co_filename) == "subprocess.py"
             and frame.f_locals.get("preexec_fn", True) is None
         )
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return False
 
 
@@ -1118,7 +1169,9 @@ def read_only_probe(program: Any, argv: Any, cwd: Any, env: Any) -> bool:
         return os.path.basename(path) == "uname" and all(
             _UNAME_FLAGS.fullmatch(option) for option in words[1:]
         )
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return False
 
 
@@ -1332,8 +1385,9 @@ class WriteObserver:
                 self._written(args[1], args[2])
             elif event == "sqlite3.connect":
                 self._connected(args[0])
-        except Exception:  # noqa: BLE001 -- observation must never break the workload
-            pass
+        except Exception as exc:  # noqa: BLE001 -- observation must never break the workload
+            if _raised_by_a_signal_handler(exc):
+                raise
         finally:
             self._busy.on = False
 
@@ -1411,7 +1465,9 @@ class WriteObserver:
         if not os.path.isabs(text) and isinstance(dir_fd, int) and dir_fd >= 0:
             try:
                 text = os.path.join(os.readlink(f"/proc/self/fd/{dir_fd}"), text)
-            except OSError:
+            except OSError as exc:
+                if _raised_by_a_signal_handler(exc):
+                    raise
                 self.capped = True
                 return None
         return _settled(text, follow=False)
@@ -1423,14 +1479,13 @@ class WriteObserver:
         source, target = self._target(args[0], args[2]), self._target(args[1], args[3])
         if source is None or target is None or source == target:
             return
-        if not os.path.lexists(source) or (self._ignored(source) and self._ignored(target)):
+        moved = _stat(source, follow=False)
+        if moved is None or (self._ignored(source) and self._ignored(target)):
             return
-        try:
-            if os.lstat(source).st_dev != os.stat(os.path.dirname(target)).st_dev:
-                return  # the call fails (EXDEV): nothing moves
-        except OSError:
-            return  # no such target directory: nothing moves
-        move = (source, target, os.path.isdir(source) and not os.path.islink(source))
+        folder = _stat(os.path.dirname(target), follow=True)
+        if folder is None or folder.st_dev != moved.st_dev:
+            return  # no such target directory, or the call fails (EXDEV): nothing moves
+        move = (source, target, stat.S_ISDIR(moved.st_mode))
         with self._lock:
             if len(self._renames) >= self._cap or max(len(source), len(target)) > MAX_PATH_CHARS:
                 self.capped = True
@@ -1457,7 +1512,7 @@ class WriteObserver:
         path = self._target(args[0], args[1])
         if path is None or self._ignored(path) or len(path) > MAX_PATH_CHARS:
             return
-        there = os.path.lexists(path)
+        there = _stat(path, follow=False) is not None
         with self._lock:
             kept = self._removed if there else self._remove_attempted
             if len(kept) >= self._cap:
@@ -1478,11 +1533,12 @@ class WriteObserver:
             with self._lock:
                 self._removed.add(unnamed)
             return
-        if os.path.isdir(text):
+        there = _stat(text, follow=True)
+        if there is not None and stat.S_ISDIR(there.st_mode):
             return  # no directory opens as a file: tempfile.TemporaryFile's opener
         if (
             isinstance(flags, int) and flags & os.O_TRUNC and not flags & os.O_EXCL
-            and (os.access(text, os.W_OK) or not os.path.lexists(text))
+            and (os.access(text, os.W_OK) or _stat(text, follow=False) is None)
         ):
             with self._lock:  # empties what is there, or makes it: not left as found
                 self._truncated.add(text)
@@ -1533,7 +1589,9 @@ def child_env(env: Any) -> dict[str, str] | None:
     base = os.environ if env is None else env
     try:
         items = list(base.items())
-    except Exception:  # noqa: BLE001 -- not a mapping: leave it to Popen
+    except Exception as exc:  # noqa: BLE001 -- not a mapping: leave it to Popen
+        if _raised_by_a_signal_handler(exc):
+            raise
         return None
     if not all(isinstance(k, str) and isinstance(v, str) for k, v in items):
         return None
@@ -1596,8 +1654,9 @@ def install_env_propagation(propagator: Any = None) -> bool:
                     new = _propagated_env(kwargs.get("env"))
                     if new is not None:
                         kwargs["env"] = new
-            except Exception:  # noqa: BLE001 -- never break the workload's spawn
-                pass
+            except Exception as exc:  # noqa: BLE001 -- never break the workload's spawn
+                if _raised_by_a_signal_handler(exc):
+                    raise
             _IN_POPEN.depth = getattr(_IN_POPEN, "depth", 0) + 1
             try:
                 original(self, *args, **kwargs)
@@ -1641,7 +1700,9 @@ def capture_child_env(env: Any) -> dict[str, str] | None:
     base = os.environ if env is None else env
     try:
         items = list(base.items())
-    except Exception:  # noqa: BLE001 -- not a mapping: leave it to Popen
+    except Exception as exc:  # noqa: BLE001 -- not a mapping: leave it to Popen
+        if _raised_by_a_signal_handler(exc):
+            raise
         return None
     if not all(isinstance(k, str) and isinstance(v, str) for k, v in items):
         return None
@@ -1666,8 +1727,6 @@ def start_capture_propagation(capsule_dir: str, site_dir: str) -> bool:
 
 
 def _dir_identity(path: str) -> tuple[int, int] | None:
-    import stat
-
     try:
         st = os.lstat(path)
     except OSError:

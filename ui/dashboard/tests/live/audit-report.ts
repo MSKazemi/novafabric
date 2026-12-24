@@ -125,7 +125,7 @@ export interface AuditInput {
   performance: string;
 }
 
-const cell = (s: string) => s.replace(/\|/g, '\\|').replace(/\s+/g, ' ');
+const cell = (s: string) => s.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\s+/g, ' ');
 /** `empty` is what no row means: nothing found, or nothing looked at. */
 const table = (head: string[], rows: string[][], empty = 'None.') =>
   rows.length === 0 ? [empty] : [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map((r) => `| ${r.map(cell).join(' | ')} |`)];

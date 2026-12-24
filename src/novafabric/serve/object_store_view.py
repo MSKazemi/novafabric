@@ -109,7 +109,7 @@ def read_manifest_chain(limit: int) -> dict[str, Any]:
         newest = heapq.nlargest(
             limit,
             _matching(wal_path, "manifest_", ".jsonl"),
-            key=lambda p: p.stat().st_mtime,
+            key=lambda p: (p.stat().st_mtime, p.name),
         )
         entries: list[dict[str, Any]] = []
         unreadable = 0

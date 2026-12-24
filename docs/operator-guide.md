@@ -673,10 +673,46 @@ runners:
 > | `metadata.in_pod_capsule_sync: failed` | nothing was copied back from the pod, so anything written there is not in this capsule |
 > | `metadata.workload_output: incomplete` | `kubectl logs` failed, or no pod was found: `outputs/` does not hold the workload's whole output. The SLURM, PBS and LSF runners set the same key when a finished job's log file never appears |
 >
-> **Planned:** capture inside the pod. It is not implemented.
+> **Planned:** hooks that the runner itself puts into the pod. It is not implemented.
 >
-> If you need model-call evidence today, use `--runner docker` (fixed in the same
-> release), `--runner slurm`, or `--runner local`.
+> If you need model-call evidence today, run `nova capture` inside the pod
+> ([below](#nova-capture-inside-the-pod-experimental)), or use `--runner docker` (fixed in
+> the same release), `--runner slurm`, or `--runner local`.
+
+#### `nova capture` inside the pod (experimental)
+
+A Job of your own can run `nova capture` as its command, without `--runner kubernetes`:
+
+```yaml
+command: ["nova", "capture", "-o", "/capsules", "--", "python", "my_agent.py"]
+```
+
+The image needs NovaFabric in the same Python environment as the workload, and `/capsules`
+must be a volume that outlives the pod. The capsule then says which hooks were active:
+
+| `capsule.yaml` | meaning |
+|---|---|
+| `metadata.wire_capture_hooks` | the hooks that at least one Python process of the workload had in place, for example `openai, mcp, httpx`. An SDK that is not in the list was not hooked |
+| `metadata.wire_capture: not-reported` | no process reported its hooks: the workload is not Python, was started with `python -I`, `-E` or `-S`, has no usable NovaFabric, or its report was not readable. A call count of `0` does not mean that no call was made. Calls can still be recorded, by `nova api-proxy` or an older NovaFabric in the image; others may then be missing |
+| `metadata.wire_capture: none-active` | NovaFabric was loaded, but no hook was in place. With `--fast-emit` this is normal when the workload imported no SDK |
+
+`nova evidence completeness <capsule> --coverage` repeats the last two under `not_captured`.
+The same entries are written for every runner that loads the hooks, not only in a pod.
+
+Not covered:
+
+- The list is reported by the workload's own processes and is not verified. It does not show
+  that every process had hooks, or that a hook saw every call.
+- The capsule does not name the pod, namespace, node or image.
+- With `--fast-emit`, a process that is killed or ends with `os._exit` lists no hook that was
+  installed after it started.
+- Any cluster other than the one it ran on: once, on 2026-12-24, on a kind cluster with one node on one
+  virtual machine, with stand-ins for the model and the MCP server. The example
+  [`k8s-in-pod-capture`](../examples/k8s-in-pod-capture/README.md) has the Jobs, the script, an offline
+  check and the list of what that run does not cover.
+- A pod that is killed half way leaves a capsule directory without a `capsule.yaml`. The next
+  run on the same volume writes its own capsule and does not repair the first one;
+  `nova doctor --recover` redacts what was left.
 
 **Environment variables (changed in v0.102.0 — ADR-0270):** the pod receives
 **only** `NOVAFABRIC_*` variables, except those named like a credential (a token, password,
@@ -1034,10 +1070,12 @@ ls -la /path/to/capsule_dir/sitecustomize.py
 If the file is missing, the capsule directory is not on shared filesystem. Move
 it to a path that all nodes can reach.
 
-**For KubernetesRunner:** The image must have NovaFabric installed. The runner
-injects `PYTHONPATH` pointing at `/novafabric/capsule` inside the pod. If the
-image's Python cannot `import novafabric`, the hook loader will print an error to
-stderr and skip capture. Check the pod logs:
+**For KubernetesRunner:** This is expected: the runner does not put the hooks into the
+pod, and `capsule.yaml` says `metadata.wire_capture: unavailable`
+([§3.4](#34-kubernetes-kubernetesrunner)). If your own Job runs `nova capture` inside the
+pod, look at `metadata.wire_capture_hooks` in its capsule. When the image's Python cannot
+`import novafabric`, the hook loader prints an error to stderr and the workload runs
+without capture. Check the pod logs:
 
 ```bash
 kubectl logs <pod-name> -n <namespace>
@@ -1958,7 +1996,7 @@ If the dashboard opens but tabs are empty, check:
    docker compose -f deploy/docker/docker-compose.yml exec nova \
      nova ingest-capsule --all --capsule-dir /data/capsules
    ```
-   `nova serve` also re-indexes on startup and every 2 s via `CapsuleWatcher`
+   `nova serve` also adds new and changed capsules on startup, and new ones every 2 s, via `CapsuleWatcher`
    (`NOVA_WATCHER_BACKEND=auto`, `NOVA_WATCHER_INTERVAL=2.0`).
 2. **Evidence tab empty** — `NOVAFABRIC_EVIDENCE_DIR` not set or pointing at the
    wrong path. Verify with:
@@ -2047,10 +2085,10 @@ otherwise rather than produce a pod that `nova serve` would refuse to start.
 
 You now have the operational picture for deploying NovaFabric across every runner:
 
-- **One mechanism, four runners.** Local, Docker, SLURM, and Kubernetes all rely on
-  the `sitecustomize.py` hook loader on `PYTHONPATH` (§1). The runner's only
-  responsibility is to make the capsule directory writable and reachable and to
-  return artifacts to the submit node.
+- **One mechanism.** Local, Docker and SLURM rely on the `sitecustomize.py` hook
+  loader on `PYTHONPATH` (§1). The runner's only responsibility is to make the capsule
+  directory writable and reachable and to return artifacts to the submit node. The
+  Kubernetes runner does not load the hooks yet (§3.4).
 - **The single most important SLURM constraint** is that the capsule directory must
   live on a filesystem shared by the submit node and every compute node (§3.3). Get
   this wrong and jobs fail the moment the scheduler places them off the submit node.
@@ -2066,8 +2104,8 @@ You now have the operational picture for deploying NovaFabric across every runne
 1. `pip install novafabric` (or `uv pip install novafabric`) on Python 3.12+.
 2. Capture a local run: `nova capture python my_agent.py`.
 3. Validate it: `nova validate ~/.novafabric/capsules/<run-id>/`.
-4. Confirm wire capture fired: check that `model-calls.jsonl` is non-empty; if not,
-   see §5 "model-calls.jsonl is empty or missing".
+4. Confirm wire capture fired: check that `metadata.wire_capture_hooks` in
+   `capsule.yaml` names your SDK and that `model-calls.jsonl` is non-empty; if not, see §5 "model-calls.jsonl is empty or missing".
 5. For SLURM/K8s, verify the compute-node environment can `import novafabric` and
    that the capsule directory is on shared storage before scaling out.
 

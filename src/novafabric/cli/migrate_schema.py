@@ -9,7 +9,8 @@ apply any needed schema upgrades:
   - Rename ``event_log.jsonl`` → ``model-calls.jsonl`` (legacy v0 file name).
   - Add ``format_version: "1"`` to capsule metadata when absent.
 
-A sealed capsule is never changed in place; one that needs migrating fails.
+A sealed capsule, and one under a legal hold or WORM lock, is never changed in place;
+one that needs migrating fails.
 
 Exit codes
 ----------
@@ -19,13 +20,14 @@ Exit codes
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
 import stat
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, List, Optional
+from typing import TYPE_CHECKING, Annotated, List, Optional
 
 import typer
 from rich.console import Console
@@ -34,9 +36,17 @@ from rich.table import Table
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import find_capsule_links
 from novafabric._safe_path import atomic_write_bytes, fsync_dir, is_reserved_store_name
+from novafabric.audit._rewrite import (
+    RewriteNotRecordableError,
+    RewriteUnrecordedError,
+    recorded_rewrite,
+)
 from novafabric.capsule._manifest_write import is_sealed
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_directory
+
+if TYPE_CHECKING:
+    from novafabric.retention.holds import HoldLocations
 
 console = Console()
 
@@ -97,13 +107,31 @@ def _is_v0(schema_version: Optional[str]) -> bool:
         return True
 
 
+def _kept_as_it_is(capsule_dir: Path, locations: HoldLocations | None) -> str | None:
+    """Why a legal hold or WORM lock forbids changing the capsule, or ``None``."""
+    from novafabric.server.capsule_delete import (  # noqa: PLC0415 - heavy
+        DeleteBlockedError,
+        check_rewritable,
+    )
+
+    try:
+        check_rewritable(capsule_dir, locations=locations)
+    except DeleteBlockedError as exc:
+        return str(exc)
+    return None
+
+
 def migrate_capsule(
     capsule_dir: Path,
     *,
     dry_run: bool,
     backup: bool,
+    locations: HoldLocations | None = None,
 ) -> _CapsuleResult:
     """Migrate a single capsule directory in-place.
+
+    *locations* is where to look for legal holds and WORM locks; without it the
+    configured store and the place of *capsule_dir* are searched.
 
     Returns a :class:`_CapsuleResult` describing what happened.
     Never raises — errors are captured into the result.
@@ -227,6 +255,17 @@ def migrate_capsule(
 
     action_summary = ", ".join(actions_taken)
 
+    # ── Holds and WORM locks keep the bytes as they are, --backup or not ───
+    kept = _kept_as_it_is(capsule_dir, locations)
+    if kept is not None:
+        return _CapsuleResult(
+            capsule_id=capsule_id,
+            old_version=old_version,
+            action="skip" if dry_run else "error",
+            result=f"not changed: {kept}",
+            failed=not dry_run,
+        )
+
     # ── Dry run: report without touching files ────────────────────────────
     if dry_run:
         return _CapsuleResult(
@@ -240,23 +279,31 @@ def migrate_capsule(
     # The manifest goes last: its new schema_version makes a re-run skip the
     # capsule, so it is written only once everything else is done.
     try:
-        if rename_event_log:
-            if backup:
-                shutil.copy2(legacy_path, legacy_path.with_suffix(".jsonl.v0.bak"))
-            legacy_path.rename(model_calls_path)
-            fsync_dir(capsule_dir)
+        with recorded_rewrite(
+            capsule_dir, command="nova migrate-schema", actor="cli-user"
+        ) as entry:
+            entry["changes"] = actions_taken
+            entry["backup"] = backup
+            entry["replaced_manifest_sha256"] = hashlib.sha256(
+                manifest_path.read_bytes()
+            ).hexdigest()
+            if rename_event_log:
+                if backup:
+                    shutil.copy2(legacy_path, legacy_path.with_suffix(".jsonl.v0.bak"))
+                legacy_path.rename(model_calls_path)
+                fsync_dir(capsule_dir)
 
-        if manifest_changed:
-            if backup:
-                shutil.copy2(manifest_path, manifest_path.with_suffix(".json.v0.bak"))
-            # Atomic and durable: an in-place write_text could leave a torn manifest.
-            atomic_write_bytes(
-                manifest_path,
-                json.dumps(new_manifest, indent=2, ensure_ascii=False).encode("utf-8"),
-                mode=stat.S_IMODE(os.lstat(manifest_path).st_mode),
-            )
+            if manifest_changed:
+                if backup:
+                    shutil.copy2(manifest_path, manifest_path.with_suffix(".json.v0.bak"))
+                # Atomic and durable: an in-place write_text could leave a torn manifest.
+                atomic_write_bytes(
+                    manifest_path,
+                    json.dumps(new_manifest, indent=2, ensure_ascii=False).encode("utf-8"),
+                    mode=stat.S_IMODE(os.lstat(manifest_path).st_mode),
+                )
 
-    except OSError as exc:
+    except (OSError, RewriteNotRecordableError, RewriteUnrecordedError) as exc:
         return _CapsuleResult(
             capsule_id=capsule_id,
             old_version=old_version,
@@ -280,14 +327,20 @@ def migrate_capsule_dir(
     backup: bool,
 ) -> _MigrationReport:
     """Walk *capsule_dir* and migrate every capsule sub-directory found."""
+    from novafabric.retention.holds import HoldLocations  # noqa: PLC0415
+
     report = _MigrationReport()
 
     if not capsule_dir.exists():
         return report  # nothing to migrate
 
+    # One for the batch: it notices a hold location that goes away meanwhile.
+    locations = HoldLocations(_nf_paths.default_capsule_dir(), capsule_dir)
     for entry in sorted(capsule_dir.iterdir()):
         if entry.is_dir() and not is_reserved_store_name(entry.name):
-            result = migrate_capsule(entry, dry_run=dry_run, backup=backup)
+            result = migrate_capsule(
+                entry, dry_run=dry_run, backup=backup, locations=locations
+            )
             report.results.append(result)
 
     return report
@@ -336,8 +389,9 @@ def migrate_schema_cmd(
     Use --dry-run to preview changes before applying them. Use --backup to
     preserve originals.
 
-    A sealed capsule is never changed in place: one that needs migrating is
-    reported as failed (a dry run lists it as skipped).
+    A sealed capsule, and one under a legal hold or WORM lock, is never changed
+    in place: one that needs migrating is reported as failed (a dry run lists it
+    as skipped).
 
     Scope: a directory of capsules.
 

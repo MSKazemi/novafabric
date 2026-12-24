@@ -66,6 +66,8 @@ SHARED_WITH_CLI = (
     "capture_tampered",
     "special_entries",
     "not_covered_by_seal",
+    "sealed_manifest_digest",
+    "sealed_manifest_digest_status",
 )
 
 

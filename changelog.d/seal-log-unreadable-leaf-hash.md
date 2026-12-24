@@ -16,5 +16,5 @@ section: Fixed
   damaged and its seal was removed, `nova verify`, `nova assure`, `nova forensics timeline` and
   `POST /api/runs/{run_id}/verify` say that the log could not be read in full, and the MCP evidence server
   answers `removal_not_checked`; a damaged entry that was still text used to read as "never sealed".
-  `capsule_included` of `GET /api/seal/log/verify` is then `null`. They also say it for a log file that
-  cannot be opened, and for a capsule whose `capsule.yaml` is missing or has no `run_id`.
+  `capsule_included` of `GET /api/seal/log/verify` is then `null`. They also say that they could not look
+  for a capsule whose `capsule.yaml` is missing or has no `run_id`.

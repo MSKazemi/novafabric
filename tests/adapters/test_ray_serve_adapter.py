@@ -6,7 +6,9 @@ import contextvars
 import gc
 import inspect
 import json
+import queue
 import sys
+import threading
 from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -47,6 +49,7 @@ def test_concurrent_requests_each_write_a_metadata_only_receipt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _fake_serve(monkeypatch)
+    monkeypatch.setattr(ray_serve, "_lost", 0)
 
     @capture_request("chat", data_dir=tmp_path)
     async def handle(prompt: str) -> str:
@@ -67,6 +70,7 @@ def test_concurrent_requests_each_write_a_metadata_only_receipt(
         "multiplexed_model_id": "unknown",
         "request_id": "unknown",
         "outcome_scope": "handler_return",
+        "receipts_lost": 0,
     }
     stored = b"".join(p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
     assert b"payload-" not in stored.lower()
@@ -119,8 +123,8 @@ def test_a_capture_failure_never_fails_the_request(
     assert _manifests(tmp_path) == []
 
 
-def _facet(manifest: dict[str, Any]) -> dict[str, str]:
-    facet: dict[str, str] = manifest["extensions"][EXTENSION_KEY]
+def _facet(manifest: dict[str, Any]) -> dict[str, Any]:
+    facet: dict[str, Any] = manifest["extensions"][EXTENSION_KEY]
     return facet
 
 
@@ -625,3 +629,59 @@ def test_a_busy_lock_costs_the_outcome_and_not_the_answer(tmp_path: Path) -> Non
         response = other.submit(handle).result(timeout=30)
     assert asyncio.run(read(response)) == [b"1", b"2"]
     assert _outcomes(tmp_path) == [_UNKNOWN_END]
+
+
+def test_a_later_receipt_says_how_many_were_lost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert flush(60)
+    monkeypatch.setattr(ray_serve, "_lost", 0)
+    monkeypatch.setattr(ray_serve, "_PENDING", queue.Queue(maxsize=2))
+    monkeypatch.setattr("novafabric.capture.hooks._fail_open._warned", set())
+    writing, go_on = threading.Event(), threading.Event()
+    write = ray_serve._write
+
+    def held(receipt: Any) -> None:
+        writing.set()
+        assert go_on.wait(60)
+        write(receipt)
+
+    # A writer of its own, on the small queue.
+    monkeypatch.setattr(ray_serve, "_write", held)
+    monkeypatch.setattr(ray_serve, "_worker", None)
+
+    @capture_request("r", data_dir=tmp_path / "store")
+    def handle(n: int) -> int:
+        return n
+
+    assert handle(0) == 0
+    assert writing.wait(60)
+    # One is being written and two wait: the next three are dropped, and still answered.
+    assert [handle(n) for n in range(1, 6)] == [1, 2, 3, 4, 5]
+    go_on.set()
+    kept = _manifests(tmp_path / "store")
+    assert len(kept) == 3
+    assert {_facet(m)["receipts_lost"] for m in kept} == {3}
+    (warning,) = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert "receipts_lost" in warning and "this log only" not in warning
+
+
+def test_a_receipt_that_could_not_be_written_is_counted_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert flush(60)
+    monkeypatch.setattr(ray_serve, "_lost", 0)
+    blocked = tmp_path / "blocked"
+    blocked.write_text("not a directory")
+
+    @capture_request("lost", data_dir=blocked)
+    def lost() -> int:
+        return 1
+
+    @capture_request("kept", data_dir=tmp_path / "store")
+    def kept() -> int:
+        return 2
+
+    assert (lost(), kept()) == (1, 2)
+    (manifest,) = _manifests(tmp_path / "store")
+    assert _facet(manifest)["receipts_lost"] == 1

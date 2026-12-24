@@ -520,6 +520,26 @@ def test_invalid_fixture_records_are_never_served() -> None:
     assert codec.decode_result(foreign_codec) == (False, None)
 
 
+@pytest.mark.parametrize("result", [{}, {"values": 1}, None, ["x"]])
+@pytest.mark.parametrize(
+    "surface",
+    [
+        "python.function", "google.adk.tool", "openai.agents.tool", "langchain.tool",
+        "pydantic_ai.tool",
+    ],
+)
+def test_a_servable_record_without_a_value_is_refused_on_every_surface(
+    surface: str, result: Any
+) -> None:
+    """Served, it would be a ``None`` nobody recorded; a recorded ``None`` is a value."""
+    record = _fixture("python-function-valid.jsonl")[0]
+    record["extensions"][codec.TOOL_SURFACE_EXT] = surface
+    assert not_servable_reason({**record, "result": {"value": None}}) is None
+    assert not_servable_reason({**record, "result": result}) == (
+        "the record holds no result value"
+    )
+
+
 # --- review capture-runners-07: a canonicalisation failure is recorded, not dropped ---
 
 

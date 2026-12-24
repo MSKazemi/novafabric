@@ -274,7 +274,9 @@ hardening flags are experimental:
 
 <a id="a-removed-seal"></a>**A removed seal (experimental, since v0.121.0).** A capsule
 with no `.seal/` and no record explaining the removal is reported as `TAMPERED`, exit `1`,
-when the configured NovaSeal log holds a seal for its `run_id`. `--json` gives
+when the configured NovaSeal log, or a retired one listed under
+[`previous_merkle_dbs`](../novaseal-configuration.md#33a-previous_merkle_dbs--moving-a-host-to-v2-roots-adr-0313),
+holds a seal for its `run_id`. `--json` gives
 `"valid": false, "sealed": false, "tampered": true`, and `POST /api/runs/{run_id}/verify`
 answers `"sealed": false, "tampered": true`. `nova assure` reports the integrity state
 `seal_invalid`, an export refuses with reason `seal_removed`, the trust radar fails the Signature
@@ -286,15 +288,28 @@ and an entry that records `run_id`: a capsule sealed by an earlier release, or v
 no log is configured, still reads as not sealed. A capsule with no `.seal/` whose
 `capsule.yaml` cannot be parsed has no `run_id` to match: where the log names any run, it
 is reported the same way, because nothing tells whether it was sealed.
-**A log in Postgres is not read by this check.** `nova verify` (also in `--json`, as
+**A log in Postgres is not read by this check, and a log file can be damaged or closed to this
+user.** `nova verify` (also in `--json`, as
 `removed_seal_not_checked`), `nova assure`, `nova forensics timeline` and
 `POST /api/runs/{run_id}/verify` then say that the log was not checked and that a removed seal
-cannot be ruled out. They say so too when the log cannot be opened, when it holds an entry that
-cannot be read and none for this run (the damaged entry may be this run's), and when `capsule.yaml`
-is missing or has no `run_id` while the log names any run. The
+cannot be ruled out. They say so too when the log cannot be opened or read, when its place is
+unknown (`novaseal.yaml` is there and cannot be used, `NOVAFABRIC_SEAL_CONFIG` names a missing file,
+the file has an unknown key and no `merkle_db`, which may be misspelt, or a log listed under
+`previous_merkle_dbs` is not there), when the log holds an entry
+that cannot be read and none for this run (the damaged entry may be this run's), and when
+`capsule.yaml` is missing or has no `run_id` while the log names any run. It is not a finding: the verdict and the
+exit code stay those of a capsule without a seal. One exception: `nova assure` fails (exit `1`,
+`unverifiable`) when the log's place is unknown. Where the log's place is known and no file is there, nothing is said. The
 [MCP evidence server](../integrations/mcp-evidence-server.md#the-digest-to-quote) answers with the
-status `removal_not_checked` in the same cases. Exports, regulatory reports and the trust radar do
-not say it: there such a capsule reads as not sealed.
+status `removal_not_checked` in the same cases. The same holds for each log under `previous_merkle_dbs`: one that is
+not read does not stop the others from giving a finding.
+
+When the NovaSeal config does not load, for these or any other reason, the evidence, archive, standard-format and
+most compliance exports refuse every capsule without a seal (`seal_config_unusable`), and `nova eval run` does not
+pass it. [When the config does not load](../novaseal-configuration.md#when-the-config-does-not-load) names each
+command that refuses and those that do not. When the config loads and a log could not be read, exports go on and do
+not say it: `nova verify` and `nova assure` do. The other regulatory reports, `nova evidence completeness`,
+`nova diff`, the trust radar, run lists and pages say it in neither case: there such a capsule reads as not sealed.
 
 A seal **renamed** away (a `.seal.unsealed-*` directory that no unseal record names, or a record
 that cannot be used) needs no log. `nova verify` reports `UNSEALED` and exits `1`; `nova assure`,
@@ -396,6 +411,8 @@ the files it looked at and the `nova verify` command that repeats it offline. Se
 `nova seal propose` (maker) and `nova seal approve` (checker) add a
 separation-of-duties signature chain on top of the capsule seal. `nova seal verify`
 checks that chain. `nova seal bypass` creates a time-limited, audited exception.
+The latest approval of a proposal counts; the ones it replaced are kept under
+`promote/<capsule-id>/approval-replaced/`, which no check reads, and `nova seal verify` names them.
 Every promote signer must chain to a pinned CA (`--ca-bundle` or
 `NOVAFABRIC_PROMOTE_CA_BUNDLE`, ADR-0315); with none configured, verification refuses
 (exit 3) unless `--insecure-self-signed` is given for development. A bypass counts
@@ -481,7 +498,9 @@ statement under `not_covered_by_seal`.
   This says nothing about the file between capture and export.
 
 The recipe uses a SHA-256 tool and an Ed25519 verifier, plus some code of your own for the
-manifest hash, the member list and the capsule root (`nova verify` runs all of it):
+manifest hash, the member list and the capsule root (`nova verify` runs all of it).
+[Check an Evidence Bundle without NovaFabric](../verify-a-bundle-with-stock-tools.md) has that
+code and the commands ready to copy:
 
 1. Recompute the manifest hash. The canonical JSON is ASCII: non-ASCII text and DEL are
    written as `\uXXXX` escapes (`jq -a` does this).
@@ -538,6 +557,16 @@ holding a bundle whose README said "Verified by the EU AI Office" and whose
   verification (`--public-key`, or the operator trust list) behaves the same way: the
   anchor pins who signed the run, lineage and redaction statements, not the files no
   statement covers.
+
+**The statement cannot sign its own entries in `manifest.json`.** Anybody can edit these (one each
+in `attestations[]` and `signatures[]`, three in `artifacts[]`) and recompute `manifest_hash`. So
+`nova verify`, the API, the MCP evidence server and the browser verifier recompute them from the
+bundle's files, compare `signer_identity` and `signature_algorithm` with the signed entries of the
+same key, and fail a bundle on any other value, on a field no builder writes, or on a second entry.
+Bundles from every release since v0.107.0, the first with this statement, have exactly these
+fields. The one value left is `signed_at`: it must be a UTC time, but which time is stated, not signed: it is not checked, because a corrected clock can put an honest
+entry before the others, and none of these surfaces shows it. They identify a signer by the
+fingerprint of the key that verified.
 
 What the signatures do not prove: the file permissions that `unzip` sets. They come from ZIP
 fields that no signature covers; the names and contents of the members are covered.

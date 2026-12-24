@@ -21,6 +21,8 @@ Nothing here follows a link or reads without a size bound.
 from __future__ import annotations
 
 import json
+import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -161,6 +163,28 @@ def _entry_exists(capsule_dir: Path, rel: str) -> bool:
     return path.exists() or path.is_symlink()
 
 
+def _seal_applies(capsule_dir: Path) -> bool:
+    """True when the capsule's manifest is its sealed one, usable or not.
+
+    A ``.seal`` that is a file, a link or cannot be looked into may hold the signed
+    manifest or hide it: it is never read as "not sealed". An empty ``.seal``
+    directory names no manifest; ``nova verify`` fails that capsule.
+    """
+    try:
+        mode = os.lstat(capsule_dir / ".seal").st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    if not stat.S_ISDIR(mode):
+        return True
+    try:
+        os.lstat(capsule_dir / SEALED_ENVELOPE)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True  # the read says why
+    return True
+
+
 def _read_sealed(capsule_dir: Path, operation: str) -> CapsuleManifest:
     try:
         raw = read_capsule_file(
@@ -187,18 +211,25 @@ def _read_on_disk(capsule_dir: Path, name: str, operation: str) -> CapsuleManife
 
 
 def read_capsule_manifest(
-    capsule_dir: Path, *, operation: str = "this operation"
+    capsule_dir: Path, *, operation: str = "this operation", flags_unusable_seal: bool = False
 ) -> CapsuleManifest | None:
     """The manifest of *capsule_dir*: the signed payload when sealed, else on disk.
 
     Returns None when the directory has neither ``.seal/manifest.dsse`` nor a
     manifest file. A sealed capsule never falls back to an on-disk manifest, even
-    when its envelope is unusable: that raises instead.
+    when its envelope is unusable or ``.seal`` is not a directory that can be read:
+    that raises instead. A caller that marks such a capsule as tampered in its own
+    answer sets *flags_unusable_seal*, and then gets the on-disk copy when a ``.seal``
+    that is a file or a link holds no envelope.
 
     Raises:
         CapsuleManifestError: the manifest that applies is present but unusable.
     """
-    if _entry_exists(capsule_dir, SEALED_ENVELOPE):
+    if flags_unusable_seal:
+        sealed = _entry_exists(capsule_dir, SEALED_ENVELOPE)
+    else:
+        sealed = _seal_applies(capsule_dir)
+    if sealed:
         return _read_sealed(capsule_dir, operation)
     for name in MANIFEST_NAMES:
         if _entry_exists(capsule_dir, name):

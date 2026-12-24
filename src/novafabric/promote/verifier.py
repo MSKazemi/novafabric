@@ -7,12 +7,10 @@ import json
 import logging
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-
-import jcs  # type: ignore[import-untyped]
 
 from novafabric.promote.bundle_store import PromoteBundleStore
 from novafabric.promote.capsule_digest import (
@@ -34,6 +32,7 @@ from novafabric.promote.predicates import (
     EnvelopeError,
     PromoteTrust,
     bypass_limit,
+    envelope_digest,
     envelope_signer_key,
     verify_promote_envelope,
 )
@@ -283,7 +282,7 @@ def verify_sod(
     # Check 3: proposal_digest match
     # ------------------------------------------------------------------
     try:
-        canonical = jcs.canonicalize(json.loads(proposal_envelope_bytes))
+        expected_digest = envelope_digest(proposal_envelope_bytes)
     except ValueError as exc:
         # RFC 8785 cannot represent every JSON number (jcs refuses an integer above
         # 2**53). An envelope that cannot be canonicalized cannot match any digest, so
@@ -291,7 +290,6 @@ def verify_sod(
         msg = f"proposal envelope is not canonicalizable (RFC 8785): {exc}"
         log.warning(msg)
         return VerifyResult(passed=False, exit_code=5, message=msg)
-    expected_digest = hashlib.sha256(canonical).hexdigest()
     actual_digest = approval_predicate.get("proposal_digest", {}).get("sha256", "")
 
     if actual_digest != expected_digest:
@@ -439,6 +437,62 @@ def stored_decision(
             "approved", subject, signed_at if isinstance(signed_at, str) else None
         )
     return StoredDecision("rejected" if decision == "rejected" else "unreadable")
+
+
+@dataclass(frozen=True)
+class ReplacedDecision:
+    """An approval that a later one replaced, for a listing (see :func:`replaced_decisions`)."""
+
+    proposal_uuid: str
+    #: None when the file names no approval.
+    approval_uuid: str | None
+    #: ``approved``, ``rejected``, or None when the file proves no decision.
+    decision: str | None
+    #: Who signed the decision and when; None without a decision.
+    approver_subject: str | None = None
+    timestamp: str | None = None
+
+
+def replaced_decisions(
+    capsule_id: str,
+    bundle_store: PromoteBundleStore,
+    *,
+    trust: PromoteTrust | None = None,
+) -> list[ReplacedDecision]:
+    """The approvals of *capsule_id* that a later approval replaced, oldest first.
+
+    History only: :func:`verify_sod` never reads them. A decision is given when its
+    signature is accepted under *trust* and it was signed for the proposal it is stored
+    for. Whether the approver is in the policy is not checked.
+    """
+    decisions: list[ReplacedDecision] = []
+    for kept in bundle_store.replaced_approvals(capsule_id):
+        found = ReplacedDecision(kept.proposal_uuid, kept.approval_uuid, None)
+        try:
+            if kept.envelope is None:
+                raise DamagedBundleError(f"{kept.path.name} holds no readable envelope")
+            payload, subject = verify_promote_envelope(
+                kept.envelope, APPROVAL_PAYLOAD_TYPE, trust=trust
+            )
+            predicate = json.loads(payload)
+            proposal = bundle_store.get_proposal(capsule_id, kept.proposal_uuid)
+            signed_at = _parse_utc(predicate["timestamp"])
+            if (
+                predicate["proposal_digest"]["sha256"] == envelope_digest(proposal)
+                and predicate["decision"] in ("approved", "rejected")
+                and signed_at is not None
+            ):
+                found = replace(
+                    found,
+                    decision=predicate["decision"],
+                    approver_subject=subject,
+                    timestamp=predicate["timestamp"],
+                )
+        except (BundleNotFoundError, EnvelopeError, ValueError, KeyError, TypeError,
+                RecursionError) as exc:
+            log.warning("replaced approval %s proves no decision: %s", kept.path.name, exc)
+        decisions.append(found)
+    return sorted(decisions, key=lambda d: (d.proposal_uuid, d.timestamp or ""))
 
 
 class _PolicyShapeError(ValueError):

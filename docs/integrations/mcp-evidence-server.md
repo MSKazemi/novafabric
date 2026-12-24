@@ -178,7 +178,8 @@ call timeout, so the server evaluates none. When a tool call declares `arguments
 something else blocks it; `nova replay --mode exact` does the check. A line of a call stream that is not
 valid JSON is left out, as `nova replay` leaves it out: the answer then counts such lines per file
 in `skipped_lines`, and every mode carries the note `call_lines_not_read`, because a blocker that
-the lost call would have caused cannot be seen. Its seal check is `nova replay`'s own,
+the lost call would have caused cannot be seen. `exact` also carries it as a blocker, because
+`nova replay --mode exact` finds such a capsule not eligible. Its seal check is `nova replay`'s own,
 so it reads this host's NovaSeal configuration and log. When a file it needs cannot be read,
 `modes` holds only `status` and `blockers`.
 
@@ -276,9 +277,13 @@ not copied from that file, and from the same read whose signature was checked.
 | `signed` | the signature over this manifest verifies | given |
 | `not_sealed` | the capsule has no seal | `null` |
 | `seal_removed` | no seal, and no record explains its absence | `null` |
-| `removal_not_checked` | no seal, and the NovaSeal log configured on this host, which could show that one was removed, was not read: it is in Postgres, or it cannot be opened or read, or one of its entries cannot be, or `capsule.yaml` names no run to look for | `null` |
+| `removal_not_checked` | no seal, and the NovaSeal log configured on this host, which could show that one was removed, was not read: it is in Postgres, or it cannot be opened or read, or the `novaseal.yaml` that names it cannot be used or may misspell `merkle_db`, or one of its entries cannot be, or `capsule.yaml` names no run to look for | `null` |
 | `seal_invalid` | there is a `.seal`, but no signed manifest whose signature verifies | `null` |
-| `changed_during_check` | the seal was replaced while `verify_capsule` was checking it; `valid` is `false`, so call it again | `null` |
+| `changed_during_check` | the seal was replaced while it was being checked; `valid` is `false`, so check again | `null` |
+
+[`nova verify --json`](../cli-reference.md#nova-verify-capsule) and the dashboard's
+`POST /api/runs/{run_id}/verify` give the same two fields for a capsule directory, so an answer from
+this server can be matched with theirs.
 
 - **Quote it together with `valid`.** The digest names what was signed. With `"valid": false` the files
   in the directory may be different ones. The summary checks no evidence file at all.

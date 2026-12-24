@@ -287,6 +287,45 @@
         },
         "integrity_continuous": {
           "type": "boolean"
+        },
+        "unattributed_events": {
+          "description": "Audit entries filed under the capsule's folder name that name no run. They can be about another run, so they are not custody events. Absent when there are none.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "event",
+              "actor",
+              "at",
+              "audit_entry_id",
+              "prev_hash",
+              "entry_hash"
+            ],
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "actor": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string"
+              },
+              "audit_entry_id": {
+                "type": "string"
+              },
+              "prev_hash": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "entry_hash": {
+                "type": "string"
+              }
+            }
+          }
         }
       }
     },

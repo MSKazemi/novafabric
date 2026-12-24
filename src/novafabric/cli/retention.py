@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -37,7 +38,10 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric import _paths as _nf_paths
+from novafabric._sqlite_util import DatabaseUnusableError
+from novafabric._storage_full import DELETE_ADVICE, caused_by_full_volume
 from novafabric.audit import AuditLog, resolve_audit_log_path
+from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_directory, require_local_path
 from novafabric.pii.dek import DEKStore, open_dek_store
@@ -774,6 +778,7 @@ def apply_cmd(
     dek_store: DEKStore | None = None
     if not dry_run and needs_shred:
         dek_store = open_dek_store(_nova_home())
+    executor: SweepExecutor | None = None
     try:
         executor = SweepExecutor(
             registry=registry,
@@ -791,6 +796,10 @@ def apply_cmd(
             plan, dry_run=dry_run, limit=limit, inventory=sweep.items,
             unreadable=sweep.unreadable,
         )
+    except (SealedCapsuleError, DatabaseUnusableError):
+        raise  # main reports these
+    except (OSError, sqlite3.Error) as exc:
+        _sweep_stopped(exc, executor.unrecorded if executor else [])
     finally:
         if dek_store is not None:
             dek_store.close()
@@ -839,6 +848,8 @@ def apply_cmd(
         typer.echo(
             "Error: a retention action failed; see the records with outcome error.", err=True
         )
+        if executor.storage_full:
+            typer.echo(DELETE_ADVICE, err=True)
         raise typer.Exit(code=1)
     ambiguous = [r.item_id for r in records if r.reason == "ambiguous_binding"]
     if ambiguous:
@@ -854,6 +865,24 @@ def apply_cmd(
         raise typer.Exit(code=1)
     if left:
         raise typer.Exit(code=EXIT_INCOMPLETE)
+
+
+def _sweep_stopped(exc: Exception, unrecorded: list[RetentionActionRecord]) -> NoReturn:
+    """The sweep ended early: say why, and which entries were lost. Exits 1."""
+    typer.echo(
+        f"Error: the sweep stopped: {exc}. The audit log {resolve_audit_log_path()} holds "
+        "what was done before; the other items were not acted on.",
+        err=True,
+    )
+    for record in unrecorded:
+        typer.echo(
+            "Error: the audit log did not take this entry. Keep this record of it: "
+            + record.model_dump_json(exclude_none=True),
+            err=True,
+        )
+    if caused_by_full_volume(exc):
+        typer.echo(DELETE_ADVICE, err=True)
+    raise typer.Exit(code=1) from None
 
 
 @app.command("status")

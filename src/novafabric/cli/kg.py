@@ -21,10 +21,11 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from novafabric.cli._capsule_check import require_readable_capsule
+from novafabric._oneline import printable
+from novafabric.cli._capsule_check import require_readable_capsule, unusable_seal_problem
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._path_arg import require_local_path
+from novafabric.cli._path_arg import require_local_path, require_sqlite_database
 
 console = Console()
 logger = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_KG_PATH = ".nova/kg/nova_kg.kuzu"
 _DEFAULT_ALIAS_DB_PATH = ".nova/kg/alias.db"
 _DEFAULT_QUEUE_DB_PATH = ".nova/kg/review_queue.db"
+_ENTITY_TYPES = ("model", "agent", "tool", "endpoint", "mcp_server")
 
 _KgPathArg = Annotated[
     str,
@@ -85,6 +87,10 @@ queue_app = typer.Typer(
     no_args_is_help=True,
 )
 kg_app.add_typer(queue_app, name="entity-queue")
+
+
+#: Capsules left out of the graph that `nova kg status` names; it counts them all.
+_LEFT_OUT_SHOWN = 20
 
 
 def _store_is_built(ctx: typer.Context, path: str) -> bool:
@@ -145,6 +151,24 @@ def kg_init_cmd(
     console.print(f"[green]KG schema initialised at[/green] {path}")
 
 
+def _print_left_out(store: Path) -> None:
+    """Name the capsules `nova serve` left out: the counts above do not hold them."""
+    from novafabric.kg.ingest_tracker import read_left_out  # noqa: PLC0415
+
+    rows = read_left_out(store)
+    if not rows:
+        return
+    console.print(f"[yellow]Warning:[/yellow] {len(rows)} capsule(s) left out of this graph:")
+    for row in rows[:_LEFT_OUT_SHOWN]:
+        console.print(
+            f"  {escape(row.capsule_path)}: {escape(row.reason)} ({escape(row.since)})",
+            highlight=False, soft_wrap=True,
+        )
+    if len(rows) > _LEFT_OUT_SHOWN:
+        console.print(f"  and {int(len(rows) - _LEFT_OUT_SHOWN)} more")
+    console.print("  To try one again: nova kg ingest CAPSULE_DIR --path PATH", highlight=False)
+
+
 # ---------------------------------------------------------------------------
 # nova kg status
 # ---------------------------------------------------------------------------
@@ -189,6 +213,7 @@ def kg_status_cmd(
             for label, cnt in node_counts.items():
                 tbl.add_row(label, str(cnt))
             console.print(tbl)
+        _print_left_out(Path(path))
         if status.get("error"):
             console.print(
                 f"[red]Error:[/red] {escape(status['error'])}", highlight=False, soft_wrap=True
@@ -320,6 +345,7 @@ def kg_ingest_cmd(
 
         try:
             from novafabric.kg.capsule_ingest import ingest_capsule_dir  # noqa: PLC0415
+            from novafabric.kg.ingest_tracker import note_ingested  # noqa: PLC0415
             from novafabric.kg.pipeline import KGIngestionPipeline  # noqa: PLC0415
         except ImportError as exc:
             console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
@@ -341,6 +367,7 @@ def kg_ingest_cmd(
         total_skipped = 0
         total_written = 0
         failed = 0
+        refused: list[str] = []
 
         with Progress(
             SpinnerColumn(),
@@ -351,11 +378,19 @@ def kg_ingest_cmd(
             ptask = progress.add_task(f"Ingesting {len(dirs)} capsule(s)…", total=len(dirs))
             for i, cdir in enumerate(dirs, 1):
                 progress.update(ptask, description=f"[{i}/{len(dirs)}] {cdir.name}")
+                problem = unusable_seal_problem(cdir)
+                if problem is not None:
+                    refused.append(problem)
+                    failed += 1
+                    progress.advance(ptask)
+                    continue
                 try:
                     result = ingest_capsule_dir(
                         pipeline, cdir, novaseal_valid=novaseal_verified,
                         operation="nova kg ingest",
                     )
+                    if len(result.unreadable) < len(result.files):
+                        note_ingested(Path(path), str(cdir.resolve()))
                     total_ingested += result.ingested
                     total_skipped += result.skipped + len(result.unreadable)
                     total_written += result.written
@@ -364,6 +399,8 @@ def kg_ingest_cmd(
                     failed += 1
                 progress.advance(ptask)
 
+        for problem in refused:
+            typer.echo(f"error: {problem}", err=True)
         console.print(
             f"Bulk ingest complete: [cyan]{len(dirs)}[/cyan] capsule(s) scanned · "
             f"[green]{total_ingested}[/green] events ingested · "
@@ -384,6 +421,11 @@ def kg_ingest_cmd(
             highlight=False,
         )
         raise typer.Exit(1)
+    if source == "local-dir" and capsule_dir is not None:  # before the store is created
+        problem = unusable_seal_problem(capsule_dir)
+        if problem is not None:
+            typer.echo(f"error: {problem}", err=True)
+            raise typer.Exit(2)
 
     import asyncio
     from typing import Any as _Any
@@ -512,6 +554,10 @@ def kg_ingest_cmd(
     except UnredactedCapsuleError as exc:
         console.print(str(exc), style="red", markup=False)
         raise typer.Exit(1) from exc
+    from novafabric.kg.ingest_tracker import note_ingested  # noqa: PLC0415
+
+    if len(result.unreadable) < len(result.files):
+        note_ingested(Path(path), str(capsule_dir.resolve()))
     for name in result.unreadable:
         console.print(
             f"[yellow]Warning:[/yellow] {name} is a link, FIFO or directory — not read.",
@@ -706,7 +752,9 @@ def kg_alias_list_cmd(
       nova kg alias list "gpt-4o-mini-2024-07-18"
       nova kg alias list "my-agent" --output json
     """
-    require_local_path(alias_db, "--alias-db")
+    if output not in ("json", "text"):
+        raise typer.BadParameter(f"{output!r} is not one of json, text", param_hint="--output")
+    require_sqlite_database(Path(alias_db), what="alias database (--alias-db)")
     from novafabric.kg.alias_resolver import AliasTableResolver
 
     resolver = AliasTableResolver(db_path=Path(alias_db))
@@ -749,6 +797,13 @@ def kg_alias_list_cmd(
 # ---------------------------------------------------------------------------
 
 
+def _check_entity_type(value: str) -> str:
+    """Refuse a type no lookup asks for: the alias would be stored and never found."""
+    if value not in _ENTITY_TYPES:
+        raise typer.BadParameter(f"{value!r} is not one of {', '.join(_ENTITY_TYPES)}")
+    return value
+
+
 @alias_app.command("register")
 def kg_alias_register_cmd(
     alias: Annotated[
@@ -761,15 +816,25 @@ def kg_alias_register_cmd(
     ],
     entity_type: Annotated[
         str,
-        typer.Option("--type", "-t", help="Entity type: model|agent|tool|endpoint|mcp_server"),
+        typer.Option(
+            "--type",
+            "-t",
+            callback=_check_entity_type,
+            help="Entity type: model|agent|tool|endpoint|mcp_server",
+        ),
     ] = "model",
     confidence: Annotated[
         float,
-        typer.Option("--confidence", "-c", help="Confidence score (0.0–1.0)."),
+        typer.Option(
+            "--confidence", "-c", min=0.0, max=1.0, help="Confidence score (0.0–1.0)."
+        ),
     ] = 1.0,
     alias_db: _AliasDBAr = _DEFAULT_ALIAS_DB_PATH,
 ) -> None:
-    """Register an alias → canonical entity mapping.
+    """Register an alias → canonical entity mapping, replacing the one it had.
+
+    The table is a record you look up: KG ingest does not read it, so node names stay
+    as the capsule events give them.
 
     Scope: knowledge graph alias table.
 
@@ -778,7 +843,9 @@ def kg_alias_register_cmd(
       nova kg alias register "gpt-4o-mini" "gpt-4o-mini-2024-07-18" --type model
       nova kg alias register "my-agent" "my-company/my-agent-v2" --type agent
     """
-    require_local_path(alias_db, "--alias-db")
+    require_sqlite_database(Path(alias_db), what="alias database (--alias-db)")
+    if not alias.strip() or not canonical.strip():
+        raise typer.BadParameter("the alias and the canonical name must not be empty")
     from datetime import datetime, timezone
 
     from novafabric.kg.alias_resolver import AliasEntry, AliasTableResolver
@@ -792,12 +859,18 @@ def kg_alias_register_cmd(
         source="manual",
         created_at=datetime.now(timezone.utc),
     )
-    resolver.register(entry)
+    replaced = resolver.register(entry)
     resolver.close()
     console.print(
         f"[green]Registered:[/green] {alias!r} → {canonical!r} "
         f"(type={entity_type}, confidence={confidence:.3f})"
     )
+    if replaced is not None and replaced.canonical != canonical:
+        typer.echo(
+            f"Replaced mapping: {alias!r} → {replaced.canonical!r} "
+            f"(source={printable(replaced.source)}, "
+            f"registered {replaced.created_at.isoformat(timespec='seconds')})"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -822,7 +895,7 @@ def kg_queue_list_cmd(
       nova kg entity-queue list
       nova kg entity-queue list --output json
     """
-    require_local_path(queue_db, "--queue-db")
+    require_sqlite_database(Path(queue_db), what="review queue database (--queue-db)")
     from novafabric.kg.review_queue import HumanReviewQueueWriter
 
     q = HumanReviewQueueWriter(db_path=Path(queue_db))
@@ -900,7 +973,7 @@ def kg_queue_approve_cmd(
       nova kg entity-queue approve <item-id> --canonical "gpt-4o-mini-2024-07-18"
       nova kg entity-queue approve <item-id> --canonical "my-agent" --by alice
     """
-    require_local_path(queue_db, "--queue-db")
+    require_sqlite_database(Path(queue_db), what="review queue database (--queue-db)")
     from novafabric.kg.review_queue import HumanReviewQueueWriter
 
     q = HumanReviewQueueWriter(db_path=Path(queue_db))
@@ -940,7 +1013,7 @@ def kg_queue_reject_cmd(
       nova kg entity-queue reject <item-id>
       nova kg entity-queue reject <item-id> --by alice
     """
-    require_local_path(queue_db, "--queue-db")
+    require_sqlite_database(Path(queue_db), what="review queue database (--queue-db)")
     from novafabric.kg.review_queue import HumanReviewQueueWriter
 
     q = HumanReviewQueueWriter(db_path=Path(queue_db))
@@ -975,7 +1048,7 @@ def kg_queue_stats_cmd(
       nova kg entity-queue stats
       nova kg entity-queue stats --output json
     """
-    require_local_path(queue_db, "--queue-db")
+    require_sqlite_database(Path(queue_db), what="review queue database (--queue-db)")
     from novafabric.kg.review_queue import HumanReviewQueueWriter
 
     q = HumanReviewQueueWriter(db_path=Path(queue_db))

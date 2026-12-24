@@ -18,7 +18,7 @@ from rich.console import Console
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import replacing_file
-from novafabric.cli._capsule_check import require_readable_capsule
+from novafabric.cli._capsule_check import require_readable_capsule, warn_skipped_lines
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
@@ -785,7 +785,7 @@ def export_nis2_cmd(
         )
         raise typer.Exit(code=1) from exc
 
-    require_readable_capsule(capsule_dir, "nova export-nis2")
+    require_readable_capsule(capsule_dir, "nova export-nis2", seal_checked=True)
     exporter = NIS2Exporter(cap006_available=False)
     try:
         report = exporter.build_nis2_report(
@@ -861,7 +861,7 @@ def export_ropa_cmd(
     if controller_contact:
         cfg["controller_contact"] = controller_contact
 
-    require_readable_capsule(capsule_dir, "nova export-ropa")
+    require_readable_capsule(capsule_dir, "nova export-ropa", seal_checked=True)
     exporter = GDPRRoPAExporter(operator_config=cfg)
     try:
         entry = exporter.build_ropa_entry(capsule_dir)
@@ -921,9 +921,9 @@ def export_aibom_cmd(
       nova export-aibom path/to/my-capsule/
       nova export-aibom path/to/my-capsule/ --output aibom.json
     """
-    from novafabric.compliance.export.aibom import AIBOMExporter
+    from novafabric.compliance.export.aibom import BOM_STREAMS, AIBOMExporter
 
-    require_readable_capsule(capsule_dir, "nova export-aibom")
+    require_readable_capsule(capsule_dir, "nova export-aibom", seal_checked=True)
     out_path = output if output is not None else capsule_dir / "aibom.json"
     if output is None:  # a named --output is checked for every command
         refuse_default_in_sealed_capsule(capsule_dir, out_path.name)
@@ -934,6 +934,7 @@ def export_aibom_cmd(
     except Exception as exc:
         console.print(f"[red]✗[/red] AI-SBOM export failed: {escape(exc)}")
         raise typer.Exit(code=1) from exc
+    warn_skipped_lines(capsule_dir, BOM_STREAMS, "the AI-SBOM")
 
     written = exporter.export_json(doc, out_path)
     console.print(
@@ -1068,7 +1069,7 @@ def export_nist_rmf_cmd(
     """
     from novafabric.compliance.export.nist_rmf import NISTAIRMFReporter
 
-    require_readable_capsule(capsule_dir, "nova export-nist-rmf")
+    require_readable_capsule(capsule_dir, "nova export-nist-rmf", seal_checked=True)
     reporter = NISTAIRMFReporter()
     try:
         report = reporter.build_report(capsule_dir)

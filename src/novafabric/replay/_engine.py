@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import textwrap
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
@@ -62,7 +62,7 @@ from novafabric.replay._dispatcher import (
     TOOL_LADDER_ENV,
 )
 from novafabric.replay._echo_recovery import recover_tool_results_from_echo
-from novafabric.replay._env_check import EnvironmentResolver
+from novafabric.replay._env_check import EnvironmentResolver, EnvWarning
 from novafabric.replay._errors import (
     CapsuleNotReplayableError,
     CapsuleSealError,
@@ -75,7 +75,12 @@ from novafabric.replay._errors import (
     UnknownReplayModeError,
 )
 from novafabric.replay._event_log_integrity import incomplete_divergence
-from novafabric.replay._fidelity import compute_fidelity, load_proof, recorded_file_signatures
+from novafabric.replay._fidelity import (
+    compute_fidelity,
+    load_proof,
+    recorded_file_signatures,
+    unread_lines_note,
+)
 from novafabric.replay._fidelity import not_run as fidelity_not_run
 from novafabric.replay._flags import REPLAY_MODES, ReplayFlags
 from novafabric.replay._hermetic import (
@@ -102,6 +107,7 @@ from novafabric.replay._policy import (
     PolicyEvaluator,
 )
 from novafabric.replay._reach import Reach
+from novafabric.replay._recorded_pack import mark_recorded_pack, recorded_pack
 from novafabric.replay._replay_capsule import (
     REPLAY_CAPSULE_FILE,
     write_mocked_replay_capsule,
@@ -360,7 +366,9 @@ def _unserved_label(record: Any, records: list[Any]) -> str:
     return "LIVE"
 
 
-def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+def _read_jsonl(
+    path: Path, unreadable: dict[str, int] | None = None
+) -> list[dict[str, Any]]:
     # Absent = no recorded calls. Present but unusable (a link, FIFO, directory)
     # raises CapsuleRequiredFileError: a replay never runs on a partial record.
     records = []
@@ -379,6 +387,8 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
                 except (ValueError, RecursionError):
                     skipped.append(number)
         if skipped:
+            if unreadable is not None:
+                unreadable[path.name] = len(skipped)
             _log.warning(
                 "%s: skipped %d line(s) that are not a JSON record (first: line %d); "
                 "they are not part of this replay",
@@ -492,6 +502,32 @@ def _load_env_lock(capsule_dir: Path) -> Any:
     return {} if value is None else value
 
 
+#: What the lines that could not be read are missing from, per mode that has neither a
+#: fidelity verdict (mocked) nor an eligibility verdict (exact) to say it in.
+_UNREAD_LINES_LIMIT = {
+    "forensic": " and from these counts",
+    "semantic": "; a similarity score covers only the responses that could be read",
+    "intervention": ", from its checks and from its output capsule",
+}
+
+
+def _unread_line_warnings(mode: str, unreadable: dict[str, int]) -> list[EnvWarning]:
+    """One ``env_warnings`` entry per call stream with lines *mode* left out."""
+    limit = _UNREAD_LINES_LIMIT.get(mode)
+    if limit is None:
+        return []
+    return [
+        EnvWarning(
+            field=name,
+            recorded=f"{count} unreadable line{'' if count == 1 else 's'}",
+            current="",
+            severity="major",
+            message=unread_lines_note({name: count}) + limit,
+        )
+        for name, count in unreadable.items()
+    ]
+
+
 def exact_findings(
     env_lock: dict[str, Any],
     model_calls: list[dict[str, Any]],
@@ -499,11 +535,13 @@ def exact_findings(
     manifest: dict[str, Any] | None,
     *,
     drift_unchecked: bool = False,
+    unreadable: Mapping[str, int] | None = None,
 ) -> list[tuple[str, str]]:
     """Why a capsule is not eligible for ``--mode exact``, as ``(code, message)``.
 
     Empty when it is. Pure, so a caller that must not write a replay result (the
-    MCP ``replay_support`` tool) applies the same rules as the engine.
+    MCP ``replay_support`` tool) applies the same rules as the engine. *unreadable*
+    is the number of lines per call stream that could not be read.
     """
     findings: list[tuple[str, str]] = []
     # A byte-exact re-run needs something to re-run.
@@ -544,6 +582,12 @@ def exact_findings(
         findings.append((
             "schema_drift_not_checked",
             "tool schema drift was not checked: a declared schema was not evaluated",
+        ))
+    # The same for a line nobody could read: it may be a call with no seed.
+    if unreadable:
+        findings.append((
+            "call_lines_not_read",
+            f"{unread_lines_note(unreadable)} — exact replay needs every recorded call",
         ))
     return findings
 
@@ -684,17 +728,37 @@ class ReplayEngine:
         # records are neither served nor counted (model_calls_recorded).
         # ADR-0319 classifies servability over the whole stream: a record's
         # role depends on the records around it.
-        recorded_model_records = _read_jsonl(self._capsule_dir / "model-calls.jsonl")
+        unreadable: dict[str, int] = {}
+        recorded_model_records = _read_jsonl(
+            self._capsule_dir / "model-calls.jsonl", unreadable
+        )
         model_calls = logical_model_calls(recorded_model_records)
         # MCP input-request exchange records share the stream; they are not calls.
+        tool_records = _read_jsonl(self._capsule_dir / "tool-calls.jsonl", unreadable)
         tool_calls = [
-            r for r in _read_jsonl(self._capsule_dir / "tool-calls.jsonl")
-            if not is_exchange_leg(r)
+            r for r in tool_records if isinstance(r, dict) and not is_exchange_leg(r)
         ]
+        # A JSON line that is not an object is no tool call.
+        if not_objects := sum(1 for r in tool_records if not isinstance(r, dict)):
+            unreadable["tool-calls.jsonl"] = (
+                unreadable.get("tool-calls.jsonl", 0) + not_objects
+            )
+        if self._flags.mode != "mocked":
+            # Nor is one a model call. Mocked keeps it: it refuses to serve the record.
+            objects = [r for r in model_calls if isinstance(r, dict)]
+            if len(objects) != len(model_calls):
+                unreadable["model-calls.jsonl"] = (
+                    unreadable.get("model-calls.jsonl", 0) + len(model_calls) - len(objects)
+                )
+                model_calls = objects
         if self._flags.mode == "mocked":
             # ADR-0306 r3: a payloads-off tool result the next recorded model
             # request echoes under exactly the recorded digest is servable.
-            tool_calls = recover_tool_results_from_echo(tool_calls, recorded_model_records)
+            # Digests are compared under the secret rules they were taken with.
+            self._recorded_pack = recorded_pack(load_proof(self._capsule_dir))
+            tool_calls = recover_tool_results_from_echo(
+                tool_calls, recorded_model_records, pack=self._recorded_pack
+            )
 
         env_warnings = EnvironmentResolver().check(recorded_env_lock)
         run_id = manifest.get("run_id", "unknown")
@@ -760,10 +824,12 @@ class ReplayEngine:
 
         if self._flags.dry_run:
             return self._dry_run(
-                run_id, manifest, evaluator, tool_calls, env_warnings,
+                run_id, manifest, evaluator, tool_calls, env_warnings, unreadable=unreadable,
                 recorded_model_records=recorded_model_records,
                 not_servable=not_servable,
             )
+
+        env_warnings += _unread_line_warnings(self._flags.mode, unreadable)
 
         if self._flags.mode == "forensic":
             return self._forensic(
@@ -776,7 +842,7 @@ class ReplayEngine:
         if self._flags.mode == "exact":
             return self._exact(
                 run_id, env_lock, model_calls, env_warnings, schema_drift,
-                manifest=manifest,
+                manifest=manifest, unreadable=unreadable,
             )
 
         # The two modes that run the command and write a capsule. Resolved before
@@ -805,6 +871,7 @@ class ReplayEngine:
             withheld=_withheld_refusal(
                 recorded_model_records, interceptable_tool_calls(tool_calls), coverage
             ),
+            unreadable=unreadable,
         )
 
     def _load_maskers(self, run_id: str, env_warnings: list[Any]) -> ReplayResult | None:
@@ -1092,6 +1159,7 @@ class ReplayEngine:
         *,
         recorded_model_records: list[Any] | None = None,
         not_servable: dict[str, dict[str, Any]] | None = None,
+        unreadable: dict[str, int] | None = None,
     ) -> ReplayResult:
         start = _now()
         t0 = time.monotonic()
@@ -1099,7 +1167,7 @@ class ReplayEngine:
         result_dir = self._base_dir / replay_id
         not_servable = not_servable or {}
 
-        report = evaluator.dry_run_report(tool_calls)
+        report = evaluator.dry_run_report(tool_calls, unreadable=unreadable)
         # Say what the real run would do with a capsule that records no
         # command: `mocked` refuses it (same message, same error), and
         # `intervention` emits the counterfactual streams without re-running.
@@ -1327,6 +1395,7 @@ class ReplayEngine:
         schema_drift: list[dict[str, Any]] | None = None,
         *,
         manifest: dict[str, Any] | None = None,
+        unreadable: dict[str, int] | None = None,
     ) -> ReplayResult:
         start = _now()
         t0 = time.monotonic()
@@ -1338,6 +1407,7 @@ class ReplayEngine:
             for _code, message in exact_findings(
                 env_lock, model_calls, schema_drift, manifest,
                 drift_unchecked=self._schema_drift_check is not None,
+                unreadable=unreadable,
             )
         ]
         # Requests that carry inputs to hash, counted up to the first call with no seed.
@@ -1388,6 +1458,7 @@ class ReplayEngine:
         refused_sdk: dict[str, int] | None = None,
         content_withheld: int = 0,
         withheld: ReplayContentWithheldError | None = None,
+        unreadable: dict[str, int] | None = None,
     ) -> ReplayResult:
         start = _now()
         t0 = time.monotonic()
@@ -1601,8 +1672,11 @@ class ReplayEngine:
         )
         try:
             exit_code, run_error, events, outputs = self._run_replay_subprocess(
-                plan.command, _mark_rewritten_calls(self._capsule_dir, model_calls),
-                tool_calls,
+                plan.command,
+                mark_recorded_pack(
+                    _mark_rewritten_calls(self._capsule_dir, model_calls), self._recorded_pack
+                ),
+                mark_recorded_pack(tool_calls, self._recorded_pack),
                 divergence_policy=policy,
                 tool_policy=evaluator.tool_policy_table(),
                 install_required=evaluator.has_deny_override(),
@@ -1720,6 +1794,7 @@ class ReplayEngine:
                 files_before=files_before,
                 enforce_requests=not self._flags.allow_request_changes,
                 reach=reach,
+                unreadable=unreadable,
             )
             result = ReplayResult(
                 replay_id=replay_id,
@@ -1886,6 +1961,9 @@ class ReplayEngine:
             env["NOVAFABRIC_REPLAY_EVENTS_PATH"] = str(events_path)
             env["NOVAFABRIC_REPLAY_DIVERGENCE_POLICY"] = divergence_policy
             env["NOVAFABRIC_REPLAY_MODE"] = "mocked"
+            # Pydantic AI looks for a newer release once a day: a connection no
+            # capsule recorded, which a strict replay fails on.
+            env.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
             env.pop(REQUEST_CHANGES_ENV, None)
             env.pop(LIVE_MODEL_CALLS_ENV, None)  # only this replay's flags decide
             env.pop(SENDS_BLOCKED_ENV, None)

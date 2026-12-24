@@ -386,6 +386,10 @@ def test_value_redaction_covers_every_prefixed_capsule_secret_rule() -> None:
     covered.add("url-token-userinfo")
     # A credential query parameter is named by the line and query rules (v12: ``code``).
     covered.add("url-credential")
+    # A value after a secret's name is what the line rule (v2) was written for.
+    covered.add("named-secret-value")
+    for line in ("api_key=" + "NOTREAL0token1value", "password: " + "NOTREAL0token1value"):
+        assert "NOTREAL" not in redact_line(line)
     assert redact_line("https://h/f?code=" + "short") == "https://h/f?code=short"
     for line in (
         "-----BEGIN " + "PRIVATE KEY-----\nMIIEsynthetic0NOTREAL",

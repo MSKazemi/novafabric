@@ -836,6 +836,7 @@ def test_required_controls_are_exactly_the_ones_the_controls_module_records() ->
         "test_fidelity_ollama_sdk.py",
         "test_fidelity_openai_agents.py",
         "test_fidelity_langgraph_adapter.py",
+        "test_fidelity_google_adk.py",
     )
     source = "".join((here / name).read_text() for name in modules)
     recorded = set(re.findall(r'_record\(corpus, "([^"{]+)"', source))

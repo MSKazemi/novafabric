@@ -35,6 +35,7 @@ from novafabric._capsule_fs import (
 from novafabric._capsule_incomplete import incomplete_capsule_kind
 from novafabric._lines import split_lines
 from novafabric.capture.streams import CAPSULE_STREAMS
+from novafabric.capture.workload_hooks import WIRE_CAPTURE_HOOKS_KEY
 from novafabric.compliance.capture_coverage import TOOL_PERMISSION_EVENTS_FILE
 from novafabric.evidence.intoto import (
     CapsuleManifestMissingError,
@@ -151,8 +152,9 @@ class CoverageReport(BaseModel):
     not_captured: list[str] = Field(
         default_factory=list,
         description=(
-            "What this capture mode cannot record, whatever the streams hold. Empty "
-            "means nothing is stated for the mode, not that nothing was missed"
+            "What this capture could not record, whatever the streams hold: the limits of "
+            "an import, or model and tool calls when no hook was active. Empty means "
+            "nothing is stated, not that nothing was missed"
         ),
     )
     streams: list[StreamCoverage]
@@ -165,6 +167,11 @@ _NOT_CAPTURED_BY_OTEL_IMPORT = (
     "the agent's machine and environment: env.lock describes the importing machine",
     "files the agent read or wrote",
     "network connections the agent opened",
+)
+
+#: ``metadata.wire_capture`` values under which no capture hook watched the workload
+_NO_ACTIVE_HOOKS = frozenset(
+    {"unavailable", "not-reported", "none-active", "skipped-concurrent"}
 )
 
 #: manifest fields that count the records of one stream
@@ -275,6 +282,12 @@ def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertio
     capture_level = str(recorded_capture_level(manifest) or "unknown")
     hooks_raw = capture.get("hooks") or manifest.get("hooks") or []
     active_hooks = [str(h) for h in hooks_raw] if isinstance(hooks_raw, list) else []
+    metadata = manifest.get("metadata")
+    recorded_hooks = (
+        metadata.get(WIRE_CAPTURE_HOOKS_KEY) if isinstance(metadata, dict) else None
+    )
+    if not active_hooks and isinstance(recorded_hooks, str):
+        active_hooks = [h for h in recorded_hooks.split(", ") if h]
     dropped_raw = capture.get("dropped_counts") or {}
     dropped = (
         {str(k): int(v) for k, v in dropped_raw.items()}
@@ -396,15 +409,29 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
                 for name in ("seen", "ingested", "skipped", "repeated")
             }
         )
+    not_captured = list(_NOT_CAPTURED_BY_OTEL_IMPORT) if capture_mode == "otel-import" else []
+    wire_capture = metadata.get("wire_capture")
+    if isinstance(wire_capture, str) and wire_capture in _NO_ACTIVE_HOOKS:
+        hooks = (
+            "no capture hook is known to have been active "
+            f"(metadata.wire_capture: {wire_capture})"
+        )
+        recorded = any(
+            s.observed for s in streams if s.stream in ("model-calls.jsonl", "tool-calls.jsonl")
+        )
+        not_captured.append(
+            f"model and tool calls: calls were recorded, but {hooks}, so others may be missing"
+            if recorded
+            else f"model and tool calls: {hooks}, so an empty stream does not mean "
+            "that no call was made"
+        )
     return CoverageReport(
         run_id=run_id,
         capture_mode=capture_mode,
         capture_level=assertion.capture_level,
         capture_incomplete=incomplete_capsule_kind(capsule_dir),
         import_spans=spans,
-        not_captured=(
-            list(_NOT_CAPTURED_BY_OTEL_IMPORT) if capture_mode == "otel-import" else []
-        ),
+        not_captured=not_captured,
         streams=streams,
     )
 

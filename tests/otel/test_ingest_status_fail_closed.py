@@ -60,7 +60,8 @@ def tool(span_id: str = TOOL, call_id: str | None = "c1", **extra: Any) -> dict[
 
 
 def export(*spans: dict[str, Any]) -> dict[str, Any]:
-    return {"resourceSpans": [{"scopeSpans": [{"spans": list(spans)}]}]}
+    scope = {"name": "test-agent", "version": "1"}
+    return {"resourceSpans": [{"scopeSpans": [{"scope": scope, "spans": list(spans)}]}]}
 
 
 def clean() -> list[dict[str, Any]]:
@@ -233,12 +234,8 @@ def test_two_traces_with_the_same_call_id_are_not_one_clean_run(tmp_path: Path) 
     other = [copy.deepcopy(s) for s in clean()]
     for item in other:
         item["traceId"] = "b" * 32
-    payload = {
-        "resourceSpans": [
-            {"scopeSpans": [{"spans": clean()}]},
-            {"scopeSpans": [{"spans": other}]},
-        ]
-    }
+    payload = export(*clean())
+    payload["resourceSpans"] += export(*other)["resourceSpans"]
     manifest = manifest_of(payload, tmp_path)
     assert manifest["status"] == "partial"
     assert reasons(manifest) == ["multiple_traces"]
@@ -307,3 +304,66 @@ def test_a_status_message_reaches_the_capsule_files_only_when_content_is_stored(
     assert files
     found = any(b"CANARY-STATUS-MESSAGE" in p.read_bytes() for p in files)
     assert found is stored
+
+
+def test_a_tool_that_timed_out_is_not_success(tmp_path: Path) -> None:
+    late = tool(status={"code": 2, "message": "deadline exceeded"})
+    late["attributes"]["error.type"] = "TimeoutError"
+    payload = export(agent(), chat({"id": "c1", "name": "lookup"}), late)
+    assert [r["status"] for r in ingest_otlp_json(payload).tool_calls] == ["error"]
+    assert reasons(manifest_of(payload, tmp_path)) == ["span_error"]
+
+
+# ── a source nobody names ────────────────────────────────────────────────────
+
+
+def without_source(payload: dict[str, Any]) -> dict[str, Any]:
+    """*payload* with nothing left that says who sent it."""
+    bare = copy.deepcopy(payload)
+    for block in bare["resourceSpans"]:
+        for holder in (block, *block["scopeSpans"]):
+            holder.pop("resource", None)
+            holder.pop("scope", None)
+    return bare
+
+
+def test_an_export_that_names_no_source_says_so_and_is_not_success(tmp_path: Path) -> None:
+    manifest = manifest_of(without_source(export(*clean())), tmp_path)
+    assert manifest["status"] == "partial"
+    assert reasons(manifest) == ["source_missing"]
+    assert json.loads(manifest["metadata"]["otlp.producers"]) == []
+    assert manifest["metadata"]["otlp.producer_support"] == "unidentified"
+
+
+@pytest.mark.parametrize(
+    "resource",
+    [
+        None,
+        "text",
+        {"attributes": "text"},
+        {"attributes": [{"key": "service.name", "value": {"stringValue": " "}}]},
+        {"attributes": [{"key": "service.name", "value": {"intValue": "7"}}]},
+        {"attributes": [{"key": "host.name", "value": {"stringValue": "h"}}]},
+    ],
+)
+def test_a_resource_that_names_no_service_is_no_source(resource: Any, tmp_path: Path) -> None:
+    payload = without_source(export(*clean()))
+    payload["resourceSpans"][0]["resource"] = resource
+    assert reasons(manifest_of(payload, tmp_path)) == ["source_missing"]
+
+
+def test_a_service_name_or_a_scope_name_is_a_source(tmp_path: Path) -> None:
+    service = {"key": "service.name", "value": {"stringValue": "my-agent"}}
+    by_service = without_source(export(*clean()))
+    by_service["resourceSpans"][0]["resource"] = {"attributes": [service]}
+    assert manifest_of(by_service, tmp_path / "a")["status"] == "success"
+
+    by_scope = without_source(export(*clean()))
+    by_scope["resourceSpans"][0]["scopeSpans"][0]["scope"] = {"name": "opentelemetry"}
+    assert manifest_of(by_scope, tmp_path / "b")["status"] == "success"
+
+
+def test_one_span_without_a_source_is_enough(tmp_path: Path) -> None:
+    payload = export(agent(), chat({"id": "c1", "name": "lookup"}))
+    payload["resourceSpans"] += without_source(export(tool()))["resourceSpans"]
+    assert reasons(manifest_of(payload, tmp_path)) == ["source_missing"]

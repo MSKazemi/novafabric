@@ -14,10 +14,12 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import quote
 
 import pytest
 
-from novafabric.capture._url_params import NESTED_CREDENTIAL_PARAMS
+from novafabric.capture._url_params import RECORDED_CREDENTIAL_PARAMS
+from novafabric.capture.secrets import redact_secrets_in_text
 from novafabric.serve.log_redaction import (
     REDACTED,
     UVICORN_LOGGERS,
@@ -89,9 +91,56 @@ def test_a_nested_name_goes_by_its_innermost_part(name: str) -> None:
     assert SECRET not in redact_token_query(f"/x?next=%2Fy%3Fuser%5Bpassword%5D%3D{SECRET}")
 
 
-@pytest.mark.parametrize("name", NESTED_CREDENTIAL_PARAMS)
+@pytest.mark.parametrize("name", RECORDED_CREDENTIAL_PARAMS)
 def test_every_name_a_capsule_masks_is_redacted(name: str) -> None:
     assert redact_token_query(f"/x?a=1&{name}={SECRET}&b=2") == f"/x?a=1&{name}={REDACTED}&b=2"
+
+
+@pytest.mark.parametrize("name", [
+    "auth", "AUTH", "auth[]", "auth%5B0%5D", "au%74h", "key", "key[]", "key%5B%5D", "k%65y",
+    "code", "code[0]", "c%6Fde",
+])
+@pytest.mark.parametrize("before", ["/x?", "/x?a=1&", "/x?a=1;", "/x#", "/x?a=1&amp;"])
+def test_a_spelling_a_capsule_masks_is_redacted(before: str, name: str) -> None:
+    line = f"{before}{name}={SECRET}&b=2"
+    assert SECRET not in redact_secrets_in_text(line)  # the capsule's rule
+    assert redact_token_query(line) == f"{before}{name}={REDACTED}&b=2"
+    assert SECRET not in redact_token_query(f"/x?next=%2Fy%3F{name}%3D{SECRET}")
+
+
+@pytest.mark.parametrize("name", ["key", "auth", "code", "key[]", "token"])
+@pytest.mark.parametrize("before", ["/cb?", "/cb?a=1&", "/cb?a=1;", "/cb#", "/cb#a=1&"])
+@pytest.mark.parametrize("rounds", [1, 2, 3])
+def test_a_parameter_of_an_encoded_url_is_redacted(before: str, name: str, rounds: int) -> None:
+    url = f"https://app.example{before}{name}={SECRET}&b=2"
+    for _ in range(rounds):
+        url = quote(url, safe="")
+    assert redact_token_query(f"/x?next={url}&c=3") == f"/x?next={REDACTED}&c=3"
+    assert redact_token_query(f"GET {url} 200") == f"GET {REDACTED} 200"
+
+
+@pytest.mark.parametrize("name", ["key", "auth", "code"])
+@pytest.mark.parametrize("before", ["/x?a=1&", "/x#"])
+def test_an_encoded_equals_sign_does_not_hide_a_parameter(before: str, name: str) -> None:
+    assert redact_token_query(f"{before}{name}%3D{SECRET}&b=2") == f"{before}{REDACTED}&b=2"
+
+
+@pytest.mark.parametrize("url", [
+    "/cb?a=1&key=short&code=ERR_TIMEOUT#key=tv5",
+    f"/cb?a=1&filter[key]={SECRET}&author={SECRET}",
+])
+def test_what_is_kept_in_a_url_is_kept_in_an_encoded_one(url: str) -> None:
+    for text in (url, f"/x?next={quote(url, safe='')}&c=3", "/x?q=key%3Dtenant-settings"):
+        assert redact_token_query(text) == text
+
+
+@pytest.mark.parametrize("text", [
+    "/x?key=short&code=en-US&code=ERR_TIMEOUT",
+    f"/x?filter[auth]={SECRET}&filter%5Bkey%5D={SECRET}&author={SECRET}&auth_type={SECRET}",
+    "cache miss key=tenant-settings auth=basic-realm code=missing-capsule-manifest",
+])
+def test_what_a_capsule_keeps_is_kept(text: str) -> None:
+    assert redact_secrets_in_text(text) == redact_token_query(text) == text
 
 
 @pytest.mark.parametrize(

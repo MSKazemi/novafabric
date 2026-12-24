@@ -55,6 +55,8 @@ _SLICE4 = "tests/replay/test_slice4_matching_and_echo_contract.py"
 _ECHO = "tests/replay/test_echo_and_nested_coverage_e2e.py"
 _ADK = "tests/replay/test_adk_tool_replay_e2e.py"
 _OAI = "tests/replay/test_openai_agents_tool_replay_e2e.py"
+_PYDANTIC = "tests/replay/test_pydantic_ai_tool_replay_e2e.py"
+_PYDANTIC_PROBE = "tests/replay/test_pydantic_ai_tool_seam_probe.py"
 _HF = "tests/capture/test_hf_inference_capture.py"
 _HF_E2E = "tests/replay/test_hf_inference_replay_e2e.py"
 _SMOL = "tests/adapters/test_smolagents.py"
@@ -86,6 +88,7 @@ _AIOHTTP = "tests/replay/test_aiohttp_wire.py"
 _WIRE_CLIENT = "tests/replay/test_wire_custom_transport_e2e.py"
 _CLIENT_UNIT = "tests/replay/test_client_transport_serving.py"
 _FAITHFUL = "tests/replay/test_faithful_requires_evidence.py"
+_MCP_SDKS = "tests/replay/test_mcp_sdk_versions_e2e.py"
 #: Installed SDKs against a loopback provider with synthetic payloads, never a vendor.
 _PROVIDER = "tests/replay/test_provider_conformance.py"
 
@@ -756,8 +759,9 @@ ROWS: tuple[SurfaceRow, ...] = (
         replay_note=(
             "one-to-one; an unmatched call is refused (`--permissive` runs it live only "
             "with `--allow-unknown-mutation`: MCP calls count as `unknown`); "
-            "a `tools/call` sent with the SDK's `send_request` instead is never served "
-            "and is handled as an unmatched call (experimental); a message "
+            "a `tools/call` sent with the SDK's `send_request` or `request` instead is never "
+            "served and is handled as an unmatched call (experimental); capture and replay "
+            "tested with `mcp` 1.30.0, 2.0.1 and 2.4.1, other versions untested; a message "
             "written to the transport directly, or an MCP client that is not the Python "
             "SDK's session, is not intercepted; "
             "`replay.yaml` `tool_overrides` enforced in-process (experimental, ADR-0306); "
@@ -774,12 +778,14 @@ ROWS: tuple[SurfaceRow, ...] = (
             f"{_CONTRACT}::test_s8_missing_tool_record_fails_closed_even_if_the_workload_swallows_it",
             f"{_CONTRACT}::test_s13_permissive_refuses_an_unmatched_mcp_call_without_the_ladder_flag",
             f"{_FAITHFUL}::test_an_mcp_call_sent_with_send_request_is_never_faithful",
+            f"{_MCP_SDKS}::test_a_call_below_call_tool_is_refused_and_never_runs",
+            f"{_MCP_SDKS}::test_a_recorded_json_rpc_error_is_the_sdk_error_again",
             f"{_OVERRIDES}::test_dry_run_report_equals_replayed_behaviour",
             f"{_SLICE4}::test_an_mcp_call_whose_argument_the_scanner_redacted_is_served",
             f"{_SLICE4}::test_an_unsealed_capsule_matches_exactly_as_before_redact_then_hash",
         ),
-        # `BaseSession.send_request` is patched too, but only to refuse: it serves
-        # nothing, so it is not listed as a served surface.
+        # `send_request` and `request` are patched too, but only to refuse: they serve
+        # nothing, so they are not listed as served surfaces.
         patches=(("mcp.client.session", "ClientSession", "call_tool"),),
     ),
     SurfaceRow(
@@ -1087,6 +1093,57 @@ ROWS: tuple[SurfaceRow, ...] = (
         servers=("langchain_core.tools.BaseTool",),
     ),
     SurfaceRow(
+        surface=(
+            "Pydantic AI function tool, through the NovaFabric tool capability "
+            "(`novafabric.adapters.pydantic_ai.make_tool_capability`, ADR-0306 slice 3)"
+        ),
+        capture=(
+            "one `transport: python` record per tool call (`pydantic_ai.tool` marker, the "
+            "model's tool call id and the validated arguments); arguments and result kept "
+            "only at the `forensic`/`air_gapped` capture level, digests otherwise"
+        ),
+        replay="served",
+        replay_note=(
+            "through the library's public `WrapperToolset` around each leaf toolset, before "
+            "the tool body runs and after approval checks and `before_tool_execute` hooks; "
+            "one-to-one by the model's tool call id (same name and arguments) or by name and "
+            "canonical arguments; JSON-native results up to 1 MiB; a tool that raised "
+            "(`ModelRetry` too) and a tool of a toolset other than `FunctionToolset` or the "
+            "agent's own is recorded and refused; an unmatched or unservable call is refused "
+            "(`--permissive` runs it live only if a ladder flag permits the class the "
+            "capability declares); effects other than the returned value are not reproduced; "
+            "durable execution is not covered; checked with `pydantic-ai-slim` 2.84.0 only, "
+            "on `nova capture python …` capsules"
+        ),
+        streaming="served in `run_stream` (tools themselves are not streamed)",
+        asynchronous="served (`async def` tools)",
+        status="experimental",
+        evidence=(
+            f"{_PYDANTIC}::test_sync_and_async_tool_calls_are_served_and_their_bodies_never_run",
+            f"{_PYDANTIC}::test_a_call_with_no_recorded_answer_is_refused_before_the_body_runs",
+            f"{_PYDANTIC}::test_the_call_id_pairs_identical_calls",
+            f"{_PYDANTIC}::test_two_toolsets_with_one_tool_name_do_not_answer_each_other",
+            f"{_PYDANTIC}::test_permissive_runs_an_unmatched_tool_only_with_the_ladder",
+            f"{_PYDANTIC}::test_a_call_that_cannot_be_served_is_recorded_and_refused",
+            f"{_PYDANTIC}::test_record_tool_functions_keep_their_own_surface",
+            f"{_PYDANTIC_PROBE}::test_only_the_leaf_seam_keeps_a_toolset_approval_check",
+        ),
+        servers=("pydantic_ai.toolsets.FunctionToolset",),
+    ),
+    SurfaceRow(
+        surface="Pydantic AI tool of an agent **without** the tool capability",
+        capture="no tool record; the model calls around it are recorded",
+        replay="not intercepted",
+        replay_note=(
+            "runs **live**, except that `MCPToolset` calls reach "
+            "`mcp.ClientSession.call_tool`, the MCP surface"
+        ),
+        streaming="—",
+        asynchronous="—",
+        status="not controlled",
+        evidence=(f"{_PYDANTIC_PROBE}::test_mcp_tools_reach_the_mcp_client_session",),
+    ),
+    SurfaceRow(
         surface="MCP session set-up (server start, `initialize`, `list_tools`)",
         capture="not recorded as tool calls",
         replay="not intercepted",
@@ -1138,7 +1195,7 @@ ROWS: tuple[SurfaceRow, ...] = (
         surface=(
             "HTTP, shell, filesystem, framework-native tools "
             "(other than Google ADK tools through the tool plugin, OpenAI Agents "
-            "function tools, and LangChain tools)"
+            "function tools, LangChain tools, and Pydantic AI tools)"
         ),
         capture="network/file events, not tool records",
         replay="not intercepted",

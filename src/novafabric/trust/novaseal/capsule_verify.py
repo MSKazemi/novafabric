@@ -805,8 +805,8 @@ def read_capsule_tsr(tsr_path: Path) -> bytes | None:
         )
     except FileNotFoundError:
         return None
-    except CapsuleEntryError:
-        return b""  # a linked or special token is never followed: it fails as empty
+    except (CapsuleEntryError, OSError):
+        return b""  # linked, special or unreadable: present, so it fails as empty
 
 
 def _anchor_by_fingerprint(anchors: list[Any], fingerprint: str | None) -> Any:
@@ -1009,8 +1009,9 @@ def verify_capsule(
         )
     except FileNotFoundError:
         pass
-    except CapsuleEntryError as exc:
-        read_errors.append(f"manifest.dsse not read: {exc}")
+    except (CapsuleEntryError, OSError):
+        # verify_seal_dir reads it again and says why; here it only has to fail.
+        read_errors.append("the seal cannot be read")
 
     merkle_log, previous_logs = _open_logs(profile)
     try:
@@ -1073,6 +1074,12 @@ def verify_capsule(
         result.timestamp_ok, tsa_check.ok if tsa_check is not None else None
     )
 
+    special_entries: tuple[str, ...] = ()
+    try:
+        special_entries = capsule_special_entries(capsule_dir)
+    except OSError as exc:  # e.g. a directory that can be listed and not entered
+        read_errors.append(f"links and special files not looked for: {exc.strerror}")
+
     return CapsuleVerification(
         capsule_dir=capsule_dir,
         result=result,
@@ -1083,7 +1090,7 @@ def verify_capsule(
         tsa_check=tsa_check,
         errors=read_errors,
         capture_tampered=signed_capture_tampered(dsse_bytes),
-        special_entries=capsule_special_entries(capsule_dir),
+        special_entries=special_entries,
         capture_incomplete=_capture_incomplete(capsule_dir, dsse_bytes),
     )
 
@@ -1135,6 +1142,7 @@ SEAL_REASONS: frozenset[str] = frozenset(
         "signing_intent_mismatch",  # the unsigned intent label was edited after signing
         "signer_chain_invalid",  # the signer does not chain to the pinned CA bundle
         "timestamp_untrusted",  # pinned TSA anchors: no token, or one they do not vouch for
+        "seal_config_unusable",  # the host's NovaSeal configuration cannot be used: not checked
         "verification_error",  # verification raised; not valid by default
         "seal_failed",  # fails for a reason not listed above
         "unbound_files",  # verifies, but a must_cover file is not named by the seal

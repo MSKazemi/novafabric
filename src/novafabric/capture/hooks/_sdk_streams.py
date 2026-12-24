@@ -68,6 +68,7 @@ from novafabric.capture.hooks._stream_fragments import (
     messages_event_kind,
     responses_event_kind,
 )
+from novafabric.capture.hooks._tool_call_refs import tool_delta_position
 
 _log = logging.getLogger(__name__)
 
@@ -207,19 +208,21 @@ class OpenAIChatStreamAccumulator:
             if isinstance(_get(delta, "refusal"), str):
                 state["refusal"].append(_get(delta, "refusal"))
             for call in _get(delta, "tool_calls") or []:
+                function = _get(call, "function")
+                position = tool_delta_position(
+                    state["tool_calls"], _get(call, "index"), _get(call, "id"),
+                    _get(function, "name"),
+                )
                 slot = state["tool_calls"].setdefault(
-                    int(_get(call, "index") or 0), {"id": "", "name": "", "arguments": []}
+                    position, {"id": "", "name": "", "arguments": []}
                 )
                 if _get(call, "id"):
                     slot["id"] = _get(call, "id")
-                function = _get(call, "function")
                 if _get(function, "name") and not slot["name"]:
                     slot["name"] = _get(function, "name")
                 if isinstance(_get(function, "arguments"), str):
                     slot["arguments"].append(_get(function, "arguments"))
-                    strings.append(
-                        (index, int(_get(call, "index") or 0), _get(function, "arguments"))
-                    )
+                    strings.append((index, position, _get(function, "arguments")))
             if _get(choice, "finish_reason"):
                 state["finish_reason"] = _get(choice, "finish_reason")
         self._fragments.add(strings)

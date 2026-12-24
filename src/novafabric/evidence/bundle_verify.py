@@ -81,6 +81,7 @@ from novafabric.evidence.bundle import (
     PREDICATE_REDACTION,
     PREDICATE_RUN,
     _canonical_manifest_hash,
+    _media_type_for,
     manifest_core,
     members_digest,
     seal_notes_of,
@@ -128,6 +129,8 @@ class BundleSignatureReport:
     #: The capsule copies a verified run statement signs: ``run-capsule/``, or
     #: ``run-capsule/<run_id>/`` for each member of a capsule set.
     capsule_copies: list[str] = field(default_factory=list)
+    #: Envelope path -> fingerprint of the key its signature verified under.
+    signers: dict[str, str] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -459,6 +462,7 @@ def verify_bundle_signatures(
             report.bad_signatures.append(f"{path} ({type(exc).__name__}: {exc})")
             continue
         report.attestations_checked += 1
+        report.signers[path] = fingerprint
         if fingerprint not in report.signer_fingerprints:
             report.signer_fingerprints.append(fingerprint)
         trusted = trusted_fps is None or fingerprint in trusted_fps
@@ -1030,6 +1034,7 @@ def _members_check(
     report: BundleSignatureReport,
     digest_of: Callable[[str], str | None],
     names: set[str],
+    size_of: Callable[[str], int],
 ) -> tuple[list[str], bool, list[str]]:
     """``(problems, members_signed, unsigned_members)`` for the members statement.
 
@@ -1073,7 +1078,102 @@ def _members_check(
             "manifest.json fields differ from what the members statement signs "
             "(manifest_core_sha256)"
         )
+    problems += _own_entry_problems(manifest, report.signers, members, digest_of, size_of)
     return problems, not problems, []
+
+
+#: What a ``signatures[]`` entry says about its signer, so entries of one key agree on it.
+#: Not ``signed_at``: a clock set back between two signatures makes honest times disagree.
+_SIGNER_FACTS = ("signer_identity", "signature_algorithm")
+#: ``signed_at`` as every builder writes it: free text there would read as a signed remark.
+_SIGNED_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+
+
+def _own_entry_problems(
+    manifest: dict[str, Any],
+    signers: dict[str, str],
+    members: dict[str, str],
+    digest_of: Callable[[str], str | None],
+    size_of: Callable[[str], int],
+) -> list[str]:
+    """What is wrong in the manifest entries the members statement has about itself.
+
+    It cannot sign them (:func:`manifest_core` drops them), so anybody can edit them.
+    Everything in them but ``signed_at`` follows from signed or recomputed facts, and
+    every release since the statement exists writes the same fields, so any other field or
+    value was put there later. It is not repeated: nothing vouches for it. A builder that
+    adds a field here must have it accepted here first.
+    """
+    expected: dict[str, list[dict[str, Any]]] = {
+        "artifacts": [
+            {
+                "path": name,
+                "size_bytes": size_of(name),
+                "media_type": _media_type_for(name),
+                "sha256": digest_of(name),
+            }
+            for name in sorted(MEMBERS_STATEMENT_FILES)
+        ],
+        "attestations": [{
+            "path": MEMBERS_ENVELOPE,
+            "predicate_type": PREDICATE_BUNDLE_MEMBERS,
+            "subject_count": 1,
+            "subject_hashes": [members_digest(members)],
+            "envelope_format": "DSSE",
+            "sha256": digest_of(MEMBERS_ENVELOPE),
+            "signature_refs": [MEMBERS_SIGNATURE],
+        }],
+    }
+
+    def as_text(items: list[dict[str, Any]]) -> list[str]:
+        # As JSON text: Python holds ``true``, ``1`` and ``1.0`` for equal.
+        return sorted(json.dumps(item, sort_keys=True) for item in items)
+
+    problems = [
+        f"the unsigned {key}[] entries of the members statement in manifest.json are not "
+        "what its files give"
+        for key, want in expected.items()
+        if as_text([
+            e
+            for e in _as_list(manifest.get(key))
+            if isinstance(e, dict)
+            and isinstance(e.get("path"), str)
+            and e["path"] in MEMBERS_STATEMENT_FILES
+        ]) != as_text(want)
+    ]
+    return problems + _own_signature_entry_problems(manifest, signers)
+
+
+def _own_signature_entry_problems(manifest: dict[str, Any], signers: dict[str, str]) -> list[str]:
+    """The same for its ``signatures[]`` entry, compared with the signed ones of its key."""
+    entries = [
+        e
+        for e in _as_list(manifest.get("signatures"))
+        if isinstance(e, dict) and isinstance(e.get("envelope_path"), str)
+    ]
+    own = [e for e in entries if e["envelope_path"] in MEMBERS_STATEMENT_FILES]
+    if len(own) != 1:
+        return [f"manifest.json has {len(own)} signature entries for the members statement, not 1"]
+    key = signers.get(MEMBERS_ENVELOPE)
+    signed = [
+        e
+        for e in entries
+        if e is not own[0] and key is not None and signers.get(e["envelope_path"]) == key
+    ]
+    unsigned = f"the unsigned manifest entry of {MEMBERS_ENVELOPE}"
+    problems = [
+        f"{unsigned} states another {fact} than the signed entries of the same key"
+        for fact in _SIGNER_FACTS
+        if signed and all(own[0].get(fact) != e.get(fact) for e in signed)
+    ]
+    # The two member paths are held to fixed values by :func:`_members_statement_problem`.
+    known = {"envelope_path", "signature_path", "certificate_path", "signed_at", *_SIGNER_FACTS}
+    if own[0].keys() != known:
+        problems.append(f"{unsigned} does not have exactly the fields a builder writes")
+    signed_at = own[0].get("signed_at")
+    if not isinstance(signed_at, str) or not _SIGNED_AT.fullmatch(signed_at):
+        problems.append(f"{unsigned} has a signed_at that is not a UTC time")
+    return problems
 
 
 def _selection_check(
@@ -1471,7 +1571,7 @@ def verify_bundle_archive(
     )
     has_token = "manifest.dsse.tsr" in names and zf.getinfo("manifest.dsse.tsr").file_size > 0
     member_problems, members_signed, unsigned_members = _members_check(
-        manifest, signatures, digest_of, names
+        manifest, signatures, digest_of, names, lambda name: zf.getinfo(name).file_size
     )
     member_problems = member_problems + carried_claim_problems(
         signatures.carried, names=names, digest_of=digest_of

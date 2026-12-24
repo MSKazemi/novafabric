@@ -420,10 +420,14 @@ def serve_cmd(
     resolved_capsule_dir = requested.resolve()
     if not resolved_capsule_dir.exists():
         # Not fatal — user might want to browse the registry alone.
-        console.print(
-            f"[yellow]warning:[/yellow] capsule directory does not exist: "
-            f"{safe(resolved_capsule_dir)} — `/api/runs` will return an empty list."
-        )
+        if capsule_dir is None and not os.environ.get("NOVAFABRIC_CAPSULE_DIR"):
+            # Nobody named a directory: this is a home without a first capture.
+            console.print("No runs yet: `nova capture <command>` records the first one.")
+        else:
+            console.print(
+                f"[yellow]warning:[/yellow] capsule directory does not exist: "
+                f"{safe(resolved_capsule_dir)} — `/api/runs` will return an empty list."
+            )
 
     # ADR-0229 D2: refuse multi-tenant mode while any read-path store cannot
     # answer a tenant-scoped question. Checked here, before the token is minted
@@ -499,6 +503,7 @@ def serve_cmd(
             console.print(f"[yellow]warning:[/yellow] TV-5 router failed to mount: {safe(_e)}")
 
     # Build the app WITHOUT the static mount (mounted last, below).
+    from novafabric.kg.worker_memory import KGWorkerMemoryConfigError  # noqa: PLC0415
     from novafabric.serve.capsule_watcher import WatcherConfigError  # noqa: PLC0415
 
     try:
@@ -526,7 +531,7 @@ def serve_cmd(
             allowed_hosts=allowed_hosts,
             browser_sessions=sessions,
         )
-    except WatcherConfigError as exc:
+    except (WatcherConfigError, KGWorkerMemoryConfigError) as exc:
         # A typo in NOVA_WATCHER_BACKEND/_INTERVAL used to become `auto`
         # silently (audit L27); refuse before binding the port instead.
         console.print(f"[red]error:[/red] {safe(exc)}")

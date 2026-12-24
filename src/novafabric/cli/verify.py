@@ -17,7 +17,12 @@ from rich.console import Console
 
 from novafabric import _paths as _nf_paths
 from novafabric._oneline import PATH_LIMIT, one_line, visible
-from novafabric.cli._capsule_ref import CapsuleRefError, capsule_path_field, resolve_capsule_ref
+from novafabric.cli._capsule_ref import (
+    CapsuleRefError,
+    UnfinishedCapsuleRefError,
+    capsule_path_field,
+    resolve_capsule_ref,
+)
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
@@ -452,6 +457,8 @@ def verify_cmd(
         if not os.path.lexists(target):
             try:
                 found = resolve_capsule_ref(capsule_dir)
+            except UnfinishedCapsuleRefError as exc:
+                found = exc.path  # reported below, as the same run named by its path is
             except CapsuleRefError as exc:
                 detail = str(exc)
         if found is None:
@@ -483,6 +490,7 @@ def verify_cmd(
                 _emit_json(
                     {
                         **_which_capsule(target),
+                        **_no_seal_digest(target),
                         "valid": False,
                         "sealed": False,
                         "identity_trust": "none",
@@ -506,6 +514,7 @@ def verify_cmd(
             _emit_json(
                 {
                     **_which_capsule(target),
+                    **_no_seal_digest(target),
                     "valid": False,
                     "sealed": False,
                     "identity_trust": "none",
@@ -698,6 +707,7 @@ def _report_removed_seal(capsule_dir: Path, *, json_out: bool) -> None:
         _emit_json(
             {
                 **_which_capsule(capsule_dir),
+                **_no_seal_digest(capsule_dir),
                 "valid": False,
                 "sealed": False,
                 "tampered": True,
@@ -730,6 +740,7 @@ def _report_unsealed(capsule_dir: Path, *, json_out: bool) -> None:
             _emit_json(
                 {
                     **_which_capsule(capsule_dir),
+                    **_no_seal_digest(capsule_dir),
                     "valid": False,
                     "sealed": False,
                     "identity_trust": "none",
@@ -748,6 +759,7 @@ def _report_unsealed(capsule_dir: Path, *, json_out: bool) -> None:
             _emit_json(
                 {
                     **_which_capsule(capsule_dir),
+                    **_no_seal_digest(capsule_dir),
                     "valid": False,
                     "sealed": False,
                     "unsealed": True,
@@ -775,6 +787,7 @@ def _report_unsealed(capsule_dir: Path, *, json_out: bool) -> None:
         _emit_json(
             {
                 **_which_capsule(capsule_dir),
+                **_no_seal_digest(capsule_dir),
                 "valid": False,
                 "sealed": False,
                 "unsealed": True,
@@ -810,6 +823,17 @@ def _report_unsealed(capsule_dir: Path, *, json_out: bool) -> None:
 def _which_capsule(capsule_dir: Path) -> dict[str, str]:
     """The directory a JSON report is about: its name and its path."""
     return {"capsule": capsule_dir.name, **capsule_path_field(capsule_dir)}
+
+
+def _no_seal_digest(capsule_dir: Path) -> dict[str, Any]:
+    """The ``sealed_manifest_digest`` fields of a JSON report about a capsule with no ``.seal``."""
+    from novafabric.trust.novaseal.manifest_digest import (  # noqa: PLC0415
+        no_seal_digest_fields,
+        removed_seal_detail,
+    )
+
+    removed = removed_seal_detail(capsule_dir) is not None
+    return no_seal_digest_fields(capsule_dir, removed=removed)
 
 
 def _emit_json(payload: dict[str, Any]) -> None:
@@ -1052,6 +1076,10 @@ def _verify_capsule_dir(
     if strict:
         _print_strict(claims, attached=bool(attached))
     if json_out:
+        from novafabric.trust.novaseal.manifest_digest import (  # noqa: PLC0415
+            report_digest_fields,
+        )
+
         ledger_field = (
             {} if ledger_pem is None else {"verified_post_seal_attachments": list(attached)}
         )
@@ -1062,6 +1090,9 @@ def _verify_capsule_dir(
                 **incomplete_field,
                 **_which_capsule(capsule_dir),
                 "sealed": True,
+                # Additive: the manifest this report is about, from the read whose
+                # signature was checked (the MCP evidence server's fields).
+                **report_digest_fields(report),
                 "valid": overall_ok,
                 "completeness": "not_checked",
                 "strict": strict,

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Collection
 from datetime import datetime, timezone
@@ -126,6 +127,82 @@ def remove_run_lineage(conn: sqlite3.Connection, run_id: str) -> None:
     )
 
 
+class LineageRunHeldError(RuntimeError):
+    """Another capsule's edges are indexed under this run id. Nothing was written."""
+
+
+def _payload_run_id(payload: str) -> str:
+    """The run id an edge's own record names; empty when it names none."""
+    record = json.loads(payload)
+    return str(record.get("capsule_run_id") or "") if isinstance(record, dict) else ""
+
+
+def _forget_folder_rows(
+    conn: sqlite3.Connection, edge_ids: set[str], run_id: str, folder: str
+) -> set[str]:
+    """Delete the rows an earlier import of this capsule stored under a folder name.
+
+    Until 0.123.0 the importer keyed a capsule by its folder, not by its ``run_id``.
+    A row is this capsule's when its edge names *run_id* and is one of its edges or is
+    stored under *folder*; an edge that names no run counts under *folder* only. A row
+    that names another run is never touched. Returns the keys that were used.
+    """
+    stale: dict[str, str] = {}
+    for edge_id in edge_ids:
+        for key, payload in conn.execute(
+            "SELECT capsule_run_id, payload FROM lineage_edges WHERE edge_id = ?", (edge_id,)
+        ):
+            named = _payload_run_id(payload)
+            if key != run_id and (named == run_id or (not named and key == folder)):
+                stale[edge_id] = key
+    if folder != run_id:
+        for edge_id, payload in conn.execute(
+            "SELECT edge_id, payload FROM lineage_edges WHERE capsule_run_id = ?", (folder,)
+        ).fetchall():
+            if _payload_run_id(payload) == run_id:
+                stale[edge_id] = folder
+    conn.executemany("DELETE FROM lineage_edges WHERE edge_id = ?", [(e,) for e in stale])
+    return set(stale.values())
+
+
+#: A run id as ``nova capture`` makes it (a ULID).
+_ULID = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
+
+
+def _forget_folder_nodes(
+    conn: sqlite3.Connection, keys: set[str], folder: str, run_id: str
+) -> None:
+    """Delete the unused nodes a folder name put in the graph; give *run_id* the others.
+
+    *keys* had edges of this capsule, so their run node is the folder's. For *folder*
+    without edges there is no such proof: a name that can be a real run is kept.
+    """
+    has_index = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'runs_cache'").fetchone()
+    for key in (keys | {folder}) - {run_id}:
+        if key not in keys and _ULID.fullmatch(key):
+            continue
+        if has_index and conn.execute(
+            "SELECT 1 FROM runs_cache WHERE run_id = ?", (key,)
+        ).fetchone():
+            continue
+        if conn.execute(
+            "SELECT 1 FROM lineage_edges WHERE capsule_run_id = ?", (key,)
+        ).fetchone():
+            continue  # another capsule is indexed under this name
+        conn.execute(
+            "DELETE FROM lineage_nodes WHERE first_seen_capsule_run_id = :key "
+            "AND NOT EXISTS (SELECT 1 FROM lineage_edges WHERE source_id = node_id) "
+            "AND NOT EXISTS (SELECT 1 FROM lineage_edges WHERE target_id = node_id)",
+            {"key": key},
+        )
+        # The nodes still in use came from this capsule: a purge finds them by its run id.
+        conn.execute(
+            "UPDATE lineage_nodes SET first_seen_capsule_run_id = ? "
+            "WHERE first_seen_capsule_run_id = ?",
+            (run_id, key),
+        )
+
+
 class LineageGraphTooLargeError(RuntimeError):
     """Raised when a whole-graph read would exceed its explicit bound (ADR-0212).
 
@@ -179,8 +256,43 @@ class LineageStore:
         nodes: list[LineageNode],
         edges: list[LineageEdge],
         capsule_run_id: str,
-    ) -> None:
+        *,
+        folder: str | None = None,
+    ) -> int:
+        """Replace the edges indexed under *capsule_run_id*, in one transaction.
+
+        Returns how many edges the run had before that are not in *edges*: 0 without
+        *folder*, for a capture that has just ended.
+
+        *folder* is the capsule's directory name, given when the run id was read from its
+        manifest. What an earlier import stored under a folder name is then replaced too.
+
+        Raises:
+            LineageRunHeldError: *folder* is not the run id, and the run holds an edge
+                that this capsule does not have. It is a trimmed copy or another capsule
+                that names the run; what is indexed is kept.
+        """
+        dropped = 0
         with self._conn:
+            stale: set[str] = set()
+            if folder is not None:
+                # Read and write under one lock, so that no import lands in between.
+                self._conn.execute("BEGIN IMMEDIATE")
+                edge_ids = {edge.edge_id for edge in edges}
+                held = {
+                    row[0]
+                    for row in self._conn.execute(
+                        "SELECT edge_id FROM lineage_edges WHERE capsule_run_id = ?",
+                        (capsule_run_id,),
+                    )
+                }
+                dropped = len(held - edge_ids)
+                if folder != capsule_run_id and dropped:
+                    raise LineageRunHeldError(
+                        f"run {capsule_run_id} is already indexed from another capsule or a "
+                        f"fuller copy: {dropped} of its {len(held)} edge(s) are not in this one"
+                    )
+                stale = _forget_folder_rows(self._conn, edge_ids, capsule_run_id, folder)
             self._conn.execute(
                 "DELETE FROM lineage_edges WHERE capsule_run_id = ?",
                 (capsule_run_id,),
@@ -221,6 +333,33 @@ class LineageStore:
                         json.dumps(edge.as_dict()),
                     ),
                 )
+            if folder is not None:
+                _forget_folder_nodes(self._conn, stale, folder, capsule_run_id)
+        return dropped
+
+    def deleted_assets(self, refs: Collection[str]) -> list[str]:
+        """Those of the asset node *refs* that were registered here and are not any more.
+
+        Known from the registry's append-only status history, so an asset deleted before
+        that history existed is not recognised.
+        """
+        tables = {
+            row[0] for row in self._conn.execute("SELECT name FROM sqlite_master").fetchall()
+        }
+        if not {"assets", "asset_status_history"} <= tables:
+            return []
+        deleted = []
+        for ref in dict.fromkeys(refs):
+            name, _, version = ref.removeprefix("local:").rpartition("@")
+            if not ref.startswith("local:") or not name:
+                continue
+            if self._conn.execute(
+                "SELECT 1 FROM asset_status_history WHERE asset_name = ? AND version = ? "
+                "AND NOT EXISTS (SELECT 1 FROM assets WHERE name = ? AND version = ?)",
+                (name, version, name, version),
+            ).fetchone():
+                deleted.append(ref)
+        return deleted
 
     def _resolve_node_id(
         self,

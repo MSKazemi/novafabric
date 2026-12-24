@@ -196,10 +196,15 @@ The run is named after the capsule run id and gets these tags, and nothing else 
 |---|---|---|
 | `novafabric.capsule.run_id`, `novafabric.sync.record_id` | Capsule run id | Always |
 | `novafabric.capsule.digest` | Capsule digest | Always |
-| `novafabric.capsule.global_run_id`, `novafabric.capsule.parent_run_id` | Ids shared by the capsules of a distributed job | Recorded in the capsule |
-| `novafabric.capsule.rank` | Worker rank | Recorded in the capsule |
+| `novafabric.capsule.global_run_id`, `novafabric.capsule.parent_run_id` | Ids shared by the capsules of a distributed job | Recorded in the capsule. `nova capture` does not record them, see below |
+| `novafabric.capsule.rank` | Worker rank | Recorded in the capsule. `nova capture` does not record it, see below |
 | `novafabric.slurm.job_id`, `.array_job_id`, `.array_task_id` | SLURM numbers | Recorded in the capsule |
 | `novafabric.slurm.restart_count` | How often SLURM had restarted the job. Attempts of a requeued job share the job id and differ here | Recorded in the capsule. A first attempt has no such tag |
+
+**Ranks.** Only the prototype [distributed writer](../architecture/run-capsule.md#parent-and-child-capsules-prototype)
+records a rank, a `global_run_id` and a distributed job's `parent_run_id`. `nova capture` does not,
+even with `NOVAFABRIC_RANK` and the other variables set: its capsules, one for each rank, share the
+SLURM job id, and neither they nor their MLflow runs say which rank they are.
 
 No prompts, responses, environment, command line, file paths, host names, partition or cluster
 names, metrics or timings are sent. A value that does not look like an identifier is left out. The
@@ -562,7 +567,61 @@ Also set `OTEL_EXPORTER_OTLP_TRACES_HEADERS` to `Authorization=Bearer%20<nova-se
   assumed replayable. What is kept of message content is described in the
   [user guide](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental).
 
+### Which trace a capsule came from
+
+**Status: experimental.** Each model and tool call that MLflow sent keeps the id of its MLflow trace, in
+`extensions["io.novafabric.mlflow"]` of `model-calls.jsonl` and `tool-calls.jsonl`:
+
+```json
+{"trace_id": "tr-0af7651916cd43dd8448eb211c80319c"}
+```
+
+`mlflow.get_trace(trace_id)` opens it, if MLflow holds the trace as well: see
+`MLFLOW_TRACE_ENABLE_OTLP_DUAL_EXPORT` above. This lists the capsules of every trace. It skips a line
+that a stopped writer cut off, and says how many it skipped: such a call may belong to any trace.
+
+```python
+import json
+from collections import defaultdict
+from pathlib import Path
+
+capsules = defaultdict(set)
+skipped = 0
+for manifest in Path("CAPSULE_DIRECTORY").glob("*/capsule.yaml"):
+    for calls in manifest.parent.glob("*-calls.jsonl"):
+        for line in calls.read_bytes().splitlines():
+            try:
+                call = json.loads(line)
+            except ValueError:
+                skipped += 1
+                continue
+            kept = (call.get("extensions") or {}).get("io.novafabric.mlflow")
+            if kept:
+                capsules[kept["trace_id"]].add(manifest.parent.name)
+for trace_id, names in capsules.items():
+    print(trace_id, sorted(names))
+if skipped:
+    print("skipped", skipped, "unreadable lines")
+```
+
+**More than one capsule for a trace** means that it was imported twice, or in parts. The very same request
+[sent again](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental) makes no second capsule.
+MLflow's exporter can group the spans differently, or use another token, and then it does. Do not add up
+the calls or tokens of such capsules before you have compared them: NovaFabric neither joins them nor
+warns about them.
+
+- The id is what the sender stated, not proof that the trace exists or is unchanged in MLflow. MLflow's
+  `tr-` id is made from the trace id of the export, and MLflow 3.19.0 leaves it out of an export with GenAI
+  attributes, so NovaFabric makes it the same way. A trace kept in a Databricks Unity Catalog table has
+  another form of id, which this does not give.
+- An `experiment_id` is kept beside it if a span of the trace states one. MLflow 3.19.0 takes it out of an
+  export with GenAI attributes, so expect only the trace id; that id is enough to open the trace.
+- Capsules imported by earlier versions do not have the id, and it cannot be added to them.
+
 ## Finding the run or the capsule
+
+For a capsule that was imported from a trace, see
+[which trace a capsule came from](#which-trace-a-capsule-came-from).
 
 **Status: experimental** for run IDs, manual otherwise. [`lookup_run`](#checking-that-a-run-id-exists)
 says whether a run ID exists. NovaFabric has no command or function that finds the run of a capsule,

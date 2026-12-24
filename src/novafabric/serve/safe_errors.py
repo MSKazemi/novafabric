@@ -63,6 +63,8 @@ def _refuse_broken_seal(exc: BaseException, *, where: str) -> None:
         problem = "has a damaged capsule.yaml, so it cannot be told whether it was sealed"
     elif exc.reason == "seal_removed":
         problem = "had its .seal removed and no record explains it"
+    elif exc.reason == "seal_config_unusable":
+        problem = "could not be checked: the NovaSeal configuration here cannot be used"
     else:
         problem = "carries a .seal that does not verify"
 

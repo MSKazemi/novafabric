@@ -74,6 +74,7 @@ from novafabric.replay._event_log_integrity import (
 from novafabric.replay._hub_lookup import MAX_LISTED_SIDE_REQUESTS
 from novafabric.replay._launched_program import LaunchedProgram
 from novafabric.replay._model_errors import is_recorded_model_error
+from novafabric.replay._recorded_pack import cannot_be_repeated, pack_of
 from novafabric.replay._undeclared_tools import (
     ANSWERED_EVENT,
     ASKED_EVENT,
@@ -147,13 +148,18 @@ TOOL_SURFACE_OPENAI_AGENTS = "agents.FunctionTool"
 #: LangChain / LangGraph tools, through ``langchain_tools.wrap_tools``' generated
 #: subclass of each tool (ADR-0306 slice 3, experimental; not a LangChain API).
 TOOL_SURFACE_LANGCHAIN = "langchain_core.tools.BaseTool"
+#: Pydantic AI function tools, through the ``WrapperToolset`` that
+#: ``pydantic_ai.make_tool_capability`` puts around each leaf toolset (ADR-0306
+#: slice 3, experimental).
+TOOL_SURFACE_PYDANTIC_AI = "pydantic_ai.toolsets.FunctionToolset"
 TOOL_SURFACES: tuple[str, ...] = (
     TOOL_SURFACE_MCP, TOOL_SURFACE_PYTHON, TOOL_SURFACE_ADK, TOOL_SURFACE_OPENAI_AGENTS,
-    TOOL_SURFACE_LANGCHAIN,
+    TOOL_SURFACE_LANGCHAIN, TOOL_SURFACE_PYDANTIC_AI,
 )
 #: Surfaces recorded with the ``record.tool`` codec (JSON results, digests).
 CODEC_TOOL_SURFACES: tuple[str, ...] = (
     TOOL_SURFACE_PYTHON, TOOL_SURFACE_ADK, TOOL_SURFACE_OPENAI_AGENTS, TOOL_SURFACE_LANGCHAIN,
+    TOOL_SURFACE_PYDANTIC_AI,
 )
 
 #: ``transport: "python"`` surface marker -> intercepted surface. Both use the
@@ -163,6 +169,7 @@ _PYTHON_TRANSPORT_SURFACES: dict[str, str] = {
     _tool_codec.TOOL_SURFACE_ADK_TOOL: TOOL_SURFACE_ADK,
     _tool_codec.TOOL_SURFACE_OPENAI_AGENTS_TOOL: TOOL_SURFACE_OPENAI_AGENTS,
     _tool_codec.TOOL_SURFACE_LANGCHAIN_TOOL: TOOL_SURFACE_LANGCHAIN,
+    _tool_codec.TOOL_SURFACE_PYDANTIC_AI_TOOL: TOOL_SURFACE_PYDANTIC_AI,
 }
 
 DivergencePolicy = Literal["fail", "warn"]
@@ -393,6 +400,9 @@ def tool_surface(record: dict[str, Any]) -> str | None:
     * ``TOOL_SURFACE_LANGCHAIN``: a LangChain ``BaseTool`` call recorded through
       ``langchain_tools.wrap_tools`` -- ``transport: "python"`` and the
       ``"langchain.tool"`` marker (ADR-0306 slice 3).
+    * ``TOOL_SURFACE_PYDANTIC_AI``: a Pydantic AI function-tool call recorded
+      through ``make_tool_capability`` -- ``transport: "python"`` and the
+      ``"pydantic_ai.tool"`` marker (ADR-0306 slice 3).
 
     A record is matchable only on the surface it was recorded on.
     """
@@ -446,11 +456,10 @@ def not_servable_reason(record: dict[str, Any]) -> str | None:
     ext = record.get("extensions")
     ext = ext if isinstance(ext, dict) else {}
     if ext.get(_tool_codec.RESULT_CODEC_EXT) == _tool_codec.CODEC_JSON:
-        if not is_unserved_failure(record) and not isinstance(
-            record.get("result"), dict
-        ):
-            return "the record holds no result value"
-        return None
+        if is_unserved_failure(record) or _tool_codec.decode_result(record)[0]:
+            return None
+        # Serving it would hand the workload a ``None`` nobody recorded.
+        return "the record holds no result value"
     reason = ext.get(_tool_codec.NOT_SERVABLE_REASON_EXT)
     stripped = False
     if is_observed_tool_record(record):
@@ -584,6 +593,7 @@ def nested_boundary_ids(boundary_id: str, tool_calls: list[dict[str, Any]]) -> s
 #: ``on_served``). A guard test pins this set against the dispatcher wiring.
 COVERING_TOOL_SURFACES: frozenset[str] = frozenset({
     TOOL_SURFACE_PYTHON, TOOL_SURFACE_ADK, TOOL_SURFACE_OPENAI_AGENTS, TOOL_SURFACE_LANGCHAIN,
+    TOOL_SURFACE_PYDANTIC_AI,
 })
 
 
@@ -855,7 +865,9 @@ def record_arguments_digest(record: dict[str, Any]) -> str:
     stored = _stored_arguments_digest(record)
     if stored is not None:
         return stored
-    return _tool_codec.redacted_arguments_digest(_record_arguments(record))
+    return _tool_codec.redacted_arguments_digest(
+        _record_arguments(record), pack=pack_of(record)
+    )
 
 
 def record_raw_arguments_digest(record: dict[str, Any]) -> str | None:
@@ -965,6 +977,8 @@ class ToolCallMatcher:
 
     def __init__(self, records: list[dict[str, Any]]) -> None:
         self._records = list(records)
+        #: The rules every digest here is taken with: those of the capsule.
+        self._pack = next((p for r in self._records if (p := pack_of(r)) is not None), None)
         self._hashes = [record_arguments_digest(r) for r in self._records]
         self._raw_hashes = [record_raw_arguments_digest(r) for r in self._records]
         self._consumed = [False] * len(self._records)
@@ -1007,10 +1021,23 @@ class ToolCallMatcher:
         self, tool_call_id: str | None, tool_name: str, arguments: Any
     ) -> ToolMatch:
         return self.match_digest(
-            tool_call_id, tool_name,
-            _tool_codec.redacted_arguments_digest(arguments),
+            tool_call_id, tool_name, self.digest(arguments),
             raw_digest=normalized_arg_hash(arguments),
         )
+
+    def digest(self, arguments: Any) -> str:
+        """The digest of live *arguments* to match on: with the rules of the capsule. Never
+        written; a report carries the digest under the current rules."""
+        return _tool_codec.redacted_arguments_digest(arguments, pack=self._pack)
+
+    def _unmatched_reason(self, tool_name: str, holds_secret: bool) -> str:
+        why = cannot_be_repeated(self._pack)
+        if why is not None and holds_secret and any(
+            r.get("tool_name") == tool_name and _stored_arguments_digest(r) is not None
+            for r in self._records
+        ):
+            return f"these arguments could not be compared with the recorded ones: {why}"
+        return "the tool was recorded, but not with these arguments"
 
     def cover(self, boundary_ids: set[str]) -> list[dict[str, Any]]:
         """Consume, without serving, every unconsumed record written inside one of
@@ -1031,12 +1058,13 @@ class ToolCallMatcher:
 
     def match_digest(
         self, tool_call_id: str | None, tool_name: str, digest: str,
-        *, raw_digest: str | None = None,
+        *, raw_digest: str | None = None, holds_secret: bool | None = None,
     ) -> ToolMatch:
         """As :meth:`match`, for a caller that already hashed its arguments.
 
-        *digest* is the redact-then-hash digest (tier 2b); *raw_digest*, when
-        given, is tried first (tier 2a).
+        *digest* is the redact-then-hash digest (tier 2b, :meth:`digest`);
+        *raw_digest*, when given, is tried first (tier 2a). *holds_secret* says for a
+        caller without a *raw_digest* whether a rule masked anything in the arguments.
         """
         with self._lock:
             if tool_call_id:
@@ -1066,7 +1094,9 @@ class ToolCallMatcher:
             if signatures and digest in signatures:
                 reason = "every recorded call with these arguments was already consumed"
             elif signatures:
-                reason = "the tool was recorded, but not with these arguments"
+                if holds_secret is None:
+                    holds_secret = raw_digest is not None and raw_digest != digest
+                reason = self._unmatched_reason(tool_name, holds_secret)
             else:
                 reason = "no recorded call to this tool"
             return ToolMatch(record=None, reason=reason)

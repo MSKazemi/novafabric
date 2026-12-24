@@ -417,7 +417,7 @@ def test_without_metrics_query_token_use_is_logged_once(
 ) -> None:
     import novafabric.server.observability as obs
 
-    monkeypatch.setattr(obs, "maybe_http_metrics", lambda _name: None)
+    monkeypatch.setattr(obs, "maybe_http_metrics", lambda *_a, **_k: None)
     monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("NOVAFABRIC_EVIDENCE_DIR", str(tmp_path / "evidence"))
     monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
@@ -446,7 +446,7 @@ def test_the_first_query_token_use_is_logged_on_a_freshly_booted_host(
     )
     fake_time.monotonic = lambda: 5.0
     monkeypatch.setattr(serve_app, "time", fake_time)
-    monkeypatch.setattr(obs, "maybe_http_metrics", lambda _name: None)
+    monkeypatch.setattr(obs, "maybe_http_metrics", lambda *_a, **_k: None)
     monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("NOVAFABRIC_EVIDENCE_DIR", str(tmp_path / "evidence"))
     monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
@@ -599,7 +599,7 @@ def test_support_bundle_and_audit_redaction_drop_ticket_values() -> None:
         redact_value,
     )
 
-    assert REDACTION_RULESET_VERSION == "v16"
+    assert REDACTION_RULESET_VERSION == "v19"
     secret = dt.DownloadTicketStore().mint("b1", "s")
     line = f"GET http://127.0.0.1:4321/api/evidence/b1/download?ticket={secret}&x=1"
     assert redact_line(line) == (

@@ -50,7 +50,7 @@ def rail_span(attrs: dict[str, Any], **extra: Any) -> dict[str, Any]:
 
 
 def export(*spans: dict[str, Any]) -> dict[str, Any]:
-    return {"resourceSpans": [{"scopeSpans": [{"spans": list(spans)}]}]}
+    return {"resourceSpans": [{"scopeSpans": [{"scope": {"name": "test"}, "spans": list(spans)}]}]}
 
 
 def capsule_of(payload: dict[str, Any], tmp_path: Path) -> tuple[Path, dict[str, Any]]:

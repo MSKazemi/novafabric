@@ -262,4 +262,44 @@ test.describe('first-run onboarding (#265)', () => {
     }, SECRET);
     expect(holders).toEqual([]);
   });
+
+  // The same two routes without a server: from the connect form, before anyone is signed in.
+  for (const { width, height } of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    test(`at ${width}px: the connect form opens the sample mode and the capture commands with the keyboard`, async ({ page }) => {
+      const SECRET = 'e2e-connect-secret-91b2c4';
+      const apiCalls: string[] = [];
+      page.on('request', (r) => { if (new URL(r.url()).pathname.startsWith('/api/')) apiCalls.push(r.url()); });
+      await page.setViewportSize({ width, height });
+      await page.goto('/dashboard');
+      await page.getByLabel('Session token').fill(SECRET);
+      const before = apiCalls.length;
+
+      const explore = page.getByRole('button', { name: 'Explore sample data', exact: true });
+      await tabUntil(page, explore, 'Explore sample data');
+      await page.keyboard.press('Enter');
+      await expect(sampleMode(page).getByRole('heading', { level: 2, name: 'Sample mode: synthetic data, not your runs', exact: true }))
+        .toBeFocused();
+      await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
+      await expect(sampleMode(page)).not.toContainText(EVIDENCE_CLAIM);
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Enter');
+      await expect(explore).toBeFocused();
+
+      const capture = page.getByRole('button', { name: 'Capture a run', exact: true });
+      await tabUntil(page, capture, 'Capture a run');
+      await page.keyboard.press('Enter');
+      const guide = page.getByTestId('connect-guide');
+      await expect(guide).toBeVisible();
+      await tabUntil(page, guide.getByRole('button', { name: 'Copy nova capture -- python agent.py', exact: true }), 'Copy capture');
+      await tabUntil(page, guide.getByRole('button', { name: 'Copy nova serve --new-link --scope read', exact: true }), 'Copy read-only link');
+
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth))
+        .toBeLessThanOrEqual(1);
+      const serious = await seriousViolations(page, 'main');
+      expect(serious, JSON.stringify(serious, null, 2)).toEqual([]);
+      expect(await page.locator('body').innerText()).not.toContain(SECRET);
+      expect(page.url()).not.toContain(SECRET);
+      expect(apiCalls.slice(before)).toEqual([]);
+    });
+  }
 });

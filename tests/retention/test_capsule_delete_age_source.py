@@ -170,6 +170,42 @@ def test_a_retention_refusal_explains_the_age_and_prefixes_once(home: Path) -> N
     assert cap.is_dir()
 
 
+@pytest.mark.parametrize(
+    ("typed", "age", "source"), [([], 0, "default"), (["--age-days", "5000"], 5000, "user")]
+)
+def test_a_retention_refusal_is_audited(
+    home: Path, typed: list[str], age: int, source: str
+) -> None:
+    """Like a refusal by a hold: who asks to delete too early is on record."""
+    _capsule(home, (datetime.now(timezone.utc) - timedelta(days=10, hours=1)).isoformat())
+    policy = home / "home" / "registries" / "default" / "retention-policy.yaml"
+    policy.parent.mkdir(parents=True)
+    policy.write_text("registry: default\nretention_days: 3650\n")
+    res = runner.invoke(app, ["capsule", "delete", RUN, "--registry", "other", *typed])
+    assert res.exit_code == 1, res.output
+    [entry] = [json.loads(line) for line in (home / "audit.jsonl").read_text().splitlines()]
+    assert (entry["event_type"], entry["resource_id"]) == ("run.index_delete_refused", RUN)
+    assert entry["details"] == {
+        "code": "retention_window_active",
+        "registry": "other",
+        "via": "nova capsule delete",
+        "age_days": age,
+        "age_source": source,
+        "computed_age_days": 10,
+    }
+
+
+def test_a_policy_that_cannot_be_read_is_still_audited_once(home: Path) -> None:
+    _capsule(home, None)
+    policy = home / "home" / "registries" / "default" / "retention-policy.yaml"
+    policy.parent.mkdir(parents=True)
+    policy.write_text("{broken\n")
+    res = runner.invoke(app, ["capsule", "delete", RUN, "--registry", "default"])
+    assert res.exit_code == 1, res.output
+    [entry] = [json.loads(line) for line in (home / "audit.jsonl").read_text().splitlines()]
+    assert entry["details"]["code"] == "retention_policy_unavailable"
+
+
 def test_age_days_help_names_the_audit_fields() -> None:
     res = runner.invoke(app, ["capsule", "delete", "--help"])
     assert res.exit_code == 0

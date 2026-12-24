@@ -146,7 +146,9 @@ def read_upgrade_precheck(capsule_dir: Path) -> UpgradePrecheckReport:
         manifest = read_capsule_manifest(capsule_dir, operation=_OPERATION)
     except CapsuleUnredactedError:
         return _unusable("the capsule holds unredacted streams")
-    except CapsuleSealInvalidError:
+    except CapsuleSealInvalidError as exc:
+        if exc.reason == "seal_config_unusable":
+            return _unusable("the capsule seal could not be checked")
         return _unusable("the capsule seal is not valid")
     except (OSError, ValueError, CapsuleEntryError, yaml.YAMLError) as exc:
         logger.warning("upgrade_precheck_capsule_unreadable", extra={"error": type(exc).__name__})

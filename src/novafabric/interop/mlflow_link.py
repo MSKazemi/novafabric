@@ -142,12 +142,19 @@ def _capsule_identity(
     from novafabric.trust.novaseal.capsule_verify import seal_status_of  # noqa: PLC0415
 
     try:
+        # Before the manifest, which a broken seal can make unreadable: this names the cause.
+        verdict = seal_verdict(capsule_dir)
+        seal = seal_status_of(verdict)
+        if verdict.reason == "seal_config_unusable":
+            raise MlflowLinkError(
+                "the capsule seal could not be checked, the NovaSeal configuration failed: "
+                f"{verdict.detail}; not linking it"
+            )
+        if seal == "invalid":
+            raise MlflowLinkError("the capsule seal does not verify; not linking it")
         manifest = read_capsule_manifest(capsule_dir, operation="mlflow-link")
         if manifest is None:
             raise MlflowLinkError(f"{capsule_dir} is not a capsule: no manifest")
-        seal = seal_status_of(seal_verdict(capsule_dir))
-        if seal == "invalid":
-            raise MlflowLinkError("the capsule seal does not verify; not linking it")
         digest = capsule_root(capsule_dir, exclude=lambda p: p.name in _ANNOTATION_FILES)
     except (OSError, CapsuleEntryError, CapsuleManifestError) as exc:
         raise MlflowLinkError(f"cannot read capsule {capsule_dir}: {exc}") from exc

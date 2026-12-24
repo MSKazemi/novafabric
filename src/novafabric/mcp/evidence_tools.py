@@ -670,18 +670,10 @@ def _lineage_page(
 
 
 def _removed_seal(directory: Path) -> str | None:
-    """Why this capsule, with no ``.seal``, is tampered with; None when it is not.
+    """Why this capsule, with no ``.seal``, is tampered with; None when it is not."""
+    from novafabric.trust.novaseal.manifest_digest import removed_seal_detail  # noqa: PLC0415
 
-    The export guard's verdict, so the tools and the exports agree: a seal that was
-    renamed away with no record naming it, or one the host's NovaSeal log holds for
-    this run, was removed, not "never made". The log is only read.
-    """
-    if os.path.lexists(directory / ".seal"):
-        return None
-    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
-
-    verdict = seal_verdict(directory)
-    return verdict.detail if verdict.reason == "seal_removed" else None
+    return removed_seal_detail(directory)
 
 
 def _unsigned_seal(directory: Path) -> bool:
@@ -730,23 +722,18 @@ def _digest_fields(
 ) -> dict[str, Any]:
     """The seal's digest of the signed manifest, or why there is none.
 
-    *payload_sha256* must come from the read whose signature verified. The algorithm
-    prefix is needed: the redaction rules read a bare 64-character hex string as a key.
+    *payload_sha256* must come from the read whose signature verified.
     """
-    digest: str | None = None
-    if payload_sha256:
-        digest, status = f"sha256:{payload_sha256}", "signed"
-    elif os.path.lexists(directory / ".seal"):
-        status = "seal_invalid"
-    elif removed:
-        status = "seal_removed"
-    else:
-        from novafabric.trust.novaseal.removed_seal import (  # noqa: PLC0415
-            removed_seal_log_not_read,
-        )
+    from novafabric.trust.novaseal.manifest_digest import (  # noqa: PLC0415
+        digest_fields,
+        no_seal_digest_fields,
+    )
 
-        status = "removal_not_checked" if removed_seal_log_not_read(directory) else "not_sealed"
-    return {"sealed_manifest_digest": digest, "sealed_manifest_digest_status": status}
+    if payload_sha256:
+        return digest_fields("signed", payload_sha256)
+    if os.path.lexists(directory / ".seal"):
+        return digest_fields("seal_invalid")
+    return no_seal_digest_fields(directory, removed=removed)
 
 
 def _capture_flags(manifest: dict[str, Any]) -> dict[str, bool]:
@@ -891,6 +878,7 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], 
         PolicyEvaluator,
         ReplayPolicyMalformedError,
     )
+    from novafabric.replay._recorded_pack import recorded_pack_of_text  # noqa: PLC0415
     from novafabric.replay._replayability import (  # noqa: PLC0415
         entry_files_unread,
         require_reexecution_plan,
@@ -935,7 +923,8 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], 
         modes["exact"]["notes"].append("schema_drift_not_checked")
     with entry_files_unread():
         for code, _message in exact_findings(
-            env_lock if isinstance(env_lock, dict) else {}, model_calls, None, manifest
+            env_lock if isinstance(env_lock, dict) else {}, model_calls, None, manifest,
+            unreadable=skipped,
         ):
             if not any(b["code"] == code for b in modes["exact"]["blockers"]):
                 block("exact", code)
@@ -965,7 +954,13 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], 
     if _withheld_refusal(recorded, tool_calls) is not None:
         block("intervention", "content_withheld")
 
-    served = recover_tool_results_from_echo(tool_calls, recorded)
+    try:
+        proof = _replay_file(directory, "redaction-proof.json")
+    except _ReplayInput:  # as in the engine: a proof that cannot be used states no version
+        proof = None
+    served = recover_tool_results_from_echo(
+        tool_calls, recorded, pack=recorded_pack_of_text(proof)
+    )
     try:
         evaluator = PolicyEvaluator(policy, ReplayFlags(mode="mocked"))
     except ReplayPolicyMalformedError:
@@ -1247,7 +1242,7 @@ class EvidenceScope:
                     {
                         "root": index,
                         "capsule": name,
-                        "sealed": is_capsule_regular_file(directory, ".seal/manifest.dsse"),
+                        "sealed": os.path.lexists(directory / ".seal"),
                     }
                 )
             if next_cursor is not None:
@@ -1320,7 +1315,10 @@ class EvidenceScope:
         verifies: an edited payload is not what was signed.
         """
         try:
-            manifest = read_capsule_manifest(directory, operation=_OPERATION)
+            # Every tool that reads through here returns _tampered_flag.
+            manifest = read_capsule_manifest(
+                directory, operation=_OPERATION, flags_unusable_seal=True
+            )
             if manifest is not None and manifest.sealed:
                 manifest = EvidenceScope._signed_manifest(directory)
         except CapsuleManifestError as exc:
@@ -1650,9 +1648,9 @@ class EvidenceScope:
                     "errors": [".seal is a link or not a directory; it is not followed"],
                 }
             )
-        from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
-            SEAL_CHANGED_ERROR,
-            verify_capsule,
+        from novafabric.trust.novaseal.capsule_verify import verify_capsule  # noqa: PLC0415
+        from novafabric.trust.novaseal.manifest_digest import (  # noqa: PLC0415
+            report_digest_fields,
         )
 
         report = verify_capsule(directory, None)
@@ -1660,13 +1658,6 @@ class EvidenceScope:
         errors = list(report.all_errors())
         errors.extend(line for line in incomplete if line not in errors)
         flags["capture_tampered"] = report.capture_tampered is not None
-        # Taken from the report, not read again: the payload whose signature was checked.
-        digest = _digest_fields(directory, result.signed_payload_sha256)
-        if SEAL_CHANGED_ERROR in report.errors:
-            digest = {
-                "sealed_manifest_digest": None,
-                "sealed_manifest_digest_status": "changed_during_check",
-            }
         uncovered = (
             _name_list(list(report.binding.unlisted)) if report.binding.digests_present else None
         )
@@ -1677,7 +1668,7 @@ class EvidenceScope:
                 **_tampered_flag(directory),
                 "not_covered_by_seal": uncovered,
                 "sealed": True,
-                **digest,
+                **report_digest_fields(report),
                 "valid": bool(report.valid) and not incomplete,
                 "signature_ok": bool(result.signature_ok),
                 "capsule_binding_ok": bool(report.binding.ok),

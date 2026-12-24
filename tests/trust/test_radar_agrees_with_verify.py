@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from _sealed_capsule import UNUSABLE_SEALS, unusable_seal
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -31,6 +32,7 @@ from novafabric.capture.finalize import evidence_digests
 from novafabric.cli.main import app
 from novafabric.trust.capsule_flags import flags_from_capsule
 from novafabric.trust.novaseal import KeyConfig, NovaSeal
+from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict
 from novafabric.trust.radar import AxisState, RadarVerdict, build_trust_radar
 
 runner = CliRunner()
@@ -294,3 +296,63 @@ def test_a_linked_envelope_fails(capsules: tuple[Path, Path, Path], tmp_path: Pa
     assert code == 1 and body["valid"] is False
     assert any("manifest.dsse not read" in e for e in body["errors"]), body["errors"]
     assert build_trust_radar(flags_from_capsule(a)).verdict is RadarVerdict.critical
+
+
+@pytest.mark.parametrize("where", ["sealing-host", "elsewhere"])
+@pytest.mark.parametrize("kind", list(UNUSABLE_SEALS))
+def test_a_seal_that_cannot_be_read_is_a_failed_seal(
+    capsules: tuple[Path, Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    where: str,
+) -> None:
+    """Never an error without a verdict, and never "unsealed": also where no log can
+    tell that the capsule was sealed."""
+    a, _, _ = capsules
+    if where == "elsewhere":
+        monkeypatch.delenv("NOVAFABRIC_SEAL_CONFIG")
+        monkeypatch.setenv("NOVAFABRIC_HOME", str(a.parent.parent / "empty-home"))
+    with unusable_seal(a, kind):
+        as_json = runner.invoke(app, ["verify", str(a), "--json"])
+        as_text = runner.invoke(app, ["verify", str(a)])
+        flags = flags_from_capsule(a)
+        verdict = capsule_seal_verdict(a)
+    assert as_json.exit_code == 1, as_json.output
+    body = json.loads(as_json.stdout)
+    assert (body["valid"], body["sealed"]) == (False, True)
+    assert any(UNUSABLE_SEALS[kind] in error for error in body["errors"]), body["errors"]
+    if kind != "log-entry-no-access":  # its signed manifest was read, and is named
+        assert body["sealed_manifest_digest_status"] == "seal_invalid"
+    assert as_text.exit_code == 1, as_text.output
+    assert "INVALID" in as_text.output or "FAIL" in as_text.output
+    assert UNUSABLE_SEALS[kind] in " ".join(as_text.output.split())
+    assert flags["valid"] is False
+    assert build_trust_radar(flags).verdict is RadarVerdict.critical
+    assert verdict.coverage == "invalid"
+    assert verdict.reason != "verification_error"
+
+
+@pytest.mark.parametrize("kind", ["file", "no-access", "envelope-no-access"])
+def test_serve_verify_says_why_a_seal_cannot_be_read(
+    capsules: tuple[Path, Path, Path], tmp_path: Path, kind: str
+) -> None:
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from novafabric.serve.app import create_app
+
+    a, _, _ = capsules
+    token = "test-token-1234567890abcdef"
+    api = create_app(
+        token=token, capsule_dir=a.parent, db_path=tmp_path / "registry.db", static_dir=None
+    )
+    with unusable_seal(a, kind), TestClient(api, raise_server_exceptions=False) as client:
+        answer = client.post(
+            f"/api/runs/{a.name}/verify",
+            headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {token}"},
+        )
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    assert (body["valid"], body["sealed"]) == (False, True)
+    assert body["sealed_manifest_digest_status"] == "seal_invalid"
+    assert any(UNUSABLE_SEALS[kind] in error for error in body["errors"]), body["errors"]

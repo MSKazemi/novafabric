@@ -81,10 +81,10 @@ def capture_flags(capsule_dir: Path) -> CaptureFlags:
 
 
 def capsule_trust_flags(capsule_dir: Path) -> TrustFlags:
-    """The flags of *capsule_dir*, its seal judged as every export judges it."""
-    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+    """The flags of *capsule_dir*, its seal judged as every list and page judges it."""
+    from novafabric.compliance.export._seal_guard import seal_verdict_for_reading  # noqa: PLC0415
 
-    verdict = seal_verdict(capsule_dir)
+    verdict = seal_verdict_for_reading(capsule_dir)
     check: SealCheck = (
         "invalid"
         if verdict.coverage == "invalid"

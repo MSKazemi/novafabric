@@ -19,11 +19,12 @@ import os
 import sqlite3
 import time
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 import pytest
 from fastapi.testclient import TestClient
 
+from bench.gate_log import GATE_PROPERTY
 from bench.slo import slo_value
 
 pytestmark = pytest.mark.skipif(
@@ -141,27 +142,44 @@ def _p95(client: TestClient, url: str, rounds: int = ROUNDS) -> float:
     return samples[min(len(samples) - 1, int(0.95 * len(samples)))]
 
 
-def _assert_gate(name: str, p95: float) -> None:
-    limit = THRESHOLDS[name]
-    assert p95 < limit, (
-        f"{name}: p95 {p95 * 1000:.1f} ms exceeds {limit * 1000:.0f} ms "
-        f"at {N_RUNS} rows — ADR-0199 gate; see docs/ops/dashboard-scale.md"
-    )
+Gate = Callable[[str, float], None]
 
 
-def test_runs_first_page(client: TestClient) -> None:
-    _assert_gate("runs_page", _p95(client, "/api/runs?limit=100"))
+def gate_checker(record_property: Callable[[str, object], None]) -> Gate:
+    """Record the measured p95 with its limit, then assert the limit.
+
+    Recorded first, so ``tests/bench/conftest.py`` prints a failing value too.
+    """
+
+    def check(name: str, p95: float) -> None:
+        limit = THRESHOLDS[name]
+        record_property(GATE_PROPERTY, (name, p95 * 1000, limit * 1000))
+        assert p95 < limit, (
+            f"{name}: p95 {p95 * 1000:.1f} ms exceeds {limit * 1000:.0f} ms "
+            f"at {N_RUNS} rows — ADR-0199 gate; see docs/ops/dashboard-scale.md"
+        )
+
+    return check
 
 
-def test_runs_search_page(client: TestClient) -> None:
-    _assert_gate(
+@pytest.fixture
+def assert_gate(record_property: Callable[[str, object], None]) -> Gate:
+    return gate_checker(record_property)
+
+
+def test_runs_first_page(client: TestClient, assert_gate: Gate) -> None:
+    assert_gate("runs_page", _p95(client, "/api/runs?limit=100"))
+
+
+def test_runs_search_page(client: TestClient, assert_gate: Gate) -> None:
+    assert_gate(
         "runs_search_page",
         _p95(client, "/api/runs/search?limit=100"),
     )
 
 
-def test_analytics_summary_window(client: TestClient) -> None:
-    _assert_gate(
+def test_analytics_summary_window(client: TestClient, assert_gate: Gate) -> None:
+    assert_gate(
         "analytics_summary",
         _p95(
             client,
@@ -170,25 +188,25 @@ def test_analytics_summary_window(client: TestClient) -> None:
     )
 
 
-def test_report_throughput(client: TestClient) -> None:
-    _assert_gate("report_throughput", _p95(client, "/api/reports/throughput"))
+def test_report_throughput(client: TestClient, assert_gate: Gate) -> None:
+    assert_gate("report_throughput", _p95(client, "/api/reports/throughput"))
 
 
-def test_report_executive_summary(client: TestClient) -> None:
-    _assert_gate(
+def test_report_executive_summary(client: TestClient, assert_gate: Gate) -> None:
+    assert_gate(
         "report_executive_summary",
         _p95(client, "/api/reports/executive-summary"),
     )
 
 
-def test_report_run_history_first_page(client: TestClient) -> None:
-    _assert_gate(
+def test_report_run_history_first_page(client: TestClient, assert_gate: Gate) -> None:
+    assert_gate(
         "report_run_history_page",
         _p95(client, "/api/reports/run-history?limit=1000"),
     )
 
 
-def test_report_run_history_deep_keyset(client: TestClient) -> None:
+def test_report_run_history_deep_keyset(client: TestClient, assert_gate: Gate) -> None:
     # Walk ~50 pages in, then measure the deep page — keyset stays O(page).
     cursor = None
     for _ in range(50):
@@ -201,7 +219,7 @@ def test_report_run_history_deep_keyset(client: TestClient) -> None:
         if cursor is None:
             break
     assert cursor is not None, "expected a deep cursor at 100K rows"
-    _assert_gate(
+    assert_gate(
         "report_run_history_deep_keyset",
         _p95(
             client,
@@ -211,5 +229,5 @@ def test_report_run_history_deep_keyset(client: TestClient) -> None:
     )
 
 
-def test_audit_tail_bounded(client: TestClient) -> None:
-    _assert_gate("audit_tail", _p95(client, "/api/audit?limit=200"))
+def test_audit_tail_bounded(client: TestClient, assert_gate: Gate) -> None:
+    assert_gate("audit_tail", _p95(client, "/api/audit?limit=200"))

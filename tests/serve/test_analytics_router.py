@@ -8,14 +8,20 @@ pre-aggregation — the dashboard charts consume buckets, never raw rows.
 
 from __future__ import annotations
 
+import random
+import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+from novafabric.registry import runs_cache
+from novafabric.registry import store as registry_store
 from novafabric.registry.runs_cache import ensure_runs_cache, upsert_run
 from novafabric.registry.store import get_connection, init_schema
 from novafabric.serve.app import create_app
+from novafabric.serve.routers import analytics
 
 TOKEN = "testtoken"
 H = {"host": "127.0.0.1:4321"}
@@ -253,3 +259,87 @@ def test_a_run_updated_in_place_is_recounted(
     }
     _upsert(tmp_path / "registry.db", **{**row, **change})
     assert _get(client)["totals"][total] == expected
+
+
+def _seed_scattered(db: Path) -> list[tuple[str, str, float | None, int, int]]:
+    """Runs whose row order has nothing to do with their dates (an imported store)."""
+    rng = random.Random(7)
+    rows = [
+        (
+            f"2026-07-{1 + rng.randrange(20):02d}T{rng.randrange(24):02d}:00:00Z",
+            rng.choice(["success", "error"]),
+            None if i % 11 == 0 else float(rng.randrange(1, 5000)),
+            rng.randrange(6),
+            rng.randrange(4),
+        )
+        for i in range(3000)
+    ]
+    conn = get_connection(db)
+    init_schema(conn)
+    ensure_runs_cache(conn)
+    conn.executemany(
+        "INSERT INTO runs_cache (run_id, created_at, status, duration_ms, "
+        "model_call_count, tool_call_count) VALUES (?,?,?,?,?,?)",
+        [(f"r{i:05d}", *row) for i, row in enumerate(rows)],
+    )
+    conn.commit()
+    conn.close()
+    return rows
+
+
+@pytest.mark.parametrize("cache_kib", [8, runs_cache.PAGE_CACHE_KIB])
+def test_the_page_cache_size_changes_no_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cache_kib: int
+) -> None:
+    monkeypatch.setattr(runs_cache, "PAGE_CACHE_KIB", cache_kib)
+    (tmp_path / "capsules").mkdir()
+    db = tmp_path / "registry.db"
+    rows = [r for r in _seed_scattered(db) if "2026-07-03" <= r[0][:10] <= "2026-07-15"]
+    c = TestClient(
+        create_app(token=TOKEN, capsule_dir=tmp_path / "capsules", db_path=db, static_dir=None)
+    )
+    first = _get(c, since="2026-07-03", until="2026-07-15")
+    assert _get(c, since="2026-07-03", until="2026-07-15") == first  # from the watermark
+
+    def totals(of: list[tuple[str, str, float | None, int, int]]) -> dict[str, int]:
+        return {
+            "run_count": len(of),
+            "failed_count": sum(r[1] != "success" for r in of),
+            "model_call_count": sum(r[3] for r in of),
+            "tool_call_count": sum(r[4] for r in of),
+        }
+
+    assert first["totals"] == totals(rows)
+    days = sorted({r[0][:10] for r in rows})
+    assert [b["bucket"] for b in first["buckets"]] == days
+    for bucket in first["buckets"]:
+        day = [r for r in rows if r[0][:10] == bucket["bucket"]]
+        durations = sorted(r[2] for r in day if r[2] is not None)
+        assert {k: bucket[k] for k in totals(day)} == totals(day)
+        assert bucket["duration_samples"] == len(durations)
+        assert bucket["duration_ms_max"] == durations[-1]
+        assert bucket["duration_ms_p95"] == analytics._percentile(durations, 0.95)
+
+
+def test_every_read_of_the_runs_has_the_larger_page_cache(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the 2 MB default a store whose rows are not in date order is read page by page."""
+    seen: list[tuple[int, str]] = []
+
+    class _Connection(sqlite3.Connection):
+        def execute(self, sql: str, *args: Any) -> sqlite3.Cursor:
+            if "FROM runs_cache" in sql:
+                size = super().execute("PRAGMA cache_size").fetchone()[0]
+                seen.append((size, sql))
+            return super().execute(sql, *args)
+
+    def _open(db_path: Path) -> sqlite3.Connection:
+        conn = sqlite3.connect(db_path, factory=_Connection)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    monkeypatch.setattr(registry_store, "get_connection", _open)
+    _get(client)
+    assert any("capsule_path" in sql for _, sql in seen)
+    assert {size for size, _ in seen} == {-runs_cache.PAGE_CACHE_KIB}

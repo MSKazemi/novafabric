@@ -72,7 +72,9 @@ does not require re-encrypting the payload.
 **Revoking a tenant.** Call
 `novafabric.trust.tenant_keys.revoke_tenant_kek(kek_dir, tenant)` (Python API; no CLI
 yet). It appends the tenant to the tombstone file `<kek_dir>/revoked-tenants.txt` and
-fsyncs it, then deletes `<tenant>.kek`. **Deleting the key file by hand is not
+fsyncs it, writes a `tenant_key.revoke` entry to the hash-chained audit log, then deletes
+`<tenant>.kek`. While a legal hold is active or cannot be read, a tenant with a key file is
+refused with `TenantKeyHeldError` and nothing is changed. **Deleting the key file by hand is not
 revocation:** a process that never loaded that key cannot tell the tenant from one that
 never had a KEK, and writes its new objects under the default KEK (flat mode).
 

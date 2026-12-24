@@ -92,11 +92,40 @@ Buckets are in process memory: they reset on restart, and a restart is a
 
 | Symptom | Diagnosis | Action |
 |---|---|---|
-| Captures failing, SQLite errors, server 5xx | Disk full under `~/.novafabric` (capsules, `registry.db`, Merkle log) | Free space first. Apply retention policies rather than hand-deleting capsule directories — capsules are the evidence; deletion should itself be recorded ([ADR-0134](../decisions.md)). Then run the §5 drift checks |
+| Captures failing, SQLite errors, server 5xx | Disk full under `~/.novafabric` (capsules, `registry.db`, Merkle log) | Free space first, see [Deleting on a full volume](#deleting-on-a-full-volume). Apply retention policies rather than hand-deleting capsule directories — capsules are the evidence; deletion should itself be recorded ([ADR-0134](../decisions.md)). Then run the §5 drift checks |
 | WORM writes rejected | Bucket unreachable, credentials expired, or Object Lock/immutability policy blocking a non-compliant write | Check endpoint config and credentials (`/readyz` has no object-store check today — it always reports `skipped`). Remember WORM is *supposed* to reject overwrites/deletes of locked objects — verify you are not trying to mutate immutable evidence |
 | Capsule put fails with `ChainCommitConflict` | Every retry of the chain-commit conditional PUT found the next version already written: several writers on one run | On S3/MinIO/Ceph only an HTTP 412 / `PreconditionFailed` answer counts as "already written"; a timeout or connection error is raised as itself, so `ChainCommitConflict` really means contention. Check for duplicate writers on the run |
 | "Cleanup" of the WORM bucket fails | Object Lock / legal hold doing its job | Working as designed. Retention on WORM data is policy-driven, not `rm`-driven |
 | Metadata DB lost or corrupted, WORM bucket intact | Evidence safe; capsule records can be restored, other server state needs a backup | Capsule records are rebuildable from the object store's manifest chain (runs, signatures, RBAC and audit rows are not: restore those from backup): `nova rebuild-metadata-db --backend <s3\|minio\|ceph_rgw\|azure_blob\|gcs> --target-db <path>` (the in-memory `local` backend is refused — it holds nothing to rebuild from); then `nova doctor --check-storage`. Losing the app node loses no evidence (ADR-0180 D2) |
+
+### Deleting on a full volume
+
+**Status: works today, with one limit: NovaFabric cannot free a volume with no space left at all.**
+A delete first writes a marker, the database journal and the audit entry. The entry comes last, so
+room for it (32 KiB, on the volume of the audit log) is claimed before the capsule is touched, and
+given back afterwards.
+
+| Free space | `nova capsule delete`, `nova retention apply` | `DELETE /v0/capsules/{run_id}`, bulk delete, `DELETE /api/runs/{id}` |
+|---|---|---|
+| None, or too little | Exit 1, the cause and what to do. The capsule is whole | 507 `storage_full`. The capsule is whole |
+| A few megabytes | Deletes and records it | Deletes and records it |
+
+1. Free a few megabytes outside NovaFabric, or grow the volume. Do not remove a capsule directory by
+   hand: that leaves no audit entry.
+2. Run the delete or the sweep again. Each capsule that goes makes room for the next one.
+3. `VACUUM` at the end of these two commands needs free space in proportion to the databases. If it does not
+   fit, a warning names the database; the delete stands.
+
+A delete is also refused, with the capsule whole, when the audit log cannot be written for
+another reason: its path is a directory, a pipe or a device, or a file that the user cannot read and
+write. The error of the command names the log. Correct the path or its permissions, then retry.
+
+How much is needed grows with the registry database. In one measurement on a 45 KB registry (Linux, tmpfs),
+`nova capsule delete` was refused with 108 KiB free and worked with 120 KiB.
+
+Another process can take the space between the claim and the entry. The capsule is then gone without
+an audit entry, and NovaFabric says so: the commands exit 1 and print the record to keep, the routes answer 500
+`audit_append_failed`. The receipt of a crypto-shred (experimental) has no room claimed for it.
 
 ---
 
@@ -109,7 +138,8 @@ rebuildable from the capsule filesystem
 
 | Symptom | Diagnosis | Action |
 |---|---|---|
-| Runs on disk but missing in the dashboard | `runs_cache` drifted from the capsule dir (e.g. capsules copied in out-of-band) | Restart `nova serve` — it rebuilds the runs index from capsule files on startup and keeps it current via the background stats-refresh thread. Confirm `--capsule-dir`/`--db-path` point where you think they do |
+| Runs on disk but missing in the dashboard | `runs_cache` drifted from the capsule dir (e.g. capsules copied in out-of-band) | Restart `nova serve` — it adds new and changed capsules to the runs index on startup and keeps it current via the background stats-refresh thread. Confirm `--capsule-dir`/`--db-path` point where you think they do |
+| A listed run shows a status, date or command that is not in its `capsule.yaml` | A start of `nova serve` reads only manifests whose size, times or inode changed. A changed row, or an edit that a file system without change times hides, is not noticed | `nova ingest-capsule --all`, or **Infra → Maintenance → reindex runs**: both read every manifest. Seals and `nova verify` never use this index |
 | One run is missing from the dashboard, the rest are listed | That capsule's `capsule.yaml` is unreadable (not UTF-8, not a mapping, or a value SQLite cannot store), so the runs index skips it | Search the `nova serve` log for `runs index: skipped capsule <name>`; the warning gives the reason. Check the capsule with `nova verify <capsule-dir>` before changing anything: editing a sealed capsule's file fails its seal. Other capsules are indexed either way |
 | Dashboard **lists runs whose capsule is gone** — every drill-in 404s | The rebuild is **additive** by design (it never deletes a row for a capsule it cannot see), so rows for capsules deleted or moved out-of-band survive restarts forever | **v0.98.0, opt-in:** `POST /api/admin/reindex-runs` with `{"confirmed": true, "prune": true}` drops index rows whose capsule directory no longer exists; the response adds `pruned`. Default is `false` — a rebuild without it stays additive. Capsules are never touched, only the derived row. Reachable from the dashboard's **Infra → Maintenance** card. Rebuild the row later by copying the capsule back and restarting |
 | Lineage queries missing edges for capsules you restored/copied in | Lineage graph is also a derived cache | Re-import: `nova lineage import <capsule-or-parent-dir>` (one path: a capsule, or a directory of capsules) |

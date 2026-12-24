@@ -111,6 +111,12 @@ jobs:
         # with a notice while the last release predates the contract version.
         run: uv run python scripts/check_api_contract.py
 
+      - name: Measured SLO entries that end soon
+        # A warning and a job summary table from 30 days before the date on which
+        # tests/bench/test_slo_catalog.py fails. Never fails because of a date.
+        if: always()
+        run: python3 scripts/slo_expiry_notice.py
+
   # --------------------------------------------------------------------------
   # Unit tests — six duration-balanced shards (ADR-0316)
   # No external services beyond the testcontainers tier. Each shard runs a
@@ -420,7 +426,7 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/golden-venv/bin/python" \
             -c "$RUNNER_TEMP/constraints.txt" "$RUNNER_TEMP"/dist/novafabric-*.whl \
             openai pytest pytest-timeout pyyaml mcp boto3 ollama openai-agents \
-            langchain-core langgraph
+            langchain-core langgraph google-adk
           "$RUNNER_TEMP/golden-venv/bin/python" -c \
             "import novafabric; assert 'site-packages' in novafabric.__file__, novafabric.__file__"
           # The walkthrough still exits 0 without some packaged data, so check every

@@ -58,6 +58,7 @@ OTLP_TRACE: dict[str, Any] = {
         {
             "scopeSpans": [
                 {
+                    "scope": {"name": "invented-tool"},
                     "spans": [
                         {
                             "traceId": "0af7651916cd43dd8448eb211c80319c",

@@ -4,7 +4,8 @@
 that leaves them raw, in a capsule directory only its owner can enter (``capture/capsule.py``).
 This module redacts such a capsule with the same scanner finalize uses.
 
-What it promises, each pinned by ``tests/capture/test_unfinished_capsule_recovery.py``:
+What it promises, each pinned by ``tests/capture/test_unfinished_capsule_recovery.py`` or
+``test_recovery_under_hold.py``:
 
 * **A live run is never touched.** Each capsule has a lock beside it (``_run_lock.py``); while
   anything still holds it, the capsule is skipped, and recovery holds it while it rewrites.
@@ -26,6 +27,14 @@ What it promises, each pinned by ``tests/capture/test_unfinished_capsule_recover
 * **The evidence is kept.** A killed capsule stays incomplete: it has no ``capsule.yaml``, which
   is written only after the main scan (so a capsule with one was already redacted).
   ``recovered.json`` beside its streams records that they were redacted, when, and why.
+* **A legal hold or WORM lock keeps the capsule as it is** (status ``held``). Recovery replaces
+  the raw streams, and may withhold whole files: that is what a hold forbids, and it cannot be
+  undone. No note is added beside them either, because ``recovered.json`` says the files were
+  redacted. Until the hold is released the files stay raw, in a directory only its owner can
+  enter. The capture itself is not stopped by a hold when it redacts its own streams as it ends.
+* **Each recovery is in the audit log**: one ``capsule.rewrite`` entry. When the log cannot take
+  it, nothing is changed (``failed``); when it fails after the change, the entry is in the
+  message (``unrecorded``).
 * **Nothing is sealed or signed.** The evidence of a killed run is kept, not vouched for.
 
 What it does not do: close the window before recovery. Until it runs, the raw secret is on
@@ -39,7 +48,7 @@ import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from novafabric._capsule_incomplete import (
     RECOVERED_IDENTITY_KEY,
@@ -55,6 +64,9 @@ from novafabric._safe_path import (
 )
 from novafabric.capture import _run_lock
 from novafabric.capture.secrets import SecretScannerV0, recompute_chain_hash
+
+if TYPE_CHECKING:
+    from novafabric.retention.holds import HoldLocations
 
 REASON = "killed before finalize; streams redacted at recovery"
 FAILED_REASON = "finalize failed; streams redacted when it did"
@@ -78,7 +90,8 @@ class Outcome:
 
     run_id: str
     #: ``recovered`` | ``running`` | ``no-lock`` | ``detached`` | ``already`` | ``finished``
-    #: | ``unfinished`` | ``failed``
+    #: | ``unfinished`` | ``failed`` | ``held`` (a legal hold or WORM lock) | ``unrecorded``
+    #: (redacted, and the audit log did not take the entry, which is in ``detail``)
     status: str
     detail: str = ""
     #: The files were replaced because maskers apply (also on ``failed``).
@@ -145,7 +158,11 @@ def recover_capsules(
     store: Path, *, legacy: bool = False, only: str | None = None
 ) -> list[Outcome]:
     """Recover every killed capsule in *store* that is safe to; one :class:`Outcome` each."""
+    from novafabric._paths import default_capsule_dir  # noqa: PLC0415
+    from novafabric.retention.holds import HoldLocations  # noqa: PLC0415 - read here only
+
     outcomes: list[Outcome] = []
+    locations = HoldLocations(default_capsule_dir(), store)
     for run_id, lock in _store_candidates(store):
         if only is not None and run_id != only:
             continue
@@ -157,11 +174,13 @@ def recover_capsules(
             continue
         if not holds_unredacted_streams(capsule):
             # Scanned, finished or empty: nothing to redact. A run that died before it wrote
-            # a record is named all the same, when its lock says which call it was.
+            # a record, or could write none (a full store), is named all the same, when its
+            # lock says which call it was.
             if lock is not None and _died_empty(store, run_id, lock):
                 outcomes.append(Outcome(
                     run_id, "unfinished",
-                    "it stopped before it recorded anything; nothing to redact",
+                    "it stopped, or its store was full, before it recorded anything; "
+                    "nothing to redact",
                 ))
             continue
         if lock is not None and _run_lock.is_held(lock):
@@ -185,7 +204,11 @@ def recover_capsules(
                 "its workload's process group is still alive; once it has ended, use --legacy",
             ))
             continue
-        outcomes.append(_recover_one(store, run_id, capsule, lock is not None))
+        try:
+            outcome = _recover_one(store, run_id, capsule, lock is not None, locations)
+        except Exception as exc:  # noqa: BLE001 - the capsules after it still hold raw files
+            outcome = Outcome(run_id, "failed", f"{type(exc).__name__}: {exc}")
+        outcomes.append(outcome)
     return outcomes
 
 
@@ -199,7 +222,9 @@ def _died_empty(store: Path, run_id: str, lock: Path) -> bool:
     )
 
 
-def _recover_one(store: Path, run_id: str, capsule: Path, had_lock: bool) -> Outcome:
+def _recover_one(
+    store: Path, run_id: str, capsule: Path, had_lock: bool, locations: HoldLocations
+) -> Outcome:
     fd = _run_lock.take(store, run_id)
     if fd is None and _run_lock.supported():
         return Outcome(
@@ -207,17 +232,80 @@ def _recover_one(store: Path, run_id: str, capsule: Path, had_lock: bool) -> Out
             "could not lock it: another process holds it, or the store is not writable",
         )
     try:
-        why = _masked(store, run_id)
-        outcome = _redact_capsule(
-            run_id, capsule, masked=why is not None, masked_why=why or _RUN_HAD_MASKERS
-        )
+        outcome = _nothing_to_redact(run_id, capsule) or _held(run_id, capsule, locations)
+        if outcome is None:
+            outcome = _redact_recorded(run_id, capsule, _masked(store, run_id))
     except BaseException:
         _let_go(store, run_id, fd, keep=had_lock)
         raise
-    # A failure leaves the lock as it was found: a "no lock" capsule stays one.
-    _let_go(store, run_id, fd, keep=had_lock and outcome.status == "failed")
-    if outcome.status != "failed":  # a failure keeps the record, lock or no lock
+    # Not recovered: the lock is left as it was found (a "no lock" capsule stays one), and so
+    # is the record that the run had maskers.
+    raw = outcome.status in ("failed", "held")
+    _let_go(store, run_id, fd, keep=had_lock and raw)
+    if not raw:
         _run_lock.unmark_masked(store, run_id)
+    return outcome
+
+
+def _nothing_to_redact(run_id: str, capsule: Path) -> Outcome | None:
+    """Asked again under the lock: another recovery, or the run itself, may have got there first."""
+    if (capsule / RECOVERED_NAME).exists():
+        return Outcome(run_id, "already")
+    if not holds_unredacted_streams(capsule):
+        return Outcome(run_id, "finished", "the run finished; nothing was changed")
+    return None
+
+
+def _held(run_id: str, capsule: Path, locations: HoldLocations) -> Outcome | None:
+    """The ``held`` outcome when a legal hold or WORM lock covers *capsule*, or may do so."""
+    from novafabric.server.capsule_delete import (  # noqa: PLC0415 - heavy
+        DeleteBlockedError,
+        check_rewritable,
+    )
+
+    try:
+        check_rewritable(capsule, locations=locations, unfinished=True)
+    except DeleteBlockedError as exc:
+        return Outcome(run_id, "held", f"{exc} The raw files were kept.")
+    return None
+
+
+class _NotRedactedError(Exception):
+    """Ends the recorded block of a redaction that failed, so its entry says so."""
+
+
+def _redact_recorded(run_id: str, capsule: Path, masked_why: str | None) -> Outcome:
+    """Redact *capsule* and leave one ``capsule.rewrite`` audit entry for it."""
+    from novafabric.audit._rewrite import (  # noqa: PLC0415 - nova capture never needs it
+        RewriteNotRecordableError,
+        RewriteUnrecordedError,
+        recorded_rewrite,
+    )
+
+    outcome: Outcome | None = None
+    try:
+        with recorded_rewrite(
+            capsule, command="nova doctor --recover", actor="cli-user"
+        ) as details:
+            outcome = _redact_capsule(
+                run_id,
+                capsule,
+                masked=masked_why is not None,
+                masked_why=masked_why or _RUN_HAD_MASKERS,
+            )
+            details["files_withheld"] = outcome.withheld
+            if outcome.status == "failed":
+                raise _NotRedactedError
+    except _NotRedactedError:
+        pass
+    except RewriteNotRecordableError as exc:
+        return Outcome(run_id, "failed", str(exc))
+    except RewriteUnrecordedError as exc:
+        if outcome is None or outcome.status == "failed":
+            detail = outcome.detail if outcome else ""
+            return Outcome(run_id, "failed", f"{detail}; {exc}", bool(outcome and outcome.withheld))
+        return Outcome(run_id, "unrecorded", str(exc), outcome.withheld)
+    assert outcome is not None  # every other way out of the block raised
     return outcome
 
 
@@ -257,11 +345,9 @@ def _redact_capsule(
     run_id: str, capsule: Path, *, failed: bool = False, masked: bool = False,
     masked_why: str = _RUN_HAD_MASKERS,
 ) -> Outcome:
-    # Asked again under the lock: another recovery, or the run itself, may have got there first.
-    if (capsule / RECOVERED_NAME).exists():
-        return Outcome(run_id, "already")
-    if not holds_unredacted_streams(capsule):
-        return Outcome(run_id, "finished", "the run finished; nothing was changed")
+    nothing = _nothing_to_redact(run_id, capsule)
+    if nothing is not None:
+        return nothing
     withheld: list[dict[str, Any]] = []
     try:
         if masked:

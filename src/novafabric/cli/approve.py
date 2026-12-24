@@ -5,8 +5,10 @@ import getpass
 import typer
 from rich.console import Console
 
+from novafabric.cli._key_notice import print_warning
 from novafabric.cli._markup import safe as escape
 from novafabric.registry.service import (
+    ApprovalNoteTooLongError,
     AssetNotFoundError,
     InvalidLifecycleTransitionError,
     approve_asset,
@@ -21,7 +23,7 @@ def approve_cmd(
         default_factory=getpass.getuser,
         help="Approver identity (defaults to OS username)",
     ),
-    note: str = typer.Option("", "--note", help="Approval note"),
+    note: str = typer.Option("", "--note", help="Approval note, at most 4,000 characters"),
 ) -> None:
     """Record a sign-off approval for an asset awaiting promotion.
 
@@ -45,11 +47,11 @@ def approve_cmd(
         raise typer.Exit(code=1)
     name, version = asset_ref.rsplit("@", 1)
     try:
-        result = approve_asset(name, version, approver=approver, note=note)
+        result = approve_asset(name, version, approver=approver, note=note, warn=print_warning)
     except AssetNotFoundError as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1)
-    except InvalidLifecycleTransitionError as exc:
+    except (ApprovalNoteTooLongError, InvalidLifecycleTransitionError) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1)
     console.print(

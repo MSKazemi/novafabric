@@ -3,6 +3,7 @@
     {
       "scopeSpans": [
         {
+          "scope": {"name": "test"},
           "spans": [
             {
               "name": "s",

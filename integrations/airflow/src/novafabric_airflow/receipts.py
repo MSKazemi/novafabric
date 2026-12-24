@@ -25,18 +25,24 @@ import re
 import stat
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from novafabric_airflow.evidence import Attempt
+from novafabric_airflow.evidence import Attempt, Loop, without_unknown
 
 log = logging.getLogger(__name__)
+
+#: A key of the manifest's top level: PyYAML indents every line that is inside a value.
+_STARTED_RE = re.compile(r"""^created_at: (["']?)([0-9T:.Z+-]+)\1[ \t]*$""", re.M)
 
 SCHEMA_VERSION = "0.2.0"
 #: Before ``deployment`` existed.
 _FIRST_VERSION = "0.1.0"
+#: Only for an attempt in a task loop, so that a copy of this package from before
+#: ``loop`` existed still reads every other receipt.
+_LOOP_VERSION = "0.3.0"
 SELF_REPORTED = "self-reported"
 VERIFIED = "verified"
 MISMATCH = "mismatch"
@@ -46,6 +52,7 @@ MAX_ID_CHARS = 250  # the width of Airflow's identifier columns
 _MAX_RECEIPT_BYTES = 64 * 1024
 _MAX_PATH_CHARS = 4096  # PATH_MAX on Linux
 _MAX_TIME_CHARS = 40
+_MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 _CHUNK = 1 << 20
 #: Appended to a capsule after sealing; they must not change its digest.
 _ANNOTATION_FILES = frozenset({"scores.jsonl", "comments.jsonl"})
@@ -73,12 +80,14 @@ class Receipt:
     recorded_at: str
     deployment: str | None = None
     """None means unknown: it is not equal to any name."""
+    loop: Loop | None = None
+    """None means outside a task loop, or that the position is not known."""
 
     @property
     def attempt(self) -> Attempt:
         return Attempt(
             self.dag_id, self.dag_run_id, self.task_id, self.map_index, self.try_number,
-            self.deployment,
+            self.deployment, self.loop,
         )
 
 
@@ -162,6 +171,7 @@ def _valid_attempt(attempt: Attempt) -> bool:
         and attempt.map_index >= -1
         and type(attempt.try_number) is int
         and attempt.try_number >= 0
+        and (attempt.loop is None or attempt.loop.is_valid())
     )
 
 
@@ -198,9 +208,9 @@ def _record(
 
     digest = capsule_digest(capsule)
     receipt = Receipt(
-        schema_version=SCHEMA_VERSION,
+        schema_version=SCHEMA_VERSION if attempt.loop is None else _LOOP_VERSION,
         receipt_id=_receipt_id(attempt, capsule.name, digest),
-        **asdict(attempt),
+        **{**asdict(attempt), "loop": attempt.loop},
         capsule_run_id=capsule.name,
         capsule_path=relative.as_posix(),
         capsule_digest=digest,
@@ -228,8 +238,8 @@ def _record(
 
 
 def _fields(receipt: Receipt) -> dict[str, object]:
-    """What is stored: an unknown deployment is left out."""
-    return {k: v for k, v in asdict(receipt).items() if k != "deployment" or v is not None}
+    """What is stored: an unknown deployment or loop is left out."""
+    return without_unknown(asdict(receipt))
 
 
 def _read(path: Path) -> Receipt | None:
@@ -241,15 +251,17 @@ def _read(path: Path) -> Receipt | None:
         if len(raw) > _MAX_RECEIPT_BYTES:
             return None
         fields = json.loads(raw)
-        receipt = Receipt(**fields)
+        loop = Loop(**fields.pop("loop")) if "loop" in fields else None
+        receipt = Receipt(**fields, loop=loop)
         well_formed = (
             all(
                 isinstance(value, int if key in ("map_index", "try_number") else str)
                 for key, value in fields.items()
             )
             and (
-                receipt.schema_version == SCHEMA_VERSION
-                or (receipt.schema_version == _FIRST_VERSION and "deployment" not in fields)
+                receipt.schema_version == (SCHEMA_VERSION if loop is None else _LOOP_VERSION)
+                or (receipt.schema_version == _FIRST_VERSION
+                    and "deployment" not in fields and loop is None)
             )
             and receipt.identity_trust == receipt.digest_trust == SELF_REPORTED
             and _valid_attempt(receipt.attempt)
@@ -265,8 +277,8 @@ def _read(path: Path) -> Receipt | None:
             and path.name == f"{receipt.receipt_id}.json"
             and path.parent.name == receipt.attempt.directory_name()
         )
-    except (OSError, ValueError, TypeError, RecursionError):
-        return None
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        return None  # AttributeError: the file holds a list or a scalar
     return receipt if well_formed else None
 
 
@@ -388,26 +400,27 @@ def load_run(
     found, _, rejected = scan_run(
         receipt_root, dag_id=dag_id, dag_run_id=dag_run_id, deployment=deployment
     )
-    return found, rejected
+    return found, len(rejected)
 
 
 def scan_run(
     receipt_root: str, *, dag_id: str, dag_run_id: str, deployment: str | None
-) -> tuple[tuple[Receipt, ...], tuple[Receipt, ...], int]:
-    """As :func:`load_run`, with the receipts of an unknown deployment in the middle."""
+) -> tuple[tuple[Receipt, ...], tuple[Receipt, ...], tuple[str, ...]]:
+    """As :func:`load_run`, with the receipts of an unknown deployment in the middle and
+    the rejected files as ``directory/file`` in the store."""
     _check_name(deployment)
     found: list[Receipt] = []
     unknown: list[Receipt] = []
-    rejected = 0
+    rejected: list[str] = []
     for path in _receipt_files(receipt_root):
         receipt = _read(path)
         if receipt is None:
-            rejected += 1
+            rejected.append(f"{path.parent.name}/{path.name}")
         elif (receipt.dag_id, receipt.dag_run_id) == (dag_id, dag_run_id):
             same = _same_deployment(receipt, deployment)
             if same is not False:
                 (found if same else unknown).append(receipt)
-    return tuple(found), tuple(unknown), rejected
+    return tuple(found), tuple(unknown), tuple(rejected)
 
 
 def check_receipt(receipt: Receipt, capsule_root: str) -> str:
@@ -424,3 +437,57 @@ def check_receipt(receipt: Receipt, capsule_root: str) -> str:
     except (OSError, ValueError, RuntimeError):  # RuntimeError: a loop of links, Python 3.12
         return UNAVAILABLE
     return VERIFIED if actual == receipt.capsule_digest else MISMATCH
+
+
+def _started(receipt: Receipt, capsule_root: str) -> datetime | None:
+    """When the capsule says its run started, or None if that cannot be read."""
+    path = Path(capsule_root) / receipt.capsule_path / "capsule.yaml"
+    try:
+        # Whoever can write the capsule root chose this file: a FIFO must not block.
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                return None
+            raw = handle.read(_MAX_MANIFEST_BYTES + 1)
+        if len(raw) > _MAX_MANIFEST_BYTES:
+            return None
+        ((_, value),) = _STARTED_RE.findall(raw.decode("utf-8"))
+        started = datetime.fromisoformat(value)
+    except (OSError, ValueError):
+        return None
+    return started if started.tzinfo is not None else None
+
+
+def tries_in_order(found: Iterable[Receipt], capsule_root: str) -> bool:
+    """Whether each later try of one task instance has a capsule that started later.
+
+    A capsule does not name its try, and a receipt is unsigned, so capsules that were
+    exchanged between tries still verify. Their start times are under the seal, and
+    Airflow starts a try only after the one before. False also when a start cannot be
+    read, and when the clocks of two workers disagree by more than the time between the
+    tries: it is a reason to look, not a proof. Check seals and digests separately.
+
+    One try alone is always in order: a capsule of another task is not noticed here.
+    """
+    return _in_order(sorted(found, key=lambda r: r.try_number), capsule_root)
+
+
+def iterations_in_order(found: Iterable[Receipt], capsule_root: str) -> bool:
+    """:func:`tries_in_order` over all tries of all loop iterations of one task.
+
+    Airflow runs iterations one after another, so every try of an iteration comes before
+    the first of the next. False also if one early iteration was run again by itself after
+    a later one: that cannot be told from exchanged capsules.
+    """
+    looped = [(r.loop.iteration, r.try_number, r) for r in found if r.loop]
+    return _in_order([r for _, _, r in sorted(looped, key=lambda x: x[:2])], capsule_root)
+
+
+def _in_order(ordered: list[Receipt], capsule_root: str) -> bool:
+    if len(ordered) < 2:
+        return True
+    starts = [_started(r, capsule_root) for r in ordered]
+    return all(
+        a is not None and b is not None and a < b
+        for a, b in zip(starts, starts[1:], strict=False)
+    )

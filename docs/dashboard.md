@@ -35,7 +35,7 @@ This guidance works locally and needs no additional server endpoint, cloud accou
 
 | Surface | When it asks the server | What it holds | What it can do |
 |---|---|---|---|
-| Connect form (`ConnectPanel.tsx`) | on **Connect**, and at page load with a saved session: `GET /api/health`, then `GET /api/runs` to test the token | the error message and its kind (401, 403, timeout or other) | shows the handoff panel. It runs no health check |
+| Connect form (`ConnectPanel.tsx`) | on **Connect**, and at page load with a saved session: `GET /api/health`, then `GET /api/runs` to test the token | the error message and its kind (401, 403, timeout or other) | shows the handoff panel, and offers the sample mode and the capture commands without a connection. It runs no health check |
 | Admin tab, **System Diagnostics** (`DoctorPanel.tsx`) | `GET /api/doctor`, only when you press `nova doctor` | that answer, until the next press or until you leave the panel | shows the checks and, on a failure or a missing extra, the handoff panel |
 | Ops tab (`OpsTab.tsx`) | `GET /api/doctor` and `GET /api/ops/daemon-status` when the tab opens and on **Refresh** | those two answers, while the tab is open | the same, plus a separate **Flush JWKS cache** action |
 | "Not available here" notices (`lib/capabilities.ts`) | `GET /api/doctor`, shared by every panel that needs it | only the `extras` list, in memory, re-read after 30 seconds when the window regains focus | names the extra to install. It reads no check result |
@@ -96,10 +96,21 @@ capsule directory as sensitive. The panel never includes the session token in a 
 
 After you run the command, **Check for runs** reads the run count again. When runs are found, the panel
 disappears. If none are found, the panel names the directory it looked in. If your capsules are in another directory,
-restart with `nova serve --experimental --capsule-dir <dir>`. The panel also lists the next steps and
-their CLI equivalents: inspect (Runs tab, or `nova replay --mode forensic <run-id>`, which is read-only),
-compare (Diff tab, or `nova diff <run-a> <run-b>`) and verify (`nova verify <capsule-dir>`, which applies
-only to capsules sealed by a configured NovaSeal).
+restart with `nova serve --experimental --capsule-dir <dir>`. The panel also lists the next steps, each
+with a command to copy: inspect (Runs tab, or `nova replay <run> --mode forensic`, which reads the recording
+back and does not run your agent again), compare (Diff tab, or `nova diff <run-a> <run-b>`) and verify
+(`nova verify <run>`, which applies only to capsules sealed by a configured NovaSeal). When the server reports
+its full capsule directory, the commands name the capsules there; otherwise they take a bare run id. They are
+built from the same command registry as the capture command. `RUN_ID`, `RUN_A` and `RUN_B` in them are for you
+to replace. A last section says what access each step needs: capturing needs no server and no token, and
+`nova serve --new-link --scope read` prints a link for someone who only looks.
+
+**Without a connection (experimental).** The connect form offers the same two routes under the form, for when
+no server is running or you have no token. **Explore sample data** opens the sample mode described below, and
+leaving it returns to the form with what you typed. **Capture a run** shows the plain `nova capture` command, the
+next steps and the access each step needs. Neither sends a request to the API, and neither is given the token or the
+server address. Both are files of the dashboard, loaded when you press the button; if they cannot be loaded, the
+form stays and says so.
 
 The capture guide itself shows no sample data. Keyboard and screen-reader behaviour: every control has a
 visible label, the capture levels form a radio group (arrow keys move between them), copy and re-check
@@ -533,7 +544,9 @@ URL (`view=replay-modes`), so a link opens on the same report.
   apply: *full*, *partial* or *none*; whether it would start or refuse (and the refusal,
   e.g. `ModelSurfaceNotServable`, `CapsuleNotReplayable` with its guard); model and tool
   call counts (recorded, servable, not servable, covered, would run live, not intercepted);
-  and each reason with the provider and host where one applies. Below it, the capsule's
+  and each reason with the provider and host where one applies, lines of the call records that
+  cannot be read included. For an empty recording it says that nothing was recorded, not that
+  every call is served. Below it, the capsule's
   own `replayability.json` — the prediction the capturing version wrote — or *unknown at
   capture* for a capsule written without one. When the report cannot be loaded (a timeout,
   an expired session, or a `200` body of `{"ok": false}`) or the capsule cannot be
@@ -1368,7 +1381,7 @@ The dashboard exposes the **majority** of the read-side and many of the write-si
 | Cost attribution / fairness / usage-breakdown | `nova cost attribute` / `fairness` / `usage-breakdown` | ✅ Cost tab → tools panel (v0.64.0, P6) | Three pure POST endpoints (`/api/cost/{attribute,fairness,usage-breakdown}`) wrapping the same cores the CLI calls, given a document instead of a file path. Descriptive only — no cost verdict. |
 | Backup-set status | `nova backup verify` *(listing has no direct command)* | ✅ Infra tab → **Backups** card (v0.64.0, P7) | `GET /api/infra/backups` lists `NOVA_BACKUP_DIR` archives from their `manifest.json` (manifest-claimed, **not** hash-verified — that stays `nova backup verify`). Degrades to `{detected:false}` when unconfigured. |
 | Lineage time-travel queries | `nova lineage time-travel <ref> --asof <ts>` | ✅ Lineage tab → query panel, **Time-Travel** mode | `GET /api/lineage/time-travel/{ref}?at=`; the panel reports when the backend does not support it. |
-| Lineage OpenLineage emission | `nova lineage emit-openlineage` | ✅ Lineage tab → **Export OpenLineage Events** | `GET /api/lineage/{run_id}/emit-openlineage` builds the events and returns them as JSON. Sending to an HTTP endpoint stays CLI-only. |
+| Lineage OpenLineage emission | `nova lineage emit-openlineage` | ✅ Lineage tab → **Export OpenLineage Events** | `GET /api/lineage/{run_id}/emit-openlineage` builds the events and returns them as JSON; the panel says how many lineage lines could not be read. Sending to an HTTP endpoint stays CLI-only. |
 
 ### Write operations (Layer B — confirm-gated, audit-logged)
 
@@ -1380,7 +1393,7 @@ The dashboard exposes the **majority** of the read-side and many of the write-si
 | Bulk-promote multiple assets | *(run `nova promote` for each)* | ✅ Registry tab → checkbox column + floating action bar (v0.12.9) | Select one or more assets, click "Promote N" in the floating bar; each is promoted to its next valid status in sequence. Select-all master checkbox in header. Floating bar appears only when ≥ 1 asset is checked. |
 | Forensic replay | `nova replay <capsule> --mode forensic` | ✅ Runs tab → row "REPLAY" button | Read-only inspection, no subprocess, safe. |
 | Semantic replay analysis | `nova replay <capsule> --mode semantic` | ✅ Runs tab → row "SEMANTIC" button (v0.11) | Compute pairwise text similarity across model call responses. Returns `similarity_score` (0–100%) and a gauge. Read-only, no subprocess. |
-| Exact replay eligibility | `nova replay <capsule> --mode exact` | ✅ Runs tab → row "EXACT" button (v0.11) | Check whether the capsule satisfies exact replay requirements: `env.lock.lock_mode=deterministic` and `seed` present on every model call. Returns `exact_eligible` (bool) + blocker list. |
+| Exact replay eligibility | `nova replay <capsule> --mode exact` | ✅ Runs tab → row "EXACT" button (v0.11) | Check whether the capsule satisfies exact replay requirements: `env.lock.lock_mode=deterministic`, `seed` present on every model call, and every line of the two call streams readable. Returns `exact_eligible` (bool) + blocker list. |
 | Re-scan & redact | `nova redact <capsule>` | ✅ Runs tab → row "REDACT" button | Re-runs `SecretScannerV0` and overwrites `redaction-proof.json`. Disabled for a sealed run; a run whose seal was removed on purpose carries an `unsealed` badge. **Limitation:** strategy overrides and unsafe-skip marking (`--strategy-override`, `--mark-unsafe-skip`, `--rationale`) are CLI-only. |
 | Maintenance recompute (safe) | *(reindex has no direct command; KG/topology mirror `nova kg ingest --all`)* | ✅ Infra tab → **Maintenance** card (v0.64.0, P8-P10) | Three idempotent, lossless, confirm-gated actions: reindex runs cache (`POST /api/admin/reindex-runs` — full INSERT-OR-REPLACE rebuild, an APIRouter module per the ADR-0183 route freeze), re-seed topology (`/api/topology/seed`), rebuild KG (`/api/kg/ingest-all`). None deletes user data. **v0.98.0:** reindex accepts optional `"prune": true` (default false) to drop index rows whose capsule directory no longer exists — dangling entries the additive rebuild cannot clear, which otherwise list in the Runs tab and 404 on every drill-in. Capsules are never touched; only the derived index row is removed. |
 | Compare two asset spec versions | `nova diff <name@v1> <name@v2>` | ✅ Registry tab → "Compare…" (v0.11) | `GET /api/assets/{name}/diff?from_version=&to_version=` — flattened field diff; green `+`, red `−`, yellow `~` table rows. Available on assets with ≥ 2 registered versions. |
@@ -1660,8 +1673,9 @@ flag-dependent capability that is not enabled with the flag that enables it, and
 
 The dashboard line also shows the **frontend build digest** *(experimental)*. It shows the first 12
 hex digits; hovering shows the full value. The digest is a sha256 over the inputs the bundle was built
-from: `src/`, `public/`, `astro.config.mjs`, `package.json`, `package-lock.json` and `tsconfig.json`
-under `ui/dashboard/`. Each file is hashed in path order, framed by its path and length
+from: `src/`, `public/`, `astro.config.mjs`, `scripts/ajv-standalone.mjs`, `package.json`,
+`package-lock.json` and `tsconfig.json` under `ui/dashboard/`. Each file is hashed in path order, framed by
+its path and length, with Windows line endings read as `\n`
 (`ui/dashboard/scripts/frontend-digest.mjs`). The digest tells two builds of the same release apart, for
 example a locally rebuilt bundle or a cached copy. It is a digest of the inputs, not of the emitted
 files, so it cannot prove which bytes the browser loaded. It contains no credential. A build that

@@ -440,7 +440,8 @@ class TestCostEstimate:
         )
         result = runner.invoke(cost_app, ["estimate", str(capsule), "--format", "json"])
         assert result.exit_code == 0
-        payload = json.loads(result.output)
+        assert "2 lines of model-calls.jsonl" in result.stderr
+        payload = json.loads(result.stdout)  # the warning is on stderr, the JSON on stdout
         assert payload["calls"] == 1
         assert payload["rows"][0]["basis"] == "recorded"
 

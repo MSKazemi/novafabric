@@ -511,7 +511,8 @@ class _SealMember:
 
     ``data`` is None when the file is absent; ``refused`` names why a present
     entry was not read (a symlink on its path, a special file, over the size
-    bound) — such a file is a verification failure, never followed.
+    bound, no permission, a ``.seal`` that is no directory) — such a file is a
+    verification failure, never followed and never "absent".
     """
 
     path: Path
@@ -538,10 +539,14 @@ def _read_seal_member(seal_path: Path, name: str, *, max_bytes: int) -> _SealMem
         data = read_capsule_file(
             root, rel, operation=_SEAL_READ_OPERATION, max_bytes=max_bytes
         )
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError:
         return _SealMember(path)
     except CapsuleEntryError as exc:
         return _SealMember(path, refused=str(exc))
+    except NotADirectoryError:
+        return _SealMember(path, refused=f"{seal_path.name} is not a directory")
+    except OSError as exc:
+        return _SealMember(path, refused=exc.strerror or type(exc).__name__)
     return _SealMember(path, data=data)
 
 

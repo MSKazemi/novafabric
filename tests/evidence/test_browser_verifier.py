@@ -312,6 +312,65 @@ def test_tampered_bundles_fail_in_both(built: dict[str, Any], edit: Edit) -> Non
     assert _same(built, bundle, built["key"])["verdict"] == "failed"
 
 
+def _own_entry(manifest: dict[str, Any]) -> dict[str, Any]:
+    path = "attestations/bundle.intoto.json"
+    (entry,) = (s for s in manifest["signatures"] if s["envelope_path"] == path)
+    return entry  # type: ignore[no-any-return]
+
+
+@pytest.mark.parametrize(
+    ("change", "verdict"),
+    [
+        ({"signer_identity": "An Authority"}, "failed"),
+        ({"issuer": "An Authority"}, "failed"),
+        ({"signature_algorithm": None}, "failed"),
+        ({"issuer": None}, "failed"),
+        ({"signed_at": "Verified by An Authority"}, "failed"),
+        ({"signed_at": "2001-01-01T00:00:00Z"}, "passed"),
+        (None, "failed"),
+    ],
+    ids=["identity", "issuer", "algorithm", "null-field", "text-as-time", "time", "second-entry"],
+)
+def test_both_judge_the_unsigned_members_entry_alike(
+    built: dict[str, Any], request: pytest.FixtureRequest,
+    change: dict[str, Any] | None, verdict: str,
+) -> None:
+    def edit(members: dict[str, bytes]) -> None:
+        manifest = json.loads(members["manifest.json"])
+        if change is None:
+            manifest["signatures"].append(_own_entry(manifest))
+        else:
+            _own_entry(manifest).update(change)
+        members["manifest.json"] = json.dumps(manifest).encode()
+        _refresh_manifest(members)
+
+    bundle = _rewrite(built, f"own-entry-{request.node.callspec.id}", edit)
+    result = _same(built, bundle, built["key"])
+    assert result["verdict"] == verdict, result["problems"]
+    assert not any("An Authority" in p for p in result["problems"])
+
+
+@pytest.mark.parametrize("source", ["corrected", "set"])
+@pytest.mark.parametrize("key", ["artifacts", "attestations"])
+@pytest.mark.parametrize("change", [{"verified_by": "An Authority"}, {"subject_count": True}])
+def test_both_refuse_a_remark_in_an_unsigned_index_entry(
+    built: dict[str, Any], request: pytest.FixtureRequest,
+    source: str, key: str, change: dict[str, Any],
+) -> None:
+    def edit(members: dict[str, bytes]) -> None:
+        manifest = json.loads(members["manifest.json"])
+        for entry in manifest[key]:
+            if entry["path"] == "attestations/bundle.intoto.json":
+                entry.update(change)
+        members["manifest.json"] = json.dumps(manifest).encode()
+        _refresh_manifest(members)
+
+    bundle = _rewrite(built, f"index-{request.node.callspec.id}", edit, source)
+    result = _same(built, bundle, built["key"])
+    assert result["verdict"] == "failed", result["problems"]
+    assert any(f"unsigned {key}[]" in p for p in result["problems"])
+
+
 def _list_attestation_twice(members: dict[str, bytes]) -> None:
     manifest = json.loads(members["manifest.json"])
     manifest["attestations"].append(manifest["attestations"][0])

@@ -180,9 +180,13 @@ def test_the_time_grows_with_the_size_and_not_faster() -> None:
     """128 KiB is the longest argument Linux passes to a program."""
     def seconds(size: int, part: str) -> float:
         argument = "[" + ",".join([part] * (size // (len(part) + 1))) + "]"
-        began = time.process_time()
-        mask_secret_flag_values(["tool", argument])
-        return time.process_time() - began
+        # best of three: in a long-lived test worker one full garbage collection can cost more than the work
+        measured = []
+        for _ in range(3):
+            began = time.process_time()
+            mask_secret_flag_values(["tool", argument])
+            measured.append(time.process_time() - began)
+        return min(measured)
 
     for part in ('{"password":"x"}', '{"a":"\\\\"}', '"' + "a" * 60 + '"', "[[]]"):
         small, large = seconds(16 << 10, part), seconds(128 << 10, part)

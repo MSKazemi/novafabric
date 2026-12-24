@@ -43,6 +43,8 @@ REPO = HERE.parents[2]
 AGENT = REPO / "integrations" / "langfuse" / "live" / "agent.py"
 # Makes one trace with MLflow's own tracing: a chain, a retriever, a model call, a tool call.
 TRACER = REPO / "tests" / "fixtures" / "otlp" / "mlflow" / "generate.py"
+# Two refund agents with a bug, each with its fix and the expectation it breaks.
+TO_FIX = REPO / "examples" / "mlflow-trace-to-fix"
 
 MLFLOW_VERSION = "3.19.0"
 OPENAI_VERSION = "3.76.1"
@@ -104,8 +106,11 @@ class _Quiet(BaseHTTPRequestHandler):
 class ModelStandIn(_Quiet):
     """An OpenAI-style chat endpoint; the model ``nova-live-broken`` answers 500."""
 
+    asked: list[str] = []
+
     def do_POST(self) -> None:  # noqa: N802 -- http.server's name
         model = json.loads(self.read_body())["model"]
+        self.asked.append(model)
         if model == "nova-live-broken":
             self.answer(500, json.dumps({"error": {"message": COMPLETION}}).encode())
             return
@@ -156,7 +161,10 @@ class Relay:
 class ClosedDoor(_Quiet):
     """The proxy that every process is told to use for other hosts. Nothing gets out."""
 
+    asked: list[str] = []
+
     def refuse(self) -> None:
+        self.asked.append(f"{self.command} {self.path}")
         self.answer(502, b"")
 
     do_CONNECT = do_GET = do_POST = do_PUT = refuse  # noqa: N815
@@ -166,12 +174,6 @@ class NovaDoor(ClosedDoor):
     """The same for NovaFabric's processes, which should not ask. MLflow's server does."""
 
     asked: list[str] = []
-
-    def refuse(self) -> None:
-        self.asked.append(f"{self.command} {self.path}")
-        self.answer(502, b"")
-
-    do_CONNECT = do_GET = do_POST = do_PUT = refuse  # noqa: N815
 
 
 def _serve(handler: type[BaseHTTPRequestHandler]) -> str:
@@ -289,6 +291,8 @@ class Live:
         self.capsules: dict[str, Path] = {}
         self.sealed: dict[str, dict[str, str]] = {}
         self.unsealed = Path()
+        #: The capsule that "import" made.
+        self.imported: Path | None = None
         self.experiment = ""
         self.secrets: list[str] = []
         door = _serve(ClosedDoor)
@@ -401,11 +405,11 @@ class Live:
         assert isinstance(found, dict)
         return found
 
-    def traces(self) -> list[str]:
+    def traces(self, experiment: str | None = None, only: str = "") -> list[str]:
         found = self.api("POST", "3.0/mlflow/traces/search", {
-            "max_results": 200,
-            "locations": [{"type": "MLFLOW_EXPERIMENT",
-                           "mlflow_experiment": {"experiment_id": self.experiment}}]})
+            "max_results": 200, **({"filter": only} if only else {}),
+            "locations": [{"type": "MLFLOW_EXPERIMENT", "mlflow_experiment": {
+                "experiment_id": experiment or self.experiment}}]})
         return [trace["trace_id"] for trace in found.get("traces", [])]
 
     def assess(self, trace_id: str, name: str, value: object, source: str, who: str,
@@ -859,7 +863,8 @@ def _start_nova_serve(live: Live) -> tuple[Relay, str]:
     return Relay(port), token
 
 
-@check("import", "MLflow's OTLP exporter makes one capsule of the calls, without their content")
+@check("import", "MLflow's OTLP exporter makes one capsule of the calls, without their content, "
+       "that names the trace")
 def _(live: Live) -> None:
     relay, token = _start_nova_serve(live)
     folder = live.work / "imported"
@@ -902,6 +907,170 @@ def _(live: Live) -> None:
     with _OPENER.open(again, timeout=60) as answer:
         expect(json.loads(answer.read())["capsule_id"], capsule.name, "the same export again")
     expect(capsules(), [capsule], "capsules after the same export again")
+    # The capsule names the trace that MLflow kept, and no other of this program's traces.
+    kept = [line["extensions"]["io.novafabric.mlflow"] for line in (call, tool)]
+    expect(kept, [{"trace_id": kept[0]["trace_id"]}] * 2, "the MLflow trace of the calls")
+    if bytes.fromhex(kept[0]["trace_id"].removeprefix("tr-")) not in body:
+        raise AssertionError("the capsule names a trace that is not in the export")
+    names = {span["name"] for span in live.trace(kept[0]["trace_id"])["spans"]}
+    expect({"synthetic-chat", "synthetic_tool"} <= names, True, "the spans of that trace")
+    live.imported = capsule
+
+
+# -- checks: issues ----------------------------------------------------------------
+
+
+def _issues(live: Live, *arguments: str, **env: str) -> Any:
+    """The answer of ``issues.py``, which works as a user of MLflow would."""
+    said = _run([live.python, str(HERE / "issues.py"), *arguments],
+                env={**live.env, "MLFLOW_TRACKING_URI": live.url, **env}, timeout=180,
+                cwd=live.work)
+    return json.loads(said.splitlines()[-1])
+
+
+class Refund:
+    """One captured run of a refund agent with a bug, and its replays."""
+
+    def __init__(self, live: Live, name: str, source: str, fixed: str, schema: str) -> None:
+        self.live, self.name = live, name
+        self.source, self.fixed, self.schema = (TO_FIX / f for f in (source, fixed, schema))
+        self.folder = live.work / "refund" / name
+        self.folder.mkdir(parents=True)
+        # Only the forensic level keeps what a tool answered, which a replay needs.
+        self.env = {**live.env, "NOVA_CAPTURE_LEVEL": "forensic", "NOVAFABRIC_SUGGEST": "0",
+                    "HTTP_PROXY": live.nova_door, "HTTPS_PROXY": live.nova_door}
+        program = str(self.folder / "agent.py")
+        self.capsule = self._made(self.source, "recorded", "capture", "--output-dir",
+                                  str(self.folder / "recorded"), "--", live.python, program)
+        live.capsules[name] = self.capsule
+        live.sealed[name] = _digests(self.capsule)
+
+    def _made(self, source: Path, into: str, *command: str) -> Path:
+        # A replay starts the recorded path again: what lies there is the code it runs.
+        shutil.copy(source, self.folder / "agent.py")
+        _run([self.live.nova_command, *command], env=self.env, cwd=self.live.work, timeout=180)
+        (manifest,) = (self.folder / into).glob("*/capsule.yaml")
+        return manifest.parent
+
+    def replay(self, capsule: Path, source: Path, into: str) -> Path:
+        return self._made(source, into, "replay", str(capsule), "--mode", "mocked",
+                          "--output-dir", str(self.folder / into))
+
+    def verdict(self, capsule: Path) -> dict[str, Any]:
+        """The old and the fixed code replayed from *capsule*, judged by the example."""
+        before = self.replay(capsule, self.source, "before")
+        after = self.replay(capsule, self.fixed, "after")
+        done = subprocess.run(
+            [self.live.python, str(TO_FIX / "check.py"), str(capsule), str(before), str(after),
+             "--before-source", str(self.source), "--after-source", str(self.fixed),
+             "--schema", str(self.schema)],
+            env=self.env, cwd=self.live.work, capture_output=True, text=True, check=False,
+            timeout=300)
+        if done.returncode not in (0, 1):
+            raise RuntimeError(f"check.py exited {done.returncode}: {done.stderr[-2000:]}")
+        checks = json.loads(done.stdout)["checks"]
+        assert isinstance(checks, dict)
+        return checks
+
+
+def _follow(live: Live, trace_id: str, links: dict[str, dict[str, Any]]) -> str | Path:
+    """Where a trace leads: its capsule, or why there is none. Read from the trace alone."""
+    info = live.trace(trace_id)["trace_info"]
+    run_id = info.get("trace_metadata", {}).get("mlflow.sourceRun")
+    if run_id is None:
+        return "no run"
+    named = live.nova_tags(run_id).get("novafabric.capsule.run_id")
+    # Compared with capsules that exist: a tag is never used as a path.
+    found = [capsule for capsule in live.capsules.values() if capsule.name == named]
+    if not found:
+        return "no capsule"
+    link = live.nova("check_link", links[run_id], found[0], live.relay.url)
+    if link != {"capsule_matches": True, "tag_state": "matches"}:
+        return "link conflict"
+    return found[0]
+
+
+@check("issue", "an issue made by hand leads to the capsules; two bugs are replayed and fixed, "
+       "an import is refused")
+def _(live: Live) -> None:
+    if live.imported is None:
+        raise AssertionError('"import" failed, so there is no imported capsule to try')
+    imported = live.imported
+    doors, models, requests = len(ClosedDoor.asked), len(ModelStandIn.asked), len(live.relay.seen)
+    cases = [
+        Refund(live, "refund-wrong", "agent.py", "agent_fixed.py", "no-second-refund.schema.json"),
+        Refund(live, "refund-error", "agent_error.py", "agent_error_fixed.py",
+               "no-refund-without-order.schema.json")]
+    (call,) = _lines(cases[1].capsule / "tool-calls.jsonl")
+    expect((call["status"], call["error"]["type"]), ("error", "ValueError"), "the failed tool")
+
+    # Two linked runs, a run nobody captured and a trace in no run.
+    runs = [live.new_run() for _ in range(3)]
+    links = {run_id: live.nova("link", case.capsule, run_id, tracking_uri=live.relay.url,
+                               dry_run=False) for case, run_id in zip(cases, runs, strict=False)}
+    wrong, error, stray, loose = _issues(live, "trace", live.experiment, *runs, "-")
+    # MLflow's own exporter sent this one; the import is all that NovaFabric knows of it.
+    other = live.api("GET", "2.0/mlflow/experiments/get-by-name?experiment_name="
+                     "synthetic-experiment")["experiment"]["experiment_id"]
+    exported = _lines(imported / "tool-calls.jsonl")[0]["extensions"]["io.novafabric.mlflow"][
+        "trace_id"]
+    expect(live.traces(other).count(exported), 1, "the imported trace in MLflow")
+
+    # An issue belongs to one experiment.
+    wanted = [(live.experiment, "Refunds an order twice", sorted([wrong, stray, loose])),
+              (live.experiment, "Refunds an order it did not find", [error]),
+              (other, "Calls the wrong tool", [exported])]
+    made = _issues(live, "open", json.dumps(wanted))
+    issues = [(experiment, issue) for (experiment, _, _), issue in zip(wanted, made, strict=True)]
+    marked = [traces for _, _, traces in wanted]
+    expect([sorted(live.traces(experiment, f"issue.id = '{issue}'"))
+            for experiment, issue in issues], marked, "the issues' traces, over REST")
+    expect(_issues(live, "find", json.dumps(issues)), marked, "the same, with MLflow's client")
+    expect(live.traces(only="issue.id = 'iss-none'"), [], "the traces of an unknown issue")
+
+    def read() -> list[Any]:
+        return [live.api("GET", f"3.0/mlflow/issues/{issue}")["issue"] for _, issue in issues]
+
+    before = read()
+    expect([issue["issue_id"] for issue in before], made, "the issues in MLflow")
+    led = {trace_id: _follow(live, trace_id, links) for traces in marked for trace_id in traces}
+    expect(led, {wrong: cases[0].capsule, error: cases[1].capsule, stray: "no capsule",
+                 loose: "no run", exported: "no run"}, "where the traces lead")
+    for case, trace_id in zip(cases, (wrong, error), strict=True):
+        capsule = led[trace_id]
+        assert isinstance(capsule, Path)
+        checks = case.verdict(capsule)
+        expect((len(checks), [name for name, held in checks.items() if not held]), (8, []),
+               f"the checks of {case.name} that do not hold")
+
+    refused = subprocess.run(
+        [live.nova_command, "replay", str(imported), "--mode", "mocked", "--output-dir",
+         str(live.work / "refund" / "imported")],
+        env=cases[0].env, cwd=live.work, capture_output=True, text=True, check=False, timeout=180)
+    expect((refused.returncode, "CapsuleNotReplayable" in refused.stdout + refused.stderr),
+           (1, True), "a replay of the imported capsule")
+
+    expect(read(), before, "the issues after all this")
+    sent = [request for request, _, _ in live.relay.seen[requests:]]
+    expect([r for r in sent if "/issues" in r], [], "NovaFabric's requests about issues")
+    expect(ModelStandIn.asked[models:], [], "calls of the stand-in model")
+    # MLflow's server asks GitHub for a price list. A detector would ask a model provider.
+    hosts = {urllib.parse.urlsplit(asked.split()[1]).hostname or asked.split()[1].split(":")[0]
+             for asked in ClosedDoor.asked[doors:]}
+    expect([h for h in hosts if not h.endswith(("github.com", "githubusercontent.com"))], [],
+           "other hosts that MLflow asked for")
+
+    # No answer is not the answer "no traces".
+    live.mlflow.stop()
+    try:
+        try:
+            found = _issues(live, "find", json.dumps(issues), MLFLOW_HTTP_REQUEST_MAX_RETRIES="0")
+        except RuntimeError as exc:
+            expect(f"API request to {live.url}" in str(exc), True, f"MLflow's own error in {exc}")
+        else:
+            raise AssertionError(f"with the server down the search answered {found}")
+    finally:
+        live.mlflow.start()
 
 
 def _lines(path: Path) -> list[dict[str, Any]]:

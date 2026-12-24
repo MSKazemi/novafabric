@@ -2,16843 +2,2501 @@
 // Mirrors the complete `nova` CLI surface into the dashboard CommandsTab.
 // Regenerate: uv run python ui/dashboard/scripts/gen-command-registry.py
 // Commands: 394
+// Row: [name after `nova `, journey, description, fields]; field: [name, hint, extra?].
 
-import type { CommandDef } from './commandRegistry';
+import { expandCommands, type CompactCommand } from './compactCommands';
 
-export const GENERATED_COMMANDS: readonly CommandDef[] = [
-  {
-    "id": "nova-a2a-card-capture",
-    "name": "nova a2a-card capture",
-    "journey": "infra",
-    "description": "Record an A2A Agent Card as portable capsule evidence.",
-    "fields": [
-      {
-        "key": "card",
-        "label": "--card",
-        "type": "text",
-        "hint": "A2A Agent Card JSON document.",
-        "flag": "--card",
-        "required": true
-      },
-      {
-        "key": "well-known-url",
-        "label": "--well-known-url",
-        "type": "text",
-        "hint": "Where the card was served from.",
-        "flag": "--well-known-url"
-      },
-      {
-        "key": "a2a-version",
-        "label": "--a2a-version",
-        "type": "text",
-        "hint": "A2A protocol version.",
-        "flag": "--a2a-version",
-        "defaultValue": "1.0"
-      },
-      {
-        "key": "outputs",
-        "label": "--outputs",
-        "type": "text",
-        "hint": "Write the portable export into this dir.",
-        "flag": "--outputs"
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Write the facet JSON here.",
-        "flag": "--out"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-a2a-card-verify",
-    "name": "nova a2a-card verify",
-    "journey": "infra",
-    "description": "Recompute the card fingerprint and report whether the card changed.",
-    "fields": [
-      {
-        "key": "facet",
-        "label": "--facet",
-        "type": "text",
-        "hint": "A facet JSON, or a capsule carrying one.",
-        "flag": "--facet",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-a2a-objects-map",
-    "name": "nova a2a-objects map",
-    "journey": "infra",
-    "description": "Map A2A objects onto capsule entities.",
-    "fields": [
-      {
-        "key": "objects",
-        "label": "--objects",
-        "type": "text",
-        "hint": "JSON: {\"tasks\": [...], \"messages\": [...], \"artifacts\": [...]}",
-        "flag": "--objects",
-        "required": true
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Write the facet JSON here.",
-        "flag": "--out"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-a2a-objects-roundtrip",
-    "name": "nova a2a-objects roundtrip",
-    "journey": "infra",
-    "description": "Re-export the mapped objects and assert the round-trip digest.",
-    "fields": [
-      {
-        "key": "facet",
-        "label": "--facet",
-        "type": "text",
-        "hint": "A facet JSON, or a capsule carrying one.",
-        "flag": "--facet",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-aibom-generate",
-    "name": "nova aibom generate",
-    "journey": "audit",
-    "description": "Generate CycloneDX 1.7 AI-BOM(s) for one or all capsules.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true
-      },
-      {
-        "key": "all",
-        "label": "--all",
-        "type": "toggle",
-        "hint": "Generate aibom.json for every capsule under --capsules-dir that doesn't already have one (per-deployment automation).",
-        "flag": "--all"
-      },
-      {
-        "key": "capsules-dir",
-        "label": "--capsules-dir",
-        "type": "text",
-        "hint": "Directory of capsules for --all. Default: $NOVAFABRIC_CAPSULE_DIR or $NOVAFABRIC_HOME/capsules.",
-        "flag": "--capsules-dir"
-      },
-      {
-        "key": "force",
-        "label": "--force",
-        "type": "toggle",
-        "hint": "Regenerate aibom.json even if one already exists.",
-        "flag": "--force"
-      },
-      {
-        "key": "citations",
-        "label": "--citations",
-        "type": "toggle",
-        "hint": "NF-056: bind each model/dataset component to its source capsule/evidence digest (+ ADR-0097 inclusion proof when present). Default off (byte-stable).",
-        "flag": "--citations"
-      },
-      {
-        "key": "tlp",
-        "label": "--tlp",
-        "type": "text",
-        "hint": "NF-056: TLP 2.0 distribution marker (TLP:CLEAR|GREEN|AMBER|AMBER+STRICT|RED). Default: none.",
-        "flag": "--tlp"
-      },
-      {
-        "key": "model-card",
-        "label": "--model-card",
-        "type": "text",
-        "hint": "NF-056: add a model-card externalReference to each model component. 'auto' derives a registry URI; or pass an explicit path/URI. Default: none.",
-        "flag": "--model-card"
-      },
-      {
-        "key": "include-datasets",
-        "label": "--include-datasets",
-        "type": "toggle",
-        "hint": "Emit type:data dataset components from lineage (default on).",
-        "flag": "--include-datasets",
-        "defaultValue": "true"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-aibom-status",
-    "name": "nova aibom status",
-    "journey": "audit",
-    "description": "Show how many capsules have a valid aibom.json.",
-    "fields": [
-      {
-        "key": "capsules-dir",
-        "label": "--capsules-dir",
-        "type": "text",
-        "hint": "Directory containing capsules. Default: $NOVAFABRIC_CAPSULE_DIR or $NOVAFABRIC_HOME/capsules.",
-        "flag": "--capsules-dir"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-aibom-validate",
-    "name": "nova aibom validate",
-    "journey": "audit",
-    "description": "Validate a CycloneDX 1.7 ML-BOM (NF-056 structural + NovaFabric-binding check).",
-    "fields": [
-      {
-        "key": "bom-file",
-        "label": "bom-file",
-        "type": "text",
-        "hint": "Positional argument <bom_file>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the validation result as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-annotate-confirm",
-    "name": "nova annotate confirm",
-    "journey": "govern",
-    "description": "Checker step (maker-checker queues): confirm a submitted item.",
-    "fields": [
-      {
-        "key": "item-id",
-        "label": "item-id",
-        "type": "text",
-        "hint": "Positional argument <item_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "as",
-        "label": "--as",
-        "type": "text",
-        "hint": "Checker identity — must differ from the maker (SoD).",
-        "flag": "--as",
-        "defaultValue": ""
-      },
-      {
-        "key": "note",
-        "label": "--note",
-        "type": "text",
-        "hint": "Optional checker comment.",
-        "flag": "--note"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the updated item as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-annotate-next",
-    "name": "nova annotate next",
-    "journey": "govern",
-    "description": "Claim the next pending item (round-robin), or a named one with --item.",
-    "fields": [
-      {
-        "key": "queue",
-        "label": "--queue",
-        "type": "text",
-        "hint": "Restrict to one queue (id or name).",
-        "flag": "--queue"
-      },
-      {
-        "key": "as",
-        "label": "--as",
-        "type": "text",
-        "hint": "Reviewer identity (becomes Score.evaluator_id; defaults to OS user).",
-        "flag": "--as",
-        "defaultValue": ""
-      },
-      {
-        "key": "item",
-        "label": "--item",
-        "type": "text",
-        "hint": "Claim this specific pending item (manual policy).",
-        "flag": "--item"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the claimed item as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-annotate-queue-add",
-    "name": "nova annotate queue add",
-    "journey": "govern",
-    "description": "Enqueue one subject (a capsule, or a span within it) for human review.",
-    "fields": [
-      {
-        "key": "queue-ref",
-        "label": "queue-ref",
-        "type": "text",
-        "hint": "Positional argument <queue_ref>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory whose scores.jsonl receives the completed scores.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "subject",
-        "label": "--subject",
-        "type": "text",
-        "hint": "Explicit sha256:<hex> subject digest (e.g. a span). Default: the capsule's content-addressed root digest.",
-        "flag": "--subject"
-      },
-      {
-        "key": "kind",
-        "label": "--kind",
-        "type": "text",
-        "hint": "Subject kind: span | capsule. Default: capsule when --subject is omitted, span otherwise.",
-        "flag": "--kind"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the item record as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-annotate-queue-create",
-    "name": "nova annotate queue create",
-    "journey": "govern",
-    "description": "Create an annotation queue. Every criterion must be a registered score config.",
-    "fields": [
-      {
-        "key": "name",
-        "label": "--name",
-        "type": "text",
-        "hint": "Queue name (unique per store).",
-        "flag": "--name",
-        "required": true
-      },
-      {
-        "key": "criteria",
-        "label": "--criteria",
-        "type": "text",
-        "hint": "Score-config name(s) reviewers grade against (repeatable or comma-separated; ADR-0117). (repeatable — add more in your terminal)",
-        "flag": "--criteria",
-        "required": true
-      },
-      {
-        "key": "policy",
-        "label": "--policy",
-        "type": "select",
-        "hint": "round-robin (next pending) | manual (reviewer names the item).",
-        "flag": "--policy",
-        "defaultValue": "round-robin",
-        "options": [
-          "",
-          "round-robin",
-          "manual"
-        ]
-      },
-      {
-        "key": "select",
-        "label": "--select",
-        "type": "text",
-        "hint": "Subject-selector key=value (repeatable): subject_kind, run_ids, tool_names, tags, sample. (repeatable — add more in your terminal)",
-        "flag": "--select"
-      },
-      {
-        "key": "require-checker",
-        "label": "--require-checker",
-        "type": "toggle",
-        "hint": "Maker-checker: a second distinct reviewer must confirm before an item completes.",
-        "flag": "--require-checker"
-      },
-      {
-        "key": "seal",
-        "label": "--seal",
-        "type": "toggle",
-        "hint": "Mark completed scores for evidence-bundle sealing (planned, P5).",
-        "flag": "--seal"
-      },
-      {
-        "key": "description",
-        "label": "--description",
-        "type": "text",
-        "hint": "Free-text note.",
-        "flag": "--description"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the queue record as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-annotate-queue-list",
-    "name": "nova annotate queue list",
-    "journey": "govern",
-    "description": "List annotation queues with per-state progress.",
-    "fields": [
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit JSON instead of a table.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-annotate-queue-populate",
-    "name": "nova annotate queue populate",
-    "journey": "govern",
-    "description": "Enqueue every stored capsule matching the queue's subject selector.",
-    "fields": [
-      {
-        "key": "queue-ref",
-        "label": "queue-ref",
-        "type": "text",
-        "hint": "Positional argument <queue_ref>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Capsule root to scan (default: $NOVAFABRIC_CAPSULE_DIR, then $NOVAFABRIC_HOME/capsules).",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "dry-run",
-        "label": "--dry-run",
-        "type": "toggle",
-        "hint": "Report what would be enqueued; write nothing.",
-        "flag": "--dry-run"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the summary as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-annotate-queue-show",
-    "name": "nova annotate queue show",
-    "journey": "govern",
-    "description": "Show one queue: definition, progress, and its items.",
-    "fields": [
-      {
-        "key": "queue-ref",
-        "label": "queue-ref",
-        "type": "text",
-        "hint": "Positional argument <queue_ref>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit JSON instead of tables.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-annotate-skip",
-    "name": "nova annotate skip",
-    "journey": "govern",
-    "description": "Skip an item (terminal; writes no score).",
-    "fields": [
-      {
-        "key": "item-id",
-        "label": "item-id",
-        "type": "text",
-        "hint": "Positional argument <item_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "note",
-        "label": "--note",
-        "type": "text",
-        "hint": "Why the item was skipped.",
-        "flag": "--note"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-annotate-submit",
-    "name": "nova annotate submit",
-    "journey": "govern",
-    "description": "Submit typed scores for an assigned item (validated against ADR-0117 configs).",
-    "fields": [
-      {
-        "key": "item-id",
-        "label": "item-id",
-        "type": "text",
-        "hint": "Positional argument <item_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "score",
-        "label": "--score",
-        "type": "text",
-        "hint": "criterion=value (repeatable). Every queue criterion must be graded or explicitly skipped with --skip-criterion. (repeatable — add more in your terminal)",
-        "flag": "--score",
-        "required": true
-      },
-      {
-        "key": "as",
-        "label": "--as",
-        "type": "text",
-        "hint": "Reviewer identity; must match the item's assignee.",
-        "flag": "--as"
-      },
-      {
-        "key": "skip-criterion",
-        "label": "--skip-criterion",
-        "type": "text",
-        "hint": "Explicitly leave this criterion ungraded (repeatable). (repeatable — add more in your terminal)",
-        "flag": "--skip-criterion"
-      },
-      {
-        "key": "note",
-        "label": "--note",
-        "type": "text",
-        "hint": "Free-text rationale recorded on the item.",
-        "flag": "--note"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the updated item as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-api-proxy",
-    "name": "nova api-proxy",
-    "journey": "infra",
-    "description": "Transparent LLM API proxy for non-Python clients.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Active capsule directory. Falls back to $NOVAFABRIC_CAPSULE_DIR.",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "listen",
-        "label": "--listen",
-        "type": "text",
-        "hint": "Listener address as host:port (e.g. 127.0.0.1:8765).",
-        "flag": "--listen",
-        "defaultValue": "127.0.0.1:8765"
-      },
-      {
-        "key": "upstream-url",
-        "label": "--upstream-url",
-        "type": "text",
-        "hint": "Upstream LLM API base URL (e.g. https://api.openai.com, https://api.anthropic.com).",
-        "flag": "--upstream-url"
-      },
-      {
-        "key": "span-id",
-        "label": "--span-id",
-        "type": "text",
-        "hint": "Parent OTel span id (16 hex chars). Falls back to $NOVAFABRIC_SPAN_ID, then to '0'*16.",
-        "flag": "--span-id"
-      },
-      {
-        "key": "upstream-timeout",
-        "label": "--upstream-timeout",
-        "type": "number",
-        "hint": "Timeout in seconds for each upstream read (not the whole call). Connecting gives up after at most 5s per address.",
-        "flag": "--upstream-timeout",
-        "defaultValue": "60.0"
-      },
-      {
-        "key": "allowed-host",
-        "label": "--allowed-host",
-        "type": "text",
-        "hint": "Also answer requests addressed to this host name (no port). Loopback names and the --listen host are always answered. Repeatable. (repeatable — add more in your terminal)",
-        "flag": "--allowed-host"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-approve",
-    "name": "nova approve",
-    "journey": "govern",
-    "description": "Record a sign-off approval for an asset awaiting promotion.",
-    "fields": [
-      {
-        "key": "asset-ref",
-        "label": "asset-ref",
-        "type": "text",
-        "hint": "Positional argument <asset_ref>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "approver",
-        "label": "--approver",
-        "type": "text",
-        "hint": "Approver identity (defaults to OS username)",
-        "flag": "--approver"
-      },
-      {
-        "key": "note",
-        "label": "--note",
-        "type": "text",
-        "hint": "Approval note",
-        "flag": "--note",
-        "defaultValue": ""
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-asset-diff",
-    "name": "nova asset diff",
-    "journey": "govern",
-    "description": "Show a unified diff of the spec JSON for two registered asset versions.",
-    "fields": [
-      {
-        "key": "ref-a",
-        "label": "ref-a",
-        "type": "text",
-        "hint": "Positional argument <ref_a>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "ref-b",
-        "label": "ref-b",
-        "type": "text",
-        "hint": "Positional argument <ref_b>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "unified",
-        "label": "--unified",
-        "type": "number",
-        "hint": "Lines of context in unified diff output",
-        "flag": "--unified",
-        "defaultValue": "3"
-      },
-      {
-        "key": "output-format",
-        "label": "--output-format",
-        "type": "text",
-        "hint": "Output format: unified (default) or json; any other value prints unified.",
-        "flag": "--output-format",
-        "defaultValue": "unified"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-assure",
-    "name": "nova assure",
-    "journey": "debug",
-    "description": "Run OWASP Top 10 for LLMs evidence checks against a capsule.",
-    "fields": [
-      {
-        "key": "capsule-path",
-        "label": "capsule-path",
-        "type": "text",
-        "hint": "Positional argument <capsule_path>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "select",
-        "hint": "Output format.",
-        "flag": "--format",
-        "defaultValue": "rich",
-        "options": [
-          "",
-          "rich",
-          "json"
-        ]
-      },
-      {
-        "key": "require",
-        "label": "--require",
-        "type": "text",
-        "hint": "Check ids that must be PASS, e.g. LLM02,LLM03. Repeatable; ids add up. (repeatable — add more in your terminal)",
-        "flag": "--require"
-      },
-      {
-        "key": "strict",
-        "label": "--strict",
-        "type": "toggle",
-        "hint": "Also fail (exit 1) on an unsealed capsule, a signer no configured ca_bundle vouches for, a file the seal does not cover, or a suspected attack recorded as allowed.",
-        "flag": "--strict"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-assure-alarm-check",
-    "name": "nova assure-alarm check",
-    "journey": "infra",
-    "description": "Evaluate the standing regression alarm over a window.",
-    "fields": [
-      {
-        "key": "window",
-        "label": "--window",
-        "type": "text",
-        "hint": "JSON: {\"metric\": \"...\", \"baseline\": [1,0,...], \"window\": [1,0,...]}",
-        "flag": "--window",
-        "required": true
-      },
-      {
-        "key": "drift-flags",
-        "label": "--drift-flags",
-        "type": "toggle",
-        "hint": "Outcomes are 1 = drifted rather than 1 = healthy; both are inverted.",
-        "flag": "--drift-flags"
-      },
-      {
-        "key": "p0",
-        "label": "--p0",
-        "type": "number",
-        "hint": "SPRT null pass-rate.",
-        "flag": "--p0"
-      },
-      {
-        "key": "p1",
-        "label": "--p1",
-        "type": "number",
-        "hint": "SPRT alternative pass-rate.",
-        "flag": "--p1"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-assure-baseline-pin",
-    "name": "nova assure-baseline pin",
-    "journey": "infra",
-    "description": "Designate a sealed capsule as a golden baseline.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Directory of the sealed golden capsule.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "run",
-        "label": "--run",
-        "type": "text",
-        "hint": "Run id of the golden capsule.",
-        "flag": "--run",
-        "required": true
-      },
-      {
-        "key": "id",
-        "label": "--id",
-        "type": "text",
-        "hint": "Identifier for this baseline.",
-        "flag": "--id",
-        "required": true
-      },
-      {
-        "key": "criterion",
-        "label": "--criterion",
-        "type": "text",
-        "hint": "Which axis this is a baseline for: goal | trajectory | output-dist | cost.",
-        "flag": "--criterion",
-        "required": true
-      },
-      {
-        "key": "pinned-at",
-        "label": "--pinned-at",
-        "type": "text",
-        "hint": "RFC 3339 timestamp for the pin.",
-        "flag": "--pinned-at",
-        "required": true
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Write the pin as JSON to this path.",
-        "flag": "--out"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-assure-baseline-verify",
-    "name": "nova assure-baseline verify",
-    "journey": "infra",
-    "description": "Recompute a pinned capsule's sealed root and report whether it still matches.",
-    "fields": [
-      {
-        "key": "pin",
-        "label": "--pin",
-        "type": "text",
-        "hint": "Baseline pin JSON, or a capsule holding one.",
-        "flag": "--pin",
-        "required": true
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Directory of the capsule to re-hash.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "run",
-        "label": "--run",
-        "type": "text",
-        "hint": "Which pinned run *capsule* corresponds to.",
-        "flag": "--run",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-assure-canary-record",
-    "name": "nova assure-canary record",
-    "journey": "infra",
-    "description": "Record one canary replay of a pinned baseline.",
-    "fields": [
-      {
-        "key": "run",
-        "label": "--run",
-        "type": "text",
-        "hint": "JSON: {\"baseline_id\",\"ran_at\",\"stack\":{...},\"equivalent\":bool,\"drift_score\":float,\"baseline_stack\":{...}}",
-        "flag": "--run",
-        "required": true
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Write the record JSON here.",
-        "flag": "--out"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-assure-case",
-    "name": "nova assure-case",
-    "journey": "infra",
-    "description": "Inspect an assurance-case document: validity, currency, conformance, defeaters.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "as-of",
-        "label": "--as-of",
-        "type": "text",
-        "hint": "ISO-8601 instant to evaluate currency at (required if the document carries a currency ledger; never inferred from the system clock).",
-        "flag": "--as-of"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit a machine-readable JSON report.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-assure-coverage",
-    "name": "nova assure-coverage",
-    "journey": "infra",
-    "description": "Report structural coverage of an assurance case — counts and gaps, never a grade.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "as-of",
-        "label": "--as-of",
-        "type": "text",
-        "hint": "ISO-8601 instant to evaluate currency at (required if the document carries a currency ledger; never inferred from the system clock).",
-        "flag": "--as-of"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the coverage report as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-assure-impact-report",
-    "name": "nova assure-impact report",
-    "journey": "infra",
-    "description": "Aggregate per-run equivalence verdicts into an impact report.",
-    "fields": [
-      {
-        "key": "corpus",
-        "label": "--corpus",
-        "type": "text",
-        "hint": "JSON: {\"from_model\": \"...\", \"to_model\": \"...\", \"runs\": [...]}",
-        "flag": "--corpus",
-        "required": true
-      },
-      {
-        "key": "worst",
-        "label": "--worst",
-        "type": "number",
-        "hint": "How many regressions to list.",
-        "flag": "--worst",
-        "defaultValue": "5"
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Write the report JSON here.",
-        "flag": "--out"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-assure-run-check",
-    "name": "nova assure-run check",
-    "journey": "infra",
-    "description": "Report whether the next assurance run is overdue.",
-    "fields": [
-      {
-        "key": "attestation",
-        "label": "--attestation",
-        "type": "text",
-        "hint": "Attestation JSON, or a capsule with one.",
-        "flag": "--attestation",
-        "required": true
-      },
-      {
-        "key": "now",
-        "label": "--now",
-        "type": "text",
-        "hint": "RFC 3339 instant to judge against.",
-        "flag": "--now",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-assure-run-record",
-    "name": "nova assure-run record",
-    "journey": "infra",
-    "description": "Record that a scheduled assurance run executed.",
-    "fields": [
-      {
-        "key": "schedule",
-        "label": "--schedule",
-        "type": "text",
-        "hint": "Identifier of the assurance schedule.",
-        "flag": "--schedule",
-        "required": true
-      },
-      {
-        "key": "ran-at",
-        "label": "--ran-at",
-        "type": "text",
-        "hint": "RFC 3339 timestamp of the run.",
-        "flag": "--ran-at",
-        "required": true
-      },
-      {
-        "key": "cadence",
-        "label": "--cadence",
-        "type": "number",
-        "hint": "Expected seconds between runs.",
-        "flag": "--cadence",
-        "required": true
-      },
-      {
-        "key": "baseline",
-        "label": "--baseline",
-        "type": "text",
-        "hint": "A baseline_id checked (repeatable). (repeatable — add more in your terminal)",
-        "flag": "--baseline"
-      },
-      {
-        "key": "detector",
-        "label": "--detector",
-        "type": "text",
-        "hint": "A detector that ran (repeatable). (repeatable — add more in your terminal)",
-        "flag": "--detector"
-      },
-      {
-        "key": "alarms",
-        "label": "--alarms",
-        "type": "number",
-        "hint": "How many alarms fired.",
-        "flag": "--alarms",
-        "defaultValue": "0"
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Write the attestation JSON here.",
-        "flag": "--out"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-audit-bundle",
-    "name": "nova audit bundle",
-    "journey": "audit",
-    "description": "Export audit evidence as a ZIP archive for a compliance profile.",
-    "fields": [
-      {
-        "key": "data-dir",
-        "label": "--data-dir",
-        "type": "text",
-        "hint": "Data root holding a capsules/ directory. Default: the capsules `nova capture` writes ($NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
-        "flag": "--data-dir"
-      },
-      {
-        "key": "profile",
-        "label": "--profile",
-        "type": "text",
-        "hint": "Compliance profile ID: nist-ai-rmf, eu-ai-act-high-risk, gdpr, soc2-type2, iso42001, scientific-reproducibility. Or a path to a custom profile YAML.",
-        "flag": "--profile",
-        "defaultValue": "nist-ai-rmf"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output ZIP path",
-        "flag": "--output"
-      },
-      {
-        "key": "require-seal",
-        "label": "--require-seal",
-        "type": "toggle",
-        "hint": "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)",
-        "flag": "--require-seal"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-audit-coverage",
-    "name": "nova audit coverage",
-    "journey": "audit",
-    "description": "Show regulatory control coverage for a data directory (CI gate).",
-    "fields": [
-      {
-        "key": "data-dir",
-        "label": "--data-dir",
-        "type": "text",
-        "hint": "Data root holding a capsules/ directory. Default: the capsules `nova capture` writes ($NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
-        "flag": "--data-dir"
-      },
-      {
-        "key": "profile",
-        "label": "--profile",
-        "type": "text",
-        "hint": "Compliance profile ID: nist-ai-rmf, eu-ai-act-high-risk, gdpr, soc2-type2, iso42001, scientific-reproducibility. Or a path to a custom profile YAML.",
-        "flag": "--profile",
-        "defaultValue": "nist-ai-rmf"
-      },
-      {
-        "key": "threshold",
-        "label": "--threshold",
-        "type": "number",
-        "hint": "Minimum required coverage score (0.0–1.0). Exit 1 if below.",
-        "flag": "--threshold",
-        "defaultValue": "0.8"
-      },
-      {
-        "key": "require-seal",
-        "label": "--require-seal",
-        "type": "toggle",
-        "hint": "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)",
-        "flag": "--require-seal"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-audit-map",
-    "name": "nova audit map",
-    "journey": "audit",
-    "description": "Map capsule evidence to regulatory controls and report coverage gaps.",
-    "fields": [
-      {
-        "key": "data-dir",
-        "label": "--data-dir",
-        "type": "text",
-        "hint": "Data root holding a capsules/ directory. Default: the capsules `nova capture` writes ($NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
-        "flag": "--data-dir"
-      },
-      {
-        "key": "profile",
-        "label": "--profile",
-        "type": "text",
-        "hint": "Compliance profile ID: nist-ai-rmf, eu-ai-act-high-risk, gdpr, soc2-type2, iso42001, scientific-reproducibility. Or a path to a custom profile YAML.",
-        "flag": "--profile",
-        "defaultValue": "nist-ai-rmf"
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Audit a single capsule by ID",
-        "flag": "--capsule"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit machine-readable JSON instead of a table",
-        "flag": "--json"
-      },
-      {
-        "key": "require-seal",
-        "label": "--require-seal",
-        "type": "toggle",
-        "hint": "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)",
-        "flag": "--require-seal"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-audit-report",
-    "name": "nova audit report",
-    "journey": "audit",
-    "description": "Generate a full compliance audit report (JSON-LD or text).",
-    "fields": [
-      {
-        "key": "data-dir",
-        "label": "--data-dir",
-        "type": "text",
-        "hint": "Data root holding a capsules/ directory. Default: the capsules `nova capture` writes ($NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
-        "flag": "--data-dir"
-      },
-      {
-        "key": "profile",
-        "label": "--profile",
-        "type": "text",
-        "hint": "Compliance profile ID: nist-ai-rmf, eu-ai-act-high-risk, gdpr, soc2-type2, iso42001, scientific-reproducibility. Or a path to a custom profile YAML.",
-        "flag": "--profile",
-        "defaultValue": "nist-ai-rmf"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Write report to file (default: stdout)",
-        "flag": "--output"
-      },
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "text",
-        "hint": "Output format: json-ld (default) or text",
-        "flag": "--format",
-        "defaultValue": "json-ld"
-      },
-      {
-        "key": "require-seal",
-        "label": "--require-seal",
-        "type": "toggle",
-        "hint": "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)",
-        "flag": "--require-seal"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-audit-verify",
-    "name": "nova audit verify",
-    "journey": "audit",
-    "description": "Check that an audit report is well-formed, and say what that does not prove.",
-    "fields": [
-      {
-        "key": "report-path",
-        "label": "report-path",
-        "type": "text",
-        "hint": "Positional argument <report_path>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-audit-log-export",
-    "name": "nova audit-log export",
-    "journey": "infra",
-    "description": "Export an audit source over a time window, redacted, one entry per line.",
-    "fields": [
-      {
-        "key": "source",
-        "label": "--source",
-        "type": "text",
-        "hint": "Audit source: 'audit' (hash-chained log) or 'dashboard' (nova serve mutation log).",
-        "flag": "--source",
-        "defaultValue": "audit"
-      },
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "text",
-        "hint": "Output format: 'jsonl' (native, zero-mapping-loss), 'ocsf' (OCSF classes; unmapped fields preserved verbatim) or 'cef' (ArcSight CEF:0 for legacy collectors).",
-        "flag": "--format",
-        "defaultValue": "jsonl"
-      },
-      {
-        "key": "since",
-        "label": "--since",
-        "type": "text",
-        "hint": "Inclusive ISO-8601 lower bound (naive = UTC).",
-        "flag": "--since"
-      },
-      {
-        "key": "until",
-        "label": "--until",
-        "type": "text",
-        "hint": "Exclusive ISO-8601 upper bound (naive = UTC).",
-        "flag": "--until"
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Output file (default: stdout).",
-        "flag": "--out"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-audit-log-tail",
-    "name": "nova audit-log tail",
-    "journey": "infra",
-    "description": "Stream audit entries to stdout as they are written (experimental).",
-    "fields": [
-      {
-        "key": "source",
-        "label": "--source",
-        "type": "text",
-        "hint": "Audit source: 'audit' (hash-chained log) or 'dashboard' (nova serve mutation log).",
-        "flag": "--source",
-        "defaultValue": "audit"
-      },
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "text",
-        "hint": "Output format: 'jsonl' (native, zero-mapping-loss), 'ocsf' (OCSF classes; unmapped fields preserved verbatim) or 'cef' (ArcSight CEF:0 for legacy collectors).",
-        "flag": "--format",
-        "defaultValue": "jsonl"
-      },
-      {
-        "key": "follow",
-        "label": "--follow",
-        "type": "toggle",
-        "hint": "Keep running and render new entries as they are written.",
-        "flag": "--follow"
-      },
-      {
-        "key": "from-start",
-        "label": "--from-start",
-        "type": "toggle",
-        "hint": "Replay the existing log first, then follow (default: start at the end, like tail).",
-        "flag": "--from-start"
-      },
-      {
-        "key": "poll-interval",
-        "label": "--poll-interval",
-        "type": "number",
-        "hint": "Seconds to wait between polls when the log is idle.",
-        "flag": "--poll-interval",
-        "defaultValue": "1.0"
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Write to a size-bounded rotating file instead of stdout, for a file shipper to pick up.",
-        "flag": "--out"
-      },
-      {
-        "key": "max-bytes",
-        "label": "--max-bytes",
-        "type": "number",
-        "hint": "Rotate --out at this size.",
-        "flag": "--max-bytes",
-        "defaultValue": "10485760"
-      },
-      {
-        "key": "backup-count",
-        "label": "--backup-count",
-        "type": "number",
-        "hint": "Rotated generations to keep (0 = truncate, keep none).",
-        "flag": "--backup-count",
-        "defaultValue": "5"
-      },
-      {
-        "key": "syslog",
-        "label": "--syslog",
-        "type": "text",
-        "hint": "Send RFC 5424 messages to a LOCAL syslog endpoint: a unix socket path (/dev/log) or a loopback host:port. No default.",
-        "flag": "--syslog"
-      },
-      {
-        "key": "syslog-transport",
-        "label": "--syslog-transport",
-        "type": "text",
-        "hint": "Transport for --syslog: 'auto' (unix for a path, else udp), 'unix', 'udp', or 'tcp'.",
-        "flag": "--syslog-transport",
-        "defaultValue": "auto"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-backup-create",
-    "name": "nova backup create",
-    "journey": "infra",
-    "description": "Create a backup set of the local stores (ADR-0216).",
-    "fields": [
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Target .tar.gz file (or existing directory). Default: ./nova-backup-<set_id>.tar.gz",
-        "flag": "--output"
-      },
-      {
-        "key": "home",
-        "label": "--home",
-        "type": "text",
-        "hint": "NovaFabric home to back up (default: NOVAFABRIC_HOME or ~/.novafabric).",
-        "flag": "--home"
-      },
-      {
-        "key": "profile",
-        "label": "--profile",
-        "type": "text",
-        "hint": "Backup profile: 'local' (SQLite deployment), 'pg' (adds a pg_dump --format=custom member), or 'manifest' (WORM object-store deployments: chain heads + checkpoints, no blobs — ADR-0216 D6).",
-        "flag": "--profile",
-        "defaultValue": "local"
-      },
-      {
-        "key": "backend",
-        "label": "--backend",
-        "type": "text",
-        "hint": "Object-store backend for --profile manifest: local | s3 | minio | ceph_rgw | azure_blob | gcs.",
-        "flag": "--backend"
-      },
-      {
-        "key": "tenant",
-        "label": "--tenant",
-        "type": "text",
-        "hint": "Scope the manifest listing to these tenant(s) (repeatable). (repeatable — add more in your terminal)",
-        "flag": "--tenant"
-      },
-      {
-        "key": "allow-pending-wal",
-        "label": "--allow-pending-wal",
-        "type": "toggle",
-        "hint": "Proceed with --profile manifest even when the local WAL has pending or dead-lettered un-chained uploads (the gap is recorded in the listing).",
-        "flag": "--allow-pending-wal"
-      },
-      {
-        "key": "wal-db",
-        "label": "--wal-db",
-        "type": "text",
-        "hint": "--profile manifest: the object-store client's local WAL database. Uploads still in it (pending or dead-lettered) are in no chain yet, so the set refuses them unless --allow-pending-wal. Without it the WAL is not checked, and the command says so.",
-        "flag": "--wal-db"
-      },
-      {
-        "key": "deep",
-        "label": "--deep",
-        "type": "toggle",
-        "hint": "--profile manifest: fully verify every chain at create time (read_chain integrity), not just pin the heads.",
-        "flag": "--deep"
-      },
-      {
-        "key": "dsn",
-        "label": "--dsn",
-        "type": "text",
-        "hint": "Postgres DSN for --profile pg (default: NOVA_DSN or NOVAFABRIC_POSTGRES_DSN). Never logged; the manifest stores only the redacted host/dbname.",
-        "flag": "--dsn"
-      },
-      {
-        "key": "include-keys",
-        "label": "--include-keys",
-        "type": "toggle",
-        "hint": "ALSO pack the signing keyring and novaseal.yaml + its key/cert PEMs (ADR-0216 D4). Default off: key material never travels in a set unless explicitly opted in. A set created with this flag requires key-custody care.",
-        "flag": "--include-keys"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-backup-verify",
-    "name": "nova backup verify",
-    "journey": "infra",
-    "description": "Verify a backup set offline against its manifest (exit 1 on any mismatch).",
-    "fields": [
-      {
-        "key": "set-path",
-        "label": "set-path",
-        "type": "text",
-        "hint": "Positional argument <set_path>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "signer-key",
-        "label": "--signer-key",
-        "type": "text",
-        "hint": "Pin the set's signer (ADR-0331): a PEM public key or certificate file, or a sha256: SPKI fingerprint as `nova backup verify` prints it. The set passes only if it is signed with this key; an unusable key file exits 2.",
-        "flag": "--signer-key"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-capsule-delete",
-    "name": "nova capsule delete",
-    "journey": "infra",
-    "description": "Delete a capsule, subject to legal holds, WORM, seals and retention policy.",
-    "fields": [
-      {
-        "key": "capsule-id",
-        "label": "capsule-id",
-        "type": "text",
-        "hint": "Positional argument <capsule_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "registry",
-        "label": "--registry",
-        "type": "text",
-        "hint": "Registry name",
-        "flag": "--registry",
-        "required": true
-      },
-      {
-        "key": "age-days",
-        "label": "--age-days",
-        "type": "number",
-        "hint": "Age of the capsule in days (default: 0). The retention check uses the smaller of this and the age computed from the manifest's created_at; the audit entry records both (age_source says whether the age was typed).",
-        "flag": "--age-days"
-      },
-      {
-        "key": "force",
-        "label": "--force",
-        "type": "toggle",
-        "hint": "Skip the retention-window check only. Legal holds, WORM locks, NovaSeal seals, deletion_mode=prohibited and unreadable WORM or policy files still refuse.",
-        "flag": "--force"
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Capsule store to delete from (default: NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
-        "flag": "--capsule-dir"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-capsule-import-temporal",
-    "name": "nova capsule import-temporal",
-    "journey": "infra",
-    "description": "Import a Temporal event history as a run capsule (experimental, offline).",
-    "fields": [
-      {
-        "key": "source",
-        "label": "source",
-        "type": "text",
-        "hint": "Positional argument <source>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Capsule store root (default: where `nova capture` puts capsules).",
-        "flag": "--capsule-dir"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-capture",
-    "name": "nova capture",
-    "journey": "debug",
-    "description": "Wrap any shell command and record its execution as a replayable capsule.",
-    "fields": [
-      {
-        "key": "command",
-        "label": "command",
-        "type": "text",
-        "hint": "Positional argument <command>.",
-        "positional": true,
-        "argv": true,
-        "required": true
-      },
-      {
-        "key": "output-dir",
-        "label": "--output-dir",
-        "type": "text",
-        "hint": "Base directory for capsule runs",
-        "flag": "--output-dir"
-      },
-      {
-        "key": "runner",
-        "label": "--runner",
-        "type": "select",
-        "hint": "Runner backend for executing the captured command.",
-        "flag": "--runner",
-        "defaultValue": "local",
-        "options": [
-          "",
-          "local",
-          "docker",
-          "kubernetes",
-          "slurm",
-          "lsf",
-          "pbs"
-        ]
-      },
-      {
-        "key": "runner-option",
-        "label": "--runner-option",
-        "type": "text",
-        "hint": "Runner-specific option as key=value. Example: --runner-option image=myorg/agent:latest (repeatable — add more in your terminal)",
-        "flag": "--runner-option"
-      },
-      {
-        "key": "timeout",
-        "label": "--timeout",
-        "type": "number",
-        "hint": "Wall-clock deadline in seconds for the captured command. Default: 600 for local, docker and kubernetes; slurm, lsf and pbs wait 3600 plus the time limit requested from the scheduler.",
-        "flag": "--timeout"
-      },
-      {
-        "key": "asset",
-        "label": "--asset",
-        "type": "text",
-        "hint": "Named asset to check before capturing (e.g. my-agent@v1). Used with --require-asset-status or --warn-if-asset-status.",
-        "flag": "--asset"
-      },
-      {
-        "key": "require-asset-status",
-        "label": "--require-asset-status",
-        "type": "text",
-        "hint": "Comma-separated list of lifecycle statuses the asset must be in before capture starts. Exits with a non-zero code if not satisfied. Example: --require-asset-status staging,production",
-        "flag": "--require-asset-status"
-      },
-      {
-        "key": "warn-if-asset-status",
-        "label": "--warn-if-asset-status",
-        "type": "text",
-        "hint": "Comma-separated list of lifecycle statuses that trigger a warning (but do not block capture). Example: --warn-if-asset-status development",
-        "flag": "--warn-if-asset-status"
-      },
-      {
-        "key": "environment",
-        "label": "--environment",
-        "type": "text",
-        "hint": "Deployment-environment tag recorded on the capsule as deployment_environment (ADR-0126): conventionally production | staging | development | test, or any custom string (e.g. prod-eu). Recorded verbatim, never inferred. Overrides the NOVAFABRIC_ENVIRONMENT env var. Distinct from the env.lock technical environment. Omitted = absent (unknown).",
-        "flag": "--environment"
-      },
-      {
-        "key": "experiment",
-        "label": "--experiment",
-        "type": "text",
-        "hint": "A/B experiment id recorded verbatim in the capsule's optional variant block (ADR-0116, record-only). Requires --variant and --variant-source. NovaFabric never assigns variants.",
-        "flag": "--experiment"
-      },
-      {
-        "key": "variant",
-        "label": "--variant",
-        "type": "text",
-        "hint": "Active A/B variant (arm) id recorded verbatim in the capsule's optional variant block (ADR-0116, record-only). Requires --experiment and --variant-source; overrides the NOVAFABRIC_VARIANT* env vars. Omitted = no variant recorded.",
-        "flag": "--variant"
-      },
-      {
-        "key": "variant-label",
-        "label": "--variant-label",
-        "type": "text",
-        "hint": "Optional human-readable arm name (e.g. control) for the variant block.",
-        "flag": "--variant-label"
-      },
-      {
-        "key": "variant-source",
-        "label": "--variant-source",
-        "type": "text",
-        "hint": "The EXTERNAL system that assigned the arm (e.g. launchdarkly, statsig, upstream-router), recorded verbatim as assignment_source. Required with --variant/--experiment — NovaFabric never allocates, so it never defaults this.",
-        "flag": "--variant-source"
-      },
-      {
-        "key": "variant-assigned-at",
-        "label": "--variant-assigned-at",
-        "type": "text",
-        "hint": "Optional RFC 3339 UTC timestamp of the external assignment. Never defaulted to the capture time.",
-        "flag": "--variant-assigned-at"
-      },
-      {
-        "key": "session-id",
-        "label": "--session-id",
-        "type": "text",
-        "hint": "Session (multi-turn conversation/workflow) this run belongs to, recorded as the optional session_id back-reference on the capsule (ADR-0122, experimental). Must be a ULID — create one with `nova session new`. Overrides NOVAFABRIC_SESSION_ID. Omitted = a standalone run. Not the parent/child hierarchy.",
-        "flag": "--session-id"
-      },
-      {
-        "key": "session-sequence",
-        "label": "--session-sequence",
-        "type": "number",
-        "hint": "Zero-based turn index of this run within --session-id, recorded as the optional sequence back-reference (ADR-0122). Requires --session-id; the session.json manifest stays the authoritative ordered index.",
-        "flag": "--session-sequence"
-      },
-      {
-        "key": "require-registered",
-        "label": "--require-registered",
-        "type": "toggle",
-        "hint": "Block capture if the named asset (--asset) is not in the registry. By default, an unregistered asset produces a warning only.",
-        "flag": "--require-registered"
-      },
-      {
-        "key": "mark-provenance",
-        "label": "--mark-provenance",
-        "type": "toggle",
-        "hint": "Write a C2PA synthetic-content provenance marker (c2pa-manifest.json) into the capsule when the run produces model output. It records an EU AI Act Art.50 disclosure as evidence; it does not mark the output itself or by itself meet Art.50. The marker is sealed with the capsule when NovaSeal is configured.",
-        "flag": "--mark-provenance"
-      },
-      {
-        "key": "fast-emit",
-        "label": "--fast-emit",
-        "type": "toggle",
-        "hint": "Install capture hooks lazily in the workload subprocess: a target SDK is patched only if/when the workload imports it, so unused SDKs are never imported at startup just to be patched. Cuts per-run startup cost #2 (ADR-0092 slice B). Fidelity is unchanged. Runs in-process (not delegated to the daemon).",
-        "flag": "--fast-emit"
-      },
-      {
-        "key": "emit-spool",
-        "label": "--emit-spool",
-        "type": "toggle",
-        "hint": "Also write run-boundary EventEnvelope v1 records to the local event spool ($NOVAFABRIC_SPOOL_DIR, default $NOVAFABRIC_HOME/spool) so the resident drain can forward them to the collector tier (ADR-0092 slice C). Off by default; edge stays keyless (signing happens at the hub). Runs in-process (not delegated).",
-        "flag": "--emit-spool"
-      },
-      {
-        "key": "emit-otel-genai",
-        "label": "--emit-otel-genai",
-        "type": "toggle",
-        "hint": "After capture, emit OTel GenAI gen_ai.* spans (OTLP-shaped JSON) alongside the capsule at <capsule>/otel-genai-spans.json (NF-032, ADR-0098). Portable, additive; message content is omitted unless --capture-content is also set. Calls that recorded a log_level also carry its OTel SeverityNumber projection (novafabric.severity_number/_text, ADR-0127, experimental).",
-        "flag": "--emit-otel-genai"
-      },
-      {
-        "key": "capture-content",
-        "label": "--capture-content",
-        "type": "toggle",
-        "hint": "With --emit-otel-genai, include request messages in the emitted spans, routed through the ADR-0009 secret-redaction gate and size-bounded (NF-033 opt-in content bridge). Off by default.",
-        "flag": "--capture-content"
-      },
-      {
-        "key": "capture-media",
-        "label": "--capture-media",
-        "type": "toggle",
-        "hint": "EXPERIMENTAL (ADR-0125): store the bytes of multimodal message parts (inline base64 images/audio/documents on model calls) content-addressed in the capsule blob store (outputs/<sha256>.<ext>), bounded per part. Off by default (ADR-0021 privacy-by-default): parts record reference metadata only — media_type, sha256 content_hash, byte_size — and the bytes are discarded after hashing.",
-        "flag": "--capture-media"
-      },
-      {
-        "key": "masker",
-        "label": "--masker",
-        "type": "text",
-        "hint": "EXPERIMENTAL (ADR-0135): enable a registered PII masker for this capture, by 'novafabric.maskers' entry-point name or dotted import path (repeatable). Maskers run AFTER the built-in secret scanner — built-ins always run — and every mask is recorded in redaction-proof.json. Example: --masker novafabric-email (repeatable — add more in your terminal)",
-        "flag": "--masker"
-      },
-      {
-        "key": "masking-config",
-        "label": "--masking-config",
-        "type": "text",
-        "hint": "EXPERIMENTAL (ADR-0135): path to a masking.yaml describing the custom masking pipeline. Defaults to .novafabric/masking.yaml when that file exists. Absent or 'enabled: false' ⇒ exact ADR-0009 built-in behavior.",
-        "flag": "--masking-config"
-      },
-      {
-        "key": "pii-subject",
-        "label": "--pii-subject",
-        "type": "text",
-        "hint": "EXPERIMENTAL (ADR-0314): the data subject this run's PII belongs to. Detected PII (and literal, case-sensitive occurrences of an id of 4+ characters) is encrypted with the subject's AES-256-GCM DEK from $NOVAFABRIC_HOME/dek.db, so `nova pii erase <id>` makes it unreadable. Requires NOVA_PII_PEPPER. If the DEK is unavailable the PII is masked instead, never stored in plaintext. Without --pii-subject PII is not encrypted.",
-        "flag": "--pii-subject"
-      },
-      {
-        "key": "require-replayable",
-        "label": "--require-replayable",
-        "type": "toggle",
-        "hint": "EXPERIMENTAL: after the capsule is written, exit 4 unless a strict mocked replay would serve every recorded call (replayability.json `replayable: full`). Never stops the workload: it runs and the capsule is written first; a workload that exited non-zero keeps its own exit code.",
-        "flag": "--require-replayable"
-      },
-      {
-        "key": "daemon",
-        "label": "--daemon",
-        "type": "toggle",
-        "hint": "Delegate a plain capture to the warm capture daemon if one is running (eliminates per-run cold-start). Auto: falls back to in-process direct spawn when no daemon is reachable. Ignored when any of --runner/--runner-option/--timeout/--asset/--environment/--experiment/--variant*/--session*/--mark-provenance/--capture-media/--output-dir are set (those run in-process to honor the flags).",
-        "flag": "--daemon",
-        "defaultValue": "true"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-capture-ui-show",
-    "name": "nova capture-ui show",
-    "journey": "infra",
-    "description": "Print the recorded GUI actions and observations (NF-166/167).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit both facets as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-capture-ui-verify",
-    "name": "nova capture-ui verify",
-    "journey": "infra",
-    "description": "Check that stored observation bytes still hash to their recorded ``content_hash``.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "strict",
-        "label": "--strict",
-        "type": "toggle",
-        "hint": "Exit 1 if any stored observation's bytes no longer match its hash.",
-        "flag": "--strict"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the result as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-classify-from-capsule",
-    "name": "nova classify from-capsule",
-    "journey": "govern",
-    "description": "Classify an AI system from captured capsule metadata.",
-    "fields": [
-      {
-        "key": "capsule-id",
-        "label": "capsule-id",
-        "type": "text",
-        "hint": "Positional argument <capsule_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "data-dir",
-        "label": "--data-dir",
-        "type": "text",
-        "hint": "Data root holding a capsules/ directory. Default: the capsules `nova capture` writes ($NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
-        "flag": "--data-dir"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Output raw JSON",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-classify-list-vocabularies",
-    "name": "nova classify list-vocabularies",
-    "journey": "govern",
-    "description": "List available EU AI Act and NIST AI RMF vocabulary versions.",
-    "fields": [],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-classify-run",
-    "name": "nova classify run",
-    "journey": "govern",
-    "description": "Classify an AI system's risk tier.",
-    "fields": [
-      {
-        "key": "input",
-        "label": "--input",
-        "type": "text",
-        "hint": "YAML file describing the AI system",
-        "flag": "--input"
-      },
-      {
-        "key": "name",
-        "label": "--name",
-        "type": "text",
-        "hint": "AI system name",
-        "flag": "--name"
-      },
-      {
-        "key": "domain",
-        "label": "--domain",
-        "type": "text",
-        "hint": "Use-case domain",
-        "flag": "--domain"
-      },
-      {
-        "key": "context",
-        "label": "--context",
-        "type": "text",
-        "hint": "Deployment context",
-        "flag": "--context"
-      },
-      {
-        "key": "description",
-        "label": "--description",
-        "type": "text",
-        "hint": "Free-text description of the system",
-        "flag": "--description"
-      },
-      {
-        "key": "biometrics",
-        "label": "--biometrics",
-        "type": "toggle",
-        "hint": "The system uses biometric data. Ignored with --input (set uses_biometrics in the YAML).",
-        "flag": "--biometrics"
-      },
-      {
-        "key": "affects-rights",
-        "label": "--affects-rights",
-        "type": "toggle",
-        "hint": "The system affects fundamental rights. Ignored with --input (set affects_fundamental_rights in the YAML).",
-        "flag": "--affects-rights"
-      },
-      {
-        "key": "general-purpose",
-        "label": "--general-purpose",
-        "type": "toggle",
-        "hint": "The system is a general-purpose AI model. Ignored with --input (set is_general_purpose in the YAML).",
-        "flag": "--general-purpose"
-      },
-      {
-        "key": "role",
-        "label": "--role",
-        "type": "text",
-        "hint": "Operator role: provider or deployer. Ignored with --input (set operator_role).",
-        "flag": "--role",
-        "defaultValue": "deployer"
-      },
-      {
-        "key": "subject-count",
-        "label": "--subject-count",
-        "type": "number",
-        "hint": "Estimated number of persons affected. Ignored with --input (set subject_count_estimate).",
-        "flag": "--subject-count"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Output raw JSON",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-collector-rebuild",
-    "name": "nova collector rebuild",
-    "journey": "infra",
-    "description": "Rebuild the downstream store by replaying the buffer from offset 0.",
-    "fields": [
-      {
-        "key": "target",
-        "label": "--target",
-        "type": "text",
-        "hint": "Directory to materialize per-run JSONL into",
-        "flag": "--target",
-        "required": true
-      },
-      {
-        "key": "nats-url",
-        "label": "--nats-url",
-        "type": "text",
-        "hint": "Broker URL (default: $NOVA_NATS_URL)",
-        "flag": "--nats-url"
-      },
-      {
-        "key": "stream",
-        "label": "--stream",
-        "type": "text",
-        "hint": "JetStream stream (default: $NOVA_NATS_STREAM or NOVA_EVIDENCE)",
-        "flag": "--stream"
-      },
-      {
-        "key": "subject",
-        "label": "--subject",
-        "type": "text",
-        "hint": "Subject filter (default: $NOVA_NATS_SUBJECT or nova.evidence.>)",
-        "flag": "--subject"
-      },
-      {
-        "key": "report",
-        "label": "--report",
-        "type": "text",
-        "hint": "Write the RebuildReport JSON here",
-        "flag": "--report"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-comment-add",
-    "name": "nova comment add",
-    "journey": "debug",
-    "description": "Append an immutable comment to a capsule's comments.jsonl (experimental).",
-    "fields": [
-      {
-        "key": "subject",
-        "label": "--subject",
-        "type": "text",
-        "hint": "Annotated object: a capsule directory path or a sha256:<hex> digest.",
-        "flag": "--subject",
-        "required": true
-      },
-      {
-        "key": "body",
-        "label": "--body",
-        "type": "text",
-        "hint": "Free-text comment body (secret-scanned).",
-        "flag": "--body",
-        "required": true
-      },
-      {
-        "key": "author",
-        "label": "--author",
-        "type": "text",
-        "hint": "Author identity (default: local username).",
-        "flag": "--author"
-      },
-      {
-        "key": "kind",
-        "label": "--kind",
-        "type": "select",
-        "hint": "What the subject addresses: capsule | span | run | score | asset.",
-        "flag": "--kind",
-        "defaultValue": "capsule",
-        "options": [
-          "",
-          "capsule",
-          "span",
-          "run",
-          "score",
-          "asset"
-        ]
-      },
-      {
-        "key": "reply-to",
-        "label": "--reply-to",
-        "type": "text",
-        "hint": "comment_id this comment replies to (or supersedes).",
-        "flag": "--reply-to"
-      },
-      {
-        "key": "tag",
-        "label": "--tag",
-        "type": "text",
-        "hint": "Optional label; repeatable. (repeatable — add more in your terminal)",
-        "flag": "--tag"
-      },
-      {
-        "key": "tombstone",
-        "label": "--tombstone",
-        "type": "toggle",
-        "hint": "Retract the comment named by --reply-to (append-only delete).",
-        "flag": "--tombstone"
-      },
-      {
-        "key": "redact",
-        "label": "--redact",
-        "type": "toggle",
-        "hint": "Mask secret matches in the body instead of refusing the write.",
-        "flag": "--redact"
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory holding comments.jsonl (required when --subject is a digest).",
-        "flag": "--capsule"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the stored record as JSON to stdout.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-comment-list",
-    "name": "nova comment list",
-    "journey": "debug",
-    "description": "List comments on a subject in write order (experimental).",
-    "fields": [
-      {
-        "key": "subject",
-        "label": "--subject",
-        "type": "text",
-        "hint": "Subject to list: a capsule directory path or a sha256:<hex> digest.",
-        "flag": "--subject",
-        "required": true
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory holding comments.jsonl (required when --subject is a digest).",
-        "flag": "--capsule"
-      },
-      {
-        "key": "all",
-        "label": "--all",
-        "type": "toggle",
-        "hint": "Show every raw record (any subject, including tombstones and retracted comments).",
-        "flag": "--all"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the comments as a JSON array to stdout.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-comment-thread",
-    "name": "nova comment thread",
-    "journey": "debug",
-    "description": "Resolve the reply chain containing a comment, root first (experimental).",
-    "fields": [
-      {
-        "key": "comment-id",
-        "label": "comment-id",
-        "type": "text",
-        "hint": "Positional argument <comment_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "subject",
-        "label": "--subject",
-        "type": "text",
-        "hint": "Subject holding the comment: a capsule directory path or a sha256:<hex> digest.",
-        "flag": "--subject",
-        "required": true
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory holding comments.jsonl (required when --subject is a digest).",
-        "flag": "--capsule"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the thread as a JSON array to stdout.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-consent-attest",
-    "name": "nova consent attest",
-    "journey": "infra",
-    "description": "Sign an in-toto attestation over the capsule's consent receipts and withdrawals.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "ed25519 private key (PEM) to sign with.",
-        "flag": "--key",
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Where to write the DSSE envelope (default: ./<run_id>.consent.intoto.json).",
-        "flag": "--output"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit deterministic JSON instead of text.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-consent-record",
-    "name": "nova consent record",
-    "journey": "infra",
-    "description": "Record a consent receipt into the capsule (NF-183).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "subject",
-        "label": "--subject",
-        "type": "text",
-        "hint": "Data subject as a pseudonymous 'human:' ref.",
-        "flag": "--subject",
-        "required": true
-      },
-      {
-        "key": "purpose",
-        "label": "--purpose",
-        "type": "text",
-        "hint": "Purpose concept code, e.g. dpv:ServiceProvision.",
-        "flag": "--purpose",
-        "required": true
-      },
-      {
-        "key": "scope",
-        "label": "--scope",
-        "type": "text",
-        "hint": "Processing concept code (repeatable), e.g. dpv:Store. (repeatable — add more in your terminal)",
-        "flag": "--scope",
-        "required": true
-      },
-      {
-        "key": "expiry",
-        "label": "--expiry",
-        "type": "text",
-        "hint": "ISO-8601 consent expiry.",
-        "flag": "--expiry"
-      },
-      {
-        "key": "given-at",
-        "label": "--given-at",
-        "type": "text",
-        "hint": "ISO-8601 time consent was given (default: now, UTC).",
-        "flag": "--given-at"
-      },
-      {
-        "key": "consent-id",
-        "label": "--consent-id",
-        "type": "text",
-        "hint": "Receipt id (default: derived from the fields).",
-        "flag": "--consent-id"
-      },
-      {
-        "key": "turn",
-        "label": "--turn",
-        "type": "text",
-        "hint": "Optional turn_id the consent was given at (must resolve).",
-        "flag": "--turn"
-      },
-      {
-        "key": "not-withdrawable",
-        "label": "--not-withdrawable",
-        "type": "toggle",
-        "hint": "Record the source system's statement that this consent cannot be withdrawn.",
-        "flag": "--not-withdrawable"
-      },
-      {
-        "key": "dry-run",
-        "label": "--dry-run",
-        "type": "toggle",
-        "hint": "Build and print the receipt; do not write the capsule.",
-        "flag": "--dry-run"
-      },
-      {
-        "key": "force-unseal",
-        "label": "--force-unseal",
-        "type": "toggle",
-        "hint": "Rewrite capsule.yaml even though the capsule is NovaSeal-sealed. The existing seal will no longer verify (nova verify reports a binding failure) and must be re-issued.",
-        "flag": "--force-unseal"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit deterministic JSON instead of text.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-consent-show",
-    "name": "nova consent show",
-    "journey": "infra",
-    "description": "Show stored consent receipts in stored order.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit deterministic JSON instead of text.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-consent-verify",
-    "name": "nova consent verify",
-    "journey": "infra",
-    "description": "Re-check every consent receipt offline (fail-closed).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit deterministic JSON instead of text.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-consent-verify-attestation",
-    "name": "nova consent verify-attestation",
-    "journey": "infra",
-    "description": "Verify a consent attestation offline against the capsule (fail-closed).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "attestation",
-        "label": "--attestation",
-        "type": "text",
-        "hint": "DSSE envelope written by `nova consent attest`.",
-        "flag": "--attestation",
-        "required": true
-      },
-      {
-        "key": "public-key",
-        "label": "--public-key",
-        "type": "text",
-        "hint": "ed25519 public key (PEM) the attestation must be signed by.",
-        "flag": "--public-key",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit deterministic JSON instead of text.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-consent-withdraw",
-    "name": "nova consent withdraw",
-    "journey": "infra",
-    "description": "Record that a stored consent was withdrawn (sets withdrawn_at; experimental).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "consent-id",
-        "label": "--consent-id",
-        "type": "text",
-        "hint": "consent_id of the stored receipt to withdraw.",
-        "flag": "--consent-id",
-        "required": true
-      },
-      {
-        "key": "withdrawn-at",
-        "label": "--withdrawn-at",
-        "type": "text",
-        "hint": "ISO-8601 time consent was withdrawn (default: now, UTC). Never in the future.",
-        "flag": "--withdrawn-at"
-      },
-      {
-        "key": "dry-run",
-        "label": "--dry-run",
-        "type": "toggle",
-        "hint": "Show the withdrawn receipt; do not write the capsule.",
-        "flag": "--dry-run"
-      },
-      {
-        "key": "force-unseal",
-        "label": "--force-unseal",
-        "type": "toggle",
-        "hint": "Rewrite capsule.yaml even though the capsule is NovaSeal-sealed. The existing seal will no longer verify (nova verify reports a binding failure) and must be re-issued.",
-        "flag": "--force-unseal"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit deterministic JSON instead of text.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-cost-attribute",
-    "name": "nova cost attribute",
-    "journey": "debug",
-    "description": "Attribute recorded run cost to productive vs wasted outcomes — descriptive only.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the attribution as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-cost-estimate",
-    "name": "nova cost estimate",
-    "journey": "debug",
-    "description": "Offline cost for one capsule's model calls (ADR-0133, experimental).",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "pricing-catalog",
-        "label": "--pricing-catalog",
-        "type": "text",
-        "hint": "Explicit pricing catalog file (highest-precedence layer).",
-        "flag": "--pricing-catalog"
-      },
-      {
-        "key": "at",
-        "label": "--at",
-        "type": "text",
-        "hint": "Price as of DATE (YYYY-MM-DD); default: today.",
-        "flag": "--at"
-      },
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "text",
-        "hint": "Output format: table | json",
-        "flag": "--format",
-        "defaultValue": "table"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-cost-fairness",
-    "name": "nova cost fairness",
-    "journey": "debug",
-    "description": "Report per-agent fairness (share, Gini, max/mean) over resource totals — descriptive only.",
-    "fields": [
-      {
-        "key": "totals",
-        "label": "totals",
-        "type": "text",
-        "hint": "Positional argument <totals>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the fairness report as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-cost-report",
-    "name": "nova cost report",
-    "journey": "debug",
-    "description": "Generate a per-run LLM cost attribution report.",
-    "fields": [
-      {
-        "key": "tenant",
-        "label": "--tenant",
-        "type": "text",
-        "hint": "Tenant identifier",
-        "flag": "--tenant",
-        "defaultValue": "default"
-      },
-      {
-        "key": "since-days",
-        "label": "--since-days",
-        "type": "number",
-        "hint": "Days to look back",
-        "flag": "--since-days",
-        "defaultValue": "30"
-      },
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "text",
-        "hint": "Output format: table | json | csv",
-        "flag": "--format",
-        "defaultValue": "table"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-cost-rollup",
-    "name": "nova cost rollup",
-    "journey": "debug",
-    "description": "Roll per-agent cost up the acted-as delegation chain — report-only.",
-    "fields": [
-      {
-        "key": "delegation",
-        "label": "delegation",
-        "type": "text",
-        "hint": "Positional argument <delegation>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "attribution",
-        "label": "attribution",
-        "type": "text",
-        "hint": "Positional argument <attribution>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the rollup report as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-cost-usage-breakdown",
-    "name": "nova cost usage-breakdown",
-    "journey": "debug",
-    "description": "Report the token usage-type composition of a capsule — descriptive only.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the breakdown as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-daemon-start",
-    "name": "nova daemon start",
-    "journey": "infra",
-    "description": "Start the daemon in the foreground.",
-    "fields": [
-      {
-        "key": "max-concurrency",
-        "label": "--max-concurrency",
-        "type": "number",
-        "hint": "Maximum concurrent runs (forked workers).",
-        "flag": "--max-concurrency",
-        "defaultValue": "64"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-daemon-status",
-    "name": "nova daemon status",
-    "journey": "infra",
-    "description": "Report whether the daemon is reachable.",
-    "fields": [],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-daemon-stop",
-    "name": "nova daemon stop",
-    "journey": "infra",
-    "description": "Signal a running daemon to drain and exit (SIGTERM).",
-    "fields": [],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-dashboard-apply",
-    "name": "nova dashboard apply",
-    "journey": "infra",
-    "description": "Install widgets and dashboards from a file or directory. Idempotent.",
-    "fields": [
-      {
-        "key": "source",
-        "label": "source",
-        "type": "text",
-        "hint": "Positional argument <source>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-dashboard-export",
-    "name": "nova dashboard export",
-    "journey": "infra",
-    "description": "Write one widget or dashboard out verbatim.",
-    "fields": [
-      {
-        "key": "identifier",
-        "label": "identifier",
-        "type": "text",
-        "hint": "Positional argument <identifier>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Write here instead of stdout.",
-        "flag": "--out"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-dashboard-list",
-    "name": "nova dashboard list",
-    "journey": "infra",
-    "description": "List the widgets and dashboards on disk.",
-    "fields": [],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-dashboard-show",
-    "name": "nova dashboard show",
-    "journey": "infra",
-    "description": "Print one widget or dashboard as JSON.",
-    "fields": [
-      {
-        "key": "identifier",
-        "label": "identifier",
-        "type": "text",
-        "hint": "Positional argument <identifier>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-dashboard-validate",
-    "name": "nova dashboard validate",
-    "journey": "infra",
-    "description": "Validate files without installing them.",
-    "fields": [
-      {
-        "key": "source",
-        "label": "source",
-        "type": "text",
-        "hint": "Positional argument <source>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-dataset-provenance-card",
-    "name": "nova dataset provenance-card",
-    "journey": "govern",
-    "description": "Emit (and optionally sign) a dataset provenance card (NF-058).",
-    "fields": [
-      {
-        "key": "asset",
-        "label": "asset",
-        "type": "text",
-        "hint": "Positional argument <asset>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "source",
-        "label": "--source",
-        "type": "text",
-        "hint": "Source URI, e.g. oci://…/gaia:2026-05 (configurable).",
-        "flag": "--source",
-        "required": true
-      },
-      {
-        "key": "hash",
-        "label": "--hash",
-        "type": "text",
-        "hint": "Dataset content SHA-256: all 64 hex digits, bare or prefixed sha256:. A truncated or malformed digest exits 2 and nothing is signed.",
-        "flag": "--hash",
-        "required": true
-      },
-      {
-        "key": "retrieved-at",
-        "label": "--retrieved-at",
-        "type": "text",
-        "hint": "RFC 3339 retrieval time.",
-        "flag": "--retrieved-at"
-      },
-      {
-        "key": "license",
-        "label": "--license",
-        "type": "text",
-        "hint": "SPDX license id, e.g. CC-BY-4.0.",
-        "flag": "--license"
-      },
-      {
-        "key": "tlp",
-        "label": "--tlp",
-        "type": "text",
-        "hint": "TLP marking, e.g. TLP:CLEAR.",
-        "flag": "--tlp"
-      },
-      {
-        "key": "from-capsule",
-        "label": "--from-capsule",
-        "type": "text",
-        "hint": "Capsule dir to pull transformHistory from (its lineage derivation edges).",
-        "flag": "--from-capsule"
-      },
-      {
-        "key": "registry-digest",
-        "label": "--registry-digest",
-        "type": "text",
-        "hint": "Content-addressed registry digest to bind to (full SHA-256, bare or sha256:).",
-        "flag": "--registry-digest"
-      },
-      {
-        "key": "sign",
-        "label": "--sign",
-        "type": "toggle",
-        "hint": "Ed25519-sign the card with the keyring key.",
-        "flag": "--sign"
-      },
-      {
-        "key": "identity",
-        "label": "--identity",
-        "type": "text",
-        "hint": "Signing identity (keyring key) for --sign.",
-        "flag": "--identity",
-        "defaultValue": ""
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Write the card JSON to this path.",
-        "flag": "--out"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-db-migrate-to-postgres",
-    "name": "nova db migrate-to-postgres",
-    "journey": "infra",
-    "description": "Idempotent migration of MetadataStore tables from SQLite to Postgres.",
-    "fields": [
-      {
-        "key": "source",
-        "label": "--source",
-        "type": "text",
-        "hint": "Path to the source SQLite metadata.db file (must exist).",
-        "flag": "--source",
-        "required": true
-      },
-      {
-        "key": "target",
-        "label": "--target",
-        "type": "text",
-        "hint": "Postgres DSN (e.g. postgresql://user:pass@host/db).",
-        "flag": "--target",
-        "required": true
-      },
-      {
-        "key": "batch-size",
-        "label": "--batch-size",
-        "type": "number",
-        "hint": "Number of rows per INSERT batch.",
-        "flag": "--batch-size",
-        "defaultValue": "1000"
-      },
-      {
-        "key": "report",
-        "label": "--report",
-        "type": "text",
-        "hint": "Write a JSON migration report to this path.",
-        "flag": "--report"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-db-upgrade",
-    "name": "nova db upgrade",
-    "journey": "infra",
-    "description": "Run ``alembic upgrade <revision>`` for the selected migration track.",
-    "fields": [
-      {
-        "key": "backend",
-        "label": "--backend",
-        "type": "text",
-        "hint": "Target backend: 'sqlite' or 'postgres'.",
-        "flag": "--backend",
-        "defaultValue": "sqlite"
-      },
-      {
-        "key": "revision",
-        "label": "--revision",
-        "type": "text",
-        "hint": "Alembic revision target (default: 'head'). Use a specific revision ID (e.g. 'v001') to stop before gated migrations.",
-        "flag": "--revision",
-        "defaultValue": "head"
-      },
-      {
-        "key": "track",
-        "label": "--track",
-        "type": "text",
-        "hint": "Migration track: 'metadata' (MetadataStore tier, default — unchanged behavior) or 'registry' (the registry/server DB the server lifespan opens and `nova backup create --profile pg` dumps; ADR-0211 D5).",
-        "flag": "--track",
-        "defaultValue": "metadata"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-diagnose",
-    "name": "nova diagnose",
-    "journey": "debug",
-    "description": "Attribute a failed run to its most likely responsible step (ADR-0084).",
-    "fields": [
-      {
-        "key": "run-id",
-        "label": "run-id",
-        "type": "text",
-        "hint": "Positional argument <run_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Capsule storage directory (defaults to $NOVAFABRIC_CAPSULE_DIR).",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "select",
-        "hint": "Output format.",
-        "flag": "--output",
-        "defaultValue": "text",
-        "options": [
-          "",
-          "text",
-          "json"
-        ]
-      },
-      {
-        "key": "intervene",
-        "label": "--intervene",
-        "type": "toggle",
-        "hint": "Experimental (ADR-0101): verify the top hypothesis with a counterfactual intervention replay (ADR-0086) and record an evidence-based CONFIRMED / REFUTED / INCONCLUSIVE verdict.",
-        "flag": "--intervene"
-      },
-      {
-        "key": "reply",
-        "label": "--reply",
-        "type": "text",
-        "hint": "Experimental: the text the implicated model call should have returned. Only with --intervene. Without it or --reply-from, a call recorded as failed cannot get a verdict.",
-        "flag": "--reply"
-      },
-      {
-        "key": "reply-from",
-        "label": "--reply-from",
-        "type": "text",
-        "hint": "Experimental: take the reply from a successful model call recorded in this capsule directory. INDEX counts model calls from 0. Only with --intervene.",
-        "flag": "--reply-from"
-      },
-      {
-        "key": "replay-dir",
-        "label": "--replay-dir",
-        "type": "text",
-        "hint": "Base directory for the intervention replay output (default: $NOVAFABRIC_HOME/replays). Only with --intervene or --search-root-cause.",
-        "flag": "--replay-dir"
-      },
-      {
-        "key": "search-root-cause",
-        "label": "--search-root-cause",
-        "type": "toggle",
-        "hint": "Experimental (ADR-0101 NF-018): search for the earliest step whose correction flips the outcome (failure -> success). Sweeps the NF-019 causal-root candidates with a bounded number of intervention replays until one confirms; every attempt is recorded, so the search itself is auditable. Each replay runs your command: tools run live and can spend tokens.",
-        "flag": "--search-root-cause"
-      },
-      {
-        "key": "max-interventions",
-        "label": "--max-interventions",
-        "type": "number",
-        "hint": "Bound on how many causal-root candidates --search-root-cause will test (default: 8, hard ceiling: 50). Only with --search-root-cause.",
-        "flag": "--max-interventions",
-        "defaultValue": "8"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-diff",
-    "name": "nova diff",
-    "journey": "debug",
-    "description": "Compare two asset versions, two run capsules or two assessment cycles.",
-    "fields": [
-      {
-        "key": "ref-a",
-        "label": "ref-a",
-        "type": "text",
-        "hint": "Positional argument <ref_a>.",
-        "positional": true
-      },
-      {
-        "key": "ref-b",
-        "label": "ref-b",
-        "type": "text",
-        "hint": "Positional argument <ref_b>.",
-        "positional": true
-      },
-      {
-        "key": "output-format",
-        "label": "--output-format",
-        "type": "select",
-        "hint": "Output format: text, json or github-annotation. Applies to capsule and name@version asset diffs alike; --media and --significance take text or json.",
-        "flag": "--output-format",
-        "defaultValue": "text",
-        "options": [
-          "",
-          "text",
-          "json",
-          "github-annotation"
-        ]
-      },
-      {
-        "key": "assert-no-regressions",
-        "label": "--assert-no-regressions",
-        "type": "toggle",
-        "hint": "Exit 1 if any changes detected",
-        "flag": "--assert-no-regressions"
-      },
-      {
-        "key": "group-by",
-        "label": "--group-by",
-        "type": "text",
-        "hint": "Group the capsules under comparison by a recorded dimension before diffing: 'variant' (ADR-0116, recorded experiment_id/variant_id; labels cross-arm or within-arm) or 'environment' (ADR-0126, experimental; recorded deployment_environment; labels cross-environment or within-environment). Read-only; capsule paths only; text/json output only.",
-        "flag": "--group-by"
-      },
-      {
-        "key": "environment",
-        "label": "--environment",
-        "type": "text",
-        "hint": "Experimental (ADR-0126): only compare capsules that recorded this deployment_environment (e.g. production). Exit 2 if either capsule recorded another value or none. Capsule paths only.",
-        "flag": "--environment"
-      },
-      {
-        "key": "significance",
-        "label": "--significance",
-        "type": "toggle",
-        "hint": "Statistical regression diff (NF-007).",
-        "flag": "--significance"
-      },
-      {
-        "key": "baseline",
-        "label": "--baseline",
-        "type": "text",
-        "hint": "Baseline scores.jsonl or capsule dir (--significance).",
-        "flag": "--baseline"
-      },
-      {
-        "key": "candidate",
-        "label": "--candidate",
-        "type": "text",
-        "hint": "Candidate scores.jsonl or capsule dir (--significance).",
-        "flag": "--candidate"
-      },
-      {
-        "key": "metric",
-        "label": "--metric",
-        "type": "text",
-        "hint": "Boolean metric name for the gate.",
-        "flag": "--metric",
-        "defaultValue": "task_pass"
-      },
-      {
-        "key": "p0",
-        "label": "--p0",
-        "type": "number",
-        "hint": "Acceptable pass-rate H0.",
-        "flag": "--p0",
-        "defaultValue": "0.9"
-      },
-      {
-        "key": "p1",
-        "label": "--p1",
-        "type": "number",
-        "hint": "Regression-threshold pass-rate H1.",
-        "flag": "--p1",
-        "defaultValue": "0.7"
-      },
-      {
-        "key": "alpha",
-        "label": "--alpha",
-        "type": "number",
-        "hint": "False-positive budget.",
-        "flag": "--alpha",
-        "defaultValue": "0.05"
-      },
-      {
-        "key": "beta",
-        "label": "--beta",
-        "type": "number",
-        "hint": "False-negative budget.",
-        "flag": "--beta",
-        "defaultValue": "0.05"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Same as --output-format json, in every mode (capsule, asset, --media, --significance).",
-        "flag": "--json"
-      },
-      {
-        "key": "media",
-        "label": "--media",
-        "type": "toggle",
-        "hint": "Compare the two capsules' media parts (NF-170).",
-        "flag": "--media"
-      },
-      {
-        "key": "perceptual",
-        "label": "--perceptual",
-        "type": "toggle",
-        "hint": "Also compare media by pHash (--media; opt-in).",
-        "flag": "--perceptual"
-      },
-      {
-        "key": "hamming",
-        "label": "--hamming",
-        "type": "number",
-        "hint": "Near-duplicate distance for --perceptual.",
-        "flag": "--hamming",
-        "defaultValue": "10"
-      },
-      {
-        "key": "graph-shape",
-        "label": "--graph-shape",
-        "type": "toggle",
-        "hint": "Experimental (ADR-0124): add a graph_shape block — rebuild both capsules' agent execution graphs and report 'same shape' or the node/edge deltas. Capsule diffs only.",
-        "flag": "--graph-shape"
-      },
-      {
-        "key": "assert-same-shape",
-        "label": "--assert-same-shape",
-        "type": "toggle",
-        "hint": "Experimental (ADR-0124): implies --graph-shape; exit 1 if the agent-graph shapes differ, 2 if either graph is unavailable or its reconstruction skipped a malformed source line.",
-        "flag": "--assert-same-shape"
-      },
-      {
-        "key": "cycles",
-        "label": "--cycles",
-        "type": "toggle",
-        "hint": "Experimental: the two arguments are signed assessment cycle files, the earlier one first. Both and all their Evidence Bundles must verify, otherwise nothing is compared (exit 2).",
-        "flag": "--cycles"
-      },
-      {
-        "key": "previous-bundles",
-        "label": "--previous-bundles",
-        "type": "text",
-        "hint": "Evidence Bundle of the earlier cycle, or a directory of .zip bundles (--cycles; repeatable). (repeatable — add more in your terminal)",
-        "flag": "--previous-bundles"
-      },
-      {
-        "key": "current-bundles",
-        "label": "--current-bundles",
-        "type": "text",
-        "hint": "Evidence Bundle of the later cycle, or a directory of .zip bundles (--cycles; repeatable). (repeatable — add more in your terminal)",
-        "flag": "--current-bundles"
-      },
-      {
-        "key": "public-key",
-        "label": "--public-key",
-        "type": "text",
-        "hint": "PEM public key allowed to sign a cycle file (--cycles; repeatable). (repeatable — add more in your terminal)",
-        "flag": "--public-key"
-      },
-      {
-        "key": "bundle-key",
-        "label": "--bundle-key",
-        "type": "text",
-        "hint": "PEM public key allowed to sign a bundle (--cycles; repeatable). Default: the --public-key keys. (repeatable — add more in your terminal)",
-        "flag": "--bundle-key"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-doctor",
-    "name": "nova doctor",
-    "journey": "infra",
-    "description": "Run diagnostic checks on the installation.",
-    "fields": [
-      {
-        "key": "check-storage",
-        "label": "--check-storage",
-        "type": "toggle",
-        "hint": "Report backend name, schema version, migration status, and row counts per table (ADR-0016). Read-only: creates no directory, database, or WAL/SHM file; a missing SQLite database is reported as 'would be created on first use'.",
-        "flag": "--check-storage"
-      },
-      {
-        "key": "check-scheduler",
-        "label": "--check-scheduler",
-        "type": "toggle",
-        "hint": "Detect a scheduler-vs-NOVAFABRIC_*-env-var mismatch, e.g. a Slurm site's --export=NONE policy silently dropping capture identity (OQ-06, PAR-ADR-003).",
-        "flag": "--check-scheduler"
-      },
-      {
-        "key": "check-tokens",
-        "label": "--check-tokens",
-        "type": "toggle",
-        "hint": "Audit serve tokens whose secret is still stored in cleartext (pre-ADR-0252 records). Exits non-zero if any are found, or if the token store cannot be read.",
-        "flag": "--check-tokens"
-      },
-      {
-        "key": "check-extras",
-        "label": "--check-extras",
-        "type": "toggle",
-        "hint": "Report which optional extras are fully installed and name the exact command to install any that are not.",
-        "flag": "--check-extras"
-      },
-      {
-        "key": "check-server",
-        "label": "--check-server",
-        "type": "toggle",
-        "hint": "Read-only preflight for a `nova server start` deployment: config, data and capsule dirs, secret-file modes, database reachability and migration head, listen port, TLS, auth token, audit log, seal key. Each check prints PASS/FAIL/WARN/SKIP with a one-line fix; exits 1 on any FAIL. Writes nothing and never binds a port.",
-        "flag": "--check-server"
-      },
-      {
-        "key": "check-cves",
-        "label": "--check-cves",
-        "type": "toggle",
-        "hint": "Compare the installed packages with an offline advisory snapshot (ADR-0249 D4) and report any with known advisories, as of the snapshot's date. Never goes online; needs --advisory-snapshot. Exits 1 when an installed package has an advisory.",
-        "flag": "--check-cves"
-      },
-      {
-        "key": "recover",
-        "label": "--recover",
-        "type": "toggle",
-        "hint": "Redact the streams of a capture that was killed before it finished; where maskers apply, withhold its files instead. A run that is still alive is never touched; a raw file is replaced only by a redacted one already written to disk, and any failure keeps the raw file and is reported. Exits 1 if any capsule could not be recovered.",
-        "flag": "--recover"
-      },
-      {
-        "key": "capsules",
-        "label": "--capsules",
-        "type": "text",
-        "hint": "Capsule store for --recover (default: the configured capsule directory).",
-        "flag": "--capsules"
-      },
-      {
-        "key": "legacy",
-        "label": "--legacy",
-        "type": "toggle",
-        "hint": "With --recover: also recover a capsule whose run cannot be proved dead (no lock file, as an older nova left it; or a workload that ran in a container, pod or batch job). Only when you know nothing is still writing.",
-        "flag": "--legacy"
-      },
-      {
-        "key": "advisory-snapshot",
-        "label": "--advisory-snapshot",
-        "type": "text",
-        "hint": "Advisory snapshot for --check-cves, written on a connected machine by scripts/build_advisory_snapshot.py (in a source checkout, not in the installed package).",
-        "flag": "--advisory-snapshot"
-      },
-      {
-        "key": "troubleshoot",
-        "label": "--troubleshoot",
-        "type": "toggle",
-        "hint": "Guided offline check (experimental): storage, the serve extra, a local `nova serve` on its default port and the seal config, each with what is known and the next step. Prints no paths, values or error text. Exits 1 on any FAILED.",
-        "flag": "--troubleshoot"
-      },
-      {
-        "key": "server-config",
-        "label": "--server-config",
-        "type": "text",
-        "hint": "Server YAML config for --check-server (default ~/.config/novafabric/server.yaml, the same file `nova server start` reads). A named file that does not exist is a FAIL.",
-        "flag": "--server-config"
-      },
-      {
-        "key": "db-path",
-        "label": "--db-path",
-        "type": "text",
-        "hint": "Path to the SQLite DB (overrides NOVAFABRIC_DB_PATH).",
-        "flag": "--db-path"
-      },
-      {
-        "key": "backend",
-        "label": "--backend",
-        "type": "text",
-        "hint": "Backend to inspect: sqlite (default) or postgres.",
-        "flag": "--backend"
-      },
-      {
-        "key": "postgres-dsn",
-        "label": "--postgres-dsn",
-        "type": "text",
-        "hint": "Postgres DSN (overrides NOVAFABRIC_POSTGRES_DSN).",
-        "flag": "--postgres-dsn"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-drift-collect",
-    "name": "nova drift collect",
-    "journey": "infra",
-    "description": "Read sealed capsules into the document a drift detector consumes.",
-    "fields": [
-      {
-        "key": "capsules",
-        "label": "--capsules",
-        "type": "text",
-        "hint": "Directory of sealed Run Capsules. Unused by --emit root-cause, which reads the lineage store.",
-        "flag": "--capsules"
-      },
-      {
-        "key": "window",
-        "label": "--window",
-        "type": "text",
-        "hint": "SINCE..UNTIL for the window examined. Ignored by --emit fingerprint, which is keyed by run id.",
-        "flag": "--window",
-        "defaultValue": ".."
-      },
-      {
-        "key": "emit",
-        "label": "--emit",
-        "type": "text",
-        "hint": "runs | detect | silent-failure | fingerprint | root-cause.",
-        "flag": "--emit",
-        "defaultValue": "runs"
-      },
-      {
-        "key": "baseline",
-        "label": "--baseline",
-        "type": "text",
-        "hint": "SINCE..UNTIL for the baseline (--emit detect).",
-        "flag": "--baseline"
-      },
-      {
-        "key": "dimension",
-        "label": "--dimension",
-        "type": "text",
-        "hint": "What to sample: cost, total-tokens, …, score:<name>.",
-        "flag": "--dimension"
-      },
-      {
-        "key": "statistic",
-        "label": "--statistic",
-        "type": "text",
-        "hint": "psi | ks — the two-sample statistic (--emit detect).",
-        "flag": "--statistic"
-      },
-      {
-        "key": "threshold",
-        "label": "--threshold",
-        "type": "number",
-        "hint": "The caller's threshold; never defaulted.",
-        "flag": "--threshold"
-      },
-      {
-        "key": "quality-metric",
-        "label": "--quality-metric",
-        "type": "text",
-        "hint": "Score name to read (--emit silent-failure; opt-in for --emit fingerprint).",
-        "flag": "--quality-metric"
-      },
-      {
-        "key": "run",
-        "label": "--run",
-        "type": "text",
-        "hint": "Run id to fingerprint (--emit fingerprint).",
-        "flag": "--run"
-      },
-      {
-        "key": "baseline-run",
-        "label": "--baseline-run",
-        "type": "text",
-        "hint": "Run id to compare against (--emit fingerprint).",
-        "flag": "--baseline-run"
-      },
-      {
-        "key": "commutable",
-        "label": "--commutable",
-        "type": "text",
-        "hint": "Tool name whose order carries no meaning; repeatable. (repeatable — add more in your terminal)",
-        "flag": "--commutable"
-      },
-      {
-        "key": "idempotent",
-        "label": "--idempotent",
-        "type": "text",
-        "hint": "Tool name whose consecutive repeat is a retry. (repeatable — add more in your terminal)",
-        "flag": "--idempotent"
-      },
-      {
-        "key": "kind",
-        "label": "--kind",
-        "type": "text",
-        "hint": "Provenance kind to compare; repeatable (--emit root-cause). (repeatable — add more in your terminal)",
-        "flag": "--kind"
-      },
-      {
-        "key": "depth",
-        "label": "--depth",
-        "type": "number",
-        "hint": "Lineage walk depth (--emit root-cause).",
-        "flag": "--depth",
-        "defaultValue": "5"
-      },
-      {
-        "key": "lineage-db",
-        "label": "--lineage-db",
-        "type": "text",
-        "hint": "Lineage store path; the default store when omitted.",
-        "flag": "--lineage-db"
-      },
-      {
-        "key": "baseline-id",
-        "label": "--baseline-id",
-        "type": "text",
-        "hint": "Optional pinned-baseline id to record.",
-        "flag": "--baseline-id"
-      },
-      {
-        "key": "no-cache",
-        "label": "--no-cache",
-        "type": "toggle",
-        "hint": "Full authoritative scan, ignoring the ADR-0225 cache.",
-        "flag": "--no-cache"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the document as JSON — the form the detectors read.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-drift-detect",
-    "name": "nova drift detect",
-    "journey": "infra",
-    "description": "Compute an offline two-sample drift record from supplied samples.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the drift record as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-drift-fingerprint",
-    "name": "nova drift fingerprint",
-    "journey": "infra",
-    "description": "Fingerprint a run's behaviour, and measure it against a baseline fingerprint.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the fingerprint (or comparison) as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-drift-root-cause",
-    "name": "nova drift root-cause",
-    "journey": "infra",
-    "description": "Link an observed drift to the input(s) that changed between a baseline and a drifted run.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the root-cause hypothesis as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-drift-silent-failure",
-    "name": "nova drift silent-failure",
-    "journey": "infra",
-    "description": "Flag runs that reported success but whose quality signal fell below a threshold.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the silent-failure report as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-dsar-assemble",
-    "name": "nova dsar assemble",
-    "journey": "infra",
-    "description": "Assemble a subject's cross-capsule DSAR package (deterministic, keyed on HMAC pseudonym).",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the DSAR package as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-dsar-sla",
-    "name": "nova dsar sla",
-    "journey": "infra",
-    "description": "Compute a DSAR's turnaround against a deadline (default GDPR Art. 12(3), one month).",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the SLA record as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-embodied-odd-show",
-    "name": "nova embodied odd show",
-    "journey": "infra",
-    "description": "Show the declared ODD and observed excursions (NF-303). Verdict is always null.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory, or a bare run id under the capsule store.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit machine-readable JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-embodied-sim2real-show",
-    "name": "nova embodied sim2real show",
-    "journey": "infra",
-    "description": "Show the sim-trained policy → real deployment binding (NF-304).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory, or a bare run id under the capsule store.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit machine-readable JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-embodied-sim2real-verify",
-    "name": "nova embodied sim2real verify",
-    "journey": "infra",
-    "description": "Walk the sim→real binding offline (NF-304).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory, or a bare run id under the capsule store.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "policy",
-        "label": "--policy",
-        "type": "text",
-        "hint": "Local policy checkpoint to re-hash vs sim_policy_ref.",
-        "flag": "--policy"
-      },
-      {
-        "key": "env",
-        "label": "--env",
-        "type": "text",
-        "hint": "Local sim/world config to re-hash vs sim_env_ref.",
-        "flag": "--env"
-      },
-      {
-        "key": "randomization",
-        "label": "--randomization",
-        "type": "text",
-        "hint": "Local domain-randomization spec to re-hash vs randomization_ref.",
-        "flag": "--randomization"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit machine-readable JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-embodied-teleop-list",
-    "name": "nova embodied teleop list",
-    "journey": "infra",
-    "description": "List recorded autonomy↔human handoffs (NF-305). Operators are pseudonymous.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory, or a bare run id under the capsule store.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "direction",
-        "label": "--direction",
-        "type": "text",
-        "hint": "Only show handoffs in this direction (autonomy_to_human | human_to_autonomy).",
-        "flag": "--direction"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit machine-readable JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-embodied-timing-show",
-    "name": "nova embodied timing show",
-    "journey": "infra",
-    "description": "Show per-clock-domain offset and latency evidence (NF-308).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory, or a bare run id under the capsule store.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit machine-readable JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-embodied-trajectory-verify",
-    "name": "nova embodied trajectory verify",
-    "journey": "infra",
-    "description": "Walk the perception→actuation chain offline (NF-310): acyclic, no broken parent.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory, or a bare run id under the capsule store.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit machine-readable JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-energy-attest",
-    "name": "nova energy attest",
-    "journey": "audit",
-    "description": "Write energy receipts for every action in the capsule.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "node-id",
-        "label": "--node-id",
-        "type": "text",
-        "hint": "Node id recorded in each receipt (default: this host's name).",
-        "flag": "--node-id"
-      },
-      {
-        "key": "rapl-base",
-        "label": "--rapl-base",
-        "type": "text",
-        "hint": "RAPL sysfs base to read (default: /sys/class/powercap; for testing/non-Linux).",
-        "flag": "--rapl-base"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "File to write the receipts to (default: <capsule_dir>/energy-receipts.jsonl; a sealed capsule needs a path outside it).",
-        "flag": "--output"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-energy-probe",
-    "name": "nova energy probe",
-    "journey": "audit",
-    "description": "Report which energy counters this host can actually read.",
-    "fields": [
-      {
-        "key": "rapl-base",
-        "label": "--rapl-base",
-        "type": "text",
-        "hint": "RAPL sysfs base to read (default: /sys/class/powercap; for testing/non-Linux).",
-        "flag": "--rapl-base"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-energy-report",
-    "name": "nova energy report",
-    "journey": "audit",
-    "description": "Tabulate the energy receipts in a capsule.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "text",
-        "hint": "table | json",
-        "flag": "--format",
-        "defaultValue": "table"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-energy-verify",
-    "name": "nova energy verify",
-    "journey": "audit",
-    "description": "Verify receipt integrity + energy conservation (forgery-guard exit codes).",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-erasure-request",
-    "name": "nova erasure request",
-    "journey": "audit",
-    "description": "NOT IMPLEMENTED — use ``nova pii erase <subject_id>``.",
-    "fields": [
-      {
-        "key": "run-id",
-        "label": "--run-id",
-        "type": "text",
-        "hint": "Run ID whose PII object should be erased",
-        "flag": "--run-id",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-erasure-status",
-    "name": "nova erasure status",
-    "journey": "audit",
-    "description": "NOT IMPLEMENTED — this reported ``status=pending`` for any id.",
-    "fields": [
-      {
-        "key": "request-id",
-        "label": "--request-id",
-        "type": "text",
-        "hint": "Erasure request identifier",
-        "flag": "--request-id",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-euaiact-export",
-    "name": "nova euaiact export",
-    "journey": "audit",
-    "description": "Export a structured activity log for an EU AI Act authority access request.",
-    "fields": [
-      {
-        "key": "from",
-        "label": "--from",
-        "type": "text",
-        "hint": "Start date ISO 8601 (inclusive, UTC). Default: no lower bound.",
-        "flag": "--from"
-      },
-      {
-        "key": "to",
-        "label": "--to",
-        "type": "text",
-        "hint": "End date ISO 8601 (inclusive, UTC). Default: now.",
-        "flag": "--to"
-      },
-      {
-        "key": "capsules-dir",
-        "label": "--capsules-dir",
-        "type": "text",
-        "hint": "Directory containing capsules. Default: $NOVAFABRIC_CAPSULE_DIR or $NOVAFABRIC_HOME/capsules.",
-        "flag": "--capsules-dir"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output file path. Default: stdout (JSON).",
-        "flag": "--output"
-      },
-      {
-        "key": "pretty",
-        "label": "--pretty",
-        "type": "toggle",
-        "hint": "Pretty-print Rich table to terminal instead of JSON on stdout. --output still writes the JSON file.",
-        "flag": "--pretty"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-euaiact-status",
-    "name": "nova euaiact status",
-    "journey": "audit",
-    "description": "Show the EU AI Act Art. 12 configuration (from environment variables).",
-    "fields": [],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-agent",
-    "name": "nova eval agent",
-    "journey": "govern",
-    "description": "Run the legacy asset-based evaluation suite (v0.1 interface).",
-    "fields": [
-      {
-        "key": "asset-ref",
-        "label": "asset-ref",
-        "type": "text",
-        "hint": "Positional argument <asset_ref>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-card-new",
-    "name": "nova eval card new",
-    "journey": "govern",
-    "description": "Create a new (unsigned) eval card.",
-    "fields": [
-      {
-        "key": "source",
-        "label": "--source",
-        "type": "select",
-        "hint": "Evaluator kind.",
-        "flag": "--source",
-        "required": true,
-        "options": [
-          "human",
-          "heuristic",
-          "code",
-          "judge"
-        ]
-      },
-      {
-        "key": "card-id",
-        "label": "--card-id",
-        "type": "text",
-        "hint": "Stable evaluator id.",
-        "flag": "--card-id",
-        "required": true
-      },
-      {
-        "key": "name",
-        "label": "--name",
-        "type": "text",
-        "hint": "Human-readable name.",
-        "flag": "--name",
-        "required": true
-      },
-      {
-        "key": "judge-model",
-        "label": "--judge-model",
-        "type": "text",
-        "hint": "Judge model name (required for --source judge).",
-        "flag": "--judge-model"
-      },
-      {
-        "key": "endpoint-ref",
-        "label": "--endpoint-ref",
-        "type": "text",
-        "hint": "Judge endpoint reference, e.g. env:VAR (no hardcoded URL).",
-        "flag": "--endpoint-ref",
-        "defaultValue": "env:NOVA_JUDGE_ENDPOINT"
-      },
-      {
-        "key": "prompt-version",
-        "label": "--prompt-version",
-        "type": "text",
-        "hint": "Judge prompt version.",
-        "flag": "--prompt-version"
-      },
-      {
-        "key": "rubric",
-        "label": "--rubric",
-        "type": "text",
-        "hint": "Judge rubric text.",
-        "flag": "--rubric"
-      },
-      {
-        "key": "dataset",
-        "label": "--dataset",
-        "type": "text",
-        "hint": "Dataset version / ref.",
-        "flag": "--dataset"
-      },
-      {
-        "key": "human-agreement",
-        "label": "--human-agreement",
-        "type": "number",
-        "hint": "Judge-vs-human agreement; recorded as calibration only with --n > 0 (judge only).",
-        "flag": "--human-agreement"
-      },
-      {
-        "key": "n",
-        "label": "--n",
-        "type": "number",
-        "hint": "Judge calibration sample size (with --human-agreement).",
-        "flag": "--n",
-        "defaultValue": "0"
-      },
-      {
-        "key": "metric",
-        "label": "--metric",
-        "type": "text",
-        "hint": "Agreement metric of the judge calibration.",
-        "flag": "--metric",
-        "defaultValue": "cohen_kappa"
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Card JSON out (default stdout).",
-        "flag": "--out"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-card-register",
-    "name": "nova eval card register",
-    "journey": "govern",
-    "description": "Register a signed card into the eval-card registry.",
-    "fields": [
-      {
-        "key": "card-file",
-        "label": "card-file",
-        "type": "text",
-        "hint": "Positional argument <card_file>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-card-show",
-    "name": "nova eval card show",
-    "journey": "govern",
-    "description": "Print a registered card and its digest.",
-    "fields": [
-      {
-        "key": "ref",
-        "label": "ref",
-        "type": "text",
-        "hint": "Positional argument <ref>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-card-sign",
-    "name": "nova eval card sign",
-    "journey": "govern",
-    "description": "Sign a card with the local Ed25519 keyring and print its digest.",
-    "fields": [
-      {
-        "key": "card-file",
-        "label": "card-file",
-        "type": "text",
-        "hint": "Positional argument <card_file>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "identity",
-        "label": "--identity",
-        "type": "text",
-        "hint": "Keyring identity (default: <user>@<host>).",
-        "flag": "--identity"
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Signed card out (default: overwrite).",
-        "flag": "--out"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-card-verify",
-    "name": "nova eval card verify",
-    "journey": "govern",
-    "description": "Verify a registered card's signature and calibration (non-zero on failure).",
-    "fields": [
-      {
-        "key": "ref",
-        "label": "ref",
-        "type": "text",
-        "hint": "Positional argument <ref>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "identity",
-        "label": "--identity",
-        "type": "text",
-        "hint": "Keyring identity to verify with (unpinned; not with --trusted-key).",
-        "flag": "--identity"
-      },
-      {
-        "key": "trusted-key",
-        "label": "--trusted-key",
-        "type": "text",
-        "hint": "PEM file holding the one Ed25519 public key the card must be signed by. Verifies against exactly that key; the local keyring is not read.",
-        "flag": "--trusted-key"
-      },
-      {
-        "key": "require-signature",
-        "label": "--require-signature",
-        "type": "toggle",
-        "hint": "Refuse (exit 2) unless --trusted-key pins the signer's key.",
-        "flag": "--require-signature"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-compare",
-    "name": "nova eval compare",
-    "journey": "govern",
-    "description": "Compare two EvalResult JSON files and report regressions.",
-    "fields": [
-      {
-        "key": "baseline-path",
-        "label": "baseline-path",
-        "type": "text",
-        "hint": "Positional argument <baseline_path>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "candidate-path",
-        "label": "candidate-path",
-        "type": "text",
-        "hint": "Positional argument <candidate_path>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "alpha",
-        "label": "--alpha",
-        "type": "number",
-        "hint": "Significance level / relative-delta threshold, between 0 and 1 (default 0.05)",
-        "flag": "--alpha",
-        "defaultValue": "0.05"
-      },
-      {
-        "key": "min-samples",
-        "label": "--min-samples",
-        "type": "number",
-        "hint": "Minimum sample_size to enable z-test (default 5)",
-        "flag": "--min-samples",
-        "defaultValue": "5"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-contamination-check",
-    "name": "nova eval contamination-check",
-    "journey": "govern",
-    "description": "Flag a capsule run against a contaminated or superseded benchmark (NF-028).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "capsule",
-        "type": "text",
-        "hint": "Positional argument <capsule>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "registry",
-        "label": "--registry",
-        "type": "text",
-        "hint": "JSON registry of known-contaminated/superseded sha256 hashes ({\"contaminated\": [...], \"superseded\": [...]}). Configurable; no default URL.",
-        "flag": "--registry"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the per-dataset results as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-cost",
-    "name": "nova eval cost",
-    "journey": "govern",
-    "description": "Render a self-reported eval-cost / compute disclosure.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the disclosure as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-dataset-version-verify",
-    "name": "nova eval dataset-version verify",
-    "journey": "govern",
-    "description": "Verify a dataset-version chain and flag a split swap.",
-    "fields": [
-      {
-        "key": "chain",
-        "label": "chain",
-        "type": "text",
-        "hint": "Positional argument <chain>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "ref",
-        "label": "--ref",
-        "type": "text",
-        "hint": "The version a score cites; must match exactly one entry.",
-        "flag": "--ref"
-      },
-      {
-        "key": "public-key",
-        "label": "--public-key",
-        "type": "text",
-        "hint": "Ed25519 public key (PEM) the entries are signed with; without it signatures are not checked and the result is unverified (exit 3).",
-        "flag": "--public-key"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the report as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-evidence-gate",
-    "name": "nova eval evidence-gate",
-    "journey": "govern",
-    "description": "Report PASS_CANDIDATE, FAIL or UNKNOWN for a candidate (experimental, report-only).",
-    "fields": [
-      {
-        "key": "baseline",
-        "label": "baseline",
-        "type": "text",
-        "hint": "Positional argument <baseline>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "candidate",
-        "label": "candidate",
-        "type": "text",
-        "hint": "Positional argument <candidate>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "metric",
-        "label": "--metric",
-        "type": "text",
-        "hint": "Boolean metric to judge.",
-        "flag": "--metric",
-        "required": true
-      },
-      {
-        "key": "direction",
-        "label": "--direction",
-        "type": "select",
-        "hint": "Which way the metric is good.",
-        "flag": "--direction",
-        "required": true,
-        "options": [
-          "higher-better",
-          "lower-better"
-        ]
-      },
-      {
-        "key": "p0",
-        "label": "--p0",
-        "type": "number",
-        "hint": "Acceptable pass rate (threshold).",
-        "flag": "--p0",
-        "defaultValue": "0.9"
-      },
-      {
-        "key": "p1",
-        "label": "--p1",
-        "type": "number",
-        "hint": "Pass rate that counts as a regression.",
-        "flag": "--p1",
-        "defaultValue": "0.7"
-      },
-      {
-        "key": "alpha",
-        "label": "--alpha",
-        "type": "number",
-        "hint": "False-positive budget.",
-        "flag": "--alpha",
-        "defaultValue": "0.05"
-      },
-      {
-        "key": "beta",
-        "label": "--beta",
-        "type": "number",
-        "hint": "False-negative budget.",
-        "flag": "--beta",
-        "defaultValue": "0.05"
-      },
-      {
-        "key": "experiments-dir",
-        "label": "--experiments-dir",
-        "type": "text",
-        "hint": "Experiment store.",
-        "flag": "--experiments-dir"
-      },
-      {
-        "key": "accept-unsigned-scores",
-        "label": "--accept-unsigned-scores",
-        "type": "toggle",
-        "hint": "Count scores that no seal covers; without it they give UNKNOWN.",
-        "flag": "--accept-unsigned-scores"
-      },
-      {
-        "key": "accept-imported-scores",
-        "label": "--accept-imported-scores",
-        "type": "toggle",
-        "hint": "Count scores imported from another tool; without it they give UNKNOWN.",
-        "flag": "--accept-imported-scores"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the report as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-export-inspect",
-    "name": "nova eval export-inspect",
-    "journey": "govern",
-    "description": "Export a capsule's scores.jsonl as an Inspect-compatible JSON log (NF-024).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "capsule",
-        "type": "text",
-        "hint": "Positional argument <capsule>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Write the Inspect JSON log here (default: stdout).",
-        "flag": "--output"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-import-inspect",
-    "name": "nova eval import-inspect",
-    "journey": "govern",
-    "description": "Import an Inspect-AI JSON eval log's scores into a capsule (NF-024).",
-    "fields": [
-      {
-        "key": "log",
-        "label": "log",
-        "type": "text",
-        "hint": "Positional argument <log>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory to import scores into (created if missing).",
-        "flag": "--capsule",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-inter-rater",
-    "name": "nova eval inter-rater",
-    "journey": "govern",
-    "description": "Report how far the human raters of each score criterion agree.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Run capsule directory whose scores.jsonl holds the human scores.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "name",
-        "label": "--name",
-        "type": "text",
-        "hint": "Report only this score criterion (Score.name).",
-        "flag": "--name"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the report as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-list",
-    "name": "nova eval list",
-    "journey": "govern",
-    "description": "List all registered evaluation suite adapters.",
-    "fields": [],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-offline",
-    "name": "nova eval offline",
-    "journey": "govern",
-    "description": "Run a zero-token structural check over a stored capsule (NF-009).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory to check.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "check",
-        "label": "--check",
-        "type": "select",
-        "hint": "coverage|contract|metamorphic.",
-        "flag": "--check",
-        "required": true,
-        "options": [
-          "coverage",
-          "contract",
-          "metamorphic"
-        ]
-      },
-      {
-        "key": "declared-tools",
-        "label": "--declared-tools",
-        "type": "text",
-        "hint": "Comma-separated declared tools (coverage).",
-        "flag": "--declared-tools"
-      },
-      {
-        "key": "schema",
-        "label": "--schema",
-        "type": "text",
-        "hint": "JSON-schema file (contract). Validated offline: a $ref outside the file is never fetched and exits 2.",
-        "flag": "--schema"
-      },
-      {
-        "key": "spec",
-        "label": "--spec",
-        "type": "text",
-        "hint": "Metamorphic check-spec YAML/JSON (metamorphic).",
-        "flag": "--spec"
-      },
-      {
-        "key": "field",
-        "label": "--field",
-        "type": "text",
-        "hint": "Record field to validate (contract).",
-        "flag": "--field",
-        "defaultValue": "output"
-      },
-      {
-        "key": "records-file",
-        "label": "--records-file",
-        "type": "text",
-        "hint": "JSONL file within the capsule (contract).",
-        "flag": "--records-file",
-        "defaultValue": "tool-calls.jsonl"
-      },
-      {
-        "key": "emit-score",
-        "label": "--emit-score",
-        "type": "toggle",
-        "hint": "Record the Score (sealed capsule: score store).",
-        "flag": "--emit-score"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the Score as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-run",
-    "name": "nova eval run",
-    "journey": "govern",
-    "description": "Run a standard evaluation suite against a capsule directory.",
-    "fields": [
-      {
-        "key": "capsule-path",
-        "label": "capsule-path",
-        "type": "text",
-        "hint": "Positional argument <capsule_path>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "suite",
-        "label": "--suite",
-        "type": "text",
-        "hint": "Suite ID to run (e.g. novafabric-smoke-v1)",
-        "flag": "--suite",
-        "required": true
-      },
-      {
-        "key": "config",
-        "label": "--config",
-        "type": "text",
-        "hint": "key=value config pairs passed to the adapter (repeatable — add more in your terminal)",
-        "flag": "--config"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Write EvalResult JSON to this file",
-        "flag": "--output"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-score-add",
-    "name": "nova eval score add",
-    "journey": "govern",
-    "description": "Append an evidence-grade Score to a scores.jsonl file.",
-    "fields": [
-      {
-        "key": "card",
-        "label": "--card",
-        "type": "text",
-        "hint": "Eval card ref card_id@version.",
-        "flag": "--card",
-        "required": true
-      },
-      {
-        "key": "subject",
-        "label": "--subject",
-        "type": "text",
-        "hint": "sha256:<hex> of the scored span/capsule.",
-        "flag": "--subject",
-        "required": true
-      },
-      {
-        "key": "value",
-        "label": "--value",
-        "type": "text",
-        "hint": "Score value (coerced per --value-type).",
-        "flag": "--value",
-        "required": true
-      },
-      {
-        "key": "scores-file",
-        "label": "--scores-file",
-        "type": "text",
-        "hint": "Path to scores.jsonl.",
-        "flag": "--scores-file"
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule dir (sealed: score store).",
-        "flag": "--capsule"
-      },
-      {
-        "key": "value-type",
-        "label": "--value-type",
-        "type": "select",
-        "hint": "boolean|categorical|numeric.",
-        "flag": "--value-type",
-        "defaultValue": "numeric",
-        "options": [
-          "",
-          "boolean",
-          "categorical",
-          "numeric"
-        ]
-      },
-      {
-        "key": "source",
-        "label": "--source",
-        "type": "select",
-        "hint": "human|heuristic|code|judge.",
-        "flag": "--source",
-        "defaultValue": "judge",
-        "options": [
-          "",
-          "human",
-          "heuristic",
-          "code",
-          "judge"
-        ]
-      },
-      {
-        "key": "name",
-        "label": "--name",
-        "type": "text",
-        "hint": "Metric name.",
-        "flag": "--name",
-        "defaultValue": "score"
-      },
-      {
-        "key": "subject-kind",
-        "label": "--subject-kind",
-        "type": "text",
-        "hint": "span|capsule.",
-        "flag": "--subject-kind",
-        "defaultValue": "span"
-      },
-      {
-        "key": "run-id",
-        "label": "--run-id",
-        "type": "text",
-        "hint": "Optional run/capsule ULID.",
-        "flag": "--run-id"
-      },
-      {
-        "key": "validate-scores",
-        "label": "--validate-scores",
-        "type": "toggle",
-        "hint": "Validate against a registered score config for --name (ADR-0117; default off — no matching config still appends a free score).",
-        "flag": "--validate-scores"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-score-config-add",
-    "name": "nova eval score config add",
-    "journey": "govern",
-    "description": "Register a score configuration (immutable; a changed body bumps the version).",
-    "fields": [
-      {
-        "key": "name",
-        "label": "--name",
-        "type": "text",
-        "hint": "Metric name this config governs.",
-        "flag": "--name",
-        "required": true
-      },
-      {
-        "key": "value-type",
-        "label": "--value-type",
-        "type": "select",
-        "hint": "boolean|categorical|numeric.",
-        "flag": "--value-type",
-        "required": true,
-        "options": [
-          "boolean",
-          "categorical",
-          "numeric"
-        ]
-      },
-      {
-        "key": "description",
-        "label": "--description",
-        "type": "text",
-        "hint": "What the metric measures (human-readable definition).",
-        "flag": "--description",
-        "required": true
-      },
-      {
-        "key": "category",
-        "label": "--category",
-        "type": "text",
-        "hint": "Allowed category, 'value' or 'value:ordinal' (repeatable; categorical only). (repeatable — add more in your terminal)",
-        "flag": "--category"
-      },
-      {
-        "key": "min",
-        "label": "--min",
-        "type": "number",
-        "hint": "Range lower bound (numeric only).",
-        "flag": "--min"
-      },
-      {
-        "key": "max",
-        "label": "--max",
-        "type": "number",
-        "hint": "Range upper bound (numeric only).",
-        "flag": "--max"
-      },
-      {
-        "key": "direction",
-        "label": "--direction",
-        "type": "select",
-        "hint": "higher-better|lower-better (numeric only, informative).",
-        "flag": "--direction",
-        "defaultValue": "",
-        "options": [
-          "",
-          "higher-better",
-          "lower-better"
-        ]
-      },
-      {
-        "key": "label",
-        "label": "--label",
-        "type": "text",
-        "hint": "Free catalog tag (repeatable, advisory). (repeatable — add more in your terminal)",
-        "flag": "--label"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-score-config-get",
-    "name": "nova eval score config get",
-    "journey": "govern",
-    "description": "Resolve one config and print it as canonical JSON.",
-    "fields": [
-      {
-        "key": "ref",
-        "label": "ref",
-        "type": "text",
-        "hint": "Positional argument <ref>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-score-config-list",
-    "name": "nova eval score config list",
-    "journey": "govern",
-    "description": "List score configurations (latest version per name by default).",
-    "fields": [
-      {
-        "key": "all",
-        "label": "--all",
-        "type": "toggle",
-        "hint": "Every version, not just the latest per name.",
-        "flag": "--all"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit JSON instead of a table.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-score-config-show",
-    "name": "nova eval score config show",
-    "journey": "govern",
-    "description": "Human-readable view of a config: shape, digest, and version history.",
-    "fields": [
-      {
-        "key": "name",
-        "label": "name",
-        "type": "text",
-        "hint": "Positional argument <name>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-score-list",
-    "name": "nova eval score list",
-    "journey": "govern",
-    "description": "List Scores in a scores.jsonl file (or a capsule's score log).",
-    "fields": [
-      {
-        "key": "scores-file",
-        "label": "--scores-file",
-        "type": "text",
-        "hint": "Path to scores.jsonl.",
-        "flag": "--scores-file"
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule dir; reads <capsule>/scores.jsonl.",
-        "flag": "--capsule"
-      },
-      {
-        "key": "source",
-        "label": "--source",
-        "type": "select",
-        "hint": "Filter by source.",
-        "flag": "--source",
-        "defaultValue": "",
-        "options": [
-          "",
-          "human",
-          "heuristic",
-          "code",
-          "judge"
-        ]
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit JSON instead of a table.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-eval-suite-chain-verify",
-    "name": "nova eval suite-chain verify",
-    "journey": "govern",
-    "description": "Walk suite -> tasks -> scorers; flag a missing or altered scorer or task.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "root",
-        "label": "--root",
-        "type": "text",
-        "hint": "Directory the document's task and scorer refs are relative to. Each is re-hashed; links and special files are refused.",
-        "flag": "--root"
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Run capsule directory whose scores.jsonl is walked to the suite's scorers.",
-        "flag": "--capsule"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the report as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-events-emit",
-    "name": "nova events emit",
-    "journey": "infra",
-    "description": "Manually emit one lifecycle event through the configured sinks.",
-    "fields": [
-      {
-        "key": "type",
-        "label": "--type",
-        "type": "text",
-        "hint": "Lifecycle event type (e.g. capsule.created)",
-        "flag": "--type",
-        "required": true
-      },
-      {
-        "key": "subject",
-        "label": "--subject",
-        "type": "text",
-        "hint": "Event subject as KIND:REF (e.g. capsule:run-2026-07-15-a1b2c3)",
-        "flag": "--subject",
-        "required": true
-      },
-      {
-        "key": "digest",
-        "label": "--digest",
-        "type": "text",
-        "hint": "Optional subject content digest (e.g. sha256:...)",
-        "flag": "--digest"
-      },
-      {
-        "key": "payload",
-        "label": "--payload",
-        "type": "text",
-        "hint": "JSON object with non-sensitive context (refs/digests/enums/counts only)",
-        "flag": "--payload"
-      },
-      {
-        "key": "source",
-        "label": "--source",
-        "type": "text",
-        "hint": "Emitting component recorded in the event",
-        "flag": "--source",
-        "defaultValue": "nova events emit"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-events-tail",
-    "name": "nova events tail",
-    "journey": "infra",
-    "description": "Read the local append-only lifecycle-event log (events.jsonl).",
-    "fields": [
-      {
-        "key": "log",
-        "label": "--log",
-        "type": "text",
-        "hint": "Events log path (default: $NOVA_EVENTS_LOG)",
-        "flag": "--log"
-      },
-      {
-        "key": "type",
-        "label": "--type",
-        "type": "text",
-        "hint": "Only show events of this type (e.g. capsule.created)",
-        "flag": "--type"
-      },
-      {
-        "key": "since",
-        "label": "--since",
-        "type": "text",
-        "hint": "Only show events at/after this RFC 3339 timestamp",
-        "flag": "--since"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print raw JSON lines instead of the summary table",
-        "flag": "--json"
-      },
-      {
-        "key": "last",
-        "label": "--last",
-        "type": "number",
-        "hint": "Only show the last N matching events (0 = all)",
-        "flag": "--last",
-        "defaultValue": "0"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-evidence-attest-replay",
-    "name": "nova evidence attest-replay",
-    "journey": "audit",
-    "description": "Replay the run and emit a signed re-performance attestation.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "capsule",
-        "type": "text",
-        "hint": "Positional argument <capsule>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "PEM-encoded ed25519 private key (attestations are always signed)",
-        "flag": "--key",
-        "required": true
-      },
-      {
-        "key": "mode",
-        "label": "--mode",
-        "type": "select",
-        "hint": "Replay mode for re-performance",
-        "flag": "--mode",
-        "defaultValue": "mocked",
-        "options": [
-          "",
-          "mocked",
-          "forensic",
-          "semantic",
-          "exact"
-        ]
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output file (default: stdout / cwd)",
-        "flag": "--output"
-      },
-      {
-        "key": "output-dir",
-        "label": "--output-dir",
-        "type": "text",
-        "hint": "Base dir for replay output (default: $NOVAFABRIC_HOME/replays)",
-        "flag": "--output-dir"
-      },
-      {
-        "key": "certify",
-        "label": "--certify",
-        "type": "toggle",
-        "hint": "Also emit a signed determinism certificate (ReplayAttestation, ADR-0094 B). It claims BIT_EXACT or BOUNDED_EQUIVALENT only for a measured comparison, which this command does not run, so it signs NON_DETERMINISTIC with the reasons",
-        "flag": "--certify"
-      },
-      {
-        "key": "anchor",
-        "label": "--anchor",
-        "type": "toggle",
-        "hint": "Anchor the attestation digest into the capsule's accountability ledger (per-stream hash chain + signed checkpoint, ADR-0094 A)",
-        "flag": "--anchor"
-      },
-      {
-        "key": "root-pubkey",
-        "label": "--root-pubkey",
-        "type": "text",
-        "hint": "With --anchor: the operator-held root public key (PEM) the ledger's attestation lines are checked against. Needed once the signing key has been rotated, and --key must then be the current key. Without it the signing key is the root.",
-        "flag": "--root-pubkey"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-evidence-bind",
-    "name": "nova evidence bind",
-    "journey": "audit",
-    "description": "Generate criterion→evidence bindings from an audit profile.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "capsule",
-        "type": "text",
-        "hint": "Positional argument <capsule>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "profile",
-        "label": "--profile",
-        "type": "text",
-        "hint": "Audit profile id (e.g. eu-ai-act-high-risk, nist-ai-rmf) or path",
-        "flag": "--profile",
-        "required": true
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "PEM-encoded ed25519 private key; when given, output is DSSE-signed",
-        "flag": "--key"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output file (default: stdout / cwd)",
-        "flag": "--output"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-evidence-bind-custody",
-    "name": "nova evidence bind-custody",
-    "journey": "audit",
-    "description": "Build the chain-of-custody + FRE-902(14) self-authentication block (ADR-0095).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "capsule",
-        "type": "text",
-        "hint": "Positional argument <capsule>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "custodian",
-        "label": "--custodian",
-        "type": "text",
-        "hint": "Custodian identity (e.g. email). Omit to mark operator_declared (I3).",
-        "flag": "--custodian"
-      },
-      {
-        "key": "role",
-        "label": "--role",
-        "type": "text",
-        "hint": "Custodian role",
-        "flag": "--role"
-      },
-      {
-        "key": "provenance",
-        "label": "--provenance",
-        "type": "text",
-        "hint": "novaseal-identity | oidc | operator_declared",
-        "flag": "--provenance",
-        "defaultValue": "operator_declared"
-      },
-      {
-        "key": "timestamp-ok",
-        "label": "--timestamp-ok",
-        "type": "toggle",
-        "hint": "Assert an RFC 3161 timestamp verifies for this capsule against a TSA trust anchor (FRE-902(14) point 4): `nova verify --tsa-ca-bundle` reports timestamp_trust=anchored. An unanchored token is not trusted time.",
-        "flag": "--timestamp-ok"
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "PEM-encoded ed25519 private key; when given, output is DSSE-signed",
-        "flag": "--key"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output file (default: stdout / cwd)",
-        "flag": "--output"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-evidence-check-admissibility",
-    "name": "nova evidence check-admissibility",
-    "journey": "audit",
-    "description": "Re-witness the five-point FRE-902(14) gate for a custody block (ADR-0095).",
-    "fields": [
-      {
-        "key": "block-file",
-        "label": "block-file",
-        "type": "text",
-        "hint": "Positional argument <block_file>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Run ID or capsule directory the block describes (recomputes its hash and looks its custody events up in the audit log)",
-        "flag": "--capsule"
-      },
-      {
-        "key": "pubkey",
-        "label": "--pubkey",
-        "type": "text",
-        "hint": "PEM ed25519 public key you trust to have signed the block (the key the block itself names is never trusted)",
-        "flag": "--pubkey"
-      },
-      {
-        "key": "timestamp-ok",
-        "label": "--timestamp-ok",
-        "type": "toggle",
-        "hint": "The checker has independently verified an RFC 3161 timestamp against a TSA trust anchor (timestamp_trust=anchored, not merely an intact token).",
-        "flag": "--timestamp-ok"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-evidence-completeness",
-    "name": "nova evidence completeness",
-    "journey": "audit",
-    "description": "Compute (and optionally attest) the capsule completeness assertion.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "capsule",
-        "type": "text",
-        "hint": "Positional argument <capsule>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "PEM-encoded ed25519 private key; when given, output is DSSE-signed",
-        "flag": "--key"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output file (default: stdout / cwd)",
-        "flag": "--output"
-      },
-      {
-        "key": "coverage",
-        "label": "--coverage",
-        "type": "toggle",
-        "hint": "Report each stream as observed, missing, unsupported or unknown (experimental; not signed, so not with --key).",
-        "flag": "--coverage"
-      },
-      {
-        "key": "mlflow-run",
-        "label": "--mlflow-run",
-        "type": "text",
-        "hint": "With --coverage: also compare the capsule with this MLflow run (experimental; reads --mlflow-uri, needs the mlflow package).",
-        "flag": "--mlflow-run"
-      },
-      {
-        "key": "mlflow-uri",
-        "label": "--mlflow-uri",
-        "type": "text",
-        "hint": "Tracking server of --mlflow-run. MLFLOW_TRACKING_URI is not read.",
-        "flag": "--mlflow-uri"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-evidence-export-selection",
-    "name": "nova evidence export-selection",
-    "journey": "audit",
-    "description": "Export some of the runs in scope as one bundle that says what it leaves out (experimental).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "capsule",
-        "type": "text",
-        "hint": "Positional argument <capsule>.",
-        "positional": true,
-        "argv": true,
-        "required": true
-      },
-      {
-        "key": "population",
-        "label": "--population",
-        "type": "text",
-        "hint": "Text file of every run ID in scope, one per line",
-        "flag": "--population",
-        "required": true
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "PEM-encoded ed25519 private key",
-        "flag": "--key",
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Evidence Bundle ZIP to write",
-        "flag": "--output",
-        "required": true
-      },
-      {
-        "key": "require-seal",
-        "label": "--require-seal",
-        "type": "toggle",
-        "hint": "Refuse (exit 2) a capsule that carries no .seal",
-        "flag": "--require-seal"
-      },
-      {
-        "key": "allow-unsafe-skips",
-        "label": "--allow-unsafe-skips",
-        "type": "toggle",
-        "hint": "Permit export when redaction-proof.json contains unsafe_skips entries",
-        "flag": "--allow-unsafe-skips"
-      },
-      {
-        "key": "exported-by",
-        "label": "--exported-by",
-        "type": "text",
-        "hint": "Who exports, in your words. Signed, sent and not checked",
-        "flag": "--exported-by"
-      },
-      {
-        "key": "authority",
-        "label": "--authority",
-        "type": "text",
-        "hint": "What allows the export, such as a request number. Signed, sent and not checked",
-        "flag": "--authority"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-evidence-runai-import",
-    "name": "nova evidence runai import",
-    "journey": "audit",
-    "description": "Sign a derived statement about one workload from saved Run:ai exports.",
-    "fields": [
-      {
-        "key": "workloads",
-        "label": "--workloads",
-        "type": "text",
-        "hint": "Run:ai workload list export (JSON)",
-        "flag": "--workloads",
-        "required": true
-      },
-      {
-        "key": "audit",
-        "label": "--audit",
-        "type": "text",
-        "hint": "Run:ai audit log export (JSON)",
-        "flag": "--audit",
-        "required": true
-      },
-      {
-        "key": "source-version",
-        "label": "--source-version",
-        "type": "text",
-        "hint": "Run:ai version that wrote the exports",
-        "flag": "--source-version",
-        "required": true
-      },
-      {
-        "key": "cluster-id",
-        "label": "--cluster-id",
-        "type": "text",
-        "hint": "Expected cluster ID",
-        "flag": "--cluster-id",
-        "required": true
-      },
-      {
-        "key": "project-id",
-        "label": "--project-id",
-        "type": "text",
-        "hint": "Expected project ID",
-        "flag": "--project-id",
-        "required": true
-      },
-      {
-        "key": "workload-id",
-        "label": "--workload-id",
-        "type": "text",
-        "hint": "Workload ID to import",
-        "flag": "--workload-id",
-        "required": true
-      },
-      {
-        "key": "audit-entity-type",
-        "label": "--audit-entity-type",
-        "type": "text",
-        "hint": "The entity_type value your audit log uses for workloads",
-        "flag": "--audit-entity-type",
-        "required": true
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "Ed25519 private key (PEM)",
-        "flag": "--key",
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Signed statement to write",
-        "flag": "--output",
-        "required": true
-      },
-      {
-        "key": "collected-at",
-        "label": "--collected-at",
-        "type": "text",
-        "hint": "When the exports were taken",
-        "flag": "--collected-at"
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Run Capsule to name in the statement (you state the link; seal it first)",
-        "flag": "--capsule"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-evidence-runai-verify",
-    "name": "nova evidence runai verify",
-    "journey": "audit",
-    "description": "Check a derived statement offline against the exports and a pinned key.",
-    "fields": [
-      {
-        "key": "statement",
-        "label": "statement",
-        "type": "text",
-        "hint": "Positional argument <statement>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "pubkey",
-        "label": "--pubkey",
-        "type": "text",
-        "hint": "Public key you trust (PEM)",
-        "flag": "--pubkey"
-      },
-      {
-        "key": "workloads",
-        "label": "--workloads",
-        "type": "text",
-        "hint": "The workload export that was imported",
-        "flag": "--workloads"
-      },
-      {
-        "key": "audit",
-        "label": "--audit",
-        "type": "text",
-        "hint": "The audit export that was imported",
-        "flag": "--audit"
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "The Run Capsule the statement names",
-        "flag": "--capsule"
-      },
-      {
-        "key": "bundle",
-        "label": "--bundle",
-        "type": "text",
-        "hint": "An Evidence Bundle of the capsule the statement names",
-        "flag": "--bundle"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-evidence-sample-index",
-    "name": "nova evidence sample-index",
-    "journey": "audit",
-    "description": "Sign which runs were sampled for review, and their Evidence Bundles (experimental).",
-    "fields": [
-      {
-        "key": "population",
-        "label": "--population",
-        "type": "text",
-        "hint": "Text file of every run ID in scope, one per line",
-        "flag": "--population",
-        "required": true
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "PEM-encoded ed25519 private key",
-        "flag": "--key",
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Signed index (DSSE JSON) to write",
-        "flag": "--output",
-        "required": true
-      },
-      {
-        "key": "bundle",
-        "label": "--bundle",
-        "type": "text",
-        "hint": "Evidence Bundle ZIP of a sampled run (repeatable) (repeatable — add more in your terminal)",
-        "flag": "--bundle"
-      },
-      {
-        "key": "size",
-        "label": "--size",
-        "type": "number",
-        "hint": "Number of runs to sample (with --seed)",
-        "flag": "--size"
-      },
-      {
-        "key": "seed",
-        "label": "--seed",
-        "type": "text",
-        "hint": "Seed of the deterministic sample",
-        "flag": "--seed"
-      },
-      {
-        "key": "select",
-        "label": "--select",
-        "type": "text",
-        "hint": "Choose this run ID by hand (repeatable) (repeatable — add more in your terminal)",
-        "flag": "--select"
-      },
-      {
-        "key": "control",
-        "label": "--control",
-        "type": "text",
-        "hint": "AIUC-1 control ID the sample is for (repeatable) (repeatable — add more in your terminal)",
-        "flag": "--control"
-      },
-      {
-        "key": "control-release",
-        "label": "--control-release",
-        "type": "text",
-        "hint": "AIUC-1 release the control IDs refer to",
-        "flag": "--control-release"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-evidence-verify-sample",
-    "name": "nova evidence verify-sample",
-    "journey": "audit",
-    "description": "Check a sample index and its bundles offline, under pinned keys (experimental).",
-    "fields": [
-      {
-        "key": "index",
-        "label": "index",
-        "type": "text",
-        "hint": "Positional argument <index>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "bundle-dir",
-        "label": "--bundle-dir",
-        "type": "text",
-        "hint": "Directory holding the bundles",
-        "flag": "--bundle-dir",
-        "required": true
-      },
-      {
-        "key": "public-key",
-        "label": "--public-key",
-        "type": "text",
-        "hint": "Signer's public key, obtained separately from the index",
-        "flag": "--public-key",
-        "required": true
-      },
-      {
-        "key": "bundle-key",
-        "label": "--bundle-key",
-        "type": "text",
-        "hint": "Public key that signs the bundles, if not --public-key (repeatable) (repeatable — add more in your terminal)",
-        "flag": "--bundle-key"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-experiment-compare",
-    "name": "nova experiment compare",
-    "journey": "debug",
-    "description": "Compare two experiments; exit 3 on a regression.",
-    "fields": [
-      {
-        "key": "baseline",
-        "label": "baseline",
-        "type": "text",
-        "hint": "Positional argument <baseline>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "candidate",
-        "label": "candidate",
-        "type": "text",
-        "hint": "Positional argument <candidate>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "metric",
-        "label": "--metric",
-        "type": "text",
-        "hint": "Metric to compare.",
-        "flag": "--metric",
-        "defaultValue": "exact_match"
-      },
-      {
-        "key": "p0",
-        "label": "--p0",
-        "type": "number",
-        "hint": "Acceptable pass-rate H0 (ADR-0080).",
-        "flag": "--p0",
-        "defaultValue": "0.9"
-      },
-      {
-        "key": "p1",
-        "label": "--p1",
-        "type": "number",
-        "hint": "Regression-threshold pass-rate H1.",
-        "flag": "--p1",
-        "defaultValue": "0.7"
-      },
-      {
-        "key": "alpha",
-        "label": "--alpha",
-        "type": "number",
-        "hint": "False-positive budget.",
-        "flag": "--alpha",
-        "defaultValue": "0.05"
-      },
-      {
-        "key": "beta",
-        "label": "--beta",
-        "type": "number",
-        "hint": "False-negative budget.",
-        "flag": "--beta",
-        "defaultValue": "0.05"
-      },
-      {
-        "key": "experiments-dir",
-        "label": "--experiments-dir",
-        "type": "text",
-        "hint": "Experiment store (default: $NOVAFABRIC_EXPERIMENTS_DIR or ./.novafabric/experiments).",
-        "flag": "--experiments-dir"
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Write the comparison record to this path.",
-        "flag": "--out"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the record as JSON.",
-        "flag": "--json"
-      },
-      {
-        "key": "require-comparable",
-        "label": "--require-comparable",
-        "type": "toggle",
-        "hint": "Exit 2 unless both experiments pinned the same score-config digest (ADR-0117 D4); default reports comparability without gating on it.",
-        "flag": "--require-comparable"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-experiment-list",
-    "name": "nova experiment list",
-    "journey": "debug",
-    "description": "List stored experiments (oldest first).",
-    "fields": [
-      {
-        "key": "experiments-dir",
-        "label": "--experiments-dir",
-        "type": "text",
-        "hint": "Experiment store (default: $NOVAFABRIC_EXPERIMENTS_DIR or ./.novafabric/experiments).",
-        "flag": "--experiments-dir"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-experiment-run",
-    "name": "nova experiment run",
-    "journey": "debug",
-    "description": "Run a command across every dataset item; record an immutable Experiment.",
-    "fields": [
-      {
-        "key": "command",
-        "label": "command",
-        "type": "text",
-        "hint": "Positional argument <command>.",
-        "positional": true,
-        "argv": true,
-        "required": true
-      },
-      {
-        "key": "dataset",
-        "label": "--dataset",
-        "type": "text",
-        "hint": "JSONL dataset file (one item per line).",
-        "flag": "--dataset",
-        "required": true
-      },
-      {
-        "key": "target",
-        "label": "--target",
-        "type": "text",
-        "hint": "Resolved target ref under test, e.g. my-agent@1.2.0.",
-        "flag": "--target",
-        "required": true
-      },
-      {
-        "key": "target-kind",
-        "label": "--target-kind",
-        "type": "select",
-        "hint": "Target kind.",
-        "flag": "--target-kind",
-        "defaultValue": "agent",
-        "options": [
-          "",
-          "asset",
-          "prompt",
-          "agent"
-        ]
-      },
-      {
-        "key": "target-label",
-        "label": "--target-label",
-        "type": "text",
-        "hint": "Deployment label the ref was resolved through.",
-        "flag": "--target-label"
-      },
-      {
-        "key": "metric",
-        "label": "--metric",
-        "type": "text",
-        "hint": "Boolean metric name for the exact-match scorer.",
-        "flag": "--metric",
-        "defaultValue": "exact_match"
-      },
-      {
-        "key": "dataset-name",
-        "label": "--dataset-name",
-        "type": "text",
-        "hint": "Dataset name (default: file stem).",
-        "flag": "--dataset-name"
-      },
-      {
-        "key": "dataset-version",
-        "label": "--dataset-version",
-        "type": "text",
-        "hint": "Dataset version label (default: content hash).",
-        "flag": "--dataset-version"
-      },
-      {
-        "key": "baseline",
-        "label": "--baseline",
-        "type": "text",
-        "hint": "Baseline experiment id/path: also compare and exit with the gate's code.",
-        "flag": "--baseline"
-      },
-      {
-        "key": "runs-dir",
-        "label": "--runs-dir",
-        "type": "text",
-        "hint": "Base directory for the per-item Run Capsules.",
-        "flag": "--runs-dir"
-      },
-      {
-        "key": "experiments-dir",
-        "label": "--experiments-dir",
-        "type": "text",
-        "hint": "Experiment store (default: $NOVAFABRIC_EXPERIMENTS_DIR or ./.novafabric/experiments).",
-        "flag": "--experiments-dir"
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Also write the finalized record to this path.",
-        "flag": "--out"
-      },
-      {
-        "key": "timeout",
-        "label": "--timeout",
-        "type": "number",
-        "hint": "Per-item timeout in seconds.",
-        "flag": "--timeout"
-      },
-      {
-        "key": "score-config",
-        "label": "--score-config",
-        "type": "text",
-        "hint": "Pin the aggregate to a registered score config (ADR-0117 D4): NAME, NAME@VERSION or sha256:<hex>. Resolved read-only before any item runs; its digest is recorded. Unresolvable/mismatched => exit 2.",
-        "flag": "--score-config"
-      },
-      {
-        "key": "require-comparable",
-        "label": "--require-comparable",
-        "type": "toggle",
-        "hint": "With --baseline: exit 2 unless both experiments share the same pinned score-config digest.",
-        "flag": "--require-comparable"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-experiment-show",
-    "name": "nova experiment show",
-    "journey": "debug",
-    "description": "Show one experiment record (per-item runs + aggregate).",
-    "fields": [
-      {
-        "key": "experiment-id",
-        "label": "experiment-id",
-        "type": "text",
-        "hint": "Positional argument <experiment_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "experiments-dir",
-        "label": "--experiments-dir",
-        "type": "text",
-        "hint": "Experiment store (default: $NOVAFABRIC_EXPERIMENTS_DIR or ./.novafabric/experiments).",
-        "flag": "--experiments-dir"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the raw JSON record.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export",
-    "name": "nova export",
-    "journey": "audit",
-    "description": "Export a capsule as a shareable, self-contained offline HTML page (experimental).",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "html",
-        "label": "--html",
-        "type": "toggle",
-        "hint": "Emit the single-file offline HTML capsule viewer (ADR-0140).",
-        "flag": "--html"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output HTML file path (default: <capsule_dir>.html next to the capsule dir)",
-        "flag": "--output"
-      },
-      {
-        "key": "title",
-        "label": "--title",
-        "type": "text",
-        "hint": "Optional page title override",
-        "flag": "--title"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-accessibility-claim",
-    "name": "nova export-accessibility-claim",
-    "journey": "audit",
-    "description": "Render a declared accessibility-conformance claim — a declared claim, never a guarantee.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "standard",
-        "label": "--standard",
-        "type": "text",
-        "hint": "Declared standard (wcag_2_2_aa | en_301_549_v4_1_1); overrides the document.",
-        "flag": "--standard"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the claim as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-adverse-action",
-    "name": "nova export-adverse-action",
-    "journey": "audit",
-    "description": "Render the ECOA / Reg B specific-principal-reasons evidence pack for a credit run.",
-    "fields": [
-      {
-        "key": "run-id",
-        "label": "--run-id",
-        "type": "text",
-        "hint": "Run id (resolved in the capsule dir) or capsule path.",
-        "flag": "--run-id",
-        "required": true
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Capsule store to resolve --run-id in (default: $NOVAFABRIC_CAPSULE_DIR or $NOVAFABRIC_HOME/capsules).",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the evidence pack as JSON on stdout.",
-        "flag": "--json"
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Also write the evidence pack JSON to this file.",
-        "flag": "--out"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-aibom",
-    "name": "nova export-aibom",
-    "journey": "audit",
-    "description": "Export a CycloneDX 1.7 AI Bill of Materials from a capsule.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Path to write the CycloneDX 1.7 ML-BOM JSON file. Default: <capsule_dir>/aibom.json.",
-        "flag": "--output"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-annex-iv",
-    "name": "nova export-annex-iv",
-    "journey": "audit",
-    "description": "Export EU AI Act Annex IV technical documentation from a capsule.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "output-dir",
-        "label": "--output-dir",
-        "type": "text",
-        "hint": "Directory to write annex-iv-<deployment_id>.jsonld (and optionally .pdf).",
-        "flag": "--output-dir",
-        "required": true
-      },
-      {
-        "key": "deployment-id",
-        "label": "--deployment-id",
-        "type": "text",
-        "hint": "Operator-assigned deployment identifier for the Annex IV document.",
-        "flag": "--deployment-id",
-        "required": true
-      },
-      {
-        "key": "pdf",
-        "label": "--pdf",
-        "type": "toggle",
-        "hint": "Also render a PDF using WeasyPrint (BSD-2-Clause). Requires: pip install 'novafabric[compliance]'",
-        "flag": "--pdf"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-blob",
-    "name": "nova export-blob",
-    "journey": "audit",
-    "description": "Export a batch of capsules with a signed, verifiable completeness manifest.",
-    "fields": [
-      {
-        "key": "dest",
-        "label": "--dest",
-        "type": "text",
-        "hint": "Destination: a local directory or file:///path (always works) or s3://bucket[/prefix] (any S3-compatible endpoint; set NOVA_S3_ENDPOINT_URL for a private one). azure:// and gcs:// are planned (ADR-0141 P2).",
-        "flag": "--dest",
-        "required": true
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule id (under the capsule dir) or capsule path; repeatable. Mutually exclusive with --since/--until. (repeatable — add more in your terminal)",
-        "flag": "--capsule"
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Capsule root to select from (default: $NOVAFABRIC_HOME/capsules).",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "query",
-        "label": "--query",
-        "type": "text",
-        "hint": "Select capsules by an ADR-0129 query filter, e.g. \"model = 'gpt-4o'\" or \"status = 'error'\". Composes with --since/--until; mutually exclusive with --capsule. The parsed query is recorded in the export manifest.",
-        "flag": "--query"
-      },
-      {
-        "key": "since",
-        "label": "--since",
-        "type": "text",
-        "hint": "Only capsules with created_at >= this RFC 3339 timestamp (inclusive).",
-        "flag": "--since"
-      },
-      {
-        "key": "until",
-        "label": "--until",
-        "type": "text",
-        "hint": "Only capsules with created_at <= this RFC 3339 timestamp (inclusive).",
-        "flag": "--until"
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "PEM-encoded ed25519 private key to sign the manifest (default: the NovaFabric keyring key, generated if absent).",
-        "flag": "--key"
-      },
-      {
-        "key": "worm",
-        "label": "--worm",
-        "type": "toggle",
-        "hint": "Write members and manifest under WORM retention at the destination (S3 Object Lock COMPLIANCE via the existing adapter; local dirs get best-effort read-only files). Blobs already present are checked and locked too; if one cannot be, it is listed and the exit code is 1. Records the intent in the manifest.",
-        "flag": "--worm"
-      },
-      {
-        "key": "worm-retention-days",
-        "label": "--worm-retention-days",
-        "type": "number",
-        "hint": "Retention window in days for --worm (default: 365).",
-        "flag": "--worm-retention-days",
-        "defaultValue": "365"
-      },
-      {
-        "key": "strict",
-        "label": "--strict",
-        "type": "toggle",
-        "hint": "A seal that exists must cover everything. Refuse (exit 1, nothing written) a member holding any file its seal does not cover: added after sealing, or sealed before per-file digests. Without it, added files are left out and listed, and the older seal is recorded. An unsealed member still exports.",
-        "flag": "--strict"
-      },
-      {
-        "key": "allow-unsafe-skips",
-        "label": "--allow-unsafe-skips",
-        "type": "toggle",
-        "hint": "Permit export when a member's redaction-proof.json records unsafe_skips entries (mirrors nova export-evidence).",
-        "flag": "--allow-unsafe-skips"
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Also write a local copy of export-manifest.json to this path.",
-        "flag": "--out"
-      },
-      {
-        "key": "public-key-out",
-        "label": "--public-key-out",
-        "type": "text",
-        "hint": "Write the signer's public key PEM here, for out-of-band distribution to manifest verifiers.",
-        "flag": "--public-key-out"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-c2pa",
-    "name": "nova export-c2pa",
-    "journey": "audit",
-    "description": "Export a C2PA v2.3 provenance manifest from a capsule.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output JSON file path (default: <capsule_dir>/c2pa-manifest.json; a sealed capsule needs a path outside it). Never written through a symlink; inside the capsule a planted link or hard link is replaced.",
-        "flag": "--output"
-      },
-      {
-        "key": "training-mining",
-        "label": "--training-mining",
-        "type": "toggle",
-        "hint": "Include c2pa.training-mining: notAllowed assertion (opt-in)",
-        "flag": "--training-mining"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-cat",
-    "name": "nova export-cat",
-    "journey": "audit",
-    "description": "Render a CAT-style lifecycle-ordered agent-event trail from a sealed capsule.",
-    "fields": [
-      {
-        "key": "run-id",
-        "label": "--run-id",
-        "type": "text",
-        "hint": "Run id (resolved in the capsule dir) or capsule path.",
-        "flag": "--run-id",
-        "required": true
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Capsule store to resolve --run-id in (default: $NOVAFABRIC_CAPSULE_DIR or $NOVAFABRIC_HOME/capsules).",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the event trail as JSON on stdout.",
-        "flag": "--json"
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Also write the event trail JSON to this file.",
-        "flag": "--out"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-citizen-explanation",
-    "name": "nova export-citizen-explanation",
-    "journey": "audit",
-    "description": "Render a plain-language, subject-facing decision explanation.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the explanation as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-compliance-genai-profile",
-    "name": "nova export-compliance genai-profile",
-    "journey": "audit",
-    "description": "NIST GenAI + CSA Agentic overlay over a capsule's NIST-RMF report (NF-097).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "capsule",
-        "type": "text",
-        "hint": "Positional argument <capsule>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "evidence",
-        "label": "--evidence",
-        "type": "text",
-        "hint": "Comma-separated governance-evidence kinds present",
-        "flag": "--evidence"
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Write report JSON here (default: stdout)",
-        "flag": "--out"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-compliance-gpai53",
-    "name": "nova export-compliance gpai53",
-    "journey": "audit",
-    "description": "GPAI Art. 53 Model Documentation Form — first revision (NF-093).",
-    "fields": [
-      {
-        "key": "model",
-        "label": "--model",
-        "type": "text",
-        "hint": "GPAI model name",
-        "flag": "--model",
-        "required": true
-      },
-      {
-        "key": "fields",
-        "label": "--fields",
-        "type": "text",
-        "hint": "JSON object of Art. 53(1) documentation fields",
-        "flag": "--fields",
-        "required": true
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Write report JSON here (default: stdout)",
-        "flag": "--out"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-compliance-iso42001",
-    "name": "nova export-compliance iso42001",
-    "journey": "audit",
-    "description": "Control-evidence mapping from a declared catalog (ISO/IEC 42001 or your own; NF-095).",
-    "fields": [
-      {
-        "key": "catalog",
-        "label": "--catalog",
-        "type": "text",
-        "hint": "JSON control catalog: [{control_id, evidence_kind?}]",
-        "flag": "--catalog",
-        "required": true
-      },
-      {
-        "key": "evidence",
-        "label": "--evidence",
-        "type": "text",
-        "hint": "Comma-separated governance-evidence kinds present",
-        "flag": "--evidence"
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory; evidenced controls carry a digest computed from it",
-        "flag": "--capsule"
-      },
-      {
-        "key": "capsule-id",
-        "label": "--capsule-id",
-        "type": "text",
-        "hint": "Expected capsule id (checked against --capsule's manifest)",
-        "flag": "--capsule-id"
-      },
-      {
-        "key": "standard",
-        "label": "--standard",
-        "type": "text",
-        "hint": "Label for the catalog's framework in the report",
-        "flag": "--standard",
-        "defaultValue": "ISO/IEC 42001:2023"
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Write report JSON here (default: stdout)",
-        "flag": "--out"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-compliance-pmm",
-    "name": "nova export-compliance pmm",
-    "journey": "audit",
-    "description": "Art. 72 post-market-monitoring report; serious findings refer incidents (NF-091).",
-    "fields": [
-      {
-        "key": "system",
-        "label": "--system",
-        "type": "text",
-        "hint": "System name",
-        "flag": "--system",
-        "required": true
-      },
-      {
-        "key": "findings",
-        "label": "--findings",
-        "type": "text",
-        "hint": "JSON list of monitoring findings",
-        "flag": "--findings",
-        "required": true
-      },
-      {
-        "key": "occurred-at",
-        "label": "--occurred-at",
-        "type": "text",
-        "hint": "ISO date/time anchoring referred incidents",
-        "flag": "--occurred-at",
-        "required": true
-      },
-      {
-        "key": "period-start",
-        "label": "--period-start",
-        "type": "text",
-        "hint": "Monitoring period start",
-        "flag": "--period-start",
-        "defaultValue": ""
-      },
-      {
-        "key": "period-end",
-        "label": "--period-end",
-        "type": "text",
-        "hint": "Monitoring period end",
-        "flag": "--period-end",
-        "defaultValue": ""
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Write report JSON here (default: stdout)",
-        "flag": "--out"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-control-attestation",
-    "name": "nova export-control-attestation",
-    "journey": "audit",
-    "description": "Render a governance-control attestation pack — presents evidence, never certifies.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the attestation pack as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-election-disclosure",
-    "name": "nova export-election-disclosure",
-    "journey": "audit",
-    "description": "Render an election/democratic-process content-provenance disclosure — records, never judges.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the disclosure as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-evidence",
-    "name": "nova export-evidence",
-    "journey": "audit",
-    "description": "Build a signed Evidence Bundle ZIP from a capsule.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Path to the evidence bundle ZIP to write.",
-        "flag": "--output",
-        "required": true
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "Path to a PEM-encoded ed25519 private key for local-key signing.",
-        "flag": "--key"
-      },
-      {
-        "key": "sigstore",
-        "label": "--sigstore",
-        "type": "toggle",
-        "hint": "Publish the bundle's DSSE envelope to a Rekor transparency log. Requires NOVA_REKOR_URL; skipped with a warning if unset. Note: this is transparency-log publication, not Sigstore keyless signing — the bundle is still signed by the configured key.",
-        "flag": "--sigstore"
-      },
-      {
-        "key": "allow-unsafe-skips",
-        "label": "--allow-unsafe-skips",
-        "type": "toggle",
-        "hint": "Permit export when redaction-proof.json contains unsafe_skips entries.",
-        "flag": "--allow-unsafe-skips"
-      },
-      {
-        "key": "strict",
-        "label": "--strict",
-        "type": "toggle",
-        "hint": "A seal that exists must cover everything. Refuse (exit 1, no file written) a capsule holding any file its seal does not cover: added after sealing, or sealed before per-file digests. Without it, added files are left out and listed, and the older seal is recorded.",
-        "flag": "--strict"
-      },
-      {
-        "key": "include-derived",
-        "label": "--include-derived",
-        "type": "toggle",
-        "hint": "Carry the post-seal files c2pa-manifest.json, aibom.json and system-card.intoto.json under derived/ in the bundle. They are listed as not covered by the seal. Each is secret-scanned first; a finding refuses the export. Without this flag they are left out, as before.",
-        "flag": "--include-derived"
-      },
-      {
-        "key": "require-seal",
-        "label": "--require-seal",
-        "type": "toggle",
-        "hint": "There must be a seal. Refuse (exit 2, no file written) a capsule that carries no .seal. By default an unsealed capsule still exports, and so does one whose .seal was deleted unless the NovaSeal log records its run. A seal that fails verification or was removed that way is always refused. This does not make `nova verify` check the seal inside the bundle.",
-        "flag": "--require-seal"
-      },
-      {
-        "key": "timestamp",
-        "label": "--timestamp",
-        "type": "toggle",
-        "hint": "Request an RFC 3161 trusted timestamp from a TSA after assembling the DSSE envelope (ADR-0030). The TSR is stored as manifest.dsse.tsr inside the bundle.",
-        "flag": "--timestamp"
-      },
-      {
-        "key": "timestamp-url",
-        "label": "--timestamp-url",
-        "type": "text",
-        "hint": "TSA URL to use for RFC 3161 timestamping. Overrides ~/.novafabric/config.yaml evidence.tsa_url, NOVAFABRIC_TSA_URL env var, and the default (https://freetsa.org/tsr).",
-        "flag": "--timestamp-url"
-      },
-      {
-        "key": "timestamp-optional",
-        "label": "--timestamp-optional",
-        "type": "toggle",
-        "hint": "If the TSA is unreachable or rejects the request, log a warning and continue rather than failing. The failure reason is recorded in manifest.json under 'timestamp_failure_reason'.",
-        "flag": "--timestamp-optional"
-      },
-      {
-        "key": "with-custody",
-        "label": "--with-custody",
-        "type": "toggle",
-        "hint": "Embed an FRE-902(14) court-admissibility block (chain-of-custody + self-authentication; technical material only, a court decides admissibility) in the manifest, built from the audit log + capsule hash (ADR-0095). Unwitnessed fields are marked operator_declared.",
-        "flag": "--with-custody"
-      },
-      {
-        "key": "custodian",
-        "label": "--custodian",
-        "type": "text",
-        "hint": "Custodian identity for --with-custody (e.g. email). Omit → operator_declared.",
-        "flag": "--custodian"
-      },
-      {
-        "key": "custodian-provenance",
-        "label": "--custodian-provenance",
-        "type": "text",
-        "hint": "novaseal-identity | oidc | operator_declared (for --with-custody).",
-        "flag": "--custodian-provenance",
-        "defaultValue": "operator_declared"
-      },
-      {
-        "key": "dsse",
-        "label": "--dsse",
-        "type": "toggle",
-        "hint": "Also emit a standard DSSE outer envelope wrapping the bundle manifest (<bundle>.dsse.json, payloadType application/vnd.novafabric.bundle+json, NF-029/ADR-0096). Verifiable with `nova verify-envelope` or stock cosign. Opt-in: without this flag the bundle output is byte-for-byte unchanged.",
-        "flag": "--dsse"
-      },
-      {
-        "key": "pq-key",
-        "label": "--pq-key",
-        "type": "text",
-        "hint": "Experimental. PEM ML-DSA-65 private key: also write <bundle>.mldsa.json, a post-quantum signature over the finished ZIP. The ed25519 signatures and the ZIP itself are unchanged. Check it with `nova verify --pq-public-key`.",
-        "flag": "--pq-key"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-examiner-bagit",
-    "name": "nova export-examiner bagit",
-    "journey": "audit",
-    "description": "Export a BagIt-packaged evidence archive from a capsule.",
-    "fields": [
-      {
-        "key": "capsule-id",
-        "label": "capsule-id",
-        "type": "text",
-        "hint": "Positional argument <capsule_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "output-dir",
-        "label": "--output-dir",
-        "type": "text",
-        "hint": "Directory in which to write <capsule_id>-bag.zip.",
-        "flag": "--output-dir",
-        "required": true
-      },
-      {
-        "key": "data-dir",
-        "label": "--data-dir",
-        "type": "text",
-        "hint": "Capsule data directory containing capsule.yaml and payload files.",
-        "flag": "--data-dir",
-        "required": true
-      },
-      {
-        "key": "contact-email",
-        "label": "--contact-email",
-        "type": "text",
-        "hint": "Optional contact email written to bag-info.txt.",
-        "flag": "--contact-email",
-        "defaultValue": ""
-      },
-      {
-        "key": "no-audit-report",
-        "label": "--no-audit-report",
-        "type": "toggle",
-        "hint": "Exclude audit-report.json from the bag payload even if present.",
-        "flag": "--no-audit-report"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-examiner-iso42001",
-    "name": "nova export-examiner iso42001",
-    "journey": "audit",
-    "description": "Export an ISO/IEC 42001 AI Management System evidence package.",
-    "fields": [
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output path for the ISO 42001 evidence package ZIP.",
-        "flag": "--output",
-        "required": true
-      },
-      {
-        "key": "data-dir",
-        "label": "--data-dir",
-        "type": "text",
-        "hint": "Directory containing capsule data (used to build capsule index).",
-        "flag": "--data-dir",
-        "required": true
-      },
-      {
-        "key": "period",
-        "label": "--period",
-        "type": "text",
-        "hint": "Audit period in YYYY/YYYY-MM-DD format: e.g. '2026-01-01/2026-06-30' (ISO 8601 interval).",
-        "flag": "--period",
-        "required": true
-      },
-      {
-        "key": "control",
-        "label": "--control",
-        "type": "text",
-        "hint": "ISO 42001 clause number(s) to include, e.g. '6.1' '8.1'. Repeat the flag for multiple clauses. Defaults to all supported clauses. (repeatable — add more in your terminal)",
-        "flag": "--control"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-examiner-pccp",
-    "name": "nova export-examiner pccp",
-    "journey": "audit",
-    "description": "Export an FDA Predetermined Change Control Plan package from a capsule.",
-    "fields": [
-      {
-        "key": "baseline",
-        "label": "--baseline",
-        "type": "text",
-        "hint": "Baseline capsule ID (the current / approved version).",
-        "flag": "--baseline",
-        "required": true
-      },
-      {
-        "key": "proposed",
-        "label": "--proposed",
-        "type": "text",
-        "hint": "Proposed capsule ID (the modification to be evaluated).",
-        "flag": "--proposed",
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output path for the PCCP JSON file.",
-        "flag": "--output",
-        "required": true
-      },
-      {
-        "key": "data-dir",
-        "label": "--data-dir",
-        "type": "text",
-        "hint": "Directory containing capsule sub-directories (or the capsule dir itself).",
-        "flag": "--data-dir",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-foia",
-    "name": "nova export-foia",
-    "journey": "audit",
-    "description": "Render a DRAFT FOIA/public-records decision export from a record + redaction claims.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the DRAFT export as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-hipaa-proof",
-    "name": "nova export-hipaa-proof",
-    "journey": "audit",
-    "description": "Export a HIPAA Safe Harbor de-identification proof for a capsule.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Path to write the HIPAA Safe Harbor proof JSON file. Default: <capsule_dir>/hipaa-proof.json.",
-        "flag": "--output"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-model-independence",
-    "name": "nova export-model-independence",
-    "journey": "audit",
-    "description": "Render ADR-0058 maker-checker validator-vs-developer independence evidence.",
-    "fields": [
-      {
-        "key": "model",
-        "label": "--model",
-        "type": "text",
-        "hint": "Model/asset id: name or name@version.",
-        "flag": "--model",
-        "required": true
-      },
-      {
-        "key": "capsule-id",
-        "label": "--capsule-id",
-        "type": "text",
-        "hint": "Also read the NovaSeal DSSE maker-checker bundle for this capsule: its run id or the capsule directory path (repeatable). (repeatable — add more in your terminal)",
-        "flag": "--capsule-id"
-      },
-      {
-        "key": "db",
-        "label": "--db",
-        "type": "text",
-        "hint": "Registry database (default: $NOVAFABRIC_DB_PATH or $NOVAFABRIC_HOME/registry.db).",
-        "flag": "--db"
-      },
-      {
-        "key": "data-dir",
-        "label": "--data-dir",
-        "type": "text",
-        "hint": "NovaSeal promote-bundle data directory. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric.",
-        "flag": "--data-dir"
-      },
-      {
-        "key": "policy-db",
-        "label": "--policy-db",
-        "type": "text",
-        "hint": "NovaSeal promote-policy SQLite database. Default: the NovaSeal Merkle log (NOVAFABRIC_SEAL_DB_PATH, then merkle_db in novaseal.yaml, then $NOVAFABRIC_HOME/novaseal-merkle.db), where nova policy sign writes.",
-        "flag": "--policy-db"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the independence file as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-model-risk",
-    "name": "nova export-model-risk",
-    "journey": "audit",
-    "description": "Assemble a SR 26-2 / SR 11-7 model-risk evidence file from per-pillar refs.",
-    "fields": [
-      {
-        "key": "evidence",
-        "label": "evidence",
-        "type": "text",
-        "hint": "Positional argument <evidence>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the model-risk file as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-nis2",
-    "name": "nova export-nis2",
-    "journey": "audit",
-    "description": "Export a NIS2 incident report from a capsule.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Path to write the NIS2 incident report JSON file.",
-        "flag": "--output",
-        "required": true
-      },
-      {
-        "key": "incident-id",
-        "label": "--incident-id",
-        "type": "text",
-        "hint": "Operator-assigned incident identifier.",
-        "flag": "--incident-id",
-        "required": true
-      },
-      {
-        "key": "phase",
-        "label": "--phase",
-        "type": "number",
-        "hint": "NIS2 reporting phase: 1 (initial, ≤24h) | 2 (detailed, ≤72h) | 3 (final, ≤1 month).",
-        "flag": "--phase",
-        "defaultValue": "1"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-nist-rmf",
-    "name": "nova export-nist-rmf",
-    "journey": "audit",
-    "description": "Export a NIST AI RMF 1.0 risk report from a capsule.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Path to write the NIST AI RMF JSON report.",
-        "flag": "--output",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-part11",
-    "name": "nova export-part11",
-    "journey": "audit",
-    "description": "Render a 21 CFR Part 11 electronic-records evidence artifact — facts, never a Part 11 call.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the Part 11 record as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-public-annex-viii",
-    "name": "nova export-public-annex-viii",
-    "journey": "audit",
-    "description": "Render a DRAFT EU AI Act Annex VIII public-DB entry from sealed evidence + declarations.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the DRAFT entry as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-public-disclosure",
-    "name": "nova export-public-disclosure",
-    "journey": "audit",
-    "description": "Render a DRAFT public-sector disclosure record from supplied references.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the DRAFT record as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-public-incident",
-    "name": "nova export-public-incident",
-    "journey": "audit",
-    "description": "Render a DRAFT public-interest incident summary from a sealed incident.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the DRAFT disclosure as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-rai-scorecard",
-    "name": "nova export-rai-scorecard",
-    "journey": "audit",
-    "description": "Render a Responsible-AI coverage scorecard — presence of evidence per cell, never a score.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the scorecard as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-retention",
-    "name": "nova export-retention",
-    "journey": "audit",
-    "description": "Attest WORM / retention / legal-hold / RFC 3161 posture over Evidence Bundles.",
-    "fields": [
-      {
-        "key": "bundle",
-        "label": "--bundle",
-        "type": "text",
-        "hint": "Evidence Bundle ZIP (repeatable). (repeatable — add more in your terminal)",
-        "flag": "--bundle",
-        "required": true
-      },
-      {
-        "key": "regime",
-        "label": "--regime",
-        "type": "select",
-        "hint": "Regime tag rendered on the attestation.",
-        "flag": "--regime",
-        "defaultValue": "17a-4",
-        "options": [
-          "",
-          "17a-4",
-          "mifid"
-        ]
-      },
-      {
-        "key": "registry",
-        "label": "--registry",
-        "type": "text",
-        "hint": "Registry whose retention-policy.yaml, worm.db and legal holds are read, from $NOVAFABRIC_HOME/registries/<registry>/ and the legacy ./.novafabric/registries/<registry>/ (the locations nova retention and nova hold use).",
-        "flag": "--registry"
-      },
-      {
-        "key": "worm-db",
-        "label": "--worm-db",
-        "type": "text",
-        "hint": "Read only this local WORM adapter DB (default: every worm.db of --registry).",
-        "flag": "--worm-db"
-      },
-      {
-        "key": "worm-receipts",
-        "label": "--worm-receipts",
-        "type": "text",
-        "hint": "JSON WormReceipt object/list returned by an S3/Azure/GCS WORM put.",
-        "flag": "--worm-receipts"
-      },
-      {
-        "key": "audit-log",
-        "label": "--audit-log",
-        "type": "text",
-        "hint": "Hash-chained audit log (default: the NovaFabric audit.jsonl).",
-        "flag": "--audit-log"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the attestation as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-rocrate",
-    "name": "nova export-rocrate",
-    "journey": "audit",
-    "description": "Export a capsule as an RO-Crate v1.1 ZIP archive.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output ZIP file path (default: <capsule_dir>.rocrate.zip)",
-        "flag": "--output"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-rocrate-science",
-    "name": "nova export-rocrate-science",
-    "journey": "audit",
-    "description": "Export a science capsule as a Workflow-Run-RO-Crate science profile (NF-324).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Output directory (default: the capsule's parent).",
-        "flag": "--out"
-      },
-      {
-        "key": "profile",
-        "label": "--profile",
-        "type": "text",
-        "hint": "process-run-crate | workflow-run-crate. Default: workflow-run-crate when the receipt declares a workflow_digest, else process-run-crate.",
-        "flag": "--profile"
-      },
-      {
-        "key": "doi",
-        "label": "--doi",
-        "type": "text",
-        "hint": "DOI of the research object.",
-        "flag": "--doi"
-      },
-      {
-        "key": "orcid",
-        "label": "--orcid",
-        "type": "text",
-        "hint": "Contributor ORCID iD (repeatable). Recorded as reference. (repeatable — add more in your terminal)",
-        "flag": "--orcid"
-      },
-      {
-        "key": "ror",
-        "label": "--ror",
-        "type": "text",
-        "hint": "Organisation ROR id (repeatable). (repeatable — add more in your terminal)",
-        "flag": "--ror"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the fair_binding record as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-ropa",
-    "name": "nova export-ropa",
-    "journey": "audit",
-    "description": "Export a GDPR Art.30 Records of Processing Activities entry from a capsule.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Path to write the RoPA JSON-LD file.",
-        "flag": "--output",
-        "required": true
-      },
-      {
-        "key": "controller-name",
-        "label": "--controller-name",
-        "type": "text",
-        "hint": "GDPR Art.30(1)(a) — name of the data controller.",
-        "flag": "--controller-name",
-        "defaultValue": ""
-      },
-      {
-        "key": "controller-contact",
-        "label": "--controller-contact",
-        "type": "text",
-        "hint": "GDPR Art.30(1)(a) — contact details of the data controller.",
-        "flag": "--controller-contact",
-        "defaultValue": ""
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-system-card",
-    "name": "nova export-system-card",
-    "journey": "audit",
-    "description": "Generate and SEAL an auto-generated system/audit card (ADR-0085).",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Path to write the sealed system-card DSSE envelope (JSON). Default: <capsule_dir>/system-card.intoto.json.",
-        "flag": "--output"
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "PEM-encoded ed25519 private key to seal with. If omitted, a local key under $NOVAFABRIC_HOME/keys is created/used.",
-        "flag": "--key"
-      },
-      {
-        "key": "show-key-id",
-        "label": "--show-key-id",
-        "type": "toggle",
-        "hint": "Print the id of the signing key and exit; no card is built and no key is created.",
-        "flag": "--show-key-id"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-transparency-register",
-    "name": "nova export-transparency-register",
-    "journey": "audit",
-    "description": "Render a DRAFT algorithm-register record from sealed evidence + operator declarations.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "standard",
-        "label": "--standard",
-        "type": "text",
-        "hint": "Register shape: atrs | amsterdam | helsinki.",
-        "flag": "--standard",
-        "defaultValue": "atrs"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the DRAFT record as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-export-whistleblower",
-    "name": "nova export-whistleblower",
-    "journey": "audit",
-    "description": "Render a source-protecting whistleblower attestation over a sealed bundle.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the attestation as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-forensics-timeline",
-    "name": "nova forensics timeline",
-    "journey": "infra",
-    "description": "Render an incident's forensic timeline: a deterministic view over its event records.",
-    "fields": [
-      {
-        "key": "evidence",
-        "label": "evidence",
-        "type": "text",
-        "hint": "Positional argument <evidence>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the timeline as JSON.",
-        "flag": "--json"
-      },
-      {
-        "key": "capsule-root",
-        "label": "--capsule-root",
-        "type": "text",
-        "hint": "Verify the seal of every capsule the events cite, looked up by name in this directory (offline, from the capsule alone). Without it no capsule is checked.",
-        "flag": "--capsule-root"
-      },
-      {
-        "key": "require-verified",
-        "label": "--require-verified",
-        "type": "toggle",
-        "hint": "Exit 1 unless every cited capsule verifies. Needs --capsule-root.",
-        "flag": "--require-verified"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-graph-agent",
-    "name": "nova graph agent",
-    "journey": "debug",
-    "description": "Reconstruct one run's execution DAG from its capsule — read-only, offline.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "text",
-        "hint": "Export format: json (canonical), dot, or mermaid.",
-        "flag": "--format",
-        "defaultValue": "json"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Write to FILE instead of stdout.",
-        "flag": "--output"
-      },
-      {
-        "key": "digest",
-        "label": "--digest",
-        "type": "toggle",
-        "hint": "Print only the graph_digest (for verify/diff pipelines).",
-        "flag": "--digest"
-      },
-      {
-        "key": "stats",
-        "label": "--stats",
-        "type": "toggle",
-        "hint": "Print only the shape summary (node/edge counts, depth, fan-out).",
-        "flag": "--stats"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-hitl-acted-as",
-    "name": "nova hitl acted-as",
-    "journey": "infra",
-    "description": "Show the NF-084 delegation hop a turn was acted under (no re-derivation).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "turn",
-        "label": "--turn",
-        "type": "text",
-        "hint": "turn_id the agent acted at.",
-        "flag": "--turn",
-        "required": true
-      },
-      {
-        "key": "delegation",
-        "label": "--delegation",
-        "type": "text",
-        "hint": "NF-084 delegation facet document (delegation-chain-v0 JSON). Defaults to facets.delegation in the capsule, when present.",
-        "flag": "--delegation"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit deterministic JSON instead of a table.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-hitl-context-show",
-    "name": "nova hitl context show",
-    "journey": "infra",
-    "description": "Show what the human saw when deciding at a turn, with an offline re-check.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "turn",
-        "label": "--turn",
-        "type": "text",
-        "hint": "Deciding turn_id.",
-        "flag": "--turn",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit deterministic JSON instead of a table.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-hitl-context-verify",
-    "name": "nova hitl context verify",
-    "journey": "infra",
-    "description": "Re-perform every decision-context receipt offline (fail-closed).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit deterministic JSON instead of a table.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-hitl-handoff-list",
-    "name": "nova hitl handoff list",
-    "journey": "infra",
-    "description": "List responsibility handoffs, with an offline signature check.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit deterministic JSON instead of a table.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-hitl-override-list",
-    "name": "nova hitl override list",
-    "journey": "infra",
-    "description": "List human overrides of agent actions, in stored order.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit deterministic JSON instead of a table.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-hitl-rationale-show",
-    "name": "nova hitl rationale show",
-    "journey": "infra",
-    "description": "Show the agent's stated reason(s) surfaced to the human at a turn.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "turn",
-        "label": "--turn",
-        "type": "text",
-        "hint": "turn_id the rationale was surfaced at.",
-        "flag": "--turn",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit deterministic JSON instead of a table.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-hitl-thread-show",
-    "name": "nova hitl thread show",
-    "journey": "infra",
-    "description": "Show the conversation thread: turns in order, pseudonymous authors.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit deterministic JSON instead of a table.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-hold-create",
-    "name": "nova hold create",
-    "journey": "audit",
-    "description": "Place a legal hold on a registry to prevent capsule deletion.",
-    "fields": [
-      {
-        "key": "registry",
-        "label": "registry",
-        "type": "text",
-        "hint": "Positional argument <registry>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "reason",
-        "label": "--reason",
-        "type": "text",
-        "hint": "Reason for the legal hold",
-        "flag": "--reason",
-        "required": true
-      },
-      {
-        "key": "duration-days",
-        "label": "--duration-days",
-        "type": "number",
-        "hint": "Hold duration in days (omit for indefinite)",
-        "flag": "--duration-days"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-hold-list",
-    "name": "nova hold list",
-    "journey": "audit",
-    "description": "List all active legal holds for a registry.",
-    "fields": [
-      {
-        "key": "registry",
-        "label": "registry",
-        "type": "text",
-        "hint": "Positional argument <registry>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-hold-release",
-    "name": "nova hold release",
-    "journey": "audit",
-    "description": "Release a legal hold, allowing capsule deletions to resume.",
-    "fields": [
-      {
-        "key": "hold-id",
-        "label": "hold-id",
-        "type": "text",
-        "hint": "Positional argument <hold_id>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-import",
-    "name": "nova import",
-    "journey": "infra",
-    "description": "Import a verified batch export into the local capsule store.",
-    "fields": [
-      {
-        "key": "source",
-        "label": "source",
-        "type": "text",
-        "hint": "Positional argument <source>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "public-key",
-        "label": "--public-key",
-        "type": "text",
-        "hint": "PEM-encoded ed25519 public key of the export signer (from `nova export-blob --public-key-out`). Required unless --allow-unsigned is passed.",
-        "flag": "--public-key"
-      },
-      {
-        "key": "allow-unsigned",
-        "label": "--allow-unsigned",
-        "type": "toggle",
-        "hint": "Skip the DSSE SIGNATURE check ONLY — authorship goes unverified, loudly. All content-hash, size, and consistency checks still run and still refuse on mismatch. Recorded permanently in the receipt and audit log.",
-        "flag": "--allow-unsigned"
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Target capsule store root (default: where `nova capture` writes — $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "dry-run",
-        "label": "--dry-run",
-        "type": "toggle",
-        "hint": "Verify and classify every member (would-import / would-skip / collision) with zero writes to the store or indexes. Same exit codes as a wet run, so DR drills can gate on it.",
-        "flag": "--dry-run"
-      },
-      {
-        "key": "no-reindex",
-        "label": "--no-reindex",
-        "type": "toggle",
-        "hint": "Unpack only; skip lineage and runs-cache updates.",
-        "flag": "--no-reindex"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the import report as JSON to stdout.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-incident-export",
-    "name": "nova incident export",
-    "journey": "govern",
-    "description": "Render an incident report (OECD AIM, NIS2, or EU DORA) from the stored record.",
-    "fields": [
-      {
-        "key": "incident-id",
-        "label": "incident-id",
-        "type": "text",
-        "hint": "Positional argument <incident_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "select",
-        "hint": "Report target: aim|nis2|dora",
-        "flag": "--format",
-        "defaultValue": "aim",
-        "options": [
-          "",
-          "aim",
-          "nis2",
-          "dora"
-        ]
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output path (default: incident-<id>-<format>.json)",
-        "flag": "--output"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-incident-handover",
-    "name": "nova incident handover",
-    "journey": "govern",
-    "description": "Sign which Evidence Bundles belong to an incident, for a postmortem handover.",
-    "fields": [
-      {
-        "key": "incident-id",
-        "label": "incident-id",
-        "type": "text",
-        "hint": "Positional argument <incident_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "bundle",
-        "label": "--bundle",
-        "type": "text",
-        "hint": "Evidence Bundle ZIP of a linked run (repeatable) (repeatable — add more in your terminal)",
-        "flag": "--bundle",
-        "required": true
-      },
-      {
-        "key": "link",
-        "label": "--link",
-        "type": "text",
-        "hint": "KIND=REF, signed as your claim and not checked (repeatable). KIND: decision, approval, investigation, pull_request or retest (repeatable — add more in your terminal)",
-        "flag": "--link"
-      },
-      {
-        "key": "cause",
-        "label": "--cause",
-        "type": "text",
-        "hint": "A cause in your words, one line, signed as your claim and not checked",
-        "flag": "--cause"
-      },
-      {
-        "key": "cause-basis",
-        "label": "--cause-basis",
-        "type": "select",
-        "hint": "With --cause: hypothesis (the default), or supported, which needs --cause-evidence",
-        "flag": "--cause-basis",
-        "defaultValue": "",
-        "options": [
-          "",
-          "hypothesis",
-          "supported"
-        ]
-      },
-      {
-        "key": "cause-evidence",
-        "label": "--cause-evidence",
-        "type": "text",
-        "hint": "With --cause: KIND=REF of evidence this handover names (repeatable). bundle=FILE_NAME, run=RUN_ID (of a run in a bundle) or link=REF (of a --link) (repeatable — add more in your terminal)",
-        "flag": "--cause-evidence"
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "PEM-encoded Ed25519 private key that signs the handover",
-        "flag": "--key",
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Path of the signed handover (DSSE JSON) to write",
-        "flag": "--output",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-incident-list",
-    "name": "nova incident list",
-    "journey": "govern",
-    "description": "List incidents with status and most-pressing deadline.",
-    "fields": [],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-incident-open",
-    "name": "nova incident open",
-    "journey": "govern",
-    "description": "Open a new incident record.",
-    "fields": [
-      {
-        "key": "title",
-        "label": "--title",
-        "type": "text",
-        "hint": "Short human description",
-        "flag": "--title",
-        "required": true
-      },
-      {
-        "key": "classification",
-        "label": "--classification",
-        "type": "text",
-        "hint": "Incident taxonomy value (cap-005 vocabulary); keywords 'death', 'widespread', 'critical_infrastructure' select stricter Art. 73 deadlines",
-        "flag": "--classification",
-        "required": true
-      },
-      {
-        "key": "severity",
-        "label": "--severity",
-        "type": "select",
-        "hint": "critical|high|medium|low",
-        "flag": "--severity",
-        "required": true,
-        "options": [
-          "critical",
-          "high",
-          "medium",
-          "low"
-        ]
-      },
-      {
-        "key": "occurred-at",
-        "label": "--occurred-at",
-        "type": "text",
-        "hint": "ISO 8601 UTC timestamp of the incident event",
-        "flag": "--occurred-at",
-        "required": true
-      },
-      {
-        "key": "aware-at",
-        "label": "--aware-at",
-        "type": "text",
-        "hint": "ISO 8601 UTC timestamp of operator awareness (Art. 73 clock anchor)",
-        "flag": "--aware-at"
-      },
-      {
-        "key": "run-id",
-        "label": "--run-id",
-        "type": "text",
-        "hint": "Linked run-capsule ID (repeatable) (repeatable — add more in your terminal)",
-        "flag": "--run-id"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-incident-status",
-    "name": "nova incident status",
-    "journey": "govern",
-    "description": "Show the full incident record and its Art. 73 deadline table.",
-    "fields": [
-      {
-        "key": "incident-id",
-        "label": "incident-id",
-        "type": "text",
-        "hint": "Positional argument <incident_id>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-ingest-capsule",
-    "name": "nova ingest-capsule",
-    "journey": "infra",
-    "description": "Index capsule files into the runs metadata store.",
-    "fields": [
-      {
-        "key": "run-id",
-        "label": "run-id",
-        "type": "text",
-        "hint": "Positional argument <run_id>.",
-        "positional": true
-      },
-      {
-        "key": "all",
-        "label": "--all",
-        "type": "toggle",
-        "hint": "Re-index all capsules in capsule-dir",
-        "flag": "--all"
-      },
-      {
-        "key": "watch",
-        "label": "--watch",
-        "type": "toggle",
-        "hint": "Run foreground watcher loop (Ctrl+C to stop)",
-        "flag": "--watch"
-      },
-      {
-        "key": "interval",
-        "label": "--interval",
-        "type": "number",
-        "hint": "Watcher poll interval in seconds (--watch only). Default: NOVA_WATCHER_INTERVAL, else 2.0.",
-        "flag": "--interval"
-      },
-      {
-        "key": "backend",
-        "label": "--backend",
-        "type": "text",
-        "hint": "Backend: auto, polling, watchdog. Default: NOVA_WATCHER_BACKEND, else auto. Unknown values are refused.",
-        "flag": "--backend"
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Override NOVAFABRIC_CAPSULE_DIR",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "db-path",
-        "label": "--db-path",
-        "type": "text",
-        "hint": "Override NOVAFABRIC_DB_PATH",
-        "flag": "--db-path"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-init",
-    "name": "nova init",
-    "journey": "infra",
-    "description": "Set up a local NovaFabric installation.",
-    "fields": [
-      {
-        "key": "home",
-        "label": "--home",
-        "type": "text",
-        "hint": "Override NOVAFABRIC_HOME for this init.",
-        "flag": "--home"
-      },
-      {
-        "key": "force",
-        "label": "--force",
-        "type": "toggle",
-        "hint": "Regenerate the keypair even if one already exists. The old pair is moved to keys/archive/<UTC>/, never deleted.",
-        "flag": "--force"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-insights",
-    "name": "nova insights",
-    "journey": "infra",
-    "description": "Synthesize the captured lineage graph into one intelligence report.",
-    "fields": [
-      {
-        "key": "top",
-        "label": "--top",
-        "type": "number",
-        "hint": "How many hub nodes to include.",
-        "flag": "--top",
-        "defaultValue": "10"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "select",
-        "hint": "Output format.",
-        "flag": "--output",
-        "defaultValue": "table",
-        "options": [
-          "",
-          "table",
-          "json",
-          "markdown"
-        ]
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Write to a file instead of stdout (table output falls back to markdown in files).",
-        "flag": "--out"
-      },
-      {
-        "key": "cost-db",
-        "label": "--cost-db",
-        "type": "text",
-        "hint": "Optional evidence-fabric DuckDB accumulator to aggregate cost hotspots from. A file that cannot be read is an error.",
-        "flag": "--cost-db"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-inspect",
-    "name": "nova inspect",
-    "journey": "debug",
-    "description": "Show complete metadata for a registered asset version.",
-    "fields": [
-      {
-        "key": "asset-ref",
-        "label": "asset-ref",
-        "type": "text",
-        "hint": "Positional argument <asset_ref>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-insurance-coverage-check",
-    "name": "nova insurance coverage check",
-    "journey": "infra",
-    "description": "Record exclusion-aware coverage-trigger facts (NF-386) — never whether the policy responds.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "exclusions",
-        "label": "--exclusions",
-        "type": "text",
-        "hint": "Declared exclusion set JSON: {exclusions: [{exclusion_id, fact_markers[]}], parametric_triggers?: [{metric, operator, threshold, unit?}]}. Its sha256 becomes exclusion_set_ref.",
-        "flag": "--exclusions",
-        "required": true
-      },
-      {
-        "key": "facts",
-        "label": "--facts",
-        "type": "text",
-        "hint": "Observed facts JSON: {trigger_facts: [{fact_ref, marker}], observations?: {metric: value}}.",
-        "flag": "--facts",
-        "required": true
-      },
-      {
-        "key": "event-kind",
-        "label": "--event-kind",
-        "type": "text",
-        "hint": "covered_event_kind label, e.g. erroneous_output.",
-        "flag": "--event-kind",
-        "required": true
-      },
-      {
-        "key": "write",
-        "label": "--write",
-        "type": "toggle",
-        "hint": "Persist coverage_trigger into capsule.yaml.",
-        "flag": "--write"
-      },
-      {
-        "key": "force-unseal",
-        "label": "--force-unseal",
-        "type": "toggle",
-        "hint": "Rewrite capsule.yaml even though the capsule is NovaSeal-sealed. The existing seal will no longer verify (nova verify reports a binding failure) and must be re-issued.",
-        "flag": "--force-unseal"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-insurance-insurability",
-    "name": "nova insurance insurability",
-    "journey": "infra",
-    "description": "Classify recorded risk signals against a declared coverage map (NF-390) — decides nothing.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "map",
-        "label": "--map",
-        "type": "text",
-        "hint": "Declared coverage map JSON: {label?, entries: [{signal, class (affirmative|silent|excluded), clause_ref?}]}. Its sha256 becomes coverage_map_ref.",
-        "flag": "--map",
-        "required": true
-      },
-      {
-        "key": "signals",
-        "label": "--signals",
-        "type": "text",
-        "hint": "Recorded risk signals JSON: {signals: [{signal, evidence_refs?}]} (or a list). Default: the capsule's facets.risk_transfer.actuarial loss features that record an occurrence.",
-        "flag": "--signals"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-insurance-liability-show",
-    "name": "nova insurance liability show",
-    "journey": "infra",
-    "description": "Show the liability-attribution chain (NF-383) — who was attributed, never who is at fault.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "chain",
-        "label": "--chain",
-        "type": "text",
-        "hint": "Declared chain JSON: a list of {role, party_ref, acted_as_ref, basis_ref, contribution_marker} (or {liability_chain: [...]}). Default: read the capsule's facets.risk_transfer.liability_chain.",
-        "flag": "--chain"
-      },
-      {
-        "key": "write",
-        "label": "--write",
-        "type": "toggle",
-        "hint": "Persist the --chain into capsule.yaml.",
-        "flag": "--write"
-      },
-      {
-        "key": "force-unseal",
-        "label": "--force-unseal",
-        "type": "toggle",
-        "hint": "Rewrite capsule.yaml even though the capsule is NovaSeal-sealed. The existing seal will no longer verify (nova verify reports a binding failure) and must be re-issued.",
-        "flag": "--force-unseal"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-insurance-sla-verify",
-    "name": "nova insurance sla verify",
-    "journey": "infra",
-    "description": "Compare an observed value to a declared SLA/warranty threshold (NF-384).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "sla",
-        "label": "--sla",
-        "type": "text",
-        "hint": "Declared SLA/warranty terms JSON: {metric, operator (lt|lte|gt|gte|eq), threshold, window, unit?}. Its sha256 becomes sla_ref.",
-        "flag": "--sla",
-        "required": true
-      },
-      {
-        "key": "observed",
-        "label": "--observed",
-        "type": "text",
-        "hint": "Observed value, as an exact decimal string.",
-        "flag": "--observed",
-        "required": true
-      },
-      {
-        "key": "evidence-ref",
-        "label": "--evidence-ref",
-        "type": "text",
-        "hint": "sha256:<hex> evidencing the observation; repeat. (repeatable — add more in your terminal)",
-        "flag": "--evidence-ref"
-      },
-      {
-        "key": "write",
-        "label": "--write",
-        "type": "toggle",
-        "hint": "Persist sla_breach into capsule.yaml.",
-        "flag": "--write"
-      },
-      {
-        "key": "force-unseal",
-        "label": "--force-unseal",
-        "type": "toggle",
-        "hint": "Rewrite capsule.yaml even though the capsule is NovaSeal-sealed. The existing seal will no longer verify (nova verify reports a binding failure) and must be re-issued.",
-        "flag": "--force-unseal"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-jobs-cancel",
-    "name": "nova jobs cancel",
-    "journey": "infra",
-    "description": "Cancel a queued or running background job (ADR-0242).",
-    "fields": [
-      {
-        "key": "job-id",
-        "label": "job-id",
-        "type": "text",
-        "hint": "Positional argument <job_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "yes",
-        "label": "--yes",
-        "type": "toggle",
-        "hint": "Cancel without asking.",
-        "flag": "--yes"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the outcome as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-jobs-list",
-    "name": "nova jobs list",
-    "journey": "infra",
-    "description": "List durable background jobs, newest first (read-only, ADR-0242).",
-    "fields": [
-      {
-        "key": "state",
-        "label": "--state",
-        "type": "select",
-        "hint": "Only jobs in this state.",
-        "flag": "--state",
-        "defaultValue": "",
-        "options": [
-          "",
-          "queued",
-          "running",
-          "succeeded",
-          "failed",
-          "cancelled"
-        ]
-      },
-      {
-        "key": "kind",
-        "label": "--kind",
-        "type": "text",
-        "hint": "Only jobs of this kind (for example `replay`).",
-        "flag": "--kind"
-      },
-      {
-        "key": "tenant",
-        "label": "--tenant",
-        "type": "text",
-        "hint": "Only jobs of this tenant id.",
-        "flag": "--tenant"
-      },
-      {
-        "key": "limit",
-        "label": "--limit",
-        "type": "number",
-        "hint": "Newest jobs to show. A list cut short says so.",
-        "flag": "--limit",
-        "defaultValue": "100"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit JSON instead of a table.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-jobs-status",
-    "name": "nova jobs status",
-    "journey": "infra",
-    "description": "Show one background job: state, attempts, lease, payload, result, error.",
-    "fields": [
-      {
-        "key": "job-id",
-        "label": "job-id",
-        "type": "text",
-        "hint": "Positional argument <job_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the job as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-kg-alias-list",
-    "name": "nova kg alias list",
-    "journey": "audit",
-    "description": "List all aliases registered for a canonical entity name.",
-    "fields": [
-      {
-        "key": "canonical",
-        "label": "canonical",
-        "type": "text",
-        "hint": "Positional argument <canonical>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "alias-db",
-        "label": "--alias-db",
-        "type": "text",
-        "hint": "SQLite path for the Tier-2 alias table.",
-        "flag": "--alias-db",
-        "defaultValue": ".nova/kg/alias.db"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output format: json|text",
-        "flag": "--output",
-        "defaultValue": "text"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-kg-alias-register",
-    "name": "nova kg alias register",
-    "journey": "audit",
-    "description": "Register an alias → canonical entity mapping.",
-    "fields": [
-      {
-        "key": "alias",
-        "label": "alias",
-        "type": "text",
-        "hint": "Positional argument <alias>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "canonical",
-        "label": "canonical",
-        "type": "text",
-        "hint": "Positional argument <canonical>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "type",
-        "label": "--type",
-        "type": "text",
-        "hint": "Entity type: model|agent|tool|endpoint|mcp_server",
-        "flag": "--type",
-        "defaultValue": "model"
-      },
-      {
-        "key": "confidence",
-        "label": "--confidence",
-        "type": "number",
-        "hint": "Confidence score (0.0–1.0).",
-        "flag": "--confidence",
-        "defaultValue": "1.0"
-      },
-      {
-        "key": "alias-db",
-        "label": "--alias-db",
-        "type": "text",
-        "hint": "SQLite path for the Tier-2 alias table.",
-        "flag": "--alias-db",
-        "defaultValue": ".nova/kg/alias.db"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-kg-attack-path",
-    "name": "nova kg attack-path",
-    "journey": "audit",
-    "description": "Shortest attack path between two entities in the SPKG (UC2 lateral-movement).",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "from",
-        "label": "--from",
-        "type": "text",
-        "hint": "Source entity as 'kind:ref', e.g. run:attacker.",
-        "flag": "--from",
-        "required": true
-      },
-      {
-        "key": "to",
-        "label": "--to",
-        "type": "text",
-        "hint": "Target entity as 'kind:ref', e.g. dataset:secrets.",
-        "flag": "--to",
-        "required": true
-      },
-      {
-        "key": "max-depth",
-        "label": "--max-depth",
-        "type": "number",
-        "hint": "Maximum path length to search.",
-        "flag": "--max-depth",
-        "defaultValue": "6"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-kg-audit",
-    "name": "nova kg audit",
-    "journey": "audit",
-    "description": "Check KG health: node/edge counts, orphaned edges, zero-call-count anomalies.",
-    "fields": [
-      {
-        "key": "path",
-        "label": "--path",
-        "type": "text",
-        "hint": "KuzuDB path for the capsule knowledge graph.",
-        "flag": "--path",
-        "defaultValue": ".nova/kg/nova_kg.kuzu"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output format: json|text",
-        "flag": "--output",
-        "defaultValue": "text"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-kg-blast-radius",
-    "name": "nova kg blast-radius",
-    "journey": "audit",
-    "description": "Impact/blast-radius of an entity across the SPKG (UC3 supply-chain propagation).",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "entity",
-        "label": "--entity",
-        "type": "text",
-        "hint": "Entity as 'kind:ref', e.g. model:gpt-4o.",
-        "flag": "--entity",
-        "required": true
-      },
-      {
-        "key": "upstream",
-        "label": "--upstream",
-        "type": "toggle",
-        "hint": "--downstream (default): what this entity affects (blast radius, UC3). --upstream: what influenced it (provenance).",
-        "flag": "--upstream"
-      },
-      {
-        "key": "max-depth",
-        "label": "--max-depth",
-        "type": "number",
-        "hint": "Maximum traversal depth.",
-        "flag": "--max-depth",
-        "defaultValue": "6"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-kg-build",
-    "name": "nova kg build",
-    "journey": "audit",
-    "description": "Build the SPKG for a capsule: canonical PROV-O (SHACL-gated) + operational LPG.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "path",
-        "label": "--path",
-        "type": "text",
-        "hint": "KùzuDB path for the SPKG operational graph (separate from the Capsule KG).",
-        "flag": "--path",
-        "defaultValue": ".nova/kg/spkg.kuzu"
-      },
-      {
-        "key": "validate",
-        "label": "--validate",
-        "type": "toggle",
-        "hint": "SHACL-gate the canonical layer before writing the LPG (ADR-0111 R11).",
-        "flag": "--validate",
-        "defaultValue": "true"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-kg-build-provenance",
-    "name": "nova kg build-provenance",
-    "journey": "audit",
-    "description": "Build the SPKG PROV-O provenance graph for a capsule (experimental, ADR-0111).",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Write the RDF graph here (default: stdout).",
-        "flag": "--output"
-      },
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "text",
-        "hint": "RDF serialization: turtle | nt | json-ld.",
-        "flag": "--format",
-        "defaultValue": "turtle"
-      },
-      {
-        "key": "validate",
-        "label": "--validate",
-        "type": "toggle",
-        "hint": "SHACL-validate the graph (ADR-0111 R11); exit 1 if invalid facts are found.",
-        "flag": "--validate",
-        "defaultValue": "true"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-kg-detect",
-    "name": "nova kg detect",
-    "journey": "audit",
-    "description": "Rank the most anomalous lineage edges in a capsule (unsupervised, no labels).",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "baseline",
-        "label": "--baseline",
-        "type": "text",
-        "hint": "Capsule dir(s) to learn 'normal' from (repeatable). Default: self-baseline on the target capsule. (repeatable — add more in your terminal)",
-        "flag": "--baseline"
-      },
-      {
-        "key": "top",
-        "label": "--top",
-        "type": "number",
-        "hint": "Number of most-anomalous edges to report.",
-        "flag": "--top",
-        "defaultValue": "5"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit schema-valid AnomalyFinding records instead of a table.",
-        "flag": "--json"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Write findings JSON here (with --json).",
-        "flag": "--output"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-kg-entity-queue-approve",
-    "name": "nova kg entity-queue approve",
-    "journey": "audit",
-    "description": "Approve a review item and assign its canonical entity name.",
-    "fields": [
-      {
-        "key": "item-id",
-        "label": "item-id",
-        "type": "text",
-        "hint": "Positional argument <item_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "canonical",
-        "label": "--canonical",
-        "type": "text",
-        "hint": "Canonical name to assign.",
-        "flag": "--canonical",
-        "required": true
-      },
-      {
-        "key": "by",
-        "label": "--by",
-        "type": "text",
-        "hint": "Reviewer identifier (name or user ID).",
-        "flag": "--by",
-        "defaultValue": "cli"
-      },
-      {
-        "key": "queue-db",
-        "label": "--queue-db",
-        "type": "text",
-        "hint": "SQLite path for the Tier-3 entity review queue.",
-        "flag": "--queue-db",
-        "defaultValue": ".nova/kg/review_queue.db"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-kg-entity-queue-list",
-    "name": "nova kg entity-queue list",
-    "journey": "audit",
-    "description": "List all pending items in the Tier-3 entity review queue.",
-    "fields": [
-      {
-        "key": "queue-db",
-        "label": "--queue-db",
-        "type": "text",
-        "hint": "SQLite path for the Tier-3 entity review queue.",
-        "flag": "--queue-db",
-        "defaultValue": ".nova/kg/review_queue.db"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output format: json|text",
-        "flag": "--output",
-        "defaultValue": "text"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-kg-entity-queue-reject",
-    "name": "nova kg entity-queue reject",
-    "journey": "audit",
-    "description": "Reject a review item without assigning a canonical name.",
-    "fields": [
-      {
-        "key": "item-id",
-        "label": "item-id",
-        "type": "text",
-        "hint": "Positional argument <item_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "by",
-        "label": "--by",
-        "type": "text",
-        "hint": "Reviewer identifier (name or user ID).",
-        "flag": "--by",
-        "defaultValue": "cli"
-      },
-      {
-        "key": "queue-db",
-        "label": "--queue-db",
-        "type": "text",
-        "hint": "SQLite path for the Tier-3 entity review queue.",
-        "flag": "--queue-db",
-        "defaultValue": ".nova/kg/review_queue.db"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-kg-entity-queue-stats",
-    "name": "nova kg entity-queue stats",
-    "journey": "audit",
-    "description": "Show pending/approved/rejected counts for the entity review queue.",
-    "fields": [
-      {
-        "key": "queue-db",
-        "label": "--queue-db",
-        "type": "text",
-        "hint": "SQLite path for the Tier-3 entity review queue.",
-        "flag": "--queue-db",
-        "defaultValue": ".nova/kg/review_queue.db"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output format: json|text",
-        "flag": "--output",
-        "defaultValue": "text"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-kg-ingest",
-    "name": "nova kg ingest",
-    "journey": "audit",
-    "description": "Ingest capsule events into the Knowledge Graph.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true
-      },
-      {
-        "key": "path",
-        "label": "--path",
-        "type": "text",
-        "hint": "KuzuDB path for the capsule knowledge graph.",
-        "flag": "--path",
-        "defaultValue": ".nova/kg/nova_kg.kuzu"
-      },
-      {
-        "key": "verified",
-        "label": "--verified",
-        "type": "toggle",
-        "hint": "Mark all events as NovaSeal-verified (sets confidence=1.0).",
-        "flag": "--verified"
-      },
-      {
-        "key": "all",
-        "label": "--all",
-        "type": "toggle",
-        "hint": "Ingest ALL capsule directories under --capsule-dir (default: $NOVAFABRIC_CAPSULE_DIR or $NOVAFABRIC_HOME/capsules). Mutually exclusive with CAPSULE_DIR positional argument.",
-        "flag": "--all"
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Base directory to scan when using --all. Defaults to $NOVAFABRIC_CAPSULE_DIR or $NOVAFABRIC_HOME/capsules.",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "source",
-        "label": "--source",
-        "type": "text",
-        "hint": "Event source type: 'local-dir' (default) or 'nats'. When 'nats', supply --nats-url and --nats-subject.",
-        "flag": "--source",
-        "defaultValue": "local-dir"
-      },
-      {
-        "key": "nats-url",
-        "label": "--nats-url",
-        "type": "text",
-        "hint": "NATS server URL (used with --source nats).",
-        "flag": "--nats-url",
-        "defaultValue": "nats://localhost:4222"
-      },
-      {
-        "key": "nats-subject",
-        "label": "--nats-subject",
-        "type": "text",
-        "hint": "NATS JetStream subject to consume (used with --source nats).",
-        "flag": "--nats-subject",
-        "defaultValue": "nova.kg.events"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-kg-init",
-    "name": "nova kg init",
-    "journey": "audit",
-    "description": "Initialise a new Capsule Knowledge Graph store.",
-    "fields": [
-      {
-        "key": "path",
-        "label": "--path",
-        "type": "text",
-        "hint": "KuzuDB path for the capsule knowledge graph.",
-        "flag": "--path",
-        "defaultValue": ".nova/kg/nova_kg.kuzu"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-kg-query",
-    "name": "nova kg query",
-    "journey": "audit",
-    "description": "Query models and tools called by an agent.",
-    "fields": [
-      {
-        "key": "agent-id",
-        "label": "agent-id",
-        "type": "text",
-        "hint": "Positional argument <agent_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "path",
-        "label": "--path",
-        "type": "text",
-        "hint": "KuzuDB path for the capsule knowledge graph.",
-        "flag": "--path",
-        "defaultValue": ".nova/kg/nova_kg.kuzu"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output format: json|text",
-        "flag": "--output",
-        "defaultValue": "json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-kg-status",
-    "name": "nova kg status",
-    "journey": "audit",
-    "description": "Show KG store health and node/edge statistics.",
-    "fields": [
-      {
-        "key": "path",
-        "label": "--path",
-        "type": "text",
-        "hint": "KuzuDB path for the capsule knowledge graph.",
-        "flag": "--path",
-        "defaultValue": ".nova/kg/nova_kg.kuzu"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-label-approve-move",
-    "name": "nova label approve-move",
-    "journey": "govern",
-    "description": "Approve (or --reject) a pending protected-label move (checker step).",
-    "fields": [
-      {
-        "key": "asset",
-        "label": "asset",
-        "type": "text",
-        "hint": "Positional argument <asset>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "label",
-        "label": "label",
-        "type": "text",
-        "hint": "Positional argument <label>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "move-id",
-        "label": "move-id",
-        "type": "text",
-        "hint": "Positional argument <move_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "reject",
-        "label": "--reject",
-        "type": "toggle",
-        "hint": "Reject the move instead (terminal).",
-        "flag": "--reject"
-      },
-      {
-        "key": "note",
-        "label": "--note",
-        "type": "text",
-        "hint": "Optional checker comment on the decision.",
-        "flag": "--note"
-      },
-      {
-        "key": "identity",
-        "label": "--identity",
-        "type": "text",
-        "hint": "Approver identity. It must name an existing keyring key (create one with `nova promote keygen --identity NAME`; none is created here) that the signer trust list ($NOVAFABRIC_PROMOTE_SIGNERS, default $NOVAFABRIC_HOME/promote-signers.yaml) binds to this identity with the 'approver' role. Defaults to the OS user.",
-        "flag": "--identity",
-        "defaultValue": ""
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the updated move record as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-label-get",
-    "name": "nova label get",
-    "journey": "govern",
-    "description": "Resolve a label to its current version + content hash.",
-    "fields": [
-      {
-        "key": "asset",
-        "label": "asset",
-        "type": "text",
-        "hint": "Positional argument <asset>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "label",
-        "label": "label",
-        "type": "text",
-        "hint": "Positional argument <label>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the current-pointer record as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-label-history",
-    "name": "nova label history",
-    "journey": "govern",
-    "description": "The append-only label-move audit log (newest first).",
-    "fields": [
-      {
-        "key": "asset",
-        "label": "asset",
-        "type": "text",
-        "hint": "Positional argument <asset>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "label",
-        "label": "label",
-        "type": "text",
-        "hint": "Positional argument <label>.",
-        "positional": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the full move log as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-label-list",
-    "name": "nova label list",
-    "journey": "govern",
-    "description": "List all labels on an asset and their current targets.",
-    "fields": [
-      {
-        "key": "asset",
-        "label": "asset",
-        "type": "text",
-        "hint": "Positional argument <asset>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print all current pointers as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-label-propose-move",
-    "name": "nova label propose-move",
-    "journey": "govern",
-    "description": "Propose a protected-label move (maker step) — the label does NOT move yet.",
-    "fields": [
-      {
-        "key": "asset",
-        "label": "asset",
-        "type": "text",
-        "hint": "Positional argument <asset>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "label",
-        "label": "label",
-        "type": "text",
-        "hint": "Positional argument <label>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "to",
-        "label": "--to",
-        "type": "text",
-        "hint": "Existing immutable registry version to move to.",
-        "flag": "--to",
-        "required": true
-      },
-      {
-        "key": "reason",
-        "label": "--reason",
-        "type": "text",
-        "hint": "Maker's stated reason for the move.",
-        "flag": "--reason"
-      },
-      {
-        "key": "identity",
-        "label": "--identity",
-        "type": "text",
-        "hint": "Proposer identity. It must name an existing keyring key (create one with `nova promote keygen --identity NAME`; none is created here) that the signer trust list ($NOVAFABRIC_PROMOTE_SIGNERS, default $NOVAFABRIC_HOME/promote-signers.yaml) binds to this identity with the 'proposer' role. Defaults to the OS user.",
-        "flag": "--identity",
-        "defaultValue": ""
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the pending-move record as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-label-protect",
-    "name": "nova label protect",
-    "journey": "govern",
-    "description": "Mark a label protected — its moves then require maker-checker approval.",
-    "fields": [
-      {
-        "key": "asset",
-        "label": "asset",
-        "type": "text",
-        "hint": "Positional argument <asset>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "label",
-        "label": "label",
-        "type": "text",
-        "hint": "Positional argument <label>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "required-approvals",
-        "label": "--required-approvals",
-        "type": "number",
-        "hint": "Distinct checker approvals required before a move applies.",
-        "flag": "--required-approvals",
-        "defaultValue": "1"
-      },
-      {
-        "key": "policy-ref",
-        "label": "--policy-ref",
-        "type": "text",
-        "hint": "Path of a Rego policy (ADR-0019) that must allow the move. Absent = built-in default (distinct-approver invariants).",
-        "flag": "--policy-ref"
-      },
-      {
-        "key": "note",
-        "label": "--note",
-        "type": "text",
-        "hint": "Free-text rationale recorded on the config.",
-        "flag": "--note"
-      },
-      {
-        "key": "unprotect",
-        "label": "--unprotect",
-        "type": "toggle",
-        "hint": "Revert the label to free ADR-0113 behaviour. On a protected label this is proposed, not applied: it needs maker-checker approval.",
-        "flag": "--unprotect"
-      },
-      {
-        "key": "identity",
-        "label": "--identity",
-        "type": "text",
-        "hint": "Maker identity for a relaxation (--unprotect, fewer approvals, or a different --policy-ref on a protected label). Proposer identity. It must name an existing keyring key (create one with `nova promote keygen --identity NAME`; none is created here) that the signer trust list ($NOVAFABRIC_PROMOTE_SIGNERS, default $NOVAFABRIC_HOME/promote-signers.yaml) binds to this identity with the 'proposer' role. Defaults to the OS user.",
-        "flag": "--identity",
-        "defaultValue": ""
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the protection config as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-label-set",
-    "name": "nova label set",
-    "journey": "govern",
-    "description": "Point a label at a version, appending an audit row (experimental, ADR-0113).",
-    "fields": [
-      {
-        "key": "asset",
-        "label": "asset",
-        "type": "text",
-        "hint": "Positional argument <asset>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "label",
-        "label": "label",
-        "type": "text",
-        "hint": "Positional argument <label>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "reason",
-        "label": "--reason",
-        "type": "text",
-        "hint": "Free-text note recorded on the move.",
-        "flag": "--reason"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the move record as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-label-status",
-    "name": "nova label status",
-    "journey": "govern",
-    "description": "Label protection config, current targets, pending moves and protection changes.",
-    "fields": [
-      {
-        "key": "asset",
-        "label": "asset",
-        "type": "text",
-        "hint": "Positional argument <asset>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "label",
-        "label": "--label",
-        "type": "text",
-        "hint": "Restrict to one label.",
-        "flag": "--label"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the full status record as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-ledger-anchor",
-    "name": "nova ledger anchor",
-    "journey": "audit",
-    "description": "Build sidecar chains + sign a checkpoint for every ``.jsonl`` stream.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "capsule",
-        "type": "text",
-        "hint": "Positional argument <capsule>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "PEM ed25519 private key (DSSE-signs the checkpoint); `nova init` creates one at $NOVAFABRIC_HOME/keys/signing_key.pem",
-        "flag": "--key",
-        "required": true
-      },
-      {
-        "key": "node-id",
-        "label": "--node-id",
-        "type": "text",
-        "hint": "Signing node identity",
-        "flag": "--node-id",
-        "defaultValue": "local"
-      },
-      {
-        "key": "epoch",
-        "label": "--epoch",
-        "type": "number",
-        "hint": "Ratchet epoch of the signing key",
-        "flag": "--epoch",
-        "defaultValue": "0"
-      },
-      {
-        "key": "agent-id",
-        "label": "--agent-id",
-        "type": "text",
-        "hint": "Agent identity to bind",
-        "flag": "--agent-id"
-      },
-      {
-        "key": "principal",
-        "label": "--principal",
-        "type": "text",
-        "hint": "Principal (OIDC/RBAC subject)",
-        "flag": "--principal"
-      },
-      {
-        "key": "root-pubkey",
-        "label": "--root-pubkey",
-        "type": "text",
-        "hint": "Operator-held root public key (PEM) the attestation lines are checked against; --key must then be the current key. Without it the anchoring key is the root, which accepts a self-made chain. Required with --rotate-from.",
-        "flag": "--root-pubkey"
-      },
-      {
-        "key": "rotate-from",
-        "label": "--rotate-from",
-        "type": "text",
-        "hint": "Rotate this capsule's ledger key: the PEM ed25519 private key that is current now. It signs a rotation line, then --key anchors. Needs --root-pubkey, the ledger's first public key.",
-        "flag": "--rotate-from"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-ledger-status",
-    "name": "nova ledger status",
-    "journey": "audit",
-    "description": "Show per-stream sidecar-chain heads (chain health).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "capsule",
-        "type": "text",
-        "hint": "Positional argument <capsule>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "text",
-        "hint": "Output format: table | json",
-        "flag": "--format",
-        "defaultValue": "table"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-ledger-verify",
-    "name": "nova ledger verify",
-    "journey": "audit",
-    "description": "Verify the ledger; exit with the ADR-0094 taxonomy.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "capsule",
-        "type": "text",
-        "hint": "Positional argument <capsule>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "pubkey",
-        "label": "--pubkey",
-        "type": "text",
-        "hint": "PEM ed25519 public key to verify the checkpoint. With --root-pubkey: the key that must be the current one.",
-        "flag": "--pubkey"
-      },
-      {
-        "key": "root-pubkey",
-        "label": "--root-pubkey",
-        "type": "text",
-        "hint": "Operator-held root public key (PEM) of a ledger whose key may have been rotated: checks the attestation lines and verifies the checkpoint with the current key. Alone it does not detect a rotation the old key removed, or a copy of the capsule from before a rotation.",
-        "flag": "--root-pubkey"
-      },
-      {
-        "key": "observed-epoch",
-        "label": "--observed-epoch",
-        "type": "number",
-        "hint": "Reject a checkpoint epoch below this",
-        "flag": "--observed-epoch"
-      },
-      {
-        "key": "merkle-db",
-        "label": "--merkle-db",
-        "type": "text",
-        "hint": "The NovaSeal Merkle log the checkpoint was appended to (SQLite path or Postgres DSN; opened read-only in effect, never created). Checks inclusion against that log: its leaves must hold the checkpoint at log_index and reproduce the recorded tree head; a checkpoint without a merkle block must be in the log. Failure exits 8.",
-        "flag": "--merkle-db"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-lineage-blast-radius",
-    "name": "nova lineage blast-radius",
-    "journey": "audit",
-    "description": "Show all downstream nodes that depend on a run or asset.",
-    "fields": [
-      {
-        "key": "ref",
-        "label": "ref",
-        "type": "text",
-        "hint": "Positional argument <ref>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "depth",
-        "label": "--depth",
-        "type": "number",
-        "hint": "Max traversal depth",
-        "flag": "--depth",
-        "defaultValue": "5"
-      },
-      {
-        "key": "kind",
-        "label": "--kind",
-        "type": "text",
-        "hint": "Node kind: run|asset|artifact",
-        "flag": "--kind"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "select",
-        "hint": "Output format.",
-        "flag": "--output",
-        "defaultValue": "text",
-        "options": [
-          "",
-          "text",
-          "json"
-        ]
-      },
-      {
-        "key": "edge-type",
-        "label": "--edge-type",
-        "type": "text",
-        "hint": "Walk only edges of these types (comma-separated): attested_by,consumed,contains,delegated_to,depends_on,derived_from,evaluated_by,member_of_session,migration_source,produced_by,read_memory,replayed_from,spawned,wrote_memory",
-        "flag": "--edge-type"
-      },
-      {
-        "key": "with-facets",
-        "label": "--with-facets",
-        "type": "toggle",
-        "hint": "Print column-level lineage facets on traversed edges (ADR-0090)",
-        "flag": "--with-facets"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-lineage-consume",
-    "name": "nova lineage consume",
-    "journey": "audit",
-    "description": "Run the LineageConsumer NATS JetStream pull consumer in the foreground.",
-    "fields": [
-      {
-        "key": "nats-url",
-        "label": "--nats-url",
-        "type": "text",
-        "hint": "NATS URL (default: $NOVA_NATS_URL)",
-        "flag": "--nats-url"
-      },
-      {
-        "key": "kuzu-path",
-        "label": "--kuzu-path",
-        "type": "text",
-        "hint": "KuzuDB directory to write lineage edges into (default: $NOVA_KUZU_PATH or .nova/kg/lineage.kuzu)",
-        "flag": "--kuzu-path"
-      },
-      {
-        "key": "subject",
-        "label": "--subject",
-        "type": "text",
-        "hint": "NATS subject pattern to subscribe to",
-        "flag": "--subject",
-        "defaultValue": "novafabric.lineage.>"
-      },
-      {
-        "key": "batch-size",
-        "label": "--batch-size",
-        "type": "number",
-        "hint": "Max messages pulled per NATS fetch",
-        "flag": "--batch-size",
-        "defaultValue": "500"
-      },
-      {
-        "key": "fetch-timeout",
-        "label": "--fetch-timeout",
-        "type": "number",
-        "hint": "Seconds to wait per NATS fetch",
-        "flag": "--fetch-timeout",
-        "defaultValue": "1.0"
-      },
-      {
-        "key": "flush-batch-size",
-        "label": "--flush-batch-size",
-        "type": "number",
-        "hint": "Edges to accumulate before a KuzuDB COPY flush (2,000+ recommended — see bench/lineage/MEASURED_CEILING.md)",
-        "flag": "--flush-batch-size",
-        "defaultValue": "2000"
-      },
-      {
-        "key": "flush-interval-s",
-        "label": "--flush-interval-s",
-        "type": "number",
-        "hint": "Max seconds between KuzuDB flushes even below --flush-batch-size",
-        "flag": "--flush-interval-s",
-        "defaultValue": "15.0"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-lineage-emit-openlineage",
-    "name": "nova lineage emit-openlineage",
-    "journey": "audit",
-    "description": "Emit OpenLineage events from capsules to stdout, a file, or an HTTP endpoint.",
-    "fields": [
-      {
-        "key": "path",
-        "label": "path",
-        "type": "text",
-        "hint": "Positional argument <path>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Target: - (stdout), http://..., or file path",
-        "flag": "--output"
-      },
-      {
-        "key": "with-facets",
-        "label": "--with-facets",
-        "type": "toggle",
-        "hint": "NF-036: attach NovaFabric custom run facets (novafabric_capsule/eval/policy + executionParameters). Additive.",
-        "flag": "--with-facets"
-      },
-      {
-        "key": "otel-correlation",
-        "label": "--otel-correlation",
-        "type": "toggle",
-        "hint": "NF-037: also attach the novafabric_otel_correlation facet (trace_id/span_id) when the capsule records them. Implies --with-facets.",
-        "flag": "--otel-correlation"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-lineage-export-graph",
-    "name": "nova lineage export-graph",
-    "journey": "audit",
-    "description": "Export the lineage graph for enterprise graph tooling.",
-    "fields": [
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "select",
-        "hint": "Export format: graphml (Gephi/yEd), gexf (Gephi), or cypher (Neo4j MERGE statements).",
-        "flag": "--format",
-        "defaultValue": "graphml",
-        "options": [
-          "",
-          "graphml",
-          "gexf",
-          "cypher"
-        ]
-      },
-      {
-        "key": "out",
-        "label": "--out",
-        "type": "text",
-        "hint": "Output file (default: stdout).",
-        "flag": "--out"
-      },
-      {
-        "key": "ref",
-        "label": "--ref",
-        "type": "text",
-        "hint": "Export only the neighbourhood (provenance + blast radius) of this node instead of the whole graph.",
-        "flag": "--ref"
-      },
-      {
-        "key": "kind",
-        "label": "--kind",
-        "type": "text",
-        "hint": "Node kind for --ref: run|asset|artifact",
-        "flag": "--kind"
-      },
-      {
-        "key": "depth",
-        "label": "--depth",
-        "type": "number",
-        "hint": "Neighbourhood depth for --ref.",
-        "flag": "--depth",
-        "defaultValue": "5"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-lineage-export-prov",
-    "name": "nova lineage export-prov",
-    "journey": "audit",
-    "description": "Export a W3C PROV document from a capsule's lineage graph.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output file path (default: <capsule_dir>/prov.<ext>)",
-        "flag": "--output"
-      },
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "text",
-        "hint": "Serialization: 'prov-json' (default) or 'prov-n' (W3C PROV-N text).",
-        "flag": "--format",
-        "defaultValue": "prov-json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-lineage-import",
-    "name": "nova lineage import",
-    "journey": "audit",
-    "description": "Import lineage edges from one or more capsule directories.",
-    "fields": [
-      {
-        "key": "path",
-        "label": "path",
-        "type": "text",
-        "hint": "Positional argument <path>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-lineage-metrics",
-    "name": "nova lineage metrics",
-    "journey": "audit",
-    "description": "Rank structurally critical lineage nodes: hubs and single points of failure.",
-    "fields": [
-      {
-        "key": "top",
-        "label": "--top",
-        "type": "number",
-        "hint": "How many hub nodes to list.",
-        "flag": "--top",
-        "defaultValue": "20"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "select",
-        "hint": "Output format.",
-        "flag": "--output",
-        "defaultValue": "text",
-        "options": [
-          "",
-          "text",
-          "json"
-        ]
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-lineage-provenance",
-    "name": "nova lineage provenance",
-    "journey": "audit",
-    "description": "Show the upstream provenance chain for a run, asset, or artifact.",
-    "fields": [
-      {
-        "key": "ref",
-        "label": "ref",
-        "type": "text",
-        "hint": "Positional argument <ref>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "depth",
-        "label": "--depth",
-        "type": "number",
-        "hint": "Max traversal depth",
-        "flag": "--depth",
-        "defaultValue": "5"
-      },
-      {
-        "key": "kind",
-        "label": "--kind",
-        "type": "text",
-        "hint": "Node kind: run|asset|artifact",
-        "flag": "--kind"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "select",
-        "hint": "Output format.",
-        "flag": "--output",
-        "defaultValue": "text",
-        "options": [
-          "",
-          "text",
-          "json"
-        ]
-      },
-      {
-        "key": "edge-type",
-        "label": "--edge-type",
-        "type": "text",
-        "hint": "Walk only edges of these types (comma-separated): attested_by,consumed,contains,delegated_to,depends_on,derived_from,evaluated_by,member_of_session,migration_source,produced_by,read_memory,replayed_from,spawned,wrote_memory",
-        "flag": "--edge-type"
-      },
-      {
-        "key": "with-facets",
-        "label": "--with-facets",
-        "type": "toggle",
-        "hint": "Print column-level lineage facets on traversed edges (ADR-0090)",
-        "flag": "--with-facets"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-lineage-replay-chain",
-    "name": "nova lineage replay-chain",
-    "journey": "audit",
-    "description": "Trace the replay ancestry of a run from its run ID.",
-    "fields": [
-      {
-        "key": "run-id",
-        "label": "run-id",
-        "type": "text",
-        "hint": "Positional argument <run_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "select",
-        "hint": "Output format.",
-        "flag": "--output",
-        "defaultValue": "text",
-        "options": [
-          "",
-          "text",
-          "json"
-        ]
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-lineage-root-cause",
-    "name": "nova lineage root-cause",
-    "journey": "audit",
-    "description": "Rank upstream lineage nodes by root-cause likelihood for a failed run.",
-    "fields": [
-      {
-        "key": "run-id",
-        "label": "run-id",
-        "type": "text",
-        "hint": "Positional argument <run_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "depth",
-        "label": "--depth",
-        "type": "number",
-        "hint": "Max provenance depth.",
-        "flag": "--depth",
-        "defaultValue": "5"
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Capsule storage dir for ADR-0084 step-level taxonomy (defaults to none: lineage payload cues only).",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "select",
-        "hint": "Output format.",
-        "flag": "--output",
-        "defaultValue": "text",
-        "options": [
-          "",
-          "text",
-          "json"
-        ]
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-lineage-time-travel",
-    "name": "nova lineage time-travel",
-    "journey": "audit",
-    "description": "Show lineage edges as they existed at a specific UTC timestamp.",
-    "fields": [
-      {
-        "key": "ref",
-        "label": "ref",
-        "type": "text",
-        "hint": "Positional argument <ref>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "asof",
-        "label": "--asof",
-        "type": "text",
-        "hint": "ISO-8601 UTC timestamp snapshot point",
-        "flag": "--asof",
-        "required": true
-      },
-      {
-        "key": "kind",
-        "label": "--kind",
-        "type": "text",
-        "hint": "Node kind: run|asset|artifact",
-        "flag": "--kind"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "select",
-        "hint": "Output format.",
-        "flag": "--output",
-        "defaultValue": "text",
-        "options": [
-          "",
-          "text",
-          "json"
-        ]
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-lineage-store-migrate",
-    "name": "nova lineage-store migrate",
-    "journey": "audit",
-    "description": "Migrate lineage edges from a Parquet file into a SQLite lineage store.",
-    "fields": [
-      {
-        "key": "parquet",
-        "label": "parquet",
-        "type": "text",
-        "hint": "Positional argument <parquet>.",
-        "positional": true
-      },
-      {
-        "key": "db",
-        "label": "--db",
-        "type": "text",
-        "hint": "Target SQLite database path",
-        "flag": "--db"
-      },
-      {
-        "key": "commit",
-        "label": "--commit",
-        "type": "toggle",
-        "hint": "Commit to target store (default: dry run)",
-        "flag": "--commit"
-      },
-      {
-        "key": "no-validate",
-        "label": "--no-validate",
-        "type": "toggle",
-        "hint": "Skip post-load divergence check",
-        "flag": "--no-validate"
-      },
-      {
-        "key": "from-ocs",
-        "label": "--from-ocs",
-        "type": "toggle",
-        "hint": "Not implemented: refuses with exit 1. NovaFabric has no on-disk ObjectCapsuleStore reader for this command (ADR-0022 path planned).",
-        "flag": "--from-ocs"
-      },
-      {
-        "key": "ocs-tenant",
-        "label": "--ocs-tenant",
-        "type": "text",
-        "hint": "Not implemented yet: passing it exits 2 and migrates nothing; omit it.",
-        "flag": "--ocs-tenant"
-      },
-      {
-        "key": "ocs-run-ids",
-        "label": "--ocs-run-ids",
-        "type": "text",
-        "hint": "Not implemented yet: passing it exits 2 and migrates nothing; omit it.",
-        "flag": "--ocs-run-ids"
-      },
-      {
-        "key": "ocs-data-dir",
-        "label": "--ocs-data-dir",
-        "type": "text",
-        "hint": "Not read: --from-ocs is not implemented (kept for compatibility).",
-        "flag": "--ocs-data-dir"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-lineage-store-profile",
-    "name": "nova lineage-store profile",
-    "journey": "audit",
-    "description": "Print a docker-compose deployment profile for the chosen lineage backend.",
-    "fields": [
-      {
-        "key": "target",
-        "label": "--target",
-        "type": "text",
-        "hint": "Profile target: kuzudb-vertical | janusgraph-minimal",
-        "flag": "--target",
-        "defaultValue": "kuzudb-vertical"
-      },
-      {
-        "key": "node-size",
-        "label": "--node-size",
-        "type": "text",
-        "hint": "Node size tag for kuzudb-vertical",
-        "flag": "--node-size",
-        "defaultValue": "16g-ram-500g-nvme"
-      },
-      {
-        "key": "rf",
-        "label": "--rf",
-        "type": "number",
-        "hint": "Cassandra replication factor for janusgraph-minimal",
-        "flag": "--rf",
-        "defaultValue": "3"
-      },
-      {
-        "key": "image-tag",
-        "label": "--image-tag",
-        "type": "text",
-        "hint": "Docker image tag. For kuzudb-vertical this sets the single nova-lineage image tag. Deprecated for janusgraph-minimal: overrides all three of that profile's images (janusgraph/cassandra/novafabric) to this one value, rather than each image's own independently-pinned default — kept for backward compatibility only.",
-        "flag": "--image-tag"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-list",
-    "name": "nova list",
-    "journey": "debug",
-    "description": "List all registered assets and their current lifecycle status.",
-    "fields": [
-      {
-        "key": "type",
-        "label": "--type",
-        "type": "text",
-        "hint": "Filter by asset type",
-        "flag": "--type"
-      },
-      {
-        "key": "status",
-        "label": "--status",
-        "type": "text",
-        "hint": "Filter by status",
-        "flag": "--status"
-      },
-      {
-        "key": "stale",
-        "label": "--stale",
-        "type": "toggle",
-        "hint": "Only show assets that have had no promotion, consumption, or eval activity in the last --stale-days days (default: 30).",
-        "flag": "--stale"
-      },
-      {
-        "key": "stale-days",
-        "label": "--stale-days",
-        "type": "number",
-        "hint": "Number of days of inactivity that classifies an asset as stale (default: 30).",
-        "flag": "--stale-days",
-        "defaultValue": "30"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-login",
-    "name": "nova login",
-    "journey": "infra",
-    "description": "Log in through a server's DEMO device grant (local testing only).",
-    "fields": [
-      {
-        "key": "server",
-        "label": "--server",
-        "type": "text",
-        "hint": "URL of the NovaFabric server (e.g. http://localhost:7433).",
-        "flag": "--server",
-        "defaultValue": "http://localhost:7433"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-logout",
-    "name": "nova logout",
-    "journey": "infra",
-    "description": "Remove stored credentials for a NovaFabric server.",
-    "fields": [
-      {
-        "key": "server",
-        "label": "--server",
-        "type": "text",
-        "hint": "Server URL to log out of. Omit to log out of all servers.",
-        "flag": "--server"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-mcp-card-show",
-    "name": "nova mcp card show",
-    "journey": "audit",
-    "description": "Print the Server Card `nova serve` would publish (NF-039, SEP-1649).",
-    "fields": [
-      {
-        "key": "base-url",
-        "label": "--base-url",
-        "type": "text",
-        "hint": "Public base URL to advertise (default: derived from server config).",
-        "flag": "--base-url"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the card as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-mcp-card-validate",
-    "name": "nova mcp card validate",
-    "journey": "audit",
-    "description": "Validate a Server Card against SEP-1649 (NF-039 R8).",
-    "fields": [
-      {
-        "key": "target",
-        "label": "target",
-        "type": "text",
-        "hint": "Positional argument <target>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-mcp-conformance",
-    "name": "nova mcp conformance",
-    "journey": "audit",
-    "description": "Replay MCP conformance vectors and assert wire compatibility (NF-038 R9).",
-    "fields": [
-      {
-        "key": "vectors-dir",
-        "label": "vectors-dir",
-        "type": "text",
-        "hint": "Positional argument <vectors_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the results as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-mcp-risk-report",
-    "name": "nova mcp risk-report",
-    "journey": "audit",
-    "description": "Generate a structured OWASP LLM risk report for an MCP server manifest.",
-    "fields": [
-      {
-        "key": "manifest",
-        "label": "manifest",
-        "type": "text",
-        "hint": "Positional argument <manifest>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "text",
-        "hint": "Output format: rich|json.",
-        "flag": "--format",
-        "defaultValue": "rich"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-mcp-scan",
-    "name": "nova mcp scan",
-    "journey": "audit",
-    "description": "Scan an MCP server manifest for OWASP LLM supply-chain risks.",
-    "fields": [
-      {
-        "key": "manifest",
-        "label": "manifest",
-        "type": "text",
-        "hint": "Positional argument <manifest>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "threshold",
-        "label": "--threshold",
-        "type": "select",
-        "hint": "Minimum severity to fail on.",
-        "flag": "--threshold",
-        "defaultValue": "HIGH",
-        "options": [
-          "",
-          "HIGH",
-          "MEDIUM",
-          "LOW"
-        ]
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-mcp-serve",
-    "name": "nova mcp serve",
-    "journey": "audit",
-    "description": "Run the read-only MCP evidence server over stdio (experimental).",
-    "fields": [
-      {
-        "key": "scope",
-        "label": "--scope",
-        "type": "text",
-        "hint": "A directory whose direct child directories are capsules (for example ~/.novafabric/capsules). Repeat for more than one (at most 16). Required: there is no default scope. (repeatable — add more in your terminal)",
-        "flag": "--scope"
-      },
-      {
-        "key": "call-timeout",
-        "label": "--call-timeout",
-        "type": "text",
-        "hint": "Wall-clock limit of one tool call, in seconds (default 60, at most 3600). A call over the limit is answered with a 'timeout' error and its result is discarded.",
-        "flag": "--call-timeout"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-mcp-proxy",
-    "name": "nova mcp-proxy",
-    "journey": "infra",
-    "description": "Transparent MCP stdio proxy that records tool exchanges into the active capsule.",
-    "fields": [
-      {
-        "key": "command",
-        "label": "command",
-        "type": "text",
-        "hint": "Positional argument <command>.",
-        "positional": true,
-        "argv": true
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Active capsule directory. Falls back to $NOVAFABRIC_CAPSULE_DIR.",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "span-id",
-        "label": "--span-id",
-        "type": "text",
-        "hint": "Parent OTel span id (16 hex chars). Falls back to $NOVAFABRIC_SPAN_ID, then to '0'*16.",
-        "flag": "--span-id"
-      },
-      {
-        "key": "listen",
-        "label": "--listen",
-        "type": "text",
-        "hint": "HTTP mode: bind a TCP listener at host:port (e.g. 127.0.0.1:8765). When set, --upstream-url is required and the trailing COMMAND is ignored.",
-        "flag": "--listen"
-      },
-      {
-        "key": "upstream-url",
-        "label": "--upstream-url",
-        "type": "text",
-        "hint": "HTTP mode: upstream MCP server URL (e.g. http://localhost:9000/mcp). Required with --listen.",
-        "flag": "--upstream-url"
-      },
-      {
-        "key": "allowed-host",
-        "label": "--allowed-host",
-        "type": "text",
-        "hint": "HTTP mode: also answer requests addressed to this host name (no port). Loopback names and the --listen host are always answered. Repeatable. (repeatable — add more in your terminal)",
-        "flag": "--allowed-host"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-media-list",
-    "name": "nova media list",
-    "journey": "debug",
-    "description": "List every content-addressed media part recorded on the capsule's model calls.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the media parts as a JSON array.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-memory-lineage",
-    "name": "nova memory lineage",
-    "journey": "infra",
-    "description": "List the memory provenance edges implied by a capsule.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "capsule",
-        "type": "text",
-        "hint": "Positional argument <capsule>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "select",
-        "hint": "Output format.",
-        "flag": "--output",
-        "defaultValue": "text",
-        "options": [
-          "",
-          "text",
-          "json"
-        ]
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-memory-trace",
-    "name": "nova memory trace",
-    "journey": "infra",
-    "description": "Back-trace a memory key: which runs wrote it, and which read it.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "capsule",
-        "type": "text",
-        "hint": "Positional argument <capsule>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "Memory key to trace.",
-        "flag": "--key",
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "select",
-        "hint": "Output format.",
-        "flag": "--output",
-        "defaultValue": "text",
-        "options": [
-          "",
-          "text",
-          "json"
-        ]
-      },
-      {
-        "key": "also-capsule",
-        "label": "--also-capsule",
-        "type": "text",
-        "hint": "Another capsule to search (repeatable). A blast radius spans runs. (repeatable — add more in your terminal)",
-        "flag": "--also-capsule"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-memstore-access-ledger",
-    "name": "nova memstore access ledger",
-    "journey": "infra",
-    "description": "Who read/wrote which entry, and whether it was in declared scope (NF-392).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or bare run id; repeat for each run in the set. (repeatable — add more in your terminal)",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "store",
-        "label": "--store",
-        "type": "text",
-        "hint": "Store id the evidence is about.",
-        "flag": "--store",
-        "required": true
-      },
-      {
-        "key": "agent",
-        "label": "--agent",
-        "type": "text",
-        "hint": "Only this agent's rows.",
-        "flag": "--agent"
-      },
-      {
-        "key": "uncontained",
-        "label": "--uncontained",
-        "type": "toggle",
-        "hint": "List only out-of-scope (contained:false) rows.",
-        "flag": "--uncontained"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit machine-readable JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-memstore-derive",
-    "name": "nova memstore derive",
-    "journey": "infra",
-    "description": "Back-trace a read in RUN to the store-write that seeded it (NF-395).",
-    "fields": [
-      {
-        "key": "entry",
-        "label": "--entry",
-        "type": "text",
-        "hint": "Entry id that was read.",
-        "flag": "--entry",
-        "required": true
-      },
-      {
-        "key": "run",
-        "label": "--run",
-        "type": "text",
-        "hint": "Run id that read it.",
-        "flag": "--run",
-        "required": true
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or bare run id; repeat for each run in the set. (repeatable — add more in your terminal)",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "store",
-        "label": "--store",
-        "type": "text",
-        "hint": "Store id the evidence is about.",
-        "flag": "--store",
-        "required": true
-      },
-      {
-        "key": "namespace",
-        "label": "--namespace",
-        "type": "text",
-        "hint": "Restrict to one namespace.",
-        "flag": "--namespace"
-      },
-      {
-        "key": "ledger",
-        "label": "--ledger",
-        "type": "text",
-        "hint": "Sealed mutation-ledger sidecar (JSON list, or {'ledger': [...]}) used instead of re-assembling the chain from the capsules.",
-        "flag": "--ledger"
-      },
-      {
-        "key": "max-depth",
-        "label": "--max-depth",
-        "type": "number",
-        "hint": "Hops to follow upstream (0-64).",
-        "flag": "--max-depth",
-        "defaultValue": "8"
-      },
-      {
-        "key": "max-nodes",
-        "label": "--max-nodes",
-        "type": "number",
-        "hint": "Maximum reads in the trace (1-10000).",
-        "flag": "--max-nodes",
-        "defaultValue": "500"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit machine-readable JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-memstore-provenance",
-    "name": "nova memstore provenance",
-    "journey": "infra",
-    "description": "Source → store-write → later runs for one entry (NF-396).",
-    "fields": [
-      {
-        "key": "entry",
-        "label": "--entry",
-        "type": "text",
-        "hint": "Entry id to fan out.",
-        "flag": "--entry",
-        "required": true
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or bare run id; repeat for each run in the set. (repeatable — add more in your terminal)",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "store",
-        "label": "--store",
-        "type": "text",
-        "hint": "Store id the evidence is about.",
-        "flag": "--store",
-        "required": true
-      },
-      {
-        "key": "namespace",
-        "label": "--namespace",
-        "type": "text",
-        "hint": "Restrict to one namespace.",
-        "flag": "--namespace"
-      },
-      {
-        "key": "ledger",
-        "label": "--ledger",
-        "type": "text",
-        "hint": "Sealed mutation-ledger sidecar (JSON list, or {'ledger': [...]}) used instead of re-assembling the chain from the capsules.",
-        "flag": "--ledger"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit machine-readable JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-merkle-tree",
-    "name": "nova merkle-tree",
-    "journey": "infra",
-    "description": "Render an Evidence Provenance Merkle proof tree from a sealed capsule's hashes.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "capsule-id",
-        "label": "--capsule-id",
-        "type": "text",
-        "hint": "Capsule id to label the tree with.",
-        "flag": "--capsule-id"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the proof tree as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-migrate",
-    "name": "nova migrate",
-    "journey": "infra",
-    "description": "Convert a schema_version 0.1.0 capsule to the 1.0.0 format.",
-    "fields": [
-      {
-        "key": "source",
-        "label": "source",
-        "type": "text",
-        "hint": "Positional argument <source>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Destination path for the migrated capsule. Must not already exist.",
-        "flag": "--output",
-        "required": true
-      },
-      {
-        "key": "json-errors",
-        "label": "--json-errors",
-        "type": "toggle",
-        "hint": "Emit structured JSON errors to stderr instead of human-readable messages.",
-        "flag": "--json-errors"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-migrate-format",
-    "name": "nova migrate-format",
-    "journey": "infra",
-    "description": "Record a format-migration hop in a preservation facet (NF-332, experimental).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id whose facets.preservation anchor to read (read-only; the capsule is never modified).",
-        "flag": "--capsule"
-      },
-      {
-        "key": "facet",
-        "label": "--facet",
-        "type": "text",
-        "hint": "A standalone preservation-facet JSON document to read instead of a capsule.",
-        "flag": "--facet"
-      },
-      {
-        "key": "to",
-        "label": "--to",
-        "type": "text",
-        "hint": "Format the artifact was migrated to, e.g. run-capsule@0.3.0.",
-        "flag": "--to"
-      },
-      {
-        "key": "tool",
-        "label": "--tool",
-        "type": "text",
-        "hint": "Reference to the migrator: sha256:<hex> digest or URI (never the migrator itself).",
-        "flag": "--tool"
-      },
-      {
-        "key": "post-digest",
-        "label": "--post-digest",
-        "type": "text",
-        "hint": "sha256:<hex> digest of the migrated artifact.",
-        "flag": "--post-digest"
-      },
-      {
-        "key": "migrated-artifact",
-        "label": "--migrated-artifact",
-        "type": "text",
-        "hint": "Path to the migrated artifact; it is hashed (not copied) to obtain the post-digest.",
-        "flag": "--migrated-artifact"
-      },
-      {
-        "key": "from",
-        "label": "--from",
-        "type": "text",
-        "hint": "Format migrated from. Defaults to the previous hop's --to, or, for the first hop of a --capsule, run-capsule@<schema_version>.",
-        "flag": "--from"
-      },
-      {
-        "key": "migrated-at",
-        "label": "--migrated-at",
-        "type": "text",
-        "hint": "RFC 3339 time of the migration (default: now, UTC).",
-        "flag": "--migrated-at"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Write the updated facet JSON to this new file (must not exist). Default: stdout.",
-        "flag": "--output"
-      },
-      {
-        "key": "check",
-        "label": "--check",
-        "type": "toggle",
-        "hint": "Only walk the existing chain offline and report; append nothing.",
-        "flag": "--check"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "With --check, print the verification as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-migrate-schema",
-    "name": "nova migrate-schema",
-    "journey": "infra",
-    "description": "Batch-upgrade capsule directories from schema v0 to the current format.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Root directory that contains one sub-directory per capsule. Default: where `nova capture` writes — $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules/ (~/.novafabric/capsules/ when NOVAFABRIC_HOME is unset).",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "dry-run",
-        "label": "--dry-run",
-        "type": "toggle",
-        "hint": "Show what would change without writing any files.",
-        "flag": "--dry-run"
-      },
-      {
-        "key": "backup",
-        "label": "--backup",
-        "type": "toggle",
-        "hint": "Copy original files to <file>.v0.bak before overwriting. Allows manual rollback.",
-        "flag": "--backup"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-migrate-to-postgres",
-    "name": "nova migrate-to-postgres",
-    "journey": "infra",
-    "description": "Migrate a local SQLite registry to Postgres.",
-    "fields": [
-      {
-        "key": "source",
-        "label": "--source",
-        "type": "text",
-        "hint": "Path to the source SQLite database (default: the registry every command uses — $NOVAFABRIC_DB_PATH, else $NOVAFABRIC_HOME/registry.db).",
-        "flag": "--source"
-      },
-      {
-        "key": "target",
-        "label": "--target",
-        "type": "text",
-        "hint": "Postgres DSN (e.g. postgresql://user:pass@host/db). Overrides NOVAFABRIC_POSTGRES_DSN.",
-        "flag": "--target"
-      },
-      {
-        "key": "dry-run",
-        "label": "--dry-run",
-        "type": "toggle",
-        "hint": "Print what would be migrated without writing to Postgres.",
-        "flag": "--dry-run"
-      },
-      {
-        "key": "log",
-        "label": "--log",
-        "type": "text",
-        "hint": "Optional path for a JSONL migration log (one record per table).",
-        "flag": "--log"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-model-chain-show",
-    "name": "nova model chain show",
-    "journey": "infra",
-    "description": "Print the checkpoint ancestry recorded in a capsule, hop by hop.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory, or a bare run id under the capsule store.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the report as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-model-chain-verify",
-    "name": "nova model chain verify",
-    "journey": "infra",
-    "description": "Walk a capsule's checkpoint ancestry and check its recorded head.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory, or a bare run id under the capsule store.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the report as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-new-run-id",
-    "name": "nova new-run-id",
-    "journey": "debug",
-    "description": "Print a fresh run ID for use as NOVAFABRIC_GLOBAL_RUN_ID.",
-    "fields": [],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-passport-issue",
-    "name": "nova passport issue",
-    "journey": "infra",
-    "description": "Project a portable agent passport (green/amber/red) from component refs.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the passport document as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-passport-verify",
-    "name": "nova passport verify",
-    "journey": "infra",
-    "description": "Re-derive the passport verdict offline and confirm it matches the document.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-pii-erase",
-    "name": "nova pii erase",
-    "journey": "audit",
-    "description": "Destroy the AES-256-GCM DEK for a data subject (experimental, ADR-0314).",
-    "fields": [
-      {
-        "key": "subject-id",
-        "label": "subject-id",
-        "type": "text",
-        "hint": "Positional argument <subject_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Directory to scan for redaction_manifest.json files associated with the data subject. Defaults to where `nova capture` writes: $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules/ (~/.novafabric/capsules/ when NOVAFABRIC_HOME is unset).",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "retention-months",
-        "label": "--retention-months",
-        "type": "number",
-        "hint": "Minimum Art.17(3)(b) retention window in months Default: NOVA_AI_ACT_RETENTION_MONTHS, else 6, the AI Act's log floor (Art. 19(1) / Art. 26(6)). A provider may pass 120 to match the Art. 18(1) documentation period, which is not a log-retention duty.",
-        "flag": "--retention-months"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Path to write the ErasureReceipt or ErasureDeferredReceipt JSON. Defaults to stdout.",
-        "flag": "--output"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-pii-erasure-queue-list",
-    "name": "nova pii erasure-queue list",
-    "journey": "audit",
-    "description": "List persisted GDPR erasure requests, newest first (read-only, ADR-0210).",
-    "fields": [
-      {
-        "key": "subject",
-        "label": "--subject",
-        "type": "text",
-        "hint": "Only requests for this exact subject id. Matched in the database and never printed: rows show the subject's SHA-256 prefix.",
-        "flag": "--subject"
-      },
-      {
-        "key": "state",
-        "label": "--state",
-        "type": "select",
-        "hint": "Only requests in this state.",
-        "flag": "--state",
-        "defaultValue": "",
-        "options": [
-          "",
-          "PENDING",
-          "COMPLETED",
-          "DEFERRED",
-          "FAILED",
-          "HELD"
-        ]
-      },
-      {
-        "key": "limit",
-        "label": "--limit",
-        "type": "number",
-        "hint": "Newest requests to show. A list cut short says so.",
-        "flag": "--limit",
-        "defaultValue": "200"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit JSON instead of a table.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-pii-status",
-    "name": "nova pii status",
-    "journey": "audit",
-    "description": "Show PII encryption/erasure status for a capsule (read-only, ADR-0069).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "capsule",
-        "type": "text",
-        "hint": "Positional argument <capsule>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Directory scanned for the capsule's redaction_manifest.json when a bare capsule ID is given. Defaults to where `nova capture` writes: $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules/ (~/.novafabric/capsules/ when NOVAFABRIC_HOME is unset).",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the status report as JSON instead of human-readable text.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-policy-capture-level-get",
-    "name": "nova policy capture-level get",
-    "journey": "govern",
-    "description": "Show the capture level this process resolves (experimental).",
-    "fields": [],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-policy-capture-level-set",
-    "name": "nova policy capture-level set",
-    "journey": "govern",
-    "description": "Validate a capture level and print the variable to export (experimental).",
-    "fields": [
-      {
-        "key": "level",
-        "label": "--level",
-        "type": "text",
-        "hint": "Capture level to validate: minimal, standard, forensic, air_gapped",
-        "flag": "--level",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-policy-explain",
-    "name": "nova policy explain",
-    "journey": "govern",
-    "description": "Show the full decision record for a past policy evaluation.",
-    "fields": [
-      {
-        "key": "decision-id",
-        "label": "decision-id",
-        "type": "text",
-        "hint": "Positional argument <decision_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "audit-log",
-        "label": "--audit-log",
-        "type": "text",
-        "hint": "Path to the audit log JSONL file (default: $NOVAFABRIC_AUDIT_LOG_PATH, else $XDG_DATA_HOME/novafabric/audit.jsonl, else ~/.local/share/novafabric/audit.jsonl)",
-        "flag": "--audit-log"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-policy-list",
-    "name": "nova policy list",
-    "journey": "govern",
-    "description": "List Rego policy files and signed promotion policies.",
-    "fields": [
-      {
-        "key": "db",
-        "label": "--db",
-        "type": "text",
-        "hint": "Promotion-policy SQLite DB. Default: the NovaSeal Merkle log — NOVAFABRIC_SEAL_DB_PATH, then merkle_db in novaseal.yaml, then $NOVAFABRIC_HOME/novaseal-merkle.db (the store the dashboard reads).",
-        "flag": "--db"
-      },
-      {
-        "key": "namespace",
-        "label": "--namespace",
-        "type": "text",
-        "hint": "Filter signed policies to this namespace (default: all)",
-        "flag": "--namespace"
-      },
-      {
-        "key": "bundle",
-        "label": "--bundle",
-        "type": "text",
-        "hint": "Rego bundle directory (default: built-in bundle)",
-        "flag": "--bundle"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-policy-sign",
-    "name": "nova policy sign",
-    "journey": "govern",
-    "description": "Sign and store a new promotion policy.",
-    "fields": [
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "Path to ECDSA P-256 private key PEM",
-        "flag": "--key",
-        "required": true
-      },
-      {
-        "key": "cert",
-        "label": "--cert",
-        "type": "text",
-        "hint": "Path to X.509 certificate PEM",
-        "flag": "--cert",
-        "required": true
-      },
-      {
-        "key": "proposer-subjects",
-        "label": "--proposer-subjects",
-        "type": "text",
-        "hint": "Comma-separated list of proposer subject CNs",
-        "flag": "--proposer-subjects",
-        "required": true
-      },
-      {
-        "key": "approver-subjects",
-        "label": "--approver-subjects",
-        "type": "text",
-        "hint": "Comma-separated list of approver subject CNs",
-        "flag": "--approver-subjects",
-        "required": true
-      },
-      {
-        "key": "bypass-valid-hours",
-        "label": "--bypass-valid-hours",
-        "type": "number",
-        "hint": "Bypass validity window in hours (1-168)",
-        "flag": "--bypass-valid-hours",
-        "defaultValue": "24"
-      },
-      {
-        "key": "db",
-        "label": "--db",
-        "type": "text",
-        "hint": "Promotion-policy SQLite DB. Default: the NovaSeal Merkle log — NOVAFABRIC_SEAL_DB_PATH, then merkle_db in novaseal.yaml, then $NOVAFABRIC_HOME/novaseal-merkle.db (the store the dashboard reads).",
-        "flag": "--db"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-policy-test",
-    "name": "nova policy test",
-    "journey": "govern",
-    "description": "Run the OPA Rego test suite against the policy bundle.",
-    "fields": [
-      {
-        "key": "bundle",
-        "label": "--bundle",
-        "type": "text",
-        "hint": "Rego bundle directory (default: built-in bundle)",
-        "flag": "--bundle"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-preservation-ltv-append",
-    "name": "nova preservation ltv append",
-    "journey": "infra",
-    "description": "Append an LTV archive-timestamp renewal (NF-334, experimental, record-only).",
-    "fields": [
-      {
-        "key": "type",
-        "label": "--type",
-        "type": "select",
-        "hint": "RFC 4998 renewal kind: timestamp_renewal or hash_tree_renewal.",
-        "flag": "--type",
-        "required": true,
-        "options": [
-          "timestamp_renewal",
-          "hash_tree_renewal"
-        ]
-      },
-      {
-        "key": "new-timestamp-ref",
-        "label": "--new-timestamp-ref",
-        "type": "text",
-        "hint": "<alg>:<hex> digest of the renewed RFC 3161 / PQC timestamp token.",
-        "flag": "--new-timestamp-ref",
-        "required": true
-      },
-      {
-        "key": "new-hash-alg",
-        "label": "--new-hash-alg",
-        "type": "text",
-        "hint": "Hash algorithm of the renewal, e.g. sha3-256.",
-        "flag": "--new-hash-alg",
-        "required": true
-      },
-      {
-        "key": "renewed-before",
-        "label": "--renewed-before",
-        "type": "text",
-        "hint": "The algorithm-sunset date this renewal beat (YYYY-MM-DD or RFC 3339).",
-        "flag": "--renewed-before",
-        "required": true
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id whose facets.preservation to read (read-only; the capsule is never modified).",
-        "flag": "--capsule"
-      },
-      {
-        "key": "facet",
-        "label": "--facet",
-        "type": "text",
-        "hint": "A standalone preservation-facet JSON document to read instead of a capsule.",
-        "flag": "--facet"
-      },
-      {
-        "key": "covered-digest",
-        "label": "--covered-digest",
-        "type": "text",
-        "hint": "<alg>:<hex> digest of the evidence the new timestamp covers. Defaults to the previous timestamp for a timestamp_renewal; required otherwise.",
-        "flag": "--covered-digest"
-      },
-      {
-        "key": "renewed-at",
-        "label": "--renewed-at",
-        "type": "text",
-        "hint": "RFC 3339 time of the renewal (default: now, UTC).",
-        "flag": "--renewed-at"
-      },
-      {
-        "key": "expires-at",
-        "label": "--expires-at",
-        "type": "text",
-        "hint": "When the renewed timestamp stops being trustworthy, if known; the next renewal must precede it.",
-        "flag": "--expires-at"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Write the updated facet JSON to this new file (must not exist). Default: stdout.",
-        "flag": "--output"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-preservation-ltv-verify",
-    "name": "nova preservation ltv verify",
-    "journey": "infra",
-    "description": "Walk the LTV renewal chain offline (NF-334, experimental).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id whose facets.preservation to read (read-only; the capsule is never modified).",
-        "flag": "--capsule"
-      },
-      {
-        "key": "facet",
-        "label": "--facet",
-        "type": "text",
-        "hint": "A standalone preservation-facet JSON document to read instead of a capsule.",
-        "flag": "--facet"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the verification as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-preservation-reseal-record",
-    "name": "nova preservation reseal record",
-    "journey": "infra",
-    "description": "Record a crypto re-seal event (NF-333, experimental, record-only).",
-    "fields": [
-      {
-        "key": "to-alg",
-        "label": "--to-alg",
-        "type": "text",
-        "hint": "Successor signature algorithm, e.g. ml-dsa-65.",
-        "flag": "--to-alg",
-        "required": true
-      },
-      {
-        "key": "upgrade-ref",
-        "label": "--upgrade-ref",
-        "type": "text",
-        "hint": "Opaque reference to the NF-192 upgrade-signature operation that performed the re-seal, e.g. NF-192:upgrade-signature#op-1.",
-        "flag": "--upgrade-ref",
-        "required": true
-      },
-      {
-        "key": "renewal-timestamp-ref",
-        "label": "--renewal-timestamp-ref",
-        "type": "text",
-        "hint": "Reference (digest or URI) to the fresh timestamp over the re-seal.",
-        "flag": "--renewal-timestamp-ref",
-        "required": true
-      },
-      {
-        "key": "original-sig-preserved",
-        "label": "--original-sig-preserved",
-        "type": "toggle",
-        "hint": "Required assertion: the original signature still exists and verifies. --original-sig-dropped is always refused (ADR-0165 I-1).",
-        "flag": "--original-sig-preserved"
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id whose facets.preservation to read (read-only; the capsule is never modified).",
-        "flag": "--capsule"
-      },
-      {
-        "key": "facet",
-        "label": "--facet",
-        "type": "text",
-        "hint": "A standalone preservation-facet JSON document to read instead of a capsule.",
-        "flag": "--facet"
-      },
-      {
-        "key": "from-alg",
-        "label": "--from-alg",
-        "type": "text",
-        "hint": "Algorithm re-sealed from. Defaults to the previous re-seal's --to-alg; required for the first re-seal.",
-        "flag": "--from-alg"
-      },
-      {
-        "key": "resealed-at",
-        "label": "--resealed-at",
-        "type": "text",
-        "hint": "RFC 3339 time of the re-seal (default: now, UTC).",
-        "flag": "--resealed-at"
-      },
-      {
-        "key": "agent",
-        "label": "--agent",
-        "type": "text",
-        "hint": "PREMIS agent reference (digest or URI) for the provenance event.",
-        "flag": "--agent"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Write the updated facet JSON to this new file (must not exist). Default: stdout.",
-        "flag": "--output"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-preservation-reseal-verify",
-    "name": "nova preservation reseal verify",
-    "journey": "infra",
-    "description": "Verify the crypto re-seal record offline (NF-333, experimental).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id whose facets.preservation to read (read-only; the capsule is never modified).",
-        "flag": "--capsule"
-      },
-      {
-        "key": "facet",
-        "label": "--facet",
-        "type": "text",
-        "hint": "A standalone preservation-facet JSON document to read instead of a capsule.",
-        "flag": "--facet"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the verification as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-pricing-add",
-    "name": "nova pricing add",
-    "journey": "infra",
-    "description": "Append or update an entry in the nearest writable catalog.",
-    "fields": [
-      {
-        "key": "model-id",
-        "label": "model-id",
-        "type": "text",
-        "hint": "Positional argument <model_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "input",
-        "label": "--input",
-        "type": "number",
-        "hint": "Input-token price (in --unit).",
-        "flag": "--input"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "number",
-        "hint": "Output-token price (in --unit).",
-        "flag": "--output"
-      },
-      {
-        "key": "cached",
-        "label": "--cached",
-        "type": "number",
-        "hint": "Cache-read token price (in --unit).",
-        "flag": "--cached"
-      },
-      {
-        "key": "reasoning",
-        "label": "--reasoning",
-        "type": "number",
-        "hint": "Reasoning-token price (in --unit).",
-        "flag": "--reasoning"
-      },
-      {
-        "key": "audio",
-        "label": "--audio",
-        "type": "number",
-        "hint": "Audio-token price (in --unit).",
-        "flag": "--audio"
-      },
-      {
-        "key": "image",
-        "label": "--image",
-        "type": "number",
-        "hint": "Price per image; not applied to image tokens.",
-        "flag": "--image"
-      },
-      {
-        "key": "unit",
-        "label": "--unit",
-        "type": "text",
-        "hint": "Token price unit: per_1k | per_1m.",
-        "flag": "--unit",
-        "defaultValue": "per_1k"
-      },
-      {
-        "key": "currency",
-        "label": "--currency",
-        "type": "text",
-        "hint": "ISO-4217 currency code.",
-        "flag": "--currency",
-        "defaultValue": "USD"
-      },
-      {
-        "key": "effective-from",
-        "label": "--effective-from",
-        "type": "text",
-        "hint": "Date the price takes effect (YYYY-MM-DD).",
-        "flag": "--effective-from"
-      },
-      {
-        "key": "source",
-        "label": "--source",
-        "type": "text",
-        "hint": "Freeform provenance note.",
-        "flag": "--source"
-      },
-      {
-        "key": "user",
-        "label": "--user",
-        "type": "toggle",
-        "hint": "Write to the user catalog instead of the project one.",
-        "flag": "--user"
-      },
-      {
-        "key": "catalog",
-        "label": "--catalog",
-        "type": "text",
-        "hint": "Write to this catalog file explicitly.",
-        "flag": "--catalog"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-pricing-list",
-    "name": "nova pricing list",
-    "journey": "infra",
-    "description": "List the merged pricing catalog, showing each entry's source layer.",
-    "fields": [
-      {
-        "key": "pricing-catalog",
-        "label": "--pricing-catalog",
-        "type": "text",
-        "hint": "Explicit catalog file (highest-precedence layer).",
-        "flag": "--pricing-catalog"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-pricing-show",
-    "name": "nova pricing show",
-    "journey": "infra",
-    "description": "Resolve and print the effective price for one model.",
-    "fields": [
-      {
-        "key": "model-id",
-        "label": "model-id",
-        "type": "text",
-        "hint": "Positional argument <model_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "at",
-        "label": "--at",
-        "type": "text",
-        "hint": "Resolve the price in force at DATE (YYYY-MM-DD).",
-        "flag": "--at"
-      },
-      {
-        "key": "pricing-catalog",
-        "label": "--pricing-catalog",
-        "type": "text",
-        "hint": "Explicit catalog file (highest-precedence layer).",
-        "flag": "--pricing-catalog"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-promote-approve",
-    "name": "nova promote approve",
-    "journey": "govern",
-    "description": "Approve a pending promotion proposal (checker step).",
-    "fields": [
-      {
-        "key": "asset-ref",
-        "label": "asset-ref",
-        "type": "text",
-        "hint": "Positional argument <asset_ref>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "identity",
-        "label": "--identity",
-        "type": "text",
-        "hint": "Signer identity. REQUIRED: it must name a keyring key created with `nova promote keygen` and bound to this identity in the signer trust list (ADR-0312). There is no default.",
-        "flag": "--identity",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-promote-direct",
-    "name": "nova promote direct",
-    "journey": "govern",
-    "description": "Promote an asset directly (single-actor, no maker-checker).",
-    "fields": [
-      {
-        "key": "asset-ref",
-        "label": "asset-ref",
-        "type": "text",
-        "hint": "Positional argument <asset_ref>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "to",
-        "label": "--to",
-        "type": "select",
-        "hint": "Target status",
-        "flag": "--to",
-        "required": true,
-        "options": [
-          "development",
-          "validated",
-          "pending_approval",
-          "staging",
-          "production",
-          "archived"
-        ]
-      },
-      {
-        "key": "force",
-        "label": "--force",
-        "type": "toggle",
-        "hint": "Bypass eval gate (requires confirmation)",
-        "flag": "--force"
-      },
-      {
-        "key": "significance-gate",
-        "label": "--significance-gate",
-        "type": "toggle",
-        "hint": "Opt-in: block promotion on a STATISTICALLY SIGNIFICANT eval regression (Wald SPRT over the recent pass/fail sequence, ADR-0080) instead of a single passing eval. Noise / inconclusive evidence does not block.",
-        "flag": "--significance-gate"
-      },
-      {
-        "key": "scores-file",
-        "label": "--scores-file",
-        "type": "text",
-        "hint": "With --significance-gate: source the pass/fail sequence from this evidence-grade scores.jsonl instead of the eval_results table (NF-007). The file must hold at least one record for --metric.",
-        "flag": "--scores-file"
-      },
-      {
-        "key": "metric",
-        "label": "--metric",
-        "type": "text",
-        "hint": "Boolean metric name to read from --scores-file.",
-        "flag": "--metric",
-        "defaultValue": "task_pass"
-      },
-      {
-        "key": "slsa-provenance",
-        "label": "--slsa-provenance",
-        "type": "toggle",
-        "hint": "On successful promotion, also emit a DSSE-signed SLSA v1 provenance (slsa.dev/provenance/v1, NF-031/ADR-0096) recording the promotion decision and gate. Written to <name>-<version>.slsa.json (or --slsa-out). Opt-in; promotion behavior is otherwise unchanged.",
-        "flag": "--slsa-provenance"
-      },
-      {
-        "key": "slsa-ml-profile",
-        "label": "--slsa-ml-profile",
-        "type": "toggle",
-        "hint": "With --slsa-provenance, emit the SLSA-for-ML profile (NF-057, ADR-0105): buildType promote-ml/v1 plus an eval-verdict byproduct: the sha256 of the asset's recorded eval results (omitted when none is recorded). Use for model assets.",
-        "flag": "--slsa-ml-profile"
-      },
-      {
-        "key": "slsa-out",
-        "label": "--slsa-out",
-        "type": "text",
-        "hint": "Output path for the --slsa-provenance envelope.",
-        "flag": "--slsa-out"
-      },
-      {
-        "key": "identity",
-        "label": "--identity",
-        "type": "text",
-        "hint": "Signing identity (keyring key) for --slsa-provenance.",
-        "flag": "--identity"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-promote-keygen",
-    "name": "nova promote keygen",
-    "journey": "govern",
-    "description": "Create a maker-checker signing key and print its signer trust-list entry.",
-    "fields": [
-      {
-        "key": "identity",
-        "label": "--identity",
-        "type": "text",
-        "hint": "Identity to create an Ed25519 keyring key for.",
-        "flag": "--identity",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-promote-propose",
-    "name": "nova promote propose",
-    "journey": "govern",
-    "description": "Propose a promotion for maker-checker review (maker step).",
-    "fields": [
-      {
-        "key": "asset-ref",
-        "label": "asset-ref",
-        "type": "text",
-        "hint": "Positional argument <asset_ref>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "to",
-        "label": "--to",
-        "type": "select",
-        "hint": "Target status",
-        "flag": "--to",
-        "required": true,
-        "options": [
-          "development",
-          "validated",
-          "pending_approval",
-          "staging",
-          "production",
-          "archived"
-        ]
-      },
-      {
-        "key": "identity",
-        "label": "--identity",
-        "type": "text",
-        "hint": "Signer identity. REQUIRED: it must name a keyring key created with `nova promote keygen` and bound to this identity in the signer trust list (ADR-0312). There is no default.",
-        "flag": "--identity",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-prompt-compose",
-    "name": "nova prompt compose",
-    "journey": "debug",
-    "description": "Resolve a prompt's full composition DAG (experimental, ADR-0115).",
-    "fields": [
-      {
-        "key": "ref",
-        "label": "ref",
-        "type": "text",
-        "hint": "Positional argument <ref>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the raw resolved_composition_manifest as JSON.",
-        "flag": "--json"
-      },
-      {
-        "key": "assembled",
-        "label": "--assembled",
-        "type": "toggle",
-        "hint": "Print the fully spliced template instead of the manifest.",
-        "flag": "--assembled"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-prompt-diff",
-    "name": "nova prompt diff",
-    "journey": "debug",
-    "description": "Structural diff of template/variables/config between two versions.",
-    "fields": [
-      {
-        "key": "ref-a",
-        "label": "ref-a",
-        "type": "text",
-        "hint": "Positional argument <ref_a>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "ref-b",
-        "label": "ref-b",
-        "type": "text",
-        "hint": "Positional argument <ref_b>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "unified",
-        "label": "--unified",
-        "type": "number",
-        "hint": "Lines of context in unified diff output.",
-        "flag": "--unified",
-        "defaultValue": "3"
-      },
-      {
-        "key": "output-format",
-        "label": "--output-format",
-        "type": "text",
-        "hint": "Output format: unified|json.",
-        "flag": "--output-format",
-        "defaultValue": "unified"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-prompt-get",
-    "name": "nova prompt get",
-    "journey": "debug",
-    "description": "Fetch one prompt version, frozen to version + content hash.",
-    "fields": [
-      {
-        "key": "ref",
-        "label": "ref",
-        "type": "text",
-        "hint": "Positional argument <ref>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the raw record as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-prompt-history",
-    "name": "nova prompt history",
-    "journey": "debug",
-    "description": "Chronological version log with commit messages and content hashes.",
-    "fields": [
-      {
-        "key": "prompt-id",
-        "label": "prompt-id",
-        "type": "text",
-        "hint": "Positional argument <prompt_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the full version records as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-prompt-list",
-    "name": "nova prompt list",
-    "journey": "debug",
-    "description": "List managed prompts, or all versions of one prompt.",
-    "fields": [
-      {
-        "key": "prompt-id",
-        "label": "prompt-id",
-        "type": "text",
-        "hint": "Positional argument <prompt_id>.",
-        "positional": true
-      },
-      {
-        "key": "status",
-        "label": "--status",
-        "type": "text",
-        "hint": "Filter by lifecycle status.",
-        "flag": "--status"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-prompt-promote",
-    "name": "nova prompt promote",
-    "journey": "debug",
-    "description": "Promote a prompt version — a thin alias for `nova promote direct` (ADR-0112 P4).",
-    "fields": [
-      {
-        "key": "prompt-ref",
-        "label": "prompt-ref",
-        "type": "text",
-        "hint": "Positional argument <prompt_ref>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "to",
-        "label": "--to",
-        "type": "select",
-        "hint": "Target status: development | staging | production.",
-        "flag": "--to",
-        "required": true,
-        "options": [
-          "development",
-          "validated",
-          "pending_approval",
-          "staging",
-          "production",
-          "archived"
-        ]
-      },
-      {
-        "key": "force",
-        "label": "--force",
-        "type": "toggle",
-        "hint": "Bypass the eval gate (requires typed confirmation).",
-        "flag": "--force"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-prompt-register",
-    "name": "nova prompt register",
-    "journey": "debug",
-    "description": "Register a new immutable prompt version (experimental, ADR-0112).",
-    "fields": [
-      {
-        "key": "prompt-id",
-        "label": "prompt-id",
-        "type": "text",
-        "hint": "Positional argument <prompt_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "template",
-        "label": "--template",
-        "type": "text",
-        "hint": "Inline text-form template.",
-        "flag": "--template"
-      },
-      {
-        "key": "file",
-        "label": "--file",
-        "type": "text",
-        "hint": "Template file: .json = chat-form array of {role, content}; anything else = text-form, read verbatim.",
-        "flag": "--file"
-      },
-      {
-        "key": "var",
-        "label": "--var",
-        "type": "text",
-        "hint": "Declared placeholder name (repeatable). Documentation only — never rendered. (repeatable — add more in your terminal)",
-        "flag": "--var"
-      },
-      {
-        "key": "config",
-        "label": "--config",
-        "type": "text",
-        "hint": "Model-agnostic hints as a JSON object, e.g. '{\"temperature\": 0.2}'.",
-        "flag": "--config"
-      },
-      {
-        "key": "message",
-        "label": "--message",
-        "type": "text",
-        "hint": "Commit message (the version's 'why').",
-        "flag": "--message",
-        "defaultValue": ""
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print the raw record as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-prompt-tree",
-    "name": "nova prompt tree",
-    "journey": "debug",
-    "description": "Print a prompt's composition DAG as an indented tree (ADR-0115).",
-    "fields": [
-      {
-        "key": "ref",
-        "label": "ref",
-        "type": "text",
-        "hint": "Positional argument <ref>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-provenance-bind",
-    "name": "nova provenance bind",
-    "journey": "infra",
-    "description": "Bind discoverable C2PA manifests to captured media hashes (NF-161/163).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory to bind manifests in.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "manifest",
-        "label": "--manifest",
-        "type": "text",
-        "hint": "Explicit manifest file named <sha256-hex>.c2pa.json. Repeatable. Overrides sidecar discovery under outputs/. (repeatable — add more in your terminal)",
-        "flag": "--manifest"
-      },
-      {
-        "key": "output-hash",
-        "label": "--output-hash",
-        "type": "text",
-        "hint": "content_hash of media the agent PRODUCED (NF-163). Repeatable. (repeatable — add more in your terminal)",
-        "flag": "--output-hash"
-      },
-      {
-        "key": "producing-model",
-        "label": "--producing-model",
-        "type": "text",
-        "hint": "NF-163 producing model id.",
-        "flag": "--producing-model"
-      },
-      {
-        "key": "producing-run-id",
-        "label": "--producing-run-id",
-        "type": "text",
-        "hint": "NF-163 producing run id.",
-        "flag": "--producing-run-id"
-      },
-      {
-        "key": "art50-marking-claimed",
-        "label": "--art50-marking-claimed",
-        "type": "toggle",
-        "hint": "Record the producer's Art. 50 marking claim on output entries.",
-        "flag": "--art50-marking-claimed"
-      },
-      {
-        "key": "nf094-receipt-digest",
-        "label": "--nf094-receipt-digest",
-        "type": "text",
-        "hint": "Digest of the run-level NF-094 Art. 50 receipt to cross-link.",
-        "flag": "--nf094-receipt-digest"
-      },
-      {
-        "key": "capture-manifests",
-        "label": "--capture-manifests",
-        "type": "toggle",
-        "hint": "Record that manifest bytes were retained (ADR-0125 opt-in).",
-        "flag": "--capture-manifests"
-      },
-      {
-        "key": "write",
-        "label": "--write",
-        "type": "toggle",
-        "hint": "Persist the facet into capsule.yaml.",
-        "flag": "--write"
-      },
-      {
-        "key": "force-unseal",
-        "label": "--force-unseal",
-        "type": "toggle",
-        "hint": "Rewrite capsule.yaml even though the capsule is NovaSeal-sealed. The existing seal will no longer verify (nova verify reports a binding failure) and must be re-issued.",
-        "flag": "--force-unseal"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the facet as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-provenance-output",
-    "name": "nova provenance output",
-    "journey": "infra",
-    "description": "Print the per-artifact output-media receipts and their NF-094 cross-link (NF-163).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the receipts as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-provenance-show",
-    "name": "nova provenance show",
-    "journey": "infra",
-    "description": "Print the ``media_provenance`` facet a capsule already carries (NF-161/163).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the facet as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-provenance-verify",
-    "name": "nova provenance verify",
-    "journey": "infra",
-    "description": "Report ``active_manifest_ok`` / ``hard_binding_ok`` / ``cert_chain_ok`` per entry.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "strict",
-        "label": "--strict",
-        "type": "toggle",
-        "hint": "Exit 1 when any binding is not established. Off by default: this command reports, it does not gate.",
-        "flag": "--strict"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the verdicts as JSON.",
-        "flag": "--json"
-      },
-      {
-        "key": "manifest",
-        "label": "--manifest",
-        "type": "text",
-        "hint": "Manifest that was bound with bind --manifest, named <sha256-hex>.c2pa.json. Repeatable. (repeatable — add more in your terminal)",
-        "flag": "--manifest"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-provenance-watermark-show",
-    "name": "nova provenance watermark show",
-    "journey": "infra",
-    "description": "Print recorded watermark-presence claims (NF-162).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "bind",
-        "label": "--bind",
-        "type": "toggle",
-        "hint": "Read claims from discoverable manifests instead of the stored facet.",
-        "flag": "--bind"
-      },
-      {
-        "key": "write",
-        "label": "--write",
-        "type": "toggle",
-        "hint": "With --bind, persist into capsule.yaml.",
-        "flag": "--write"
-      },
-      {
-        "key": "force-unseal",
-        "label": "--force-unseal",
-        "type": "toggle",
-        "hint": "Rewrite capsule.yaml even though the capsule is NovaSeal-sealed. The existing seal will no longer verify (nova verify reports a binding failure) and must be re-issued.",
-        "flag": "--force-unseal"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the facet as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-query",
-    "name": "nova query",
-    "journey": "debug",
-    "description": "Aggregate metrics across local Run Capsules, offline (experimental).",
-    "fields": [
-      {
-        "key": "select",
-        "label": "--select",
-        "type": "text",
-        "hint": "Aggregates, comma-separated: count(), sum/avg/min/max/pXX over cost, total_tokens, prompt_tokens, completion_tokens, latency, score[<name>]. E.g. 'avg(cost) AS avg_cost, count()'. ratio(<selected>, <selected>) derives a rate from two aggregates already selected here, e.g. 'sum(cost), count(), ratio(sum(cost), count()) AS cost_per_run' -- a zero or absent denominator yields no value, never 0 (ADR-0236).",
-        "flag": "--select"
-      },
-      {
-        "key": "where",
-        "label": "--where",
-        "type": "text",
-        "hint": "Filter predicates joined by AND, e.g. 'asset = summarizer AND status = success'. Fields: asset, deployment_environment, variant, log_level, model, model_id, status, tag. Operators: = != < <= > >= IN (...).",
-        "flag": "--where"
-      },
-      {
-        "key": "group-by",
-        "label": "--group-by",
-        "type": "text",
-        "hint": "Dimensions to group by, comma-separated (same allow-list as --where fields).",
-        "flag": "--group-by"
-      },
-      {
-        "key": "since",
-        "label": "--since",
-        "type": "text",
-        "hint": "Start of the time window (inclusive): 7d, 24h, P30D, or an RFC 3339 timestamp.",
-        "flag": "--since"
-      },
-      {
-        "key": "until",
-        "label": "--until",
-        "type": "text",
-        "hint": "End of the time window (exclusive), RFC 3339; default now.",
-        "flag": "--until"
-      },
-      {
-        "key": "limit",
-        "label": "--limit",
-        "type": "number",
-        "hint": "Max result rows (default 100, ceiling 10000).",
-        "flag": "--limit"
-      },
-      {
-        "key": "order-by",
-        "label": "--order-by",
-        "type": "text",
-        "hint": "Sort rows: '<alias> [asc|desc]' (default: first select, descending).",
-        "flag": "--order-by"
-      },
-      {
-        "key": "scope",
-        "label": "--scope",
-        "type": "text",
-        "hint": "Which capsules a match returns (ADR-0233): 'node' (default, the matching capsules), 'root' (root capsules whose tree contains a match -- 'which runs were affected?'), or 'tree' (every capsule in any tree containing a match -- 'what was happening around it?'). Expansion is bounded and truncation is reported; an incomplete tree is reported as incomplete rather than looking whole.",
-        "flag": "--scope"
-      },
-      {
-        "key": "query-file",
-        "label": "--query-file",
-        "type": "text",
-        "hint": "JSON/YAML query object (the saveable form); flags override its fields.",
-        "flag": "--query-file"
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Capsule storage directory (defaults to $NOVAFABRIC_CAPSULE_DIR).",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the canonical JSON result (the default table renders it).",
-        "flag": "--json"
-      },
-      {
-        "key": "rebuild-index",
-        "label": "--rebuild-index",
-        "type": "toggle",
-        "hint": "Discard the cached rows and rebuild them from a full scan.",
-        "flag": "--rebuild-index"
-      },
-      {
-        "key": "no-cache",
-        "label": "--no-cache",
-        "type": "toggle",
-        "hint": "Ignore the persistent index entirely and scan every capsule. The authoritative answer, and slower.",
-        "flag": "--no-cache"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-redact",
-    "name": "nova redact",
-    "journey": "audit",
-    "description": "Re-scan a capsule and redact any detected secrets.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "strategy-override",
-        "label": "--strategy-override",
-        "type": "text",
-        "hint": "Override redaction strategy for a rule. Format: 'rule_id:strategy' where strategy is one of {mask,hash,drop}. Repeatable. (repeatable — add more in your terminal)",
-        "flag": "--strategy-override"
-      },
-      {
-        "key": "mark-unsafe-skip",
-        "label": "--mark-unsafe-skip",
-        "type": "text",
-        "hint": "Mark a finding_id as user-acknowledged false positive. Requires --rationale. Repeatable. (repeatable — add more in your terminal)",
-        "flag": "--mark-unsafe-skip"
-      },
-      {
-        "key": "rationale",
-        "label": "--rationale",
-        "type": "text",
-        "hint": "Rationale recorded with --mark-unsafe-skip entries. Required when marking.",
-        "flag": "--rationale"
-      },
-      {
-        "key": "clear-unsafe-skips",
-        "label": "--clear-unsafe-skips",
-        "type": "toggle",
-        "hint": "Drop existing unsafe_skips entries before writing the proof.",
-        "flag": "--clear-unsafe-skips"
-      },
-      {
-        "key": "review",
-        "label": "--review",
-        "type": "toggle",
-        "hint": "Interactive triage of findings (requires a TTY). Stub in v0.4.",
-        "flag": "--review"
-      },
-      {
-        "key": "force-unseal",
-        "label": "--force-unseal",
-        "type": "toggle",
-        "hint": "Redact a sealed capsule: remove its seal first (kept under a new name, never deleted) and record it, so `nova verify` reports the capsule as unsealed. Requires --rationale.",
-        "flag": "--force-unseal"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-redaction-xray",
-    "name": "nova redaction-xray",
-    "journey": "infra",
-    "description": "Render a Redaction / Secret-scan X-Ray from a capsule's protection metadata.",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory to read redaction-proof.json from, instead of supplying a document by hand.",
-        "flag": "--capsule"
-      },
-      {
-        "key": "capsule-id",
-        "label": "--capsule-id",
-        "type": "text",
-        "hint": "Label the report with this capsule id. NOTE: a label only — it selects nothing. Use --capsule to read from a capsule.",
-        "flag": "--capsule-id"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the X-Ray report as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-register",
-    "name": "nova register",
-    "journey": "govern",
-    "description": "Register a new asset or version from a YAML spec file.",
-    "fields": [
-      {
-        "key": "spec-file",
-        "label": "spec-file",
-        "type": "text",
-        "hint": "Positional argument <spec_file>.",
-        "positional": true,
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-replay",
-    "name": "nova replay",
-    "journey": "debug",
-    "description": "Re-run a captured run against recorded or mocked LLM responses.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "capsule",
-        "type": "text",
-        "hint": "Positional argument <capsule>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "mode",
-        "label": "--mode",
-        "type": "select",
-        "hint": "Replay mode.",
-        "flag": "--mode",
-        "defaultValue": "mocked",
-        "options": [
-          "",
-          "mocked",
-          "forensic",
-          "semantic",
-          "exact",
-          "intervention"
-        ]
-      },
-      {
-        "key": "dry-run",
-        "label": "--dry-run",
-        "type": "toggle",
-        "hint": "Report what would execute without running",
-        "flag": "--dry-run"
-      },
-      {
-        "key": "allow-readonly",
-        "label": "--allow-readonly",
-        "type": "toggle",
-        "hint": "Safety ladder (ADR-0012): permit read-only tools. In mocked mode, under --permissive an unmatched record.tool call of that class runs live, and a replay.yaml `allow: true` override for such a tool is honoured (ADR-0306, experimental). MCP calls always count as unknown mutation.",
-        "flag": "--allow-readonly"
-      },
-      {
-        "key": "allow-mutating",
-        "label": "--allow-mutating",
-        "type": "toggle",
-        "hint": "Safety ladder (ADR-0012): permit writes/deletes (implies --allow-readonly); the replay must also pass the policy engine's replay_mutating check. In mocked mode, under --permissive an unmatched record.tool call of that class runs live, and a replay.yaml `allow: true` override for such a tool is honoured (ADR-0306, experimental).",
-        "flag": "--allow-mutating"
-      },
-      {
-        "key": "allow-external-side-effects",
-        "label": "--allow-external-side-effects",
-        "type": "toggle",
-        "hint": "Safety ladder (ADR-0012): permit external side effects (implies --allow-mutating, including its replay_mutating policy check). In mocked mode, under --permissive an unmatched record.tool call of that class runs live, and a replay.yaml `allow: true` override for such a tool is honoured (ADR-0306, experimental).",
-        "flag": "--allow-external-side-effects"
-      },
-      {
-        "key": "allow-unknown-mutation",
-        "label": "--allow-unknown-mutation",
-        "type": "toggle",
-        "hint": "Safety ladder (ADR-0012): permit tools of unknown mutation class (implies every lower rung, including the replay_mutating policy check). Every MCP call counts as unknown: in mocked mode this is the flag that lets an unmatched MCP call run live under --permissive, and that a replay.yaml `allow: true` override on an MCP tool needs before it re-executes (ADR-0306, experimental).",
-        "flag": "--allow-unknown-mutation"
-      },
-      {
-        "key": "output-dir",
-        "label": "--output-dir",
-        "type": "text",
-        "hint": "Base dir for replay output (default: $NOVAFABRIC_HOME/replays)",
-        "flag": "--output-dir"
-      },
-      {
-        "key": "intervention-file",
-        "label": "--intervention-file",
-        "type": "text",
-        "hint": "InterventionSpec YAML for --mode intervention (experimental, ADR-0086)",
-        "flag": "--intervention-file"
-      },
-      {
-        "key": "environment",
-        "label": "--environment",
-        "type": "text",
-        "hint": "Experimental (ADR-0126): only replay a capsule that recorded this deployment_environment (e.g. staging). Exit 2, before anything runs, if it recorded another value or none.",
-        "flag": "--environment"
-      },
-      {
-        "key": "permissive",
-        "label": "--permissive",
-        "type": "toggle",
-        "hint": "mocked mode (ADR-0300): do NOT fail on divergence. A model call with no recorded response gets an empty reply, unsupported model surfaces and unanswered model requests run LIVE (printed and counted), an unmatched intercepted tool call runs live only if an --allow-* flag permits its mutation class (MCP: --allow-unknown-mutation; record.tool, Google ADK, OpenAI Agents and LangChain tools: their declared class, LangChain and Agents tools not passed through wrap_tools: unknown), never if replay.yaml says `allow: false`, and unconsumed recordings are only reported. Default is fail-closed.",
-        "flag": "--permissive"
-      },
-      {
-        "key": "allow-request-changes",
-        "label": "--allow-request-changes",
-        "type": "toggle",
-        "hint": "mocked mode only: a replayed model request whose model or messages differ from the recorded one is only reported (advisory model_request_content check), instead of failing the replay. Use it when you changed a prompt or model on purpose.",
-        "flag": "--allow-request-changes"
-      },
-      {
-        "key": "require-faithful",
-        "label": "--require-faithful",
-        "type": "toggle",
-        "hint": "mocked mode only, experimental (ADR-0321): exit 4 unless the replay's fidelity verdict is `faithful` -- the replay reproduced the recorded exit code, stdout (UUIDs masked), every file it wrote, renamed or removed, and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process it observed, with something beyond the exit code compared. Anything required that was not compared or not observed (a file a served tool wrote, a capsule with no file record) is `not_compared`, exit 4 -- and exit 0 when it is, even for a faithful replay of a run that failed. Network observation coverage that is not complete (for example a request made through grpc or uvloop) is `not_compared` too, exit 4. A replay refused before it ran keeps its refusal code.",
-        "flag": "--require-faithful"
-      },
-      {
-        "key": "hermetic",
-        "label": "--hermetic",
-        "type": "toggle",
-        "hint": "mocked mode only, experimental, Linux (ADR-0322): run the replayed process tree in a sandbox -- no network beyond its own loopback (host services included), host filesystem read-only except a private copy of the working directory (discarded afterwards, the directory itself is not written) and a temporary directory of the replay; served model/tool calls still work. Uses bubblewrap (host socket dirs masked) or, where user namespaces are restricted (stock Ubuntu 24.04), Landlock + seccomp (no TCP at all, loopback included; no UDP or Unix sockets; permissions and timestamps can still be changed there); the result names the mechanism and what it enforces. Refused with exit 5 (error.type HermeticUnavailable), before anything runs, if no backend can be set up here; never run un-isolated.",
-        "flag": "--hermetic"
-      },
-      {
-        "key": "hermetic-backend",
-        "label": "--hermetic-backend",
-        "type": "select",
-        "hint": "with --hermetic, experimental (ADR-0322): `auto` (default) tries bwrap, then Landlock + seccomp; `bwrap` or `landlock` is the only one tried (refused, exit 5, if it is unavailable).",
-        "flag": "--hermetic-backend",
-        "defaultValue": "",
-        "options": [
-          "",
-          "auto",
-          "bwrap",
-          "landlock"
-        ]
-      },
-      {
-        "key": "refuse-undeclared",
-        "label": "--refuse-undeclared",
-        "type": "toggle",
-        "hint": "mocked mode only, experimental: refuse a recorded model reply that asks for a function the capsule holds no result for, before the reply is served, so that function never runs. Exit 2 (error.type UndeclaredToolRefused, status aborted), naming the call. Covers model calls over the OpenAI Chat Completions, OpenAI Responses and Anthropic Messages SDKs. Default off: such a function runs live, is named in the output, and the fidelity verdict is not `faithful`.",
-        "flag": "--refuse-undeclared"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-replay-equivalence-check",
-    "name": "nova replay-equivalence check",
-    "journey": "infra",
-    "description": "Emit the behavioral-equivalence verdict for two trajectories.",
-    "fields": [
-      {
-        "key": "baseline",
-        "label": "--baseline",
-        "type": "text",
-        "hint": "Baseline trajectory JSON array.",
-        "flag": "--baseline",
-        "required": true
-      },
-      {
-        "key": "replay",
-        "label": "--replay",
-        "type": "text",
-        "hint": "Replayed trajectory JSON array.",
-        "flag": "--replay",
-        "required": true
-      },
-      {
-        "key": "mode",
-        "label": "--mode",
-        "type": "text",
-        "hint": "Correspondence required: set | ordered | edit. In edit mode the distance is a Levenshtein edit distance, but divergent_steps are compared by position, so an inserted or removed call marks every later step divergent.",
-        "flag": "--mode",
-        "defaultValue": "ordered"
-      },
-      {
-        "key": "tolerance",
-        "label": "--tolerance",
-        "type": "number",
-        "hint": "Maximum distance still counted as equivalent (default 0.0 = exact).",
-        "flag": "--tolerance",
-        "defaultValue": "0.0"
-      },
-      {
-        "key": "rule",
-        "label": "--rule",
-        "type": "text",
-        "hint": "Canonicalization rule (repeatable). Known: collapse_idempotent_retries, normalize_arguments, reorder_commutable (repeatable — add more in your terminal)",
-        "flag": "--rule"
-      },
-      {
-        "key": "commutable",
-        "label": "--commutable",
-        "type": "text",
-        "hint": "Tool name whose order does not matter (repeatable). (repeatable — add more in your terminal)",
-        "flag": "--commutable"
-      },
-      {
-        "key": "idempotent",
-        "label": "--idempotent",
-        "type": "text",
-        "hint": "Tool name whose retries collapse (repeatable). (repeatable — add more in your terminal)",
-        "flag": "--idempotent"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-replay-equivalence-regime",
-    "name": "nova replay-equivalence regime",
-    "journey": "infra",
-    "description": "Report whether a run was in a regime where a replay could match.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory holding model-calls.jsonl.",
-        "flag": "--capsule",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-report",
-    "name": "nova report",
-    "journey": "debug",
-    "description": "Generate an asset inventory report.",
-    "fields": [
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "select",
-        "hint": "Output format.",
-        "flag": "--format",
-        "defaultValue": "markdown",
-        "options": [
-          "",
-          "markdown",
-          "json",
-          "html",
-          "pdf"
-        ]
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Write to file",
-        "flag": "--output"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-restore",
-    "name": "nova restore",
-    "journey": "infra",
-    "description": "Restore a local-profile backup set, then run the verification chain.",
-    "fields": [
-      {
-        "key": "set-path",
-        "label": "set-path",
-        "type": "text",
-        "hint": "Positional argument <set_path>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "home",
-        "label": "--home",
-        "type": "text",
-        "hint": "Target NovaFabric home (default: NOVAFABRIC_HOME or ~/.novafabric).",
-        "flag": "--home"
-      },
-      {
-        "key": "force",
-        "label": "--force",
-        "type": "toggle",
-        "hint": "Restore into a non-empty home: existing data is moved aside into a timestamped .pre-restore-…/ directory (never deleted). For a pg-dump set, also overwrite a target database that has tables: after a safety dump, its schemas are replaced in one transaction (needs psql).",
-        "flag": "--force"
-      },
-      {
-        "key": "restore-keys",
-        "label": "--restore-keys",
-        "type": "toggle",
-        "hint": "Restore key_material members from a set created with --include-keys (ADR-0216 D4). Default off: key members are skipped — key restoration requires an explicit opt-in on both the create and restore side.",
-        "flag": "--restore-keys"
-      },
-      {
-        "key": "dsn",
-        "label": "--dsn",
-        "type": "text",
-        "hint": "Target Postgres DSN when restoring a pg-dump set (default: NOVA_DSN or NOVAFABRIC_POSTGRES_DSN). Never logged.",
-        "flag": "--dsn"
-      },
-      {
-        "key": "backend",
-        "label": "--backend",
-        "type": "text",
-        "hint": "Object-store backend when restoring a manifest-only set: local | s3 | minio | ceph_rgw | azure_blob | gcs.",
-        "flag": "--backend"
-      },
-      {
-        "key": "sample",
-        "label": "--sample",
-        "type": "number",
-        "hint": "Manifest-only sets: spot-check this many capsule payload hashes against the live bucket (0 = off).",
-        "flag": "--sample",
-        "defaultValue": "0"
-      },
-      {
-        "key": "signer-key",
-        "label": "--signer-key",
-        "type": "text",
-        "hint": "Pin the set's signer (ADR-0331): a PEM public key or certificate file, or a sha256: SPKI fingerprint as `nova backup verify` prints it. The set passes only if it is signed with this key; an unusable key file exits 2. A set signed with another key is refused before anything is written.",
-        "flag": "--signer-key"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-retention-apply",
-    "name": "nova retention apply",
-    "journey": "audit",
-    "description": "Apply due retention actions; every decision is appended to the audit log.",
-    "fields": [
-      {
-        "key": "registry",
-        "label": "--registry",
-        "type": "text",
-        "hint": "Registry name",
-        "flag": "--registry",
-        "required": true
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Capsule directory to sweep (default: where `nova capture` writes — $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "worm-db",
-        "label": "--worm-db",
-        "type": "text",
-        "hint": "Local WORM adapter DB consulted for locked_until. Default: every worm.db found for the registry — $NOVAFABRIC_HOME/registries/<registry>/worm.db, the legacy ./.novafabric/registries/<registry>/worm.db (read with a warning) and the swept capsule base's ../registries/<registry>/worm.db; a lock in any of them holds. A worm.db that exists but cannot be read (or a --worm-db that does not exist) refuses the whole command with worm_state_unavailable; no worm.db anywhere means no local WORM is configured.",
-        "flag": "--worm-db"
-      },
-      {
-        "key": "action",
-        "label": "--action",
-        "type": "text",
-        "hint": "Only consider bindings with this action.",
-        "flag": "--action"
-      },
-      {
-        "key": "limit",
-        "label": "--limit",
-        "type": "number",
-        "hint": "Bound the number of applied actions this pass.",
-        "flag": "--limit"
-      },
-      {
-        "key": "dry-run",
-        "label": "--dry-run",
-        "type": "toggle",
-        "hint": "Preview only: identical due-computation, no action.",
-        "flag": "--dry-run"
-      },
-      {
-        "key": "yes",
-        "label": "--yes",
-        "type": "toggle",
-        "hint": "Skip the confirmation prompt (for cron/CI).",
-        "flag": "--yes"
-      },
-      {
-        "key": "principal",
-        "label": "--principal",
-        "type": "text",
-        "hint": "Acting identity recorded in evidence entries.",
-        "flag": "--principal",
-        "defaultValue": "cli-user"
-      },
-      {
-        "key": "retention-months",
-        "label": "--retention-months",
-        "type": "number",
-        "hint": "Art.17(3)(b) minimum retention window for crypto-shred (ADR-0069). Default: NOVA_AI_ACT_RETENTION_MONTHS, else 6.",
-        "flag": "--retention-months"
-      },
-      {
-        "key": "include-sealed",
-        "label": "--include-sealed",
-        "type": "toggle",
-        "hint": "Let a purge delete NovaSeal-sealed capsules (a .seal/ directory). Default: they are skipped (sealed_capsule), as `nova capsule delete` refuses them. On opt-in the audit record keeps the seal_root_digest.",
-        "flag": "--include-sealed"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-retention-explain",
-    "name": "nova retention explain",
-    "journey": "audit",
-    "description": "Read-only: which bindings match this capsule, its due date, and its hold state.",
-    "fields": [
-      {
-        "key": "capsule-id",
-        "label": "capsule-id",
-        "type": "text",
-        "hint": "Positional argument <capsule_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "registry",
-        "label": "--registry",
-        "type": "text",
-        "hint": "Registry name",
-        "flag": "--registry",
-        "required": true
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Capsule directory to sweep (default: where `nova capture` writes — $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "worm-db",
-        "label": "--worm-db",
-        "type": "text",
-        "hint": "Local WORM adapter DB consulted for locked_until. Default: every worm.db found for the registry — $NOVAFABRIC_HOME/registries/<registry>/worm.db, the legacy ./.novafabric/registries/<registry>/worm.db (read with a warning) and the swept capsule base's ../registries/<registry>/worm.db; a lock in any of them holds. A worm.db that exists but cannot be read (or a --worm-db that does not exist) refuses the whole command with worm_state_unavailable; no worm.db anywhere means no local WORM is configured.",
-        "flag": "--worm-db"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-retention-plan",
-    "name": "nova retention plan",
-    "journey": "audit",
-    "description": "Dry-run: list what WOULD be affected by the retention bindings. Touches nothing.",
-    "fields": [
-      {
-        "key": "registry",
-        "label": "--registry",
-        "type": "text",
-        "hint": "Registry name",
-        "flag": "--registry",
-        "required": true
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Capsule directory to sweep (default: where `nova capture` writes — $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "worm-db",
-        "label": "--worm-db",
-        "type": "text",
-        "hint": "Local WORM adapter DB consulted for locked_until. Default: every worm.db found for the registry — $NOVAFABRIC_HOME/registries/<registry>/worm.db, the legacy ./.novafabric/registries/<registry>/worm.db (read with a warning) and the swept capsule base's ../registries/<registry>/worm.db; a lock in any of them holds. A worm.db that exists but cannot be read (or a --worm-db that does not exist) refuses the whole command with worm_state_unavailable; no worm.db anywhere means no local WORM is configured.",
-        "flag": "--worm-db"
-      },
-      {
-        "key": "action",
-        "label": "--action",
-        "type": "text",
-        "hint": "Only consider bindings with this action.",
-        "flag": "--action"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-retention-status",
-    "name": "nova retention status",
-    "journey": "audit",
-    "description": "Read-only: per binding, how many items are due, held, and the next due date.",
-    "fields": [
-      {
-        "key": "registry",
-        "label": "--registry",
-        "type": "text",
-        "hint": "Registry name",
-        "flag": "--registry",
-        "required": true
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Capsule directory to sweep (default: where `nova capture` writes — $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "worm-db",
-        "label": "--worm-db",
-        "type": "text",
-        "hint": "Local WORM adapter DB consulted for locked_until. Default: every worm.db found for the registry — $NOVAFABRIC_HOME/registries/<registry>/worm.db, the legacy ./.novafabric/registries/<registry>/worm.db (read with a warning) and the swept capsule base's ../registries/<registry>/worm.db; a lock in any of them holds. A worm.db that exists but cannot be read (or a --worm-db that does not exist) refuses the whole command with worm_state_unavailable; no worm.db anywhere means no local WORM is configured.",
-        "flag": "--worm-db"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-rollback",
-    "name": "nova rollback",
-    "journey": "govern",
-    "description": "Roll back an asset to its most recent production version.",
-    "fields": [
-      {
-        "key": "asset-name",
-        "label": "asset-name",
-        "type": "text",
-        "hint": "Positional argument <asset_name>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "to",
-        "label": "--to",
-        "type": "text",
-        "hint": "Explicit target version to restore (e.g. v1.8.0). If omitted, the most recent previous production version is used, skipping any that an earlier rollback withdrew or an operator archived. A version the registry never recorded in production needs an explicit 'promote_direct' policy allow, like `nova promote direct` (ADR-0312).",
-        "flag": "--to"
-      },
-      {
-        "key": "actor",
-        "label": "--actor",
-        "type": "text",
-        "hint": "Identity of the operator performing the rollback (for audit trail).",
-        "flag": "--actor",
-        "defaultValue": "cli-user"
-      },
-      {
-        "key": "db",
-        "label": "--db",
-        "type": "text",
-        "hint": "Override the registry DB path (default: NOVAFABRIC_DB_PATH, else $NOVAFABRIC_HOME/registry.db)",
-        "flag": "--db"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-run-lineage",
-    "name": "nova run lineage",
-    "journey": "debug",
-    "description": "Show lineage edges for a distributed run, with optional edge-type filtering.",
-    "fields": [
-      {
-        "key": "run-id",
-        "label": "run-id",
-        "type": "text",
-        "hint": "Positional argument <run_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "spool-dir",
-        "label": "--spool-dir",
-        "type": "text",
-        "hint": "Capsule spool directory",
-        "flag": "--spool-dir"
-      },
-      {
-        "key": "edge-types",
-        "label": "--edge-types",
-        "type": "text",
-        "hint": "Comma-separated edge types to filter: contains,spawned,delegated_to,replayed_from",
-        "flag": "--edge-types"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output format: text|json",
-        "flag": "--output",
-        "defaultValue": "text"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-run-new-run-id",
-    "name": "nova run new-run-id",
-    "journey": "debug",
-    "description": "Print a fresh run ID (ULID) for use as NOVAFABRIC_GLOBAL_RUN_ID.",
-    "fields": [],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-run-show",
-    "name": "nova run show",
-    "journey": "debug",
-    "description": "Show a parent capsule and optionally its child capsule tree.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "run-id",
-        "label": "--run-id",
-        "type": "text",
-        "hint": "Parent run_id to show",
-        "flag": "--run-id",
-        "defaultValue": ""
-      },
-      {
-        "key": "with-children",
-        "label": "--with-children",
-        "type": "toggle",
-        "hint": "Show child capsules in tree view",
-        "flag": "--with-children"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output format: text|json",
-        "flag": "--output",
-        "defaultValue": "text"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-run-validate-distributed",
-    "name": "nova run validate-distributed",
-    "journey": "debug",
-    "description": "Validate a distributed multi-worker run and report child capsule status.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "parent-run-id",
-        "label": "--parent-run-id",
-        "type": "text",
-        "hint": "Parent run_id to validate",
-        "flag": "--parent-run-id",
-        "defaultValue": ""
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-safety-control-show",
-    "name": "nova safety control show",
-    "journey": "infra",
-    "description": "Show the external AI-control-protocol decisions recorded for a run (NF-352).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory, or a bare run id resolved under the capsule dir.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "action",
-        "label": "--action",
-        "type": "text",
-        "hint": "Only decisions whose governed_action_ref is this sha256 digest.",
-        "flag": "--action"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit machine-readable JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-safety-signal-list",
-    "name": "nova safety signal list",
-    "journey": "infra",
-    "description": "List the external alignment-risk signals recorded for a run (NF-354/355/356/358).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory, or a bare run id resolved under the capsule dir.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "type",
-        "label": "--type",
-        "type": "select",
-        "hint": "Only this kind: deception (NF-354), sandbagging (NF-355), autonomy (NF-356) or elicitation (NF-358).",
-        "flag": "--type",
-        "defaultValue": "",
-        "options": [
-          "",
-          "deception",
-          "sandbagging",
-          "autonomy",
-          "elicitation"
-        ]
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit machine-readable JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-safety-tripwire-list",
-    "name": "nova safety tripwire list",
-    "journey": "infra",
-    "description": "List the published framework indicators that fired on a run (NF-357).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory, or a bare run id resolved under the capsule dir.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "framework",
-        "label": "--framework",
-        "type": "select",
-        "hint": "Only triggers for this framework. An unknown name exits 2.",
-        "flag": "--framework",
-        "defaultValue": "",
-        "options": [
-          "",
-          "anthropic_rsp",
-          "openai_preparedness",
-          "deepmind_fsf",
-          "other"
-        ]
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit machine-readable JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-safety-case-build",
-    "name": "nova safety-case build",
-    "journey": "govern",
-    "description": "Compile a safety case from a capsule against a CAE template.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "capsule",
-        "type": "text",
-        "hint": "Positional argument <capsule>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "template",
-        "label": "--template",
-        "type": "text",
-        "hint": "Template id: one of clymer-generic-v0, eu-ai-act-annex-iv-v0, nist-ai-rmf-v0",
-        "flag": "--template",
-        "defaultValue": "clymer-generic-v0"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output file (default: stdout)",
-        "flag": "--output"
-      },
-      {
-        "key": "replay-pubkey",
-        "label": "--replay-pubkey",
-        "type": "text",
-        "hint": "PEM ed25519 public key a re-performance attestation must be signed by to count (repeatable). Without one, a replay attestation is UNKNOWN. (repeatable — add more in your terminal)",
-        "flag": "--replay-pubkey"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-safety-case-export",
-    "name": "nova safety-case export",
-    "journey": "govern",
-    "description": "Render a safety case as JSON, Markdown, an EU AI Act Annex IV section, or a",
-    "fields": [
-      {
-        "key": "case-file",
-        "label": "case-file",
-        "type": "text",
-        "hint": "Positional argument <case_file>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "select",
-        "hint": "Output format",
-        "flag": "--format",
-        "defaultValue": "markdown",
-        "options": [
-          "",
-          "json",
-          "markdown",
-          "annex-iv",
-          "nist-rmf"
-        ]
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output file (default: stdout)",
-        "flag": "--output"
-      },
-      {
-        "key": "stored",
-        "label": "--stored",
-        "type": "toggle",
-        "hint": "json only: the record as compiled, marked presentation=stored-not-a-statement-of-support",
-        "flag": "--stored"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-safety-case-verify",
-    "name": "nova safety-case verify",
-    "journey": "govern",
-    "description": "Re-verify a safety case against its capsule: artifacts, case_hash, I1, subject.",
-    "fields": [
-      {
-        "key": "case-file",
-        "label": "case-file",
-        "type": "text",
-        "hint": "Positional argument <case_file>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory the case was built from",
-        "flag": "--capsule",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-scan-secrets",
-    "name": "nova scan-secrets",
-    "journey": "debug",
-    "description": "Report secrets and PII findings in a capsule's redaction log (read-only).",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "fail-on",
-        "label": "--fail-on",
-        "type": "select",
-        "hint": "Exit 2 if any finding at or above this severity is found (exit 1 means the redaction proof is missing, malformed or not covered by the capsule's seal, or the seal does not verify).",
-        "flag": "--fail-on",
-        "defaultValue": "",
-        "options": [
-          "",
-          "critical",
-          "high",
-          "medium",
-          "low",
-          "info"
-        ]
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the full redaction proof as JSON to stdout. No human formatting.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-schema-list",
-    "name": "nova schema list",
-    "journey": "debug",
-    "description": "List all capsule event types in the current schema.",
-    "fields": [],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-science-instrument-show",
-    "name": "nova science instrument show",
-    "journey": "infra",
-    "description": "Print a capsule's declared instrument / calibration provenance (NF-329).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the instrument records as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-science-lab-show",
-    "name": "nova science lab show",
-    "journey": "infra",
-    "description": "Print a capsule's declared lab experiment and its instruments (NF-322).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the blocks as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-science-lab-verify",
-    "name": "nova science lab verify",
-    "journey": "infra",
-    "description": "Offline-verify a capsule's declared lab experiment (NF-322 / NF-329).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the verification as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-science-receipt-build",
-    "name": "nova science receipt build",
-    "journey": "infra",
-    "description": "Build a reproducibility receipt (NF-323) — record-only, never re-executes.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "env",
-        "label": "--env",
-        "type": "text",
-        "hint": "Environment digest (container/lockfile), sha256:<hex>.",
-        "flag": "--env"
-      },
-      {
-        "key": "data",
-        "label": "--data",
-        "type": "text",
-        "hint": "Input-data digest, sha256:<hex> (never the data).",
-        "flag": "--data"
-      },
-      {
-        "key": "code",
-        "label": "--code",
-        "type": "text",
-        "hint": "Code digest, sha256:<hex>.",
-        "flag": "--code"
-      },
-      {
-        "key": "workflow",
-        "label": "--workflow",
-        "type": "text",
-        "hint": "Optional workflow (RO-Crate run) digest, sha256:<hex>.",
-        "flag": "--workflow"
-      },
-      {
-        "key": "seed",
-        "label": "--seed",
-        "type": "number",
-        "hint": "RNG seed; repeat for an ordered seed list. (repeatable — add more in your terminal)",
-        "flag": "--seed"
-      },
-      {
-        "key": "determinism",
-        "label": "--determinism",
-        "type": "text",
-        "hint": "Determinism class, declared by the operator and not measured: bitwise|statistical|nondeterministic|undeclared.",
-        "flag": "--determinism",
-        "defaultValue": "undeclared"
-      },
-      {
-        "key": "write",
-        "label": "--write",
-        "type": "toggle",
-        "hint": "Persist the receipt into capsule.yaml.",
-        "flag": "--write"
-      },
-      {
-        "key": "force-unseal",
-        "label": "--force-unseal",
-        "type": "toggle",
-        "hint": "Rewrite capsule.yaml even though the capsule is NovaSeal-sealed. The existing seal will no longer verify (nova verify reports a binding failure) and must be re-issued.",
-        "flag": "--force-unseal"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the receipt as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-science-receipt-verify",
-    "name": "nova science receipt verify",
-    "journey": "infra",
-    "description": "Offline-verify a capsule's reproducibility receipt (NF-323).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "strict",
-        "label": "--strict",
-        "type": "toggle",
-        "hint": "Also exit 1 when the receipt is incomplete.",
-        "flag": "--strict"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the verification as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-score-submit",
-    "name": "nova score submit",
-    "journey": "govern",
-    "description": "Submit one externally-computed score into a capsule (append-only, fail-closed).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Target capsule directory.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "name",
-        "label": "--name",
-        "type": "text",
-        "hint": "Metric name (matched against a score config).",
-        "flag": "--name",
-        "required": true
-      },
-      {
-        "key": "value",
-        "label": "--value",
-        "type": "text",
-        "hint": "Score value (coerced per --value-type).",
-        "flag": "--value",
-        "required": true
-      },
-      {
-        "key": "evaluator",
-        "label": "--evaluator",
-        "type": "text",
-        "hint": "Identity of the evaluator that produced the value.",
-        "flag": "--evaluator",
-        "required": true
-      },
-      {
-        "key": "subject",
-        "label": "--subject",
-        "type": "text",
-        "hint": "sha256:<hex> of the scored span/capsule (must exist).",
-        "flag": "--subject",
-        "required": true
-      },
-      {
-        "key": "eval-card",
-        "label": "--eval-card",
-        "type": "text",
-        "hint": "sha256:<hex> digest of the eval card.",
-        "flag": "--eval-card",
-        "required": true
-      },
-      {
-        "key": "value-type",
-        "label": "--value-type",
-        "type": "select",
-        "hint": "boolean|categorical|numeric.",
-        "flag": "--value-type",
-        "defaultValue": "numeric",
-        "options": [
-          "",
-          "boolean",
-          "categorical",
-          "numeric"
-        ]
-      },
-      {
-        "key": "source",
-        "label": "--source",
-        "type": "select",
-        "hint": "human|heuristic|code|judge.",
-        "flag": "--source",
-        "defaultValue": "code",
-        "options": [
-          "",
-          "human",
-          "heuristic",
-          "code",
-          "judge"
-        ]
-      },
-      {
-        "key": "subject-kind",
-        "label": "--subject-kind",
-        "type": "text",
-        "hint": "span|capsule.",
-        "flag": "--subject-kind",
-        "defaultValue": "span"
-      },
-      {
-        "key": "supersedes",
-        "label": "--supersedes",
-        "type": "text",
-        "hint": "score_id of a prior record this score corrects (append-only).",
-        "flag": "--supersedes"
-      },
-      {
-        "key": "score-id",
-        "label": "--score-id",
-        "type": "text",
-        "hint": "Client-minted ULID idempotency key (omit for a fresh ULID).",
-        "flag": "--score-id"
-      },
-      {
-        "key": "run-id",
-        "label": "--run-id",
-        "type": "text",
-        "hint": "Optional run/capsule ULID.",
-        "flag": "--run-id"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the full submission envelope, not just the record.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-seal-approve",
-    "name": "nova seal approve",
-    "journey": "audit",
-    "description": "Approve a pending NovaSeal proposal (checker step).",
-    "fields": [
-      {
-        "key": "proposal-uuid",
-        "label": "proposal-uuid",
-        "type": "text",
-        "hint": "Positional argument <proposal_uuid>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "capsule-id",
-        "label": "--capsule-id",
-        "type": "text",
-        "hint": "Run id of the capsule, or the capsule directory path",
-        "flag": "--capsule-id",
-        "required": true
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "Path to ECDSA P-256 private key PEM",
-        "flag": "--key",
-        "required": true
-      },
-      {
-        "key": "cert",
-        "label": "--cert",
-        "type": "text",
-        "hint": "Path to X.509 certificate PEM",
-        "flag": "--cert",
-        "required": true
-      },
-      {
-        "key": "db",
-        "label": "--db",
-        "type": "text",
-        "hint": "Accepted for compatibility; this command does not read the policy (nova seal propose and nova seal verify do).",
-        "flag": "--db"
-      },
-      {
-        "key": "data-dir",
-        "label": "--data-dir",
-        "type": "text",
-        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric. With NOVAFABRIC_HOME unset the default also reads, and leaves unchanged, the older locations; see nova seal migrate-bundles.",
-        "flag": "--data-dir"
-      },
-      {
-        "key": "ca-bundle",
-        "label": "--ca-bundle",
-        "type": "text",
-        "hint": "PEM CA bundle that proposer, approver, policy and bypass signers must chain to (ADR-0315). Defaults to $NOVAFABRIC_PROMOTE_CA_BUNDLE; with neither, verification refuses every signer.",
-        "flag": "--ca-bundle"
-      },
-      {
-        "key": "insecure-self-signed",
-        "label": "--insecure-self-signed",
-        "type": "toggle",
-        "hint": "Accept any self-signed signer certificate (no identity check). Local development only; same as NOVAFABRIC_PROMOTE_INSECURE_SELF_SIGNED=1.",
-        "flag": "--insecure-self-signed"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-seal-bypass",
-    "name": "nova seal bypass",
-    "journey": "audit",
-    "description": "Create a time-limited bypass of the maker-checker SoD requirement.",
-    "fields": [
-      {
-        "key": "capsule-id",
-        "label": "capsule-id",
-        "type": "text",
-        "hint": "Positional argument <capsule_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "reason",
-        "label": "--reason",
-        "type": "text",
-        "hint": "Bypass reason (≥50 chars)",
-        "flag": "--reason",
-        "required": true
-      },
-      {
-        "key": "duration",
-        "label": "--duration",
-        "type": "text",
-        "hint": "Validity window: e.g. 24h, 7d (max 168h)",
-        "flag": "--duration",
-        "defaultValue": "24h"
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "ECDSA P-256 private key PEM",
-        "flag": "--key",
-        "required": true
-      },
-      {
-        "key": "cert",
-        "label": "--cert",
-        "type": "text",
-        "hint": "X.509 certificate PEM",
-        "flag": "--cert",
-        "required": true
-      },
-      {
-        "key": "target-env",
-        "label": "--target-env",
-        "type": "text",
-        "hint": "Target environment the bypass applies to",
-        "flag": "--target-env",
-        "defaultValue": "production"
-      },
-      {
-        "key": "notify",
-        "label": "--notify",
-        "type": "text",
-        "hint": "Address to notify (repeatable). Signed into the bypass as mailto:<addr> and passed to the configured channel's receiver to relay; NovaFabric itself sends no email. (repeatable — add more in your terminal)",
-        "flag": "--notify"
-      },
-      {
-        "key": "db",
-        "label": "--db",
-        "type": "text",
-        "hint": "Promotion-policy SQLite DB, read to refuse a window longer than the latest policy allows. Default: as for nova seal verify.",
-        "flag": "--db"
-      },
-      {
-        "key": "data-dir",
-        "label": "--data-dir",
-        "type": "text",
-        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric. With NOVAFABRIC_HOME unset the default also reads, and leaves unchanged, the older locations; see nova seal migrate-bundles.",
-        "flag": "--data-dir"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-seal-init",
-    "name": "nova seal init",
-    "journey": "audit",
-    "description": "Set up local capsule sealing with a self-asserted identity (experimental).",
-    "fields": [
-      {
-        "key": "home",
-        "label": "--home",
-        "type": "text",
-        "hint": "Override NOVAFABRIC_HOME for this command.",
-        "flag": "--home"
-      },
-      {
-        "key": "force",
-        "label": "--force",
-        "type": "toggle",
-        "hint": "Rotate: archive the current signing key, certificate and novaseal.yaml to keys/novaseal/archive/<UTC>/, then issue a new key and certificate from the same local CA. Never replaces a novaseal.yaml it did not write.",
-        "flag": "--force"
-      },
-      {
-        "key": "new-ca",
-        "label": "--new-ca",
-        "type": "toggle",
-        "hint": "With --force: also archive and regenerate the local seal CA. Verifiers who pinned the old CA will not validate new capsules.",
-        "flag": "--new-ca"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-seal-log-verify",
-    "name": "nova seal log verify",
-    "journey": "audit",
-    "description": "Verify the internal consistency of the Merkle log.",
-    "fields": [
-      {
-        "key": "db",
-        "label": "--db",
-        "type": "text",
-        "hint": "Merkle log path (SQLite) or postgresql:// DSN (Postgres, requires the seal-postgres extra). Defaults to NOVAFABRIC_SEAL_DB_PATH env var, then merkle_db in novaseal.yaml, then $NOVAFABRIC_HOME/novaseal-merkle.db — the same log capture seals into.",
-        "flag": "--db"
-      },
-      {
-        "key": "verbose",
-        "label": "--verbose",
-        "type": "toggle",
-        "hint": "Show all leaf details",
-        "flag": "--verbose"
-      },
-      {
-        "key": "full",
-        "label": "--full",
-        "type": "toggle",
-        "hint": "Also re-hash every stored entry (Postgres; SQLite always does). Default: entry re-hash sampled. The root is recomputed from every leaf either way.",
-        "flag": "--full"
-      },
-      {
-        "key": "consistency",
-        "label": "--consistency",
-        "type": "number",
-        "hint": "Also emit + verify a consistency proof from this older tree size to the current head (ADR-0041 v0.2). Append-only only with --old-root.",
-        "flag": "--consistency"
-      },
-      {
-        "key": "old-root",
-        "label": "--old-root",
-        "type": "text",
-        "hint": "With --consistency N: the root at size N as published or anchored earlier (hex). Without it the old root is the log's own stored head, which a rewritten log rewrites too — internal consistency only.",
-        "flag": "--old-root"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-seal-migrate-bundles",
-    "name": "nova seal migrate-bundles",
-    "journey": "audit",
-    "description": "Copy seal bundles from older locations into the directory nova seal writes.",
-    "fields": [
-      {
-        "key": "apply",
-        "label": "--apply",
-        "type": "toggle",
-        "hint": "Copy them; else only list them.",
-        "flag": "--apply"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-seal-propose",
-    "name": "nova seal propose",
-    "journey": "audit",
-    "description": "Propose a NovaSeal signature for a capsule (maker step).",
-    "fields": [
-      {
-        "key": "capsule-id",
-        "label": "capsule-id",
-        "type": "text",
-        "hint": "Positional argument <capsule_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "justification",
-        "label": "--justification",
-        "type": "text",
-        "hint": "Promotion justification",
-        "flag": "--justification",
-        "required": true
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "Path to ECDSA P-256 private key PEM",
-        "flag": "--key",
-        "required": true
-      },
-      {
-        "key": "cert",
-        "label": "--cert",
-        "type": "text",
-        "hint": "Path to X.509 certificate PEM",
-        "flag": "--cert",
-        "required": true
-      },
-      {
-        "key": "target-env",
-        "label": "--target-env",
-        "type": "text",
-        "hint": "Target environment",
-        "flag": "--target-env",
-        "defaultValue": "staging"
-      },
-      {
-        "key": "db",
-        "label": "--db",
-        "type": "text",
-        "hint": "Promotion-policy SQLite DB. Default: the NovaSeal Merkle log — NOVAFABRIC_SEAL_DB_PATH, then merkle_db in novaseal.yaml, then $NOVAFABRIC_HOME/novaseal-merkle.db (the store the dashboard reads).",
-        "flag": "--db"
-      },
-      {
-        "key": "data-dir",
-        "label": "--data-dir",
-        "type": "text",
-        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric. With NOVAFABRIC_HOME unset the default also reads, and leaves unchanged, the older locations; see nova seal migrate-bundles.",
-        "flag": "--data-dir"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-seal-ratchet-init",
-    "name": "nova seal ratchet init",
-    "journey": "audit",
-    "description": "Provision epoch-0 ratchet state for this node.",
-    "fields": [
-      {
-        "key": "node-id",
-        "label": "--node-id",
-        "type": "text",
-        "hint": "Stable node identifier",
-        "flag": "--node-id",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-seal-ratchet-rotate",
-    "name": "nova seal ratchet rotate",
-    "journey": "audit",
-    "description": "Advance to the next signing epoch; erase the previous chain key.",
-    "fields": [
-      {
-        "key": "node-id",
-        "label": "--node-id",
-        "type": "text",
-        "hint": "Stable node identifier",
-        "flag": "--node-id",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-seal-ratchet-status",
-    "name": "nova seal ratchet status",
-    "journey": "audit",
-    "description": "Show the node's current epoch and registry history.",
-    "fields": [
-      {
-        "key": "node-id",
-        "label": "--node-id",
-        "type": "text",
-        "hint": "Stable node identifier",
-        "flag": "--node-id",
-        "required": true
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-seal-sign",
-    "name": "nova seal sign",
-    "journey": "audit",
-    "description": "Sign a capsule manifest directly (maker step, no checker required).",
-    "fields": [
-      {
-        "key": "capsule-manifest",
-        "label": "capsule-manifest",
-        "type": "text",
-        "hint": "Positional argument <capsule_manifest>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "backend",
-        "label": "--backend",
-        "type": "text",
-        "hint": "Signing backend: 'local' (ECDSA P-256, default) or 'sigstore' (keyless).",
-        "flag": "--backend",
-        "defaultValue": "local"
-      },
-      {
-        "key": "capsule-id",
-        "label": "--capsule-id",
-        "type": "text",
-        "hint": "Capsule ID for Sigstore bundle storage (defaults to SHA-256 of manifest).",
-        "flag": "--capsule-id",
-        "defaultValue": ""
-      },
-      {
-        "key": "home",
-        "label": "--home",
-        "type": "text",
-        "hint": "NovaFabric home dir for bundle storage (default: ~/.novafabric).",
-        "flag": "--home",
-        "defaultValue": ""
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-seal-verify",
-    "name": "nova seal verify",
-    "journey": "audit",
-    "description": "Verify the full NovaSeal chain including proposer and approver signatures.",
-    "fields": [
-      {
-        "key": "capsule-id",
-        "label": "capsule-id",
-        "type": "text",
-        "hint": "Positional argument <capsule_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "offline",
-        "label": "--offline",
-        "type": "toggle",
-        "hint": "Skip network checks",
-        "flag": "--offline"
-      },
-      {
-        "key": "db",
-        "label": "--db",
-        "type": "text",
-        "hint": "Promotion-policy SQLite DB. Default: the NovaSeal Merkle log — NOVAFABRIC_SEAL_DB_PATH, then merkle_db in novaseal.yaml, then $NOVAFABRIC_HOME/novaseal-merkle.db (the store the dashboard reads).",
-        "flag": "--db"
-      },
-      {
-        "key": "data-dir",
-        "label": "--data-dir",
-        "type": "text",
-        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric. With NOVAFABRIC_HOME unset the default also reads, and leaves unchanged, the older locations; see nova seal migrate-bundles.",
-        "flag": "--data-dir"
-      },
-      {
-        "key": "ca-bundle",
-        "label": "--ca-bundle",
-        "type": "text",
-        "hint": "PEM CA bundle that proposer, approver, policy and bypass signers must chain to (ADR-0315). Defaults to $NOVAFABRIC_PROMOTE_CA_BUNDLE; with neither, verification refuses every signer.",
-        "flag": "--ca-bundle"
-      },
-      {
-        "key": "insecure-self-signed",
-        "label": "--insecure-self-signed",
-        "type": "toggle",
-        "hint": "Accept any self-signed signer certificate (no identity check). Local development only; same as NOVAFABRIC_PROMOTE_INSECURE_SELF_SIGNED=1.",
-        "flag": "--insecure-self-signed"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-search",
-    "name": "nova search",
-    "journey": "infra",
-    "description": "Search the redacted text of local run capsules (experimental, ADR-0204).",
-    "fields": [
-      {
-        "key": "text",
-        "label": "text",
-        "type": "text",
-        "hint": "Positional argument <text>.",
-        "positional": true
-      },
-      {
-        "key": "limit",
-        "label": "--limit",
-        "type": "number",
-        "hint": "Max runs returned.",
-        "flag": "--limit",
-        "defaultValue": "20"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit JSON (same shape as the API items).",
-        "flag": "--json"
-      },
-      {
-        "key": "since",
-        "label": "--since",
-        "type": "text",
-        "hint": "Only runs created at/after this ISO time.",
-        "flag": "--since"
-      },
-      {
-        "key": "until",
-        "label": "--until",
-        "type": "text",
-        "hint": "Only runs created at/before this ISO time.",
-        "flag": "--until"
-      },
-      {
-        "key": "status",
-        "label": "--status",
-        "type": "text",
-        "hint": "Filter by run status.",
-        "flag": "--status"
-      },
-      {
-        "key": "stream",
-        "label": "--stream",
-        "type": "text",
-        "hint": "Restrict to one stream: model-call-messages|tool-call-arguments|trace|capsule-yaml.",
-        "flag": "--stream"
-      },
-      {
-        "key": "reindex",
-        "label": "--reindex",
-        "type": "toggle",
-        "hint": "Backfill/repair the content index from the capsule directory instead of searching (idempotent).",
-        "flag": "--reindex"
-      },
-      {
-        "key": "all",
-        "label": "--all",
-        "type": "toggle",
-        "hint": "With --reindex: force re-extraction of every capsule, even ones already indexed.",
-        "flag": "--all"
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Capsule directory (default: standard).",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "db-path",
-        "label": "--db-path",
-        "type": "text",
-        "hint": "Registry DB path (default: standard).",
-        "flag": "--db-path"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-serve",
-    "name": "nova serve",
-    "journey": "infra",
-    "description": "Start the local dashboard.",
-    "fields": [
-      {
-        "key": "experimental",
-        "label": "--experimental",
-        "type": "toggle",
-        "hint": "Required. Acknowledges this is an experimental subcommand.",
-        "flag": "--experimental"
-      },
-      {
-        "key": "host",
-        "label": "--host",
-        "type": "text",
-        "hint": "Interface to bind to. Localhost only by default.",
-        "flag": "--host",
-        "defaultValue": "127.0.0.1"
-      },
-      {
-        "key": "port",
-        "label": "--port",
-        "type": "number",
-        "hint": "TCP port for the HTTP server.",
-        "flag": "--port",
-        "defaultValue": "4321"
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Directory of capsules to browse. Defaults to where `nova capture` writes: $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules.",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "db-path",
-        "label": "--db-path",
-        "type": "text",
-        "hint": "Registry/lineage SQLite path. Defaults to $NOVAFABRIC_DB_PATH, else $NOVAFABRIC_HOME/registry.db (~/.novafabric/registry.db when NOVAFABRIC_HOME is unset). The startup panel prints the resolved path.",
-        "flag": "--db-path"
-      },
-      {
-        "key": "no-browser",
-        "label": "--no-browser",
-        "type": "toggle",
-        "hint": "Don't auto-open a browser.",
-        "flag": "--no-browser"
-      },
-      {
-        "key": "insecure",
-        "label": "--insecure",
-        "type": "toggle",
-        "hint": "Allow non-localhost binds. Dangerous; not for daily use.",
-        "flag": "--insecure"
-      },
-      {
-        "key": "topology",
-        "label": "--topology",
-        "type": "toggle",
-        "hint": "Enable live topology dashboard (Louvain cluster view + TDP WebSocket).",
-        "flag": "--topology"
-      },
-      {
-        "key": "tv5",
-        "label": "--tv5",
-        "type": "toggle",
-        "hint": "Enable experimental 3D topology view (TV-5). Implied by --topology.",
-        "flag": "--tv5"
-      },
-      {
-        "key": "topology-louvain-resolution",
-        "label": "--topology-louvain-resolution",
-        "type": "number",
-        "hint": "Louvain clustering resolution for the topology view. Lower values merge into fewer/larger clusters; higher values split further. Default 1.0 (or NOVA_TOPOLOGY_LOUVAIN_RESOLUTION).",
-        "flag": "--topology-louvain-resolution"
-      },
-      {
-        "key": "tls-cert",
-        "label": "--tls-cert",
-        "type": "text",
-        "hint": "Serve HTTPS with this certificate (PEM). Requires --tls-key. ADR-0241: first-party TLS; the reverse-proxy posture remains supported. Also NOVA_TLS_CERT_PATH.",
-        "flag": "--tls-cert"
-      },
-      {
-        "key": "tls-key",
-        "label": "--tls-key",
-        "type": "text",
-        "hint": "Private key (PEM) for --tls-cert; must be chmod 600. Also NOVA_TLS_KEY_PATH.",
-        "flag": "--tls-key"
-      },
-      {
-        "key": "max-diff-calls",
-        "label": "--max-diff-calls",
-        "type": "number",
-        "hint": "Largest comparison GET /api/diff answers, in model-call and tool-call records of both runs together; a larger one is refused with 413. GET /api/runs/{id} holds one run to the --max-diff limits too. Default (or NOVA_SERVE_MAX_DIFF_CALLS): none on a local server, 100000 on a shared server (other bind, OIDC, a listed host or a proxied request). `nova diff` is not held to it.",
-        "flag": "--max-diff-calls"
-      },
-      {
-        "key": "max-diff-bytes",
-        "label": "--max-diff-bytes",
-        "type": "number",
-        "hint": "Largest comparison GET /api/diff answers, in bytes of both runs' model-call and tool-call files (GET /api/runs/{id}: the run's record files); a larger one is refused with 413. A paged read of a run (limit or offset) is refused above ten times this, never answered short. Default (or NOVA_SERVE_MAX_DIFF_BYTES): none on a local server, 60000000 on a shared server (other bind, OIDC, a listed host or a proxied request). `nova diff` is not held to it.",
-        "flag": "--max-diff-bytes"
-      },
-      {
-        "key": "max-diff-values",
-        "label": "--max-diff-values",
-        "type": "number",
-        "hint": "Most values GET /api/diff parses for one comparison (in JSON each { or [ counts two and each , or : one; each YAML value counts eight); more is a 413. Default (or NOVA_SERVE_MAX_DIFF_VALUES): none on a local server, 2400000 on a shared server. `nova diff` is not held to it.",
-        "flag": "--max-diff-values"
-      },
-      {
-        "key": "max-diff-depth",
-        "label": "--max-diff-depth",
-        "type": "number",
-        "hint": "Deepest nesting GET /api/diff parses; deeper is a 413. Default (or NOVA_SERVE_MAX_DIFF_DEPTH): none on a local server, 100 on a shared one.",
-        "flag": "--max-diff-depth"
-      },
-      {
-        "key": "max-diff-manifest-bytes",
-        "label": "--max-diff-manifest-bytes",
-        "type": "number",
-        "hint": "Largest capsule.yaml or env.lock GET /api/diff and GET /api/runs/{id} read; larger is a 413. Default (or NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES): none on a local server, 4000000 on a shared one.",
-        "flag": "--max-diff-manifest-bytes"
-      },
-      {
-        "key": "allowed-host",
-        "label": "--allowed-host",
-        "type": "text",
-        "hint": "Also answer requests whose Host header is this name or IP address (repeatable; exact match, any port, no wildcards). A reverse proxy that keeps the public Host needs it. Only loopback names are answered by default. Also NOVAFABRIC_SERVE_ALLOWED_HOSTS (comma-separated). (repeatable — add more in your terminal)",
-        "flag": "--allowed-host"
-      },
-      {
-        "key": "max-diff-concurrency",
-        "label": "--max-diff-concurrency",
-        "type": "number",
-        "hint": "Most GET /api/diff requests answered at once; a further one is refused with 503 and Retry-After. Default (or NOVA_SERVE_MAX_DIFF_CONCURRENCY): none on a loopback bind, 2 on a shared server. `nova diff` is not held to it.",
-        "flag": "--max-diff-concurrency"
-      },
-      {
-        "key": "new-link",
-        "label": "--new-link",
-        "type": "toggle",
-        "hint": "Print a new single-use dashboard link for the server already running on --port, then exit; nothing is started. With --topology, also a topology link. Use the server's NOVAFABRIC_HOME.",
-        "flag": "--new-link"
-      },
-      {
-        "key": "scope",
-        "label": "--scope",
-        "type": "select",
-        "hint": "With --new-link: the link's session holds only this scope, through a token issued for it (revoke that token to end it). Without --scope a link holds admin.",
-        "flag": "--scope",
-        "defaultValue": "",
-        "options": [
-          "",
-          "read",
-          "operate"
-        ]
-      },
-      {
-        "key": "end-sessions",
-        "label": "--end-sessions",
-        "type": "toggle",
-        "hint": "End every dashboard session and unused link of the server that uses this NOVAFABRIC_HOME, without restarting it, revoke the tokens of scoped links, then exit. Other tokens stay valid.",
-        "flag": "--end-sessions"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-server-api-key-create",
-    "name": "nova server api-key create",
-    "journey": "infra",
-    "description": "Create an API key and print it ONCE (experimental, ADR-0193).",
-    "fields": [
-      {
-        "key": "owner",
-        "label": "--owner",
-        "type": "text",
-        "hint": "Owning principal (user or svc:<name>).",
-        "flag": "--owner",
-        "required": true
-      },
-      {
-        "key": "roles",
-        "label": "--roles",
-        "type": "text",
-        "hint": "Comma-separated roles: reader, writer, admin, auditor.",
-        "flag": "--roles",
-        "defaultValue": "reader"
-      },
-      {
-        "key": "workspace",
-        "label": "--workspace",
-        "type": "text",
-        "hint": "Optional workspace scope (ADR-0178).",
-        "flag": "--workspace"
-      },
-      {
-        "key": "expires-in",
-        "label": "--expires-in",
-        "type": "text",
-        "hint": "Optional key lifetime (e.g. 90d). Default: no expiry.",
-        "flag": "--expires-in"
-      },
-      {
-        "key": "created-by",
-        "label": "--created-by",
-        "type": "text",
-        "hint": "Actor recorded in the audit log.",
-        "flag": "--created-by",
-        "defaultValue": "cli"
-      },
-      {
-        "key": "db-path",
-        "label": "--db-path",
-        "type": "text",
-        "hint": "SQLite DB path. Defaults to registry default.",
-        "flag": "--db-path"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-server-api-key-list",
-    "name": "nova server api-key list",
-    "journey": "infra",
-    "description": "List API keys — metadata only, never secrets or hashes (ADR-0193).",
-    "fields": [
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the keys as a JSON array for tooling.",
-        "flag": "--json"
-      },
-      {
-        "key": "db-path",
-        "label": "--db-path",
-        "type": "text",
-        "hint": "SQLite DB path. Defaults to registry default.",
-        "flag": "--db-path"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-server-api-key-revoke",
-    "name": "nova server api-key revoke",
-    "journey": "infra",
-    "description": "Revoke an API key by key_id — effective immediately (ADR-0193).",
-    "fields": [
-      {
-        "key": "key-id",
-        "label": "key-id",
-        "type": "text",
-        "hint": "Positional argument <key_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "revoked-by",
-        "label": "--revoked-by",
-        "type": "text",
-        "hint": "Actor recorded in the audit log.",
-        "flag": "--revoked-by",
-        "defaultValue": "cli"
-      },
-      {
-        "key": "db-path",
-        "label": "--db-path",
-        "type": "text",
-        "hint": "SQLite DB path. Defaults to registry default.",
-        "flag": "--db-path"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-server-api-key-rotate",
-    "name": "nova server api-key rotate",
-    "journey": "infra",
-    "description": "Rotate an API key: mint a successor and print it ONCE (ADR-0193 D3).",
-    "fields": [
-      {
-        "key": "key-id",
-        "label": "key-id",
-        "type": "text",
-        "hint": "Positional argument <key_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "overlap-seconds",
-        "label": "--overlap-seconds",
-        "type": "number",
-        "hint": "Overlap window (seconds) during which BOTH keys stay valid. Default: NOVA_API_KEY_ROTATE_OVERLAP_S or 86400 (24h).",
-        "flag": "--overlap-seconds"
-      },
-      {
-        "key": "rotated-by",
-        "label": "--rotated-by",
-        "type": "text",
-        "hint": "Actor recorded in the audit log.",
-        "flag": "--rotated-by",
-        "defaultValue": "cli"
-      },
-      {
-        "key": "db-path",
-        "label": "--db-path",
-        "type": "text",
-        "hint": "SQLite DB path. Defaults to registry default.",
-        "flag": "--db-path"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-server-assign-role",
-    "name": "nova server assign-role",
-    "journey": "infra",
-    "description": "Record a role for a user (reader, writer, admin, or auditor).",
-    "fields": [
-      {
-        "key": "user",
-        "label": "user",
-        "type": "text",
-        "hint": "Positional argument <user>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "role",
-        "label": "role",
-        "type": "text",
-        "hint": "Positional argument <role>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "assigned-by",
-        "label": "--assigned-by",
-        "type": "text",
-        "hint": "Who is making the assignment.",
-        "flag": "--assigned-by",
-        "defaultValue": "cli"
-      },
-      {
-        "key": "db-path",
-        "label": "--db-path",
-        "type": "text",
-        "hint": "SQLite DB path. Defaults to registry default.",
-        "flag": "--db-path"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-server-flush-jwks-cache",
-    "name": "nova server flush-jwks-cache",
-    "journey": "infra",
-    "description": "Force the running server to re-fetch its JWKS from the OIDC provider.",
-    "fields": [
-      {
-        "key": "server",
-        "label": "--server",
-        "type": "text",
-        "hint": "Server URL.",
-        "flag": "--server",
-        "defaultValue": "http://localhost:7433"
-      },
-      {
-        "key": "token",
-        "label": "--token",
-        "type": "text",
-        "hint": "Bearer token with admin role.",
-        "flag": "--token"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-server-issue-token",
-    "name": "nova server issue-token",
-    "journey": "infra",
-    "description": "Issue a signed offline JWT for airgapped or Slurm use.",
-    "fields": [
-      {
-        "key": "subject",
-        "label": "--subject",
-        "type": "text",
-        "hint": "Token subject (email or identifier).",
-        "flag": "--subject",
-        "required": true
-      },
-      {
-        "key": "roles",
-        "label": "--roles",
-        "type": "text",
-        "hint": "Comma-separated list of roles (e.g. reader,writer).",
-        "flag": "--roles",
-        "defaultValue": "reader"
-      },
-      {
-        "key": "expires-in",
-        "label": "--expires-in",
-        "type": "text",
-        "hint": "Token lifetime (e.g. 90d, 30d). Default: 90d.",
-        "flag": "--expires-in",
-        "defaultValue": "90d"
-      },
-      {
-        "key": "key-path",
-        "label": "--key-path",
-        "type": "text",
-        "hint": "Path to the ed25519 private key PEM, or its .pub sibling (the private key next to it is used). Defaults to NOVAFABRIC_OFFLINE_KEY_PATH env var, or $NOVAFABRIC_HOME/keys/offline-key.pem.",
-        "flag": "--key-path"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-server-list-scim-events",
-    "name": "nova server list-scim-events",
-    "journey": "infra",
-    "description": "List the append-only SCIM provisioning audit trail (ADR-0139 D5).",
-    "fields": [
-      {
-        "key": "subject",
-        "label": "--subject",
-        "type": "text",
-        "hint": "Filter the trail to one subject (userName).",
-        "flag": "--subject"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the events as a JSON array for tooling.",
-        "flag": "--json"
-      },
-      {
-        "key": "db-path",
-        "label": "--db-path",
-        "type": "text",
-        "hint": "SQLite DB path. Defaults to registry default.",
-        "flag": "--db-path"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-server-revoke-role",
-    "name": "nova server revoke-role",
-    "journey": "infra",
-    "description": "Revoke a user's role on the NovaFabric server.",
-    "fields": [
-      {
-        "key": "user",
-        "label": "user",
-        "type": "text",
-        "hint": "Positional argument <user>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "role",
-        "label": "role",
-        "type": "text",
-        "hint": "Positional argument <role>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "db-path",
-        "label": "--db-path",
-        "type": "text",
-        "hint": "SQLite DB path. Defaults to registry default.",
-        "flag": "--db-path"
-      },
-      {
-        "key": "config",
-        "label": "--config",
-        "type": "text",
-        "hint": "Server YAML config (as for `nova server start`; default ~/.config/novafabric/server.yaml). Its `oidc:` block decides whether revoking the last admin row is a lockout.",
-        "flag": "--config"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-server-revoke-token",
-    "name": "nova server revoke-token",
-    "journey": "infra",
-    "description": "Revoke an offline token by its token ID.",
-    "fields": [
-      {
-        "key": "token-id",
-        "label": "token-id",
-        "type": "text",
-        "hint": "Positional argument <token_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "key-path",
-        "label": "--key-path",
-        "type": "text",
-        "hint": "Either file of the ed25519 keypair (local mode only).",
-        "flag": "--key-path"
-      },
-      {
-        "key": "server",
-        "label": "--server",
-        "type": "text",
-        "hint": "Server URL. Records the revocation in that server's registry (POST /v0/admin/offline-tokens/{jti}/revoke) instead of the local token store. Needs an admin bearer token.",
-        "flag": "--server"
-      },
-      {
-        "key": "token",
-        "label": "--token",
-        "type": "text",
-        "hint": "Admin bearer token for --server (default: NOVA_ADMIN_TOKEN, then the stored `nova login` credentials).",
-        "flag": "--token"
-      },
-      {
-        "key": "reason",
-        "label": "--reason",
-        "type": "text",
-        "hint": "Reason recorded with the revocation (--server only).",
-        "flag": "--reason"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-server-saml-metadata",
-    "name": "nova server saml-metadata",
-    "journey": "infra",
-    "description": "Emit this SP's SAML metadata XML for IdP registration (ADR-0138).",
-    "fields": [
-      {
-        "key": "config",
-        "label": "--config",
-        "type": "text",
-        "hint": "Path to server YAML config file. Defaults to ~/.config/novafabric/server.yaml.",
-        "flag": "--config"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-server-scim-map-group",
-    "name": "nova server scim-map-group",
-    "journey": "infra",
-    "description": "Declare, --remove, or --list IdP-group → RBAC-role mappings in the server config.",
-    "fields": [
-      {
-        "key": "group",
-        "label": "group",
-        "type": "text",
-        "hint": "Positional argument <group>.",
-        "positional": true
-      },
-      {
-        "key": "role",
-        "label": "role",
-        "type": "text",
-        "hint": "Positional argument <role>.",
-        "positional": true
-      },
-      {
-        "key": "remove",
-        "label": "--remove",
-        "type": "toggle",
-        "hint": "Remove the mapping for <group> instead of setting it.",
-        "flag": "--remove"
-      },
-      {
-        "key": "list",
-        "label": "--list",
-        "type": "toggle",
-        "hint": "Print the effective group→role map (config + env overrides) and exit.",
-        "flag": "--list"
-      },
-      {
-        "key": "config",
-        "label": "--config",
-        "type": "text",
-        "hint": "Server YAML config path. Defaults to ~/.config/novafabric/server.yaml.",
-        "flag": "--config"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-server-start",
-    "name": "nova server start",
-    "journey": "infra",
-    "description": "Start the multi-user REST API server.",
-    "fields": [
-      {
-        "key": "config",
-        "label": "--config",
-        "type": "text",
-        "hint": "Path to server YAML config file. A path given here must be a readable YAML mapping, or the command exits 2. Without it, ~/.config/novafabric/server.yaml is read when present, else built-in defaults plus NOVAFABRIC_SERVER_* env.",
-        "flag": "--config"
-      },
-      {
-        "key": "backend",
-        "label": "--backend",
-        "type": "text",
-        "hint": "Storage backend: 'sqlite' (default) or 'postgres'.",
-        "flag": "--backend"
-      },
-      {
-        "key": "host",
-        "label": "--host",
-        "type": "text",
-        "hint": "Bind host (default from config or 127.0.0.1).",
-        "flag": "--host"
-      },
-      {
-        "key": "port",
-        "label": "--port",
-        "type": "number",
-        "hint": "Bind port (default from config or 7433).",
-        "flag": "--port"
-      },
-      {
-        "key": "insecure-no-auth",
-        "label": "--insecure-no-auth",
-        "type": "toggle",
-        "hint": "INSECURE: disable local-token auth and treat every request as anonymous admin (pre-ADR-0184 behaviour). Env: NOVAFABRIC_SERVER_INSECURE_NO_AUTH.",
-        "flag": "--insecure-no-auth"
-      },
-      {
-        "key": "i-know-this-is-public",
-        "label": "--i-know-this-is-public",
-        "type": "toggle",
-        "hint": "Second confirmation required to combine --insecure-no-auth with a non-loopback --host (ADR-0184).",
-        "flag": "--i-know-this-is-public"
-      },
-      {
-        "key": "i-accept-shared-capsule-store",
-        "label": "--i-accept-shared-capsule-store",
-        "type": "toggle",
-        "hint": "Acknowledge that the capsule store is NOT tenant-partitioned and run more than one organization anyway (ADR-0178). Env: NOVAFABRIC_SERVER_I_ACCEPT_SHARED_CAPSULE_STORE.",
-        "flag": "--i-accept-shared-capsule-store"
-      },
-      {
-        "key": "workers",
-        "label": "--workers",
-        "type": "number",
-        "hint": "Number of uvicorn worker processes for horizontal scaling (default 1). >1 requires the postgres backend (multiple processes cannot safely share a SQLite file) and launches the app via an import-string factory so workers reconstruct config from the config file + NOVAFABRIC_SERVER_* env.",
-        "flag": "--workers",
-        "defaultValue": "1"
-      },
-      {
-        "key": "log-format",
-        "label": "--log-format",
-        "type": "text",
-        "hint": "Server log format: 'text' (default) or 'json' for structured, machine-parseable logs carrying the request id. Env: NOVAFABRIC_SERVER_LOG_FORMAT.",
-        "flag": "--log-format",
-        "defaultValue": "text"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-server-usage-export",
-    "name": "nova server usage export",
-    "journey": "infra",
-    "description": "Export per-workspace usage for chargeback as CSV or NDJSON (ADR-0208).",
-    "fields": [
-      {
-        "key": "from",
-        "label": "--from",
-        "type": "text",
-        "hint": "First period YYYY-MM (default: current UTC period).",
-        "flag": "--from"
-      },
-      {
-        "key": "to",
-        "label": "--to",
-        "type": "text",
-        "hint": "Last period YYYY-MM, inclusive (default: --from).",
-        "flag": "--to"
-      },
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "text",
-        "hint": "Output format: csv (RFC 4180) or ndjson.",
-        "flag": "--format",
-        "defaultValue": "csv"
-      },
-      {
-        "key": "workspace",
-        "label": "--workspace",
-        "type": "text",
-        "hint": "Only this workspace slug.",
-        "flag": "--workspace"
-      },
-      {
-        "key": "org",
-        "label": "--org",
-        "type": "text",
-        "hint": "Only this org slug.",
-        "flag": "--org"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Write to this file instead of stdout.",
-        "flag": "--output"
-      },
-      {
-        "key": "config",
-        "label": "--config",
-        "type": "text",
-        "hint": "Server YAML config path. Defaults to ~/.config/novafabric/server.yaml.",
-        "flag": "--config"
-      },
-      {
-        "key": "db-path",
-        "label": "--db-path",
-        "type": "text",
-        "hint": "SQLite DB path. Defaults to the server config's db_path, else the registry default.",
-        "flag": "--db-path"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-server-usage-reconcile",
-    "name": "nova server usage reconcile",
-    "journey": "infra",
-    "description": "Compare metered usage with the capsule store and report drift (ADR-0208).",
-    "fields": [
-      {
-        "key": "apply",
-        "label": "--apply",
-        "type": "toggle",
-        "hint": "Append a signed reconciliation adjustment row for the default workspace. Without it the command only reports.",
-        "flag": "--apply"
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Capsule store to measure. Defaults to the server's.",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "actor",
-        "label": "--actor",
-        "type": "text",
-        "hint": "Actor recorded on the ledger row and audit entry.",
-        "flag": "--actor",
-        "defaultValue": "cli"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the result as JSON for tooling.",
-        "flag": "--json"
-      },
-      {
-        "key": "config",
-        "label": "--config",
-        "type": "text",
-        "hint": "Server YAML config path. Defaults to ~/.config/novafabric/server.yaml.",
-        "flag": "--config"
-      },
-      {
-        "key": "db-path",
-        "label": "--db-path",
-        "type": "text",
-        "hint": "SQLite DB path. Defaults to the server config's db_path, else the registry default.",
-        "flag": "--db-path"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-session-add",
-    "name": "nova session add",
-    "journey": "debug",
-    "description": "Append a capsule as the next ordered member (auto-assigns sequence).",
-    "fields": [
-      {
-        "key": "session-id",
-        "label": "session-id",
-        "type": "text",
-        "hint": "Positional argument <session_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "capsule",
-        "label": "capsule",
-        "type": "text",
-        "hint": "Positional argument <capsule>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "role",
-        "label": "--role",
-        "type": "text",
-        "hint": "Optional free-form member role label (e.g. user-turn, retrieval-step).",
-        "flag": "--role"
-      },
-      {
-        "key": "reopen",
-        "label": "--reopen",
-        "type": "toggle",
-        "hint": "Allow adding to a finalized session.",
-        "flag": "--reopen"
-      },
-      {
-        "key": "session-dir",
-        "label": "--session-dir",
-        "type": "text",
-        "hint": "Root directory holding session manifests. Defaults to $NOVAFABRIC_SESSION_DIR, then $NOVAFABRIC_HOME/sessions.",
-        "flag": "--session-dir"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-session-export",
-    "name": "nova session export",
-    "journey": "debug",
-    "description": "Write a session plus all its member capsules as one verifiable ZIP.",
-    "fields": [
-      {
-        "key": "session-id",
-        "label": "session-id",
-        "type": "text",
-        "hint": "Positional argument <session_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Path of the bundle ZIP to write.",
-        "flag": "--output",
-        "required": true
-      },
-      {
-        "key": "session-dir",
-        "label": "--session-dir",
-        "type": "text",
-        "hint": "Root directory holding session manifests. Defaults to $NOVAFABRIC_SESSION_DIR, then $NOVAFABRIC_HOME/sessions.",
-        "flag": "--session-dir"
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Extra base directory searched as <capsule-dir>/<run_id> for members whose recorded path no longer resolves. Defaults to the default capsule directory.",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the export report as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-session-import",
-    "name": "nova session import",
-    "journey": "debug",
-    "description": "Verify a session bundle, then add it to the local sessions root.",
-    "fields": [
-      {
-        "key": "bundle",
-        "label": "bundle",
-        "type": "text",
-        "hint": "Positional argument <bundle>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "session-dir",
-        "label": "--session-dir",
-        "type": "text",
-        "hint": "Root directory holding session manifests. Defaults to $NOVAFABRIC_SESSION_DIR, then $NOVAFABRIC_HOME/sessions.",
-        "flag": "--session-dir"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-session-list",
-    "name": "nova session list",
-    "journey": "debug",
-    "description": "List known sessions (kind, member count, created time), newest first.",
-    "fields": [
-      {
-        "key": "session-dir",
-        "label": "--session-dir",
-        "type": "text",
-        "hint": "Root directory holding session manifests. Defaults to $NOVAFABRIC_SESSION_DIR, then $NOVAFABRIC_HOME/sessions.",
-        "flag": "--session-dir"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit machine-readable JSON instead of a table.",
-        "flag": "--json"
-      },
-      {
-        "key": "rebuild-index",
-        "label": "--rebuild-index",
-        "type": "toggle",
-        "hint": "Rebuild the session index from the manifests before listing (same as `nova session reindex`).",
-        "flag": "--rebuild-index"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-session-new",
-    "name": "nova session new",
-    "journey": "debug",
-    "description": "Create an empty session manifest and print the new session_id.",
-    "fields": [
-      {
-        "key": "kind",
-        "label": "--kind",
-        "type": "select",
-        "hint": "Session kind: conversation | workflow | custom.",
-        "flag": "--kind",
-        "defaultValue": "conversation",
-        "options": [
-          "",
-          "conversation",
-          "workflow",
-          "custom"
-        ]
-      },
-      {
-        "key": "user",
-        "label": "--user",
-        "type": "text",
-        "hint": "Opaque, redaction-safe reference to the user/actor the session belongs to (use a stable hash or handle, never a raw identifier).",
-        "flag": "--user"
-      },
-      {
-        "key": "session-dir",
-        "label": "--session-dir",
-        "type": "text",
-        "hint": "Root directory holding session manifests. Defaults to $NOVAFABRIC_SESSION_DIR, then $NOVAFABRIC_HOME/sessions.",
-        "flag": "--session-dir"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-session-reindex",
-    "name": "nova session reindex",
-    "journey": "debug",
-    "description": "(Re)build the local SQLite session index from the session manifests.",
-    "fields": [
-      {
-        "key": "session-dir",
-        "label": "--session-dir",
-        "type": "text",
-        "hint": "Root directory holding session manifests. Defaults to $NOVAFABRIC_SESSION_DIR, then $NOVAFABRIC_HOME/sessions.",
-        "flag": "--session-dir"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the rebuild report as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-session-replay",
-    "name": "nova session replay",
-    "journey": "debug",
-    "description": "Replay every turn of a session, in sequence order (experimental).",
-    "fields": [
-      {
-        "key": "session-id",
-        "label": "session-id",
-        "type": "text",
-        "hint": "Positional argument <session_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "mode",
-        "label": "--mode",
-        "type": "select",
-        "hint": "Per-turn replay mode (the four single-capsule modes of ADR-0005), applied to every member. Default: mocked.",
-        "flag": "--mode",
-        "defaultValue": "mocked",
-        "options": [
-          "",
-          "forensic",
-          "mocked",
-          "semantic",
-          "exact"
-        ]
-      },
-      {
-        "key": "on-divergence",
-        "label": "--on-divergence",
-        "type": "select",
-        "hint": "stop (default): halt at the first diverged turn; continue: record the drift and keep replaying later turns.",
-        "flag": "--on-divergence",
-        "defaultValue": "stop",
-        "options": [
-          "",
-          "stop",
-          "continue"
-        ]
-      },
-      {
-        "key": "continue-past-refusal",
-        "label": "--continue-past-refusal",
-        "type": "toggle",
-        "hint": "Keep replaying past a hard refusal (missing/tampered member, exact-mode precondition failure). Off by default; the override is logged into the result.",
-        "flag": "--continue-past-refusal"
-      },
-      {
-        "key": "session-dir",
-        "label": "--session-dir",
-        "type": "text",
-        "hint": "Root directory holding session manifests. Defaults to $NOVAFABRIC_SESSION_DIR, then $NOVAFABRIC_HOME/sessions.",
-        "flag": "--session-dir"
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Extra base directory searched as <capsule-dir>/<run_id> for members whose recorded path no longer resolves. Defaults to the default capsule directory.",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "output-dir",
-        "label": "--output-dir",
-        "type": "text",
-        "hint": "Base directory for replay output (per-turn replay capsules plus the session replay result). Defaults to $NOVAFABRIC_HOME/replays.",
-        "flag": "--output-dir"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the SessionReplayResult JSON on stdout.",
-        "flag": "--json"
-      },
-      {
-        "key": "from",
-        "label": "--from",
-        "type": "number",
-        "hint": "First turn (sequence, inclusive) of a contiguous sub-range.",
-        "flag": "--from"
-      },
-      {
-        "key": "to",
-        "label": "--to",
-        "type": "number",
-        "hint": "Last turn (sequence, inclusive) of a contiguous sub-range.",
-        "flag": "--to"
-      },
-      {
-        "key": "turn-mode",
-        "label": "--turn-mode",
-        "type": "text",
-        "hint": "Pin one turn's mode as SEQ=MODE (repeatable), e.g. --turn-mode 2=forensic. Other turns use --mode. (repeatable — add more in your terminal)",
-        "flag": "--turn-mode"
-      },
-      {
-        "key": "dry-run",
-        "label": "--dry-run",
-        "type": "toggle",
-        "hint": "Print the plan (turn order, per-turn effective mode, member integrity, mutating-tool exposure) without executing or writing anything.",
-        "flag": "--dry-run"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-session-show",
-    "name": "nova session show",
-    "journey": "debug",
-    "description": "Show the ordered turns of a session, with aggregate stats.",
-    "fields": [
-      {
-        "key": "session-id",
-        "label": "session-id",
-        "type": "text",
-        "hint": "Positional argument <session_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "session-dir",
-        "label": "--session-dir",
-        "type": "text",
-        "hint": "Root directory holding session manifests. Defaults to $NOVAFABRIC_SESSION_DIR, then $NOVAFABRIC_HOME/sessions.",
-        "flag": "--session-dir"
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Extra base directory searched as <capsule-dir>/<run_id> for members whose recorded path no longer resolves. Defaults to the default capsule directory.",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit machine-readable JSON instead of a table.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-session-verify-bundle",
-    "name": "nova session verify-bundle",
-    "journey": "debug",
-    "description": "Verify a session bundle offline: every digest, member, and path.",
-    "fields": [
-      {
-        "key": "bundle",
-        "label": "bundle",
-        "type": "text",
-        "hint": "Positional argument <bundle>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the verification report as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-settlement-chain",
-    "name": "nova settlement chain",
-    "journey": "infra",
-    "description": "Walk the A2A payment-provenance chain offline (NF-315).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory or run id whose facets.settlement to read (read-only).",
-        "flag": "--capsule"
-      },
-      {
-        "key": "facet",
-        "label": "--facet",
-        "type": "text",
-        "hint": "A standalone settlement-facet JSON document to read instead of a capsule.",
-        "flag": "--facet"
-      },
-      {
-        "key": "depth",
-        "label": "--depth",
-        "type": "number",
-        "hint": "Show at most N hops, newest first, following parent_hop back. Display only: the verdict always covers the whole chain.",
-        "flag": "--depth"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the walk as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-storage-inspect",
-    "name": "nova storage inspect",
-    "journey": "infra",
-    "description": "Show where a run's dual-object split is stored, under the layout in effect.",
-    "fields": [
-      {
-        "key": "run-id",
-        "label": "--run-id",
-        "type": "text",
-        "hint": "Run identifier to inspect",
-        "flag": "--run-id",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit machine-readable JSON instead of text",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-storage-validate",
-    "name": "nova storage validate",
-    "journey": "infra",
-    "description": "Validate that S3 Object Lock is correctly configured for WORM compliance.",
-    "fields": [
-      {
-        "key": "endpoint",
-        "label": "--endpoint",
-        "type": "text",
-        "hint": "S3 endpoint URL",
-        "flag": "--endpoint"
-      },
-      {
-        "key": "bucket",
-        "label": "--bucket",
-        "type": "text",
-        "hint": "S3 bucket name",
-        "flag": "--bucket",
-        "defaultValue": "nova-capsules"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-subject-proof",
-    "name": "nova subject-proof",
-    "journey": "audit",
-    "description": "Report the redaction records indexed for a data subject (GDPR Art.17 evidence).",
-    "fields": [
-      {
-        "key": "subject-id",
-        "label": "subject-id",
-        "type": "text",
-        "hint": "Positional argument <subject_id>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "db",
-        "label": "--db",
-        "type": "text",
-        "hint": "Path to the redaction_subject_idx SQLite database.  Defaults to $NOVAFABRIC_HOME/compliance/redaction_subject_idx.db",
-        "flag": "--db"
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "Path to an ed25519 private key for signing the proof report.",
-        "flag": "--key"
-      },
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Path to write the redaction_proof_report.json.  Defaults to stdout.",
-        "flag": "--output"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-suggest-register",
-    "name": "nova suggest-register",
-    "journey": "govern",
-    "description": "Analyse captured capsules and suggest missing asset registrations.",
-    "fields": [
-      {
-        "key": "capsule-ref",
-        "label": "capsule-ref",
-        "type": "text",
-        "hint": "Positional argument <capsule_ref>.",
-        "positional": true
-      },
-      {
-        "key": "output-dir",
-        "label": "--output-dir",
-        "type": "text",
-        "hint": "Directory for draft YAML files",
-        "flag": "--output-dir"
-      },
-      {
-        "key": "draft-only",
-        "label": "--draft-only",
-        "type": "toggle",
-        "hint": "Write draft YAML files without registering",
-        "flag": "--draft-only"
-      },
-      {
-        "key": "auto",
-        "label": "--auto",
-        "type": "toggle",
-        "hint": "Register all suggestions above --min-confidence without prompting",
-        "flag": "--auto"
-      },
-      {
-        "key": "min-confidence",
-        "label": "--min-confidence",
-        "type": "number",
-        "hint": "Minimum confidence score (0.0–1.0) for --auto mode",
-        "flag": "--min-confidence",
-        "defaultValue": "0.8"
-      },
-      {
-        "key": "skip-types",
-        "label": "--skip-types",
-        "type": "text",
-        "hint": "Comma-separated asset types to skip (e.g. prompt,agent)",
-        "flag": "--skip-types"
-      },
-      {
-        "key": "runs-dir",
-        "label": "--runs-dir",
-        "type": "text",
-        "hint": "Base directory containing capsules (default: $NOVAFABRIC_HOME/capsules).",
-        "flag": "--runs-dir"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-support-bundle",
-    "name": "nova support-bundle",
-    "journey": "infra",
-    "description": "Write a redacted diagnostics tarball for support (experimental, ADR-0187).",
-    "fields": [
-      {
-        "key": "output",
-        "label": "--output",
-        "type": "text",
-        "hint": "Output tarball path (default: ./nova-support-bundle-<timestamp>.tar.gz).",
-        "flag": "--output"
-      },
-      {
-        "key": "log-window-hours",
-        "label": "--log-window-hours",
-        "type": "number",
-        "hint": "Collect only *.log files modified within this many hours (from NOVAFABRIC_LOG_DIR or $NOVAFABRIC_HOME/logs); recorded in the manifest.",
-        "flag": "--log-window-hours",
-        "defaultValue": "24"
-      },
-      {
-        "key": "dry-run",
-        "label": "--dry-run",
-        "type": "toggle",
-        "hint": "List the files a bundle would hold, then stop. Writes no archive.",
-        "flag": "--dry-run"
-      },
-      {
-        "key": "confirm",
-        "label": "--confirm",
-        "type": "toggle",
-        "hint": "List the files, then ask before writing the archive (default answer: no).",
-        "flag": "--confirm"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-toolschema-conformance",
-    "name": "nova toolschema conformance",
-    "journey": "infra",
-    "description": "Seal a capsule's recorded ADR-0128 conformance verdicts, or compare their digest.",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Path to one sealed Run Capsule directory.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "predicate",
-        "label": "--predicate",
-        "type": "toggle",
-        "hint": "Emit the in-toto predicate fragment instead.",
-        "flag": "--predicate"
-      },
-      {
-        "key": "verify",
-        "label": "--verify",
-        "type": "text",
-        "hint": "Compare the digest of the recorded verdicts with DIGEST. No signature or attestation is checked.",
-        "flag": "--verify"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-toolschema-deprecations",
-    "name": "nova toolschema deprecations",
-    "journey": "infra",
-    "description": "Flag every sealed run still pinned to a retired tool version.",
-    "fields": [
-      {
-        "key": "capsules",
-        "label": "--capsules",
-        "type": "text",
-        "hint": "Directory of sealed Run Capsules to scan.",
-        "flag": "--capsules",
-        "required": true
-      },
-      {
-        "key": "tool",
-        "label": "--tool",
-        "type": "text",
-        "hint": "The tool whose version is retired.",
-        "flag": "--tool",
-        "required": true
-      },
-      {
-        "key": "deprecated-at",
-        "label": "--deprecated-at",
-        "type": "text",
-        "hint": "ISO-8601 date the version was retired.",
-        "flag": "--deprecated-at",
-        "required": true
-      },
-      {
-        "key": "successor",
-        "label": "--successor",
-        "type": "text",
-        "hint": "Replacement tool, when one was declared.",
-        "flag": "--successor"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the tool_deprecation record as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-toolschema-impact",
-    "name": "nova toolschema impact",
-    "journey": "infra",
-    "description": "Report which historical runs break under a new tool schema (reuses the ADR-0128 validator).",
-    "fields": [
-      {
-        "key": "document",
-        "label": "document",
-        "type": "text",
-        "hint": "Positional argument <document>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "new-schema",
-        "label": "--new-schema",
-        "type": "text",
-        "hint": "Path to the new JSON Schema to test past runs against.",
-        "flag": "--new-schema",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the schema_impact report as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-toolschema-track",
-    "name": "nova toolschema track",
-    "journey": "infra",
-    "description": "Classify a tool-schema change: additive, breaking, deprecation, or unknown.",
-    "fields": [
-      {
-        "key": "tool",
-        "label": "--tool",
-        "type": "text",
-        "hint": "Stable tool identity, e.g. mcp://acme/search.",
-        "flag": "--tool",
-        "required": true
-      },
-      {
-        "key": "from-schema",
-        "label": "--from-schema",
-        "type": "text",
-        "hint": "The previous JSON Schema.",
-        "flag": "--from-schema",
-        "required": true
-      },
-      {
-        "key": "to-schema",
-        "label": "--to-schema",
-        "type": "text",
-        "hint": "The new JSON Schema.",
-        "flag": "--to-schema",
-        "required": true
-      },
-      {
-        "key": "max-diff",
-        "label": "--max-diff",
-        "type": "number",
-        "hint": "Bound on the recorded diff; the class ignores it.",
-        "flag": "--max-diff",
-        "defaultValue": "100"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the tool_schema_change record as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-trend",
-    "name": "nova trend",
-    "journey": "debug",
-    "description": "Bucket one metric over local capsules into a trend report (experimental).",
-    "fields": [
-      {
-        "key": "metric",
-        "label": "--metric",
-        "type": "text",
-        "hint": "Metric to bucket: cost, latency, or score:<name> (e.g. score:gaia).",
-        "flag": "--metric",
-        "required": true
-      },
-      {
-        "key": "group-by",
-        "label": "--group-by",
-        "type": "text",
-        "hint": "Bucket key: day or week (UTC calendar buckets) or asset (categorical).",
-        "flag": "--group-by",
-        "defaultValue": "day"
-      },
-      {
-        "key": "since",
-        "label": "--since",
-        "type": "text",
-        "hint": "Start of the input window (inclusive): 30d, 24h, P30D, or an RFC 3339 timestamp.",
-        "flag": "--since",
-        "defaultValue": "30d"
-      },
-      {
-        "key": "until",
-        "label": "--until",
-        "type": "text",
-        "hint": "End of the input window (exclusive), RFC 3339; default now.",
-        "flag": "--until"
-      },
-      {
-        "key": "stat",
-        "label": "--stat",
-        "type": "text",
-        "hint": "Latency point statistic per bucket: p50, p95, p99, or mean (latency only; default p95).",
-        "flag": "--stat"
-      },
-      {
-        "key": "view",
-        "label": "--view",
-        "type": "text",
-        "hint": "Saved view (ADR-0130) whose where-clause selects the capsules.",
-        "flag": "--view"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "text",
-        "hint": "Write the TrendReport JSON to this file (default: stdout).",
-        "flag": "--json"
-      },
-      {
-        "key": "html",
-        "label": "--html",
-        "type": "text",
-        "hint": "Also write one self-contained static HTML file (inline SVG, no JS, zero external requests).",
-        "flag": "--html"
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Capsule storage directory (default: $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules).",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "views-dir",
-        "label": "--views-dir",
-        "type": "text",
-        "hint": "Saved-views directory for --view (default: $NOVAFABRIC_VIEWS_DIR, else ./.novafabric/views).",
-        "flag": "--views-dir"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-trust-path-show",
-    "name": "nova trust-path show",
-    "journey": "infra",
-    "description": "Print the recorded trust path, UNVERIFIED (no signature is checked).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory, or a bare run id resolved under the capsule dir.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit machine-readable JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-trust-path-verify",
-    "name": "nova trust-path verify",
-    "journey": "infra",
-    "description": "Walk the recorded trust path offline against anchors you pin (NF-363).",
-    "fields": [
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory, or a bare run id resolved under the capsule dir.",
-        "flag": "--capsule",
-        "required": true
-      },
-      {
-        "key": "anchor",
-        "label": "--anchor",
-        "type": "text",
-        "hint": "A trust anchor YOU pin, as ORG=PUBKEY.pem (Ed25519 or ECDSA P-256 public key). Repeatable; required. The capsule's own anchors are never used. (repeatable — add more in your terminal)",
-        "flag": "--anchor",
-        "required": true
-      },
-      {
-        "key": "max-depth",
-        "label": "--max-depth",
-        "type": "number",
-        "hint": "Your delegation-depth policy (total hops). Exceeding it is flagged, not fatal.",
-        "flag": "--max-depth"
-      },
-      {
-        "key": "revoked",
-        "label": "--revoked",
-        "type": "text",
-        "hint": "A revoked subject (org id or sha256 key digest). Repeatable; a path that transits one fails (path_touches_revoked). (repeatable — add more in your terminal)",
-        "flag": "--revoked"
-      },
-      {
-        "key": "strict-depth",
-        "label": "--strict-depth",
-        "type": "toggle",
-        "hint": "Fail (exit 1) when the path overruns a hop's SIGNED max_path_length (OpenID Federation semantics). Default: flagged, not fatal (spec 3.7). Does not make --max-depth fatal.",
-        "flag": "--strict-depth"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit machine-readable JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-trust-radar",
-    "name": "nova trust-radar",
-    "journey": "infra",
-    "description": "Render a Trust Attestation Radar from a capsule's verification output.",
-    "fields": [
-      {
-        "key": "verification",
-        "label": "verification",
-        "type": "text",
-        "hint": "Positional argument <verification>.",
-        "positional": true
-      },
-      {
-        "key": "capsule",
-        "label": "--capsule",
-        "type": "text",
-        "hint": "Capsule directory to derive the guarantees from, instead of supplying them by hand. Guarantees the capsule cannot evidence render as n/a rather than as failures.",
-        "flag": "--capsule"
-      },
-      {
-        "key": "capsule-id",
-        "label": "--capsule-id",
-        "type": "text",
-        "hint": "Label the radar with this capsule id. NOTE: a label only — it selects nothing. Use --capsule to read from a capsule.",
-        "flag": "--capsule-id"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the radar model as JSON.",
-        "flag": "--json"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-unregister",
-    "name": "nova unregister",
-    "journey": "govern",
-    "description": "Remove an asset version from the registry.",
-    "fields": [
-      {
-        "key": "asset-ref",
-        "label": "asset-ref",
-        "type": "text",
-        "hint": "Positional argument <asset_ref>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "actor",
-        "label": "--actor",
-        "type": "text",
-        "hint": "Identity recorded in the audit trail (defaults to OS username).",
-        "flag": "--actor"
-      },
-      {
-        "key": "force",
-        "label": "--force",
-        "type": "toggle",
-        "hint": "Override status guard; allows deletion of staging/production assets.",
-        "flag": "--force"
-      },
-      {
-        "key": "yes",
-        "label": "--yes",
-        "type": "toggle",
-        "hint": "Skip interactive confirmation (for CI/scripts).",
-        "flag": "--yes"
-      },
-      {
-        "key": "db",
-        "label": "--db",
-        "type": "text",
-        "hint": "Override the registry DB path (default: NOVAFABRIC_DB_PATH, else $NOVAFABRIC_HOME/registry.db)",
-        "flag": "--db"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-validate",
-    "name": "nova validate",
-    "journey": "debug",
-    "description": "Validate a run capsule, a replay directory or an asset YAML spec file.",
-    "fields": [
-      {
-        "key": "spec-file",
-        "label": "spec-file",
-        "type": "text",
-        "hint": "Positional argument <spec_file>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "schemas",
-        "label": "--schemas",
-        "type": "toggle",
-        "hint": "Also validate each tool call's arguments/result against its declared *_schema_ref JSON Schemas and report conformance (ADR-0128; capsule directories only; report-only by default).",
-        "flag": "--schemas"
-      },
-      {
-        "key": "fail-on-schema-violation",
-        "label": "--fail-on-schema-violation",
-        "type": "toggle",
-        "hint": "With --schemas: exit non-zero if any checked payload violates its schema, or any tool-calls.jsonl line cannot be parsed (CI gate).",
-        "flag": "--fail-on-schema-violation"
-      },
-      {
-        "key": "write",
-        "label": "--write",
-        "type": "toggle",
-        "hint": "With --schemas: persist the computed schema_validation verdicts back into tool-calls.jsonl (backfill capsules captured before ADR-0128).",
-        "flag": "--write"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-verify",
-    "name": "nova verify",
-    "journey": "debug",
-    "description": "Verify a capsule's cryptographic seal, timestamp, and Merkle log inclusion.",
-    "fields": [
-      {
-        "key": "capsule-dir",
-        "label": "capsule-dir",
-        "type": "text",
-        "hint": "Positional argument <capsule_dir>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "seal-config",
-        "label": "--seal-config",
-        "type": "text",
-        "hint": "Path to novaseal.yaml config (default: $NOVAFABRIC_HOME/novaseal.yaml, i.e. ~/.novafabric/novaseal.yaml only when NOVAFABRIC_HOME is unset)",
-        "flag": "--seal-config"
-      },
-      {
-        "key": "check-redaction",
-        "label": "--check-redaction",
-        "type": "text",
-        "hint": "Path to a redaction_proof_report.seal.json file. Verifies the NovaSeal DSSE envelope of a nova subject-proof report instead of a capsule: the positional argument is then the report JSON the seal must cover. --ca-bundle validates the signer chain.",
-        "flag": "--check-redaction"
-      },
-      {
-        "key": "backend",
-        "label": "--backend",
-        "type": "text",
-        "hint": "Verification backend: 'local' (ECDSA P-256 DSSE, default) or 'sigstore' (Sigstore bundle verification). Requires pip install \"novafabric[sigstore]\" for the sigstore backend.",
-        "flag": "--backend",
-        "defaultValue": "local"
-      },
-      {
-        "key": "capsule-id",
-        "label": "--capsule-id",
-        "type": "text",
-        "hint": "Capsule ID for Sigstore bundle lookup (required when --backend sigstore is used without a .seal/ dir).",
-        "flag": "--capsule-id",
-        "defaultValue": ""
-      },
-      {
-        "key": "home",
-        "label": "--home",
-        "type": "text",
-        "hint": "NovaFabric home dir for Sigstore bundle lookup (default: ~/.novafabric).",
-        "flag": "--home",
-        "defaultValue": ""
-      },
-      {
-        "key": "public-key",
-        "label": "--public-key",
-        "type": "text",
-        "hint": "PEM-encoded ed25519 public key of the export signer (required when verifying an export-manifest.json; for an Evidence Bundle ZIP, the key every attestation must be signed with).",
-        "flag": "--public-key"
-      },
-      {
-        "key": "pq-public-key",
-        "label": "--pq-public-key",
-        "type": "text",
-        "hint": "Experimental. PEM ML-DSA-65 public key: an Evidence Bundle ZIP must have a <bundle>.mldsa.json signed by it, or verification fails.",
-        "flag": "--pq-public-key"
-      },
-      {
-        "key": "dest",
-        "label": "--dest",
-        "type": "text",
-        "hint": "Override the destination to read exported member blobs from (export-manifest verification only; default: the manifest's recorded dest, falling back to the manifest's own directory).",
-        "flag": "--dest"
-      },
-      {
-        "key": "ca-bundle",
-        "label": "--ca-bundle",
-        "type": "text",
-        "hint": "Operator CA bundle (concatenated PEM) to validate the DSSE signer certificate chain against, offline (ADR-0055, experimental; local backend only). Overrides ca_bundle in novaseal.yaml. A chain that does not reach a bundle anchor fails verification.",
-        "flag": "--ca-bundle"
-      },
-      {
-        "key": "crl-dir",
-        "label": "--crl-dir",
-        "type": "text",
-        "hint": "Directory of operator-synced CRLs (DER or PEM) to revocation-check the validated signer chain against, offline — never fetched (ADR-0070 §3, experimental). Requires --ca-bundle (or ca_bundle in novaseal.yaml); overrides crl_dir in novaseal.yaml. A revoked certificate always fails; a missing/stale/invalid CRL is a visible warning unless --crl-strict.",
-        "flag": "--crl-dir"
-      },
-      {
-        "key": "crl-strict",
-        "label": "--crl-strict",
-        "type": "toggle",
-        "hint": "With --crl-dir: also fail when a chain certificate has no CRL, only a stale CRL, or only CRLs whose signature does not verify (ADR-0070 crl_strict). Also enabled by crl_strict: true in novaseal.yaml.",
-        "flag": "--crl-strict"
-      },
-      {
-        "key": "tsa-ca-bundle",
-        "label": "--tsa-ca-bundle",
-        "type": "text",
-        "hint": "Operator TSA CA bundle (concatenated PEM). When the capsule or Evidence Bundle carries an RFC 3161 token (manifest.dsse.tsr), also verify its CMS signature, the TSA certificate's critical id-kp-timeStamping EKU, the message imprint, and the chain to this bundle at the token's genTime, offline (ADR-0070 §1, experimental). With TSA anchors set, a missing or empty token FAILS (it is not covered by the DSSE signature). Overrides tsa_ca_certs in novaseal.yaml; --crl-dir/--crl-strict also apply to this chain (revocation as of genTime, CRL freshness judged now).",
-        "flag": "--tsa-ca-bundle"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Print one JSON object instead of the text report (capsule directories and Evidence Bundle ZIPs, local backend). Carries identity_trust and timestamp_ok (null when the capsule has no RFC 3161 token) — ADR-0301, timestamp_trust (anchored|unanchored|absent|invalid), sealer_log and unanchored_claims. Exit code is unchanged.",
-        "flag": "--json"
-      },
-      {
-        "key": "strict",
-        "label": "--strict",
-        "type": "toggle",
-        "hint": "Also exit 1 when a passing check rests on something no anchor you trust vouches for (capsule directories, local backend): a self-asserted signer (no --ca-bundle), a timestamp whose TSA is not anchored (no --tsa-ca-bundle / tsa_ca_certs), Merkle inclusion shown only by the proof the capsule carries or not checked, or sealer_log=unverifiable-other-version; and exit 1 when the capsule holds a file the seal does not cover. Listed as unanchored_claims. On an export-manifest.json: exit 1 when a member holds anything its seal does not cover, or carries capture_incomplete or capture_tampered.",
-        "flag": "--strict"
-      },
-      {
-        "key": "ledger-pubkey",
-        "label": "--ledger-pubkey",
-        "type": "text",
-        "hint": "With --strict: PEM ed25519 public key of the accountability-ledger signer. Lists .ledger/ as a verified post-seal attachment, not as uncovered, when its checkpoint names this capsule's seal, the signature verifies with this key and every file under .ledger/ is one the checkpoint names, unchanged.",
-        "flag": "--ledger-pubkey"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-verify-envelope",
-    "name": "nova verify-envelope",
-    "journey": "audit",
-    "description": "Verify a DSSE envelope's Ed25519 signature (exit non-zero on failure).",
-    "fields": [
-      {
-        "key": "envelope",
-        "label": "envelope",
-        "type": "text",
-        "hint": "Positional argument <envelope>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "key",
-        "label": "--key",
-        "type": "text",
-        "hint": "PEM-encoded Ed25519 public (or private) key.",
-        "flag": "--key",
-        "required": true
-      },
-      {
-        "key": "expected-key-id",
-        "label": "--expected-key-id",
-        "type": "text",
-        "hint": "Fail unless --key has this id (sha256:<64 hex>), obtained from the signer separately from the envelope and the key.",
-        "flag": "--expected-key-id"
-      },
-      {
-        "key": "bundle",
-        "label": "--bundle",
-        "type": "text",
-        "hint": "With an incident handover: a bundle file you received (repeatable). Fails unless these are exactly the files the signer named. (repeatable — add more in your terminal)",
-        "flag": "--bundle"
-      },
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "select",
-        "hint": "text, or report: an incident handover as plain text (what is stated, by whom, what was checked, what it does not prove).",
-        "flag": "--format",
-        "defaultValue": "text",
-        "options": [
-          "",
-          "text",
-          "report"
-        ]
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-view-list",
-    "name": "nova view list",
-    "journey": "debug",
-    "description": "List saved views in the project (empty when none is not an error).",
-    "fields": [
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the listing as JSON.",
-        "flag": "--json"
-      },
-      {
-        "key": "views-dir",
-        "label": "--views-dir",
-        "type": "text",
-        "hint": "Views directory (default: $NOVAFABRIC_VIEWS_DIR or ./.novafabric/views).",
-        "flag": "--views-dir"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-view-rm",
-    "name": "nova view rm",
-    "journey": "debug",
-    "description": "Delete a saved view's file.",
-    "fields": [
-      {
-        "key": "name",
-        "label": "name",
-        "type": "text",
-        "hint": "Positional argument <name>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "views-dir",
-        "label": "--views-dir",
-        "type": "text",
-        "hint": "Views directory (default: $NOVAFABRIC_VIEWS_DIR or ./.novafabric/views).",
-        "flag": "--views-dir"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-view-run",
-    "name": "nova view run",
-    "journey": "debug",
-    "description": "Execute a saved view's stored query — exactly `nova query` over it (I2).",
-    "fields": [
-      {
-        "key": "name",
-        "label": "name",
-        "type": "text",
-        "hint": "Positional argument <name>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "capsule-dir",
-        "label": "--capsule-dir",
-        "type": "text",
-        "hint": "Capsule storage directory (defaults to $NOVAFABRIC_CAPSULE_DIR).",
-        "flag": "--capsule-dir"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the canonical JSON result (overrides display prefs).",
-        "flag": "--json"
-      },
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "text",
-        "hint": "Render format: table, json, csv (overrides display prefs).",
-        "flag": "--format"
-      },
-      {
-        "key": "views-dir",
-        "label": "--views-dir",
-        "type": "text",
-        "hint": "Views directory (default: $NOVAFABRIC_VIEWS_DIR or ./.novafabric/views).",
-        "flag": "--views-dir"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-view-save",
-    "name": "nova view save",
-    "journey": "debug",
-    "description": "Persist a nova query under a name — validated fail-closed at save time.",
-    "fields": [
-      {
-        "key": "name",
-        "label": "name",
-        "type": "text",
-        "hint": "Positional argument <name>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "select",
-        "label": "--select",
-        "type": "text",
-        "hint": "Aggregates, comma-separated — same grammar as nova query.",
-        "flag": "--select"
-      },
-      {
-        "key": "where",
-        "label": "--where",
-        "type": "text",
-        "hint": "Filter predicates joined by AND (nova query grammar).",
-        "flag": "--where"
-      },
-      {
-        "key": "group-by",
-        "label": "--group-by",
-        "type": "text",
-        "hint": "Dimensions to group by, comma-separated.",
-        "flag": "--group-by"
-      },
-      {
-        "key": "since",
-        "label": "--since",
-        "type": "text",
-        "hint": "Start of the time window: 7d, 24h, P30D, or RFC 3339.",
-        "flag": "--since"
-      },
-      {
-        "key": "until",
-        "label": "--until",
-        "type": "text",
-        "hint": "End of the time window (exclusive), RFC 3339.",
-        "flag": "--until"
-      },
-      {
-        "key": "limit",
-        "label": "--limit",
-        "type": "number",
-        "hint": "Max result rows (default 100, ceiling 10000).",
-        "flag": "--limit"
-      },
-      {
-        "key": "order-by",
-        "label": "--order-by",
-        "type": "text",
-        "hint": "Sort rows: '<alias> [asc|desc]'.",
-        "flag": "--order-by"
-      },
-      {
-        "key": "query-file",
-        "label": "--query-file",
-        "type": "text",
-        "hint": "JSON/YAML query object to save; flags override fields.",
-        "flag": "--query-file"
-      },
-      {
-        "key": "view-id",
-        "label": "--view-id",
-        "type": "text",
-        "hint": "Explicit view id (slug); derived from NAME if omitted.",
-        "flag": "--view-id"
-      },
-      {
-        "key": "description",
-        "label": "--description",
-        "type": "text",
-        "hint": "Free-text note on the view's intent.",
-        "flag": "--description"
-      },
-      {
-        "key": "columns",
-        "label": "--columns",
-        "type": "text",
-        "hint": "Advisory display columns, comma-separated.",
-        "flag": "--columns"
-      },
-      {
-        "key": "sort",
-        "label": "--sort",
-        "type": "text",
-        "hint": "Advisory display sort: 'FIELD [asc|desc], ...'.",
-        "flag": "--sort"
-      },
-      {
-        "key": "format",
-        "label": "--format",
-        "type": "text",
-        "hint": "Advisory render format: table, json, or csv.",
-        "flag": "--format"
-      },
-      {
-        "key": "tags",
-        "label": "--tags",
-        "type": "text",
-        "hint": "Free-text labels, comma-separated.",
-        "flag": "--tags"
-      },
-      {
-        "key": "created-by",
-        "label": "--created-by",
-        "type": "text",
-        "hint": "Author identity to record; unset means null.",
-        "flag": "--created-by"
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Write a .json view file instead of YAML.",
-        "flag": "--json"
-      },
-      {
-        "key": "force",
-        "label": "--force",
-        "type": "toggle",
-        "hint": "Overwrite an existing view (preserves created_at).",
-        "flag": "--force"
-      },
-      {
-        "key": "views-dir",
-        "label": "--views-dir",
-        "type": "text",
-        "hint": "Views directory (default: $NOVAFABRIC_VIEWS_DIR or ./.novafabric/views).",
-        "flag": "--views-dir"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  },
-  {
-    "id": "nova-view-show",
-    "name": "nova view show",
-    "journey": "debug",
-    "description": "Print a stored view — query, prefs, metadata. Never executes it.",
-    "fields": [
-      {
-        "key": "name",
-        "label": "name",
-        "type": "text",
-        "hint": "Positional argument <name>.",
-        "positional": true,
-        "required": true
-      },
-      {
-        "key": "json",
-        "label": "--json",
-        "type": "toggle",
-        "hint": "Emit the view (plus hash and path) as JSON.",
-        "flag": "--json"
-      },
-      {
-        "key": "views-dir",
-        "label": "--views-dir",
-        "type": "text",
-        "hint": "Views directory (default: $NOVAFABRIC_VIEWS_DIR or ./.novafabric/views).",
-        "flag": "--views-dir"
-      }
-    ],
-    "docsPath": "/docs/cli-reference/",
-    "generated": true
-  }
+const COMPACT: readonly CompactCommand[] = [
+  ["a2a-card capture", "infra", "Record an A2A Agent Card as portable capsule evidence.", [
+    ["--card", "A2A Agent Card JSON document.", {"required": true}],
+    ["--well-known-url", "Where the card was served from."],
+    ["--a2a-version", "A2A protocol version.", {"defaultValue": "1.0"}],
+    ["--outputs", "Write the portable export into this dir."],
+    ["--out", "Write the facet JSON here."],
+  ]],
+  ["a2a-card verify", "infra", "Recompute the card fingerprint and report whether the card changed.", [
+    ["--facet", "A facet JSON, or a capsule carrying one.", {"required": true}],
+  ]],
+  ["a2a-objects map", "infra", "Map A2A objects onto capsule entities.", [
+    ["--objects", "JSON: {\"tasks\": [...], \"messages\": [...], \"artifacts\": [...]}", {"required": true}],
+    ["--out", "Write the facet JSON here."],
+  ]],
+  ["a2a-objects roundtrip", "infra", "Re-export the mapped objects and assert the round-trip digest.", [
+    ["--facet", "A facet JSON, or a capsule carrying one.", {"required": true}],
+  ]],
+  ["aibom generate", "audit", "Generate CycloneDX 1.7 AI-BOM(s) for one or all capsules.", [
+    ["capsule-dir", ""],
+    ["--all", "Generate aibom.json for every capsule under --capsules-dir that doesn't already have one (per-deployment automation).", {"type": "toggle"}],
+    ["--capsules-dir", "Directory of capsules for --all. Default: $NOVAFABRIC_CAPSULE_DIR or $NOVAFABRIC_HOME/capsules."],
+    ["--force", "Regenerate aibom.json even if one already exists.", {"type": "toggle"}],
+    ["--citations", "NF-056: bind each model/dataset component to its source capsule/evidence digest (+ ADR-0097 inclusion proof when present). Default off (byte-stable).", {"type": "toggle"}],
+    ["--tlp", "NF-056: TLP 2.0 distribution marker (TLP:CLEAR|GREEN|AMBER|AMBER+STRICT|RED). Default: none."],
+    ["--model-card", "NF-056: add a model-card externalReference to each model component. 'auto' derives a registry URI; or pass an explicit path/URI. Default: none."],
+    ["--include-datasets", "Emit type:data dataset components from lineage (default on).", {"type": "toggle", "defaultValue": "true"}],
+  ]],
+  ["aibom status", "audit", "Show how many capsules have a valid aibom.json.", [
+    ["--capsules-dir", "Directory containing capsules. Default: $NOVAFABRIC_CAPSULE_DIR or $NOVAFABRIC_HOME/capsules."],
+  ]],
+  ["aibom validate", "audit", "Validate a CycloneDX 1.7 ML-BOM (NF-056 structural + NovaFabric-binding check).", [
+    ["bom-file", "", {"required": true}],
+    ["--json", "Emit the validation result as JSON.", {"type": "toggle"}],
+  ]],
+  ["annotate confirm", "govern", "Checker step (maker-checker queues): confirm a submitted item.", [
+    ["item-id", "", {"required": true}],
+    ["--as", "Checker identity — must differ from the maker (SoD).", {"defaultValue": ""}],
+    ["--note", "Optional checker comment."],
+    ["--json", "Print the updated item as JSON.", {"type": "toggle"}],
+  ]],
+  ["annotate next", "govern", "Claim the next pending item (round-robin), or a named one with --item.", [
+    ["--queue", "Restrict to one queue (id or name)."],
+    ["--as", "Reviewer identity (becomes Score.evaluator_id; defaults to OS user).", {"defaultValue": ""}],
+    ["--item", "Claim this specific pending item (manual policy)."],
+    ["--json", "Print the claimed item as JSON.", {"type": "toggle"}],
+  ]],
+  ["annotate queue add", "govern", "Enqueue one subject (a capsule, or a span within it) for human review.", [
+    ["queue-ref", "", {"required": true}],
+    ["--capsule", "Capsule directory whose scores.jsonl receives the completed scores.", {"required": true}],
+    ["--subject", "Explicit sha256:<hex> subject digest (e.g. a span). Default: the capsule's content-addressed root digest."],
+    ["--kind", "Subject kind: span | capsule. Default: capsule when --subject is omitted, span otherwise."],
+    ["--json", "Print the item record as JSON.", {"type": "toggle"}],
+  ]],
+  ["annotate queue create", "govern", "Create an annotation queue. Every criterion must be a registered score config.", [
+    ["--name", "Queue name (unique per store).", {"required": true}],
+    ["--criteria", "Score-config name(s) reviewers grade against (repeatable or comma-separated; ADR-0117). (repeatable — add more in your terminal)", {"required": true}],
+    ["--policy", "round-robin (next pending) | manual (reviewer names the item).", {"type": "select", "defaultValue": "round-robin", "options": ["", "round-robin", "manual"]}],
+    ["--select", "Subject-selector key=value (repeatable): subject_kind, run_ids, tool_names, tags, sample. (repeatable — add more in your terminal)"],
+    ["--require-checker", "Maker-checker: a second distinct reviewer must confirm before an item completes.", {"type": "toggle"}],
+    ["--seal", "Mark completed scores for evidence-bundle sealing (planned, P5).", {"type": "toggle"}],
+    ["--description", "Free-text note."],
+    ["--json", "Print the queue record as JSON.", {"type": "toggle"}],
+  ]],
+  ["annotate queue list", "govern", "List annotation queues with per-state progress.", [
+    ["--json", "Emit JSON instead of a table.", {"type": "toggle"}],
+  ]],
+  ["annotate queue populate", "govern", "Enqueue every stored capsule matching the queue's subject selector.", [
+    ["queue-ref", "", {"required": true}],
+    ["--capsule-dir", "Capsule root to scan (default: $NOVAFABRIC_CAPSULE_DIR, then $NOVAFABRIC_HOME/capsules)."],
+    ["--dry-run", "Report what would be enqueued; write nothing.", {"type": "toggle"}],
+    ["--json", "Print the summary as JSON.", {"type": "toggle"}],
+  ]],
+  ["annotate queue show", "govern", "Show one queue: definition, progress, and its items.", [
+    ["queue-ref", "", {"required": true}],
+    ["--json", "Emit JSON instead of tables.", {"type": "toggle"}],
+  ]],
+  ["annotate skip", "govern", "Skip an item (terminal; writes no score).", [
+    ["item-id", "", {"required": true}],
+    ["--note", "Why the item was skipped."],
+  ]],
+  ["annotate submit", "govern", "Submit typed scores for an assigned item (validated against ADR-0117 configs).", [
+    ["item-id", "", {"required": true}],
+    ["--score", "criterion=value (repeatable). Every queue criterion must be graded or explicitly skipped with --skip-criterion. (repeatable — add more in your terminal)", {"required": true}],
+    ["--as", "Reviewer identity; must match the item's assignee."],
+    ["--skip-criterion", "Explicitly leave this criterion ungraded (repeatable). (repeatable — add more in your terminal)"],
+    ["--note", "Free-text rationale recorded on the item."],
+    ["--json", "Print the updated item as JSON.", {"type": "toggle"}],
+  ]],
+  ["api-proxy", "infra", "Transparent LLM API proxy for non-Python clients.", [
+    ["--capsule-dir", "Active capsule directory. Falls back to $NOVAFABRIC_CAPSULE_DIR."],
+    ["--listen", "Listener address as host:port (e.g. 127.0.0.1:8765).", {"defaultValue": "127.0.0.1:8765"}],
+    ["--upstream-url", "Upstream LLM API base URL (e.g. https://api.openai.com, https://api.anthropic.com)."],
+    ["--span-id", "Parent OTel span id (16 hex chars). Falls back to $NOVAFABRIC_SPAN_ID, then to '0'*16."],
+    ["--upstream-timeout", "Timeout in seconds for each upstream read (not the whole call). Connecting gives up after at most 5s per address.", {"type": "number", "defaultValue": "60.0"}],
+    ["--allowed-host", "Also answer requests addressed to this host name (no port). Loopback names and the --listen host are always answered. Repeatable. (repeatable — add more in your terminal)"],
+  ]],
+  ["approve", "govern", "Record a sign-off approval for an asset awaiting promotion.", [
+    ["asset-ref", "", {"required": true}],
+    ["--approver", "Approver identity (defaults to OS username)"],
+    ["--note", "Approval note, at most 4,000 characters", {"defaultValue": ""}],
+  ]],
+  ["asset diff", "govern", "Show a unified diff of the spec JSON for two registered asset versions.", [
+    ["ref-a", "", {"required": true}],
+    ["ref-b", "", {"required": true}],
+    ["--unified", "Lines of context in unified diff output", {"type": "number", "defaultValue": "3"}],
+    ["--output-format", "Output format: unified (default) or json; any other value prints unified.", {"defaultValue": "unified"}],
+  ]],
+  ["assure", "debug", "Run OWASP Top 10 for LLMs evidence checks against a capsule.", [
+    ["capsule-path", "", {"required": true}],
+    ["--format", "Output format.", {"type": "select", "defaultValue": "rich", "options": ["", "rich", "json"]}],
+    ["--require", "Check ids that must be PASS, e.g. LLM02,LLM03. Repeatable; ids add up. (repeatable — add more in your terminal)"],
+    ["--strict", "Also fail (exit 1) on an unsealed capsule, a signer no configured ca_bundle vouches for, a file the seal does not cover, or a suspected attack recorded as allowed.", {"type": "toggle"}],
+  ]],
+  ["assure-alarm check", "infra", "Evaluate the standing regression alarm over a window.", [
+    ["--window", "JSON: {\"metric\": \"...\", \"baseline\": [1,0,...], \"window\": [1,0,...]}", {"required": true}],
+    ["--drift-flags", "Outcomes are 1 = drifted rather than 1 = healthy; both are inverted.", {"type": "toggle"}],
+    ["--p0", "SPRT null pass-rate.", {"type": "number"}],
+    ["--p1", "SPRT alternative pass-rate.", {"type": "number"}],
+  ]],
+  ["assure-baseline pin", "infra", "Designate a sealed capsule as a golden baseline.", [
+    ["--capsule", "Directory of the sealed golden capsule.", {"required": true}],
+    ["--run", "Run id of the golden capsule.", {"required": true}],
+    ["--id", "Identifier for this baseline.", {"required": true}],
+    ["--criterion", "Which axis this is a baseline for: goal | trajectory | output-dist | cost.", {"required": true}],
+    ["--pinned-at", "RFC 3339 timestamp for the pin.", {"required": true}],
+    ["--out", "Write the pin as JSON to this path."],
+  ]],
+  ["assure-baseline verify", "infra", "Recompute a pinned capsule's sealed root and report whether it still matches.", [
+    ["--pin", "Baseline pin JSON, or a capsule holding one.", {"required": true}],
+    ["--capsule", "Directory of the capsule to re-hash.", {"required": true}],
+    ["--run", "Which pinned run *capsule* corresponds to.", {"required": true}],
+  ]],
+  ["assure-canary record", "infra", "Record one canary replay of a pinned baseline.", [
+    ["--run", "JSON: {\"baseline_id\",\"ran_at\",\"stack\":{...},\"equivalent\":bool,\"drift_score\":float,\"baseline_stack\":{...}}", {"required": true}],
+    ["--out", "Write the record JSON here."],
+  ]],
+  ["assure-case", "infra", "Inspect an assurance-case document: validity, currency, conformance, defeaters.", [
+    ["document", "", {"required": true}],
+    ["--as-of", "ISO-8601 instant to evaluate currency at (required if the document carries a currency ledger; never inferred from the system clock)."],
+    ["--json", "Emit a machine-readable JSON report.", {"type": "toggle"}],
+  ]],
+  ["assure-coverage", "infra", "Report structural coverage of an assurance case — counts and gaps, never a grade.", [
+    ["document", "", {"required": true}],
+    ["--as-of", "ISO-8601 instant to evaluate currency at (required if the document carries a currency ledger; never inferred from the system clock)."],
+    ["--json", "Emit the coverage report as JSON.", {"type": "toggle"}],
+  ]],
+  ["assure-impact report", "infra", "Aggregate per-run equivalence verdicts into an impact report.", [
+    ["--corpus", "JSON: {\"from_model\": \"...\", \"to_model\": \"...\", \"runs\": [...]}", {"required": true}],
+    ["--worst", "How many regressions to list.", {"type": "number", "defaultValue": "5"}],
+    ["--out", "Write the report JSON here."],
+  ]],
+  ["assure-run check", "infra", "Report whether the next assurance run is overdue.", [
+    ["--attestation", "Attestation JSON, or a capsule with one.", {"required": true}],
+    ["--now", "RFC 3339 instant to judge against.", {"required": true}],
+  ]],
+  ["assure-run record", "infra", "Record that a scheduled assurance run executed.", [
+    ["--schedule", "Identifier of the assurance schedule.", {"required": true}],
+    ["--ran-at", "RFC 3339 timestamp of the run.", {"required": true}],
+    ["--cadence", "Expected seconds between runs.", {"type": "number", "required": true}],
+    ["--baseline", "A baseline_id checked (repeatable). (repeatable — add more in your terminal)"],
+    ["--detector", "A detector that ran (repeatable). (repeatable — add more in your terminal)"],
+    ["--alarms", "How many alarms fired.", {"type": "number", "defaultValue": "0"}],
+    ["--out", "Write the attestation JSON here."],
+  ]],
+  ["audit bundle", "audit", "Export audit evidence as a ZIP archive for a compliance profile.", [
+    ["--data-dir", "Data root holding a capsules/ directory. Default: the capsules `nova capture` writes ($NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules)."],
+    ["--profile", "Compliance profile ID: nist-ai-rmf, eu-ai-act-high-risk, gdpr, soc2-type2, iso42001, scientific-reproducibility. Or a path to a custom profile YAML.", {"defaultValue": "nist-ai-rmf"}],
+    ["--output", "Output ZIP path"],
+    ["--require-seal", "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)", {"type": "toggle"}],
+  ]],
+  ["audit coverage", "audit", "Show regulatory control coverage for a data directory (CI gate).", [
+    ["--data-dir", "Data root holding a capsules/ directory. Default: the capsules `nova capture` writes ($NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules)."],
+    ["--profile", "Compliance profile ID: nist-ai-rmf, eu-ai-act-high-risk, gdpr, soc2-type2, iso42001, scientific-reproducibility. Or a path to a custom profile YAML.", {"defaultValue": "nist-ai-rmf"}],
+    ["--threshold", "Minimum required coverage score (0.0–1.0). Exit 1 if below.", {"type": "number", "defaultValue": "0.8"}],
+    ["--require-seal", "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)", {"type": "toggle"}],
+  ]],
+  ["audit map", "audit", "Map capsule evidence to regulatory controls and report coverage gaps.", [
+    ["--data-dir", "Data root holding a capsules/ directory. Default: the capsules `nova capture` writes ($NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules)."],
+    ["--profile", "Compliance profile ID: nist-ai-rmf, eu-ai-act-high-risk, gdpr, soc2-type2, iso42001, scientific-reproducibility. Or a path to a custom profile YAML.", {"defaultValue": "nist-ai-rmf"}],
+    ["--capsule", "Audit a single capsule by ID"],
+    ["--json", "Emit machine-readable JSON instead of a table", {"type": "toggle"}],
+    ["--require-seal", "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)", {"type": "toggle"}],
+  ]],
+  ["audit report", "audit", "Generate a full compliance audit report (JSON-LD or text).", [
+    ["--data-dir", "Data root holding a capsules/ directory. Default: the capsules `nova capture` writes ($NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules)."],
+    ["--profile", "Compliance profile ID: nist-ai-rmf, eu-ai-act-high-risk, gdpr, soc2-type2, iso42001, scientific-reproducibility. Or a path to a custom profile YAML.", {"defaultValue": "nist-ai-rmf"}],
+    ["--output", "Write report to file (default: stdout)"],
+    ["--format", "Output format: json-ld (default) or text", {"defaultValue": "json-ld"}],
+    ["--require-seal", "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)", {"type": "toggle"}],
+  ]],
+  ["audit verify", "audit", "Check that an audit report is well-formed, and say what that does not prove.", [
+    ["report-path", "", {"required": true}],
+  ]],
+  ["audit-log export", "infra", "Export an audit source over a time window, redacted, one entry per line.", [
+    ["--source", "Audit source: 'audit' (hash-chained log) or 'dashboard' (nova serve mutation log).", {"defaultValue": "audit"}],
+    ["--format", "Output format: 'jsonl' (native, zero-mapping-loss), 'ocsf' (OCSF classes; unmapped fields preserved verbatim) or 'cef' (ArcSight CEF:0 for legacy collectors).", {"defaultValue": "jsonl"}],
+    ["--since", "Inclusive ISO-8601 lower bound (naive = UTC)."],
+    ["--until", "Exclusive ISO-8601 upper bound (naive = UTC)."],
+    ["--out", "Output file (default: stdout)."],
+  ]],
+  ["audit-log tail", "infra", "Stream audit entries to stdout as they are written (experimental).", [
+    ["--source", "Audit source: 'audit' (hash-chained log) or 'dashboard' (nova serve mutation log).", {"defaultValue": "audit"}],
+    ["--format", "Output format: 'jsonl' (native, zero-mapping-loss), 'ocsf' (OCSF classes; unmapped fields preserved verbatim) or 'cef' (ArcSight CEF:0 for legacy collectors).", {"defaultValue": "jsonl"}],
+    ["--follow", "Keep running and render new entries as they are written.", {"type": "toggle"}],
+    ["--from-start", "Replay the existing log first, then follow (default: start at the end, like tail).", {"type": "toggle"}],
+    ["--poll-interval", "Seconds to wait between polls when the log is idle.", {"type": "number", "defaultValue": "1.0"}],
+    ["--out", "Write to a size-bounded rotating file instead of stdout, for a file shipper to pick up."],
+    ["--max-bytes", "Rotate --out at this size.", {"type": "number", "defaultValue": "10485760"}],
+    ["--backup-count", "Rotated generations to keep (0 = truncate, keep none).", {"type": "number", "defaultValue": "5"}],
+    ["--syslog", "Send RFC 5424 messages to a LOCAL syslog endpoint: a unix socket path (/dev/log) or a loopback host:port. No default."],
+    ["--syslog-transport", "Transport for --syslog: 'auto' (unix for a path, else udp), 'unix', 'udp', or 'tcp'.", {"defaultValue": "auto"}],
+  ]],
+  ["backup create", "infra", "Create a backup set of the local stores (ADR-0216).", [
+    ["--output", "Target .tar.gz file (or existing directory). Default: ./nova-backup-<set_id>.tar.gz"],
+    ["--home", "NovaFabric home to back up (default: NOVAFABRIC_HOME or ~/.novafabric)."],
+    ["--profile", "Backup profile: 'local' (SQLite deployment), 'pg' (adds a pg_dump --format=custom member), or 'manifest' (WORM object-store deployments: chain heads + checkpoints, no blobs — ADR-0216 D6).", {"defaultValue": "local"}],
+    ["--backend", "Object-store backend for --profile manifest: local | s3 | minio | ceph_rgw | azure_blob | gcs."],
+    ["--tenant", "Scope the manifest listing to these tenant(s) (repeatable). (repeatable — add more in your terminal)"],
+    ["--allow-pending-wal", "Proceed with --profile manifest even when the local WAL has pending or dead-lettered un-chained uploads (the gap is recorded in the listing).", {"type": "toggle"}],
+    ["--wal-db", "--profile manifest: the object-store client's local WAL database. Uploads still in it (pending or dead-lettered) are in no chain yet, so the set refuses them unless --allow-pending-wal. Without it the WAL is not checked, and the command says so."],
+    ["--deep", "--profile manifest: fully verify every chain at create time (read_chain integrity), not just pin the heads.", {"type": "toggle"}],
+    ["--dsn", "Postgres DSN for --profile pg (default: NOVA_DSN or NOVAFABRIC_POSTGRES_DSN). Never logged; the manifest stores only the redacted host/dbname."],
+    ["--include-keys", "ALSO pack the signing keyring and novaseal.yaml + its key/cert PEMs (ADR-0216 D4). Default off: key material never travels in a set unless explicitly opted in. A set created with this flag requires key-custody care.", {"type": "toggle"}],
+  ]],
+  ["backup verify", "infra", "Verify a backup set offline against its manifest (exit 1 on any mismatch).", [
+    ["set-path", "", {"required": true}],
+    ["--signer-key", "Pin the set's signer (ADR-0331): a PEM public key or certificate file, or a sha256: SPKI fingerprint as `nova backup verify` prints it. The set passes only if it is signed with this key; an unusable key file exits 2."],
+  ]],
+  ["capsule delete", "infra", "Delete a capsule, subject to legal holds, WORM, seals and retention policy.", [
+    ["capsule-id", "", {"required": true}],
+    ["--registry", "Registry name", {"required": true}],
+    ["--age-days", "Age of the capsule in days (default: 0). The retention check uses the smaller of this and the age computed from the manifest's created_at; the audit entry records both (age_source says whether the age was typed).", {"type": "number"}],
+    ["--force", "Skip the retention-window check only. Legal holds, WORM locks, NovaSeal seals, deletion_mode=prohibited and unreadable WORM or policy files still refuse.", {"type": "toggle"}],
+    ["--capsule-dir", "Capsule store to delete from (default: NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules)."],
+  ]],
+  ["capsule import-temporal", "infra", "Import a Temporal event history as a run capsule (experimental, offline).", [
+    ["source", "", {"required": true}],
+    ["--capsule-dir", "Capsule store root (default: where `nova capture` puts capsules)."],
+  ]],
+  ["capture", "debug", "Wrap any shell command and record its execution as a replayable capsule.", [
+    ["command", "", {"required": true, "argv": true}],
+    ["--output-dir", "Base directory for capsule runs"],
+    ["--runner", "Runner backend for executing the captured command.", {"type": "select", "defaultValue": "local", "options": ["", "local", "docker", "kubernetes", "slurm", "lsf", "pbs"]}],
+    ["--runner-option", "Runner-specific option as key=value. Example: --runner-option image=myorg/agent:latest (repeatable — add more in your terminal)"],
+    ["--timeout", "Wall-clock deadline in seconds for the captured command. Default: 600 for local, docker and kubernetes; slurm, lsf and pbs wait 3600 plus the time limit requested from the scheduler.", {"type": "number"}],
+    ["--asset", "Named asset to check before capturing (e.g. my-agent@v1). Used with --require-asset-status or --warn-if-asset-status."],
+    ["--require-asset-status", "Comma-separated list of lifecycle statuses the asset must be in before capture starts. Exits with a non-zero code if not satisfied. Example: --require-asset-status staging,production"],
+    ["--warn-if-asset-status", "Comma-separated list of lifecycle statuses that trigger a warning (but do not block capture). Example: --warn-if-asset-status development"],
+    ["--environment", "Deployment-environment tag recorded on the capsule as deployment_environment (ADR-0126): conventionally production | staging | development | test, or any custom string (e.g. prod-eu). Recorded verbatim, never inferred. Overrides the NOVAFABRIC_ENVIRONMENT env var. Distinct from the env.lock technical environment. Omitted = absent (unknown)."],
+    ["--experiment", "A/B experiment id recorded verbatim in the capsule's optional variant block (ADR-0116, record-only). Requires --variant and --variant-source. NovaFabric never assigns variants."],
+    ["--variant", "Active A/B variant (arm) id recorded verbatim in the capsule's optional variant block (ADR-0116, record-only). Requires --experiment and --variant-source; overrides the NOVAFABRIC_VARIANT* env vars. Omitted = no variant recorded."],
+    ["--variant-label", "Optional human-readable arm name (e.g. control) for the variant block."],
+    ["--variant-source", "The EXTERNAL system that assigned the arm (e.g. launchdarkly, statsig, upstream-router), recorded verbatim as assignment_source. Required with --variant/--experiment — NovaFabric never allocates, so it never defaults this."],
+    ["--variant-assigned-at", "Optional RFC 3339 UTC timestamp of the external assignment. Never defaulted to the capture time."],
+    ["--session-id", "Session (multi-turn conversation/workflow) this run belongs to, recorded as the optional session_id back-reference on the capsule (ADR-0122, experimental). Must be a ULID — create one with `nova session new`. Overrides NOVAFABRIC_SESSION_ID. Omitted = a standalone run. Not the parent/child hierarchy."],
+    ["--session-sequence", "Zero-based turn index of this run within --session-id, recorded as the optional sequence back-reference (ADR-0122). Requires --session-id; the session.json manifest stays the authoritative ordered index.", {"type": "number"}],
+    ["--require-registered", "Block capture if the named asset (--asset) is not in the registry. By default, an unregistered asset produces a warning only.", {"type": "toggle"}],
+    ["--mark-provenance", "Write a C2PA synthetic-content provenance marker (c2pa-manifest.json) into the capsule when the run produces model output. It records an EU AI Act Art.50 disclosure as evidence; it does not mark the output itself or by itself meet Art.50. The marker is sealed with the capsule when NovaSeal is configured.", {"type": "toggle"}],
+    ["--fast-emit", "Install capture hooks lazily in the workload subprocess: a target SDK is patched only if/when the workload imports it, so unused SDKs are never imported at startup just to be patched. Cuts per-run startup cost #2 (ADR-0092 slice B). Fidelity is unchanged. Runs in-process (not delegated to the daemon).", {"type": "toggle"}],
+    ["--emit-spool", "Also write run-boundary EventEnvelope v1 records to the local event spool ($NOVAFABRIC_SPOOL_DIR, default $NOVAFABRIC_HOME/spool) so the resident drain can forward them to the collector tier (ADR-0092 slice C). Off by default; edge stays keyless (signing happens at the hub). Runs in-process (not delegated).", {"type": "toggle"}],
+    ["--emit-otel-genai", "After capture, emit OTel GenAI gen_ai.* spans (OTLP-shaped JSON) alongside the capsule at <capsule>/otel-genai-spans.json (NF-032, ADR-0098). Portable, additive; message content is omitted unless --capture-content is also set. Calls that recorded a log_level also carry its OTel SeverityNumber projection (novafabric.severity_number/_text, ADR-0127, experimental).", {"type": "toggle"}],
+    ["--capture-content", "With --emit-otel-genai, include request messages in the emitted spans, routed through the ADR-0009 secret-redaction gate and size-bounded (NF-033 opt-in content bridge). Off by default.", {"type": "toggle"}],
+    ["--capture-media", "EXPERIMENTAL (ADR-0125): store the bytes of multimodal message parts (inline base64 images/audio/documents on model calls) content-addressed in the capsule blob store (outputs/<sha256>.<ext>), bounded per part. Off by default (ADR-0021 privacy-by-default): parts record reference metadata only — media_type, sha256 content_hash, byte_size — and the bytes are discarded after hashing.", {"type": "toggle"}],
+    ["--masker", "EXPERIMENTAL (ADR-0135): enable a registered PII masker for this capture, by 'novafabric.maskers' entry-point name or dotted import path (repeatable). Maskers run AFTER the built-in secret scanner — built-ins always run — and every mask is recorded in redaction-proof.json. Example: --masker novafabric-email (repeatable — add more in your terminal)"],
+    ["--masking-config", "EXPERIMENTAL (ADR-0135): path to a masking.yaml describing the custom masking pipeline. Defaults to .novafabric/masking.yaml when that file exists. Absent or 'enabled: false' ⇒ exact ADR-0009 built-in behavior."],
+    ["--pii-subject", "EXPERIMENTAL (ADR-0314): the data subject this run's PII belongs to. Detected PII (and literal, case-sensitive occurrences of an id of 4+ characters) is encrypted with the subject's AES-256-GCM DEK from $NOVAFABRIC_HOME/dek.db, so `nova pii erase <id>` makes it unreadable. Requires NOVA_PII_PEPPER. If the DEK is unavailable the PII is masked instead, never stored in plaintext. Without --pii-subject PII is not encrypted."],
+    ["--require-replayable", "EXPERIMENTAL: after the capsule is written, exit 4 unless a strict mocked replay would serve every recorded call (replayability.json `replayable: full`). Never stops the workload: it runs and the capsule is written first; a workload that exited non-zero keeps its own exit code.", {"type": "toggle"}],
+    ["--daemon", "Delegate a plain capture to the warm capture daemon if one is running (eliminates per-run cold-start). Auto: falls back to in-process direct spawn when no daemon is reachable. Ignored when any of --runner/--runner-option/--timeout/--asset/--environment/--experiment/--variant*/--session*/--mark-provenance/--capture-media/--output-dir are set (those run in-process to honor the flags).", {"type": "toggle", "defaultValue": "true"}],
+  ]],
+  ["capture-ui show", "infra", "Print the recorded GUI actions and observations (NF-166/167).", [
+    ["--capsule", "Capsule directory.", {"required": true}],
+    ["--json", "Emit both facets as JSON.", {"type": "toggle"}],
+  ]],
+  ["capture-ui verify", "infra", "Check that stored observation bytes still hash to their recorded ``content_hash``.", [
+    ["--capsule", "Capsule directory.", {"required": true}],
+    ["--strict", "Exit 1 if any stored observation's bytes no longer match its hash.", {"type": "toggle"}],
+    ["--json", "Emit the result as JSON.", {"type": "toggle"}],
+  ]],
+  ["classify from-capsule", "govern", "Classify an AI system from captured capsule metadata.", [
+    ["capsule-id", "", {"required": true}],
+    ["--data-dir", "Data root holding a capsules/ directory. Default: the capsules `nova capture` writes ($NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules)."],
+    ["--json", "Output raw JSON", {"type": "toggle"}],
+  ]],
+  ["classify list-vocabularies", "govern", "List available EU AI Act and NIST AI RMF vocabulary versions.", [
+  ]],
+  ["classify run", "govern", "Classify an AI system's risk tier.", [
+    ["--input", "YAML file describing the AI system"],
+    ["--name", "AI system name"],
+    ["--domain", "Use-case domain"],
+    ["--context", "Deployment context"],
+    ["--description", "Free-text description of the system"],
+    ["--biometrics", "The system uses biometric data. Ignored with --input (set uses_biometrics in the YAML).", {"type": "toggle"}],
+    ["--affects-rights", "The system affects fundamental rights. Ignored with --input (set affects_fundamental_rights in the YAML).", {"type": "toggle"}],
+    ["--general-purpose", "The system is a general-purpose AI model. Ignored with --input (set is_general_purpose in the YAML).", {"type": "toggle"}],
+    ["--role", "Operator role: provider or deployer. Ignored with --input (set operator_role).", {"defaultValue": "deployer"}],
+    ["--subject-count", "Estimated number of persons affected. Ignored with --input (set subject_count_estimate).", {"type": "number"}],
+    ["--json", "Output raw JSON", {"type": "toggle"}],
+  ]],
+  ["collector rebuild", "infra", "Rebuild the downstream store by replaying the buffer from offset 0.", [
+    ["--target", "Directory to materialize per-run JSONL into", {"required": true}],
+    ["--nats-url", "Broker URL (default: $NOVA_NATS_URL)"],
+    ["--stream", "JetStream stream (default: $NOVA_NATS_STREAM or NOVA_EVIDENCE)"],
+    ["--subject", "Subject filter (default: $NOVA_NATS_SUBJECT or nova.evidence.>)"],
+    ["--report", "Write the RebuildReport JSON here"],
+  ]],
+  ["comment add", "debug", "Append an immutable comment to a capsule's comments.jsonl (experimental).", [
+    ["--subject", "Annotated object: a capsule directory path or a sha256:<hex> digest.", {"required": true}],
+    ["--body", "Free-text comment body (secret-scanned).", {"required": true}],
+    ["--author", "Author identity (default: local username)."],
+    ["--kind", "What the subject addresses: capsule | span | run | score | asset.", {"type": "select", "defaultValue": "capsule", "options": ["", "capsule", "span", "run", "score", "asset"]}],
+    ["--reply-to", "comment_id this comment replies to (or supersedes)."],
+    ["--tag", "Optional label; repeatable. (repeatable — add more in your terminal)"],
+    ["--tombstone", "Retract the comment named by --reply-to (append-only delete).", {"type": "toggle"}],
+    ["--redact", "Mask secret matches in the body instead of refusing the write.", {"type": "toggle"}],
+    ["--capsule", "Capsule directory holding comments.jsonl (required when --subject is a digest)."],
+    ["--json", "Emit the stored record as JSON to stdout.", {"type": "toggle"}],
+  ]],
+  ["comment list", "debug", "List comments on a subject in write order (experimental).", [
+    ["--subject", "Subject to list: a capsule directory path or a sha256:<hex> digest.", {"required": true}],
+    ["--capsule", "Capsule directory holding comments.jsonl (required when --subject is a digest)."],
+    ["--all", "Show every raw record (any subject, including tombstones and retracted comments).", {"type": "toggle"}],
+    ["--json", "Emit the comments as a JSON array to stdout.", {"type": "toggle"}],
+  ]],
+  ["comment thread", "debug", "Resolve the reply chain containing a comment, root first (experimental).", [
+    ["comment-id", "", {"required": true}],
+    ["--subject", "Subject holding the comment: a capsule directory path or a sha256:<hex> digest.", {"required": true}],
+    ["--capsule", "Capsule directory holding comments.jsonl (required when --subject is a digest)."],
+    ["--json", "Emit the thread as a JSON array to stdout.", {"type": "toggle"}],
+  ]],
+  ["consent attest", "infra", "Sign an in-toto attestation over the capsule's consent receipts and withdrawals.", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--key", "ed25519 private key (PEM) to sign with.", {"required": true}],
+    ["--output", "Where to write the DSSE envelope (default: ./<run_id>.consent.intoto.json)."],
+    ["--json", "Emit deterministic JSON instead of text.", {"type": "toggle"}],
+  ]],
+  ["consent record", "infra", "Record a consent receipt into the capsule (NF-183).", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--subject", "Data subject as a pseudonymous 'human:' ref.", {"required": true}],
+    ["--purpose", "Purpose concept code, e.g. dpv:ServiceProvision.", {"required": true}],
+    ["--scope", "Processing concept code (repeatable), e.g. dpv:Store. (repeatable — add more in your terminal)", {"required": true}],
+    ["--expiry", "ISO-8601 consent expiry."],
+    ["--given-at", "ISO-8601 time consent was given (default: now, UTC)."],
+    ["--consent-id", "Receipt id (default: derived from the fields)."],
+    ["--turn", "Optional turn_id the consent was given at (must resolve)."],
+    ["--not-withdrawable", "Record the source system's statement that this consent cannot be withdrawn.", {"type": "toggle"}],
+    ["--dry-run", "Build and print the receipt; do not write the capsule.", {"type": "toggle"}],
+    ["--force-unseal", "Rewrite capsule.yaml even though the capsule is NovaSeal-sealed. The existing seal will no longer verify (nova verify reports a binding failure) and must be re-issued.", {"type": "toggle"}],
+    ["--json", "Emit deterministic JSON instead of text.", {"type": "toggle"}],
+  ]],
+  ["consent show", "infra", "Show stored consent receipts in stored order.", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--json", "Emit deterministic JSON instead of text.", {"type": "toggle"}],
+  ]],
+  ["consent verify", "infra", "Re-check every consent receipt offline (fail-closed).", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--json", "Emit deterministic JSON instead of text.", {"type": "toggle"}],
+  ]],
+  ["consent verify-attestation", "infra", "Verify a consent attestation offline against the capsule (fail-closed).", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--attestation", "DSSE envelope written by `nova consent attest`.", {"required": true}],
+    ["--public-key", "ed25519 public key (PEM) the attestation must be signed by.", {"required": true}],
+    ["--json", "Emit deterministic JSON instead of text.", {"type": "toggle"}],
+  ]],
+  ["consent withdraw", "infra", "Record that a stored consent was withdrawn (sets withdrawn_at; experimental).", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--consent-id", "consent_id of the stored receipt to withdraw.", {"required": true}],
+    ["--withdrawn-at", "ISO-8601 time consent was withdrawn (default: now, UTC). Never in the future."],
+    ["--dry-run", "Show the withdrawn receipt; do not write the capsule.", {"type": "toggle"}],
+    ["--force-unseal", "Rewrite capsule.yaml even though the capsule is NovaSeal-sealed. The existing seal will no longer verify (nova verify reports a binding failure) and must be re-issued.", {"type": "toggle"}],
+    ["--json", "Emit deterministic JSON instead of text.", {"type": "toggle"}],
+  ]],
+  ["cost attribute", "debug", "Attribute recorded run cost to productive vs wasted outcomes — descriptive only.", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the attribution as JSON.", {"type": "toggle"}],
+  ]],
+  ["cost estimate", "debug", "Offline cost for one capsule's model calls (ADR-0133, experimental).", [
+    ["capsule-dir", "", {"required": true}],
+    ["--pricing-catalog", "Explicit pricing catalog file (highest-precedence layer)."],
+    ["--at", "Price as of DATE (YYYY-MM-DD); default: today."],
+    ["--format", "Output format: table | json", {"defaultValue": "table"}],
+  ]],
+  ["cost fairness", "debug", "Report per-agent fairness (share, Gini, max/mean) over resource totals — descriptive only.", [
+    ["totals", "", {"required": true}],
+    ["--json", "Emit the fairness report as JSON.", {"type": "toggle"}],
+  ]],
+  ["cost report", "debug", "Generate a per-run LLM cost attribution report.", [
+    ["--tenant", "Tenant identifier", {"defaultValue": "default"}],
+    ["--since-days", "Days to look back", {"type": "number", "defaultValue": "30"}],
+    ["--format", "Output format: table | json | csv", {"defaultValue": "table"}],
+  ]],
+  ["cost rollup", "debug", "Roll per-agent cost up the acted-as delegation chain — report-only.", [
+    ["delegation", "", {"required": true}],
+    ["attribution", "", {"required": true}],
+    ["--json", "Emit the rollup report as JSON.", {"type": "toggle"}],
+  ]],
+  ["cost usage-breakdown", "debug", "Report the token usage-type composition of a capsule — descriptive only.", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the breakdown as JSON.", {"type": "toggle"}],
+  ]],
+  ["daemon start", "infra", "Start the daemon in the foreground.", [
+    ["--max-concurrency", "Maximum concurrent runs (forked workers).", {"type": "number", "defaultValue": "64"}],
+  ]],
+  ["daemon status", "infra", "Report whether the daemon is reachable.", [
+  ]],
+  ["daemon stop", "infra", "Signal a running daemon to drain and exit (SIGTERM).", [
+  ]],
+  ["dashboard apply", "infra", "Install widgets and dashboards from a file or directory. Idempotent.", [
+    ["source", "", {"required": true}],
+  ]],
+  ["dashboard export", "infra", "Write one widget or dashboard out verbatim.", [
+    ["identifier", "", {"required": true}],
+    ["--out", "Write here instead of stdout."],
+  ]],
+  ["dashboard list", "infra", "List the widgets and dashboards on disk.", [
+  ]],
+  ["dashboard show", "infra", "Print one widget or dashboard as JSON.", [
+    ["identifier", "", {"required": true}],
+  ]],
+  ["dashboard validate", "infra", "Validate files without installing them.", [
+    ["source", "", {"required": true}],
+  ]],
+  ["dataset provenance-card", "govern", "Emit (and optionally sign) a dataset provenance card (NF-058).", [
+    ["asset", "", {"required": true}],
+    ["--source", "Source URI, e.g. oci://…/gaia:2026-05 (configurable).", {"required": true}],
+    ["--hash", "Dataset content SHA-256: all 64 hex digits, bare or prefixed sha256:. A truncated or malformed digest exits 2 and nothing is signed.", {"required": true}],
+    ["--retrieved-at", "RFC 3339 retrieval time."],
+    ["--license", "SPDX license id, e.g. CC-BY-4.0."],
+    ["--tlp", "TLP marking, e.g. TLP:CLEAR."],
+    ["--from-capsule", "Capsule dir to pull transformHistory from (its lineage derivation edges)."],
+    ["--registry-digest", "Content-addressed registry digest to bind to (full SHA-256, bare or sha256:)."],
+    ["--sign", "Ed25519-sign the card with the keyring key.", {"type": "toggle"}],
+    ["--identity", "Signing identity (keyring key) for --sign.", {"defaultValue": ""}],
+    ["--out", "Write the card JSON to this path."],
+  ]],
+  ["db migrate-to-postgres", "infra", "Idempotent migration of MetadataStore tables from SQLite to Postgres.", [
+    ["--source", "Path to the source SQLite metadata.db file (must exist).", {"required": true}],
+    ["--target", "Postgres DSN (e.g. postgresql://user:pass@host/db).", {"required": true}],
+    ["--batch-size", "Number of rows per INSERT batch.", {"type": "number", "defaultValue": "1000"}],
+    ["--report", "Write a JSON migration report to this path."],
+  ]],
+  ["db upgrade", "infra", "Run ``alembic upgrade <revision>`` for the selected migration track.", [
+    ["--backend", "Target backend: 'sqlite' or 'postgres'.", {"defaultValue": "sqlite"}],
+    ["--revision", "Alembic revision target (default: 'head'). Use a specific revision ID (e.g. 'v001') to stop before gated migrations.", {"defaultValue": "head"}],
+    ["--track", "Migration track: 'metadata' (MetadataStore tier, default — unchanged behavior) or 'registry' (the registry/server DB the server lifespan opens and `nova backup create --profile pg` dumps; ADR-0211 D5).", {"defaultValue": "metadata"}],
+  ]],
+  ["diagnose", "debug", "Attribute a failed run to its most likely responsible step (ADR-0084).", [
+    ["run-id", "", {"required": true}],
+    ["--capsule-dir", "Capsule storage directory (defaults to $NOVAFABRIC_CAPSULE_DIR)."],
+    ["--output", "Output format.", {"type": "select", "defaultValue": "text", "options": ["", "text", "json"]}],
+    ["--intervene", "Experimental (ADR-0101): verify the top hypothesis with a counterfactual intervention replay (ADR-0086) and record an evidence-based CONFIRMED / REFUTED / INCONCLUSIVE verdict.", {"type": "toggle"}],
+    ["--reply", "Experimental: the text the implicated model call should have returned. Only with --intervene. Without it or --reply-from, a call recorded as failed cannot get a verdict."],
+    ["--reply-from", "Experimental: take the reply from a successful model call recorded in this capsule directory. INDEX counts model calls from 0. Only with --intervene."],
+    ["--replay-dir", "Base directory for the intervention replay output (default: $NOVAFABRIC_HOME/replays). Only with --intervene or --search-root-cause."],
+    ["--search-root-cause", "Experimental (ADR-0101 NF-018): search for the earliest step whose correction flips the outcome (failure -> success). Sweeps the NF-019 causal-root candidates with a bounded number of intervention replays until one confirms; every attempt is recorded, so the search itself is auditable. Each replay runs your command: tools run live and can spend tokens.", {"type": "toggle"}],
+    ["--max-interventions", "Bound on how many causal-root candidates --search-root-cause will test (default: 8, hard ceiling: 50). Only with --search-root-cause.", {"type": "number", "defaultValue": "8"}],
+  ]],
+  ["diff", "debug", "Compare two asset versions, two run capsules or two assessment cycles.", [
+    ["ref-a", ""],
+    ["ref-b", ""],
+    ["--output-format", "Output format: text, json or github-annotation. Applies to capsule and name@version asset diffs alike; --media and --significance take text or json.", {"type": "select", "defaultValue": "text", "options": ["", "text", "json", "github-annotation"]}],
+    ["--assert-no-regressions", "Exit 1 if any changes detected", {"type": "toggle"}],
+    ["--group-by", "Group the capsules under comparison by a recorded dimension before diffing: 'variant' (ADR-0116, recorded experiment_id/variant_id; labels cross-arm or within-arm) or 'environment' (ADR-0126, experimental; recorded deployment_environment; labels cross-environment or within-environment). Read-only; capsule paths only; text/json output only."],
+    ["--environment", "Experimental (ADR-0126): only compare capsules that recorded this deployment_environment (e.g. production). Exit 2 if either capsule recorded another value or none. Capsule paths only."],
+    ["--significance", "Statistical regression diff (NF-007).", {"type": "toggle"}],
+    ["--baseline", "Baseline scores.jsonl or capsule dir (--significance)."],
+    ["--candidate", "Candidate scores.jsonl or capsule dir (--significance)."],
+    ["--metric", "Boolean metric name for the gate.", {"defaultValue": "task_pass"}],
+    ["--p0", "Acceptable pass-rate H0.", {"type": "number", "defaultValue": "0.9"}],
+    ["--p1", "Regression-threshold pass-rate H1.", {"type": "number", "defaultValue": "0.7"}],
+    ["--alpha", "False-positive budget.", {"type": "number", "defaultValue": "0.05"}],
+    ["--beta", "False-negative budget.", {"type": "number", "defaultValue": "0.05"}],
+    ["--json", "Same as --output-format json, in every mode (capsule, asset, --media, --significance).", {"type": "toggle"}],
+    ["--media", "Compare the two capsules' media parts (NF-170).", {"type": "toggle"}],
+    ["--perceptual", "Also compare media by pHash (--media; opt-in).", {"type": "toggle"}],
+    ["--hamming", "Near-duplicate distance for --perceptual.", {"type": "number", "defaultValue": "10"}],
+    ["--graph-shape", "Experimental (ADR-0124): add a graph_shape block — rebuild both capsules' agent execution graphs and report 'same shape' or the node/edge deltas. Capsule diffs only.", {"type": "toggle"}],
+    ["--assert-same-shape", "Experimental (ADR-0124): implies --graph-shape; exit 1 if the agent-graph shapes differ, 2 if either graph is unavailable or its reconstruction skipped a malformed source line.", {"type": "toggle"}],
+    ["--cycles", "Experimental: the two arguments are signed assessment cycle files, the earlier one first. Both and all their Evidence Bundles must verify, otherwise nothing is compared (exit 2).", {"type": "toggle"}],
+    ["--previous-bundles", "Evidence Bundle of the earlier cycle, or a directory of .zip bundles (--cycles; repeatable). (repeatable — add more in your terminal)"],
+    ["--current-bundles", "Evidence Bundle of the later cycle, or a directory of .zip bundles (--cycles; repeatable). (repeatable — add more in your terminal)"],
+    ["--public-key", "PEM public key allowed to sign a cycle file (--cycles; repeatable). (repeatable — add more in your terminal)"],
+    ["--bundle-key", "PEM public key allowed to sign a bundle (--cycles; repeatable). Default: the --public-key keys. (repeatable — add more in your terminal)"],
+  ]],
+  ["doctor", "infra", "Run diagnostic checks on the installation.", [
+    ["--check-storage", "Report backend name, schema version, migration status, and row counts per table (ADR-0016). Read-only: creates no directory, database, or WAL/SHM file; a missing SQLite database is reported as 'would be created on first use'.", {"type": "toggle"}],
+    ["--check-scheduler", "Detect a scheduler-vs-NOVAFABRIC_*-env-var mismatch, e.g. a Slurm site's --export=NONE policy silently dropping capture identity (OQ-06, PAR-ADR-003).", {"type": "toggle"}],
+    ["--check-tokens", "Audit serve tokens whose secret is still stored in cleartext (pre-ADR-0252 records). Exits non-zero if any are found, or if the token store cannot be read.", {"type": "toggle"}],
+    ["--check-extras", "Report which optional extras are fully installed and name the exact command to install any that are not.", {"type": "toggle"}],
+    ["--check-server", "Read-only preflight for a `nova server start` deployment: config, data and capsule dirs, secret-file modes, database reachability and migration head, listen port, TLS, auth token, audit log, seal key. Each check prints PASS/FAIL/WARN/SKIP with a one-line fix; exits 1 on any FAIL. Writes nothing and never binds a port.", {"type": "toggle"}],
+    ["--check-cves", "Compare the installed packages with an offline advisory snapshot (ADR-0249 D4) and report any with known advisories, as of the snapshot's date. Never goes online; needs --advisory-snapshot. Exits 1 when an installed package has an advisory.", {"type": "toggle"}],
+    ["--recover", "Redact the streams of a capture that was killed before it finished; where maskers apply, withhold its files instead. A run that is still alive is never touched; a raw file is replaced only by a redacted one already written to disk, and any failure keeps the raw file and is reported. A legal hold or WORM lock keeps the capsule as it is. Exits 1 if any capsule could not be recovered.", {"type": "toggle"}],
+    ["--capsules", "Capsule store for --recover (default: the configured capsule directory)."],
+    ["--legacy", "With --recover: also recover a capsule whose run cannot be proved dead (no lock file, as an older nova left it; or a workload that ran in a container, pod or batch job). Only when you know nothing is still writing.", {"type": "toggle"}],
+    ["--advisory-snapshot", "Advisory snapshot for --check-cves, written on a connected machine by scripts/build_advisory_snapshot.py (in a source checkout, not in the installed package)."],
+    ["--troubleshoot", "Guided offline check (experimental): storage, the serve extra, a local `nova serve` on its default port and the seal config, each with what is known and the next step. Prints no paths, values or error text. Exits 1 on any FAILED.", {"type": "toggle"}],
+    ["--server-config", "Server YAML config for --check-server (default ~/.config/novafabric/server.yaml, the same file `nova server start` reads). A named file that does not exist is a FAIL."],
+    ["--db-path", "Path to the SQLite DB (overrides NOVAFABRIC_DB_PATH)."],
+    ["--backend", "Backend to inspect: sqlite (default) or postgres."],
+    ["--postgres-dsn", "Postgres DSN (overrides NOVAFABRIC_POSTGRES_DSN)."],
+  ]],
+  ["drift collect", "infra", "Read sealed capsules into the document a drift detector consumes.", [
+    ["--capsules", "Directory of sealed Run Capsules. Unused by --emit root-cause, which reads the lineage store."],
+    ["--window", "SINCE..UNTIL for the window examined. Ignored by --emit fingerprint, which is keyed by run id.", {"defaultValue": ".."}],
+    ["--emit", "runs | detect | silent-failure | fingerprint | root-cause.", {"defaultValue": "runs"}],
+    ["--baseline", "SINCE..UNTIL for the baseline (--emit detect)."],
+    ["--dimension", "What to sample: cost, total-tokens, …, score:<name>."],
+    ["--statistic", "psi | ks — the two-sample statistic (--emit detect)."],
+    ["--threshold", "The caller's threshold; never defaulted.", {"type": "number"}],
+    ["--quality-metric", "Score name to read (--emit silent-failure; opt-in for --emit fingerprint)."],
+    ["--run", "Run id to fingerprint (--emit fingerprint)."],
+    ["--baseline-run", "Run id to compare against (--emit fingerprint)."],
+    ["--commutable", "Tool name whose order carries no meaning; repeatable. (repeatable — add more in your terminal)"],
+    ["--idempotent", "Tool name whose consecutive repeat is a retry. (repeatable — add more in your terminal)"],
+    ["--kind", "Provenance kind to compare; repeatable (--emit root-cause). (repeatable — add more in your terminal)"],
+    ["--depth", "Lineage walk depth (--emit root-cause).", {"type": "number", "defaultValue": "5"}],
+    ["--lineage-db", "Lineage store path; the default store when omitted."],
+    ["--baseline-id", "Optional pinned-baseline id to record."],
+    ["--no-cache", "Full authoritative scan, ignoring the ADR-0225 cache.", {"type": "toggle"}],
+    ["--json", "Emit the document as JSON — the form the detectors read.", {"type": "toggle"}],
+  ]],
+  ["drift detect", "infra", "Compute an offline two-sample drift record from supplied samples.", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the drift record as JSON.", {"type": "toggle"}],
+  ]],
+  ["drift fingerprint", "infra", "Fingerprint a run's behaviour, and measure it against a baseline fingerprint.", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the fingerprint (or comparison) as JSON.", {"type": "toggle"}],
+  ]],
+  ["drift root-cause", "infra", "Link an observed drift to the input(s) that changed between a baseline and a drifted run.", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the root-cause hypothesis as JSON.", {"type": "toggle"}],
+  ]],
+  ["drift silent-failure", "infra", "Flag runs that reported success but whose quality signal fell below a threshold.", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the silent-failure report as JSON.", {"type": "toggle"}],
+  ]],
+  ["dsar assemble", "infra", "Assemble a subject's cross-capsule DSAR package (deterministic, keyed on HMAC pseudonym).", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the DSAR package as JSON.", {"type": "toggle"}],
+  ]],
+  ["dsar sla", "infra", "Compute a DSAR's turnaround against a deadline (default GDPR Art. 12(3), one month).", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the SLA record as JSON.", {"type": "toggle"}],
+  ]],
+  ["embodied odd show", "infra", "Show the declared ODD and observed excursions (NF-303). Verdict is always null.", [
+    ["--capsule", "Capsule directory, or a bare run id under the capsule store.", {"required": true}],
+    ["--json", "Emit machine-readable JSON.", {"type": "toggle"}],
+  ]],
+  ["embodied sim2real show", "infra", "Show the sim-trained policy → real deployment binding (NF-304).", [
+    ["--capsule", "Capsule directory, or a bare run id under the capsule store.", {"required": true}],
+    ["--json", "Emit machine-readable JSON.", {"type": "toggle"}],
+  ]],
+  ["embodied sim2real verify", "infra", "Walk the sim→real binding offline (NF-304).", [
+    ["--capsule", "Capsule directory, or a bare run id under the capsule store.", {"required": true}],
+    ["--policy", "Local policy checkpoint to re-hash vs sim_policy_ref."],
+    ["--env", "Local sim/world config to re-hash vs sim_env_ref."],
+    ["--randomization", "Local domain-randomization spec to re-hash vs randomization_ref."],
+    ["--json", "Emit machine-readable JSON.", {"type": "toggle"}],
+  ]],
+  ["embodied teleop list", "infra", "List recorded autonomy↔human handoffs (NF-305). Operators are pseudonymous.", [
+    ["--capsule", "Capsule directory, or a bare run id under the capsule store.", {"required": true}],
+    ["--direction", "Only show handoffs in this direction (autonomy_to_human | human_to_autonomy)."],
+    ["--json", "Emit machine-readable JSON.", {"type": "toggle"}],
+  ]],
+  ["embodied timing show", "infra", "Show per-clock-domain offset and latency evidence (NF-308).", [
+    ["--capsule", "Capsule directory, or a bare run id under the capsule store.", {"required": true}],
+    ["--json", "Emit machine-readable JSON.", {"type": "toggle"}],
+  ]],
+  ["embodied trajectory verify", "infra", "Walk the perception→actuation chain offline (NF-310): acyclic, no broken parent.", [
+    ["--capsule", "Capsule directory, or a bare run id under the capsule store.", {"required": true}],
+    ["--json", "Emit machine-readable JSON.", {"type": "toggle"}],
+  ]],
+  ["energy attest", "audit", "Write energy receipts for every action in the capsule.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--node-id", "Node id recorded in each receipt (default: this host's name)."],
+    ["--rapl-base", "RAPL sysfs base to read (default: /sys/class/powercap; for testing/non-Linux)."],
+    ["--output", "File to write the receipts to (default: <capsule_dir>/energy-receipts.jsonl; a sealed capsule needs a path outside it)."],
+  ]],
+  ["energy probe", "audit", "Report which energy counters this host can actually read.", [
+    ["--rapl-base", "RAPL sysfs base to read (default: /sys/class/powercap; for testing/non-Linux)."],
+  ]],
+  ["energy report", "audit", "Tabulate the energy receipts in a capsule.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--format", "table | json", {"defaultValue": "table"}],
+  ]],
+  ["energy verify", "audit", "Verify receipt integrity + energy conservation (forgery-guard exit codes).", [
+    ["capsule-dir", "", {"required": true}],
+  ]],
+  ["erasure request", "audit", "NOT IMPLEMENTED — use ``nova pii erase <subject_id>``.", [
+    ["--run-id", "Run ID whose PII object should be erased", {"required": true}],
+  ]],
+  ["erasure status", "audit", "NOT IMPLEMENTED — this reported ``status=pending`` for any id.", [
+    ["--request-id", "Erasure request identifier", {"required": true}],
+  ]],
+  ["euaiact export", "audit", "Export a structured activity log for an EU AI Act authority access request.", [
+    ["--from", "Start date ISO 8601 (inclusive, UTC). Default: no lower bound."],
+    ["--to", "End date ISO 8601 (inclusive, UTC). Default: now."],
+    ["--capsules-dir", "Directory containing capsules. Default: $NOVAFABRIC_CAPSULE_DIR or $NOVAFABRIC_HOME/capsules."],
+    ["--output", "Output file path. Default: stdout (JSON)."],
+    ["--pretty", "Pretty-print Rich table to terminal instead of JSON on stdout. --output still writes the JSON file.", {"type": "toggle"}],
+  ]],
+  ["euaiact status", "audit", "Show the EU AI Act Art. 12 configuration (from environment variables).", [
+  ]],
+  ["eval agent", "govern", "Run the legacy asset-based evaluation suite (v0.1 interface).", [
+    ["asset-ref", "", {"required": true}],
+  ]],
+  ["eval card new", "govern", "Create a new (unsigned) eval card.", [
+    ["--source", "Evaluator kind.", {"type": "select", "required": true, "options": ["human", "heuristic", "code", "judge"]}],
+    ["--card-id", "Stable evaluator id.", {"required": true}],
+    ["--name", "Human-readable name.", {"required": true}],
+    ["--judge-model", "Judge model name (required for --source judge)."],
+    ["--endpoint-ref", "Judge endpoint reference, e.g. env:VAR (no hardcoded URL).", {"defaultValue": "env:NOVA_JUDGE_ENDPOINT"}],
+    ["--prompt-version", "Judge prompt version."],
+    ["--rubric", "Judge rubric text."],
+    ["--dataset", "Dataset version / ref."],
+    ["--human-agreement", "Judge-vs-human agreement; recorded as calibration only with --n > 0 (judge only).", {"type": "number"}],
+    ["--n", "Judge calibration sample size (with --human-agreement).", {"type": "number", "defaultValue": "0"}],
+    ["--metric", "Agreement metric of the judge calibration.", {"defaultValue": "cohen_kappa"}],
+    ["--out", "Card JSON out (default stdout)."],
+  ]],
+  ["eval card register", "govern", "Register a signed card into the eval-card registry.", [
+    ["card-file", "", {"required": true}],
+  ]],
+  ["eval card show", "govern", "Print a registered card and its digest.", [
+    ["ref", "", {"required": true}],
+  ]],
+  ["eval card sign", "govern", "Sign a card with the local Ed25519 keyring and print its digest.", [
+    ["card-file", "", {"required": true}],
+    ["--identity", "Keyring identity (default: <user>@<host>)."],
+    ["--out", "Signed card out (default: overwrite)."],
+  ]],
+  ["eval card verify", "govern", "Verify a registered card's signature and calibration (non-zero on failure).", [
+    ["ref", "", {"required": true}],
+    ["--identity", "Keyring identity to verify with (unpinned; not with --trusted-key)."],
+    ["--trusted-key", "PEM file holding the one Ed25519 public key the card must be signed by. Verifies against exactly that key; the local keyring is not read."],
+    ["--require-signature", "Refuse (exit 2) unless --trusted-key pins the signer's key.", {"type": "toggle"}],
+  ]],
+  ["eval compare", "govern", "Compare two EvalResult JSON files and report regressions.", [
+    ["baseline-path", "", {"required": true}],
+    ["candidate-path", "", {"required": true}],
+    ["--alpha", "Significance level / relative-delta threshold, between 0 and 1 (default 0.05)", {"type": "number", "defaultValue": "0.05"}],
+    ["--min-samples", "Minimum sample_size to enable z-test (default 5)", {"type": "number", "defaultValue": "5"}],
+  ]],
+  ["eval contamination-check", "govern", "Flag a capsule run against a contaminated or superseded benchmark (NF-028).", [
+    ["capsule", "", {"required": true}],
+    ["--registry", "JSON registry of known-contaminated/superseded sha256 hashes ({\"contaminated\": [...], \"superseded\": [...]}). Configurable; no default URL."],
+    ["--json", "Emit the per-dataset results as JSON.", {"type": "toggle"}],
+  ]],
+  ["eval cost", "govern", "Render a self-reported eval-cost / compute disclosure.", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the disclosure as JSON.", {"type": "toggle"}],
+  ]],
+  ["eval dataset-version verify", "govern", "Verify a dataset-version chain and flag a split swap.", [
+    ["chain", "", {"required": true}],
+    ["--ref", "The version a score cites; must match exactly one entry."],
+    ["--public-key", "Ed25519 public key (PEM) the entries are signed with; without it signatures are not checked and the result is unverified (exit 3)."],
+    ["--json", "Emit the report as JSON.", {"type": "toggle"}],
+  ]],
+  ["eval evidence-gate", "govern", "Report PASS_CANDIDATE, FAIL or UNKNOWN for a candidate (experimental, report-only).", [
+    ["baseline", "", {"required": true}],
+    ["candidate", "", {"required": true}],
+    ["--metric", "Boolean metric to judge.", {"required": true}],
+    ["--direction", "Which way the metric is good.", {"type": "select", "required": true, "options": ["higher-better", "lower-better"]}],
+    ["--p0", "Acceptable pass rate (threshold).", {"type": "number", "defaultValue": "0.9"}],
+    ["--p1", "Pass rate that counts as a regression.", {"type": "number", "defaultValue": "0.7"}],
+    ["--alpha", "False-positive budget.", {"type": "number", "defaultValue": "0.05"}],
+    ["--beta", "False-negative budget.", {"type": "number", "defaultValue": "0.05"}],
+    ["--experiments-dir", "Experiment store."],
+    ["--accept-unsigned-scores", "Count scores that no seal covers; without it they give UNKNOWN.", {"type": "toggle"}],
+    ["--accept-imported-scores", "Count scores imported from another tool; without it they give UNKNOWN.", {"type": "toggle"}],
+    ["--json", "Emit the report as JSON.", {"type": "toggle"}],
+  ]],
+  ["eval export-inspect", "govern", "Export a capsule's scores.jsonl as an Inspect-compatible JSON log (NF-024).", [
+    ["capsule", "", {"required": true}],
+    ["--output", "Write the Inspect JSON log here (default: stdout)."],
+  ]],
+  ["eval import-inspect", "govern", "Import an Inspect-AI JSON eval log's scores into a capsule (NF-024).", [
+    ["log", "", {"required": true}],
+    ["--capsule", "Capsule directory to import scores into (created if missing).", {"required": true}],
+  ]],
+  ["eval inter-rater", "govern", "Report how far the human raters of each score criterion agree.", [
+    ["--capsule", "Run capsule directory whose scores.jsonl holds the human scores.", {"required": true}],
+    ["--name", "Report only this score criterion (Score.name)."],
+    ["--json", "Emit the report as JSON.", {"type": "toggle"}],
+  ]],
+  ["eval list", "govern", "List all registered evaluation suite adapters.", [
+  ]],
+  ["eval offline", "govern", "Run a zero-token structural check over a stored capsule (NF-009).", [
+    ["--capsule", "Capsule directory to check.", {"required": true}],
+    ["--check", "coverage|contract|metamorphic.", {"type": "select", "required": true, "options": ["coverage", "contract", "metamorphic"]}],
+    ["--declared-tools", "Comma-separated declared tools (coverage)."],
+    ["--schema", "JSON-schema file (contract). Validated offline: a $ref outside the file is never fetched and exits 2."],
+    ["--spec", "Metamorphic check-spec YAML/JSON (metamorphic)."],
+    ["--field", "Record field to validate (contract).", {"defaultValue": "output"}],
+    ["--records-file", "JSONL file within the capsule (contract).", {"defaultValue": "tool-calls.jsonl"}],
+    ["--emit-score", "Record the Score (sealed capsule: score store).", {"type": "toggle"}],
+    ["--json", "Emit the Score as JSON.", {"type": "toggle"}],
+  ]],
+  ["eval run", "govern", "Run a standard evaluation suite against a capsule directory.", [
+    ["capsule-path", "", {"required": true}],
+    ["--suite", "Suite ID to run (e.g. novafabric-smoke-v1)", {"required": true}],
+    ["--config", "key=value config pairs passed to the adapter (repeatable — add more in your terminal)"],
+    ["--output", "Write EvalResult JSON to this file"],
+  ]],
+  ["eval score add", "govern", "Append an evidence-grade Score to a scores.jsonl file.", [
+    ["--card", "Eval card ref card_id@version.", {"required": true}],
+    ["--subject", "sha256:<hex> of the scored span/capsule.", {"required": true}],
+    ["--value", "Score value (coerced per --value-type).", {"required": true}],
+    ["--scores-file", "Path to scores.jsonl."],
+    ["--capsule", "Capsule dir (sealed: score store)."],
+    ["--value-type", "boolean|categorical|numeric.", {"type": "select", "defaultValue": "numeric", "options": ["", "boolean", "categorical", "numeric"]}],
+    ["--source", "human|heuristic|code|judge.", {"type": "select", "defaultValue": "judge", "options": ["", "human", "heuristic", "code", "judge"]}],
+    ["--name", "Metric name.", {"defaultValue": "score"}],
+    ["--subject-kind", "span|capsule.", {"defaultValue": "span"}],
+    ["--run-id", "Optional run/capsule ULID."],
+    ["--validate-scores", "Validate against a registered score config for --name (ADR-0117; default off — no matching config still appends a free score).", {"type": "toggle"}],
+  ]],
+  ["eval score config add", "govern", "Register a score configuration (immutable; a changed body bumps the version).", [
+    ["--name", "Metric name this config governs.", {"required": true}],
+    ["--value-type", "boolean|categorical|numeric.", {"type": "select", "required": true, "options": ["boolean", "categorical", "numeric"]}],
+    ["--description", "What the metric measures (human-readable definition).", {"required": true}],
+    ["--category", "Allowed category, 'value' or 'value:ordinal' (repeatable; categorical only). (repeatable — add more in your terminal)"],
+    ["--min", "Range lower bound (numeric only).", {"type": "number"}],
+    ["--max", "Range upper bound (numeric only).", {"type": "number"}],
+    ["--direction", "higher-better|lower-better (numeric only, informative).", {"type": "select", "defaultValue": "", "options": ["", "higher-better", "lower-better"]}],
+    ["--label", "Free catalog tag (repeatable, advisory). (repeatable — add more in your terminal)"],
+  ]],
+  ["eval score config get", "govern", "Resolve one config and print it as canonical JSON.", [
+    ["ref", "", {"required": true}],
+  ]],
+  ["eval score config list", "govern", "List score configurations (latest version per name by default).", [
+    ["--all", "Every version, not just the latest per name.", {"type": "toggle"}],
+    ["--json", "Emit JSON instead of a table.", {"type": "toggle"}],
+  ]],
+  ["eval score config show", "govern", "Human-readable view of a config: shape, digest, and version history.", [
+    ["name", "", {"required": true}],
+  ]],
+  ["eval score list", "govern", "List Scores in a scores.jsonl file (or a capsule's score log).", [
+    ["--scores-file", "Path to scores.jsonl."],
+    ["--capsule", "Capsule dir; reads <capsule>/scores.jsonl."],
+    ["--source", "Filter by source.", {"type": "select", "defaultValue": "", "options": ["", "human", "heuristic", "code", "judge"]}],
+    ["--json", "Emit JSON instead of a table.", {"type": "toggle"}],
+  ]],
+  ["eval suite-chain verify", "govern", "Walk suite -> tasks -> scorers; flag a missing or altered scorer or task.", [
+    ["document", "", {"required": true}],
+    ["--root", "Directory the document's task and scorer refs are relative to. Each is re-hashed; links and special files are refused."],
+    ["--capsule", "Run capsule directory whose scores.jsonl is walked to the suite's scorers."],
+    ["--json", "Emit the report as JSON.", {"type": "toggle"}],
+  ]],
+  ["events emit", "infra", "Manually emit one lifecycle event through the configured sinks.", [
+    ["--type", "Lifecycle event type (e.g. capsule.created)", {"required": true}],
+    ["--subject", "Event subject as KIND:REF (e.g. capsule:run-2026-07-15-a1b2c3)", {"required": true}],
+    ["--digest", "Optional subject content digest (e.g. sha256:...)"],
+    ["--payload", "JSON object with non-sensitive context (refs/digests/enums/counts only)"],
+    ["--source", "Emitting component recorded in the event", {"defaultValue": "nova events emit"}],
+  ]],
+  ["events tail", "infra", "Read the local append-only lifecycle-event log (events.jsonl).", [
+    ["--log", "Events log path (default: $NOVA_EVENTS_LOG)"],
+    ["--type", "Only show events of this type (e.g. capsule.created)"],
+    ["--since", "Only show events at/after this RFC 3339 timestamp"],
+    ["--json", "Print raw JSON lines instead of the summary table", {"type": "toggle"}],
+    ["--last", "Only show the last N matching events (0 = all)", {"type": "number", "defaultValue": "0"}],
+  ]],
+  ["evidence attest-replay", "audit", "Replay the run and emit a signed re-performance attestation.", [
+    ["capsule", "", {"required": true}],
+    ["--key", "PEM-encoded ed25519 private key (attestations are always signed)", {"required": true}],
+    ["--mode", "Replay mode for re-performance", {"type": "select", "defaultValue": "mocked", "options": ["", "mocked", "forensic", "semantic", "exact"]}],
+    ["--output", "Output file (default: stdout / cwd)"],
+    ["--output-dir", "Base dir for replay output (default: $NOVAFABRIC_HOME/replays)"],
+    ["--certify", "Also emit a signed determinism certificate (ReplayAttestation, ADR-0094 B). It claims BIT_EXACT or BOUNDED_EQUIVALENT only for a measured comparison, which this command does not run, so it signs NON_DETERMINISTIC with the reasons", {"type": "toggle"}],
+    ["--anchor", "Anchor the attestation digest into the capsule's accountability ledger (per-stream hash chain + signed checkpoint, ADR-0094 A)", {"type": "toggle"}],
+    ["--root-pubkey", "With --anchor: the operator-held root public key (PEM) the ledger's attestation lines are checked against. Needed once the signing key has been rotated, and --key must then be the current key. Without it the signing key is the root."],
+  ]],
+  ["evidence bind", "audit", "Generate criterion→evidence bindings from an audit profile.", [
+    ["capsule", "", {"required": true}],
+    ["--profile", "Audit profile id (e.g. eu-ai-act-high-risk, nist-ai-rmf) or path", {"required": true}],
+    ["--key", "PEM-encoded ed25519 private key; when given, output is DSSE-signed"],
+    ["--output", "Output file (default: stdout / cwd)"],
+  ]],
+  ["evidence bind-custody", "audit", "Build the chain-of-custody + FRE-902(14) self-authentication block (ADR-0095).", [
+    ["capsule", "", {"required": true}],
+    ["--custodian", "Custodian identity (e.g. email). Omit to mark operator_declared (I3)."],
+    ["--role", "Custodian role"],
+    ["--provenance", "novaseal-identity | oidc | operator_declared", {"defaultValue": "operator_declared"}],
+    ["--timestamp-ok", "Assert an RFC 3161 timestamp verifies for this capsule against a TSA trust anchor (FRE-902(14) point 4): `nova verify --tsa-ca-bundle` reports timestamp_trust=anchored. An unanchored token is not trusted time.", {"type": "toggle"}],
+    ["--key", "PEM-encoded ed25519 private key; when given, output is DSSE-signed"],
+    ["--output", "Output file (default: stdout / cwd)"],
+  ]],
+  ["evidence check-admissibility", "audit", "Re-witness the five-point FRE-902(14) gate for a custody block (ADR-0095).", [
+    ["block-file", "", {"required": true}],
+    ["--capsule", "Run ID or capsule directory the block describes (recomputes its hash and looks its custody events up in the audit log)"],
+    ["--pubkey", "PEM ed25519 public key you trust to have signed the block (the key the block itself names is never trusted)"],
+    ["--timestamp-ok", "The checker has independently verified an RFC 3161 timestamp against a TSA trust anchor (timestamp_trust=anchored, not merely an intact token).", {"type": "toggle"}],
+  ]],
+  ["evidence completeness", "audit", "Compute (and optionally attest) the capsule completeness assertion.", [
+    ["capsule", "", {"required": true}],
+    ["--key", "PEM-encoded ed25519 private key; when given, output is DSSE-signed"],
+    ["--output", "Output file (default: stdout / cwd)"],
+    ["--coverage", "Report each stream as observed, missing, unsupported or unknown (experimental; not signed, so not with --key).", {"type": "toggle"}],
+    ["--mlflow-run", "With --coverage: also compare the capsule with this MLflow run (experimental; reads --mlflow-uri, needs the mlflow package)."],
+    ["--mlflow-uri", "Tracking server of --mlflow-run. MLFLOW_TRACKING_URI is not read."],
+  ]],
+  ["evidence export-selection", "audit", "Export some of the runs in scope as one bundle that says what it leaves out (experimental).", [
+    ["capsule", "", {"required": true, "argv": true}],
+    ["--population", "Text file of every run ID in scope, one per line", {"required": true}],
+    ["--key", "PEM-encoded ed25519 private key", {"required": true}],
+    ["--output", "Evidence Bundle ZIP to write", {"required": true}],
+    ["--require-seal", "Refuse (exit 2) a capsule that carries no .seal", {"type": "toggle"}],
+    ["--allow-unsafe-skips", "Permit export when redaction-proof.json contains unsafe_skips entries", {"type": "toggle"}],
+    ["--exported-by", "Who exports, in your words. Signed, sent and not checked"],
+    ["--authority", "What allows the export, such as a request number. Signed, sent and not checked"],
+  ]],
+  ["evidence runai import", "audit", "Sign a derived statement about one workload from saved Run:ai exports.", [
+    ["--workloads", "Run:ai workload list export (JSON)", {"required": true}],
+    ["--audit", "Run:ai audit log export (JSON)", {"required": true}],
+    ["--source-version", "Run:ai version that wrote the exports", {"required": true}],
+    ["--cluster-id", "Expected cluster ID", {"required": true}],
+    ["--project-id", "Expected project ID", {"required": true}],
+    ["--workload-id", "Workload ID to import", {"required": true}],
+    ["--audit-entity-type", "The entity_type value your audit log uses for workloads", {"required": true}],
+    ["--key", "Ed25519 private key (PEM)", {"required": true}],
+    ["--output", "Signed statement to write", {"required": true}],
+    ["--collected-at", "When the exports were taken"],
+    ["--capsule", "Run Capsule to name in the statement (you state the link; seal it first)"],
+  ]],
+  ["evidence runai verify", "audit", "Check a derived statement offline against the exports and a pinned key.", [
+    ["statement", "", {"required": true}],
+    ["--pubkey", "Public key you trust (PEM)"],
+    ["--workloads", "The workload export that was imported"],
+    ["--audit", "The audit export that was imported"],
+    ["--capsule", "The Run Capsule the statement names"],
+    ["--bundle", "An Evidence Bundle of the capsule the statement names"],
+  ]],
+  ["evidence sample-index", "audit", "Sign which runs were sampled for review, and their Evidence Bundles (experimental).", [
+    ["--population", "Text file of every run ID in scope, one per line", {"required": true}],
+    ["--key", "PEM-encoded ed25519 private key", {"required": true}],
+    ["--output", "Signed index (DSSE JSON) to write", {"required": true}],
+    ["--bundle", "Evidence Bundle ZIP of a sampled run (repeatable) (repeatable — add more in your terminal)"],
+    ["--size", "Number of runs to sample (with --seed)", {"type": "number"}],
+    ["--seed", "Seed of the deterministic sample"],
+    ["--select", "Choose this run ID by hand (repeatable) (repeatable — add more in your terminal)"],
+    ["--control", "AIUC-1 control ID the sample is for (repeatable) (repeatable — add more in your terminal)"],
+    ["--control-release", "AIUC-1 release the control IDs refer to"],
+  ]],
+  ["evidence verify-sample", "audit", "Check a sample index and its bundles offline, under pinned keys (experimental).", [
+    ["index", "", {"required": true}],
+    ["--bundle-dir", "Directory holding the bundles", {"required": true}],
+    ["--public-key", "Signer's public key, obtained separately from the index", {"required": true}],
+    ["--bundle-key", "Public key that signs the bundles, if not --public-key (repeatable) (repeatable — add more in your terminal)"],
+  ]],
+  ["experiment compare", "debug", "Compare two experiments; exit 3 on a regression.", [
+    ["baseline", "", {"required": true}],
+    ["candidate", "", {"required": true}],
+    ["--metric", "Metric to compare.", {"defaultValue": "exact_match"}],
+    ["--p0", "Acceptable pass-rate H0 (ADR-0080).", {"type": "number", "defaultValue": "0.9"}],
+    ["--p1", "Regression-threshold pass-rate H1.", {"type": "number", "defaultValue": "0.7"}],
+    ["--alpha", "False-positive budget.", {"type": "number", "defaultValue": "0.05"}],
+    ["--beta", "False-negative budget.", {"type": "number", "defaultValue": "0.05"}],
+    ["--experiments-dir", "Experiment store (default: $NOVAFABRIC_EXPERIMENTS_DIR or ./.novafabric/experiments)."],
+    ["--out", "Write the comparison record to this path."],
+    ["--json", "Emit the record as JSON.", {"type": "toggle"}],
+    ["--require-comparable", "Exit 2 unless both experiments pinned the same score-config digest (ADR-0117 D4); default reports comparability without gating on it.", {"type": "toggle"}],
+  ]],
+  ["experiment list", "debug", "List stored experiments (oldest first).", [
+    ["--experiments-dir", "Experiment store (default: $NOVAFABRIC_EXPERIMENTS_DIR or ./.novafabric/experiments)."],
+    ["--json", "Emit JSON.", {"type": "toggle"}],
+  ]],
+  ["experiment run", "debug", "Run a command across every dataset item; record an immutable Experiment.", [
+    ["command", "", {"required": true, "argv": true}],
+    ["--dataset", "JSONL dataset file (one item per line).", {"required": true}],
+    ["--target", "Resolved target ref under test, e.g. my-agent@1.2.0.", {"required": true}],
+    ["--target-kind", "Target kind.", {"type": "select", "defaultValue": "agent", "options": ["", "asset", "prompt", "agent"]}],
+    ["--target-label", "Deployment label the ref was resolved through."],
+    ["--metric", "Boolean metric name for the exact-match scorer.", {"defaultValue": "exact_match"}],
+    ["--dataset-name", "Dataset name (default: file stem)."],
+    ["--dataset-version", "Dataset version label (default: content hash)."],
+    ["--baseline", "Baseline experiment id/path: also compare and exit with the gate's code."],
+    ["--runs-dir", "Base directory for the per-item Run Capsules."],
+    ["--experiments-dir", "Experiment store (default: $NOVAFABRIC_EXPERIMENTS_DIR or ./.novafabric/experiments)."],
+    ["--out", "Also write the finalized record to this path."],
+    ["--timeout", "Per-item timeout in seconds.", {"type": "number"}],
+    ["--score-config", "Pin the aggregate to a registered score config (ADR-0117 D4): NAME, NAME@VERSION or sha256:<hex>. Resolved read-only before any item runs; its digest is recorded. Unresolvable/mismatched => exit 2."],
+    ["--require-comparable", "With --baseline: exit 2 unless both experiments share the same pinned score-config digest.", {"type": "toggle"}],
+  ]],
+  ["experiment show", "debug", "Show one experiment record (per-item runs + aggregate).", [
+    ["experiment-id", "", {"required": true}],
+    ["--experiments-dir", "Experiment store (default: $NOVAFABRIC_EXPERIMENTS_DIR or ./.novafabric/experiments)."],
+    ["--json", "Emit the raw JSON record.", {"type": "toggle"}],
+  ]],
+  ["export", "audit", "Export a capsule as a shareable, self-contained offline HTML page (experimental).", [
+    ["capsule-dir", "", {"required": true}],
+    ["--html", "Emit the single-file offline HTML capsule viewer (ADR-0140).", {"type": "toggle"}],
+    ["--output", "Output HTML file path (default: <capsule_dir>.html next to the capsule dir)"],
+    ["--title", "Optional page title override"],
+  ]],
+  ["export-accessibility-claim", "audit", "Render a declared accessibility-conformance claim — a declared claim, never a guarantee.", [
+    ["document", "", {"required": true}],
+    ["--standard", "Declared standard (wcag_2_2_aa | en_301_549_v4_1_1); overrides the document."],
+    ["--json", "Emit the claim as JSON.", {"type": "toggle"}],
+  ]],
+  ["export-adverse-action", "audit", "Render the ECOA / Reg B specific-principal-reasons evidence pack for a credit run.", [
+    ["--run-id", "Run id (resolved in the capsule dir) or capsule path.", {"required": true}],
+    ["--capsule-dir", "Capsule store to resolve --run-id in (default: $NOVAFABRIC_CAPSULE_DIR or $NOVAFABRIC_HOME/capsules)."],
+    ["--json", "Emit the evidence pack as JSON on stdout.", {"type": "toggle"}],
+    ["--out", "Also write the evidence pack JSON to this file."],
+  ]],
+  ["export-aibom", "audit", "Export a CycloneDX 1.7 AI Bill of Materials from a capsule.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--output", "Path to write the CycloneDX 1.7 ML-BOM JSON file. Default: <capsule_dir>/aibom.json."],
+  ]],
+  ["export-annex-iv", "audit", "Export EU AI Act Annex IV technical documentation from a capsule.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--output-dir", "Directory to write annex-iv-<deployment_id>.jsonld (and optionally .pdf).", {"required": true}],
+    ["--deployment-id", "Operator-assigned deployment identifier for the Annex IV document.", {"required": true}],
+    ["--pdf", "Also render a PDF using WeasyPrint (BSD-2-Clause). Requires: pip install 'novafabric[compliance]'", {"type": "toggle"}],
+  ]],
+  ["export-blob", "audit", "Export a batch of capsules with a signed, verifiable completeness manifest.", [
+    ["--dest", "Destination: a local directory or file:///path (always works) or s3://bucket[/prefix] (any S3-compatible endpoint; set NOVA_S3_ENDPOINT_URL for a private one). azure:// and gcs:// are planned (ADR-0141 P2).", {"required": true}],
+    ["--capsule", "Capsule id (under the capsule dir) or capsule path; repeatable. Mutually exclusive with --since/--until. (repeatable — add more in your terminal)"],
+    ["--capsule-dir", "Capsule root to select from (default: $NOVAFABRIC_HOME/capsules)."],
+    ["--query", "Select capsules by an ADR-0129 query filter, e.g. \"model = 'gpt-4o'\" or \"status = 'error'\". Composes with --since/--until; mutually exclusive with --capsule. The parsed query is recorded in the export manifest."],
+    ["--since", "Only capsules with created_at >= this RFC 3339 timestamp (inclusive)."],
+    ["--until", "Only capsules with created_at <= this RFC 3339 timestamp (inclusive)."],
+    ["--key", "PEM-encoded ed25519 private key to sign the manifest (default: the NovaFabric keyring key, generated if absent)."],
+    ["--worm", "Write members and manifest under WORM retention at the destination (S3 Object Lock COMPLIANCE via the existing adapter; local dirs get best-effort read-only files). Blobs already present are checked and locked too; if one cannot be, it is listed and the exit code is 1. Records the intent in the manifest.", {"type": "toggle"}],
+    ["--worm-retention-days", "Retention window in days for --worm (default: 365).", {"type": "number", "defaultValue": "365"}],
+    ["--strict", "A seal that exists must cover everything. Refuse (exit 1, nothing written) a member holding any file its seal does not cover: added after sealing, or sealed before per-file digests. Without it, added files are left out and listed, and the older seal is recorded. An unsealed member still exports.", {"type": "toggle"}],
+    ["--allow-unsafe-skips", "Permit export when a member's redaction-proof.json records unsafe_skips entries (mirrors nova export-evidence).", {"type": "toggle"}],
+    ["--out", "Also write a local copy of export-manifest.json to this path."],
+    ["--public-key-out", "Write the signer's public key PEM here, for out-of-band distribution to manifest verifiers."],
+  ]],
+  ["export-c2pa", "audit", "Export a C2PA v2.3 provenance manifest from a capsule.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--output", "Output JSON file path (default: <capsule_dir>/c2pa-manifest.json; a sealed capsule needs a path outside it). Never written through a symlink; inside the capsule a planted link or hard link is replaced."],
+    ["--training-mining", "Include c2pa.training-mining: notAllowed assertion (opt-in)", {"type": "toggle"}],
+  ]],
+  ["export-cat", "audit", "Render a CAT-style lifecycle-ordered agent-event trail from a sealed capsule.", [
+    ["--run-id", "Run id (resolved in the capsule dir) or capsule path.", {"required": true}],
+    ["--capsule-dir", "Capsule store to resolve --run-id in (default: $NOVAFABRIC_CAPSULE_DIR or $NOVAFABRIC_HOME/capsules)."],
+    ["--json", "Emit the event trail as JSON on stdout.", {"type": "toggle"}],
+    ["--out", "Also write the event trail JSON to this file."],
+  ]],
+  ["export-citizen-explanation", "audit", "Render a plain-language, subject-facing decision explanation.", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the explanation as JSON.", {"type": "toggle"}],
+  ]],
+  ["export-compliance genai-profile", "audit", "NIST GenAI + CSA Agentic overlay over a capsule's NIST-RMF report (NF-097).", [
+    ["capsule", "", {"required": true}],
+    ["--evidence", "Comma-separated governance-evidence kinds present"],
+    ["--out", "Write report JSON here (default: stdout)"],
+  ]],
+  ["export-compliance gpai53", "audit", "GPAI Art. 53 Model Documentation Form — first revision (NF-093).", [
+    ["--model", "GPAI model name", {"required": true}],
+    ["--fields", "JSON object of Art. 53(1) documentation fields", {"required": true}],
+    ["--out", "Write report JSON here (default: stdout)"],
+  ]],
+  ["export-compliance iso42001", "audit", "Control-evidence mapping from a declared catalog (ISO/IEC 42001 or your own; NF-095).", [
+    ["--catalog", "JSON control catalog: [{control_id, evidence_kind?}]", {"required": true}],
+    ["--evidence", "Comma-separated governance-evidence kinds present"],
+    ["--capsule", "Capsule directory; evidenced controls carry a digest computed from it"],
+    ["--capsule-id", "Expected capsule id (checked against --capsule's manifest)"],
+    ["--standard", "Label for the catalog's framework in the report", {"defaultValue": "ISO/IEC 42001:2023"}],
+    ["--out", "Write report JSON here (default: stdout)"],
+  ]],
+  ["export-compliance pmm", "audit", "Art. 72 post-market-monitoring report; serious findings refer incidents (NF-091).", [
+    ["--system", "System name", {"required": true}],
+    ["--findings", "JSON list of monitoring findings", {"required": true}],
+    ["--occurred-at", "ISO date/time anchoring referred incidents", {"required": true}],
+    ["--period-start", "Monitoring period start", {"defaultValue": ""}],
+    ["--period-end", "Monitoring period end", {"defaultValue": ""}],
+    ["--out", "Write report JSON here (default: stdout)"],
+  ]],
+  ["export-control-attestation", "audit", "Render a governance-control attestation pack — presents evidence, never certifies.", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the attestation pack as JSON.", {"type": "toggle"}],
+  ]],
+  ["export-election-disclosure", "audit", "Render an election/democratic-process content-provenance disclosure — records, never judges.", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the disclosure as JSON.", {"type": "toggle"}],
+  ]],
+  ["export-evidence", "audit", "Build a signed Evidence Bundle ZIP from a capsule.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--output", "Path to the evidence bundle ZIP to write.", {"required": true}],
+    ["--key", "Path to a PEM-encoded ed25519 private key for local-key signing."],
+    ["--sigstore", "Publish the bundle's DSSE envelope to a Rekor transparency log. Requires NOVA_REKOR_URL; skipped with a warning if unset. Note: this is transparency-log publication, not Sigstore keyless signing — the bundle is still signed by the configured key.", {"type": "toggle"}],
+    ["--allow-unsafe-skips", "Permit export when redaction-proof.json contains unsafe_skips entries.", {"type": "toggle"}],
+    ["--strict", "A seal that exists must cover everything. Refuse (exit 1, no file written) a capsule holding any file its seal does not cover: added after sealing, or sealed before per-file digests. Without it, added files are left out and listed, and the older seal is recorded.", {"type": "toggle"}],
+    ["--include-derived", "Carry the post-seal files c2pa-manifest.json, aibom.json and system-card.intoto.json under derived/ in the bundle. They are listed as not covered by the seal. Each is secret-scanned first; a finding refuses the export. Without this flag they are left out, as before.", {"type": "toggle"}],
+    ["--require-seal", "There must be a seal. Refuse (exit 2, no file written) a capsule that carries no .seal. By default an unsealed capsule still exports, and so does one whose .seal was deleted unless the NovaSeal log records its run. A seal that fails verification or was removed that way is always refused. This does not make `nova verify` check the seal inside the bundle.", {"type": "toggle"}],
+    ["--timestamp", "Request an RFC 3161 trusted timestamp from a TSA after assembling the DSSE envelope (ADR-0030). The TSR is stored as manifest.dsse.tsr inside the bundle.", {"type": "toggle"}],
+    ["--timestamp-url", "TSA URL to use for RFC 3161 timestamping. Overrides ~/.novafabric/config.yaml evidence.tsa_url, NOVAFABRIC_TSA_URL env var, and the default (https://freetsa.org/tsr)."],
+    ["--timestamp-optional", "If the TSA is unreachable or rejects the request, log a warning and continue rather than failing. The failure reason is recorded in manifest.json under 'timestamp_failure_reason'.", {"type": "toggle"}],
+    ["--with-custody", "Embed an FRE-902(14) court-admissibility block (chain-of-custody + self-authentication; technical material only, a court decides admissibility) in the manifest, built from the audit log + capsule hash (ADR-0095). Unwitnessed fields are marked operator_declared.", {"type": "toggle"}],
+    ["--custodian", "Custodian identity for --with-custody (e.g. email). Omit → operator_declared."],
+    ["--custodian-provenance", "novaseal-identity | oidc | operator_declared (for --with-custody).", {"defaultValue": "operator_declared"}],
+    ["--dsse", "Also emit a standard DSSE outer envelope wrapping the bundle manifest (<bundle>.dsse.json, payloadType application/vnd.novafabric.bundle+json, NF-029/ADR-0096). Verifiable with `nova verify-envelope` or stock cosign. Opt-in: without this flag the bundle output is byte-for-byte unchanged.", {"type": "toggle"}],
+    ["--pq-key", "Experimental. PEM ML-DSA-65 private key: also write <bundle>.mldsa.json, a post-quantum signature over the finished ZIP. The ed25519 signatures and the ZIP itself are unchanged. Check it with `nova verify --pq-public-key`."],
+  ]],
+  ["export-examiner bagit", "audit", "Export a BagIt-packaged evidence archive from a capsule.", [
+    ["capsule-id", "", {"required": true}],
+    ["--output-dir", "Directory in which to write <capsule_id>-bag.zip.", {"required": true}],
+    ["--data-dir", "Capsule data directory containing capsule.yaml and payload files.", {"required": true}],
+    ["--contact-email", "Optional contact email written to bag-info.txt.", {"defaultValue": ""}],
+    ["--no-audit-report", "Exclude audit-report.json from the bag payload even if present.", {"type": "toggle"}],
+  ]],
+  ["export-examiner iso42001", "audit", "Export an ISO/IEC 42001 AI Management System evidence package.", [
+    ["--output", "Output path for the ISO 42001 evidence package ZIP.", {"required": true}],
+    ["--data-dir", "Directory containing capsule data (used to build capsule index).", {"required": true}],
+    ["--period", "Audit period in YYYY/YYYY-MM-DD format: e.g. '2026-01-01/2026-06-30' (ISO 8601 interval).", {"required": true}],
+    ["--control", "ISO 42001 clause number(s) to include, e.g. '6.1' '8.1'. Repeat the flag for multiple clauses. Defaults to all supported clauses. (repeatable — add more in your terminal)"],
+  ]],
+  ["export-examiner pccp", "audit", "Export an FDA Predetermined Change Control Plan package from a capsule.", [
+    ["--baseline", "Baseline capsule ID (the current / approved version).", {"required": true}],
+    ["--proposed", "Proposed capsule ID (the modification to be evaluated).", {"required": true}],
+    ["--output", "Output path for the PCCP JSON file.", {"required": true}],
+    ["--data-dir", "Directory containing capsule sub-directories (or the capsule dir itself).", {"required": true}],
+  ]],
+  ["export-foia", "audit", "Render a DRAFT FOIA/public-records decision export from a record + redaction claims.", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the DRAFT export as JSON.", {"type": "toggle"}],
+  ]],
+  ["export-hipaa-proof", "audit", "Export a HIPAA Safe Harbor de-identification proof for a capsule.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--output", "Path to write the HIPAA Safe Harbor proof JSON file. Default: <capsule_dir>/hipaa-proof.json."],
+  ]],
+  ["export-model-independence", "audit", "Render ADR-0058 maker-checker validator-vs-developer independence evidence.", [
+    ["--model", "Model/asset id: name or name@version.", {"required": true}],
+    ["--capsule-id", "Also read the NovaSeal DSSE maker-checker bundle for this capsule: its run id or the capsule directory path (repeatable). (repeatable — add more in your terminal)"],
+    ["--db", "Registry database (default: $NOVAFABRIC_DB_PATH or $NOVAFABRIC_HOME/registry.db)."],
+    ["--data-dir", "NovaSeal promote-bundle data directory. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric."],
+    ["--policy-db", "NovaSeal promote-policy SQLite database. Default: the NovaSeal Merkle log (NOVAFABRIC_SEAL_DB_PATH, then merkle_db in novaseal.yaml, then $NOVAFABRIC_HOME/novaseal-merkle.db), where nova policy sign writes."],
+    ["--json", "Emit the independence file as JSON.", {"type": "toggle"}],
+  ]],
+  ["export-model-risk", "audit", "Assemble a SR 26-2 / SR 11-7 model-risk evidence file from per-pillar refs.", [
+    ["evidence", "", {"required": true}],
+    ["--json", "Emit the model-risk file as JSON.", {"type": "toggle"}],
+  ]],
+  ["export-nis2", "audit", "Export a NIS2 incident report from a capsule.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--output", "Path to write the NIS2 incident report JSON file.", {"required": true}],
+    ["--incident-id", "Operator-assigned incident identifier.", {"required": true}],
+    ["--phase", "NIS2 reporting phase: 1 (initial, ≤24h) | 2 (detailed, ≤72h) | 3 (final, ≤1 month).", {"type": "number", "defaultValue": "1"}],
+  ]],
+  ["export-nist-rmf", "audit", "Export a NIST AI RMF 1.0 risk report from a capsule.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--output", "Path to write the NIST AI RMF JSON report.", {"required": true}],
+  ]],
+  ["export-part11", "audit", "Render a 21 CFR Part 11 electronic-records evidence artifact — facts, never a Part 11 call.", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the Part 11 record as JSON.", {"type": "toggle"}],
+  ]],
+  ["export-public-annex-viii", "audit", "Render a DRAFT EU AI Act Annex VIII public-DB entry from sealed evidence + declarations.", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the DRAFT entry as JSON.", {"type": "toggle"}],
+  ]],
+  ["export-public-disclosure", "audit", "Render a DRAFT public-sector disclosure record from supplied references.", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the DRAFT record as JSON.", {"type": "toggle"}],
+  ]],
+  ["export-public-incident", "audit", "Render a DRAFT public-interest incident summary from a sealed incident.", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the DRAFT disclosure as JSON.", {"type": "toggle"}],
+  ]],
+  ["export-rai-scorecard", "audit", "Render a Responsible-AI coverage scorecard — presence of evidence per cell, never a score.", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the scorecard as JSON.", {"type": "toggle"}],
+  ]],
+  ["export-retention", "audit", "Attest WORM / retention / legal-hold / RFC 3161 posture over Evidence Bundles.", [
+    ["--bundle", "Evidence Bundle ZIP (repeatable). (repeatable — add more in your terminal)", {"required": true}],
+    ["--regime", "Regime tag rendered on the attestation.", {"type": "select", "defaultValue": "17a-4", "options": ["", "17a-4", "mifid"]}],
+    ["--registry", "Registry whose retention-policy.yaml, worm.db and legal holds are read, from $NOVAFABRIC_HOME/registries/<registry>/ and the legacy ./.novafabric/registries/<registry>/ (the locations nova retention and nova hold use)."],
+    ["--worm-db", "Read only this local WORM adapter DB (default: every worm.db of --registry)."],
+    ["--worm-receipts", "JSON WormReceipt object/list returned by an S3/Azure/GCS WORM put."],
+    ["--audit-log", "Hash-chained audit log (default: the NovaFabric audit.jsonl)."],
+    ["--json", "Emit the attestation as JSON.", {"type": "toggle"}],
+  ]],
+  ["export-rocrate", "audit", "Export a capsule as an RO-Crate v1.1 ZIP archive.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--output", "Output ZIP file path (default: <capsule_dir>.rocrate.zip)"],
+  ]],
+  ["export-rocrate-science", "audit", "Export a science capsule as a Workflow-Run-RO-Crate science profile (NF-324).", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--out", "Output directory (default: the capsule's parent)."],
+    ["--profile", "process-run-crate | workflow-run-crate. Default: workflow-run-crate when the receipt declares a workflow_digest, else process-run-crate."],
+    ["--doi", "DOI of the research object."],
+    ["--orcid", "Contributor ORCID iD (repeatable). Recorded as reference. (repeatable — add more in your terminal)"],
+    ["--ror", "Organisation ROR id (repeatable). (repeatable — add more in your terminal)"],
+    ["--json", "Print the fair_binding record as JSON.", {"type": "toggle"}],
+  ]],
+  ["export-ropa", "audit", "Export a GDPR Art.30 Records of Processing Activities entry from a capsule.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--output", "Path to write the RoPA JSON-LD file.", {"required": true}],
+    ["--controller-name", "GDPR Art.30(1)(a) — name of the data controller.", {"defaultValue": ""}],
+    ["--controller-contact", "GDPR Art.30(1)(a) — contact details of the data controller.", {"defaultValue": ""}],
+  ]],
+  ["export-system-card", "audit", "Generate and SEAL an auto-generated system/audit card (ADR-0085).", [
+    ["capsule-dir", ""],
+    ["--output", "Path to write the sealed system-card DSSE envelope (JSON). Default: <capsule_dir>/system-card.intoto.json."],
+    ["--key", "PEM-encoded ed25519 private key to seal with. If omitted, a local key under $NOVAFABRIC_HOME/keys is created/used."],
+    ["--show-key-id", "Print the id of the signing key and exit; no card is built and no key is created.", {"type": "toggle"}],
+  ]],
+  ["export-transparency-register", "audit", "Render a DRAFT algorithm-register record from sealed evidence + operator declarations.", [
+    ["document", "", {"required": true}],
+    ["--standard", "Register shape: atrs | amsterdam | helsinki.", {"defaultValue": "atrs"}],
+    ["--json", "Emit the DRAFT record as JSON.", {"type": "toggle"}],
+  ]],
+  ["export-whistleblower", "audit", "Render a source-protecting whistleblower attestation over a sealed bundle.", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the attestation as JSON.", {"type": "toggle"}],
+  ]],
+  ["forensics timeline", "infra", "Render an incident's forensic timeline: a deterministic view over its event records.", [
+    ["evidence", "", {"required": true}],
+    ["--json", "Emit the timeline as JSON.", {"type": "toggle"}],
+    ["--capsule-root", "Verify the seal of every capsule the events cite, looked up by name in this directory (offline, from the capsule alone). Without it no capsule is checked."],
+    ["--require-verified", "Exit 1 unless every cited capsule verifies. Needs --capsule-root.", {"type": "toggle"}],
+  ]],
+  ["graph agent", "debug", "Reconstruct one run's execution DAG from its capsule — read-only, offline.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--format", "Export format: json (canonical), dot, or mermaid.", {"defaultValue": "json"}],
+    ["--output", "Write to FILE instead of stdout."],
+    ["--digest", "Print only the graph_digest (for verify/diff pipelines).", {"type": "toggle"}],
+    ["--stats", "Print only the shape summary (node/edge counts, depth, fan-out).", {"type": "toggle"}],
+  ]],
+  ["hitl acted-as", "infra", "Show the NF-084 delegation hop a turn was acted under (no re-derivation).", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--turn", "turn_id the agent acted at.", {"required": true}],
+    ["--delegation", "NF-084 delegation facet document (delegation-chain-v0 JSON). Defaults to facets.delegation in the capsule, when present."],
+    ["--json", "Emit deterministic JSON instead of a table.", {"type": "toggle"}],
+  ]],
+  ["hitl context show", "infra", "Show what the human saw when deciding at a turn, with an offline re-check.", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--turn", "Deciding turn_id.", {"required": true}],
+    ["--json", "Emit deterministic JSON instead of a table.", {"type": "toggle"}],
+  ]],
+  ["hitl context verify", "infra", "Re-perform every decision-context receipt offline (fail-closed).", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--json", "Emit deterministic JSON instead of a table.", {"type": "toggle"}],
+  ]],
+  ["hitl handoff list", "infra", "List responsibility handoffs, with an offline signature check.", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--json", "Emit deterministic JSON instead of a table.", {"type": "toggle"}],
+  ]],
+  ["hitl override list", "infra", "List human overrides of agent actions, in stored order.", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--json", "Emit deterministic JSON instead of a table.", {"type": "toggle"}],
+  ]],
+  ["hitl rationale show", "infra", "Show the agent's stated reason(s) surfaced to the human at a turn.", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--turn", "turn_id the rationale was surfaced at.", {"required": true}],
+    ["--json", "Emit deterministic JSON instead of a table.", {"type": "toggle"}],
+  ]],
+  ["hitl thread show", "infra", "Show the conversation thread: turns in order, pseudonymous authors.", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--json", "Emit deterministic JSON instead of a table.", {"type": "toggle"}],
+  ]],
+  ["hold create", "audit", "Place a legal hold on a registry to prevent capsule deletion.", [
+    ["registry", "", {"required": true}],
+    ["--reason", "Reason for the legal hold", {"required": true}],
+    ["--duration-days", "Hold duration in days (omit for indefinite)", {"type": "number"}],
+  ]],
+  ["hold list", "audit", "List all active legal holds for a registry.", [
+    ["registry", "", {"required": true}],
+  ]],
+  ["hold release", "audit", "Release a legal hold, allowing capsule deletions to resume.", [
+    ["hold-id", "", {"required": true}],
+  ]],
+  ["import", "infra", "Import a verified batch export into the local capsule store.", [
+    ["source", "", {"required": true}],
+    ["--public-key", "PEM-encoded ed25519 public key of the export signer (from `nova export-blob --public-key-out`). Required unless --allow-unsigned is passed."],
+    ["--allow-unsigned", "Skip the DSSE SIGNATURE check ONLY — authorship goes unverified, loudly. All content-hash, size, and consistency checks still run and still refuse on mismatch. Recorded permanently in the receipt and audit log.", {"type": "toggle"}],
+    ["--capsule-dir", "Target capsule store root (default: where `nova capture` writes — $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules)."],
+    ["--dry-run", "Verify and classify every member (would-import / would-skip / collision) with zero writes to the store or indexes. Same exit codes as a wet run, so DR drills can gate on it.", {"type": "toggle"}],
+    ["--no-reindex", "Unpack only; skip lineage and runs-cache updates.", {"type": "toggle"}],
+    ["--json", "Print the import report as JSON to stdout.", {"type": "toggle"}],
+  ]],
+  ["incident export", "govern", "Render an incident report (OECD AIM, NIS2, or EU DORA) from the stored record.", [
+    ["incident-id", "", {"required": true}],
+    ["--format", "Report target: aim|nis2|dora", {"type": "select", "defaultValue": "aim", "options": ["", "aim", "nis2", "dora"]}],
+    ["--output", "Output path (default: incident-<id>-<format>.json)"],
+  ]],
+  ["incident handover", "govern", "Sign which Evidence Bundles belong to an incident, for a postmortem handover.", [
+    ["incident-id", "", {"required": true}],
+    ["--bundle", "Evidence Bundle ZIP of a linked run (repeatable) (repeatable — add more in your terminal)", {"required": true}],
+    ["--link", "KIND=REF, signed as your claim and not checked (repeatable). KIND: decision, approval, investigation, pull_request or retest (repeatable — add more in your terminal)"],
+    ["--cause", "A cause in your words, one line, signed as your claim and not checked"],
+    ["--cause-basis", "With --cause: hypothesis (the default), or supported, which needs --cause-evidence", {"type": "select", "defaultValue": "", "options": ["", "hypothesis", "supported"]}],
+    ["--cause-evidence", "With --cause: KIND=REF of evidence this handover names (repeatable). bundle=FILE_NAME, run=RUN_ID (of a run in a bundle) or link=REF (of a --link) (repeatable — add more in your terminal)"],
+    ["--key", "PEM-encoded Ed25519 private key that signs the handover", {"required": true}],
+    ["--output", "Path of the signed handover (DSSE JSON) to write", {"required": true}],
+  ]],
+  ["incident list", "govern", "List incidents with status and most-pressing deadline.", [
+  ]],
+  ["incident open", "govern", "Open a new incident record.", [
+    ["--title", "Short human description", {"required": true}],
+    ["--classification", "Incident taxonomy value (cap-005 vocabulary); keywords 'death', 'widespread', 'critical_infrastructure' select stricter Art. 73 deadlines", {"required": true}],
+    ["--severity", "critical|high|medium|low", {"type": "select", "required": true, "options": ["critical", "high", "medium", "low"]}],
+    ["--occurred-at", "ISO 8601 UTC timestamp of the incident event", {"required": true}],
+    ["--aware-at", "ISO 8601 UTC timestamp of operator awareness (Art. 73 clock anchor)"],
+    ["--run-id", "Linked run-capsule ID (repeatable) (repeatable — add more in your terminal)"],
+  ]],
+  ["incident status", "govern", "Show the full incident record and its Art. 73 deadline table.", [
+    ["incident-id", "", {"required": true}],
+  ]],
+  ["ingest-capsule", "infra", "Index capsule files into the runs metadata store.", [
+    ["run-id", ""],
+    ["--all", "Re-index all capsules in capsule-dir", {"type": "toggle"}],
+    ["--watch", "Run foreground watcher loop (Ctrl+C to stop)", {"type": "toggle"}],
+    ["--interval", "Watcher poll interval in seconds (--watch only). Default: NOVA_WATCHER_INTERVAL, else 2.0.", {"type": "number"}],
+    ["--backend", "Backend: auto, polling, watchdog. Default: NOVA_WATCHER_BACKEND, else auto. Unknown values are refused."],
+    ["--capsule-dir", "Override NOVAFABRIC_CAPSULE_DIR"],
+    ["--db-path", "Override NOVAFABRIC_DB_PATH"],
+  ]],
+  ["init", "infra", "Set up a local NovaFabric installation.", [
+    ["--home", "Override NOVAFABRIC_HOME for this init."],
+    ["--force", "Regenerate the keypair even if one already exists. The old pair is moved to keys/archive/<UTC>/, never deleted.", {"type": "toggle"}],
+  ]],
+  ["insights", "infra", "Synthesize the captured lineage graph into one intelligence report.", [
+    ["--top", "How many hub nodes to include.", {"type": "number", "defaultValue": "10"}],
+    ["--output", "Output format.", {"type": "select", "defaultValue": "table", "options": ["", "table", "json", "markdown"]}],
+    ["--out", "Write to a file instead of stdout (table output falls back to markdown in files)."],
+    ["--cost-db", "Optional evidence-fabric DuckDB accumulator to aggregate cost hotspots from. A file that cannot be read is an error."],
+  ]],
+  ["inspect", "debug", "Show complete metadata for a registered asset version.", [
+    ["asset-ref", "", {"required": true}],
+  ]],
+  ["insurance coverage check", "infra", "Record exclusion-aware coverage-trigger facts (NF-386) — never whether the policy responds.", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--exclusions", "Declared exclusion set JSON: {exclusions: [{exclusion_id, fact_markers[]}], parametric_triggers?: [{metric, operator, threshold, unit?}]}. Its sha256 becomes exclusion_set_ref.", {"required": true}],
+    ["--facts", "Observed facts JSON: {trigger_facts: [{fact_ref, marker}], observations?: {metric: value}}.", {"required": true}],
+    ["--event-kind", "covered_event_kind label, e.g. erroneous_output.", {"required": true}],
+    ["--write", "Persist coverage_trigger into capsule.yaml.", {"type": "toggle"}],
+    ["--force-unseal", "Rewrite capsule.yaml even though the capsule is NovaSeal-sealed. The existing seal will no longer verify (nova verify reports a binding failure) and must be re-issued.", {"type": "toggle"}],
+    ["--json", "Emit JSON.", {"type": "toggle"}],
+  ]],
+  ["insurance insurability", "infra", "Classify recorded risk signals against a declared coverage map (NF-390) — decides nothing.", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--map", "Declared coverage map JSON: {label?, entries: [{signal, class (affirmative|silent|excluded), clause_ref?}]}. Its sha256 becomes coverage_map_ref.", {"required": true}],
+    ["--signals", "Recorded risk signals JSON: {signals: [{signal, evidence_refs?}]} (or a list). Default: the capsule's facets.risk_transfer.actuarial loss features that record an occurrence."],
+    ["--json", "Emit JSON.", {"type": "toggle"}],
+  ]],
+  ["insurance liability show", "infra", "Show the liability-attribution chain (NF-383) — who was attributed, never who is at fault.", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--chain", "Declared chain JSON: a list of {role, party_ref, acted_as_ref, basis_ref, contribution_marker} (or {liability_chain: [...]}). Default: read the capsule's facets.risk_transfer.liability_chain."],
+    ["--write", "Persist the --chain into capsule.yaml.", {"type": "toggle"}],
+    ["--force-unseal", "Rewrite capsule.yaml even though the capsule is NovaSeal-sealed. The existing seal will no longer verify (nova verify reports a binding failure) and must be re-issued.", {"type": "toggle"}],
+    ["--json", "Emit JSON.", {"type": "toggle"}],
+  ]],
+  ["insurance sla verify", "infra", "Compare an observed value to a declared SLA/warranty threshold (NF-384).", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--sla", "Declared SLA/warranty terms JSON: {metric, operator (lt|lte|gt|gte|eq), threshold, window, unit?}. Its sha256 becomes sla_ref.", {"required": true}],
+    ["--observed", "Observed value, as an exact decimal string.", {"required": true}],
+    ["--evidence-ref", "sha256:<hex> evidencing the observation; repeat. (repeatable — add more in your terminal)"],
+    ["--write", "Persist sla_breach into capsule.yaml.", {"type": "toggle"}],
+    ["--force-unseal", "Rewrite capsule.yaml even though the capsule is NovaSeal-sealed. The existing seal will no longer verify (nova verify reports a binding failure) and must be re-issued.", {"type": "toggle"}],
+    ["--json", "Emit JSON.", {"type": "toggle"}],
+  ]],
+  ["jobs cancel", "infra", "Cancel a queued or running background job (ADR-0242).", [
+    ["job-id", "", {"required": true}],
+    ["--yes", "Cancel without asking.", {"type": "toggle"}],
+    ["--json", "Emit the outcome as JSON.", {"type": "toggle"}],
+  ]],
+  ["jobs list", "infra", "List durable background jobs, newest first (read-only, ADR-0242).", [
+    ["--state", "Only jobs in this state.", {"type": "select", "defaultValue": "", "options": ["", "queued", "running", "succeeded", "failed", "cancelled"]}],
+    ["--kind", "Only jobs of this kind (for example `replay`)."],
+    ["--tenant", "Only jobs of this tenant id."],
+    ["--limit", "Newest jobs to show. A list cut short says so.", {"type": "number", "defaultValue": "100"}],
+    ["--json", "Emit JSON instead of a table.", {"type": "toggle"}],
+  ]],
+  ["jobs status", "infra", "Show one background job: state, attempts, lease, payload, result, error.", [
+    ["job-id", "", {"required": true}],
+    ["--json", "Emit the job as JSON.", {"type": "toggle"}],
+  ]],
+  ["kg alias list", "audit", "List all aliases registered for a canonical entity name.", [
+    ["canonical", "", {"required": true}],
+    ["--alias-db", "SQLite path for the Tier-2 alias table.", {"defaultValue": ".nova/kg/alias.db"}],
+    ["--output", "Output format: json|text", {"defaultValue": "text"}],
+  ]],
+  ["kg alias register", "audit", "Register an alias → canonical entity mapping, replacing the one it had.", [
+    ["alias", "", {"required": true}],
+    ["canonical", "", {"required": true}],
+    ["--type", "Entity type: model|agent|tool|endpoint|mcp_server", {"defaultValue": "model"}],
+    ["--confidence", "Confidence score (0.0–1.0).", {"type": "number", "defaultValue": "1.0"}],
+    ["--alias-db", "SQLite path for the Tier-2 alias table.", {"defaultValue": ".nova/kg/alias.db"}],
+  ]],
+  ["kg attack-path", "audit", "Shortest attack path between two entities in the SPKG (UC2 lateral-movement).", [
+    ["capsule-dir", "", {"required": true}],
+    ["--from", "Source entity as 'kind:ref', e.g. run:attacker.", {"required": true}],
+    ["--to", "Target entity as 'kind:ref', e.g. dataset:secrets.", {"required": true}],
+    ["--max-depth", "Maximum path length to search.", {"type": "number", "defaultValue": "6"}],
+  ]],
+  ["kg audit", "audit", "Check KG health: node/edge counts, orphaned edges, zero-call-count anomalies.", [
+    ["--path", "KuzuDB path for the capsule knowledge graph.", {"defaultValue": ".nova/kg/nova_kg.kuzu"}],
+    ["--output", "Output format: json|text", {"defaultValue": "text"}],
+  ]],
+  ["kg blast-radius", "audit", "Impact/blast-radius of an entity across the SPKG (UC3 supply-chain propagation).", [
+    ["capsule-dir", "", {"required": true}],
+    ["--entity", "Entity as 'kind:ref', e.g. model:gpt-4o.", {"required": true}],
+    ["--upstream", "--downstream (default): what this entity affects (blast radius, UC3). --upstream: what influenced it (provenance).", {"type": "toggle"}],
+    ["--max-depth", "Maximum traversal depth.", {"type": "number", "defaultValue": "6"}],
+  ]],
+  ["kg build", "audit", "Build the SPKG for a capsule: canonical PROV-O (SHACL-gated) + operational LPG.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--path", "KùzuDB path for the SPKG operational graph (separate from the Capsule KG).", {"defaultValue": ".nova/kg/spkg.kuzu"}],
+    ["--validate", "SHACL-gate the canonical layer before writing the LPG (ADR-0111 R11).", {"type": "toggle", "defaultValue": "true"}],
+  ]],
+  ["kg build-provenance", "audit", "Build the SPKG PROV-O provenance graph for a capsule (experimental, ADR-0111).", [
+    ["capsule-dir", "", {"required": true}],
+    ["--output", "Write the RDF graph here (default: stdout)."],
+    ["--format", "RDF serialization: turtle | nt | json-ld.", {"defaultValue": "turtle"}],
+    ["--validate", "SHACL-validate the graph (ADR-0111 R11); exit 1 if invalid facts are found.", {"type": "toggle", "defaultValue": "true"}],
+  ]],
+  ["kg detect", "audit", "Rank the most anomalous lineage edges in a capsule (unsupervised, no labels).", [
+    ["capsule-dir", "", {"required": true}],
+    ["--baseline", "Capsule dir(s) to learn 'normal' from (repeatable). Default: self-baseline on the target capsule. (repeatable — add more in your terminal)"],
+    ["--top", "Number of most-anomalous edges to report.", {"type": "number", "defaultValue": "5"}],
+    ["--json", "Emit schema-valid AnomalyFinding records instead of a table.", {"type": "toggle"}],
+    ["--output", "Write findings JSON here (with --json)."],
+  ]],
+  ["kg entity-queue approve", "audit", "Approve a review item and assign its canonical entity name.", [
+    ["item-id", "", {"required": true}],
+    ["--canonical", "Canonical name to assign.", {"required": true}],
+    ["--by", "Reviewer identifier (name or user ID).", {"defaultValue": "cli"}],
+    ["--queue-db", "SQLite path for the Tier-3 entity review queue.", {"defaultValue": ".nova/kg/review_queue.db"}],
+  ]],
+  ["kg entity-queue list", "audit", "List all pending items in the Tier-3 entity review queue.", [
+    ["--queue-db", "SQLite path for the Tier-3 entity review queue.", {"defaultValue": ".nova/kg/review_queue.db"}],
+    ["--output", "Output format: json|text", {"defaultValue": "text"}],
+  ]],
+  ["kg entity-queue reject", "audit", "Reject a review item without assigning a canonical name.", [
+    ["item-id", "", {"required": true}],
+    ["--by", "Reviewer identifier (name or user ID).", {"defaultValue": "cli"}],
+    ["--queue-db", "SQLite path for the Tier-3 entity review queue.", {"defaultValue": ".nova/kg/review_queue.db"}],
+  ]],
+  ["kg entity-queue stats", "audit", "Show pending/approved/rejected counts for the entity review queue.", [
+    ["--queue-db", "SQLite path for the Tier-3 entity review queue.", {"defaultValue": ".nova/kg/review_queue.db"}],
+    ["--output", "Output format: json|text", {"defaultValue": "text"}],
+  ]],
+  ["kg ingest", "audit", "Ingest capsule events into the Knowledge Graph.", [
+    ["capsule-dir", ""],
+    ["--path", "KuzuDB path for the capsule knowledge graph.", {"defaultValue": ".nova/kg/nova_kg.kuzu"}],
+    ["--verified", "Mark all events as NovaSeal-verified (sets confidence=1.0).", {"type": "toggle"}],
+    ["--all", "Ingest ALL capsule directories under --capsule-dir (default: $NOVAFABRIC_CAPSULE_DIR or $NOVAFABRIC_HOME/capsules). Mutually exclusive with CAPSULE_DIR positional argument.", {"type": "toggle"}],
+    ["--capsule-dir", "Base directory to scan when using --all. Defaults to $NOVAFABRIC_CAPSULE_DIR or $NOVAFABRIC_HOME/capsules."],
+    ["--source", "Event source type: 'local-dir' (default) or 'nats'. When 'nats', supply --nats-url and --nats-subject.", {"defaultValue": "local-dir"}],
+    ["--nats-url", "NATS server URL (used with --source nats).", {"defaultValue": "nats://localhost:4222"}],
+    ["--nats-subject", "NATS JetStream subject to consume (used with --source nats).", {"defaultValue": "nova.kg.events"}],
+  ]],
+  ["kg init", "audit", "Initialise a new Capsule Knowledge Graph store.", [
+    ["--path", "KuzuDB path for the capsule knowledge graph.", {"defaultValue": ".nova/kg/nova_kg.kuzu"}],
+  ]],
+  ["kg query", "audit", "Query models and tools called by an agent.", [
+    ["agent-id", "", {"required": true}],
+    ["--path", "KuzuDB path for the capsule knowledge graph.", {"defaultValue": ".nova/kg/nova_kg.kuzu"}],
+    ["--output", "Output format: json|text", {"defaultValue": "json"}],
+  ]],
+  ["kg status", "audit", "Show KG store health and node/edge statistics.", [
+    ["--path", "KuzuDB path for the capsule knowledge graph.", {"defaultValue": ".nova/kg/nova_kg.kuzu"}],
+  ]],
+  ["label approve-move", "govern", "Approve (or --reject) a pending protected-label move (checker step).", [
+    ["asset", "", {"required": true}],
+    ["label", "", {"required": true}],
+    ["move-id", "", {"required": true}],
+    ["--reject", "Reject the move instead (terminal).", {"type": "toggle"}],
+    ["--note", "Optional checker comment on the decision."],
+    ["--identity", "Approver identity. It must name an existing keyring key (create one with `nova promote keygen --identity NAME`; none is created here) that the signer trust list ($NOVAFABRIC_PROMOTE_SIGNERS, default $NOVAFABRIC_HOME/promote-signers.yaml) binds to this identity with the 'approver' role. Defaults to the OS user.", {"defaultValue": ""}],
+    ["--json", "Print the updated move record as JSON.", {"type": "toggle"}],
+  ]],
+  ["label get", "govern", "Resolve a label to its current version + content hash.", [
+    ["asset", "", {"required": true}],
+    ["label", "", {"required": true}],
+    ["--json", "Print the current-pointer record as JSON.", {"type": "toggle"}],
+  ]],
+  ["label history", "govern", "The append-only label-move audit log (newest first).", [
+    ["asset", "", {"required": true}],
+    ["label", ""],
+    ["--json", "Print the full move log as JSON.", {"type": "toggle"}],
+  ]],
+  ["label list", "govern", "List all labels on an asset and their current targets.", [
+    ["asset", "", {"required": true}],
+    ["--json", "Print all current pointers as JSON.", {"type": "toggle"}],
+  ]],
+  ["label propose-move", "govern", "Propose a protected-label move (maker step) — the label does NOT move yet.", [
+    ["asset", "", {"required": true}],
+    ["label", "", {"required": true}],
+    ["--to", "Existing immutable registry version to move to.", {"required": true}],
+    ["--reason", "Maker's stated reason for the move."],
+    ["--identity", "Proposer identity. It must name an existing keyring key (create one with `nova promote keygen --identity NAME`; none is created here) that the signer trust list ($NOVAFABRIC_PROMOTE_SIGNERS, default $NOVAFABRIC_HOME/promote-signers.yaml) binds to this identity with the 'proposer' role. Defaults to the OS user.", {"defaultValue": ""}],
+    ["--json", "Print the pending-move record as JSON.", {"type": "toggle"}],
+  ]],
+  ["label protect", "govern", "Mark a label protected — its moves then require maker-checker approval.", [
+    ["asset", "", {"required": true}],
+    ["label", "", {"required": true}],
+    ["--required-approvals", "Distinct checker approvals required before a move applies.", {"type": "number", "defaultValue": "1"}],
+    ["--policy-ref", "Path of a Rego policy (ADR-0019) that must allow the move. Absent = built-in default (distinct-approver invariants)."],
+    ["--note", "Free-text rationale recorded on the config."],
+    ["--unprotect", "Revert the label to free ADR-0113 behaviour. On a protected label this is proposed, not applied: it needs maker-checker approval.", {"type": "toggle"}],
+    ["--identity", "Maker identity for a relaxation (--unprotect, fewer approvals, or a different --policy-ref on a protected label). Proposer identity. It must name an existing keyring key (create one with `nova promote keygen --identity NAME`; none is created here) that the signer trust list ($NOVAFABRIC_PROMOTE_SIGNERS, default $NOVAFABRIC_HOME/promote-signers.yaml) binds to this identity with the 'proposer' role. Defaults to the OS user.", {"defaultValue": ""}],
+    ["--json", "Print the protection config as JSON.", {"type": "toggle"}],
+  ]],
+  ["label set", "govern", "Point a label at a version, appending an audit row (experimental, ADR-0113).", [
+    ["asset", "", {"required": true}],
+    ["label", "", {"required": true}],
+    ["--reason", "Free-text note recorded on the move."],
+    ["--json", "Print the move record as JSON.", {"type": "toggle"}],
+  ]],
+  ["label status", "govern", "Label protection config, current targets, pending moves and protection changes.", [
+    ["asset", "", {"required": true}],
+    ["--label", "Restrict to one label."],
+    ["--json", "Print the full status record as JSON.", {"type": "toggle"}],
+  ]],
+  ["ledger anchor", "audit", "Build sidecar chains + sign a checkpoint for every ``.jsonl`` stream.", [
+    ["capsule", "", {"required": true}],
+    ["--key", "PEM ed25519 private key (DSSE-signs the checkpoint); `nova init` creates one at $NOVAFABRIC_HOME/keys/signing_key.pem", {"required": true}],
+    ["--node-id", "Signing node identity", {"defaultValue": "local"}],
+    ["--epoch", "Ratchet epoch of the signing key", {"type": "number", "defaultValue": "0"}],
+    ["--agent-id", "Agent identity to bind"],
+    ["--principal", "Principal (OIDC/RBAC subject)"],
+    ["--root-pubkey", "Operator-held root public key (PEM) the attestation lines are checked against; --key must then be the current key. Without it the anchoring key is the root, which accepts a self-made chain. Required with --rotate-from."],
+    ["--rotate-from", "Rotate this capsule's ledger key: the PEM ed25519 private key that is current now. It signs a rotation line, then --key anchors. Needs --root-pubkey, the ledger's first public key."],
+  ]],
+  ["ledger status", "audit", "Show per-stream sidecar-chain heads (chain health).", [
+    ["capsule", "", {"required": true}],
+    ["--format", "Output format: table | json", {"defaultValue": "table"}],
+  ]],
+  ["ledger verify", "audit", "Verify the ledger; exit with the ADR-0094 taxonomy.", [
+    ["capsule", "", {"required": true}],
+    ["--pubkey", "PEM ed25519 public key to verify the checkpoint. With --root-pubkey: the key that must be the current one."],
+    ["--root-pubkey", "Operator-held root public key (PEM) of a ledger whose key may have been rotated: checks the attestation lines and verifies the checkpoint with the current key. Alone it does not detect a rotation the old key removed, or a copy of the capsule from before a rotation."],
+    ["--observed-epoch", "Reject a checkpoint epoch below this", {"type": "number"}],
+    ["--merkle-db", "The NovaSeal Merkle log the checkpoint was appended to (SQLite path or Postgres DSN; opened read-only in effect, never created). Checks inclusion against that log: its leaves must hold the checkpoint at log_index and reproduce the recorded tree head; a checkpoint without a merkle block must be in the log. Failure exits 8."],
+  ]],
+  ["lineage blast-radius", "audit", "Show all downstream nodes that depend on a run or asset.", [
+    ["ref", "", {"required": true}],
+    ["--depth", "Max traversal depth", {"type": "number", "defaultValue": "5"}],
+    ["--kind", "Node kind: run|asset|artifact"],
+    ["--output", "Output format.", {"type": "select", "defaultValue": "text", "options": ["", "text", "json"]}],
+    ["--edge-type", "Walk only edges of these types (comma-separated): attested_by,consumed,contains,delegated_to,depends_on,derived_from,evaluated_by,member_of_session,migration_source,produced_by,read_memory,replayed_from,spawned,wrote_memory"],
+    ["--with-facets", "Print column-level lineage facets on traversed edges (ADR-0090)", {"type": "toggle"}],
+  ]],
+  ["lineage consume", "audit", "Run the LineageConsumer NATS JetStream pull consumer in the foreground.", [
+    ["--nats-url", "NATS URL (default: $NOVA_NATS_URL)"],
+    ["--kuzu-path", "KuzuDB directory to write lineage edges into (default: $NOVA_KUZU_PATH or .nova/kg/lineage.kuzu)"],
+    ["--subject", "NATS subject pattern to subscribe to", {"defaultValue": "novafabric.lineage.>"}],
+    ["--batch-size", "Max messages pulled per NATS fetch", {"type": "number", "defaultValue": "500"}],
+    ["--fetch-timeout", "Seconds to wait per NATS fetch", {"type": "number", "defaultValue": "1.0"}],
+    ["--flush-batch-size", "Edges to accumulate before a KuzuDB COPY flush (2,000+ recommended — see bench/lineage/MEASURED_CEILING.md)", {"type": "number", "defaultValue": "2000"}],
+    ["--flush-interval-s", "Max seconds between KuzuDB flushes even below --flush-batch-size", {"type": "number", "defaultValue": "15.0"}],
+  ]],
+  ["lineage emit-openlineage", "audit", "Emit OpenLineage events from capsules to stdout, a file, or an HTTP endpoint.", [
+    ["path", "", {"required": true}],
+    ["--output", "Target: - (stdout), http://..., or file path"],
+    ["--with-facets", "NF-036: attach NovaFabric custom run facets (novafabric_capsule/eval/policy + executionParameters). Additive.", {"type": "toggle"}],
+    ["--otel-correlation", "NF-037: also attach the novafabric_otel_correlation facet (trace_id/span_id) when the capsule records them. Implies --with-facets.", {"type": "toggle"}],
+  ]],
+  ["lineage export-graph", "audit", "Export the lineage graph for enterprise graph tooling.", [
+    ["--format", "Export format: graphml (Gephi/yEd), gexf (Gephi), or cypher (Neo4j MERGE statements).", {"type": "select", "defaultValue": "graphml", "options": ["", "graphml", "gexf", "cypher"]}],
+    ["--out", "Output file (default: stdout)."],
+    ["--ref", "Export only the neighbourhood (provenance + blast radius) of this node instead of the whole graph."],
+    ["--kind", "Node kind for --ref: run|asset|artifact"],
+    ["--depth", "Neighbourhood depth for --ref.", {"type": "number", "defaultValue": "5"}],
+  ]],
+  ["lineage export-prov", "audit", "Export a W3C PROV document from a capsule's lineage graph.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--output", "Output file path (default: <capsule_dir>/prov.<ext>)"],
+    ["--format", "Serialization: 'prov-json' (default) or 'prov-n' (W3C PROV-N text).", {"defaultValue": "prov-json"}],
+  ]],
+  ["lineage import", "audit", "Import lineage edges from one or more capsule directories.", [
+    ["path", "", {"required": true}],
+  ]],
+  ["lineage metrics", "audit", "Rank structurally critical lineage nodes: hubs and single points of failure.", [
+    ["--top", "How many hub nodes to list.", {"type": "number", "defaultValue": "20"}],
+    ["--output", "Output format.", {"type": "select", "defaultValue": "text", "options": ["", "text", "json"]}],
+  ]],
+  ["lineage provenance", "audit", "Show the upstream provenance chain for a run, asset, or artifact.", [
+    ["ref", "", {"required": true}],
+    ["--depth", "Max traversal depth", {"type": "number", "defaultValue": "5"}],
+    ["--kind", "Node kind: run|asset|artifact"],
+    ["--output", "Output format.", {"type": "select", "defaultValue": "text", "options": ["", "text", "json"]}],
+    ["--edge-type", "Walk only edges of these types (comma-separated): attested_by,consumed,contains,delegated_to,depends_on,derived_from,evaluated_by,member_of_session,migration_source,produced_by,read_memory,replayed_from,spawned,wrote_memory"],
+    ["--with-facets", "Print column-level lineage facets on traversed edges (ADR-0090)", {"type": "toggle"}],
+  ]],
+  ["lineage replay-chain", "audit", "Trace the replay ancestry of a run from its run ID.", [
+    ["run-id", "", {"required": true}],
+    ["--output", "Output format.", {"type": "select", "defaultValue": "text", "options": ["", "text", "json"]}],
+  ]],
+  ["lineage root-cause", "audit", "Rank upstream lineage nodes by root-cause likelihood for a failed run.", [
+    ["run-id", "", {"required": true}],
+    ["--depth", "Max provenance depth.", {"type": "number", "defaultValue": "5"}],
+    ["--capsule-dir", "Capsule storage dir for ADR-0084 step-level taxonomy (defaults to none: lineage payload cues only)."],
+    ["--output", "Output format.", {"type": "select", "defaultValue": "text", "options": ["", "text", "json"]}],
+  ]],
+  ["lineage time-travel", "audit", "Show lineage edges as they existed at a specific UTC timestamp.", [
+    ["ref", "", {"required": true}],
+    ["--asof", "ISO-8601 UTC timestamp snapshot point", {"required": true}],
+    ["--kind", "Node kind: run|asset|artifact"],
+    ["--output", "Output format.", {"type": "select", "defaultValue": "text", "options": ["", "text", "json"]}],
+  ]],
+  ["lineage-store migrate", "audit", "Migrate lineage edges from a Parquet file into a SQLite lineage store.", [
+    ["parquet", ""],
+    ["--db", "Target SQLite database path"],
+    ["--commit", "Commit to target store (default: dry run)", {"type": "toggle"}],
+    ["--no-validate", "Skip post-load divergence check", {"type": "toggle"}],
+    ["--from-ocs", "Not implemented: refuses with exit 1. NovaFabric has no on-disk ObjectCapsuleStore reader for this command (ADR-0022 path planned).", {"type": "toggle"}],
+    ["--ocs-tenant", "Not implemented yet: passing it exits 2 and migrates nothing; omit it."],
+    ["--ocs-run-ids", "Not implemented yet: passing it exits 2 and migrates nothing; omit it."],
+    ["--ocs-data-dir", "Not read: --from-ocs is not implemented (kept for compatibility)."],
+  ]],
+  ["lineage-store profile", "audit", "Print a docker-compose deployment profile for the chosen lineage backend.", [
+    ["--target", "Profile target: kuzudb-vertical | janusgraph-minimal", {"defaultValue": "kuzudb-vertical"}],
+    ["--node-size", "Node size tag for kuzudb-vertical", {"defaultValue": "16g-ram-500g-nvme"}],
+    ["--rf", "Cassandra replication factor for janusgraph-minimal", {"type": "number", "defaultValue": "3"}],
+    ["--image-tag", "Docker image tag. For kuzudb-vertical this sets the single nova-lineage image tag. Deprecated for janusgraph-minimal: overrides all three of that profile's images (janusgraph/cassandra/novafabric) to this one value, rather than each image's own independently-pinned default — kept for backward compatibility only."],
+  ]],
+  ["list", "debug", "List all registered assets and their current lifecycle status.", [
+    ["--type", "Filter by asset type"],
+    ["--status", "Filter by status"],
+    ["--stale", "Only show assets that have had no promotion, consumption, or eval activity in the last --stale-days days (default: 30).", {"type": "toggle"}],
+    ["--stale-days", "Number of days of inactivity that classifies an asset as stale (default: 30).", {"type": "number", "defaultValue": "30"}],
+  ]],
+  ["login", "infra", "Log in through a server's DEMO device grant (local testing only).", [
+    ["--server", "URL of the NovaFabric server (e.g. http://localhost:7433).", {"defaultValue": "http://localhost:7433"}],
+  ]],
+  ["logout", "infra", "Remove stored credentials for a NovaFabric server.", [
+    ["--server", "Server URL to log out of. Omit to log out of all servers."],
+  ]],
+  ["mcp card show", "audit", "Print the Server Card `nova serve` would publish (NF-039, SEP-1649).", [
+    ["--base-url", "Public base URL to advertise (default: derived from server config)."],
+    ["--json", "Emit the card as JSON.", {"type": "toggle"}],
+  ]],
+  ["mcp card validate", "audit", "Validate a Server Card against SEP-1649 (NF-039 R8).", [
+    ["target", "", {"required": true}],
+  ]],
+  ["mcp conformance", "audit", "Replay MCP conformance vectors and assert wire compatibility (NF-038 R9).", [
+    ["vectors-dir", "", {"required": true}],
+    ["--json", "Emit the results as JSON.", {"type": "toggle"}],
+  ]],
+  ["mcp risk-report", "audit", "Generate a structured OWASP LLM risk report for an MCP server manifest.", [
+    ["manifest", "", {"required": true}],
+    ["--format", "Output format: rich|json.", {"defaultValue": "rich"}],
+  ]],
+  ["mcp scan", "audit", "Scan an MCP server manifest for OWASP LLM supply-chain risks.", [
+    ["manifest", "", {"required": true}],
+    ["--threshold", "Minimum severity to fail on.", {"type": "select", "defaultValue": "HIGH", "options": ["", "HIGH", "MEDIUM", "LOW"]}],
+  ]],
+  ["mcp serve", "audit", "Run the read-only MCP evidence server over stdio (experimental).", [
+    ["--scope", "A directory whose direct child directories are capsules (for example ~/.novafabric/capsules). Repeat for more than one (at most 16). Required: there is no default scope. (repeatable — add more in your terminal)"],
+    ["--call-timeout", "Wall-clock limit of one tool call, in seconds (default 60, at most 3600). A call over the limit is answered with a 'timeout' error and its result is discarded."],
+  ]],
+  ["mcp-proxy", "infra", "Transparent MCP stdio proxy that records tool exchanges into the active capsule.", [
+    ["command", "", {"argv": true}],
+    ["--capsule-dir", "Active capsule directory. Falls back to $NOVAFABRIC_CAPSULE_DIR."],
+    ["--span-id", "Parent OTel span id (16 hex chars). Falls back to $NOVAFABRIC_SPAN_ID, then to '0'*16."],
+    ["--listen", "HTTP mode: bind a TCP listener at host:port (e.g. 127.0.0.1:8765). When set, --upstream-url is required and the trailing COMMAND is ignored."],
+    ["--upstream-url", "HTTP mode: upstream MCP server URL (e.g. http://localhost:9000/mcp). Required with --listen."],
+    ["--allowed-host", "HTTP mode: also answer requests addressed to this host name (no port). Loopback names and the --listen host are always answered. Repeatable. (repeatable — add more in your terminal)"],
+  ]],
+  ["media list", "debug", "List every content-addressed media part recorded on the capsule's model calls.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--json", "Emit the media parts as a JSON array.", {"type": "toggle"}],
+  ]],
+  ["memory lineage", "infra", "List the memory provenance edges implied by a capsule.", [
+    ["capsule", "", {"required": true}],
+    ["--output", "Output format.", {"type": "select", "defaultValue": "text", "options": ["", "text", "json"]}],
+  ]],
+  ["memory trace", "infra", "Back-trace a memory key: which runs wrote it, and which read it.", [
+    ["capsule", "", {"required": true}],
+    ["--key", "Memory key to trace.", {"required": true}],
+    ["--output", "Output format.", {"type": "select", "defaultValue": "text", "options": ["", "text", "json"]}],
+    ["--also-capsule", "Another capsule to search (repeatable). A blast radius spans runs. (repeatable — add more in your terminal)"],
+  ]],
+  ["memstore access ledger", "infra", "Who read/wrote which entry, and whether it was in declared scope (NF-392).", [
+    ["--capsule", "Capsule directory or bare run id; repeat for each run in the set. (repeatable — add more in your terminal)", {"required": true}],
+    ["--store", "Store id the evidence is about.", {"required": true}],
+    ["--agent", "Only this agent's rows."],
+    ["--uncontained", "List only out-of-scope (contained:false) rows.", {"type": "toggle"}],
+    ["--json", "Emit machine-readable JSON.", {"type": "toggle"}],
+  ]],
+  ["memstore derive", "infra", "Back-trace a read in RUN to the store-write that seeded it (NF-395).", [
+    ["--entry", "Entry id that was read.", {"required": true}],
+    ["--run", "Run id that read it.", {"required": true}],
+    ["--capsule", "Capsule directory or bare run id; repeat for each run in the set. (repeatable — add more in your terminal)", {"required": true}],
+    ["--store", "Store id the evidence is about.", {"required": true}],
+    ["--namespace", "Restrict to one namespace."],
+    ["--ledger", "Sealed mutation-ledger sidecar (JSON list, or {'ledger': [...]}) used instead of re-assembling the chain from the capsules."],
+    ["--max-depth", "Hops to follow upstream (0-64).", {"type": "number", "defaultValue": "8"}],
+    ["--max-nodes", "Maximum reads in the trace (1-10000).", {"type": "number", "defaultValue": "500"}],
+    ["--json", "Emit machine-readable JSON.", {"type": "toggle"}],
+  ]],
+  ["memstore provenance", "infra", "Source → store-write → later runs for one entry (NF-396).", [
+    ["--entry", "Entry id to fan out.", {"required": true}],
+    ["--capsule", "Capsule directory or bare run id; repeat for each run in the set. (repeatable — add more in your terminal)", {"required": true}],
+    ["--store", "Store id the evidence is about.", {"required": true}],
+    ["--namespace", "Restrict to one namespace."],
+    ["--ledger", "Sealed mutation-ledger sidecar (JSON list, or {'ledger': [...]}) used instead of re-assembling the chain from the capsules."],
+    ["--json", "Emit machine-readable JSON.", {"type": "toggle"}],
+  ]],
+  ["merkle-tree", "infra", "Render an Evidence Provenance Merkle proof tree from a sealed capsule's hashes.", [
+    ["document", "", {"required": true}],
+    ["--capsule-id", "Capsule id to label the tree with."],
+    ["--json", "Emit the proof tree as JSON.", {"type": "toggle"}],
+  ]],
+  ["migrate", "infra", "Convert a schema_version 0.1.0 capsule to the 1.0.0 format.", [
+    ["source", "", {"required": true}],
+    ["--output", "Destination path for the migrated capsule. Must not already exist.", {"required": true}],
+    ["--json-errors", "Emit structured JSON errors to stderr instead of human-readable messages.", {"type": "toggle"}],
+  ]],
+  ["migrate-format", "infra", "Record a format-migration hop in a preservation facet (NF-332, experimental).", [
+    ["--capsule", "Capsule directory or run id whose facets.preservation anchor to read (read-only; the capsule is never modified)."],
+    ["--facet", "A standalone preservation-facet JSON document to read instead of a capsule."],
+    ["--to", "Format the artifact was migrated to, e.g. run-capsule@0.3.0."],
+    ["--tool", "Reference to the migrator: sha256:<hex> digest or URI (never the migrator itself)."],
+    ["--post-digest", "sha256:<hex> digest of the migrated artifact."],
+    ["--migrated-artifact", "Path to the migrated artifact; it is hashed (not copied) to obtain the post-digest."],
+    ["--from", "Format migrated from. Defaults to the previous hop's --to, or, for the first hop of a --capsule, run-capsule@<schema_version>."],
+    ["--migrated-at", "RFC 3339 time of the migration (default: now, UTC)."],
+    ["--output", "Write the updated facet JSON to this new file (must not exist). Default: stdout."],
+    ["--check", "Only walk the existing chain offline and report; append nothing.", {"type": "toggle"}],
+    ["--json", "With --check, print the verification as JSON.", {"type": "toggle"}],
+  ]],
+  ["migrate-schema", "infra", "Batch-upgrade capsule directories from schema v0 to the current format.", [
+    ["--capsule-dir", "Root directory that contains one sub-directory per capsule. Default: where `nova capture` writes — $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules/ (~/.novafabric/capsules/ when NOVAFABRIC_HOME is unset)."],
+    ["--dry-run", "Show what would change without writing any files.", {"type": "toggle"}],
+    ["--backup", "Copy original files to <file>.v0.bak before overwriting. Allows manual rollback.", {"type": "toggle"}],
+  ]],
+  ["migrate-to-postgres", "infra", "Migrate a local SQLite registry to Postgres.", [
+    ["--source", "Path to the source SQLite database (default: the registry every command uses — $NOVAFABRIC_DB_PATH, else $NOVAFABRIC_HOME/registry.db)."],
+    ["--target", "Postgres DSN (e.g. postgresql://user:pass@host/db). Overrides NOVAFABRIC_POSTGRES_DSN."],
+    ["--dry-run", "Print what would be migrated without writing to Postgres.", {"type": "toggle"}],
+    ["--log", "Optional path for a JSONL migration log (one record per table)."],
+  ]],
+  ["model chain show", "infra", "Print the checkpoint ancestry recorded in a capsule, hop by hop.", [
+    ["--capsule", "Capsule directory, or a bare run id under the capsule store.", {"required": true}],
+    ["--json", "Emit the report as JSON.", {"type": "toggle"}],
+  ]],
+  ["model chain verify", "infra", "Walk a capsule's checkpoint ancestry and check its recorded head.", [
+    ["--capsule", "Capsule directory, or a bare run id under the capsule store.", {"required": true}],
+    ["--json", "Emit the report as JSON.", {"type": "toggle"}],
+  ]],
+  ["new-run-id", "debug", "Print a fresh run ID for NOVAFABRIC_GLOBAL_RUN_ID. `nova capture` puts that ID on its --emit-spool events, not in the capsule.", [
+  ]],
+  ["passport issue", "infra", "Project a portable agent passport (green/amber/red) from component refs.", [
+    ["document", "", {"required": true}],
+    ["--json", "Emit the passport document as JSON.", {"type": "toggle"}],
+  ]],
+  ["passport verify", "infra", "Re-derive the passport verdict offline and confirm it matches the document.", [
+    ["document", "", {"required": true}],
+  ]],
+  ["pii erase", "audit", "Destroy the AES-256-GCM DEK for a data subject (experimental, ADR-0314).", [
+    ["subject-id", "", {"required": true}],
+    ["--capsule-dir", "Directory to scan for redaction_manifest.json files associated with the data subject. Defaults to where `nova capture` writes: $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules/ (~/.novafabric/capsules/ when NOVAFABRIC_HOME is unset)."],
+    ["--retention-months", "Minimum Art.17(3)(b) retention window in months Default: NOVA_AI_ACT_RETENTION_MONTHS, else 6, the AI Act's log floor (Art. 19(1) / Art. 26(6)). A provider may pass 120 to match the Art. 18(1) documentation period, which is not a log-retention duty.", {"type": "number"}],
+    ["--output", "Path to write the ErasureReceipt or ErasureDeferredReceipt JSON. Defaults to stdout."],
+  ]],
+  ["pii erasure-queue list", "audit", "List persisted GDPR erasure requests, newest first (read-only, ADR-0210).", [
+    ["--subject", "Only requests for this exact subject id. Matched in the database and never printed: rows show the subject's SHA-256 prefix."],
+    ["--state", "Only requests in this state.", {"type": "select", "defaultValue": "", "options": ["", "PENDING", "COMPLETED", "DEFERRED", "FAILED", "HELD"]}],
+    ["--limit", "Newest requests to show. A list cut short says so.", {"type": "number", "defaultValue": "200"}],
+    ["--json", "Emit JSON instead of a table.", {"type": "toggle"}],
+  ]],
+  ["pii status", "audit", "Show PII encryption/erasure status for a capsule (read-only, ADR-0069).", [
+    ["capsule", "", {"required": true}],
+    ["--capsule-dir", "Directory scanned for the capsule's redaction_manifest.json when a bare capsule ID is given. Defaults to where `nova capture` writes: $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules/ (~/.novafabric/capsules/ when NOVAFABRIC_HOME is unset)."],
+    ["--json", "Emit the status report as JSON instead of human-readable text.", {"type": "toggle"}],
+  ]],
+  ["policy capture-level get", "govern", "Show the capture level this process resolves (experimental).", [
+  ]],
+  ["policy capture-level set", "govern", "Validate a capture level and print the variable to export (experimental).", [
+    ["--level", "Capture level to validate: minimal, standard, forensic, air_gapped", {"required": true}],
+  ]],
+  ["policy explain", "govern", "Show the full decision record for a past policy evaluation.", [
+    ["decision-id", "", {"required": true}],
+    ["--audit-log", "Path to the audit log JSONL file (default: $NOVAFABRIC_AUDIT_LOG_PATH, else $XDG_DATA_HOME/novafabric/audit.jsonl, else ~/.local/share/novafabric/audit.jsonl)"],
+  ]],
+  ["policy list", "govern", "List Rego policy files and signed promotion policies.", [
+    ["--db", "Promotion-policy SQLite DB. Default: the NovaSeal Merkle log — NOVAFABRIC_SEAL_DB_PATH, then merkle_db in novaseal.yaml, then $NOVAFABRIC_HOME/novaseal-merkle.db (the store the dashboard reads)."],
+    ["--namespace", "Filter signed policies to this namespace (default: all)"],
+    ["--bundle", "Rego bundle directory (default: built-in bundle)"],
+  ]],
+  ["policy sign", "govern", "Sign and store a new promotion policy.", [
+    ["--key", "Path to ECDSA P-256 private key PEM", {"required": true}],
+    ["--cert", "Path to X.509 certificate PEM", {"required": true}],
+    ["--proposer-subjects", "Comma-separated list of proposer subject CNs", {"required": true}],
+    ["--approver-subjects", "Comma-separated list of approver subject CNs", {"required": true}],
+    ["--bypass-valid-hours", "Bypass validity window in hours (1-168)", {"type": "number", "defaultValue": "24"}],
+    ["--db", "Promotion-policy SQLite DB. Default: the NovaSeal Merkle log — NOVAFABRIC_SEAL_DB_PATH, then merkle_db in novaseal.yaml, then $NOVAFABRIC_HOME/novaseal-merkle.db (the store the dashboard reads)."],
+  ]],
+  ["policy test", "govern", "Run the OPA Rego test suite against the policy bundle.", [
+    ["--bundle", "Rego bundle directory (default: built-in bundle)"],
+  ]],
+  ["preservation ltv append", "infra", "Append an LTV archive-timestamp renewal (NF-334, experimental, record-only).", [
+    ["--type", "RFC 4998 renewal kind: timestamp_renewal or hash_tree_renewal.", {"type": "select", "required": true, "options": ["timestamp_renewal", "hash_tree_renewal"]}],
+    ["--new-timestamp-ref", "<alg>:<hex> digest of the renewed RFC 3161 / PQC timestamp token.", {"required": true}],
+    ["--new-hash-alg", "Hash algorithm of the renewal, e.g. sha3-256.", {"required": true}],
+    ["--renewed-before", "The algorithm-sunset date this renewal beat (YYYY-MM-DD or RFC 3339).", {"required": true}],
+    ["--capsule", "Capsule directory or run id whose facets.preservation to read (read-only; the capsule is never modified)."],
+    ["--facet", "A standalone preservation-facet JSON document to read instead of a capsule."],
+    ["--covered-digest", "<alg>:<hex> digest of the evidence the new timestamp covers. Defaults to the previous timestamp for a timestamp_renewal; required otherwise."],
+    ["--renewed-at", "RFC 3339 time of the renewal (default: now, UTC)."],
+    ["--expires-at", "When the renewed timestamp stops being trustworthy, if known; the next renewal must precede it."],
+    ["--output", "Write the updated facet JSON to this new file (must not exist). Default: stdout."],
+  ]],
+  ["preservation ltv verify", "infra", "Walk the LTV renewal chain offline (NF-334, experimental).", [
+    ["--capsule", "Capsule directory or run id whose facets.preservation to read (read-only; the capsule is never modified)."],
+    ["--facet", "A standalone preservation-facet JSON document to read instead of a capsule."],
+    ["--json", "Print the verification as JSON.", {"type": "toggle"}],
+  ]],
+  ["preservation reseal record", "infra", "Record a crypto re-seal event (NF-333, experimental, record-only).", [
+    ["--to-alg", "Successor signature algorithm, e.g. ml-dsa-65.", {"required": true}],
+    ["--upgrade-ref", "Opaque reference to the NF-192 upgrade-signature operation that performed the re-seal, e.g. NF-192:upgrade-signature#op-1.", {"required": true}],
+    ["--renewal-timestamp-ref", "Reference (digest or URI) to the fresh timestamp over the re-seal.", {"required": true}],
+    ["--original-sig-preserved", "Required assertion: the original signature still exists and verifies. --original-sig-dropped is always refused (ADR-0165 I-1).", {"type": "toggle"}],
+    ["--capsule", "Capsule directory or run id whose facets.preservation to read (read-only; the capsule is never modified)."],
+    ["--facet", "A standalone preservation-facet JSON document to read instead of a capsule."],
+    ["--from-alg", "Algorithm re-sealed from. Defaults to the previous re-seal's --to-alg; required for the first re-seal."],
+    ["--resealed-at", "RFC 3339 time of the re-seal (default: now, UTC)."],
+    ["--agent", "PREMIS agent reference (digest or URI) for the provenance event."],
+    ["--output", "Write the updated facet JSON to this new file (must not exist). Default: stdout."],
+  ]],
+  ["preservation reseal verify", "infra", "Verify the crypto re-seal record offline (NF-333, experimental).", [
+    ["--capsule", "Capsule directory or run id whose facets.preservation to read (read-only; the capsule is never modified)."],
+    ["--facet", "A standalone preservation-facet JSON document to read instead of a capsule."],
+    ["--json", "Print the verification as JSON.", {"type": "toggle"}],
+  ]],
+  ["pricing add", "infra", "Append or update an entry in the nearest writable catalog.", [
+    ["model-id", "", {"required": true}],
+    ["--input", "Input-token price (in --unit).", {"type": "number"}],
+    ["--output", "Output-token price (in --unit).", {"type": "number"}],
+    ["--cached", "Cache-read token price (in --unit).", {"type": "number"}],
+    ["--reasoning", "Reasoning-token price (in --unit).", {"type": "number"}],
+    ["--audio", "Audio-token price (in --unit).", {"type": "number"}],
+    ["--image", "Price per image; not applied to image tokens.", {"type": "number"}],
+    ["--unit", "Token price unit: per_1k | per_1m.", {"defaultValue": "per_1k"}],
+    ["--currency", "ISO-4217 currency code.", {"defaultValue": "USD"}],
+    ["--effective-from", "Date the price takes effect (YYYY-MM-DD)."],
+    ["--source", "Freeform provenance note."],
+    ["--user", "Write to the user catalog instead of the project one.", {"type": "toggle"}],
+    ["--catalog", "Write to this catalog file explicitly."],
+  ]],
+  ["pricing list", "infra", "List the merged pricing catalog, showing each entry's source layer.", [
+    ["--pricing-catalog", "Explicit catalog file (highest-precedence layer)."],
+    ["--json", "Emit JSON.", {"type": "toggle"}],
+  ]],
+  ["pricing show", "infra", "Resolve and print the effective price for one model.", [
+    ["model-id", "", {"required": true}],
+    ["--at", "Resolve the price in force at DATE (YYYY-MM-DD)."],
+    ["--pricing-catalog", "Explicit catalog file (highest-precedence layer)."],
+    ["--json", "Emit JSON.", {"type": "toggle"}],
+  ]],
+  ["promote approve", "govern", "Approve a pending promotion proposal (checker step).", [
+    ["asset-ref", "", {"required": true}],
+    ["--identity", "Signer identity. REQUIRED: it must name a keyring key created with `nova promote keygen` and bound to this identity in the signer trust list (ADR-0312). There is no default.", {"required": true}],
+  ]],
+  ["promote direct", "govern", "Promote an asset directly (single-actor, no maker-checker).", [
+    ["asset-ref", "", {"required": true}],
+    ["--to", "Target status", {"type": "select", "required": true, "options": ["development", "validated", "pending_approval", "staging", "production", "archived"]}],
+    ["--force", "Bypass eval gate (requires confirmation)", {"type": "toggle"}],
+    ["--significance-gate", "Opt-in: block promotion on a STATISTICALLY SIGNIFICANT eval regression (Wald SPRT over the recent pass/fail sequence, ADR-0080) instead of a single passing eval. Noise / inconclusive evidence does not block.", {"type": "toggle"}],
+    ["--scores-file", "With --significance-gate: source the pass/fail sequence from this evidence-grade scores.jsonl instead of the eval_results table (NF-007). The file must hold at least one record for --metric."],
+    ["--metric", "Boolean metric name to read from --scores-file.", {"defaultValue": "task_pass"}],
+    ["--slsa-provenance", "On successful promotion, also emit a DSSE-signed SLSA v1 provenance (slsa.dev/provenance/v1, NF-031/ADR-0096) recording the promotion decision and gate. Written to <name>-<version>.slsa.json (or --slsa-out). Opt-in; promotion behavior is otherwise unchanged.", {"type": "toggle"}],
+    ["--slsa-ml-profile", "With --slsa-provenance, emit the SLSA-for-ML profile (NF-057, ADR-0105): buildType promote-ml/v1 plus an eval-verdict byproduct: the sha256 of the asset's recorded eval results (omitted when none is recorded). Use for model assets.", {"type": "toggle"}],
+    ["--slsa-out", "Output path for the --slsa-provenance envelope."],
+    ["--identity", "Signing identity (keyring key) for --slsa-provenance."],
+  ]],
+  ["promote keygen", "govern", "Create a maker-checker signing key and print its signer trust-list entry.", [
+    ["--identity", "Identity to create an Ed25519 keyring key for.", {"required": true}],
+  ]],
+  ["promote propose", "govern", "Propose a promotion for maker-checker review (maker step).", [
+    ["asset-ref", "", {"required": true}],
+    ["--to", "Target status", {"type": "select", "required": true, "options": ["development", "validated", "pending_approval", "staging", "production", "archived"]}],
+    ["--identity", "Signer identity. REQUIRED: it must name a keyring key created with `nova promote keygen` and bound to this identity in the signer trust list (ADR-0312). There is no default.", {"required": true}],
+  ]],
+  ["prompt compose", "debug", "Resolve a prompt's full composition DAG (experimental, ADR-0115).", [
+    ["ref", "", {"required": true}],
+    ["--json", "Print the raw resolved_composition_manifest as JSON.", {"type": "toggle"}],
+    ["--assembled", "Print the fully spliced template instead of the manifest.", {"type": "toggle"}],
+  ]],
+  ["prompt diff", "debug", "Structural diff of template/variables/config between two versions.", [
+    ["ref-a", "", {"required": true}],
+    ["ref-b", "", {"required": true}],
+    ["--unified", "Lines of context in unified diff output.", {"type": "number", "defaultValue": "3"}],
+    ["--output-format", "Output format: unified|json.", {"defaultValue": "unified"}],
+  ]],
+  ["prompt get", "debug", "Fetch one prompt version, frozen to version + content hash.", [
+    ["ref", "", {"required": true}],
+    ["--json", "Print the raw record as JSON.", {"type": "toggle"}],
+  ]],
+  ["prompt history", "debug", "Chronological version log with commit messages and content hashes.", [
+    ["prompt-id", "", {"required": true}],
+    ["--json", "Print the full version records as JSON.", {"type": "toggle"}],
+  ]],
+  ["prompt list", "debug", "List managed prompts, or all versions of one prompt.", [
+    ["prompt-id", ""],
+    ["--status", "Filter by lifecycle status."],
+  ]],
+  ["prompt promote", "debug", "Promote a prompt version — a thin alias for `nova promote direct` (ADR-0112 P4).", [
+    ["prompt-ref", "", {"required": true}],
+    ["--to", "Target status: development | staging | production.", {"type": "select", "required": true, "options": ["development", "validated", "pending_approval", "staging", "production", "archived"]}],
+    ["--force", "Bypass the eval gate (requires typed confirmation).", {"type": "toggle"}],
+  ]],
+  ["prompt register", "debug", "Register a new immutable prompt version (experimental, ADR-0112).", [
+    ["prompt-id", "", {"required": true}],
+    ["--template", "Inline text-form template."],
+    ["--file", "Template file: .json = chat-form array of {role, content}; anything else = text-form, read verbatim."],
+    ["--var", "Declared placeholder name (repeatable). Documentation only — never rendered. (repeatable — add more in your terminal)"],
+    ["--config", "Model-agnostic hints as a JSON object, e.g. '{\"temperature\": 0.2}'."],
+    ["--message", "Commit message (the version's 'why').", {"defaultValue": ""}],
+    ["--json", "Print the raw record as JSON.", {"type": "toggle"}],
+  ]],
+  ["prompt tree", "debug", "Print a prompt's composition DAG as an indented tree (ADR-0115).", [
+    ["ref", "", {"required": true}],
+  ]],
+  ["provenance bind", "infra", "Bind discoverable C2PA manifests to captured media hashes (NF-161/163).", [
+    ["--capsule", "Capsule directory to bind manifests in.", {"required": true}],
+    ["--manifest", "Explicit manifest file named <sha256-hex>.c2pa.json. Repeatable. Overrides sidecar discovery under outputs/. (repeatable — add more in your terminal)"],
+    ["--output-hash", "content_hash of media the agent PRODUCED (NF-163). Repeatable. (repeatable — add more in your terminal)"],
+    ["--producing-model", "NF-163 producing model id."],
+    ["--producing-run-id", "NF-163 producing run id."],
+    ["--art50-marking-claimed", "Record the producer's Art. 50 marking claim on output entries.", {"type": "toggle"}],
+    ["--nf094-receipt-digest", "Digest of the run-level NF-094 Art. 50 receipt to cross-link."],
+    ["--capture-manifests", "Record that manifest bytes were retained (ADR-0125 opt-in).", {"type": "toggle"}],
+    ["--write", "Persist the facet into capsule.yaml.", {"type": "toggle"}],
+    ["--force-unseal", "Rewrite capsule.yaml even though the capsule is NovaSeal-sealed. The existing seal will no longer verify (nova verify reports a binding failure) and must be re-issued.", {"type": "toggle"}],
+    ["--json", "Emit the facet as JSON.", {"type": "toggle"}],
+  ]],
+  ["provenance output", "infra", "Print the per-artifact output-media receipts and their NF-094 cross-link (NF-163).", [
+    ["--capsule", "Capsule directory.", {"required": true}],
+    ["--json", "Emit the receipts as JSON.", {"type": "toggle"}],
+  ]],
+  ["provenance show", "infra", "Print the ``media_provenance`` facet a capsule already carries (NF-161/163).", [
+    ["--capsule", "Capsule directory.", {"required": true}],
+    ["--json", "Emit the facet as JSON.", {"type": "toggle"}],
+  ]],
+  ["provenance verify", "infra", "Report ``active_manifest_ok`` / ``hard_binding_ok`` / ``cert_chain_ok`` per entry.", [
+    ["--capsule", "Capsule directory.", {"required": true}],
+    ["--strict", "Exit 1 when any binding is not established. Off by default: this command reports, it does not gate.", {"type": "toggle"}],
+    ["--json", "Emit the verdicts as JSON.", {"type": "toggle"}],
+    ["--manifest", "Manifest that was bound with bind --manifest, named <sha256-hex>.c2pa.json. Repeatable. (repeatable — add more in your terminal)"],
+  ]],
+  ["provenance watermark show", "infra", "Print recorded watermark-presence claims (NF-162).", [
+    ["--capsule", "Capsule directory.", {"required": true}],
+    ["--bind", "Read claims from discoverable manifests instead of the stored facet.", {"type": "toggle"}],
+    ["--write", "With --bind, persist into capsule.yaml.", {"type": "toggle"}],
+    ["--force-unseal", "Rewrite capsule.yaml even though the capsule is NovaSeal-sealed. The existing seal will no longer verify (nova verify reports a binding failure) and must be re-issued.", {"type": "toggle"}],
+    ["--json", "Emit the facet as JSON.", {"type": "toggle"}],
+  ]],
+  ["query", "debug", "Aggregate metrics across local Run Capsules, offline (experimental).", [
+    ["--select", "Aggregates, comma-separated: count(), sum/avg/min/max/pXX over cost, total_tokens, prompt_tokens, completion_tokens, latency, score[<name>]. E.g. 'avg(cost) AS avg_cost, count()'. ratio(<selected>, <selected>) derives a rate from two aggregates already selected here, e.g. 'sum(cost), count(), ratio(sum(cost), count()) AS cost_per_run' -- a zero or absent denominator yields no value, never 0 (ADR-0236)."],
+    ["--where", "Filter predicates joined by AND, e.g. 'asset = summarizer AND status = success'. Fields: asset, deployment_environment, variant, log_level, model, model_id, status, tag. Operators: = != < <= > >= IN (...)."],
+    ["--group-by", "Dimensions to group by, comma-separated (same allow-list as --where fields)."],
+    ["--since", "Start of the time window (inclusive): 7d, 24h, P30D, or an RFC 3339 timestamp."],
+    ["--until", "End of the time window (exclusive), RFC 3339; default now."],
+    ["--limit", "Max result rows (default 100, ceiling 10000).", {"type": "number"}],
+    ["--order-by", "Sort rows: '<alias> [asc|desc]' (default: first select, descending)."],
+    ["--scope", "Which capsules a match returns (ADR-0233): 'node' (default, the matching capsules), 'root' (root capsules whose tree contains a match -- 'which runs were affected?'), or 'tree' (every capsule in any tree containing a match -- 'what was happening around it?'). Expansion is bounded and truncation is reported; an incomplete tree is reported as incomplete rather than looking whole."],
+    ["--query-file", "JSON/YAML query object (the saveable form); flags override its fields."],
+    ["--capsule-dir", "Capsule storage directory (defaults to $NOVAFABRIC_CAPSULE_DIR)."],
+    ["--json", "Emit the canonical JSON result (the default table renders it).", {"type": "toggle"}],
+    ["--rebuild-index", "Discard the cached rows and rebuild them from a full scan.", {"type": "toggle"}],
+    ["--no-cache", "Ignore the persistent index entirely and scan every capsule. The authoritative answer, and slower.", {"type": "toggle"}],
+  ]],
+  ["redact", "audit", "Re-scan a capsule and redact any detected secrets.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--strategy-override", "Override redaction strategy for a rule. Format: 'rule_id:strategy' where strategy is one of {mask,hash,drop}. Repeatable. (repeatable — add more in your terminal)"],
+    ["--mark-unsafe-skip", "Mark a finding_id as user-acknowledged false positive. Requires --rationale. Repeatable. (repeatable — add more in your terminal)"],
+    ["--rationale", "Rationale recorded with --mark-unsafe-skip entries. Required when marking."],
+    ["--clear-unsafe-skips", "Drop existing unsafe_skips entries before writing the proof.", {"type": "toggle"}],
+    ["--review", "Interactive triage of findings (requires a TTY). Stub in v0.4.", {"type": "toggle"}],
+    ["--force-unseal", "Redact a sealed capsule: remove its seal first (kept under a new name, never deleted) and record it, so `nova verify` reports the capsule as unsealed. Requires --rationale.", {"type": "toggle"}],
+  ]],
+  ["redaction-xray", "infra", "Render a Redaction / Secret-scan X-Ray from a capsule's protection metadata.", [
+    ["document", ""],
+    ["--capsule", "Capsule directory to read redaction-proof.json from, instead of supplying a document by hand."],
+    ["--capsule-id", "Label the report with this capsule id. NOTE: a label only — it selects nothing. Use --capsule to read from a capsule."],
+    ["--json", "Emit the X-Ray report as JSON.", {"type": "toggle"}],
+  ]],
+  ["register", "govern", "Register a new asset or version from a YAML spec file.", [
+    ["spec-file", "", {"required": true}],
+  ]],
+  ["replay", "debug", "Re-run a captured run against recorded or mocked LLM responses.", [
+    ["capsule", "", {"required": true}],
+    ["--mode", "Replay mode.", {"type": "select", "defaultValue": "mocked", "options": ["", "mocked", "forensic", "semantic", "exact", "intervention"]}],
+    ["--dry-run", "Report what would execute without running", {"type": "toggle"}],
+    ["--allow-readonly", "Safety ladder (ADR-0012): permit read-only tools. In mocked mode, under --permissive an unmatched record.tool call of that class runs live, and a replay.yaml `allow: true` override for such a tool is honoured (ADR-0306, experimental). MCP calls always count as unknown mutation.", {"type": "toggle"}],
+    ["--allow-mutating", "Safety ladder (ADR-0012): permit writes/deletes (implies --allow-readonly); the replay must also pass the policy engine's replay_mutating check. In mocked mode, under --permissive an unmatched record.tool call of that class runs live, and a replay.yaml `allow: true` override for such a tool is honoured (ADR-0306, experimental).", {"type": "toggle"}],
+    ["--allow-external-side-effects", "Safety ladder (ADR-0012): permit external side effects (implies --allow-mutating, including its replay_mutating policy check). In mocked mode, under --permissive an unmatched record.tool call of that class runs live, and a replay.yaml `allow: true` override for such a tool is honoured (ADR-0306, experimental).", {"type": "toggle"}],
+    ["--allow-unknown-mutation", "Safety ladder (ADR-0012): permit tools of unknown mutation class (implies every lower rung, including the replay_mutating policy check). Every MCP call counts as unknown: in mocked mode this is the flag that lets an unmatched MCP call run live under --permissive, and that a replay.yaml `allow: true` override on an MCP tool needs before it re-executes (ADR-0306, experimental).", {"type": "toggle"}],
+    ["--output-dir", "Base dir for replay output (default: $NOVAFABRIC_HOME/replays)"],
+    ["--intervention-file", "InterventionSpec YAML for --mode intervention (experimental, ADR-0086)"],
+    ["--environment", "Experimental (ADR-0126): only replay a capsule that recorded this deployment_environment (e.g. staging). Exit 2, before anything runs, if it recorded another value or none."],
+    ["--permissive", "mocked mode (ADR-0300): do NOT fail on divergence. A model call with no recorded response gets an empty reply, unsupported model surfaces and unanswered model requests run LIVE (printed and counted), an unmatched intercepted tool call runs live only if an --allow-* flag permits its mutation class (MCP: --allow-unknown-mutation; record.tool, Google ADK, OpenAI Agents, LangChain and Pydantic AI tools: their declared class, LangChain and Agents tools not passed through wrap_tools: unknown), never if replay.yaml says `allow: false`, and unconsumed recordings are only reported. Default is fail-closed.", {"type": "toggle"}],
+    ["--allow-request-changes", "mocked mode only: a replayed model request whose model or messages differ from the recorded one is only reported (advisory model_request_content check), instead of failing the replay. Use it when you changed a prompt or model on purpose.", {"type": "toggle"}],
+    ["--require-faithful", "mocked mode only, experimental (ADR-0321): exit 4 unless the replay's fidelity verdict is `faithful` -- the replay reproduced the recorded exit code, stdout (UUIDs masked), every file it wrote, renamed or removed, and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process it observed, with something beyond the exit code compared. Anything required that was not compared or not observed (a file a served tool wrote, a capsule with no file record) is `not_compared`, exit 4 -- and exit 0 when it is, even for a faithful replay of a run that failed. Network observation coverage that is not complete (for example a request made through grpc or uvloop) is `not_compared` too, exit 4. A replay refused before it ran keeps its refusal code.", {"type": "toggle"}],
+    ["--hermetic", "mocked mode only, experimental, Linux (ADR-0322): run the replayed process tree in a sandbox -- no network beyond its own loopback (host services included), host filesystem read-only except a private copy of the working directory (discarded afterwards, the directory itself is not written) and a temporary directory of the replay; served model/tool calls still work. Uses bubblewrap (host socket dirs masked) or, where user namespaces are restricted (stock Ubuntu 24.04), Landlock + seccomp (no TCP at all, loopback included; no UDP or Unix sockets; permissions and timestamps can still be changed there); the result names the mechanism and what it enforces. Refused with exit 5 (error.type HermeticUnavailable), before anything runs, if no backend can be set up here; never run un-isolated.", {"type": "toggle"}],
+    ["--hermetic-backend", "with --hermetic, experimental (ADR-0322): `auto` (default) tries bwrap, then Landlock + seccomp; `bwrap` or `landlock` is the only one tried (refused, exit 5, if it is unavailable).", {"type": "select", "defaultValue": "", "options": ["", "auto", "bwrap", "landlock"]}],
+    ["--refuse-undeclared", "mocked mode only, experimental: refuse a recorded model reply that asks for a function the capsule holds no result for, before the reply is served, so that function never runs. Exit 2 (error.type UndeclaredToolRefused, status aborted), naming the call. Covers model calls over the OpenAI Chat Completions, OpenAI Responses and Anthropic Messages SDKs. Default off: such a function runs live, is named in the output, and the fidelity verdict is not `faithful`.", {"type": "toggle"}],
+  ]],
+  ["replay-equivalence check", "infra", "Emit the behavioral-equivalence verdict for two trajectories.", [
+    ["--baseline", "Baseline trajectory JSON array.", {"required": true}],
+    ["--replay", "Replayed trajectory JSON array.", {"required": true}],
+    ["--mode", "Correspondence required: set | ordered | edit. In edit mode the distance is a Levenshtein edit distance, but divergent_steps are compared by position, so an inserted or removed call marks every later step divergent.", {"defaultValue": "ordered"}],
+    ["--tolerance", "Maximum distance still counted as equivalent (default 0.0 = exact).", {"type": "number", "defaultValue": "0.0"}],
+    ["--rule", "Canonicalization rule (repeatable). Known: collapse_idempotent_retries, normalize_arguments, reorder_commutable (repeatable — add more in your terminal)"],
+    ["--commutable", "Tool name whose order does not matter (repeatable). (repeatable — add more in your terminal)"],
+    ["--idempotent", "Tool name whose retries collapse (repeatable). (repeatable — add more in your terminal)"],
+  ]],
+  ["replay-equivalence regime", "infra", "Report whether a run was in a regime where a replay could match.", [
+    ["--capsule", "Capsule directory holding model-calls.jsonl.", {"required": true}],
+  ]],
+  ["report", "debug", "Generate an asset inventory report.", [
+    ["--format", "Output format.", {"type": "select", "defaultValue": "markdown", "options": ["", "markdown", "json", "html", "pdf"]}],
+    ["--output", "Write to file"],
+  ]],
+  ["restore", "infra", "Restore a local-profile backup set, then run the verification chain.", [
+    ["set-path", "", {"required": true}],
+    ["--home", "Target NovaFabric home (default: NOVAFABRIC_HOME or ~/.novafabric)."],
+    ["--force", "Restore into a non-empty home: existing data is moved aside into a timestamped .pre-restore-…/ directory (never deleted). For a pg-dump set, also overwrite a target database that has tables: after a safety dump, its schemas are replaced in one transaction (needs psql).", {"type": "toggle"}],
+    ["--restore-keys", "Restore key_material members from a set created with --include-keys (ADR-0216 D4). Default off: key members are skipped — key restoration requires an explicit opt-in on both the create and restore side.", {"type": "toggle"}],
+    ["--dsn", "Target Postgres DSN when restoring a pg-dump set (default: NOVA_DSN or NOVAFABRIC_POSTGRES_DSN). Never logged."],
+    ["--backend", "Object-store backend when restoring a manifest-only set: local | s3 | minio | ceph_rgw | azure_blob | gcs."],
+    ["--sample", "Manifest-only sets: spot-check this many capsule payload hashes against the live bucket (0 = off).", {"type": "number", "defaultValue": "0"}],
+    ["--signer-key", "Pin the set's signer (ADR-0331): a PEM public key or certificate file, or a sha256: SPKI fingerprint as `nova backup verify` prints it. The set passes only if it is signed with this key; an unusable key file exits 2. A set signed with another key is refused before anything is written."],
+  ]],
+  ["retention apply", "audit", "Apply due retention actions; every decision is appended to the audit log.", [
+    ["--registry", "Registry name", {"required": true}],
+    ["--capsule-dir", "Capsule directory to sweep (default: where `nova capture` writes — $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules)."],
+    ["--worm-db", "Local WORM adapter DB consulted for locked_until. Default: every worm.db found for the registry — $NOVAFABRIC_HOME/registries/<registry>/worm.db, the legacy ./.novafabric/registries/<registry>/worm.db (read with a warning) and the swept capsule base's ../registries/<registry>/worm.db; a lock in any of them holds. A worm.db that exists but cannot be read (or a --worm-db that does not exist) refuses the whole command with worm_state_unavailable; no worm.db anywhere means no local WORM is configured."],
+    ["--action", "Only consider bindings with this action."],
+    ["--limit", "Bound the number of applied actions this pass.", {"type": "number"}],
+    ["--dry-run", "Preview only: identical due-computation, no action.", {"type": "toggle"}],
+    ["--yes", "Skip the confirmation prompt (for cron/CI).", {"type": "toggle"}],
+    ["--principal", "Acting identity recorded in evidence entries.", {"defaultValue": "cli-user"}],
+    ["--retention-months", "Art.17(3)(b) minimum retention window for crypto-shred (ADR-0069). Default: NOVA_AI_ACT_RETENTION_MONTHS, else 6.", {"type": "number"}],
+    ["--include-sealed", "Let a purge delete NovaSeal-sealed capsules (a .seal/ directory). Default: they are skipped (sealed_capsule), as `nova capsule delete` refuses them. On opt-in the audit record keeps the seal_root_digest.", {"type": "toggle"}],
+    ["--json", "Emit JSON.", {"type": "toggle"}],
+  ]],
+  ["retention explain", "audit", "Read-only: which bindings match this capsule, its due date, and its hold state.", [
+    ["capsule-id", "", {"required": true}],
+    ["--registry", "Registry name", {"required": true}],
+    ["--capsule-dir", "Capsule directory to sweep (default: where `nova capture` writes — $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules)."],
+    ["--worm-db", "Local WORM adapter DB consulted for locked_until. Default: every worm.db found for the registry — $NOVAFABRIC_HOME/registries/<registry>/worm.db, the legacy ./.novafabric/registries/<registry>/worm.db (read with a warning) and the swept capsule base's ../registries/<registry>/worm.db; a lock in any of them holds. A worm.db that exists but cannot be read (or a --worm-db that does not exist) refuses the whole command with worm_state_unavailable; no worm.db anywhere means no local WORM is configured."],
+    ["--json", "Emit JSON.", {"type": "toggle"}],
+  ]],
+  ["retention plan", "audit", "Dry-run: list what WOULD be affected by the retention bindings. Touches nothing.", [
+    ["--registry", "Registry name", {"required": true}],
+    ["--capsule-dir", "Capsule directory to sweep (default: where `nova capture` writes — $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules)."],
+    ["--worm-db", "Local WORM adapter DB consulted for locked_until. Default: every worm.db found for the registry — $NOVAFABRIC_HOME/registries/<registry>/worm.db, the legacy ./.novafabric/registries/<registry>/worm.db (read with a warning) and the swept capsule base's ../registries/<registry>/worm.db; a lock in any of them holds. A worm.db that exists but cannot be read (or a --worm-db that does not exist) refuses the whole command with worm_state_unavailable; no worm.db anywhere means no local WORM is configured."],
+    ["--action", "Only consider bindings with this action."],
+    ["--json", "Emit JSON.", {"type": "toggle"}],
+  ]],
+  ["retention status", "audit", "Read-only: per binding, how many items are due, held, and the next due date.", [
+    ["--registry", "Registry name", {"required": true}],
+    ["--capsule-dir", "Capsule directory to sweep (default: where `nova capture` writes — $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules)."],
+    ["--worm-db", "Local WORM adapter DB consulted for locked_until. Default: every worm.db found for the registry — $NOVAFABRIC_HOME/registries/<registry>/worm.db, the legacy ./.novafabric/registries/<registry>/worm.db (read with a warning) and the swept capsule base's ../registries/<registry>/worm.db; a lock in any of them holds. A worm.db that exists but cannot be read (or a --worm-db that does not exist) refuses the whole command with worm_state_unavailable; no worm.db anywhere means no local WORM is configured."],
+    ["--json", "Emit JSON.", {"type": "toggle"}],
+  ]],
+  ["rollback", "govern", "Roll back an asset to its most recent production version.", [
+    ["asset-name", "", {"required": true}],
+    ["--to", "Explicit target version to restore (e.g. v1.8.0). If omitted, the most recent previous production version is used, skipping any that an earlier rollback withdrew or an operator archived. A version the registry never recorded in production needs an explicit 'promote_direct' policy allow, like `nova promote direct` (ADR-0312)."],
+    ["--actor", "Identity of the operator performing the rollback (for audit trail).", {"defaultValue": "cli-user"}],
+    ["--db", "Override the registry DB path (default: NOVAFABRIC_DB_PATH, else $NOVAFABRIC_HOME/registry.db)"],
+  ]],
+  ["run lineage", "debug", "Show lineage edges for a distributed run, with optional edge-type filtering.", [
+    ["run-id", "", {"required": true}],
+    ["--spool-dir", "Capsule spool directory"],
+    ["--edge-types", "Comma-separated edge types to filter: contains,spawned,delegated_to,replayed_from"],
+    ["--output", "Output format: text|json", {"defaultValue": "text"}],
+  ]],
+  ["run new-run-id", "debug", "Print a fresh run ID (ULID) for use as NOVAFABRIC_GLOBAL_RUN_ID.", [
+  ]],
+  ["run show", "debug", "Show a parent capsule and optionally its child capsule tree.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--run-id", "Parent run_id to show", {"defaultValue": ""}],
+    ["--with-children", "Show child capsules in tree view", {"type": "toggle"}],
+    ["--output", "Output format: text|json", {"defaultValue": "text"}],
+  ]],
+  ["run validate-distributed", "debug", "Validate a distributed multi-worker run and report child capsule status.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--parent-run-id", "Parent run_id to validate", {"defaultValue": ""}],
+  ]],
+  ["safety control show", "infra", "Show the external AI-control-protocol decisions recorded for a run (NF-352).", [
+    ["--capsule", "Capsule directory, or a bare run id resolved under the capsule dir.", {"required": true}],
+    ["--action", "Only decisions whose governed_action_ref is this sha256 digest."],
+    ["--json", "Emit machine-readable JSON.", {"type": "toggle"}],
+  ]],
+  ["safety signal list", "infra", "List the external alignment-risk signals recorded for a run (NF-354/355/356/358).", [
+    ["--capsule", "Capsule directory, or a bare run id resolved under the capsule dir.", {"required": true}],
+    ["--type", "Only this kind: deception (NF-354), sandbagging (NF-355), autonomy (NF-356) or elicitation (NF-358).", {"type": "select", "defaultValue": "", "options": ["", "deception", "sandbagging", "autonomy", "elicitation"]}],
+    ["--json", "Emit machine-readable JSON.", {"type": "toggle"}],
+  ]],
+  ["safety tripwire list", "infra", "List the published framework indicators that fired on a run (NF-357).", [
+    ["--capsule", "Capsule directory, or a bare run id resolved under the capsule dir.", {"required": true}],
+    ["--framework", "Only triggers for this framework. An unknown name exits 2.", {"type": "select", "defaultValue": "", "options": ["", "anthropic_rsp", "openai_preparedness", "deepmind_fsf", "other"]}],
+    ["--json", "Emit machine-readable JSON.", {"type": "toggle"}],
+  ]],
+  ["safety-case build", "govern", "Compile a safety case from a capsule against a CAE template.", [
+    ["capsule", "", {"required": true}],
+    ["--template", "Template id: one of clymer-generic-v0, eu-ai-act-annex-iv-v0, nist-ai-rmf-v0", {"defaultValue": "clymer-generic-v0"}],
+    ["--output", "Output file (default: stdout)"],
+    ["--replay-pubkey", "PEM ed25519 public key a re-performance attestation must be signed by to count (repeatable). Without one, a replay attestation is UNKNOWN. (repeatable — add more in your terminal)"],
+  ]],
+  ["safety-case export", "govern", "Render a safety case as JSON, Markdown, an EU AI Act Annex IV section, or a", [
+    ["case-file", "", {"required": true}],
+    ["--format", "Output format", {"type": "select", "defaultValue": "markdown", "options": ["", "json", "markdown", "annex-iv", "nist-rmf"]}],
+    ["--output", "Output file (default: stdout)"],
+    ["--stored", "json only: the record as compiled, marked presentation=stored-not-a-statement-of-support", {"type": "toggle"}],
+  ]],
+  ["safety-case verify", "govern", "Re-verify a safety case against its capsule: artifacts, case_hash, I1, subject.", [
+    ["case-file", "", {"required": true}],
+    ["--capsule", "Capsule directory the case was built from", {"required": true}],
+  ]],
+  ["scan-secrets", "debug", "Report secrets and PII findings in a capsule's redaction log (read-only).", [
+    ["capsule-dir", "", {"required": true}],
+    ["--fail-on", "Exit 2 if any finding at or above this severity is found (exit 1 means the redaction proof is missing, malformed or not covered by the capsule's seal, or the seal does not verify).", {"type": "select", "defaultValue": "", "options": ["", "critical", "high", "medium", "low", "info"]}],
+    ["--json", "Emit the full redaction proof as JSON to stdout. No human formatting.", {"type": "toggle"}],
+  ]],
+  ["schema list", "debug", "List all capsule event types in the current schema.", [
+  ]],
+  ["science instrument show", "infra", "Print a capsule's declared instrument / calibration provenance (NF-329).", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--json", "Emit the instrument records as JSON.", {"type": "toggle"}],
+  ]],
+  ["science lab show", "infra", "Print a capsule's declared lab experiment and its instruments (NF-322).", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--json", "Emit the blocks as JSON.", {"type": "toggle"}],
+  ]],
+  ["science lab verify", "infra", "Offline-verify a capsule's declared lab experiment (NF-322 / NF-329).", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--json", "Emit the verification as JSON.", {"type": "toggle"}],
+  ]],
+  ["science receipt build", "infra", "Build a reproducibility receipt (NF-323) — record-only, never re-executes.", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--env", "Environment digest (container/lockfile), sha256:<hex>."],
+    ["--data", "Input-data digest, sha256:<hex> (never the data)."],
+    ["--code", "Code digest, sha256:<hex>."],
+    ["--workflow", "Optional workflow (RO-Crate run) digest, sha256:<hex>."],
+    ["--seed", "RNG seed; repeat for an ordered seed list. (repeatable — add more in your terminal)", {"type": "number"}],
+    ["--determinism", "Determinism class, declared by the operator and not measured: bitwise|statistical|nondeterministic|undeclared.", {"defaultValue": "undeclared"}],
+    ["--write", "Persist the receipt into capsule.yaml.", {"type": "toggle"}],
+    ["--force-unseal", "Rewrite capsule.yaml even though the capsule is NovaSeal-sealed. The existing seal will no longer verify (nova verify reports a binding failure) and must be re-issued.", {"type": "toggle"}],
+    ["--json", "Emit the receipt as JSON.", {"type": "toggle"}],
+  ]],
+  ["science receipt verify", "infra", "Offline-verify a capsule's reproducibility receipt (NF-323).", [
+    ["--capsule", "Capsule directory or run id.", {"required": true}],
+    ["--strict", "Also exit 1 when the receipt is incomplete.", {"type": "toggle"}],
+    ["--json", "Emit the verification as JSON.", {"type": "toggle"}],
+  ]],
+  ["score submit", "govern", "Submit one externally-computed score into a capsule (append-only, fail-closed).", [
+    ["--capsule", "Target capsule directory.", {"required": true}],
+    ["--name", "Metric name (matched against a score config).", {"required": true}],
+    ["--value", "Score value (coerced per --value-type).", {"required": true}],
+    ["--evaluator", "Identity of the evaluator that produced the value.", {"required": true}],
+    ["--subject", "sha256:<hex> of the scored span/capsule (must exist).", {"required": true}],
+    ["--eval-card", "sha256:<hex> digest of the eval card.", {"required": true}],
+    ["--value-type", "boolean|categorical|numeric.", {"type": "select", "defaultValue": "numeric", "options": ["", "boolean", "categorical", "numeric"]}],
+    ["--source", "human|heuristic|code|judge.", {"type": "select", "defaultValue": "code", "options": ["", "human", "heuristic", "code", "judge"]}],
+    ["--subject-kind", "span|capsule.", {"defaultValue": "span"}],
+    ["--supersedes", "score_id of a prior record this score corrects (append-only)."],
+    ["--score-id", "Client-minted ULID idempotency key (omit for a fresh ULID)."],
+    ["--run-id", "Optional run/capsule ULID."],
+    ["--json", "Emit the full submission envelope, not just the record.", {"type": "toggle"}],
+  ]],
+  ["seal approve", "audit", "Approve a pending NovaSeal proposal (checker step).", [
+    ["proposal-uuid", "", {"required": true}],
+    ["--capsule-id", "Run id of the capsule, or the capsule directory path", {"required": true}],
+    ["--key", "Path to ECDSA P-256 private key PEM", {"required": true}],
+    ["--cert", "Path to X.509 certificate PEM", {"required": true}],
+    ["--db", "Accepted for compatibility; this command does not read the policy (nova seal propose and nova seal verify do)."],
+    ["--data-dir", "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric. With NOVAFABRIC_HOME unset the default also reads, and leaves unchanged, the older locations; see nova seal migrate-bundles."],
+    ["--ca-bundle", "PEM CA bundle that proposer, approver, policy and bypass signers must chain to (ADR-0315). Defaults to $NOVAFABRIC_PROMOTE_CA_BUNDLE; with neither, verification refuses every signer."],
+    ["--insecure-self-signed", "Accept any self-signed signer certificate (no identity check). Local development only; same as NOVAFABRIC_PROMOTE_INSECURE_SELF_SIGNED=1.", {"type": "toggle"}],
+  ]],
+  ["seal bypass", "audit", "Create a time-limited bypass of the maker-checker SoD requirement.", [
+    ["capsule-id", "", {"required": true}],
+    ["--reason", "Bypass reason (≥50 chars)", {"required": true}],
+    ["--duration", "Validity window: e.g. 24h, 7d (max 168h)", {"defaultValue": "24h"}],
+    ["--key", "ECDSA P-256 private key PEM", {"required": true}],
+    ["--cert", "X.509 certificate PEM", {"required": true}],
+    ["--target-env", "Target environment the bypass applies to", {"defaultValue": "production"}],
+    ["--notify", "Address to notify (repeatable). Signed into the bypass as mailto:<addr> and passed to the configured channel's receiver to relay; NovaFabric itself sends no email. (repeatable — add more in your terminal)"],
+    ["--db", "Promotion-policy SQLite DB, read to refuse a window longer than the latest policy allows. Default: as for nova seal verify."],
+    ["--data-dir", "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric. With NOVAFABRIC_HOME unset the default also reads, and leaves unchanged, the older locations; see nova seal migrate-bundles."],
+  ]],
+  ["seal init", "audit", "Set up local capsule sealing with a self-asserted identity (experimental).", [
+    ["--home", "Override NOVAFABRIC_HOME for this command."],
+    ["--force", "Rotate: archive the current signing key, certificate and novaseal.yaml to keys/novaseal/archive/<UTC>/, then issue a new key and certificate from the same local CA. Never replaces a novaseal.yaml it did not write.", {"type": "toggle"}],
+    ["--new-ca", "With --force: also archive and regenerate the local seal CA. Verifiers who pinned the old CA will not validate new capsules.", {"type": "toggle"}],
+  ]],
+  ["seal log verify", "audit", "Verify the internal consistency of the Merkle log.", [
+    ["--db", "Merkle log path (SQLite) or postgresql:// DSN (Postgres, requires the seal-postgres extra). Defaults to NOVAFABRIC_SEAL_DB_PATH env var, then merkle_db in novaseal.yaml, then $NOVAFABRIC_HOME/novaseal-merkle.db — the same log capture seals into."],
+    ["--verbose", "Show all leaf details", {"type": "toggle"}],
+    ["--full", "Also re-hash every stored entry (Postgres; SQLite always does). Default: entry re-hash sampled. The root is recomputed from every leaf either way.", {"type": "toggle"}],
+    ["--consistency", "Also emit + verify a consistency proof from this older tree size to the current head (ADR-0041 v0.2). Append-only only with --old-root.", {"type": "number"}],
+    ["--old-root", "With --consistency N: the root at size N as published or anchored earlier (hex). Without it the old root is the log's own stored head, which a rewritten log rewrites too — internal consistency only."],
+  ]],
+  ["seal migrate-bundles", "audit", "Copy seal bundles from older locations into the directory nova seal writes.", [
+    ["--apply", "Copy them; else only list them.", {"type": "toggle"}],
+  ]],
+  ["seal propose", "audit", "Propose a NovaSeal signature for a capsule (maker step).", [
+    ["capsule-id", "", {"required": true}],
+    ["--justification", "Promotion justification", {"required": true}],
+    ["--key", "Path to ECDSA P-256 private key PEM", {"required": true}],
+    ["--cert", "Path to X.509 certificate PEM", {"required": true}],
+    ["--target-env", "Target environment", {"defaultValue": "staging"}],
+    ["--db", "Promotion-policy SQLite DB. Default: the NovaSeal Merkle log — NOVAFABRIC_SEAL_DB_PATH, then merkle_db in novaseal.yaml, then $NOVAFABRIC_HOME/novaseal-merkle.db (the store the dashboard reads)."],
+    ["--data-dir", "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric. With NOVAFABRIC_HOME unset the default also reads, and leaves unchanged, the older locations; see nova seal migrate-bundles."],
+  ]],
+  ["seal ratchet init", "audit", "Provision epoch-0 ratchet state for this node.", [
+    ["--node-id", "Stable node identifier", {"required": true}],
+  ]],
+  ["seal ratchet rotate", "audit", "Advance to the next signing epoch; erase the previous chain key.", [
+    ["--node-id", "Stable node identifier", {"required": true}],
+  ]],
+  ["seal ratchet status", "audit", "Show the node's current epoch and registry history.", [
+    ["--node-id", "Stable node identifier", {"required": true}],
+  ]],
+  ["seal sign", "audit", "Sign a capsule manifest directly (maker step, no checker required).", [
+    ["capsule-manifest", "", {"required": true}],
+    ["--backend", "Signing backend: 'local' (ECDSA P-256, default) or 'sigstore' (keyless).", {"defaultValue": "local"}],
+    ["--capsule-id", "Capsule ID for Sigstore bundle storage (defaults to SHA-256 of manifest).", {"defaultValue": ""}],
+    ["--home", "NovaFabric home dir for bundle storage (default: ~/.novafabric).", {"defaultValue": ""}],
+  ]],
+  ["seal verify", "audit", "Verify the full NovaSeal chain including proposer and approver signatures.", [
+    ["capsule-id", "", {"required": true}],
+    ["--offline", "Skip network checks", {"type": "toggle"}],
+    ["--db", "Promotion-policy SQLite DB. Default: the NovaSeal Merkle log — NOVAFABRIC_SEAL_DB_PATH, then merkle_db in novaseal.yaml, then $NOVAFABRIC_HOME/novaseal-merkle.db (the store the dashboard reads)."],
+    ["--data-dir", "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric. With NOVAFABRIC_HOME unset the default also reads, and leaves unchanged, the older locations; see nova seal migrate-bundles."],
+    ["--ca-bundle", "PEM CA bundle that proposer, approver, policy and bypass signers must chain to (ADR-0315). Defaults to $NOVAFABRIC_PROMOTE_CA_BUNDLE; with neither, verification refuses every signer."],
+    ["--insecure-self-signed", "Accept any self-signed signer certificate (no identity check). Local development only; same as NOVAFABRIC_PROMOTE_INSECURE_SELF_SIGNED=1.", {"type": "toggle"}],
+  ]],
+  ["search", "infra", "Search the redacted text of local run capsules (experimental, ADR-0204).", [
+    ["text", ""],
+    ["--limit", "Max runs returned.", {"type": "number", "defaultValue": "20"}],
+    ["--json", "Emit JSON (same shape as the API items).", {"type": "toggle"}],
+    ["--since", "Only runs created at/after this ISO time."],
+    ["--until", "Only runs created at/before this ISO time."],
+    ["--status", "Filter by run status."],
+    ["--stream", "Restrict to one stream: model-call-messages|tool-call-arguments|trace|capsule-yaml."],
+    ["--reindex", "Backfill/repair the content index from the capsule directory instead of searching (idempotent).", {"type": "toggle"}],
+    ["--all", "With --reindex: force re-extraction of every capsule, even ones already indexed.", {"type": "toggle"}],
+    ["--capsule-dir", "Capsule directory (default: standard)."],
+    ["--db-path", "Registry DB path (default: standard)."],
+  ]],
+  ["serve", "infra", "Start the local dashboard.", [
+    ["--experimental", "Required. Acknowledges this is an experimental subcommand.", {"type": "toggle"}],
+    ["--host", "Interface to bind to. Localhost only by default.", {"defaultValue": "127.0.0.1"}],
+    ["--port", "TCP port for the HTTP server.", {"type": "number", "defaultValue": "4321"}],
+    ["--capsule-dir", "Directory of capsules to browse. Defaults to where `nova capture` writes: $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules."],
+    ["--db-path", "Registry/lineage SQLite path. Defaults to $NOVAFABRIC_DB_PATH, else $NOVAFABRIC_HOME/registry.db (~/.novafabric/registry.db when NOVAFABRIC_HOME is unset). The startup panel prints the resolved path."],
+    ["--no-browser", "Don't auto-open a browser.", {"type": "toggle"}],
+    ["--insecure", "Allow non-localhost binds. Dangerous; not for daily use.", {"type": "toggle"}],
+    ["--topology", "Enable live topology dashboard (Louvain cluster view + TDP WebSocket).", {"type": "toggle"}],
+    ["--tv5", "Enable experimental 3D topology view (TV-5). Implied by --topology.", {"type": "toggle"}],
+    ["--topology-louvain-resolution", "Louvain clustering resolution for the topology view. Lower values merge into fewer/larger clusters; higher values split further. Default 1.0 (or NOVA_TOPOLOGY_LOUVAIN_RESOLUTION).", {"type": "number"}],
+    ["--tls-cert", "Serve HTTPS with this certificate (PEM). Requires --tls-key. ADR-0241: first-party TLS; the reverse-proxy posture remains supported. Also NOVA_TLS_CERT_PATH."],
+    ["--tls-key", "Private key (PEM) for --tls-cert; must be chmod 600. Also NOVA_TLS_KEY_PATH."],
+    ["--max-diff-calls", "Largest comparison GET /api/diff answers, in model-call and tool-call records of both runs together; a larger one is refused with 413. GET /api/runs/{id} holds one run to the --max-diff limits too. Default (or NOVA_SERVE_MAX_DIFF_CALLS): none on a local server, 100000 on a shared server (other bind, OIDC, a listed host or a proxied request). `nova diff` is not held to it.", {"type": "number"}],
+    ["--max-diff-bytes", "Largest comparison GET /api/diff answers, in bytes of both runs' model-call and tool-call files (GET /api/runs/{id}: the run's record files); a larger one is refused with 413. A paged read of a run (limit or offset) is refused above ten times this, never answered short. Default (or NOVA_SERVE_MAX_DIFF_BYTES): none on a local server, 60000000 on a shared server (other bind, OIDC, a listed host or a proxied request). `nova diff` is not held to it.", {"type": "number"}],
+    ["--max-diff-values", "Most values GET /api/diff parses for one comparison (in JSON each { or [ counts two and each , or : one; each YAML value counts eight); more is a 413. Default (or NOVA_SERVE_MAX_DIFF_VALUES): none on a local server, 2400000 on a shared server. `nova diff` is not held to it.", {"type": "number"}],
+    ["--max-diff-depth", "Deepest nesting GET /api/diff parses; deeper is a 413. Default (or NOVA_SERVE_MAX_DIFF_DEPTH): none on a local server, 100 on a shared one.", {"type": "number"}],
+    ["--max-diff-manifest-bytes", "Largest capsule.yaml or env.lock GET /api/diff and GET /api/runs/{id} read; larger is a 413. Default (or NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES): none on a local server, 4000000 on a shared one.", {"type": "number"}],
+    ["--allowed-host", "Also answer requests whose Host header is this name or IP address (repeatable; exact match, any port, no wildcards). A reverse proxy that keeps the public Host needs it. Only loopback names are answered by default. Also NOVAFABRIC_SERVE_ALLOWED_HOSTS (comma-separated). (repeatable — add more in your terminal)"],
+    ["--max-diff-concurrency", "Most GET /api/diff requests answered at once; a further one is refused with 503 and Retry-After. Default (or NOVA_SERVE_MAX_DIFF_CONCURRENCY): none on a loopback bind, 2 on a shared server. `nova diff` is not held to it.", {"type": "number"}],
+    ["--new-link", "Print a new single-use dashboard link for the server already running on --port, then exit; nothing is started. With --topology, also a topology link. Use the server's NOVAFABRIC_HOME.", {"type": "toggle"}],
+    ["--scope", "With --new-link: the link's session holds only this scope, through a token issued for it (revoke that token to end it). Without --scope a link holds admin.", {"type": "select", "defaultValue": "", "options": ["", "read", "operate"]}],
+    ["--end-sessions", "End every dashboard session and unused link of the server that uses this NOVAFABRIC_HOME, without restarting it, revoke the tokens of scoped links, then exit. Other tokens stay valid.", {"type": "toggle"}],
+  ]],
+  ["server api-key create", "infra", "Create an API key and print it ONCE (experimental, ADR-0193).", [
+    ["--owner", "Owning principal (user or svc:<name>).", {"required": true}],
+    ["--roles", "Comma-separated roles: reader, writer, admin, auditor.", {"defaultValue": "reader"}],
+    ["--workspace", "Optional workspace scope (ADR-0178)."],
+    ["--expires-in", "Optional key lifetime (e.g. 90d). Default: no expiry."],
+    ["--created-by", "Actor recorded in the audit log.", {"defaultValue": "cli"}],
+    ["--db-path", "SQLite DB path. Defaults to registry default."],
+  ]],
+  ["server api-key list", "infra", "List API keys — metadata only, never secrets or hashes (ADR-0193).", [
+    ["--json", "Emit the keys as a JSON array for tooling.", {"type": "toggle"}],
+    ["--db-path", "SQLite DB path. Defaults to registry default."],
+  ]],
+  ["server api-key revoke", "infra", "Revoke an API key by key_id — effective immediately (ADR-0193).", [
+    ["key-id", "", {"required": true}],
+    ["--revoked-by", "Actor recorded in the audit log.", {"defaultValue": "cli"}],
+    ["--db-path", "SQLite DB path. Defaults to registry default."],
+  ]],
+  ["server api-key rotate", "infra", "Rotate an API key: mint a successor and print it ONCE (ADR-0193 D3).", [
+    ["key-id", "", {"required": true}],
+    ["--overlap-seconds", "Overlap window (seconds) during which BOTH keys stay valid. Default: NOVA_API_KEY_ROTATE_OVERLAP_S or 86400 (24h).", {"type": "number"}],
+    ["--rotated-by", "Actor recorded in the audit log.", {"defaultValue": "cli"}],
+    ["--db-path", "SQLite DB path. Defaults to registry default."],
+  ]],
+  ["server assign-role", "infra", "Record a role for a user (reader, writer, admin, or auditor).", [
+    ["user", "", {"required": true}],
+    ["role", "", {"required": true}],
+    ["--assigned-by", "Who is making the assignment.", {"defaultValue": "cli"}],
+    ["--db-path", "SQLite DB path. Defaults to registry default."],
+  ]],
+  ["server flush-jwks-cache", "infra", "Force the running server to re-fetch its JWKS from the OIDC provider.", [
+    ["--server", "Server URL.", {"defaultValue": "http://localhost:7433"}],
+    ["--token", "Bearer token with admin role."],
+  ]],
+  ["server issue-token", "infra", "Issue a signed offline JWT for airgapped or Slurm use.", [
+    ["--subject", "Token subject (email or identifier).", {"required": true}],
+    ["--roles", "Comma-separated list of roles (e.g. reader,writer).", {"defaultValue": "reader"}],
+    ["--expires-in", "Token lifetime (e.g. 90d, 30d). Default: 90d.", {"defaultValue": "90d"}],
+    ["--key-path", "Path to the ed25519 private key PEM, or its .pub sibling (the private key next to it is used). Defaults to NOVAFABRIC_OFFLINE_KEY_PATH env var, or $NOVAFABRIC_HOME/keys/offline-key.pem."],
+  ]],
+  ["server list-scim-events", "infra", "List the append-only SCIM provisioning audit trail (ADR-0139 D5).", [
+    ["--subject", "Filter the trail to one subject (userName)."],
+    ["--json", "Emit the events as a JSON array for tooling.", {"type": "toggle"}],
+    ["--db-path", "SQLite DB path. Defaults to registry default."],
+  ]],
+  ["server revoke-role", "infra", "Revoke a user's role on the NovaFabric server.", [
+    ["user", "", {"required": true}],
+    ["role", "", {"required": true}],
+    ["--db-path", "SQLite DB path. Defaults to registry default."],
+    ["--config", "Server YAML config (as for `nova server start`; default ~/.config/novafabric/server.yaml). Its `oidc:` block decides whether revoking the last admin row is a lockout."],
+  ]],
+  ["server revoke-token", "infra", "Revoke an offline token by its token ID.", [
+    ["token-id", "", {"required": true}],
+    ["--key-path", "Either file of the ed25519 keypair (local mode only)."],
+    ["--server", "Server URL. Records the revocation in that server's registry (POST /v0/admin/offline-tokens/{jti}/revoke) instead of the local token store. Needs an admin bearer token."],
+    ["--token", "Admin bearer token for --server (default: NOVA_ADMIN_TOKEN, then the stored `nova login` credentials)."],
+    ["--reason", "Reason recorded with the revocation (--server only)."],
+  ]],
+  ["server saml-metadata", "infra", "Emit this SP's SAML metadata XML for IdP registration (ADR-0138).", [
+    ["--config", "Path to server YAML config file. Defaults to ~/.config/novafabric/server.yaml."],
+  ]],
+  ["server scim-map-group", "infra", "Declare, --remove, or --list IdP-group → RBAC-role mappings in the server config.", [
+    ["group", ""],
+    ["role", ""],
+    ["--remove", "Remove the mapping for <group> instead of setting it.", {"type": "toggle"}],
+    ["--list", "Print the effective group→role map (config + env overrides) and exit.", {"type": "toggle"}],
+    ["--config", "Server YAML config path. Defaults to ~/.config/novafabric/server.yaml."],
+  ]],
+  ["server start", "infra", "Start the multi-user REST API server.", [
+    ["--config", "Path to server YAML config file. A path given here must be a readable YAML mapping, or the command exits 2. Without it, ~/.config/novafabric/server.yaml is read when present, else built-in defaults plus NOVAFABRIC_SERVER_* env."],
+    ["--backend", "Storage backend: 'sqlite' (default) or 'postgres'."],
+    ["--host", "Bind host (default from config or 127.0.0.1)."],
+    ["--port", "Bind port (default from config or 7433).", {"type": "number"}],
+    ["--insecure-no-auth", "INSECURE: disable local-token auth and treat every request as anonymous admin (pre-ADR-0184 behaviour). Env: NOVAFABRIC_SERVER_INSECURE_NO_AUTH.", {"type": "toggle"}],
+    ["--i-know-this-is-public", "Second confirmation required to combine --insecure-no-auth with a non-loopback --host (ADR-0184).", {"type": "toggle"}],
+    ["--i-accept-shared-capsule-store", "Acknowledge that the capsule store is NOT tenant-partitioned and run more than one organization anyway (ADR-0178). Env: NOVAFABRIC_SERVER_I_ACCEPT_SHARED_CAPSULE_STORE.", {"type": "toggle"}],
+    ["--workers", "Number of uvicorn worker processes for horizontal scaling (default 1). >1 requires the postgres backend (multiple processes cannot safely share a SQLite file) and launches the app via an import-string factory so workers reconstruct config from the config file + NOVAFABRIC_SERVER_* env.", {"type": "number", "defaultValue": "1"}],
+    ["--log-format", "Server log format: 'text' (default) or 'json' for structured, machine-parseable logs carrying the request id. Env: NOVAFABRIC_SERVER_LOG_FORMAT.", {"defaultValue": "text"}],
+  ]],
+  ["server usage export", "infra", "Export per-workspace usage for chargeback as CSV or NDJSON (ADR-0208).", [
+    ["--from", "First period YYYY-MM (default: current UTC period)."],
+    ["--to", "Last period YYYY-MM, inclusive (default: --from)."],
+    ["--format", "Output format: csv (RFC 4180) or ndjson.", {"defaultValue": "csv"}],
+    ["--workspace", "Only this workspace slug."],
+    ["--org", "Only this org slug."],
+    ["--output", "Write to this file instead of stdout."],
+    ["--config", "Server YAML config path. Defaults to ~/.config/novafabric/server.yaml."],
+    ["--db-path", "SQLite DB path. Defaults to the server config's db_path, else the registry default."],
+  ]],
+  ["server usage reconcile", "infra", "Compare metered usage with the capsule store and report drift (ADR-0208).", [
+    ["--apply", "Append a signed reconciliation adjustment row for the default workspace. Without it the command only reports.", {"type": "toggle"}],
+    ["--capsule-dir", "Capsule store to measure. Defaults to the server's."],
+    ["--actor", "Actor recorded on the ledger row and audit entry.", {"defaultValue": "cli"}],
+    ["--json", "Emit the result as JSON for tooling.", {"type": "toggle"}],
+    ["--config", "Server YAML config path. Defaults to ~/.config/novafabric/server.yaml."],
+    ["--db-path", "SQLite DB path. Defaults to the server config's db_path, else the registry default."],
+  ]],
+  ["session add", "debug", "Append a capsule as the next ordered member (auto-assigns sequence).", [
+    ["session-id", "", {"required": true}],
+    ["capsule", "", {"required": true}],
+    ["--role", "Optional free-form member role label (e.g. user-turn, retrieval-step)."],
+    ["--reopen", "Allow adding to a finalized session.", {"type": "toggle"}],
+    ["--session-dir", "Root directory holding session manifests. Defaults to $NOVAFABRIC_SESSION_DIR, then $NOVAFABRIC_HOME/sessions."],
+  ]],
+  ["session export", "debug", "Write a session plus all its member capsules as one verifiable ZIP.", [
+    ["session-id", "", {"required": true}],
+    ["--output", "Path of the bundle ZIP to write.", {"required": true}],
+    ["--session-dir", "Root directory holding session manifests. Defaults to $NOVAFABRIC_SESSION_DIR, then $NOVAFABRIC_HOME/sessions."],
+    ["--capsule-dir", "Extra base directory searched as <capsule-dir>/<run_id> for members whose recorded path no longer resolves. Defaults to the default capsule directory."],
+    ["--json", "Emit the export report as JSON.", {"type": "toggle"}],
+  ]],
+  ["session import", "debug", "Verify a session bundle, then add it to the local sessions root.", [
+    ["bundle", "", {"required": true}],
+    ["--session-dir", "Root directory holding session manifests. Defaults to $NOVAFABRIC_SESSION_DIR, then $NOVAFABRIC_HOME/sessions."],
+  ]],
+  ["session list", "debug", "List known sessions (kind, member count, created time), newest first.", [
+    ["--session-dir", "Root directory holding session manifests. Defaults to $NOVAFABRIC_SESSION_DIR, then $NOVAFABRIC_HOME/sessions."],
+    ["--json", "Emit machine-readable JSON instead of a table.", {"type": "toggle"}],
+    ["--rebuild-index", "Rebuild the session index from the manifests before listing (same as `nova session reindex`).", {"type": "toggle"}],
+  ]],
+  ["session new", "debug", "Create an empty session manifest and print the new session_id.", [
+    ["--kind", "Session kind: conversation | workflow | custom.", {"type": "select", "defaultValue": "conversation", "options": ["", "conversation", "workflow", "custom"]}],
+    ["--user", "Opaque, redaction-safe reference to the user/actor the session belongs to (use a stable hash or handle, never a raw identifier)."],
+    ["--session-dir", "Root directory holding session manifests. Defaults to $NOVAFABRIC_SESSION_DIR, then $NOVAFABRIC_HOME/sessions."],
+  ]],
+  ["session reindex", "debug", "(Re)build the local SQLite session index from the session manifests.", [
+    ["--session-dir", "Root directory holding session manifests. Defaults to $NOVAFABRIC_SESSION_DIR, then $NOVAFABRIC_HOME/sessions."],
+    ["--json", "Emit the rebuild report as JSON.", {"type": "toggle"}],
+  ]],
+  ["session replay", "debug", "Replay every turn of a session, in sequence order (experimental).", [
+    ["session-id", "", {"required": true}],
+    ["--mode", "Per-turn replay mode (the four single-capsule modes of ADR-0005), applied to every member. Default: mocked.", {"type": "select", "defaultValue": "mocked", "options": ["", "forensic", "mocked", "semantic", "exact"]}],
+    ["--on-divergence", "stop (default): halt at the first diverged turn; continue: record the drift and keep replaying later turns.", {"type": "select", "defaultValue": "stop", "options": ["", "stop", "continue"]}],
+    ["--continue-past-refusal", "Keep replaying past a hard refusal (missing/tampered member, exact-mode precondition failure). Off by default; the override is logged into the result.", {"type": "toggle"}],
+    ["--session-dir", "Root directory holding session manifests. Defaults to $NOVAFABRIC_SESSION_DIR, then $NOVAFABRIC_HOME/sessions."],
+    ["--capsule-dir", "Extra base directory searched as <capsule-dir>/<run_id> for members whose recorded path no longer resolves. Defaults to the default capsule directory."],
+    ["--output-dir", "Base directory for replay output (per-turn replay capsules plus the session replay result). Defaults to $NOVAFABRIC_HOME/replays."],
+    ["--json", "Emit the SessionReplayResult JSON on stdout.", {"type": "toggle"}],
+    ["--from", "First turn (sequence, inclusive) of a contiguous sub-range.", {"type": "number"}],
+    ["--to", "Last turn (sequence, inclusive) of a contiguous sub-range.", {"type": "number"}],
+    ["--turn-mode", "Pin one turn's mode as SEQ=MODE (repeatable), e.g. --turn-mode 2=forensic. Other turns use --mode. (repeatable — add more in your terminal)"],
+    ["--dry-run", "Print the plan (turn order, per-turn effective mode, member integrity, mutating-tool exposure) without executing or writing anything.", {"type": "toggle"}],
+  ]],
+  ["session show", "debug", "Show the ordered turns of a session, with aggregate stats.", [
+    ["session-id", "", {"required": true}],
+    ["--session-dir", "Root directory holding session manifests. Defaults to $NOVAFABRIC_SESSION_DIR, then $NOVAFABRIC_HOME/sessions."],
+    ["--capsule-dir", "Extra base directory searched as <capsule-dir>/<run_id> for members whose recorded path no longer resolves. Defaults to the default capsule directory."],
+    ["--json", "Emit machine-readable JSON instead of a table.", {"type": "toggle"}],
+  ]],
+  ["session verify-bundle", "debug", "Verify a session bundle offline: every digest, member, and path.", [
+    ["bundle", "", {"required": true}],
+    ["--json", "Emit the verification report as JSON.", {"type": "toggle"}],
+  ]],
+  ["settlement chain", "infra", "Walk the A2A payment-provenance chain offline (NF-315).", [
+    ["--capsule", "Capsule directory or run id whose facets.settlement to read (read-only)."],
+    ["--facet", "A standalone settlement-facet JSON document to read instead of a capsule."],
+    ["--depth", "Show at most N hops, newest first, following parent_hop back. Display only: the verdict always covers the whole chain.", {"type": "number"}],
+    ["--json", "Emit the walk as JSON.", {"type": "toggle"}],
+  ]],
+  ["storage inspect", "infra", "Show where a run's dual-object split is stored, under the layout in effect.", [
+    ["--run-id", "Run identifier to inspect", {"required": true}],
+    ["--json", "Emit machine-readable JSON instead of text", {"type": "toggle"}],
+  ]],
+  ["storage validate", "infra", "Validate that S3 Object Lock is correctly configured for WORM compliance.", [
+    ["--endpoint", "S3 endpoint URL"],
+    ["--bucket", "S3 bucket name", {"defaultValue": "nova-capsules"}],
+  ]],
+  ["subject-proof", "audit", "Report the redaction records indexed for a data subject (GDPR Art.17 evidence).", [
+    ["subject-id", "", {"required": true}],
+    ["--db", "Path to the redaction_subject_idx SQLite database.  Defaults to $NOVAFABRIC_HOME/compliance/redaction_subject_idx.db"],
+    ["--key", "Path to an ed25519 private key for signing the proof report."],
+    ["--output", "Path to write the redaction_proof_report.json.  Defaults to stdout."],
+  ]],
+  ["suggest-register", "govern", "Analyse captured capsules and suggest missing asset registrations.", [
+    ["capsule-ref", ""],
+    ["--output-dir", "Directory for draft YAML files"],
+    ["--draft-only", "Write draft YAML files without registering", {"type": "toggle"}],
+    ["--auto", "Register all suggestions above --min-confidence without prompting", {"type": "toggle"}],
+    ["--min-confidence", "Minimum confidence score (0.0–1.0) for --auto mode", {"type": "number", "defaultValue": "0.8"}],
+    ["--skip-types", "Comma-separated asset types to skip (e.g. prompt,agent)"],
+    ["--runs-dir", "Base directory containing capsules (default: $NOVAFABRIC_HOME/capsules)."],
+  ]],
+  ["support-bundle", "infra", "Write a redacted diagnostics tarball for support (experimental, ADR-0187).", [
+    ["--output", "Output tarball path (default: ./nova-support-bundle-<timestamp>.tar.gz)."],
+    ["--log-window-hours", "Collect only *.log files modified within this many hours (from NOVAFABRIC_LOG_DIR or $NOVAFABRIC_HOME/logs); recorded in the manifest.", {"type": "number", "defaultValue": "24"}],
+    ["--dry-run", "List the files a bundle would hold, then stop. Writes no archive.", {"type": "toggle"}],
+    ["--confirm", "List the files, then ask before writing the archive (default answer: no).", {"type": "toggle"}],
+  ]],
+  ["toolschema conformance", "infra", "Seal a capsule's recorded ADR-0128 conformance verdicts, or compare their digest.", [
+    ["--capsule", "Path to one sealed Run Capsule directory.", {"required": true}],
+    ["--predicate", "Emit the in-toto predicate fragment instead.", {"type": "toggle"}],
+    ["--verify", "Compare the digest of the recorded verdicts with DIGEST. No signature or attestation is checked."],
+    ["--json", "Emit as JSON.", {"type": "toggle"}],
+  ]],
+  ["toolschema deprecations", "infra", "Flag every sealed run still pinned to a retired tool version.", [
+    ["--capsules", "Directory of sealed Run Capsules to scan.", {"required": true}],
+    ["--tool", "The tool whose version is retired.", {"required": true}],
+    ["--deprecated-at", "ISO-8601 date the version was retired.", {"required": true}],
+    ["--successor", "Replacement tool, when one was declared."],
+    ["--json", "Emit the tool_deprecation record as JSON.", {"type": "toggle"}],
+  ]],
+  ["toolschema impact", "infra", "Report which historical runs break under a new tool schema (reuses the ADR-0128 validator).", [
+    ["document", "", {"required": true}],
+    ["--new-schema", "Path to the new JSON Schema to test past runs against.", {"required": true}],
+    ["--json", "Emit the schema_impact report as JSON.", {"type": "toggle"}],
+  ]],
+  ["toolschema track", "infra", "Classify a tool-schema change: additive, breaking, deprecation, or unknown.", [
+    ["--tool", "Stable tool identity, e.g. mcp://acme/search.", {"required": true}],
+    ["--from-schema", "The previous JSON Schema.", {"required": true}],
+    ["--to-schema", "The new JSON Schema.", {"required": true}],
+    ["--max-diff", "Bound on the recorded diff; the class ignores it.", {"type": "number", "defaultValue": "100"}],
+    ["--json", "Emit the tool_schema_change record as JSON.", {"type": "toggle"}],
+  ]],
+  ["trend", "debug", "Bucket one metric over local capsules into a trend report (experimental).", [
+    ["--metric", "Metric to bucket: cost, latency, or score:<name> (e.g. score:gaia).", {"required": true}],
+    ["--group-by", "Bucket key: day or week (UTC calendar buckets) or asset (categorical).", {"defaultValue": "day"}],
+    ["--since", "Start of the input window (inclusive): 30d, 24h, P30D, or an RFC 3339 timestamp.", {"defaultValue": "30d"}],
+    ["--until", "End of the input window (exclusive), RFC 3339; default now."],
+    ["--stat", "Latency point statistic per bucket: p50, p95, p99, or mean (latency only; default p95)."],
+    ["--view", "Saved view (ADR-0130) whose where-clause selects the capsules."],
+    ["--json", "Write the TrendReport JSON to this file (default: stdout)."],
+    ["--html", "Also write one self-contained static HTML file (inline SVG, no JS, zero external requests)."],
+    ["--capsule-dir", "Capsule storage directory (default: $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules)."],
+    ["--views-dir", "Saved-views directory for --view (default: $NOVAFABRIC_VIEWS_DIR, else ./.novafabric/views)."],
+  ]],
+  ["trust-path show", "infra", "Print the recorded trust path, UNVERIFIED (no signature is checked).", [
+    ["--capsule", "Capsule directory, or a bare run id resolved under the capsule dir.", {"required": true}],
+    ["--json", "Emit machine-readable JSON.", {"type": "toggle"}],
+  ]],
+  ["trust-path verify", "infra", "Walk the recorded trust path offline against anchors you pin (NF-363).", [
+    ["--capsule", "Capsule directory, or a bare run id resolved under the capsule dir.", {"required": true}],
+    ["--anchor", "A trust anchor YOU pin, as ORG=PUBKEY.pem (Ed25519 or ECDSA P-256 public key). Repeatable; required. The capsule's own anchors are never used. (repeatable — add more in your terminal)", {"required": true}],
+    ["--max-depth", "Your delegation-depth policy (total hops). Exceeding it is flagged, not fatal.", {"type": "number"}],
+    ["--revoked", "A revoked subject (org id or sha256 key digest). Repeatable; a path that transits one fails (path_touches_revoked). (repeatable — add more in your terminal)"],
+    ["--strict-depth", "Fail (exit 1) when the path overruns a hop's SIGNED max_path_length (OpenID Federation semantics). Default: flagged, not fatal (spec 3.7). Does not make --max-depth fatal.", {"type": "toggle"}],
+    ["--json", "Emit machine-readable JSON.", {"type": "toggle"}],
+  ]],
+  ["trust-radar", "infra", "Render a Trust Attestation Radar from a capsule's verification output.", [
+    ["verification", ""],
+    ["--capsule", "Capsule directory to derive the guarantees from, instead of supplying them by hand. Guarantees the capsule cannot evidence render as n/a rather than as failures."],
+    ["--capsule-id", "Label the radar with this capsule id. NOTE: a label only — it selects nothing. Use --capsule to read from a capsule."],
+    ["--json", "Emit the radar model as JSON.", {"type": "toggle"}],
+  ]],
+  ["unregister", "govern", "Remove an asset version from the registry.", [
+    ["asset-ref", "", {"required": true}],
+    ["--actor", "Identity recorded in the audit trail (defaults to OS username)."],
+    ["--force", "Override status guard; allows deletion of staging/production assets.", {"type": "toggle"}],
+    ["--yes", "Skip interactive confirmation (for CI/scripts).", {"type": "toggle"}],
+    ["--db", "Override the registry DB path (default: NOVAFABRIC_DB_PATH, else $NOVAFABRIC_HOME/registry.db)"],
+  ]],
+  ["validate", "debug", "Validate a run capsule, a replay directory or an asset YAML spec file.", [
+    ["spec-file", "", {"required": true}],
+    ["--schemas", "Also validate each tool call's arguments/result against its declared *_schema_ref JSON Schemas and report conformance (ADR-0128; capsule directories only; report-only by default).", {"type": "toggle"}],
+    ["--fail-on-schema-violation", "With --schemas: exit non-zero if any checked payload violates its schema, or any tool-calls.jsonl line cannot be parsed (CI gate).", {"type": "toggle"}],
+    ["--write", "With --schemas: persist the computed schema_validation verdicts back into tool-calls.jsonl (backfill capsules captured before ADR-0128).", {"type": "toggle"}],
+  ]],
+  ["verify", "debug", "Verify a capsule's cryptographic seal, timestamp, and Merkle log inclusion.", [
+    ["capsule-dir", "", {"required": true}],
+    ["--seal-config", "Path to novaseal.yaml config (default: $NOVAFABRIC_HOME/novaseal.yaml, i.e. ~/.novafabric/novaseal.yaml only when NOVAFABRIC_HOME is unset)"],
+    ["--check-redaction", "Path to a redaction_proof_report.seal.json file. Verifies the NovaSeal DSSE envelope of a nova subject-proof report instead of a capsule: the positional argument is then the report JSON the seal must cover. --ca-bundle validates the signer chain."],
+    ["--backend", "Verification backend: 'local' (ECDSA P-256 DSSE, default) or 'sigstore' (Sigstore bundle verification). Requires pip install \"novafabric[sigstore]\" for the sigstore backend.", {"defaultValue": "local"}],
+    ["--capsule-id", "Capsule ID for Sigstore bundle lookup (required when --backend sigstore is used without a .seal/ dir).", {"defaultValue": ""}],
+    ["--home", "NovaFabric home dir for Sigstore bundle lookup (default: ~/.novafabric).", {"defaultValue": ""}],
+    ["--public-key", "PEM-encoded ed25519 public key of the export signer (required when verifying an export-manifest.json; for an Evidence Bundle ZIP, the key every attestation must be signed with)."],
+    ["--pq-public-key", "Experimental. PEM ML-DSA-65 public key: an Evidence Bundle ZIP must have a <bundle>.mldsa.json signed by it, or verification fails."],
+    ["--dest", "Override the destination to read exported member blobs from (export-manifest verification only; default: the manifest's recorded dest, falling back to the manifest's own directory)."],
+    ["--ca-bundle", "Operator CA bundle (concatenated PEM) to validate the DSSE signer certificate chain against, offline (ADR-0055, experimental; local backend only). Overrides ca_bundle in novaseal.yaml. A chain that does not reach a bundle anchor fails verification."],
+    ["--crl-dir", "Directory of operator-synced CRLs (DER or PEM) to revocation-check the validated signer chain against, offline — never fetched (ADR-0070 §3, experimental). Requires --ca-bundle (or ca_bundle in novaseal.yaml); overrides crl_dir in novaseal.yaml. A revoked certificate always fails; a missing/stale/invalid CRL is a visible warning unless --crl-strict."],
+    ["--crl-strict", "With --crl-dir: also fail when a chain certificate has no CRL, only a stale CRL, or only CRLs whose signature does not verify (ADR-0070 crl_strict). Also enabled by crl_strict: true in novaseal.yaml.", {"type": "toggle"}],
+    ["--tsa-ca-bundle", "Operator TSA CA bundle (concatenated PEM). When the capsule or Evidence Bundle carries an RFC 3161 token (manifest.dsse.tsr), also verify its CMS signature, the TSA certificate's critical id-kp-timeStamping EKU, the message imprint, and the chain to this bundle at the token's genTime, offline (ADR-0070 §1, experimental). With TSA anchors set, a missing or empty token FAILS (it is not covered by the DSSE signature). Overrides tsa_ca_certs in novaseal.yaml; --crl-dir/--crl-strict also apply to this chain (revocation as of genTime, CRL freshness judged now)."],
+    ["--json", "Print one JSON object instead of the text report (capsule directories and Evidence Bundle ZIPs, local backend). Carries identity_trust and timestamp_ok (null when the capsule has no RFC 3161 token) — ADR-0301, timestamp_trust (anchored|unanchored|absent|invalid), sealer_log and unanchored_claims. Exit code is unchanged.", {"type": "toggle"}],
+    ["--strict", "Also exit 1 when a passing check rests on something no anchor you trust vouches for (capsule directories, local backend): a self-asserted signer (no --ca-bundle), a timestamp whose TSA is not anchored (no --tsa-ca-bundle / tsa_ca_certs), Merkle inclusion shown only by the proof the capsule carries or not checked, or sealer_log=unverifiable-other-version; and exit 1 when the capsule holds a file the seal does not cover. Listed as unanchored_claims. On an export-manifest.json: exit 1 when a member holds anything its seal does not cover, or carries capture_incomplete or capture_tampered.", {"type": "toggle"}],
+    ["--ledger-pubkey", "With --strict: PEM ed25519 public key of the accountability-ledger signer. Lists .ledger/ as a verified post-seal attachment, not as uncovered, when its checkpoint names this capsule's seal, the signature verifies with this key and every file under .ledger/ is one the checkpoint names, unchanged."],
+  ]],
+  ["verify-envelope", "audit", "Verify a DSSE envelope's Ed25519 signature (exit non-zero on failure).", [
+    ["envelope", "", {"required": true}],
+    ["--key", "PEM-encoded Ed25519 public (or private) key.", {"required": true}],
+    ["--expected-key-id", "Fail unless --key has this id (sha256:<64 hex>), obtained from the signer separately from the envelope and the key."],
+    ["--bundle", "With an incident handover: a bundle file you received (repeatable). Fails unless these are exactly the files the signer named. (repeatable — add more in your terminal)"],
+    ["--format", "text, or report: an incident handover as plain text (what is stated, by whom, what was checked, what it does not prove).", {"type": "select", "defaultValue": "text", "options": ["", "text", "report"]}],
+  ]],
+  ["view list", "debug", "List saved views in the project (empty when none is not an error).", [
+    ["--json", "Emit the listing as JSON.", {"type": "toggle"}],
+    ["--views-dir", "Views directory (default: $NOVAFABRIC_VIEWS_DIR or ./.novafabric/views)."],
+  ]],
+  ["view rm", "debug", "Delete a saved view's file.", [
+    ["name", "", {"required": true}],
+    ["--views-dir", "Views directory (default: $NOVAFABRIC_VIEWS_DIR or ./.novafabric/views)."],
+  ]],
+  ["view run", "debug", "Execute a saved view's stored query — exactly `nova query` over it (I2).", [
+    ["name", "", {"required": true}],
+    ["--capsule-dir", "Capsule storage directory (defaults to $NOVAFABRIC_CAPSULE_DIR)."],
+    ["--json", "Emit the canonical JSON result (overrides display prefs).", {"type": "toggle"}],
+    ["--format", "Render format: table, json, csv (overrides display prefs)."],
+    ["--views-dir", "Views directory (default: $NOVAFABRIC_VIEWS_DIR or ./.novafabric/views)."],
+  ]],
+  ["view save", "debug", "Persist a nova query under a name — validated fail-closed at save time.", [
+    ["name", "", {"required": true}],
+    ["--select", "Aggregates, comma-separated — same grammar as nova query."],
+    ["--where", "Filter predicates joined by AND (nova query grammar)."],
+    ["--group-by", "Dimensions to group by, comma-separated."],
+    ["--since", "Start of the time window: 7d, 24h, P30D, or RFC 3339."],
+    ["--until", "End of the time window (exclusive), RFC 3339."],
+    ["--limit", "Max result rows (default 100, ceiling 10000).", {"type": "number"}],
+    ["--order-by", "Sort rows: '<alias> [asc|desc]'."],
+    ["--query-file", "JSON/YAML query object to save; flags override fields."],
+    ["--view-id", "Explicit view id (slug); derived from NAME if omitted."],
+    ["--description", "Free-text note on the view's intent."],
+    ["--columns", "Advisory display columns, comma-separated."],
+    ["--sort", "Advisory display sort: 'FIELD [asc|desc], ...'."],
+    ["--format", "Advisory render format: table, json, or csv."],
+    ["--tags", "Free-text labels, comma-separated."],
+    ["--created-by", "Author identity to record; unset means null."],
+    ["--json", "Write a .json view file instead of YAML.", {"type": "toggle"}],
+    ["--force", "Overwrite an existing view (preserves created_at).", {"type": "toggle"}],
+    ["--views-dir", "Views directory (default: $NOVAFABRIC_VIEWS_DIR or ./.novafabric/views)."],
+  ]],
+  ["view show", "debug", "Print a stored view — query, prefs, metadata. Never executes it.", [
+    ["name", "", {"required": true}],
+    ["--json", "Emit the view (plus hash and path) as JSON.", {"type": "toggle"}],
+    ["--views-dir", "Views directory (default: $NOVAFABRIC_VIEWS_DIR or ./.novafabric/views)."],
+  ]],
 ];
+
+export const GENERATED_COMMANDS = expandCommands(COMPACT, {
+  docsPath: "/docs/cli-reference/",
+});

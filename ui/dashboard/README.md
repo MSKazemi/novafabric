@@ -53,6 +53,8 @@ offline, the dashboard and its API work and those links simply do not load.
 - `src/components/dashboard/commands/generatedCommands.ts` — generated from the
   live Typer app; regenerate with `uv run python ui/dashboard/scripts/gen-command-registry.py`.
   `tests/serve/test_command_registry_coverage.py` fails if it drifts from the CLI.
+  It stores a short form of each command, because the browser downloads the list;
+  `compactCommands.ts` beside it expands that form when the dashboard loads.
 - `serve-shell/` — the product-local `index.html` and `404.html`.
 - **Legacy, not packaged:** the Astro marketing pages under `src/pages/`
   (`index`, `concepts`, `install`, `why`, `spec`, `showcase/*`, `docs/*`) and the

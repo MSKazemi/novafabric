@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.capture.orchestrator import CaptureOrchestrator  # noqa: E402
 from novafabric.policy import _opa_sandbox  # noqa: E402
+from novafabric.registry.store import get_connection  # noqa: E402
 from novafabric.serve import token_store  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.serve.introspect import iter_routes  # noqa: E402
@@ -167,6 +168,23 @@ def test_doctor_shows_paths_to_admin_only(client: TestClient, srv: Path) -> None
     assert _check(short, "capsule_dir") == "runs"
     assert _check(short, "registry_db") == "registry.db"
     assert "/" not in _check(short, "novaseal_db")
+
+
+def test_doctor_counts_one_asset_in_the_singular(client: TestClient, srv: Path) -> None:
+    def detail() -> str:
+        body = client.get("/api/doctor", headers=_headers(ADMIN)).json()
+        (check,) = [c for c in body["checks"] if c["name"] == "registry_db"]
+        return str(check["detail"])
+
+    assert detail() == "0 assets"
+    conn = get_connection(srv / "registry.db")
+    conn.execute(
+        "INSERT INTO assets (id, name, version, asset_type, status, created_at, spec_json) "
+        "VALUES ('a1', 'bot', '1.0.0', 'agent', 'staging', '2026-05-12T10:00:00+00:00', '{}')"
+    )
+    conn.commit()
+    conn.close()
+    assert detail() == "1 asset"
 
 
 def test_under_home_a_non_admin_gets_a_home_relative_path(

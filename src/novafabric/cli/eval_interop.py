@@ -30,7 +30,7 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
-from novafabric.cli._capsule_check import require_readable_capsule
+from novafabric.cli._capsule_check import echo_skipped_lines, require_readable_capsule
 from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 
@@ -198,8 +198,11 @@ def export_inspect_cmd(
         "nova eval export-inspect",
         code=2,
         records=("scores.jsonl", str(IMPORT_RECORD_PATH)),
+        seal_checked=True,
     )
-    log = export_inspect_log(capsule)
+    skipped: dict[str, int] = {}
+    log = export_inspect_log(capsule, skipped=skipped)
+    echo_skipped_lines(capsule, skipped, "the Inspect log")
     payload = json.dumps(log, indent=2)
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)

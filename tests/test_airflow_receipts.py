@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
 import sys
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -393,3 +395,112 @@ def test_a_reference_into_another_tenants_capsules_is_not_read(tmp_path: Path) -
     # Nor can one be recorded: the capsule is not below the tenant's own root.
     linked = ours / "attempt" / RUN_ID
     assert receipts.record(ATTEMPT, str(linked), str(ours), str(store)) is None
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ("'2027-01-04T00:00:01.000000Z'", "'2027-01-04T00:00:02.000000Z'", True),
+        ("2027-01-04T01:00:01+01:00", '"2027-01-04T00:00:02Z"', True),
+        ("'2027-01-04T00:00:02.000000Z'", "'2027-01-04T00:00:01.000000Z'", False),
+        ("'2027-01-04T00:00:01.000000Z'", "'2027-01-04T00:00:01.000000Z'", False),
+        ("'2027-01-04T00:00:01.000000Z'", "'2027-01-04T00:00:02'", False),  # no time zone
+        ("'2027-01-04T00:00:01.000000Z'", "yesterday", False),
+        ("'2027-01-04T00:00:01.000000Z'", None, False),
+        ("'2027-01-04T00:00:01Z'", "'2027-01-04T00:00:02Z'\ncreated_at: '2027-01-04T00:00:03Z'",
+         False),
+    ],
+)
+def test_tries_are_in_order_only_if_each_capsule_started_later(
+    tmp_path: Path, first: str, second: str | None, expected: bool
+) -> None:
+    capsules, store = _roots(tmp_path)
+    found = []
+    for number, name, start in ((1, "A", first), (2, "B", second)):
+        capsule = _capsule(capsules, name)
+        if start is not None:
+            with (capsule / "capsule.yaml").open("a", encoding="utf-8") as manifest:
+                manifest.write(f"created_at: {start}\n")
+        found.append(_record(store, capsules, capsule, replace(ATTEMPT, try_number=number)))
+    # The order they are given in does not matter.
+    assert receipts.tries_in_order(found, str(capsules)) is expected
+    assert receipts.tries_in_order(found[::-1], str(capsules)) is expected
+    # One try has nothing to be compared with.
+    assert receipts.tries_in_order(found[1:], str(capsules)) is True
+    shutil.rmtree(capsules / "attempt" / "B")
+    assert receipts.tries_in_order(found, str(capsules)) is False
+
+
+@pytest.mark.parametrize("kind", ["fifo", "link", "directory", "huge"])
+def test_a_start_is_read_from_a_plain_file_only(tmp_path: Path, kind: str) -> None:
+    """Reading a FIFO would wait for a writer that never comes."""
+    capsules, store = _roots(tmp_path)
+    found = []
+    for number, name in ((1, "A"), (2, "B")):
+        capsule = _capsule(capsules, name)
+        manifest = capsule / "capsule.yaml"
+        manifest.write_text(f"created_at: '2027-01-04T00:00:0{number}Z'\n", encoding="utf-8")
+        found.append(_record(store, capsules, capsule, replace(ATTEMPT, try_number=number)))
+    assert receipts.tries_in_order(found, str(capsules)) is True
+    text = manifest.read_bytes()
+    manifest.unlink()
+    if kind == "fifo":
+        os.mkfifo(manifest)
+    elif kind == "link":
+        (tmp_path / "other.yaml").write_bytes(text)
+        manifest.symlink_to(tmp_path / "other.yaml")
+    elif kind == "directory":
+        manifest.mkdir()
+    else:
+        with manifest.open("wb") as handle:
+            handle.write(text)
+            handle.truncate(receipts._MAX_MANIFEST_BYTES + 1)
+    code = (
+        "import json, sys\n"
+        "from novafabric_airflow import receipts\n"
+        "found = [receipts.Receipt(**f) for f in json.loads(sys.argv[1])]\n"
+        "print(receipts.tries_in_order(found, sys.argv[2]))\n"
+    )
+    fields = json.dumps([asdict(r) for r in found])
+    # A child process, so that a read that waits fails this test and not the whole run.
+    done = subprocess.run(
+        [sys.executable, "-c", code, fields, str(capsules)], env={"PYTHONPATH": str(SRC)},
+        capture_output=True, text=True, check=False, timeout=30)
+    assert (done.stdout, done.stderr) == ("False\n", "")
+
+
+LOOP = evidence.Loop("0198c0de-0000-7000-8000-000000000001", 1, 2)
+
+
+def test_a_loop_receipt_names_its_iteration(tmp_path: Path) -> None:
+    capsules, store = _roots(tmp_path)
+    plain = _record(store, capsules, _capsule(capsules, "A"))
+    looped = _record(store, capsules, _capsule(capsules, "B"), replace(ATTEMPT, loop=LOOP))
+    # Outside a loop nothing changes, so an older copy still reads those receipts.
+    assert (plain.schema_version, looped.schema_version) == ("0.2.0", "0.3.0")
+    stored = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in store.rglob("*.json")}
+    assert "loop" not in stored[plain.receipt_id]
+    assert stored[looped.receipt_id]["loop"] == {
+        "region_id": LOOP.region_id, "trajectory": 1, "iteration": 2}
+    assert {r.attempt.loop for r in receipts.load(str(store), **TASK).receipts} == {None, LOOP}
+
+
+@pytest.mark.parametrize("changes", [
+    {"iteration": 0}, {"iteration": -1}, {"iteration": 2**31}, {"iteration": "2"},
+    {"iteration": True}, {"trajectory": 0}, {"region_id": "../x"}, {"region_id": ""},
+    {"region_id": None}, {"region_id": LOOP.region_id.upper()},
+])
+def test_a_hostile_loop_position_is_refused(tmp_path: Path, changes: dict[str, Any]) -> None:
+    capsules, store = _roots(tmp_path)
+    capsule = _capsule(capsules)
+    attempt = replace(ATTEMPT, loop=replace(LOOP, **changes))
+    assert receipts.record(attempt, str(capsule), str(capsules), str(store)) is None
+
+    good = _record(store, capsules, capsule, replace(ATTEMPT, loop=LOOP))
+    (path,) = store.rglob("*.json")
+    fields = json.loads(path.read_text(encoding="utf-8"))
+    for loop in ({**fields["loop"], **changes}, {}, None, [1], {**fields["loop"], "x": 1}):
+        path.write_text(json.dumps({**fields, "loop": loop}), encoding="utf-8")
+        assert receipts.load(str(store), **TASK).rejected == 1, loop
+    path.write_text(json.dumps(fields), encoding="utf-8")
+    assert receipts.load(str(store), **TASK).receipts == (good,)

@@ -115,7 +115,7 @@ class CapsuleTreeAssembler:
         if not self._spool.is_dir():
             return manifests
 
-        for entry in self._spool.iterdir():
+        for entry in sorted(self._spool.iterdir()):
             if not entry.is_dir():
                 continue
             manifest_path = entry / "capsule.json"
@@ -159,9 +159,9 @@ class CapsuleTreeAssembler:
             if sealed is not None:
                 return str(sealed.data.get("status", "unknown"))
         else:
-            from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+            from novafabric.compliance.export._seal_guard import seal_verdict_for_reading  # noqa: PLC0415
 
-            if seal_verdict(directory).coverage == "invalid":
+            if seal_verdict_for_reading(directory).coverage == "invalid":
                 return "unknown"  # a removed seal: capsule.json is not the run's word
         return str(manifest.get("status", "unknown"))
 
@@ -173,11 +173,11 @@ class CapsuleTreeAssembler:
         directory = self._dirs.get(run_id)
         if directory is None:
             return None  # a synthetic placeholder: no capsule on disk
-        from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+        from novafabric.compliance.export._seal_guard import seal_verdict_for_reading  # noqa: PLC0415
 
         # The profile `nova verify` loads, so a pinned signer CA applies: a seal from
         # a signer the profile does not trust vouches for nothing.
-        coverage = seal_verdict(directory, (_MEMBERSHIP_FILE,)).coverage
+        coverage = seal_verdict_for_reading(directory, (_MEMBERSHIP_FILE,)).coverage
         return None if coverage == "absent" else coverage == "bound"
 
     def is_sealed(self, run_id: str) -> bool:
@@ -186,13 +186,13 @@ class CapsuleTreeAssembler:
         A removed seal counts: its run was sealed, so its tree is not a never-sealed one.
         """
         from novafabric.capsule._manifest_write import is_sealed  # noqa: PLC0415
-        from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+        from novafabric.compliance.export._seal_guard import seal_verdict_for_reading  # noqa: PLC0415
 
         self._scan_capsules()
         directory = self._dirs.get(run_id)
         if directory is None:
             return False
-        return is_sealed(directory) or seal_verdict(directory).coverage != "absent"
+        return is_sealed(directory) or seal_verdict_for_reading(directory).coverage != "absent"
 
     def get_children(
         self, parent_run_id: str, *, verify_membership: bool = False

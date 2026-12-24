@@ -977,7 +977,7 @@ source you trust, not from whoever sent you the bundle.</p>
       manifestHashOk: false, checked: 0, unsigned: [], badSignatures: [], badSubjects: [],
       fingerprints: [], notTrusted: [], errors: [], signedMembers: new Set(),
       membersPredicate: null, membersPromised: false, copies: [], carried: new Map(),
-      runIds: [],
+      runIds: [], signers: new Map(),
       records: recordBudget(),
     };
     const once = memo();
@@ -1086,6 +1086,7 @@ source you trust, not from whoever sent you the bundle.</p>
         continue;
       }
       r.checked++;
+      r.signers.set(path, fingerprint);
       if (!r.fingerprints.includes(fingerprint)) r.fingerprints.push(fingerprint);
       const isTrusted = trusted === null || trusted.has(fingerprint);
       if (!isTrusted) r.notTrusted.push(path);
@@ -1139,7 +1140,60 @@ source you trust, not from whoever sent you the bundle.</p>
     return r;
   }
 
-  async function checkMembers(manifest, report, digestOf, names) {
+  /** What is wrong in the manifest entries the members statement has about itself: nothing signs them. */
+  async function ownEntryProblems(manifest, signers, members, digestOf, sizeOf) {
+    const row = (o) => canonical(new Map(Object.entries(o)));
+    const artifacts = [];
+    for (const [path, media] of [[MEMBERS_ENVELOPE, "application/json"],
+                                 [MEMBERS_SIGNATURE, "application/octet-stream"],
+                                 [MEMBERS_CERTIFICATE, "application/x-pem-file"]]) {
+      artifacts.push(row({ path, size_bytes: new Num(String(sizeOf(path))), media_type: media,
+                           sha256: await digestOf(path) }));
+    }
+    const attestation = row({
+      path: MEMBERS_ENVELOPE, predicate_type: PREDICATE_MEMBERS, subject_count: new Num("1"),
+      subject_hashes: [await canonicalHash(members)], envelope_format: "DSSE",
+      sha256: await digestOf(MEMBERS_ENVELOPE), signature_refs: [MEMBERS_SIGNATURE],
+    });
+    const problems = [];
+    for (const [key, want] of [["artifacts", artifacts], ["attestations", [attestation]]]) {
+      const own = asList(get(manifest, key)).filter((e) => MEMBERS_FILES.has(get(e, "path")));
+      if (own.map(canonical).sort().join("\n") !== want.sort().join("\n")) {
+        problems.push(`the unsigned ${key}[] entries of the members statement in manifest.json `
+          + "are not what its files give");
+      }
+    }
+    return [...problems, ...ownSignatureEntryProblems(manifest, signers)];
+  }
+
+  function ownSignatureEntryProblems(manifest, signers) {
+    const entries = asList(get(manifest, "signatures"))
+      .filter((e) => typeof get(e, "envelope_path") === "string");
+    const own = entries.filter((e) => MEMBERS_FILES.has(get(e, "envelope_path")));
+    if (own.length !== 1) {
+      return [`manifest.json has ${own.length} signature entries for the members statement, not 1`];
+    }
+    const key = signers.get(MEMBERS_ENVELOPE);
+    const signed = entries.filter((e) => e !== own[0] && key !== undefined
+      && signers.get(get(e, "envelope_path")) === key);
+    const said = (e, fact) => get(e, fact) ?? null;
+    const unsigned = `the unsigned manifest entry of ${MEMBERS_ENVELOPE}`;
+    const problems = ["signer_identity", "signature_algorithm"]
+      .filter((fact) => signed.length && signed.every((e) => said(e, fact) !== said(own[0], fact)))
+      .map((fact) => `${unsigned} states another ${fact} than the signed entries of the same key`);
+    if (!sameSet(new Set(own[0].keys()), new Set(["envelope_path", "signature_path",
+      "certificate_path", "signed_at", "signer_identity", "signature_algorithm"]))) {
+      problems.push(`${unsigned} does not have exactly the fields a builder writes`);
+    }
+    const time = get(own[0], "signed_at");
+    if (typeof time !== "string"
+        || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/.test(time)) {
+      problems.push(`${unsigned} has a signed_at that is not a UTC time`);
+    }
+    return problems;
+  }
+
+  async function checkMembers(manifest, report, digestOf, names, sizeOf) {
     const files = [...names].filter((n) => !n.endsWith("/"));
     const predicate = report.membersPredicate;
     if (predicate === null) {
@@ -1174,6 +1228,7 @@ source you trust, not from whoever sent you the bundle.</p>
     if (await canonicalHash(core) !== predicate.get("manifest_core_sha256")) {
       problems.push("manifest.json fields differ from what the members statement signs");
     }
+    problems.push(...await ownEntryProblems(manifest, report.signers, members, digestOf, sizeOf));
     return { problems, signed: !problems.length, unsigned: [] };
   }
 
@@ -1278,7 +1333,7 @@ source you trust, not from whoever sent you the bundle.</p>
     }
     const unlisted = [...names].filter((n) => !listed.has(n)).sort(compareCodePoints);
     const s = await checkSignatures(manifest, read, names, trusted);
-    const m = await checkMembers(manifest, s, digestOf, names);
+    const m = await checkMembers(manifest, s, digestOf, names, (n) => read(n).length);
     const scope = selectionState(names, read, s.runIds, m.signed);
     const carried = await carriedProblems(s.carried, names, digestOf);
     const capture = captureState(s.copies, names, read, s.records);

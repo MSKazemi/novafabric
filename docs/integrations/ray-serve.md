@@ -7,9 +7,8 @@ deployment method handles. **It is not a complete request log:** under steady lo
 
 The tests use stand-ins for the Ray Serve API. The
 [demo](https://github.com/MSKazemi/novafabric/tree/main/examples/ray-serve-capture) also ran against a
-real Ray Serve 2.61.0 on 2026-12-24, two replicas on one Linux machine. The way the adapter follows a
-streamed answer was changed after that run, and only the stand-in tests cover the change. No
-multi-node cluster was tried.
+real Ray Serve 2.61.0 on 2026-12-24, two replicas on one Linux machine: full, closed and cancelled
+streams, a replica that dies, a client's retry and a normal stop. No multi-node cluster was tried.
 
 ```python
 from ray import serve
@@ -55,6 +54,7 @@ log lines, not to prove who called. `run_id` is the unique one.
 | `app_name`, `deployment`, `replica_id` | From `serve.get_replica_context()` (a Ray *developer* API). |
 | `multiplexed_model_id` | From `serve.get_multiplexed_model_id()` (beta). The caller chooses it, so it is a claim, not proof of which model answered. |
 | `request_id` | What your `request_id=` function returned, otherwise `unknown`. The client can choose it. |
+| `receipts_lost` | How many requests of this replica process had lost their receipt when this one was written: a full queue, or a receipt that could not be written. A number, from 0. Not in 0.124.0. |
 | `outcome_scope` | What the status speaks about. `handler_return`: how the method ended. `stream_end`: how the stream of a generator method, or of a returned response with an async `body_iterator` such as Starlette's `StreamingResponse`, ended. |
 
 The capsule also has the usual `run_id` (one per request), start and end times, `status`, the
@@ -110,16 +110,42 @@ correlation, not proof: the client can choose the id.
 
 ## Cost and limits
 
-- The request path reads the context and queues a record; a background thread writes, scans and
-  finalizes the capsule, in the same process, so it competes with the method for the CPU. No
-  overhead figure is published; `demo.py` measures it on your machine.
+- The request path reads the context and queues a record; one background thread per replica writes,
+  scans and finalizes the capsule, in the same process, so it competes with the method for the CPU.
 - At most 64 receipts wait per replica. When the queue is full, further receipts are **dropped**.
-  Nothing counts them: a replica logs a warning for the first one and only debug messages after it.
-  Nothing in the store says how many are missing. **Expect this under steady load:** in one run of
-  `demo.py` on Ray 2.61.0 (two replicas, 32 CPUs, small requests sent one after another, about 10 ms
-  each), only 1460 of 3120 requests kept their receipt.
+  **Expect this under steady load.** The set of receipts is complete only while requests arrive more
+  slowly than one thread writes them.
+- To see how many are missing, take the highest `receipts_lost` for each `replica_id` and add them
+  up. Receipts are dropped only while others wait to be written, so a later receipt carries the
+  count, unless the replica is killed first: then neither the last losses nor the queued receipts
+  are recorded. The replica's log has a warning for the first loss of each kind only.
+- A receipt is about 15 KB in several small files, 45 KB of disk space on ext4 with 4 KB blocks.
 - A replica that is killed can also leave a directory without `capsule.yaml`.
 - Model calls made inside the request are not recorded (`metadata.wire_capture` is
   `skipped-concurrent`), and a receipt holds no link to a client's capsule.
 - Capsules are written on the replica's node, in `data_dir` if you pass one, else the usual
   adapter store. Nothing is sent anywhere, and these capsules cannot be re-run by replay.
+
+### Measured once
+
+On 2026-12-24, with an earlier build that wrote each receipt more slowly: Ray Serve 2.61.0, Python
+3.12.16, two replicas on one Linux VM with 32 virtual CPUs, 63 GB of memory and an ext4 disk. Small
+requests to a synthetic endpoint over loopback, 3 repeats of 15 seconds per row and mode.
+
+| Load | Requests/s without and with receipts | p50 without, with | p95 without, with | Receipts kept | From the end of a request to its receipt (p50) |
+|---|---|---|---|---|---|
+| 10 requests/s | 10.0, 10.0 | 13.3, 13.5 ms | 15.1, 17.2 ms | 450 of 450 | 0.09 s |
+| one at a time | 97.7, 83.1 | 10.2, 11.3 ms | 11.9, 16.7 ms | 1302 of 3752 | 6.3 s |
+| 8 connections | 312.9, 312.4 | 25.0, 25.2 ms | 35.1, 35.7 ms | 1227 of 14087 | 6.6 s |
+
+So **10 requests per second over two replicas is the highest rate at which every receipt was kept**;
+no rate between 10 and 83 was tried. A replica wrote about 10 receipts per second. This is one
+machine and one kind of request, not a promise: `demo.py` measures yours.
+
+### Why there is one writer
+
+More than half of the time to write a receipt was Python work when we measured it without Ray: the
+environment record, the secret scans and the manifest. A second thread would wait for the same
+interpreter lock, and so would your requests; four threads wrote about a quarter more than one. The
+rest is waiting for the disk, because each file of a receipt is synced before it is renamed into
+place. Neither the scans nor the syncs were removed to go faster.

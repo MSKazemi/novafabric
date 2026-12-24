@@ -62,7 +62,9 @@ class _Run:
     def add(self, task: str, index: int, number: int, body: str = "") -> Path:
         capsule = self.capsule(task, index, number, body)
         capsule.mkdir(parents=True)
-        (capsule / "capsule.yaml").write_text(capsule.name, encoding="utf-8")
+        (capsule / "capsule.yaml").write_text(
+            f"run_id: {capsule.name}\ncreated_at: '2027-01-04T00:0{number}:00.000000Z'\n",
+            encoding="utf-8")
         attempt = evidence.Attempt("d", "r", task, index, number)
         assert receipts.record(attempt, str(capsule), str(self.capsules), str(self.store))
         return capsule
@@ -168,6 +170,73 @@ def test_the_report_names_what_the_policy_left_out(tmp_path: Path) -> None:
             states, may_skip=frozenset({"work", "plan"}), not_captured=frozenset({"gate"}))
         shown = json.loads(json.dumps(report.to_dict()))
         assert (shown["may_skip"], shown["not_captured"]) == (["plan", "work"], ["gate"])
+
+
+def _lose(run: _Run, *numbers: int) -> None:
+    for number in numbers:
+        attempt = evidence.Attempt("d", "r", "plan", -1, number)
+        shutil.rmtree(run.store / attempt.directory_name())
+        shutil.rmtree(run.capsule("plan", -1, number))
+
+
+@pytest.mark.parametrize("without", [1, 2])
+def test_a_try_that_may_have_reattached_is_unknown_not_missing(
+    tmp_path: Path, without: int
+) -> None:
+    """One job outlived a try, so one capsule covers both; the receipt names one of them."""
+    run = _Run(tmp_path)
+    _lose(run, without)
+    report = run.evaluate(may_reattach=frozenset({"plan"}))
+    assert report.verdict == completeness.UNKNOWN
+    assert report.findings == (
+        completeness.Finding("may_have_reattached", "plan", -1, without),)
+    assert report.to_dict()["may_reattach"] == ("plan",)
+    with pytest.raises(completeness.EvidenceIncompleteError, match="may_have_reattached"):
+        completeness.require_pass(report)
+    # Nobody said so: the same evidence is a lost capsule.
+    assert _reasons(run.evaluate()) == {("plan", -1, "missing_capsule")}
+
+
+def test_reattaching_excuses_nothing_without_a_good_capsule_of_the_same_task(
+    tmp_path: Path,
+) -> None:
+    policy = {"may_reattach": frozenset({"plan"})}
+    run = _Run(tmp_path)
+    assert run.evaluate(**policy).verdict == completeness.PASS  # each try has its own
+    shutil.rmtree(run.capsule("work", 0, 1))
+    shutil.rmtree(run.store / evidence.Attempt("d", "r", "work", 0, 1).directory_name())
+    _lose(run, 2)
+    (run.capsule("plan", -1, 1) / "capsule.yaml").write_text("edited", encoding="utf-8")
+    report = run.evaluate(**policy)
+    assert report.verdict == completeness.FAIL
+    assert _reasons(report) == {
+        ("plan", -1, "capsule_changed"), ("plan", -1, "missing_capsule"),
+        ("work", 0, "missing_capsule"),
+    }
+    _lose(run, 1)
+    assert ("plan", -1, "missing_capsule") in _reasons(run.evaluate(**policy))
+
+
+def _exchange_tries(run: _Run) -> None:
+    """By somebody who knows the layout: each capsule moves to the other try's directory,
+    unchanged, and gets a receipt that fits."""
+    one, two = run.capsule("plan", -1, 1), run.capsule("plan", -1, 2)
+    first, second = (evidence.Attempt("d", "r", "plan", -1, n) for n in (1, 2))
+    for attempt in (first, second):
+        shutil.rmtree(run.store / attempt.directory_name())
+    for source, target, attempt in ((one, two, second), (two, one, first)):
+        moved = target.parent / source.name
+        source.rename(moved)
+        assert receipts.record(attempt, str(moved), str(run.capsules), str(run.store))
+
+
+def test_exchanged_tries_are_not_a_pass(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    _exchange_tries(run)
+    report = run.evaluate()
+    # Not FAIL: a wrong clock on one worker looks the same.
+    assert report.verdict == completeness.UNKNOWN
+    assert report.findings == (completeness.Finding("tries_out_of_order", "plan", -1),)
 
 
 def test_unexpected_children_and_tries_fail(tmp_path: Path) -> None:
@@ -282,6 +351,33 @@ def test_an_unreadable_receipt_is_unknown(tmp_path: Path) -> None:
     report = run.evaluate()
     assert (report.verdict, _reasons(report)) == (
         completeness.UNKNOWN, {(None, None, "unreadable_receipt")})
+    (finding,) = report.findings
+    assert finding.detail == (
+        f"cannot read '{directory.name}/junk.json'; "
+        "may belong to another DAG run, deployment or owner")
+    with pytest.raises(completeness.EvidenceIncompleteError, match="junk.json"):
+        completeness.require_pass(report)
+
+
+def test_unreadable_receipts_of_another_deployment_are_named_and_bounded(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    assert run.evaluate().verdict == completeness.PASS
+    other = run.store / "other-tenant"
+    other.mkdir()
+    for name in ("a\n", "b", "c", "d", "e"):
+        (other / f"{name}.json").write_text("{", encoding="utf-8")
+    report = run.evaluate()
+    assert report.verdict == completeness.UNKNOWN
+    (finding,) = report.findings
+    assert finding.detail is not None and "\n" not in finding.detail
+    assert "'other-tenant/c.json' and 2 more; may belong to another" in finding.detail
+    assert "d.json" not in finding.detail
+
+
+def test_only_an_unreadable_receipt_has_a_detail(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    report = run.evaluate(states=None)
+    assert [(f.reason, f.detail) for f in report.findings] == [("scheduler_unavailable", None)]
 
 
 def test_a_policy_cannot_be_emptied_or_override_an_expected_task() -> None:
@@ -396,3 +492,240 @@ def test_the_gate_counts_only_its_own_deployment(tmp_path: Path) -> None:
     add(None)  # may be a second capsule of either
     for asked in ("a", None, "c"):
         assert evaluate(asked).verdict == completeness.UNKNOWN
+
+
+REGION = "0198c0de-0000-7000-8000-000000000001"
+RERUN = "0198c0de-0000-7000-8000-000000000002"
+EXPANSION = "0198c0de-0000-7000-8000-000000000003"
+
+
+class _LoopRun(_Run):
+    """``plan`` ran three loop iterations; the second needed two tries."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.minute = 0
+        super().__init__(tmp_path)
+        shutil.rmtree(self.store)
+        self.store.mkdir()
+        self.states = []
+        for iteration, tries in ((1, 1), (2, 2), (3, 1)):
+            for number in range(1, tries + 1):
+                self.add_loop(iteration, number)
+            self.states.append(
+                completeness.TaskState("plan", -1, tries, "success", iteration, REGION))
+
+    def add_loop(
+        self, iteration: int | None, number: int, trajectory: int = 1, index: int = -1
+    ) -> evidence.Attempt:
+        region = REGION if trajectory == 1 else RERUN
+        loop = None if iteration is None else evidence.Loop(region, trajectory, iteration)
+        attempt = evidence.Attempt("d", "r", "plan", index, number, loop=loop)
+        self.minute += 1
+        name = f"loop{self.minute}"
+        capsule = self.capsules / attempt.directory_name() / name / name
+        capsule.mkdir(parents=True)
+        (capsule / "capsule.yaml").write_text(
+            f"run_id: {name}\ncreated_at: '2027-01-04T01:{self.minute:02}:00.000000Z'\n",
+            encoding="utf-8")
+        assert receipts.record(attempt, str(capsule), str(self.capsules), str(self.store))
+        return attempt
+
+    def forget(self, iteration: int, number: int) -> None:
+        loop = evidence.Loop(REGION, 1, iteration)
+        attempt = evidence.Attempt("d", "r", "plan", -1, number, loop=loop)
+        shutil.rmtree(self.store / attempt.directory_name())
+
+    def judge(self, *expected: tuple[str, int]) -> completeness.Report:
+        return completeness.evaluate(
+            completeness.Policy(expected=frozenset(expected or {("plan", -1)})),
+            self.states, str(self.capsules), str(self.store), nova=self.nova, **RUN)
+
+
+def _found(report: completeness.Report) -> set[tuple[str, int | None, int | None]]:
+    return {(f.reason, f.iteration, f.try_number) for f in report.findings}
+
+
+def test_every_loop_iteration_with_its_capsules_passes(tmp_path: Path) -> None:
+    report = _LoopRun(tmp_path).judge()
+    assert (report.verdict, report.findings) == (completeness.PASS, ())
+    assert [(r.iteration, r.try_number) for r in report.evidence] == [
+        (1, 1), (2, 1), (2, 2), (3, 1)]
+
+
+@pytest.mark.parametrize("lost", [(2, 1), (2, 2), (3, 1)])
+def test_a_missing_iteration_fails_and_is_named(tmp_path: Path, lost: tuple[int, int]) -> None:
+    run = _LoopRun(tmp_path)
+    run.forget(*lost)
+    report = run.judge()
+    assert report.verdict == completeness.FAIL
+    assert _found(report) == {("missing_capsule", *lost)}
+
+
+def test_an_iteration_that_the_scheduler_does_not_report_fails(tmp_path: Path) -> None:
+    run = _LoopRun(tmp_path)
+    run.states.pop()
+    report = run.judge()
+    assert report.verdict == completeness.FAIL
+    assert _found(report) == {("unexpected_instance", 3, None)}
+
+
+def test_mapped_tasks_in_a_loop_are_counted_per_iteration(tmp_path: Path) -> None:
+    run = _LoopRun(tmp_path)
+    shutil.rmtree(run.store)
+    run.store.mkdir()
+    run.states = []
+    for iteration, count in ((1, 1), (2, 2)):  # an iteration can map over more items
+        for index in range(count):
+            run.add_loop(iteration, 1, index=index)
+            # The REST answer gives the region of the expansion, not of the loop.
+            run.states.append(
+                completeness.TaskState("plan", index, 1, "success", iteration, EXPANSION))
+    report = run.judge(("plan", 0), ("plan", 1))
+    assert report.verdict == completeness.UNKNOWN
+    assert [(f.reason, f.map_index, f.iteration) for f in report.findings] == [
+        ("loop_region_unknown", 0, 1), ("loop_region_unknown", 0, 2),
+        ("loop_region_unknown", 1, 2)]
+    report = run.judge(("plan", 0))
+    assert report.verdict == completeness.FAIL
+    assert ("unexpected_instance", 1, 2) in {
+        (f.reason, f.map_index, f.iteration) for f in report.findings}
+
+
+def test_exchanged_iterations_are_never_a_pass(tmp_path: Path) -> None:
+    """Capsules moved to each other's directories, with receipts that say so."""
+    run = _LoopRun(tmp_path)
+    first, third = (
+        evidence.Attempt("d", "r", "plan", -1, 1, loop=evidence.Loop(REGION, 1, n))
+        for n in (1, 3))
+    shutil.rmtree(run.store / first.directory_name())
+    shutil.rmtree(run.store / third.directory_name())
+    here, there = (run.capsules / a.directory_name() for a in (first, third))
+    here.rename(tmp_path / "x")
+    there.rename(here)
+    (tmp_path / "x").rename(there)
+    for attempt, directory in ((first, here), (third, there)):
+        (capsule,) = directory.glob("*/*")
+        assert receipts.record(attempt, str(capsule), str(run.capsules), str(run.store))
+    report = run.judge()
+    assert report.verdict == completeness.UNKNOWN
+    assert _found(report) == {("iterations_out_of_order", None, None)}
+
+
+@pytest.mark.parametrize("tries", [1, 2])
+def test_a_rerun_of_the_loop_is_unknown(tmp_path: Path, tries: int) -> None:
+    """The scheduler reports iteration 3 once; its receipts are of two trajectories."""
+    run = _LoopRun(tmp_path)
+    for number in range(1, tries + 1):
+        run.add_loop(3, number, trajectory=2)
+    run.states[2] = replace(run.states[2], try_number=tries, region_id=RERUN)
+    report = run.judge()
+    assert report.verdict == completeness.UNKNOWN
+    assert _found(report) == {("loop_rerun", None, None)}
+
+
+def test_an_old_capsule_does_not_stand_in_for_a_rerun_that_lost_its_receipt(
+    tmp_path: Path,
+) -> None:
+    run = _LoopRun(tmp_path)
+    run.states[2] = replace(run.states[2], region_id=RERUN)
+    report = run.judge()
+    assert report.verdict == completeness.FAIL
+    assert _found(report) == {("loop_rerun", None, None), ("missing_capsule", 3, 1)}
+    assert (3, 1) not in {(r.iteration, r.try_number) for r in report.evidence}
+
+
+@pytest.mark.parametrize("known", [0, 2])
+def test_an_iteration_whose_region_is_not_known_is_never_a_pass(
+    tmp_path: Path, known: int
+) -> None:
+    run = _LoopRun(tmp_path)
+    run.states[known:] = [replace(s, region_id=None) for s in run.states[known:]]
+    report = run.judge()
+    assert report.verdict == completeness.UNKNOWN
+    assert {(f.reason, f.iteration) for f in report.findings} == {
+        ("loop_region_unknown", n) for n in range(known + 1, 4)}
+    run.forget(3, 1)  # still said, and still a failure
+    assert ("missing_capsule", 3, 1) in _found(run.judge())
+    assert run.judge().verdict == completeness.FAIL
+
+
+def test_exchanged_tries_of_two_iterations_are_never_a_pass(tmp_path: Path) -> None:
+    """Iteration 2 has two tries; its second is exchanged with the first of iteration 3."""
+    run = _LoopRun(tmp_path)
+    one, two = (evidence.Attempt("d", "r", "plan", -1, number, loop=evidence.Loop(REGION, 1, n))
+                for n, number in ((2, 2), (3, 1)))
+    here, there = (run.capsules / a.directory_name() for a in (one, two))
+    here.rename(tmp_path / "x")
+    there.rename(here)
+    (tmp_path / "x").rename(there)
+    for attempt, directory in ((one, here), (two, there)):
+        shutil.rmtree(run.store / attempt.directory_name())
+        (capsule,) = directory.glob("*/*")
+        assert receipts.record(attempt, str(capsule), str(run.capsules), str(run.store))
+    report = run.judge()
+    assert report.verdict == completeness.UNKNOWN
+    assert _found(report) == {("iterations_out_of_order", None, None)}
+
+
+def test_a_report_for_a_task_log_has_a_limited_size(tmp_path: Path) -> None:
+    """50 iterations of 1000 tries each: every finding counts, not every one is written."""
+    run = _Run(tmp_path)
+    shutil.rmtree(run.store)
+    run.store.mkdir()
+    states = [completeness.TaskState("plan", -1, 1000, "success", n, REGION)
+              for n in range(1, 51)]
+    states.append(completeness.TaskState("late", -1, 1, "running"))
+    report = completeness.evaluate(
+        completeness.Policy(expected=frozenset({("plan", -1), ("late", -1)})),
+        states, str(run.capsules), str(run.store), nova=run.nova, **RUN)
+    assert report.verdict == completeness.FAIL
+    assert len(report.findings) > 50_000
+    written: Any = report.to_dict()
+    assert len(json.dumps(written)) < 200_000
+    assert len(written["findings"]) + written["findings_omitted"] == len(report.findings)
+    assert written["evidence_omitted"] == 0
+    # What makes the verdict comes first, so that a cut list still explains it.
+    assert {f["reason"] for f in written["findings"]} == {"missing_capsule"}
+
+
+def test_a_short_report_is_written_whole(tmp_path: Path) -> None:
+    written: Any = _LoopRun(tmp_path).judge().to_dict()
+    assert (written["findings_omitted"], written["evidence_omitted"]) == (0, 0)
+    assert len(written["evidence"]) == 4
+
+
+def test_a_receipt_without_its_iteration_is_unknown(tmp_path: Path) -> None:
+    run = _LoopRun(tmp_path)
+    run.forget(3, 1)
+    run.add_loop(None, 1)  # as an older copy of this package writes it
+    report = run.judge()
+    assert report.verdict == completeness.UNKNOWN
+    assert _found(report) == {("loop_unknown", None, 1)}
+
+
+def test_iterations_without_the_schedulers_word_are_never_a_pass(tmp_path: Path) -> None:
+    run = _LoopRun(tmp_path)
+    run.states = [completeness.TaskState("plan", -1, 1, "success")]
+    report = run.judge()
+    assert report.verdict == completeness.UNKNOWN
+    assert {f.reason for f in report.findings} == {"loop_unknown"}
+
+
+def test_the_iteration_comes_from_the_rest_pages(tmp_path: Path) -> None:
+    run = _LoopRun(tmp_path)
+    page = _page(run, 0, 3)
+    for item in page["task_instances"]:
+        iteration = item.pop("iteration")
+        item.update(in_loop=True, loop_iteration={"loop_id": "refine", "iteration": iteration})
+    assert completeness.task_states([page], **RUN) == tuple(run.states)
+    for region in ("x", 7, [], ""):
+        broken = {**page, "task_instances": [
+            {**item, "region_id": region} for item in page["task_instances"]]}
+        assert completeness.task_states([broken], **RUN) is None, region
+    for item in page["task_instances"]:
+        item.pop("region_id")  # Airflow leaves it out where there is none
+    states = completeness.task_states([page], **RUN)
+    assert states is not None and {s.region_id for s in states} == {None}
+    for bad in (None, 2, {}, {"iteration": 0}, {"iteration": "1"}, {"iteration": True}):
+        page["task_instances"][1]["loop_iteration"] = bad
+        assert completeness.task_states([page], **RUN) is None, bad

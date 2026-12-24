@@ -4,7 +4,9 @@ A served surface answers by position (ADR-0300), so a replay that sends another
 prompt still gets every recorded response. This compares what the capsule keeps
 of a request -- ``gen_ai.request.model`` and ``gen_ai.request.messages`` --
 with what the replayed process sent. The sent request is read with the same
-functions capture uses, and both sides go through the capsule's redaction.
+functions capture uses, and both sides go through the capsule's redaction, with
+the rules the capsule was recorded with (:mod:`._recorded_pack`). Two different
+values that one rule masks read as equal: the capsule does not hold them.
 Nothing returned here holds a message value.
 
 A heuristic, not a proof: a request whose messages differ only in text written
@@ -28,6 +30,7 @@ tool definitions and sampling parameters.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Mapping
@@ -35,12 +38,13 @@ from typing import Any
 
 from novafabric._lines import split_lines
 from novafabric.capture._jsonable import to_jsonable
-from novafabric.capture._tool_codec import echo_digest, redact_for_digest
+from novafabric.capture._tool_codec import redact_for_digest
 from novafabric.capture.hooks._ollama import OLLAMA_GENERATE_SURFACE
 from novafabric.capture.hooks._ollama import request_body as ollama_request_body
 from novafabric.capture.hooks._otel_genai import _responses_messages, _with_system
 from novafabric.capture.hooks._tool_call_refs import parse_tool_arguments
 from novafabric.pii.envelope import TOKEN_RE
+from novafabric.replay._recorded_pack import pack_of
 
 #: Set in the replayed process by a mocked replay that fails on a changed request.
 REQUEST_CHANGES_ENV = "NOVAFABRIC_REPLAY_REQUEST_CHANGES"
@@ -200,10 +204,13 @@ def _output_turns(items: list[Any]) -> list[Any]:
     return out
 
 
-def _view(queue: str, messages: list[Any]) -> list[Any]:
+def _view(queue: str, messages: list[Any], pack: str | None) -> list[Any]:
     """*messages* as they are compared: JSON values, redacted, earlier replies
     reduced to what replay serves."""
-    plain = redact_for_digest(_set_fields(to_jsonable(messages)))
+    plain = redact_for_digest(_set_fields(to_jsonable(messages)), pack=pack)
+    # Twice: masking one of two keys written together can uncover the other, and the recorded
+    # side has been through the rules once more than the sent one.
+    plain = redact_for_digest(plain, pack=pack)
     if queue == "openai.responses":
         plain = _output_turns(plain)
     return [_set_fields(_served_fields(m)) for m in plain]
@@ -250,7 +257,16 @@ def _sides(
     if (queue != OLLAMA_GENERATE_SURFACE and isinstance(system, (str, list)) and system
             and isinstance(first, dict) and first.get("role") == "system"):
         live = [{"role": "system", "content": system}, *live]
-    return _view(queue, recorded), _view(queue, live)
+    pack = pack_of(record)
+    return _view(queue, recorded, pack), _view(queue, live, pack)
+
+
+def _digest(viewed: Any) -> str:
+    """A digest of what :func:`_view` returned: its text is masked as it is compared."""
+    text = json.dumps(
+        viewed, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+    )
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def compare_request(
@@ -265,7 +281,7 @@ def compare_request(
     model = request.get("model")
     if model is not None and str(model) != record.get("gen_ai.request.model"):
         differs.append("model")
-    if echo_digest(sides[1]) != echo_digest(sides[0]):
+    if _digest(sides[1]) != _digest(sides[0]):
         differs.append("messages")
     return differs
 
@@ -291,7 +307,7 @@ def differs_only_in_time(
     if sides is None:
         return False
     recorded, sent = (_without_time_values(side) for side in sides)
-    return echo_digest(recorded) == echo_digest(sent)
+    return _digest(recorded) == _digest(sent)
 
 
 def _label(value: Any) -> str:
@@ -305,7 +321,7 @@ def _messages_difference(recorded: list[Any], sent: list[Any]) -> str:
     Positions, field names and lengths only -- never a value."""
     count = f"{len(recorded)} message(s) recorded, {len(sent)} sent"
     for index, (a, b) in enumerate(zip(recorded, sent, strict=False)):
-        if echo_digest(a) == echo_digest(b):
+        if _digest(a) == _digest(b):
             continue
         a = a if isinstance(a, dict) else {}
         b = b if isinstance(b, dict) else {}

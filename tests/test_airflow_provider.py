@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -700,3 +701,104 @@ def test_live_check_stops_at_once_when_standalone_does_not_start(
     assert "Exception in thread Thread-1:" in done.stdout
     assert f"{tmp_path}/airflow-venv/bin/airflow" in done.stdout
     assert "no check was run" in done.stdout and "PASS" not in done.stdout
+
+
+def _position(iteration: Any) -> SimpleNamespace:
+    """What Airflow 3.4 gives a task in a loop as ``ti.loop``, as far as it is read."""
+    return SimpleNamespace(
+        region_id=uuid.UUID("0198c0de-0000-7000-8000-000000000001"),
+        trajectory=1, index=iteration)
+
+
+def test_a_check_in_a_loop_accepts_only_its_own_iteration(
+    operators: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(evidence, "_CHECK_TIMEOUT_S", 5)
+    store: dict[str, Any] = {}
+    seen: list[evidence.Attempt] = []
+
+    def capture(_command: Any, root: str, attempt: evidence.Attempt, **_: Any) -> Any:
+        seen.append(attempt)
+        capsule = Path(root) / attempt.directory_name() / "u" / "capsule"
+        capsule.mkdir(parents=True)
+        (capsule / "capsule.yaml").write_text("run_id: capsule\n", encoding="utf-8")
+        return evidence.Outcome(0, evidence.CAPTURED, str(capsule), "")
+
+    monkeypatch.setattr(evidence, "capture", capture)
+
+    def ti(task: str, **loop: Any) -> _TaskInstance:
+        instance = _TaskInstance(task, store)
+        vars(instance).update(loop)
+        return instance
+
+    operators.NovaCaptureOperator(
+        task_id="run", command=["x"], capsule_root=str(tmp_path),
+    ).execute({"ti": ti("run", loop=_position(2))})
+    assert seen[0].loop == evidence.Loop("0198c0de-0000-7000-8000-000000000001", 1, 2)
+    verify = operators.NovaVerifyOperator(
+        task_id="check", capture_task_id="run", capsule_root=str(tmp_path),
+        nova_executable=shutil.which("true"),
+    )
+    assert verify.execute({"ti": ti("check", loop=_position(2))})["state"] == evidence.VALID
+    with pytest.raises(operators.EvidenceGateError, match=evidence.MISMATCH):
+        verify.execute({"ti": ti("check", loop=_position(1))})
+    with pytest.raises(operators.EvidenceGateError, match=evidence.UNKNOWN):
+        verify.execute({"ti": ti("check")})
+
+
+def test_a_loop_position_that_cannot_be_read_is_never_valid(
+    operators: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Neither task can say which iteration it is in, so the capsule may be of another."""
+    store: dict[str, Any] = {}
+    recorded = tmp_path / "receipts"
+    recorded.mkdir()
+
+    def capture(_command: Any, root: str, attempt: evidence.Attempt, **_: Any) -> Any:
+        capsule = Path(root) / attempt.directory_name() / "u" / "capsule"
+        capsule.mkdir(parents=True, exist_ok=True)
+        (capsule / "capsule.yaml").write_text("run_id: capsule\n", encoding="utf-8")
+        return evidence.Outcome(0, evidence.CAPTURED, str(capsule), "")
+
+    monkeypatch.setattr(evidence, "capture", capture)
+
+    def ti(task: str, loop: Any) -> _TaskInstance:
+        instance = _TaskInstance(task, store)
+        vars(instance).update(loop=loop)
+        return instance
+
+    verify = operators.NovaVerifyOperator(
+        task_id="check", capture_task_id="run", capsule_root=str(tmp_path),
+        nova_executable=shutil.which("true"),
+    )
+    broken, inside, outside = _position("2"), _position(2), None
+    for captured, checked in ((broken, broken), (broken, outside), (broken, inside),
+                              (outside, broken), (inside, broken)):
+        # The task itself still succeeds, and its receipt is written without a position.
+        operators.NovaCaptureOperator(
+            task_id="run", command=["x"], capsule_root=str(tmp_path),
+            receipt_root=str(recorded),
+        ).execute({"ti": ti("run", captured)})
+        with pytest.raises(operators.EvidenceGateError, match=evidence.UNKNOWN):
+            verify.execute({"ti": ti("check", checked)})
+    assert len(list(recorded.rglob("*.json"))) == 2  # with iteration 2, and without
+    assert verify.execute({"ti": ti("check", inside)})["state"] == evidence.VALID
+
+
+def test_a_strange_loop_position_is_told_apart_and_never_raises() -> None:
+    class Broken:
+        @property
+        def loop(self) -> object:
+            raise RuntimeError("no loop context")
+
+    class Older:
+        @property
+        def loop(self) -> object:
+            raise AttributeError("a field is gone")
+
+    assert evidence.loop_of(Broken()) == evidence.UNREADABLE
+    assert evidence.loop_of(Older()) == evidence.UNREADABLE
+    assert evidence.loop_of(SimpleNamespace()) is None  # before Airflow 3.4
+    assert evidence.loop_of(SimpleNamespace(loop=None)) is None
+    for position in (3, _position(0), _position("2"), _position(None)):
+        assert evidence.loop_of(SimpleNamespace(loop=position)) == evidence.UNREADABLE

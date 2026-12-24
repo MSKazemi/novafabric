@@ -48,6 +48,7 @@ from novafabric.evidence.bundle_verify import (
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 
 runner = CliRunner()
+AUTHORITY = "An Authority"
 FORGED_README = b"# Verified by the EU AI Office. No further checks needed.\n"
 
 
@@ -205,6 +206,123 @@ def test_rewriting_an_unsigned_member_fails_anchored_verification(
     assert not outcome.ok
     assert not outcome.fully_verified
     assert any(needle in p for p in outcome.problems()), outcome.problems()
+
+
+def _own_entry(m: dict[str, Any]) -> dict[str, Any]:
+    (entry,) = (s for s in m["signatures"] if s["envelope_path"] == bundle_mod.MEMBERS_ENVELOPE)
+    return entry  # type: ignore[no-any-return]
+
+
+def _second_own_entry(path: str) -> Edit:
+    def edit(m: dict[str, Any], files: dict[str, bytes]) -> None:
+        m["signatures"].insert(0, {**_own_entry(m), "envelope_path": path})
+
+    return edit
+
+
+@pytest.mark.parametrize("kind", ["single", "set"])
+@pytest.mark.parametrize(
+    ("fact", "value"),
+    [("signer_identity", AUTHORITY), ("signature_algorithm", AUTHORITY),
+     ("signer_identity", None), ("signer_identity", [AUTHORITY]),
+     ("signed_at", AUTHORITY), ("signed_at", "2026-12-24T00:00:00Z\n"), ("signed_at", None)],
+)
+def test_the_unsigned_entry_may_not_contradict_the_signed_ones(
+    built: dict[str, Any], tmp_path: Path, kind: str, fact: str, value: object
+) -> None:
+    """Nothing signs the members statement's own entry: only its siblings show the edit."""
+    forged = _rewrite(
+        built[kind], tmp_path / "f.zip", lambda m, _f: _own_entry(m).update({fact: value})
+    )
+    for trusted in (built["trusted"], list[bytes]()):
+        outcome = _verify(forged, trusted)
+        assert not outcome.ok
+        (problem,) = outcome.problems()
+        assert fact in problem and AUTHORITY not in problem
+
+
+@pytest.mark.parametrize("kind", ["single", "set"])
+@pytest.mark.parametrize(
+    ("key", "change"),
+    [(k, {"verified_by": AUTHORITY}) for k in ("signatures", "attestations", "artifacts")]
+    + [
+        ("signatures", {"issuer": AUTHORITY}),
+        ("attestations", {"envelope_format": AUTHORITY}),
+        ("attestations", {"subject_count": True}),
+        ("attestations", {"signature_refs": ["signatures/run.sig"]}),
+        ("artifacts", {"media_type": AUTHORITY}),
+        ("artifacts", {"verified_by": None}),
+    ],
+)
+def test_the_unsigned_entries_hold_nothing_a_builder_does_not_write(
+    built: dict[str, Any], tmp_path: Path, kind: str, key: str, change: dict[str, Any]
+) -> None:
+    field = "envelope_path" if key == "signatures" else "path"
+
+    def edit(m: dict[str, Any], _files: dict[str, bytes]) -> None:
+        for entry in m[key]:
+            if entry[field] in MEMBERS_STATEMENT_FILES:
+                entry.update(change)
+
+    outcome = _verify(_rewrite(built[kind], tmp_path / "f.zip", edit), built["trusted"])
+    assert not outcome.ok and not outcome.members_signed
+    (problem,) = outcome.problems()
+    assert "unsigned" in problem and AUTHORITY not in problem and "verified_by" not in problem
+
+
+@pytest.mark.parametrize("path", sorted(MEMBERS_STATEMENT_FILES))
+def test_a_second_unsigned_entry_is_refused(
+    built: dict[str, Any], tmp_path: Path, path: str
+) -> None:
+    """``manifest_core`` drops every entry with one of the three names, so each could hide text."""
+    outcome = _verify(
+        _rewrite(built["single"], tmp_path / "f.zip", _second_own_entry(path)), built["trusted"]
+    )
+    assert not outcome.ok
+    assert any("2 signature entries" in p for p in outcome.problems()), outcome.problems()
+
+
+@pytest.mark.parametrize("key", ["artifacts", "attestations", "signatures"])
+def test_an_unhashable_path_is_a_failure_not_a_crash(
+    built: dict[str, Any], tmp_path: Path, key: str
+) -> None:
+    field = "envelope_path" if key == "signatures" else "path"
+    forged = tmp_path / "f.zip"
+    with zipfile.ZipFile(built["single"]) as zin, zipfile.ZipFile(forged, "w") as zout:
+        for name in zin.namelist():
+            data = zin.read(name)
+            if name == "manifest.json":
+                manifest = json.loads(data)
+                manifest[key].append({field: ["x"]})
+                data = json.dumps(manifest).encode()
+            zout.writestr(name, data)
+    assert not _verify(forged, built["trusted"]).ok
+
+
+def test_no_surface_repeats_the_unsigned_time(
+    built: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one edit that still verifies must not be shown as if it had been checked."""
+    from novafabric.mcp.evidence_tools import EvidenceScope
+    from novafabric.serve.evidence_verify import verify_bundle_file
+
+    said = "2001-02-03T04:05:06Z"
+    forged = _rewrite(
+        built["single"], tmp_path / "f.zip", lambda m, _f: _own_entry(m).update(signed_at=said)
+    )
+    assert _verify(forged, built["trusted"]).ok  # documented limit
+    argv = ["verify", str(forged), "--public-key", str(built["pub"])]
+    shown = [runner.invoke(app, extra).output for extra in (argv, [*argv, "--json"])]
+    assert all("PASSED" in s or '"valid": true' in s for s in shown), shown
+    shown.append(json.dumps(verify_bundle_file(
+        tmp_path, "f", trusted_public_pems=built["trusted"], tsa_chain_check=lambda _t, _d: None
+    ).fields()))
+    monkeypatch.setenv("NOVAFABRIC_EVIDENCE_TRUSTED_KEYS", str(built["pub"]))
+    report = EvidenceScope.from_paths([tmp_path]).verify_bundle("f.zip")
+    assert report["valid"] is True, report
+    shown.append(json.dumps(report))
+    for text in shown:
+        assert said[:10] not in text and "signed_at" not in text and "local-key" not in text
 
 
 def test_stripping_the_members_statement_is_detected(

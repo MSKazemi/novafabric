@@ -135,3 +135,17 @@ textarea:focus-visible {
   stroke: var(--color-focus-canvas) !important;
   stroke-width: 4 !important;
 }
+
+/* For the same reason the edges drawn on it keep the dark theme's colours: in the light theme
+   two of them were under 3:1. The legend, the minimap and the side panel follow the theme. */
+.react-flow .react-flow__edges {
+  --color-edge-consumed: #6ea8fe;
+  --color-edge-produced-by: #c4f0a8;
+  --color-edge-replayed-from: #f0c4a8;
+  --color-edge-derived-from: #a8c4f0;
+  --color-edge-evaluated-by: #f0a8c4;
+  --color-edge-attested-by: #c4a8f0;
+  --color-edge-contains: #a8f0ef;
+  --color-edge-delegated-to: #f0dfa8;
+  --color-edge-spawned: #daf0a8;
+}

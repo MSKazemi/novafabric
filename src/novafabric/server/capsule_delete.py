@@ -56,7 +56,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -473,22 +473,22 @@ def registry_policies(
     return found
 
 
-def _worm_refusal(run_id: str, lock: WormHold) -> DeleteBlockedError:
-    """The ``worm_hold`` refusal of the capsule in directory *run_id*."""
+def _worm_refusal(run_id: str, lock: WormHold, what: str = "Deletion") -> DeleteBlockedError:
+    """The ``worm_hold`` refusal of *what* for the capsule in directory *run_id*."""
     from novafabric.retention.worm_state import WORM_HOLD, run_unclear
 
     details: dict[str, object] = {"locked_until": lock.locked_until.isoformat()}
     if lock.run_id is None:
-        message = f"Deletion blocked: {run_unclear(run_id, lock.manifest_run_id)}."
+        message = f"{what} blocked: {run_unclear(run_id, lock.manifest_run_id)}."
         details["run_id_known"] = False
     elif lock.run_id != run_id:
         message = (
-            f"Deletion blocked by an unexpired WORM lock on '{lock.run_id}', "
+            f"{what} blocked by an unexpired WORM lock on '{lock.run_id}', "
             f"the run in the manifest of '{run_id}'."
         )
         details["locked_run_id"] = lock.run_id
     else:
-        message = f"Deletion blocked by an unexpired WORM lock on '{run_id}'."
+        message = f"{what} blocked by an unexpired WORM lock on '{run_id}'."
     return DeleteBlockedError(message, code=WORM_HOLD, details=details)
 
 
@@ -548,6 +548,45 @@ def check_deletable(
     # Last, so that no other refusal is hidden behind the one a caller may skip.
     if retention_window:
         check_retention_window(capsule_dir, run_id, policies)
+
+
+def check_rewritable(
+    capsule: Path, *, locations: HoldLocations | None = None, unfinished: bool = False
+) -> None:
+    """Raise :class:`DeleteBlockedError` if a hold or WORM lock keeps *capsule* as it is.
+
+    For a command that changes evidence files of a stored capsule in place. Holds and
+    locks are read as :func:`check_deletable` reads them; one that cannot be read
+    refuses. Retention windows do not apply: the capsule stays. Without *locations*
+    the configured store is searched as well as the place *capsule* is in.
+
+    *unfinished* is for a capture that ended before its manifest was written: with no
+    manifest to name the run, every lock would hold the capsule. Capture names the
+    directory after the run, so only a lock on that name counts.
+    """
+    if locations is None:
+        from novafabric._paths import default_capsule_dir
+        from novafabric.retention.holds import HoldLocations
+
+        locations = HoldLocations(default_capsule_dir())
+    holds = active_hold_ids(capsule.parent, locations=locations)
+    if holds:
+        raise DeleteBlockedError(
+            f"Change blocked by {len(holds)} active legal hold(s): {', '.join(holds[:3])}.",
+            code="legal_hold_active",
+            details={"hold_ids": holds[:3]},
+        )
+    try:
+        lock = active_worm_hold(capsule.parent, capsule.name, locations=locations)
+    except DeleteBlockedError as exc:
+        raise DeleteBlockedError(
+            f"Change blocked: the WORM database {exc.details['worm_db']} cannot be read "
+            f"({exc.details['reason']}). Repair or restore it, then retry.",
+            code=exc.code,
+            details=exc.details,
+        ) from exc
+    if lock is not None and not (unfinished and lock.run_id is None):
+        raise _worm_refusal(capsule.name, lock, "Change")
 
 
 def check_retention_window(
@@ -1008,6 +1047,7 @@ def execute_delete(
     drop_rows: Callable[[], None] | None = None,
     reap: bool = True,
     known: RunIdDirs | None = None,
+    audit_path: Path | None = None,
 ) -> DeleteOutcome:
     """Remove the capsule and both derived indexes, in a recoverable order.
 
@@ -1053,6 +1093,11 @@ def execute_delete(
     One ``run.index_delete`` audit entry is written when MetadataStore rows
     were actually removed.
 
+    *audit_path* is the log in which the caller records the delete once this returns.
+    Room for that entry is held there until then, and a log that cannot take one
+    refuses the delete before step 1 (``delete_failed``): the entry comes after the
+    bytes are gone, too late to refuse.
+
     *reap* ``False`` skips :func:`reap_tombstones`: a caller without an index
     connection cannot tell an orphan from the only copy of a still indexed run.
 
@@ -1078,6 +1123,45 @@ def execute_delete(
             code="delete_inconsistent_pending",
             details={"stage": "pending", "tombstone": str(pending[0])},
         )
+    with _room_for_entry(run_id, audit_path):
+        return _delete_in_order(
+            capsule_dir, run_id, conn, store, tenant_id, actor, audit_log, drop_rows, known
+        )
+
+
+@contextmanager
+def _room_for_entry(run_id: str, audit_path: Path | None) -> Iterator[None]:
+    """Hold room in *audit_path* for the caller's entry, or refuse the delete."""
+    if audit_path is None:
+        yield
+        return
+    from novafabric.audit import audit_room
+
+    with ExitStack() as held:
+        try:
+            held.enter_context(audit_room(audit_path))
+        except OSError as exc:
+            raise DeleteFailedError(
+                f"capsule '{run_id}' was not deleted: the audit log {audit_path} cannot "
+                f"take the entry that records it: {exc}",
+                code="delete_failed",
+                details={"stage": "audit"},
+            ) from exc
+        yield
+
+
+def _delete_in_order(
+    capsule_dir: Path,
+    run_id: str,
+    conn: sqlite3.Connection | None,
+    store: MetadataStore | None,
+    tenant_id: UUID | None,
+    actor: str,
+    audit_log: AuditLog | None,
+    drop_rows: Callable[[], None] | None,
+    known: RunIdDirs | None,
+) -> DeleteOutcome:
+    """Steps 1 to 4 of :func:`execute_delete`."""
     src = capsule_dir / run_id
     score_keys = keys_removed_with(src)  # read from the seal while it is still there
     tomb, lock_fd = _move_to_tombstone(capsule_dir, run_id)

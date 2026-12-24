@@ -108,3 +108,33 @@ def test_default_bundle_has_no_custody_block(tmp_path):
     manifest = _manifest(out)
     assert "chain_of_custody" not in manifest
     jsonschema.validate(manifest, _SCHEMA, format_checker=jsonschema.FormatChecker())
+
+
+def test_custody_of_a_bundled_renamed_capsule_passes_the_check(tmp_path):
+    from mcp_evidence_server.conftest import seal
+
+    from novafabric.evidence.admissibility import reverify_admissibility
+
+    cap = _capsule(tmp_path, with_energy=False)
+    seal(cap, tmp_path / "seal-work")
+    renamed = cap.rename(tmp_path / "my-run")
+    audit = tmp_path / "audit.jsonl"
+    # Filed under the folder name by an earlier release: not known to be this run's.
+    AuditLog(audit).append(AuditEventType.CAPSULE_REWRITE, "op", "my-run", {})
+    signer = _signer(tmp_path)
+    out = tmp_path / "r.zip"
+    EvidenceBundleBuilder(
+        renamed, signer, out, with_custody=True,
+        custodian=Custodian(identity="alice@corp", provenance="oidc"), audit_log_path=audit,
+    ).build()
+
+    manifest = _manifest(out)
+    jsonschema.validate(manifest, _SCHEMA, format_checker=jsonschema.FormatChecker())
+    coc = manifest["chain_of_custody"]
+    assert [e["event"] for e in coc["custody_events"]] == ["policy.allow"]
+    assert [e["event"] for e in coc["unattributed_events"]] == ["capsule.rewrite"]
+    result = reverify_admissibility(
+        manifest, capsule_dir=renamed, trusted_public_pem=signer.public_pem,
+        audit_log_path=audit, timestamp_ok=True,
+    )
+    assert result.status == "self-authenticating", result.reasons

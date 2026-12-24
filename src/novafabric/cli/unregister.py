@@ -7,11 +7,13 @@ from typing import Optional
 import typer
 from rich.console import Console
 
+from novafabric._oneline import printable
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
 from novafabric.registry.service import (
     AssetNotFoundError,
     UnregisterBlockedError,
+    registered_dependents,
     unregister_asset,
 )
 
@@ -49,6 +51,7 @@ def unregister_cmd(
 
     The asset record is deleted but an audit trail entry is preserved.
     Production and staging assets require --force to prevent accidental deletion.
+    Registered assets that declare it as a dependency are named in a warning.
 
     Scope: single asset.
 
@@ -69,6 +72,14 @@ def unregister_cmd(
         raise typer.Exit(code=1)
 
     name, version = asset_ref.rsplit("@", 1)
+
+    dependents = registered_dependents(name, version, db_path)
+    if dependents:
+        typer.echo(
+            f"Warning: {len(dependents)} registered asset(s) depend on "
+            f"{printable(f'{name}@{version}')}: {printable(', '.join(dependents))}",
+            err=True,
+        )
 
     if not yes:
         confirmed = typer.confirm(

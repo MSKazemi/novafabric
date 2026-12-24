@@ -19,11 +19,110 @@ when you need to go back. Labels follow the
 ## This release: before, during, after, going back
 
 **Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. This list is
-for a working v0.122.0 installation. 0.123.0 was never published, so its
-[release note](../releases/v0.123.0.md#behaviour-changes-and-upgrade-notes) applies as well. From an older release, read
-the entries in [§6](#6-version-specific-upgrade-notes) between yours and this one first.
+for a working installation of the release before this one. From v0.122.0, work through
+[the list for v0.122.0](#from-v01220-before-during-after-going-back) as well, and through its database migration. From an
+older release, read the entries in [§6](#6-version-specific-upgrade-notes) first.
 
 ### Before
+
+Install this release in a second virtualenv (here `new/`), so that you can run its checks while the old release serves.
+
+| Do this | Check |
+|---|---|
+| Take a backup with the **old** release. It leaves out the same files as before: see [the list for v0.122.0](#before-from-v01220). | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`) exits 0 |
+| `nova api-proxy` in a systemd unit of your own: add `SuccessExitStatus=143` to its `[Service]` section. Stopped by SIGTERM it now exits 143, and by SIGHUP 129, after it has recorded the calls still open. Without the line a normal stop is shown as failed. | after the upgrade: `systemctl stop <unit>`, then `systemctl status <unit>` does not say `failed` |
+| Verify the Evidence Bundles you rely on with the new release. It also checks the parts of `manifest.json` that no signature covers, and fails a bundle in which one was edited or added, or whose `signed_at` is not a UTC time such as `2026-01-31T10:11:12Z`. The API, the MCP evidence server and the browser verifier do the same. | `new/bin/nova verify <bundle>.zip` exits 0 |
+| OTLP/JSON that you write by hand (experimental): add a `service.name` to the resource. When a span names no service, no instrumentation scope and no NovaFabric mark, the run is now `partial`, not `success`. Exports written by an OpenTelemetry SDK name a scope. | `source_missing` in `metadata.otlp.status_reasons` of the capsule |
+| Your own Python programs that use `KGStore`: close a store before you open the same file again. The second open in one process now raises `StoreAlreadyOpenError`; before, it could damage the file. | your tests |
+| Repair or remove a `novaseal.yaml` that cannot be read, is not valid YAML, is empty or is not a mapping. It was read as "no file"; now it is an error. `nova verify` exits 1 with a report (it was 2), and the commands that need the log, such as `nova seal log verify` and `nova policy list`, exit 2. `nova seal init` exits 1 and changes nothing, and so does `nova init --force` when a signing key exists. The [exports that check it](../novaseal-configuration.md#when-the-config-does-not-load) refuse (`seal_config_unusable`). Captures go on **unsealed**, and `nova backup create` writes an unsigned set. `nova assure` exits 1 (`unverifiable`) for **every capsule without a seal**, also one that was **never sealed**, because a removed seal cannot be ruled out; before, it did so only when the default log recorded the run. | `new/bin/nova doctor --check-server` prints no `FAIL  seal-key` |
+| Correct or unset a `NOVAFABRIC_SEAL_CONFIG` that names a missing file. Captures were already unsealed with a warning, but the lookup of the log read it as "no file" and used the default log. Now commands that need the log, such as `nova seal log verify` and `nova policy list`, exit 2, the [exports that check it](../novaseal-configuration.md#when-the-config-does-not-load) refuse (`seal_config_unusable`), and `nova assure` exits 1 for every capsule without a seal, as in the row above. `nova seal init` only warns about the variable: it works on the default file, and captures stay unsealed until you correct the variable. With `NOVAFABRIC_SEAL_DB_PATH` set, the log is still found. | the same command, in the environment of the service or job |
+| Before you export from a host with a `novaseal.yaml`, make sure that it loads. If it does not, for example because of an unknown key such as `merkel_db`, a missing key file or a log listed under `previous_merkle_dbs` that is not there, `nova export-evidence` and the other [exports that check it](../novaseal-configuration.md#when-the-config-does-not-load) now refuse **every capsule without a seal**, also one that was **never sealed** (`seal_config_unusable`): nothing there tells it from a capsule whose seal was removed. `nova eval run` does not pass such a capsule. For a missing previous log, `nova assure` exits 1 too. Before, a capsule that was never sealed was exported. Hosts without a NovaSeal config are not affected. | the same command |
+| Your own Python programs that call `DEKStore.erase_subject` or start a retention sweep without `retention_months` (experimental): they now follow `NOVA_AI_ACT_RETENTION_MONTHS`, else 6 months. With `0` the key is destroyed at once, which **cannot be undone**. A value that is not a whole number from 0 to 1200 raises `ValueError`. | `env \| grep RETENTION_MONTHS` |
+| `nova serve` with the knowledge graph on Linux: a graph worker that uses more than 4096 MiB is now stopped. For another limit set `NOVAFABRIC_KG_WORKER_MAX_MB` to a whole number of at least 512. With any other value `nova serve` does not start (exit 2). | `env \| grep KG_WORKER_MAX_MB` |
+
+### During
+
+This release has no database migration.
+
+| Step | Check |
+|---|---|
+| 1. Stop all servers, proxies and captures. | `pgrep -af 'nova (server\|serve\|capture\|api-proxy\|mcp-proxy)'` prints nothing |
+| 2. Install the new release. Never replace the package under a running server. | `nova --version` |
+| 3. Start one server, and reload open dashboard pages. | `curl -fsS http://127.0.0.1:7433/readyz` |
+| 4. Replace saved copies of the offline browser verifier. An older copy does not check the unsigned parts of `manifest.json`. | open a known good bundle with the new page |
+
+### After
+
+| What is different | Check |
+|---|---|
+| **CI replay gates: capture the recorded run again.** The secret rules changed (rule pack 0.14.0). When anything was masked in the output of the recorded run or of the replay, a mocked replay of an older capsule reads `not_compared`, and `--require-faithful` exits 4. In an older capsule, a value that only the new reading of a rule masks, such as `?auth=…`, is masked on both sides, and a change of it is not reported ([details](../architecture/replay-modes.md#masked-values)). | `grep -l 'REDACTED:' <capsule store>/*/outputs/stdout.txt` lists the capsules |
+| **`nova capture` masks a value directly after a name** such as `API_KEY=…` or `password=…`, also in the recorded command. `nova replay` in mocked mode refuses such a new capsule (exit 1, `argv_redacted`). Pass the value in a file, or in an environment variable that you also set for the replay. | `nova capture` prints `strict mocked replay would refuse` |
+| Capsules that exist are not changed and can still hold such a value in clear text. Look before you share them, and change a credential you find. The command lists the files and prints no value. | `grep -rliE '(api_?key\|password\|secret\|token)[=:]' <capsule store>` |
+| Redaction masks more URL passwords. A few URLs that hold none are masked too, such as `http://api:v1/users/a@b.example/x`; the [Run Capsule reference](../architecture/run-capsule.md) says when. | `grep -rl 'REDACTED:url-password' <capsule>` |
+| A recorded call line that cannot be read, or a lost tool call, counts. A mocked replay of a capsule with an unreadable line reads `not_compared` (check `recorded_calls_read`), `--mode exact` is not eligible, `replayability.json` says `partial`, and `nova capture --require-replayable` exits 4. Such capsules could read `faithful` or `full` before. | `fidelity.checks` in `replay_result.yaml`; `reasons` in `replayability.json` |
+| A mocked replay diverges with `tool_result_not_servable` when a recorded tool result has no `value`. Before, the program got `None`. Capture the run again. | `nova replay <run_id> --mode mocked --require-faithful` |
+| A time limit that your program sets with a signal, for example `signal.setitimer`, now also works while capture or replay notes a file, a connection or a started program. A program that ran past its limit under `nova capture` can now stop at it. | run one job that has a limit |
+| A model call through `nova api-proxy` whose stream delivers an `error` event is recorded with `status: error`. Counts of failed calls can go up. | `grep -c '"status": *"error"' <capsule>/model-calls.jsonl` |
+| Parallel tool calls that a gateway streams without an `index` are recorded as separate calls, by `nova api-proxy` and the OpenAI SDK hook. They were merged into one. Counts of tool calls can go up. | capture one run and compare its tool calls |
+| A delete is refused, with the capsule whole, when the volume of the audit log has no room for the entry. `nova capsule delete` and `nova retention apply` exit 1; the delete routes answer 507 `storage_full`. See [Deleting on a full volume](incident-runbook.md#deleting-on-a-full-volume). | `df -h` on the volume of the audit log |
+| The same check now also refuses a delete, a redaction or another change of a stored capsule when the audit log is a directory, a pipe or a device such as `/dev/null`, or a file that the user cannot read and write. Before, the change was made and its entry was lost. All actions of `nova retention apply` follow this, not only deletes. The delete routes use the dashboard's own audit file, `dashboard-audit.jsonl` in `$NOVAFABRIC_HOME` or `NOVAFABRIC_DASHBOARD_AUDIT_FILE`. | for each log that exists: `test -f <audit log> -a -r <audit log> -a -w <audit log>`, as the user that runs NovaFabric. The first entry creates a missing log |
+| `nova redact`, `POST /api/runs/{run_id}/redact` and `nova migrate-schema` change nothing while a legal hold is active in any registry or a WORM lock is on the run. `nova migrate-schema` exits 1 for such a capsule: run it before you place a hold. | `nova migrate-schema --dry-run` lists what would be left as it is |
+| `nova doctor --recover` follows the same holds and locks (experimental). It leaves a held capsule as the killed run left it, prints `held` and exits 1. It also exits 1 when the audit log cannot take its entry. Run it again once the hold is released. | `nova doctor --recover` prints no `held` line |
+| `nova consent record` and `withdraw`, and the `--write` of `nova insurance`, `nova provenance` and `nova science`, are refused under a hold or a WORM lock, and when the audit log cannot take the entry (experimental): exit 1 for `consent` and `provenance`, 2 for `insurance` and `science`. No flag overrides it. The Python call `record_registered_model` raises `MlflowLinkError`, and `nova serve` no longer counts a repeated OTLP request in such a capsule; its answer stays the same. | scripts that run these commands read the exit code |
+| `nova seal verify` prints a `replaced approval` line for each earlier approval of a proposal (experimental). The exit code is the same. `nova seal approve` keeps the approval it replaces, and exits 1 with nothing approved when it cannot. | scripts that parse the output of `nova seal verify` |
+| A signing-key ratchet rotation, by `nova seal ratchet rotate`, the dashboard or `nova restore`, needs an audit log that can take its entry (experimental). Otherwise nothing is rotated, and `nova seal ratchet rotate` exits 1. | the audit log has a `seal.ratchet.rotate` entry after a rotation |
+| The audit log has three new event types, `capsule.rewrite`, `seal.ratchet.rotate` and `tenant_key.revoke`, and `run.index_delete_refused` now also records a delete that the retention window refused. The actor of a new entry is `cli-user` for a command, `nova restore` for a rotation during a restore, `serve:<token fingerprint>` for a rotation or a repeated OTLP request in `nova serve`, and `python-api` for a Python call that names none. See [the export reference](../cli-reference.md#nova-audit-log-export-experimental-adr-0191). | your SIEM filters and alert rules |
+| A `nova capture` capsule names the active hooks in `metadata.wire_capture_hooks` (experimental), or says `wire_capture: not-reported` or `none-active`. A call count of `0` with one of these two does not mean that no call was made. | `grep -A3 '^metadata:' <capsule>/capsule.yaml` |
+| `nova verify` exits 1, no longer 2, for a `.seal` that cannot be read, and `--json` then prints a result with `valid: false`. | `nova verify <capsule> --json` |
+| Commands that do not check the seal themselves now refuse a capsule whose `.seal` is a file, a link or cannot be read. Most read past it with exit 0. `nova cost estimate`, `nova graph agent`, `nova lineage import` and `nova pii status` exit 1; `nova media list`, `nova energy`, `nova eval contamination-check`, `nova eval inter-rater`, `nova provenance bind`, and `nova kg ingest`, `build-provenance`, `build`, `detect`, `attack-path` and `blast-radius` exit 2. `nova kg ingest --all` counts such a capsule as failed, ingests the others and exits 0. `nova seal sign`, in-toto statements and a key rotation in the accountability ledger refuse it too, and `list_capsules` of the MCP evidence server says `sealed: true`. | `find <capsule store> -maxdepth 2 -name .seal ! -type d` lists such files and links; `nova verify <capsule>` gives the reason |
+| `nova evidence completeness` still exits 0 for a capsule whose seal does not verify, but says so on stderr and adds `seal_status` and `seal_reason` to the JSON. Exit 0 is not a verdict: use `nova verify` for that. | jobs that validate this JSON or treat text on stderr as a failure |
+| Text in an audit entry that UTF-8 cannot hold, such as an odd file name, is stored escaped (`\udcff`). Before, the entry could fail after the change was made. | tools that match file names in the audit log |
+| Airflow completeness gate (experimental): it answers `UNKNOWN` with `tries_out_of_order`, not `PASS`, when a later try did not start later than an earlier one. A wrong clock can cause this too. | the `findings` of the verdict |
+| Airflow task loops (experimental): the gate now asks for the capsules of every iteration. Never a `PASS`: a mapped task in a loop, or states without `region_id` (`loop_region_unknown`), a loop that was run again (`loop_rerun`), a receipt without its iteration (`loop_unknown`), and iterations that did not start in order (`iterations_out_of_order`). `NovaVerifyOperator` does not accept a capsule whose loop position could not be read. | a gate over a loop with a mapped task: check those capsules another way |
+| The report that `to_dict()` of the Airflow gate gives holds at most 500 findings and 500 capsules (experimental). `findings_omitted` and `evidence_omitted` count the rest; the verdict is about all. | readers of the XCom value |
+| `cli_cmd` of `GET /api/admin/new-run-id` now suggests `nova capture --emit-spool` (experimental). | scripts that run or parse this text |
+| An unknown top-level key in `novaseal.yaml`, such as `merkel_db`, is named in a warning on stderr by each command that looks up the log, once per process. The key is ignored there, as before. `nova doctor --troubleshoot` now says `FAILED` and exits 1 for it; it said `OK`. If `merkle_db` is not set, `nova verify` says for a capsule without a seal that a removed seal was not checked (exit 1, as before), and `nova assure` exits 1 for it, also if it was never sealed. The [exports that check it](../novaseal-configuration.md#when-the-config-does-not-load) refuse such a capsule, also with `merkle_db` set, and captures stay unsealed, until you correct the key. | `nova doctor --troubleshoot` does not say `FAILED` for sealing |
+| Log watchers: `nova server start` logs the missing migration stamp of its own SQLite registry as information, no longer as a warning, and a first `nova serve` in a new home prints a hint instead of a warning. | your alert rules |
+| Support bundles, `nova serve` logs and SIEM exports mask more (ruleset `v19`). Make a support bundle again before you share it. | `nova support-bundle` |
+| An approval note may be at most 4,000 characters. `nova approve` exits 1 for a longer one, the dashboard's approve route answers 400, and `approve_asset` raises `ApprovalNoteTooLongError`. No approval is recorded then. | scripts that write long approval notes |
+| Text that looks like a credential gives a warning on stderr when you store it: in an asset spec, a prompt, a hold reason, an approval or annotation note, a queue description, or the rationale of `nova redact --mark-unsafe-skip`. The text is stored as before and the exit code is the same. The dashboard's register and approve routes can answer an extra `warnings` list. | clients that refuse unknown fields in these answers |
+| `nova evidence bind-custody` binds only audit entries known to be about the run. Entries that name no run, such as rewrites of a renamed capsule recorded by an earlier release, go to the new optional field `unattributed_events`. A new block of such a capsule can read `requires-foundation` where the old one read `self-authenticating`. `nova evidence check-admissibility` no longer passes an older block that holds an event of another run: bind that capsule again. | `nova evidence bind-custody` prints a note with the number |
+| `nova lineage import` files a capsule under the `run_id` of `capsule.yaml`, not under its folder name. Run it again on capsules in a renamed folder; this replaces the old rows. The output then reads `<run id> from <folder>`. A copy in another folder that lacks an edge indexed for its run is skipped (exit 1). A folder named after the run replaces what is indexed, and a warning on stderr gives the number of edges removed. | the graph shows the run id |
+| `nova evidence completeness` and `nova evidence bind --key` also name the run by the `run_id` of `capsule.yaml`. | scripts that compare it with the folder name |
+| More wrong input exits 2: a damaged SQLite database (it was a traceback and exit 1), an unknown `--kind` of `nova lineage`, a wrong `--type`, `--confidence` or empty name in `nova kg alias register`, and an output path of `nova promote direct --slsa-provenance` that cannot be written. Nothing is written or promoted then. | scripts that read the exit code |
+| `revoke_tenant_kek` (experimental, Python API) raises `TenantKeyHeldError` while a legal hold is active in any registry, or one cannot be read, if the tenant has a key file. | your own programs that revoke tenant keys |
+| A capsule that crashes, hangs or overfills the worker of the knowledge graph is left out of the graph, and the ingest goes on. | `nova kg status` lists it; to try again: `nova kg ingest <capsule> --path <store>` |
+| Mocked replay with the MCP Python SDK 2.x refuses a `tools/call` sent with `ClientSession.send_request` or `ClientSession.request`. Such a call could run the real tool before. A recorded JSON-RPC error comes back as `MCPError`. | replay one run of each such program |
+| Reports and lineage exports say how many unreadable lines they left out: a warning on stderr, and `skipped_lines` in the API answers. The exit code is the same. The OpenLineage export adds the `version` facet to a dataset recorded as `name@version`. | jobs that treat any text on stderr as a failure |
+| The logs of `nova serve` and `nova server` mask the URL parameters `auth`, `key` (from 8 characters) and `code` (from 16), also in a percent-encoded URL. Logs written before are not changed. | look at old logs before you share them |
+| The first start of `nova serve` reads every capsule manifest once more; later starts read only new and changed ones. | the first start can take longer on a large store |
+
+Then run the general checks in [§8](#8-post-upgrade-verification).
+
+### Going back
+
+Stop the servers and install the release you came from. There is no migration to undo. That release reads and validates
+the capsules, and verifies the Evidence Bundles, that this one wrote. These differences remain:
+
+| What to know | Check |
+|---|---|
+| Its mocked replay of a capsule made by this release reads `not_compared` when anything in the output was masked. Capture again for a CI gate. | `fidelity.verdict` in `replay_result.yaml` |
+| It does not mask a value after a name, so new captures can hold one again. | keep credentials out of commands and output |
+| It does not accept a custody block with `unattributed_events`: its `nova evidence check-admissibility` answers `incomplete` and exits 3, and its `evidence-bundle` schema does not allow the field. v0.122.0 has the same rule. Check such a block with this release. | `grep -l unattributed_events <custody files>` |
+| It reads an unusable `novaseal.yaml`, or a `NOVAFABRIC_SEAL_CONFIG` that names a missing file, as "no file" again, and ignores an unknown key such as `merkel_db` when it looks up the log, so a capsule whose seal was removed can read as never sealed. | repair the file or the variable first |
+| It looks up a capsule in a renamed folder by the folder name again in `nova lineage import`. | import such capsules with this release |
+| It ignores the approvals that `nova seal approve` kept as replaced, the list of capsules left out of the graph, and the `manifest_stamp` column, which it lists as one more field of a run in `GET /api/runs`. None of them does harm. | nothing to do |
+
+---
+
+## From v0.122.0: before, during, after, going back
+
+**Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. This list is
+for a working v0.122.0 installation. "This release" in it means the first release after v0.122.0 and every later one.
+0.123.0 was never published, so its [release note](../releases/v0.123.0.md#behaviour-changes-and-upgrade-notes) applies as well. From an older release, read
+the entries in [§6](#6-version-specific-upgrade-notes) between yours and this one first.
+
+### Before (from v0.122.0)
 
 Install this release in a second virtualenv (here `new/`) and run its checks against your current configuration, while
 the old release still serves. If you never run `nova server`, `--check-server` still checks your seal key; without the
@@ -32,7 +131,7 @@ the old release still serves. If you never run `nova server`, `--check-server` s
 | Do this | Check |
 |---|---|
 | Take a backup with the **old** release. | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`; `pg_dump` alone misses the keys, SCIM users and workspaces in `registry.db`) exits 0 |
-| Copy what that backup leaves out **without saying so**: `registries/` (legal holds, retention policies), `sessions/`, `replays/`, `evidence/` (the signed bundles exported from the dashboard) and `novaseal.yaml` in `$NOVAFABRIC_HOME`. Private keys are left out too, unless you pass `--include-keys`. A restore over the same directory keeps them; one on another host has **no legal holds**, and `nova restore` of this release warns about it. | `tar tzf pre-upgrade.tar.gz \| grep -c registries/` prints 0 |
+| Copy what that backup leaves out **without saying so**: `registries/` (legal holds, retention policies), `sessions/`, `replays/`, `evidence/` (the signed bundles exported from the dashboard), `promote/` (signed proposals and approvals; `~/.local/share/novafabric/promote/` when `NOVAFABRIC_HOME` is not set) and `novaseal.yaml` in `$NOVAFABRIC_HOME`. Private keys are left out too, unless you pass `--include-keys`. A restore over the same directory keeps them; one on another host has **no legal holds**, and `nova restore` of this release warns about it. | `tar tzf pre-upgrade.tar.gz \| grep -c registries/` prints 0 |
 | **Look at `NOVA_AI_ACT_RETENTION_MONTHS` before you upgrade.** v0.122.0 read it only for the erasure queue of the server. Now `nova pii erase`, the crypto-shred action of `nova retention apply`, and `POST /api/compliance/pii/erase` of `nova serve` without `retention_months` follow it as well. A value below 6 shortens the wait: with `0` they destroy the key at once, which **cannot be undone**. Remove the variable to keep 6 months. Any value that is not a whole number from 0 to 1200 stops all three. | `env \| grep RETENTION_MONTHS`, also in cron jobs and service files; both commands print the window and its source first, and the route names them in `retention_window` |
 | Correct settings that now stop `nova server start` (exit 2): TLS paths without `tls.enabled`, a step-up age without `step_up.enabled`, an unknown key in a `tls`, `step_up` or `api_keys` block, a second such block, a misspelt TLS, step-up or API-key variable, a switch that is not `1/true/yes/on` or `0/false/no/off`, the `postgres` backend without `NOVAFABRIC_POSTGRES_DSN`. | `new/bin/nova doctor --check-server` prints no FAIL, except `listen-port` while the old server runs |
 | Correct unknown keys in `novaseal.yaml`. Captures still run, but are **not sealed**. | the same command, line `seal-key` |
@@ -58,7 +157,7 @@ the old release still serves. If you never run `nova server`, `--check-server` s
 | The `docker`, `kubernetes`, `slurm` and `lsf` runners no longer forward a `NOVAFABRIC_*` variable named like a passphrase, `PWD` or access key. Name it with `extra_env`, or `secret_env` on Kubernetes. | `env \| grep -iE 'NOVAFABRIC_.*(PASSPHRASE\|PWD\|ACCESS_?KEY)'` |
 | The reference policy `budget_gate.rego` now counts cache tokens, and denies a call without usage under `require_measured`. Raise the ceiling if you need to. An asset release process that archives the old version before it promotes the new one: `nova rollback` then needs `--to`. | run the policy on a known good run |
 
-### During
+### During (from v0.122.0)
 
 One database migration is new: MetadataStore `v006` on Postgres and `v002` on SQLite. The registry track has none.
 **Stop every old server before you migrate**: on Postgres, a server on v0.122.0 cannot store signatures in the migrated
@@ -82,13 +181,14 @@ you run no server. `nova db upgrade` exits 2 there and changes nothing; the loca
 | 8. Use the dashboard that ships with this server, and reload open pages. | the page loads without a version warning |
 | 9. NovaSeal log on Postgres: open it once as the owner of its tables, which adds the triggers that refuse changes. | `nova seal log verify` prints no trigger warning |
 
-### After
+### After (from v0.122.0)
 
 | What is different | Check |
 |---|---|
 | `nova server` over TLS on a real host name tells browsers to use HTTPS only, for one year. Do not go back to plain HTTP on that name. | `curl -sI https://<name>/livez \| grep -i strict-transport` |
 | `nova capsule delete` and `nova retention apply` exit 4 when another configured store may still hold the data. The capsule itself is deleted. Set `NOVAFABRIC_METADATA_TENANT_ID` to also clear that tenant's rows in a Postgres metadata store. | the output lists the stores as `not_erased` |
 | `nova retention apply` exits 1 when any action failed, and the longest retention of any registry now applies to every delete. | `nova retention plan -r <registry>` |
+| An active legal hold on **any** registry now stops the purge of `nova retention apply` for every registry. v0.122.0 looked only at the registry it was given and deleted the other runs. | `nova retention plan -r <registry>` shows `legal_hold_active` |
 | Runs ended by a signal or a deadline have `status: aborted`, not `failure`. Change alerts and queries that count failures. | `grep '^status:' <capsule>/capsule.yaml` |
 | Spool forwarder: exit 3 means events are left in the spool, exit 4 means another forwarder holds it. | `echo $?` after a drain |
 | A spool stops accepting events at `NOVAFABRIC_SPOOL_MAX_MB` (default 256, minimum 16). | `du -sm <spool>` |
@@ -156,7 +256,7 @@ you run no server. `nova db upgrade` exits 2 there and changes nothing; the loca
 
 Then run the general checks in [§8](#8-post-upgrade-verification).
 
-### Going back
+### Going back (from v0.122.0)
 
 `nova db upgrade` of v0.122.0 stops on the migrated database (`Can't locate revision identified by 'v006'`, or `'v002'`
 on SQLite). The image, the chart and the systemd unit run it first, so they do not start. A local SQLite installation that
@@ -181,6 +281,10 @@ v0.122.0 reads the capsules written by this release, with three exceptions; keep
 
 v0.122.0 also verifies an Evidence Bundle from `nova evidence export-selection` without saying that it holds only some of
 the runs. Tell a reviewer who uses it to read the bundle's `README.md`. The extra ClickHouse table and column do no harm.
+
+The extra column `manifest_stamp` in the `runs_cache` table of `registry.db` does no harm either: v0.122.0 lists it as one
+more field of a run in `GET /api/runs` and clears it when it indexes the store. The next start of this release then reads
+every manifest once.
 
 ---
 
@@ -351,7 +455,8 @@ backends:
 - **ahead/foreign** (old code, newer schema) → refuses with `E-SKEW-AHEAD`:
   upgrade the `novafabric` package; do **not** downgrade the schema.
 - **unstamped** (bootstrapped by `init_schema()`, no Alembic stamp — every
-  pre-ADR-0211 deployment) → starts with a structured warning — except an
+  pre-ADR-0211 deployment) → starts, and logs it: as information for SQLite,
+  which a normal start leaves unstamped, and as a warning for Postgres — except an
   unstamped **Postgres** database with no application tables at all, which
   refuses to start with `E-SKEW-EMPTY` (same `NOVAFABRIC_ALLOW_SCHEMA_SKEW`
   override); its fix is `nova db upgrade --track registry --backend postgres`

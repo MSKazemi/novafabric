@@ -40,7 +40,7 @@ environment puts `python` and `nova` on your `PATH` for every step below. After 
 install no API key and no internet connection are needed: the whole demo also passed
 with networking disabled (loopback only).
 
-**2. Run it, signed** (one to two minutes). To run it again, for example after a rehearsal,
+**2. Run it, signed** (a few minutes at most). To run it again, for example after a rehearsal,
 delete `demo` and `tampered` first: the harness refuses an output directory that is not
 empty (`E_OUTPUT_DIR_NOT_EMPTY`, exit `2`).
 
@@ -49,7 +49,7 @@ python examples/evidence_lab/run.py --scenario service-incident-v1 --output-dir 
     --profile signed-offline --require-verified
 ```
 
-Measured on a 12-thread laptop: 45–57 s on a lightly loaded machine (three runs), 87–123 s
+Measured on a 12-thread laptop, before the redaction check added one more capture: 45–57 s on a lightly loaded machine (three runs), 87–123 s
 while other jobs were running (the first run in a new environment is the slowest), and about
 4 minutes when the laptop was also running heavy test jobs. The command exits `0` when the harness verdict is `PASS`.
 
@@ -114,13 +114,14 @@ In a fresh, temporary NovaFabric home this registers the synthetic dataset
 (`nova register`), captures **two real runs** of the agent — the *unsafe* variant and the
 *corrected* variant — and then runs `nova inspect` (reads the asset back from the
 registry), `nova lineage provenance`, `nova verify`, `nova replay --mode forensic` and
-`nova diff` on them. Real output (paths shortened with `…`; run ids are the real ones):
+`nova diff` on them. A third capture then checks redaction
+([below](#no-planted-secret-is-stored)). Real output (paths shortened with `…`; run ids are the real ones):
 
 ```text
 evidence-lab walkthrough: scenario service-incident-v1 (seed=42, profile=zero-key)
 input: SYNTHETIC fixtures only (no real data); capture: actual `nova capture`, no record injected
-unsafe: run_id 01M8375Q8Z8Q3M4Q6TD40AE9EG | logical model calls 1 | tool calls 2 | prompt prompt-v1 | decision 2e810ef91794…
-corrected: run_id 01M83761F1V4P838449PA4YVE4 | logical model calls 1 | tool calls 2 | prompt prompt-v2-corrective | decision 0654b0be3da6…
+unsafe: run_id 01MAKX2PC9F1DJTHFHW2JTJ8F9 | logical model calls 1 | tool calls 2 | prompt prompt-v1 | decision 2e810ef91794…
+corrected: run_id 01MAKX4W61DTQAQR2WK44DQ3W3 | logical model calls 1 | tool calls 2 | prompt prompt-v2-corrective | decision 0654b0be3da6…
   task      unsafe                     policy_oracle_verdict            FAIL          policy-rejected [as expected]
   capture   unsafe                     logical_calls_and_decision       PASS          capture-matches-fixtures [as expected]
   capture   unsafe                     run_declared_registered_asset    PASS          declared-consumption-of-registered-asset [as expected]
@@ -132,16 +133,18 @@ corrected: run_id 01M83761F1V4P838449PA4YVE4 | logical model calls 1 | tool call
   integrity corrected                  native_seal_verification         NOT_EVALUATED seal-not-configured [as expected]
   replay    corrected                  replay_fidelity                  NOT_EVALUATED forensic-only [as expected]
   capture   both                       nova_diff_names_the_change       PASS          diff-matches-variants [as expected]
+  capture   redaction                  planted_secrets_are_not_stored   PASS          planted-secrets-redacted [as expected]
 harness verdict: PASS (report: …/evidence-lab-out/evidence-lab-report.json)
 a NOT_EVALUATED is not a pass; the unsafe task FAIL is the expected outcome
 ```
 
-It took 24.0 s on a laptop (measured once; not a benchmark).
+It took 24.0 s on a laptop before the redaction check was added (measured once; not a benchmark).
+That check adds one more capture and five commands.
 
 Each line is one check on one of four separate axes. **`as expected` is what makes the
 harness verdict PASS** — not every check being `PASS`: the unsafe task is expected to
 `FAIL`, and an unsealed capsule's integrity is expected to be `NOT_EVALUATED`. The harness
-verdict also needs **every** required check to be present — 11 for zero-key, 16 for
+verdict also needs **every** required check to be present — 12 for zero-key, 17 for
 signed-offline — so a step that never ran (say `nova diff`) is a `FAIL`, listed under
 `missing_checks` in the report, not a quiet PASS of the checks that did run.
 
@@ -182,6 +185,38 @@ an untrustworthy capsule. A faithfully captured but *wrong* decision is differen
 reported by that variant's `task` check failing against its expected verdict (for
 example, a corrected reply outside the value bounds is `task corrected FAIL`, expected
 `PASS`), and the harness verdict is `FAIL` (`E_CHECK_UNEXPECTED`).
+
+### No planted secret is stored
+
+Status: **works today**, in both profiles. After the two variants, the walkthrough captures the
+agent once more with a made-up API key in each input the run takes, a different key for each:
+
+| Input | Where the key goes in | In the capsule |
+|---|---|---|
+| system prompt | `prompt.txt` | recorded, with `[REDACTED:…]` in its place |
+| tool results | a metrics point and a log line, which also become part of the model request | the same (in the model request; the tool records hold digests only) |
+| model reply | the `reason` of the fixture reply | the same |
+| command argument | `--asset-status` of the agent, which also ends up in `assets.jsonl` | the same |
+| environment variable | `EVIDENCELAB_PLANTED_VALUE` | not recorded |
+| the SDK's API key | the dummy key sent in the `Authorization` header | not recorded |
+
+It then runs `nova replay --mode forensic`, `nova diff` and `nova export-evidence` on that capsule
+and searches every file under the output directory and NovaFabric's own state in the temporary
+home, including the members of the Evidence Bundle ZIP and base64 text. The check
+`planted_secrets_are_not_stored` is a `PASS` only when no file holds a key **and** the keys were
+really there to find: the mock accepted the request that contains them, the agent received the
+reply, and a redaction marker stands where each recorded key was. Otherwise the reason is
+`planted-secret-stored`, `redaction-marker-missing` or `nothing-was-proven`.
+
+What it does not show:
+
+- It plants keys of one known shape (`sk-…`). It is not a search for every kind of secret, and it
+  says nothing about private text that is not a credential: prompts and replies are still recorded
+  (see [Privacy](#privacy-and-isolation--what-is-and-is-not-true)).
+- The asset file given to `nova register` is not one of the inputs. The registry stores its text
+  as you wrote it, so do not put a secret in an asset's description or tags.
+- The agent's own result file is the application's output. In this third run it goes to the
+  temporary directory and is not searched.
 
 ### Signed offline (opt-in)
 
@@ -350,6 +385,7 @@ workload; it is the *harness* that refuses to call a run good without the record
 |---|---|
 | [`run.py`](run.py) | The harness: mock server + `nova capture` subprocess, isolation, evidence checks, report; the D2 walkthrough orchestration. |
 | [`walkthrough.py`](walkthrough.py) | D2 judges (pure functions): task, capture, diff, lineage, integrity, negative proofs, replay; the four-axis summary. |
+| [`redaction_probe.py`](redaction_probe.py) | The redaction check's inputs (a copy of the scenario with made-up keys in it) and the search of every written file. |
 | [`agent.py`](agent.py) | The agent: two `@record.tool` boundaries, one SDK call, the policy review. |
 | [`mock_llm_server.py`](mock_llm_server.py) | Strict loopback fixture model; refuses everything but the one expected request. |
 | [`evidence_scenario.py`](evidence_scenario.py) | Shared manifest loader, the tools' simulator functions, request builder, policy oracle, URL/env guards. |
@@ -387,13 +423,17 @@ modified fixture (`E_FIXTURE_DIGEST_MISMATCH`), so keep line endings as committe
 ## Exit codes and failure names
 
 `run.py` exits `0` (harness PASS), `2` (a named failure: `evidence_lab: FAIL code=E_…` on
-stderr and in the report), or `77` (**SKIPPED**: the optional `openai` SDK is not
-installed — no evidence was produced). Failures include `E_MOCK_PORT_IN_USE`,
+stderr), or `77` (**SKIPPED**: the optional `openai` SDK is not installed — no evidence was
+produced). A run that stops early also records the code under `error` in the report. A run that
+finishes and is then refused does not: its `error` is `null`, and the reason is in
+`harness_verdict`, `checks` and `missing_checks` (`E_CHECK_UNEXPECTED`) or in
+`proof_requirement_met: false` (`E_PROOF_REQUIRED`). Failures include `E_MOCK_PORT_IN_USE`,
 `E_CAPTURE_TIMEOUT`, `E_CAPTURE_OUTPUT_TOO_LARGE` (a command printed more than 1 MiB and was stopped), `E_CAPTURE_FAILED`, `E_RUN_ID_MISSING`, `E_CAPSULE_MISSING`,
 `E_COUNT_MISMATCH`, `E_TOOL_ORDER_MISMATCH`, `E_PRIVACY_VIOLATION`,
 `E_MODEL_RECORD_MISMATCH`, `E_OBSERVATION_MISMATCH`, `E_UNEXPECTED_OUTCOME`, `E_INTERRUPTED`
 and `E_HARNESS_INTERNAL`; the walkthrough adds `E_ASSET_REGISTER_FAILED`,
-`E_SEAL_INIT_FAILED`, `E_CHECK_UNEXPECTED` (a check's verdict differs from the expected one;
+`E_SEAL_INIT_FAILED`, `E_REDACTION_PROBE_FAILED` (a command of the redaction check failed),
+`E_CHECK_UNEXPECTED` (a check's verdict differs from the expected one;
 the report lists which) and `E_PROOF_REQUIRED` (`--require-verified` without a verified
 seal for every run), and the loader `E_VARIANT_UNKNOWN`. The mock names every refused request (`E_MODEL_MISMATCH`,
 `E_PROMPT_MISMATCH`, `E_ROLE_SEQUENCE`, `E_OBSERVATION_MISSING`, `E_REQUEST_REPEATED`,
@@ -412,9 +452,11 @@ uv run pytest tests/test_example_blackbox_demo.py          # the original demo, 
 broken input (mutated decision digest, missing tool or model call, empty or foreign
 lineage, an unexpected diff, a sealed-but-tampered or wrong-CA verify result, a false
 green, a refusal for several reasons at once, an asset missing from the registry, an
-environment or output drift in the diff, one variant left unverified), runs the real
+environment or output drift in the diff, one variant left unverified, a planted key stored as
+text, in a file name, in a ZIP member or in base64), runs the real
 walkthrough zero-key, with `--require-verified` and signed-offline, and re-verifies the
-sealed output itself with `nova verify` before and after tampering a copy. Real-run
+sealed output itself with `nova verify` before and after tampering a copy. It also searches the real output of both profiles for the planted keys
+again, with the standard library only. Real-run
 negatives: a corrected reply outside the bounds (a `task` FAIL against expected `PASS`), a
 `nova register` that claims success but writes nothing (`asset-not-in-registry`), a
 registered asset whose fixture digest is another dataset's (`asset-content-mismatch`), a

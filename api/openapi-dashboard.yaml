@@ -919,8 +919,7 @@ components:
           title: Matched
           type: integer
         scope:
-          title: Scope
-          type: string
+          $ref: '#/components/schemas/Scope'
         since:
           title: Since
           type: string
@@ -930,6 +929,9 @@ components:
         until:
           title: Until
           type: string
+        unusable_capsules:
+          $ref: '#/components/schemas/UnusableCapsules'
+          title: Unusable Capsules
         where:
           title: Where
           type: string
@@ -953,12 +955,10 @@ components:
           title: Dimension
           type: string
         incomplete_reasons:
-          anyOf:
-          - items:
-              type: string
-            type: array
-          - type: 'null'
+          items:
+            type: string
           title: Incomplete Reasons
+          type: array
         since:
           title: Since
           type: string
@@ -968,6 +968,9 @@ components:
         until:
           title: Until
           type: string
+        unusable_capsules:
+          $ref: '#/components/schemas/UnusableCapsules'
+          title: Unusable Capsules
         values:
           items:
             type: string
@@ -1628,6 +1631,33 @@ components:
       - view
       title: SaveViewResponse
       type: object
+    Scope:
+      description: 'Which capsules a match should return (ADR-0233 D1).
+
+
+        Three defensible answers to "a filter matched something inside a hierarchy —
+
+        what should I show you?", and they answer different questions:
+
+
+        * ``node``   — the matching capsules. *"Which capsules failed?"*
+
+        * ``root``   — root capsules whose tree contains a match. *"Which runs were affected?"*
+
+        * ``tree``   — every capsule in any tree containing a match. *"What was happening around it?"*
+
+
+        ``node`` is the default because it is the existing behaviour and the least
+
+        surprising. Naming it is what makes the other two discoverable — the
+
+        dashboard previously picked one of the three silently.'
+      enum:
+      - node
+      - root
+      - tree
+      title: Scope
+      type: string
     SemanticReplayRequest:
       properties:
         confirmed:
@@ -1703,6 +1733,22 @@ components:
       - stream
       - expires_in
       title: StreamTicketResponse
+      type: object
+    UnusableCapsules:
+      description: Capsules that could not be indexed, from :func:`unusable_field`.
+      properties:
+        capsule_ids:
+          items:
+            type: string
+          title: Capsule Ids
+          type: array
+        total:
+          title: Total
+          type: integer
+      required:
+      - total
+      - capsule_ids
+      title: UnusableCapsules
       type: object
     UsageBreakdownRequest:
       description: '``{usage_totals: {...}}`` (or a bare usage-totals map) — ``nova cost usage-breakdown``.'
@@ -7650,7 +7696,9 @@ paths:
 
         subdirectories and ingests each one.  Already-ingested directories
 
-        tracked in the IngestTracker are skipped.
+        tracked in the IngestTracker are skipped. One that ended its worker is left out,
+
+        now and on later calls: it counts as failed, and ``left_out`` names it.
 
 
         Returns ``{ok, total, newly_ingested, skipped, failed, capsule_base, kg_path}``.
@@ -11666,7 +11714,9 @@ paths:
         \ log_inclusion, unanchored_claims — what the logs established\n    (ADR-0297 Amendment 2); unanchored_claims\
         \ lists what `nova verify --strict`\n    would fail on\n  identity_trust, signer_subject, local_seal_identity\
         \ — signer trust level (ADR-0301)\n  not_covered_by_seal — files the seal says nothing about (they\
-        \ never fail valid);\n    null when the per-file check did not run"
+        \ never fail valid);\n    null when the per-file check did not run\n  sealed_manifest_digest,\
+        \ sealed_manifest_digest_status — the signed manifest this\n    answer is about, or why there\
+        \ is none, as in `nova verify --json`; both are\n    absent when the check did not run"
       parameters:
       - in: path
         name: run_id

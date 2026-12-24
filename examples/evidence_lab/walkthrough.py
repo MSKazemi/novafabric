@@ -1,7 +1,8 @@
 """EvidenceLab D2: judges for the two-variant walkthrough — pure functions, no process IO.
 
 ``run.py`` runs the real commands (``nova register``, ``nova capture`` twice, ``nova diff``,
-``nova lineage provenance``, ``nova verify``, ``nova replay --mode forensic``) and hands
+``nova lineage provenance``, ``nova verify``, ``nova replay --mode forensic``, and
+``nova export-evidence`` for the redaction check) and hands
 their *parsed output* to the functions here. Each function returns one :class:`Check`:
 a verdict on one axis, with the expected and observed values, the method used and the
 artifact it read. Nothing here decides a verdict from NovaFabric's own summary alone —
@@ -29,6 +30,9 @@ AXES = ("task", "capture", "integrity", "replay")
 PROFILES = ("zero-key", "signed-offline")
 #: The variants every walkthrough runs; ``--require-verified`` needs a verified seal for each.
 RUN_VARIANTS = ("unsafe", "corrected")
+
+#: The extra capture whose inputs hold planted, made-up secrets.
+REDACTION_RUN = "redaction"
 
 #: The synthetic input dataset registered in the walkthrough's fresh, temporary registry.
 ASSET_NAME = "evidencelab-service-incident"
@@ -234,6 +238,47 @@ def judge_diff(diff: Any, *, run_a: str, run_b: str, call_a: str | None, call_b:
                      want, got, method, artifact, "PASS")  # fmt: skip
     return Check("capture", None, "nova_diff_names_the_change", "PASS", "diff-matches-variants",
                  want, got, method, artifact, "PASS")  # fmt: skip
+
+
+# ── redaction ────────────────────────────────────────────────────────────────
+
+
+def judge_redaction(stored_in: dict[str, list[str]], redacted: dict[str, bool], *,
+                    inputs: tuple[str, ...], reached: bool, files_searched: int,
+                    artifact: str | None) -> Check:  # fmt: skip
+    """No stored or exported file may hold a secret that was planted in the run's inputs.
+
+    Finding nothing is a PASS only when the secrets were really there to find: the planted
+    request and reply went through the run (``reached``), files were searched, and each input
+    the capsule records shows a redaction marker where its secret was (``redacted``).
+    """
+    want: dict[str, Any] = {
+        "planted_inputs": list(inputs), "inputs_reached_the_run": True, "stored_in": {},
+        "redaction_marker_present": dict.fromkeys(redacted, True),
+    }  # fmt: skip
+    got = {
+        "planted_inputs": list(inputs), "inputs_reached_the_run": reached, "stored_in": stored_in,
+        "redaction_marker_present": redacted, "files_searched": files_searched,
+    }  # fmt: skip
+    if stored_in:
+        verdict: Verdict = "FAIL"
+        reason = "planted-secret-stored"
+    elif not reached or not files_searched or not redacted:
+        verdict, reason = "FAIL", "nothing-was-proven"
+    elif not all(redacted.values()):
+        verdict, reason = "FAIL", "redaction-marker-missing"
+    else:
+        verdict, reason = "PASS", "planted-secrets-redacted"
+    return Check(
+        "capture", REDACTION_RUN, "planted_secrets_are_not_stored", verdict, reason, want, got,
+        "a search of every written file (ZIP members and base64 included) for fake keys planted "
+        "in the run's inputs",
+        artifact, "PASS",
+        notes=["shows that keys of one known shape are redacted; it is not a search for every "
+               "kind of secret",
+               "the asset file given to nova register is not a planted input: the registry "
+               "stores its text as written"],
+    )  # fmt: skip
 
 
 # ── lineage ──────────────────────────────────────────────────────────────────
@@ -498,6 +543,7 @@ def required_checks(profile: str) -> frozenset[CheckKey]:
     )
     keys: set[CheckKey] = {(a, v, n) for v in RUN_VARIANTS for a, n in per_variant}
     keys.add(("capture", None, "nova_diff_names_the_change"))
+    keys.add(("capture", REDACTION_RUN, "planted_secrets_are_not_stored"))
     if profile == "signed-offline":
         keys |= {("integrity", f"negative:{c}", "broken_copy_is_refused") for c in NEGATIVE_CASES}
         keys.add(("integrity", "control:pristine-copy", "untouched_copy_verifies"))

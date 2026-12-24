@@ -24,6 +24,8 @@ read back from NovaFabric:
 - ``FIDELITY_FORCE_LIVE_MODEL`` / ``FIDELITY_EXTRA_LIVE_MODEL``: controls. The first makes
   the first model call bypass the SDK (a recorded call goes unconsumed); the second, in the
   ``model`` step only, adds one call after all recorded calls and discards its answer;
+- ``FIDELITY_FORCE_LIVE_TOOL`` (control, ``google_adk`` step): build the ADK runner without
+  the tool plugin, so ADK runs the tool body itself;
 - ``AGENT_OUT``: the workload's final output (digested by the outcome oracle).
 
 The fake transport answers ``capture-answer:<prompt>`` when ``FIDELITY_PHASE`` is
@@ -684,6 +686,118 @@ def _openai_agents(out: dict) -> None:
         out["openai_agents"]["direct"] = _force_live_responses(base_url)
 
 
+def _google_adk(out: dict) -> None:
+    """One ADK run: a function tool call, then the final text.
+
+    ADK's model is a ``BaseLlm`` that sends each request through the ``openai`` SDK to a
+    transport of this file, which logs the tool result the model received.
+    """
+    import asyncio
+    from collections.abc import AsyncGenerator
+
+    from google.adk.agents import LlmAgent
+    from google.adk.models.base_llm import BaseLlm
+    from google.adk.models.llm_request import LlmRequest
+    from google.adk.models.llm_response import LlmResponse
+    from google.adk.runners import Runner
+    from google.adk.sessions import InMemorySessionService
+    from google.genai import types
+    from openai import AsyncOpenAI
+
+    from novafabric.adapters.google_adk import make_tool_plugin
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        received = [m["content"] for m in json.loads(request.content)["messages"]
+                    if m["role"] == "tool"]
+        _append("FIDELITY_MODEL_HITS", f"{PHASE} adk tool={received[-1] if received else 'none'}")
+        message: dict = {"role": "assistant", "content": _answer("q2" if received else "q1")}
+        if not received:
+            arguments = json.dumps({"x": 21 if PHASE == "capture" else 99})
+            function = {"name": "double", "arguments": arguments}
+            message["tool_calls"] = [{"id": "call_fid_1", "type": "function", "function": function}]
+        finish = "stop" if received else "tool_calls"
+        return httpx.Response(200, json={
+            "id": "chatcmpl-fidelity", "object": "chat.completion", "created": 0,
+            "model": "gpt-fidelity",
+            "choices": [{"index": 0, "finish_reason": finish, "message": message}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        })
+
+    def double(x: int) -> dict:
+        """Double a number."""
+        _append("FIDELITY_SENTINEL", f"{PHASE} double {x}")
+        return {"v": x * 2}
+
+    def to_openai(part: types.Part, role: str | None) -> dict:
+        if part.function_call:
+            function = {"name": part.function_call.name,
+                        "arguments": json.dumps(part.function_call.args)}
+            call = {"id": part.function_call.id, "type": "function", "function": function}
+            return {"role": "assistant", "content": None, "tool_calls": [call]}
+        if part.function_response:
+            return {"role": "tool", "tool_call_id": part.function_response.id,
+                    "content": json.dumps(part.function_response.response)}
+        return {"role": "assistant" if role == "model" else "user", "content": part.text}
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(transport))
+    client = AsyncOpenAI(api_key="sk-test-not-a-key", base_url="http://model.invalid/v1",
+                         max_retries=0, http_client=http_client)
+    tools = [{"type": "function", "function": {
+        "name": "double", "description": "Double a number.",
+        "parameters": {"type": "object", "properties": {"x": {"type": "integer"}}},
+    }}]
+
+    class OpenAIBacked(BaseLlm):
+        async def generate_content_async(
+            self, llm_request: LlmRequest, stream: bool = False
+        ) -> AsyncGenerator[LlmResponse, None]:
+            reply = await client.chat.completions.create(
+                model="gpt-fidelity", tools=tools,
+                messages=[to_openai(p, c.role) for c in llm_request.contents
+                          for p in c.parts or []],
+            )
+            message = reply.choices[0].message
+            parts = [types.Part(text=message.content)]
+            for c in message.tool_calls or []:
+                call = types.FunctionCall(
+                    id=c.id, name=c.function.name, args=json.loads(c.function.arguments)
+                )
+                parts.append(types.Part(function_call=call))
+            yield LlmResponse(content=types.Content(role="model", parts=parts))
+
+    async def run() -> list[dict]:
+        # Control: without the plugin, ADK runs the tool itself.
+        served = os.environ.get("FIDELITY_FORCE_LIVE_TOOL") != "1"
+        plugins = [make_tool_plugin({"double": "read-only"})] if served else []
+        sessions = InMemorySessionService()
+        agent = LlmAgent(name="fidelity", model=OpenAIBacked(model="gpt-fidelity"), tools=[double])
+        runner = Runner(app_name="fidelity", agent=agent, session_service=sessions, plugins=plugins)
+        session = await sessions.create_session(app_name="fidelity", user_id="u")
+        parts: list[dict] = []
+        async for event in runner.run_async(
+            user_id="u", session_id=session.id,
+            new_message=types.Content(role="user", parts=[types.Part(text="q1")]),
+        ):
+            for p in (event.content.parts if event.content else None) or []:
+                if p.function_call:
+                    f = p.function_call
+                    parts.append({"function_call": {"name": f.name, "args": f.args, "id": f.id}})
+                elif p.function_response:
+                    r = p.function_response
+                    parts.append({"function_response": {
+                        "name": r.name, "id": r.id, "response": r.response}})
+                else:
+                    parts.append({"text": p.text})
+        return parts
+
+    out["google_adk"] = asyncio.run(run())
+    if _live_requested(0):
+        # Control: one request to the transport itself; no replay seam sits there.
+        direct = httpx.Request("POST", "http://direct/", json={"messages": []})
+        body = json.loads(transport(direct).read())
+        out["direct"] = body["choices"][0]["message"]["content"]
+
+
 def _force_live_responses(base_url: str) -> str:
     """One request to the server on a socket replay does not serve."""
     import http.client
@@ -961,6 +1075,8 @@ def main() -> int:
             _ollama_sdk(out)
         elif step == "openai_agents":
             _openai_agents(out)
+        elif step == "google_adk":
+            _google_adk(out)
         elif step == "bedrock_converse":
             _bedrock_converse(out)
         elif step == "bedrock_converse_stream":
@@ -991,7 +1107,7 @@ def main() -> int:
             _ollama(out)
         elif step == "ollama_embed":  # runs a model; not a surface replay serves
             _ollama(out, "/api/embed")
-        elif step not in ("exit1", "openai_agents_tool"):  # a claim only; nothing to run
+        elif step not in ("exit1", "openai_agents_tool", "google_adk_tool"):  # a claim only; nothing to run
             raise SystemExit(f"unknown step {step!r}")
     if os.environ.get("FIDELITY_MUTATE_OUTPUT") == "1":
         out["mutated"] = True  # control: the outcome oracle must notice

@@ -33,13 +33,16 @@ holds the port (only ``port:`` checks may fail), ``down`` in the old directory
 and ``pull`` + ``up`` in the new one. The token, the old capsule and the
 PostgreSQL row must survive, and the new release must capture and verify.
 Finally it rolls back (``down`` in the new directory, ``up`` in the old one).
-If the old release does not start on the schema the new one left (a ``WARN``:
-the README says this can happen), it runs the README's restore verbatim: a
-dump of the current database, a fresh PostgreSQL volume, the two roles the
-migrations create, and a single-transaction ``pg_restore`` of the backup.
-Either way the token, the capsule and the row must be there again, the old
-release must capture and verify, and its logs may hold no startup error it did
-not already log before the upgrade.
+It then runs the README's restore verbatim: a dump of the current database, a
+fresh PostgreSQL volume, the two roles the migrations create, and a
+single-transaction ``pg_restore`` of the backup. When the old release does not
+start on the schema the new one left (a ``WARN``: the README says this can
+happen), the restore is what brings it back; when it does start, it is checked
+as it is first and the restore runs after that, so every run proves the
+restore. A table written after the backup must be gone afterwards: a database
+that was never replaced still has it. The token, the capsule and the row must
+be there again, the old release must capture and verify, and its logs may hold
+no startup error it did not already log before the upgrade.
 
 It refuses to start when a Compose project called ``novafabric`` or one of its
 volumes already exists, because the bundle fixes that project name and the
@@ -86,6 +89,7 @@ TOKEN_PATH = "/data/nova/.serve-token"
 CAPSULE_DIR = "/data/capsules"
 _RUN_ID_RE = re.compile(r"run_id=([0-9A-Z]{26})")
 _MARKER_TABLE = "nova_bundle_smoke_marker"
+_LATER_TABLE = _MARKER_TABLE + "_later"
 #: Files the README has the operator add to a bundle directory (not part of the bundle).
 _OPERATOR_FILES = frozenset({".env", "pre-upgrade.dump", "post-upgrade.dump"})
 #: The bundle README's backup and restore commands, verbatim (a test keeps them equal).
@@ -565,8 +569,14 @@ class Smoke:
 
     def rollback(self, old_dir: Path, old_version: str, token: str, run_id: str,
                  marker: str) -> None:
-        """The README's roll-back: ``down`` in the new directory, ``up`` in the old one."""
+        """The README's roll-back: ``down`` in the new directory, ``up`` in the old one.
+
+        The restore runs in both cases. Only an old release that refuses the newer schema
+        needs it, but skipping it otherwise would leave the README's commands unproven.
+        """
         new_dir, new_version = self.dir, self.version
+        # written after the backup, so only a real restore makes it disappear
+        self.psql("db-write-later", f"CREATE TABLE {_LATER_TABLE} (v text)")
         self.must("rollback-down", "down", timeout=180)
         self.ok("rollback-down", f"{new_version} stopped, volumes kept")
         self.top, self.version, self.legacy = old_dir, old_version, True
@@ -574,12 +584,13 @@ class Smoke:
                            timeout=self.wait_timeout + 60)
         if res.returncode == 0:
             self.ok("rollback-up", "services healthy on the schema the newer release left")
+            self.after_restart("rollback", token, run_id, marker)
         else:
             self.warn("rollback-up", f"{old_version} did not start on the schema "
                       f"{new_version} left ({self.last_log_line('nova')}); restoring the "
                       "pre-upgrade backup, as the README says")
-            self.restore()
-        self.after_restart("rollback", token, run_id, marker)
+        self.restore()
+        self.after_restart("restored", token, run_id, marker)
         old_run = self.evidence("rollback-capture")
         self.verify("rollback-verify", old_run, token)
         self.ok("rollback-done", f"{new_version} -> {old_version} (from {new_dir.name}/ back "
@@ -621,6 +632,12 @@ class Smoke:
         self.ok("restore-db", "pre-upgrade backup restored into a fresh PostgreSQL volume, "
                 "with its roles and grants")
         self.start("restore-up")
+        # The old release's own start cannot make this table, so its absence means the
+        # database is the backup's, not the one the newer release left.
+        if self.psql("restore-state", f"SELECT to_regclass('{_LATER_TABLE}') IS NULL") != "t":
+            self.fatal("restore-state", "a table written after the backup is still there: the "
+                       "database was not replaced by the backup")
+        self.ok("restore-state", "what was written after the backup is gone")
 
     def teardown(self) -> None:
         if self.top is None or self.keep:

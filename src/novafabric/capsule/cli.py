@@ -89,8 +89,9 @@ def _manifest_object_or_exit(text: str, capsule_dir: Path) -> dict[str, Any]:
 def new_run_id_cmd() -> None:
     """Print a fresh run ID (ULID) for use as NOVAFABRIC_GLOBAL_RUN_ID.
 
-    Set this env var before launching distributed workers so all child
-    capsules are linked under one parent run.
+    `nova capture` puts that ID on its --emit-spool events, not in the capsule.
+    Only a program that calls the prototype distributed writer records it in
+    its capsules.
 
     Scope: generates a local ID (no network, no storage).
 
@@ -99,9 +100,9 @@ def new_run_id_cmd() -> None:
       # Get a run ID
       nova new-run-id
 
-      # Use in a script to link a distributed run
+      # Give the spool events of several captures one ID
       export NOVAFABRIC_GLOBAL_RUN_ID=$(nova new-run-id)
-      mpirun -n 4 python train.py
+      nova capture --emit-spool python agent.py
     """
     typer.echo(new_ulid())
 
@@ -377,7 +378,7 @@ def lineage_cmd(
     # Scan spool for lineage edges involving this run_id
     edges: list[dict[str, Any]] = []
     if spool_dir.is_dir():
-        for entry in spool_dir.iterdir():
+        for entry in sorted(spool_dir.iterdir()):
             if not entry.is_dir():
                 continue
             lineage_path = entry / "lineage.jsonl"

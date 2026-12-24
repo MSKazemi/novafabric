@@ -16,6 +16,7 @@ paths remain the default and continue to verify.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import secrets
 from datetime import datetime, timezone
@@ -215,8 +216,53 @@ def init_ratchet(
     return state
 
 
-def rotate(node_id: str, state_dir: Path | None = None) -> RatchetState:
-    """Advance to the next epoch; best-effort erase the previous chain key."""
+def _record_rotation(
+    directory: Path, old: RatchetState, new: EpochRecord, *, actor: str, audit_log: Path | None
+) -> None:
+    """Append the ``seal.ratchet.rotate`` entry; it never holds key material."""
+    from novafabric.audit import (  # noqa: PLC0415 - signing alone never needs it
+        AuditEventType,
+        AuditLog,
+        resolve_audit_log_path,
+    )
+
+    try:
+        AuditLog(audit_log or resolve_audit_log_path()).append(
+            event_type=AuditEventType.SEAL_RATCHET_ROTATE,
+            actor=actor,
+            resource_id=new.node_id,
+            details={
+                "ratchet_dir": str(directory),
+                "replaced_epoch": old.epoch,
+                "epoch": new.epoch,
+                "public_key_sha256": hashlib.sha256(new.public_key_pem.encode()).hexdigest(),
+            },
+        )
+    except Exception as exc:
+        # No path: this message reaches `nova serve` callers.
+        raise RatchetError(
+            f"node {new.node_id!r} was not rotated: the audit log did not take the entry "
+            f"({type(exc).__name__})"
+        ) from exc
+
+
+def rotate(
+    node_id: str,
+    state_dir: Path | None = None,
+    *,
+    actor: str = "python-api",
+    audit_log: Path | None = None,
+) -> RatchetState:
+    """Advance to the next epoch; best-effort erase the previous chain key.
+
+    One ``seal.ratchet.rotate`` entry goes to the audit log first (*audit_log*, or the
+    configured one), so no key is erased without a record. When the rotation then fails,
+    the entry stands and the next try derives the same key for the same epoch.
+
+    Raises:
+        RatchetError: there is no usable state, or the audit log cannot take the entry.
+            Nothing was changed.
+    """
     directory = state_dir if state_dir is not None else ratchet_dir()
     state = load_state(node_id, directory)
     next_key = _next_chain_key(bytes.fromhex(state.chain_key_hex))
@@ -226,16 +272,15 @@ def rotate(node_id: str, state_dir: Path | None = None) -> RatchetState:
         chain_key_hex=next_key.hex(),
         rotated_at=_now(),
     )
-    _write_state(directory, new_state, erase_previous=True)
-    _append_registry(
-        directory,
-        EpochRecord(
-            node_id=node_id,
-            epoch=new_state.epoch,
-            public_key_pem=_public_pem(_signing_key_for(next_key)),
-            rotated_at=new_state.rotated_at,
-        ),
+    record = EpochRecord(
+        node_id=node_id,
+        epoch=new_state.epoch,
+        public_key_pem=_public_pem(_signing_key_for(next_key)),
+        rotated_at=new_state.rotated_at,
     )
+    _record_rotation(directory, state, record, actor=actor, audit_log=audit_log)
+    _write_state(directory, new_state, erase_previous=True)
+    _append_registry(directory, record)
     return new_state
 
 

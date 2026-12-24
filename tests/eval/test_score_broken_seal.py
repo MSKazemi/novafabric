@@ -271,7 +271,7 @@ def test_the_html_view_reports_a_broken_seal(tmp_path: Path) -> None:
 
 
 def test_experiment_run_prints_its_result_and_loses_only_the_store_entry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(
         _seal_guard,
@@ -293,6 +293,8 @@ def test_experiment_run_prints_its_result_and_loses_only_the_store_entry(
     assert "score not stored" in printed
     assert "seal verification failed (reason: signature_invalid)" in printed
     assert printed.index("=1.000") < printed.index("score not stored")
+    # Said once. A log record would reach stderr too, before the result: nova sets no handler.
+    assert "score not stored" not in caplog.text
     assert _stored() == []
     [record] = (tmp_path / "exps").glob("*.json")
     [run] = json.loads(record.read_text())["runs"]

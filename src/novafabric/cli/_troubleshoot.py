@@ -128,15 +128,38 @@ def check_server(port: int = SERVE_PORT) -> Finding:
 
 def check_seal_config() -> Finding:
     from novafabric._paths import nova_home
+    from novafabric.trust.novaseal.config import (
+        SealConfigError,
+        describe_unknown_keys,
+        read_seal_config,
+    )
 
     topic = "sealing"
     named = os.environ.get("NOVAFABRIC_SEAL_CONFIG")
     path = Path(named) if named else nova_home() / "novaseal.yaml"
-    if path.is_file():
+    try:
+        raw = read_seal_config(path)
+    except SealConfigError:
+        # The error names the file, and this report prints no path.
+        return Finding(
+            topic,
+            State.FAILED,
+            "New capsules are not sealed: the NovaSeal config file cannot be read, is not valid "
+            "YAML or is not a mapping.",
+            "Fix the file. To see which one and why: nova doctor --check-server",
+        )
+    if raw is not None and (unknown := describe_unknown_keys(raw)):
+        return Finding(
+            topic,
+            State.FAILED,
+            f"New capsules are not sealed: unknown key in the NovaSeal config file: {unknown}.",
+            "Correct the key.",
+        )
+    if raw is not None:
         return Finding(
             topic,
             State.OK,
-            "A NovaSeal config file is there. Its keys were not checked.",
+            "A NovaSeal config file is there. The values in it were not checked.",
         )
     if named:
         return Finding(

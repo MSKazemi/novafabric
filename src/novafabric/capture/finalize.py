@@ -48,8 +48,11 @@ from novafabric._capsule_incomplete import (
     CAPTURE_INCOMPLETE_KEY,
     CAPTURE_INCOMPLETE_NOTE,
     holds_unredacted_streams,
+    incomplete_capsule_kind,
+    unfinished_call,
 )
-from novafabric._paths import unwritable_home_hint
+from novafabric._paths import nova_home, unwritable_home_hint
+from novafabric.capture import _run_lock
 from novafabric.capture.event_recorder import suppressed_capture
 from novafabric.capture.secrets import (
     ResidualSecretError,
@@ -204,6 +207,29 @@ def _refuse_log_inside(capsule_dir: Path, merkle_db: Path | str) -> None:
         )
 
 
+def _sealing_may_be_configured() -> bool:
+    """False only when there is certainly no NovaSeal config, found without importing NovaSeal.
+
+    Importing the package, with its cryptography, took longer than the rest of finalize,
+    and most runs are not sealed. ``load_signing_profile`` stays the one that decides:
+    it is asked unless both places it reads are empty, and always where its module is
+    loaded already and asking costs nothing. A config that cannot be looked at (a home
+    without permission, a network mount that is away) may be there: then it is asked too,
+    and its error is reported.
+    """
+    if "novafabric.trust.novaseal.config" in sys.modules or os.environ.get(
+        "NOVAFABRIC_SEAL_CONFIG"
+    ):
+        return True
+    try:
+        os.lstat(nova_home() / "novaseal.yaml")
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, RuntimeError):  # RuntimeError: no home directory can be found
+        return True
+    return True
+
+
 def seal_capsule(capsule_dir: Path, manifest: dict[str, Any]) -> str | None:
     """Apply NovaSeal signing to *capsule_dir* if NovaSeal is configured.
 
@@ -211,6 +237,8 @@ def seal_capsule(capsule_dir: Path, manifest: dict[str, Any]) -> str | None:
     raising. NovaSeal is skipped entirely if no config is found. Returns ``None``
     when the capsule was sealed or sealing is not configured.
     """
+    if not _sealing_may_be_configured():
+        return None
     try:
         from novafabric.trust.novaseal.config import SealConfigError, load_signing_profile
         profile = load_signing_profile()
@@ -581,10 +609,24 @@ def _let_go_of_run_lock(capsule_dir: Path, writer: Any) -> None:
 
     A successful one has already dropped the lock (``publish``). An unscanned
     capsule keeps the lock file, unlocked, so recovery sees a run that is over.
+    So does an empty one whose lock names its call: with the store full, that file
+    is all that says which call it was.
     """
     release = getattr(writer, "release_lock", None)
-    if release is not None:
-        release(keep_file=holds_unredacted_streams(capsule_dir))
+    if release is None:
+        return
+    unredacted = holds_unredacted_streams(capsule_dir)
+    # Only without a capsule.yaml: one that exists names the call itself, and deleting
+    # such a capsule would leave the lock behind.
+    named = (
+        not unredacted
+        and getattr(writer, "lock_fd", None) is not None
+        and incomplete_capsule_kind(capsule_dir) == "no-manifest"
+        and unfinished_call(capsule_dir) is not None
+    )
+    release(keep_file=unredacted or named)
+    if named:  # nothing is left to withhold
+        _run_lock.unmark_masked(capsule_dir.parent, capsule_dir.name)
 
 
 def _finalize_written_capsule(

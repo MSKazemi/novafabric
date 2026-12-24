@@ -660,6 +660,13 @@ def capture_cmd(
                 f"({result.otel_genai_span_count} spans, {content_note})",
                 soft_wrap=True,
             )
+            if skipped := result.otel_genai_skipped_lines:
+                console.print(
+                    f"[yellow]![/yellow] {escape(skipped)} record "
+                    f"line{'' if skipped == 1 else 's'} could not be read "
+                    f"and ha{'s' if skipped == 1 else 've'} no span",
+                    soft_wrap=True,
+                )
 
     if result.exit_code == 0 and os.environ.get("NOVAFABRIC_SUGGEST", "1") != "0":
         _print_suggestion_hint(result.capsule_dir, registry_db_path)
@@ -670,8 +677,8 @@ def capture_cmd(
     if require_replayable and not fully_replayable:
         console.print(
             "[red]✗[/red] --require-replayable: the capsule is not fully replayable "
-            f"(exit {REQUIRE_REPLAYABLE_EXIT}); the workload ran and the capsule was "
-            "written",
+            f"(exit {escape(REQUIRE_REPLAYABLE_EXIT)}); the workload ran and the capsule "
+            "was written",
             soft_wrap=True,
         )
         raise typer.Exit(code=REQUIRE_REPLAYABLE_EXIT)

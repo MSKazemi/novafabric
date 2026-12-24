@@ -78,6 +78,34 @@ def _trace_id(body: bytes) -> bytes:
     return bytes(spans[0].trace_id)
 
 
+def test_a_trace_sent_again_in_another_request_is_told_by_its_mlflow_id(
+    client: TestClient, base: Path
+) -> None:
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+        ExportTraceServiceRequest,
+    )
+
+    body = (FIXTURES / "genai-semconv.pb").read_bytes()
+    _, first = _post(client, body)
+    _, again = _post(client, body)
+    assert (again["capsule_id"], again["received_again"]) == (first["capsule_id"], 1)
+
+    # The same spans in another order are another request, so they make a second capsule.
+    regrouped = ExportTraceServiceRequest.FromString(body)
+    spans = regrouped.resource_spans[0].scope_spans[0].spans
+    turned = list(reversed(spans))
+    del spans[:]
+    spans.extend(turned)
+    _, second = _post(client, regrouped.SerializeToString())
+    assert second["capsule_id"] != first["capsule_id"]
+
+    wanted = {"trace_id": "tr-" + _trace_id(body).hex()}
+    for made in (first, second):
+        for name in ("model-calls.jsonl", "tool-calls.jsonl"):
+            (line,) = (base / made["capsule_id"] / name).read_text("utf-8").splitlines()
+            assert json.loads(line)["extensions"]["io.novafabric.mlflow"] == wanted
+
+
 def test_the_default_export_writes_no_capsule_and_says_why(client: TestClient, base: Path) -> None:
     status, answer = _post(client, (FIXTURES / "mlflow-default.pb").read_bytes())
 

@@ -50,6 +50,10 @@ Comparison is exact: no model alias is resolved.
 - Every value is a claim by its source and none is authenticated. A gateway can report any
   model or provider. `match` means the reports agree with the configuration, not that the
   call was served that way.
+- A capsule's model-call record is not proof that a gateway answered. When a call got no
+  answer (`status: error`), its `gen_ai.response.model` repeats the requested model, because the
+  record schema requires the field. Do not copy it into `observations`: a gateway that was
+  down leaves a receipt with none, and the comparison reads `unobserved`.
 - There is no field for a prompt, response, header, URL or log tag, and unknown fields are
   refused. Identifiers that look like a secret, URL or e-mail address are refused by the
   library (the JSON Schema alone does not check for secrets or addresses). A personal name

@@ -11,7 +11,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-import yaml
 
 pytest.importorskip("openai")
 pytest.importorskip("httpx")
@@ -50,15 +49,12 @@ def _expected_shape() -> list[dict]:
 
 
 def _replay_with_fidelity(
-    corpus: Corpus, name: str, alter: Callable[[Path], None] | None = None
+    corpus: Corpus, name: str, alter: Callable[[Path], None]
 ) -> tuple[Score, dict]:
     """One S17 replay of its own, with the ``fidelity`` block of its result."""
     captured = corpus.captured("S17")
-    replays = captured.base / "replays"
-    before = set(replays.iterdir())
     score = corpus.harness.replay(captured, mutate_capsule=alter, name=name)
-    (made,) = set(replays.iterdir()) - before
-    return score, yaml.safe_load((made / "replay_result.yaml").read_text())["fidelity"]
+    return score, captured.result(name)["fidelity"]
 
 
 def _stream_bytes(fidelity: dict) -> tuple:
@@ -68,10 +64,10 @@ def _stream_bytes(fidelity: dict) -> tuple:
 
 def test_s17_replay_serves_the_recorded_bytes(corpus: Corpus) -> None:
     """Registered in ``PREREGISTRATION-stream-bytes.md``."""
-    base = corpus.captured("S17").base
-    score, fidelity = _replay_with_fidelity(corpus, "bytes-S17")
+    captured, score = corpus.captured("S17"), corpus.score("S17")
+    base, fidelity = captured.base, captured.result()["fidelity"]
     assert _shape_log(base, "capture") == _expected_shape()
-    assert _shape_log(base, "replay-bytes-S17") == _expected_shape()
+    assert _shape_log(base, "replay") == _expected_shape()
     # Its tool call is never answered: PREREGISTRATION-undeclared-tools.md.
     assert fidelity["verdict"] == "not_compared", fidelity
     assert "'get_weather' may have run live" in fidelity["reason"]

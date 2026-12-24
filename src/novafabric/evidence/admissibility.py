@@ -14,14 +14,15 @@ plausible value. Custody events come from the hash-chained audit log
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from novafabric.audit._log import AuditLog
+from novafabric.audit._log import AuditLog, storable
+from novafabric.audit._models import AuditEntry
 from novafabric.evidence.merkle import capsule_merkle_root, capsule_root
 
 AdmissibilityStatus = Literal["self-authenticating", "requires-foundation", "incomplete"]
@@ -107,6 +108,10 @@ class ChainOfCustody(_Model):
     acquisition: Acquisition
     custody_events: list[CustodyEvent]
     integrity_continuous: bool
+    #: Entries filed under the capsule's folder name that name no run. Another run can
+    #: have had that folder name, so they are listed here and not among the events.
+    #: Left out of the block when there are none.
+    unattributed_events: list[CustodyEvent] | None = None
 
 
 class SignatureMaterial(_Model):
@@ -143,24 +148,21 @@ def build_chain_of_custody(
     *,
     audit_log_path: Path,
     run_id: str | None = None,
+    folder: str | None = None,
     custodian: Custodian | None = None,
     acquisition_method: str = "novafabric capture",
 ) -> ChainOfCustody:
-    """Assemble the chain of custody from the capsule + the hash-chained audit log."""
-    run = run_id or capsule_dir.name
+    """Assemble the chain of custody from the capsule + the hash-chained audit log.
+
+    *run_id* defaults to that of ``capsule.yaml``, *folder* to the directory name. The
+    events are the entries filed under the run id and those that name it in their details.
+    An entry filed under the folder name that names no run is listed as unattributed.
+    """
     log = AuditLog(audit_log_path)
-    entries = log.query(run)
-    events = [
-        CustodyEvent(
-            event=str(getattr(e.event_type, "value", e.event_type)),
-            actor=e.actor,
-            at=e.timestamp.isoformat(),
-            audit_entry_id=e.entry_id,
-            prev_hash=e.prev_hash,
-            entry_hash=e.entry_hash,
-        )
-        for e in entries
-    ]
+    bound, unattributed = _custody_entries(
+        log, run_id or _recorded_run_id(capsule_dir), folder or capsule_dir.name
+    )
+    events = [_custody_event(e) for e in bound]
     # the audit log is tamper-evident; an empty verify() means the chain holds
     integrity_continuous = bool(events) and log.verify() == []
 
@@ -178,7 +180,51 @@ def build_chain_of_custody(
         acquisition=acquisition,
         custody_events=events,
         integrity_continuous=integrity_continuous,
+        unattributed_events=[_custody_event(e) for e in unattributed] or None,
     )
+
+
+def _recorded_run_id(capsule_dir: Path) -> str | None:
+    from novafabric._bounded_yaml import YamlLimitError  # noqa: PLC0415
+    from novafabric.kg.capsule_ingest import recorded_run_id  # noqa: PLC0415
+
+    try:
+        # Spelled as the audit log stores it.
+        run_id = recorded_run_id(capsule_dir)
+        return None if run_id is None else str(storable(run_id))
+    except YamlLimitError:
+        return None
+
+
+def _custody_event(entry: AuditEntry) -> CustodyEvent:
+    return CustodyEvent(
+        event=str(getattr(entry.event_type, "value", entry.event_type)),
+        actor=entry.actor,
+        at=entry.timestamp.isoformat(),
+        audit_entry_id=entry.entry_id,
+        prev_hash=entry.prev_hash,
+        entry_hash=entry.entry_hash,
+    )
+
+
+def _custody_entries(
+    log: AuditLog, run_id: str | None, folder: str
+) -> tuple[list[AuditEntry], list[AuditEntry]]:
+    """The entries of *run_id*, and those under *folder* that no run can be read from."""
+    run_id, folder = storable(run_id), storable(folder)  # as the log spells them
+    bound: list[AuditEntry] = []
+    unattributed: list[AuditEntry] = []
+    for entry in log.query():
+        named = entry.details.get("run_id")
+        if run_id is not None and named == run_id:
+            bound.append(entry)
+        elif named is not None:
+            continue  # another run's, whatever it is filed under
+        elif run_id is not None and entry.resource_id == run_id:
+            bound.append(entry)
+        elif entry.resource_id == folder:
+            unattributed.append(entry)
+    return bound, unattributed
 
 
 def build_self_authentication(
@@ -236,6 +282,7 @@ def admissibility_block(
     *,
     audit_log_path: Path,
     run_id: str | None = None,
+    folder: str | None = None,
     custodian: Custodian | None = None,
     signer: Any = None,
     timestamp_ok: bool = False,
@@ -249,6 +296,7 @@ def admissibility_block(
         capsule_dir,
         audit_log_path=audit_log_path,
         run_id=run_id,
+        folder=folder,
         custodian=custodian,
     )
 
@@ -282,8 +330,11 @@ def admissibility_block(
         process_description=_DEFAULT_PROCESS if sealed else _UNSEALED_PROCESS,
     )
     status = compute_admissibility_status(coc, sa, timestamp_ok=timestamp_ok)
+    custody = coc.model_dump()
+    if coc.unattributed_events is None:
+        del custody["unattributed_events"]  # a block without any keeps its earlier shape
     return {
-        "chain_of_custody": coc.model_dump(),
+        "chain_of_custody": custody,
         "self_authentication": sa.model_dump(),
         "admissibility_status": status,
     }
@@ -296,6 +347,8 @@ class Reverification:
     status: AdmissibilityStatus
     points: dict[str, bool]
     reasons: list[str]
+    #: What a reader must know although no point failed for it.
+    notes: list[str] = field(default_factory=list)
 
 
 def reverify_admissibility(
@@ -320,12 +373,16 @@ def reverify_admissibility(
        its capture-time NovaSeal seal verifies (the root alone is taken at binding);
     4. **timestamp** — the checker's own *timestamp_ok* assertion;
     5. **custody** — the local hash-chained audit log at *audit_log_path* holds
-       exactly the block's custody events for this run, and its chain verifies.
+       exactly the block's custody events for this run, and its chain verifies. What
+       cannot be attributed to a run must be listed in the block too. A block of an
+       earlier release, which bound every entry under the folder name, passes with
+       exactly those, and a note: such an entry can be about another run.
 
     Anything the checker was not given fails its point, so a block alone can
     never be self-authenticating.
     """
     reasons: list[str] = []
+    notes: list[str] = []
     try:
         coc = ChainOfCustody.model_validate(block.get("chain_of_custody"))
         sa = SelfAuthentication.model_validate(block.get("self_authentication"))
@@ -386,12 +443,7 @@ def reverify_admissibility(
         if audit_log_path is None or not audit_log_path.is_file():
             reasons.append("custody: no audit log to check the custody events against")
         else:
-            rebuilt = build_chain_of_custody(
-                capsule_dir, audit_log_path=audit_log_path, run_id=capsule_dir.name
-            )
-            custody_ok = rebuilt.integrity_continuous and [
-                e.entry_hash for e in rebuilt.custody_events
-            ] == [e.entry_hash for e in coc.custody_events]
+            custody_ok = _custody_holds(coc, capsule_dir, audit_log_path, reasons, notes)
             if not custody_ok:
                 reasons.append(
                     "custody: the audit log does not hold exactly these events, "
@@ -410,7 +462,48 @@ def reverify_admissibility(
     status: AdmissibilityStatus = (
         "self-authenticating" if all(points.values()) else "requires-foundation"
     )
-    return Reverification(status, points, reasons)
+    return Reverification(status, points, reasons, notes)
+
+
+def _custody_holds(
+    coc: ChainOfCustody,
+    capsule_dir: Path,
+    audit_log_path: Path,
+    reasons: list[str],
+    notes: list[str],
+) -> bool:
+    """Whether the audit log holds exactly the block's events, and its chain verifies."""
+    log = AuditLog(audit_log_path)
+    if not coc.custody_events or log.verify():
+        return False
+    claimed = [e.entry_hash for e in coc.custody_events]
+    listed = [e.entry_hash for e in coc.unattributed_events or []]
+    run_id = _recorded_run_id(capsule_dir)
+    bound, unattributed = _custody_entries(log, run_id, capsule_dir.name)
+    same_events = claimed == [e.entry_hash for e in bound]
+    if same_events:
+        if listed == [e.entry_hash for e in unattributed]:
+            if listed:
+                notes.append(
+                    f"custody: {len(listed)} audit entry(ies) under the folder name name no "
+                    "run; the block lists them as unattributed"
+                )
+            return True
+    by_folder = log.query(storable(capsule_dir.name))
+    if coc.unattributed_events is None and claimed == [e.entry_hash for e in by_folder]:
+        if any(e.details.get("run_id") not in (None, run_id) for e in by_folder):
+            reasons.append("custody: an event of the block names another run")
+            return False
+        notes.append(
+            "custody: bound by folder name, as releases up to 0.122.0 did; an event can be "
+            "about another run whose folder had that name"
+        )
+        return True
+    if same_events:
+        reasons.append(
+            "custody: the block does not list exactly the audit entries that name no run"
+        )
+    return False
 
 
 __all__ = [

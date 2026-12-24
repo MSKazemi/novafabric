@@ -18,7 +18,7 @@ from novafabric._safe_path import fsync_dir
 
 #: The subdirectories of ``<base>/promote/<capsule_id>/`` that hold bundle files
 #: (:class:`~novafabric.promote.bundle_store.PromoteBundleStore`).
-BUNDLE_KINDS = ("proposal", "approval", "bypass")
+BUNDLE_KINDS = ("proposal", "approval", "approval-replaced", "bypass")
 
 Status = Literal["copy", "conflict", "link", "error"]
 
@@ -106,7 +106,7 @@ def uncopied_capsules(target: Path, source: Path) -> list[str]:
     )
 
 
-def _copy_new(data: bytes, mode: int, target: Path) -> None:
+def copy_new(data: bytes, mode: int, target: Path) -> None:
     """Create *target* holding *data*; raise :class:`FileExistsError` if it is there.
 
     Written to a staging file the store never lists, then linked into place: a link,
@@ -159,7 +159,7 @@ def migrate(target: Path, sources: Sequence[Path], *, apply: bool) -> list[Item]
                         items.append(Item("conflict", source, destination))
                     continue
                 if apply:
-                    _copy_new(data, stat.S_IMODE(source.stat().st_mode), destination)
+                    copy_new(data, stat.S_IMODE(source.stat().st_mode), destination)
             except OSError as exc:
                 items.append(Item("error", source, destination, type(exc).__name__))
                 continue

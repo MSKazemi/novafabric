@@ -12,8 +12,7 @@ from importlib.metadata import version as _pkg_version
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from novafabric import _fast_yaml
 from novafabric._capsule_fs import (
     pin_capsule_root,
     read_capsule_file,
@@ -37,6 +36,7 @@ from novafabric.capture.deployment_env import (
 )
 from novafabric.capture.env import (
     capture_environment,
+    dump_env_lock,
     host_info,
     runner_context,
     slurm_context_from_runner,
@@ -67,6 +67,7 @@ from novafabric.capture.tamper import (
     tamper_message,
 )
 from novafabric.capture.variant import resolve_variant_attribution
+from novafabric.capture.workload_hooks import collect_active_hooks, wire_capture_metadata
 from novafabric.cost.usage_types import usage_totals_from_model_calls
 from novafabric.mcp.exchanges import count_tool_call_lines
 from novafabric.runners import LocalRunner, RunnerJobSpec, RunnerSpec
@@ -132,8 +133,16 @@ def _host_block(runner: RunnerSpec, metadata: dict[str, Any]) -> dict[str, Any]:
     return host
 
 
-def _capture_gaps(runner: RunnerSpec, metadata: dict[str, Any]) -> dict[str, str]:
-    """``metadata`` entries for what this run is known not to have captured.
+def _capture_surface(
+    runner: RunnerSpec,
+    metadata: dict[str, Any],
+    hooks: tuple[str, ...] | None,
+    *,
+    started: bool,
+    calls_recorded: bool,
+) -> dict[str, str]:
+    """``metadata`` entries for which hooks were active (*hooks*, as the workload's
+    processes reported them) and what this run is known not to have captured.
 
     Without them a runner that cannot capture leaves a capsule whose zero call
     counts read as "no calls" (ADR-0272). Only fixed strings cross into the
@@ -144,6 +153,8 @@ def _capture_gaps(runner: RunnerSpec, metadata: dict[str, Any]) -> dict[str, str
     if isinstance(reason, str):
         gaps["wire_capture"] = "unavailable"
         gaps["wire_capture_reason"] = reason
+    elif started:  # a workload that never ran made no call: nothing to explain
+        gaps.update(wire_capture_metadata(hooks, calls_recorded=calls_recorded))
     if metadata.get("capsule_sync") == "failed":
         gaps["in_pod_capsule_sync"] = "failed"
     if metadata.get("output_capture") == "incomplete":
@@ -182,6 +193,8 @@ class CaptureResult:
     #: Spans written to ``otel-genai-spans.json`` (``emit_otel_genai``); ``None``
     #: when emission was not requested or failed.
     otel_genai_span_count: int | None = None
+    #: Lines of the record streams that could not be read and so have no span there.
+    otel_genai_skipped_lines: int = 0
 
 
 class AssetStatusCheckError(Exception):
@@ -731,6 +744,7 @@ class CaptureOrchestrator:
             capsule_dir, run_id, exit_code, masked=self._masking_pipeline is not None
         )
         _event_recorder.record_tampered(tamper.health_entries())
+        active_hooks = collect_active_hooks(capsule_dir)
 
         if stdout_bytes:
             writer.write_bytes("outputs/stdout.txt", stdout_bytes)
@@ -757,7 +771,7 @@ class CaptureOrchestrator:
         # workload longer than ~50 ms this is effectively free.
         env_lock = env_future.result()
         env_executor.shutdown(wait=False)
-        writer.write_text("env.lock", yaml.dump(env_lock, allow_unicode=True))
+        writer.write_text("env.lock", dump_env_lock(env_lock))
 
         scanner = SecretScannerV0(capsule_dir=capsule_dir, run_id=run_id, all_streams=True)
         proof = record_tamper_in_proof(scanner.scan_and_redact(), tamper)
@@ -788,7 +802,7 @@ class CaptureOrchestrator:
         # redaction-proof.json is written once, after the manifest and the
         # late-written files (lineage.jsonl) are scanned too — see below.
 
-        writer.write_text("replay.yaml", yaml.dump(minimal_replay_policy(), allow_unicode=True))
+        writer.write_text("replay.yaml", _fast_yaml.dump(minimal_replay_policy()))
 
         working_dir = abbreviate_home(str(cwd), str(Path.home()))
 
@@ -848,9 +862,13 @@ class CaptureOrchestrator:
             "mutating_tool_count": 0,
             "exit_code": exit_code,
         }
-        gaps = _capture_gaps(self._runner, runner_result.runner_metadata)
-        if gaps:
-            manifest["metadata"] = gaps
+        surface = _capture_surface(
+            self._runner, runner_result.runner_metadata, active_hooks,
+            started=runner_result.runner_status != "failed_setup",
+            calls_recorded=bool(model_call_count or tool_call_count),
+        )
+        if surface:
+            manifest["metadata"] = surface
         # ADR-0126: additive optional deployment-context tag. Absent when no
         # explicit source supplied it — the manifest is byte-compatible with
         # pre-ADR-0126 capsules in that case.
@@ -951,9 +969,11 @@ class CaptureOrchestrator:
         # call streams, all final by now. Written before finalization, so the
         # residual pass scans them and evidence_digests binds them to the seal.
         otel_span_count: int | None = None
+        otel_skipped: dict[str, int] = {}
         if self._emit_otel_genai:
             otel_span_count = _emit_otel_genai_spans(
-                capsule_dir, capture_content=self._otel_capture_content
+                capsule_dir, capture_content=self._otel_capture_content,
+                skipped=otel_skipped,
             )
 
         # --- PII Detection Gate (cap-001 — OQ-01 unresolved, legal-hold mode) ---
@@ -1009,6 +1029,7 @@ class CaptureOrchestrator:
             from novafabric.capture.workload_health import merge_workload_drops
 
             merge_workload_drops(capsule_dir, _event_recorder)
+            collect_active_hooks(capsule_dir)  # a late report is evidence of nothing here
             _health_seen.append(_event_recorder.drop_counts)
             _event_recorder.finalize_health()
 
@@ -1046,11 +1067,17 @@ class CaptureOrchestrator:
                 is_configured,
             )
             if is_configured():
-                from novafabric.lineage._openlineage import build_complete_event
+                from novafabric.lineage._openlineage import (
+                    build_complete_event,
+                    skipped_lines_note,
+                )
+                _ol_skipped: dict[str, int] = {}
                 emit_if_configured([build_complete_event(
                     run_id, manifest["command"], capsule_dir, exit_code, finished_at,
-                    created_at,
+                    created_at, skipped=_ol_skipped,
                 )])
+                if _ol_note := skipped_lines_note(_ol_skipped):
+                    print(f"[novafabric] ⚠ {_ol_note}", file=sys.stderr)
         except Exception as _ol_exc:
             import sys as _sys
             print(f"[novafabric] ⚠ OpenLineage COMPLETE failed: {_ol_exc}", file=_sys.stderr)
@@ -1120,6 +1147,7 @@ class CaptureOrchestrator:
             unsealed_reason=finalized.unsealed_reason,
             replayability=finalized.replayability,
             otel_genai_span_count=otel_span_count,
+            otel_genai_skipped_lines=sum(otel_skipped.values()),
         )
 
 
@@ -1202,8 +1230,11 @@ def _mark_content_provenance(capsule_dir: Path) -> None:
 OTEL_GENAI_SPANS_REF = "otel-genai-spans.json"
 
 
-def _emit_otel_genai_spans(capsule_dir: Path, *, capture_content: bool) -> int | None:
+def _emit_otel_genai_spans(
+    capsule_dir: Path, *, capture_content: bool, skipped: dict[str, int] | None = None
+) -> int | None:
     """Write ``otel-genai-spans.json`` into *capsule_dir*; return the span count.
+    *skipped* gets the record lines left out, as :func:`emit_spans` counts them.
 
     Called before the capsule is finalized, so the file is covered by the residual
     secret pass and by ``evidence_digests`` (and therefore by the seal). Non-blocking:
@@ -1215,7 +1246,9 @@ def _emit_otel_genai_spans(capsule_dir: Path, *, capture_content: bool) -> int |
 
         from novafabric.otel.genai_emitter import emit_spans
 
-        spans = emit_spans(capsule_dir, capture_content=capture_content)
+        spans = emit_spans(
+            capsule_dir, capture_content=capture_content, skipped=skipped
+        )
         # Never through a link planted at the name (the capsule is untrusted).
         replace_capsule_file(
             capsule_dir,

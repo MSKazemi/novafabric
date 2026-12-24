@@ -141,7 +141,7 @@ def build_index() -> dict[str, list[str]]:
     """test file (repo-relative) -> the src modules it can reach."""
     graph = build_src_graph()
     index: dict[str, list[str]] = {}
-    for path in TESTS.rglob("*.py"):
+    for path in sorted(TESTS.rglob("*.py")):
         if not (path.name.startswith("test_") or path.name == "conftest.py"):
             continue
         rel = str(path.resolve().relative_to(REPO))

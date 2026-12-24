@@ -188,3 +188,45 @@ def test_server_start_refuses_a_damaged_registry(
     pytest.importorskip("uvicorn")
     monkeypatch.setenv("NOVAFABRIC_DB_PATH", _file(tmp_path, "r.db", b"\xff\xfe\x00garbage"))
     _refused(["server", "start"], 2, "not a SQLite database")
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["kg", "alias", "list", "x", "--alias-db"],
+        ["kg", "alias", "register", "x", "y", "--type", "model", "--alias-db"],
+        ["kg", "entity-queue", "list", "--queue-db"],
+        ["kg", "entity-queue", "approve", "x", "--canonical", "y", "--queue-db"],
+        ["kg", "entity-queue", "reject", "x", "--queue-db"],
+        ["kg", "entity-queue", "stats", "--queue-db"],
+        ["seal", "verify", "x", "--db"],
+        ["seal", "log", "verify", "--db"],
+    ],
+    ids=" ".join,
+)
+def test_a_file_that_is_not_a_database_is_refused_and_kept(
+    args: list[str], tmp_path: Path
+) -> None:
+    data = b"\xff\xfe\x00garbage\n"
+    db = _file(tmp_path, "bad.db", data)
+    _refused([*args, db], 2, "not a")
+    assert Path(db).read_bytes() == data
+
+
+@pytest.mark.parametrize("data", [b"", b'{"a": [', b"\xff\xfe\x00garbage\n"])
+def test_mcp_conformance_does_not_pass_a_damaged_vector(data: bytes, tmp_path: Path) -> None:
+    (tmp_path / "vectors").mkdir()
+    _file(tmp_path / "vectors", "v.json", data)
+    _refused(["mcp", "conformance", str(tmp_path / "vectors")], 1, "v.json")
+    _refused(["mcp", "conformance", str(tmp_path / "nope")], 2)
+
+
+def test_a_name_that_is_not_there_is_refused(tmp_path: Path) -> None:
+    _refused(["jobs", "cancel", "nope"], 1, "no jobs database")
+    _refused(["annotate", "queue", "populate", "nope"], 1, "no annotation queue")
+    _refused(["run", "show", str(tmp_path / "nope")], 1, "Not a directory")
+    _refused(["model", "chain", "show", "--capsule", str(tmp_path / "nope")], 2, "No capsule")
+    _refused(["inspect", "nope"], 1, "not found")
+    _refused(["dashboard", "apply", str(tmp_path / "nope")], 1, "nothing was written")
+    _refused(["annotate", "next", "--queue", "nope"], 1, "no annotation queue")
+    _refused(["memory", "trace", str(tmp_path / "nope"), "--key", "k"], 2, "not a capsule")

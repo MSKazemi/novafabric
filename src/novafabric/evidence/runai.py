@@ -518,7 +518,7 @@ def _capsule_problem(binding: BoundCapsule, capsule_dir: Path) -> tuple[Status, 
     try:
         found = _bind_capsule(capsule_dir)
     except CapsuleSealInvalidError as exc:
-        if exc.reason == "unredacted":
+        if exc.reason in ("unredacted", "seal_config_unusable"):
             return "UNKNOWN", "capsule_unreadable"
         return "INVALID", "capsule_seal_invalid"
     except RunAISourceError:

@@ -6,6 +6,7 @@ import base64
 import errno
 import json
 import socket
+import ssl
 import threading
 import time
 from collections.abc import Iterator
@@ -412,6 +413,22 @@ def test_without_a_time_limit_nothing_is_sent_and_it_is_reported(
             raise OSError(errno.EMFILE, "Too many open files")
 
         monkeypatch.setattr(socket.socket, "dup", no_handle)
+    result = export_capsule(capsule, receiver.url)
+
+    assert (result.status, result.http_status) == ("unreachable", None)
+    assert receiver.requests == []
+
+
+def test_without_a_handle_for_the_certificates_it_is_reported_not_raised(
+    tmp_path: Path, receiver: Receiver, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The HTTP library reads its CA file before it connects."""
+    capsule = _capsule(tmp_path)
+
+    def no_handle(*_: Any, **__: Any) -> None:
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(ssl.SSLContext, "load_verify_locations", no_handle)
     result = export_capsule(capsule, receiver.url)
 
     assert (result.status, result.http_status) == ("unreachable", None)

@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from novafabric._time_bounds import lower_bound, stored_time, upper_bound
+from novafabric.registry._index_stamp import StampedRead, current_stamp, stamped_size
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +47,13 @@ CREATE INDEX IF NOT EXISTS idx_runs_cache_created_day
     ON runs_cache(substr(created_at, 1, 10));
 """
 
+#: SQLite page cache of a connection that reads many runs, in KiB. Those queries walk
+#: a date index and fetch one row per entry. When the rows were not stored in date order
+#: (an import, a reindex) neighbouring entries lie on different pages, and with SQLite's
+#: 2 MB default a table larger than that is read from disk about once per row. An upper
+#: bound, not a reservation: a small index uses only the pages it has.
+PAGE_CACHE_KIB = 16 * 1024
+
 # Success semantics used by the report builders since v0.30: a run counts as a
 # success when the process exited 0 or the capsule recorded status "ok".
 # An adapter run can exit 0 and still not have finished ('partial').
@@ -57,6 +66,11 @@ _SUCCESS_SQL = (
 def ensure_runs_cache(conn: sqlite3.Connection) -> None:
     """Create runs_cache table + indexes if they do not exist. Idempotent."""
     conn.executescript(_DDL)
+
+
+def widen_page_cache(conn: sqlite3.Connection) -> None:
+    """Let *conn* hold :data:`PAGE_CACHE_KIB` of pages. It changes no answer."""
+    conn.execute(f"PRAGMA cache_size = -{PAGE_CACHE_KIB}")
 
 
 def upsert_run(conn: sqlite3.Connection, summary: dict[str, Any]) -> None:
@@ -126,7 +140,7 @@ def rival_holder(conn: sqlite3.Connection, run_id: str, capsule_dir: Path) -> Pa
 class RunsIndexResult:
     """What one :func:`index_runs` scan did."""
 
-    #: Rows inserted or refreshed.
+    #: Rows inserted, refreshed, or (on a full pass) found to be right already.
     inserted: int
     #: Capsules skipped because another capsule already holds their run_id.
     conflicts: int
@@ -176,17 +190,76 @@ def _held_under_name(capsule_path: object, name: str) -> bool:
     return Path(capsule_path).name == name
 
 
+_COLUMNS = (
+    "run_id, status, created_at, finished_at, duration_ms, exit_code, model_call_count, "
+    "tool_call_count, mutating_tool_count, command_json, novafabric_version, capsule_path"
+)
+
+
+def _row_is(conn: sqlite3.Connection, values: tuple[Any, ...]) -> bool:
+    """Whether the stored row of the run ``values[0]`` already holds *values*."""
+    row = conn.execute(
+        f"SELECT {_COLUMNS} FROM runs_cache WHERE run_id = ?", values[:1]
+    ).fetchone()
+    return row is not None and tuple(row) == values
+
+
+def _has_stamp_column(conn: sqlite3.Connection) -> bool:
+    return any(r[1] == "manifest_stamp" for r in conn.execute("PRAGMA table_info(runs_cache)"))
+
+
+def _add_stamp_column(conn: sqlite3.Connection) -> bool:
+    """Add ``manifest_stamp`` to the table if it lacks it; whether it is there now.
+
+    Not part of ``_DDL``: only a full pass needs the column, and requests that read the
+    index must not have to write. Whoever cannot add it (a read-only or busy registry)
+    works without it, which costs reading every manifest. Every write that does not name
+    the column, an earlier release's too, leaves it NULL: no stamp.
+    """
+    if not _has_stamp_column(conn):
+        try:
+            conn.execute("ALTER TABLE runs_cache ADD COLUMN manifest_stamp TEXT")
+        except sqlite3.OperationalError as exc:
+            # Another process may have added it since the look above.
+            logger.debug("runs index: manifest_stamp not added: %s", exc)
+    return _has_stamp_column(conn)
+
+
+def _keep_stamps(
+    conn: sqlite3.Connection, stamps: list[tuple[str, tuple[Any, ...]]]
+) -> None:
+    """Store the stamps of rows a pass read and found right, a few thousand at a time.
+
+    Each only where the row still holds exactly the values read with that stamp: another
+    process may have replaced it since. Losing them costs a read at the next start.
+    """
+    same = " AND ".join(f"{column} IS ?" for column in _COLUMNS.split(", "))
+    try:
+        for i in range(0, len(stamps), 5000):
+            conn.executemany(
+                f"UPDATE runs_cache SET manifest_stamp = ? WHERE {same}",
+                [(stamp, *values) for stamp, values in stamps[i : i + 5000]],
+            )
+            conn.commit()
+    except sqlite3.OperationalError as exc:
+        conn.rollback()
+        logger.debug("runs index: manifest stamps not stored: %s", exc)
+
+
 def build_runs_index(
     capsule_dir: Path,
     conn: sqlite3.Connection,
     *,
     incremental: bool = True,
+    trust_stamps: bool = False,
 ) -> int:
     """Populate runs_cache from the capsule filesystem; return rows inserted.
 
     See :func:`index_runs`, which also reports run_id conflicts.
     """
-    return index_runs(capsule_dir, conn, incremental=incremental).inserted
+    return index_runs(
+        capsule_dir, conn, incremental=incremental, trust_stamps=trust_stamps
+    ).inserted
 
 
 def index_runs(
@@ -194,6 +267,7 @@ def index_runs(
     conn: sqlite3.Connection,
     *,
     incremental: bool = True,
+    trust_stamps: bool = False,
 ) -> RunsIndexResult:
     """Populate runs_cache from the capsule filesystem.
 
@@ -212,11 +286,21 @@ def index_runs(
     One exception to "first seen": a capsule whose directory is named after
     the run_id takes the row from a holder whose directory is not, so the
     result does not depend on directory sort order or the index's history.
+
+    With ``trust_stamps`` a full pass keeps the row of a capsule whose ``capsule.yaml``
+    is, by its stamp, the file the row was made from (:mod:`._index_stamp`), and reads
+    all others. Only the start of ``nova serve`` asks for that. A rebuild does not.
     """
     import yaml  # noqa: PLC0415
 
+    from novafabric.query.content_index import (  # noqa: PLC0415
+        delete_run,
+        maybe_index_capsule,
+    )
     from novafabric.serve.capsule_loader import (  # noqa: PLC0415
+        UNREADABLE_STATUS,
         discover_capsule_dirs,
+        index_max_manifest_bytes,
         load_manifest_for_index,
     )
 
@@ -227,6 +311,23 @@ def index_runs(
         for r in conn.execute("SELECT run_id, capsule_path FROM runs_cache").fetchall()
     }
     existing: set[str] = set(owners) if incremental else set()
+
+    # A poll neither adds the column nor needs it: it reads no indexed capsule again.
+    stamping = _has_stamp_column(conn) if incremental else _add_stamp_column(conn)
+    stamps: dict[str, str] = {}
+    if stamping and not incremental:
+        stamps = dict(
+            conn.execute(
+                "SELECT run_id, manifest_stamp FROM runs_cache WHERE manifest_stamp IS NOT NULL"
+            ).fetchall()
+        )
+    # (capsule path, stamp) -> run_id of the row made from that file.
+    kept: dict[tuple[object, str], str] = {}
+    if trust_stamps:
+        kept = {(owners.get(run_id), stamp): run_id for run_id, stamp in stamps.items()}
+    root = os.path.realpath(capsule_dir)
+    max_bytes = index_max_manifest_bytes()
+    to_stamp: list[tuple[str, tuple[Any, ...]]] = []
 
     inserted = 0
     conflicts = 0
@@ -240,11 +341,24 @@ def index_runs(
         # no stat, so a steady-state poll stays O(new).
         if incremental and d.name in existing and _held_under_name(owners[d.name], d.name):
             continue
+        manifest_file = os.path.join(d, "capsule.yaml")
+        if kept:
+            # A listed capsule directory is never a link, so this is d.resolve().
+            path = os.path.join(root, d.name)
+            now = current_stamp(manifest_file)
+            unread = kept.get((path, now)) if now else None
+            # The row may have gone to another capsule earlier in this pass, and a file
+            # over the limit is listed as unreadable: both are for the full read.
+            if unread and owners[unread] == path and stamped_size(now or "") <= max_bytes:
+                inserted += 1
+                maybe_index_capsule(conn, d, unread)
+                continue
         # One unreadable capsule must not stop the index. Every caller (the
         # serve watcher's poll, the maintenance reindex, server startup) used
         # to get the exception, and the poll met the same capsule first on
         # every pass, so no capsule after it was ever listed. Skipped, and
         # named in the log; the capsule is still on disk for `nova verify`.
+        read = StampedRead(manifest_file)
         try:
             m = load_manifest_for_index(d)
         except FileNotFoundError:
@@ -268,7 +382,8 @@ def index_runs(
         # True when this capsule replaces a row another (or a vanished) capsule held.
         moved = False
         if run_id in owners:
-            holder = _row_owner(owners[run_id])
+            # `here` is resolved and was just read, so a row that names it needs no lookup.
+            holder = here if owners[run_id] == str(here) else _row_owner(owners[run_id])
             moved = holder != here
             if holder is not None and holder != here:
                 conflicts += 1
@@ -286,29 +401,34 @@ def index_runs(
                 continue  # this capsule's row is already there
         cmd = m.get("command", [])
         try:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO runs_cache (
-                    run_id, status, created_at, finished_at, duration_ms,
-                    exit_code, model_call_count, tool_call_count, mutating_tool_count,
-                    command_json, novafabric_version, capsule_path
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                (
-                    run_id,
-                    m.get("status"),
-                    stored_time(m.get("created_at")),
-                    stored_time(m.get("finished_at")),
-                    m.get("duration_ms"),
-                    m.get("exit_code"),
-                    m.get("model_call_count", 0),
-                    m.get("tool_call_count", 0),
-                    m.get("mutating_tool_count", 0),
-                    json.dumps(cmd) if cmd else None,
-                    m.get("novafabric_version"),
-                    str(here),
-                ),
+            values = (
+                run_id,
+                m.get("status"),
+                stored_time(m.get("created_at")),
+                stored_time(m.get("finished_at")),
+                m.get("duration_ms"),
+                m.get("exit_code"),
+                m.get("model_call_count", 0),
+                m.get("tool_call_count", 0),
+                m.get("mutating_tool_count", 0),
+                json.dumps(cmd) if cmd else None,
+                m.get("novafabric_version"),
+                str(here),
             )
+            # Written only when it differs: the first write takes the registry's write
+            # lock and the scan commits at its end, so a full pass over a store that did
+            # not change would keep every other writer out for as long as it reads.
+            stamp = read.stamp() if stamping and m.get("status") != UNREADABLE_STATUS else None
+            if run_id not in owners or not _row_is(conn, values):
+                conn.execute(
+                    f"INSERT OR REPLACE INTO runs_cache ({_COLUMNS})"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    values,
+                )
+                stamps.pop(run_id, None)
+            if stamp and stamps.get(run_id) != stamp:
+                # After the scan, for the same reason.
+                to_stamp.append((stamp, values))
         except (
             sqlite3.ProgrammingError,
             sqlite3.InterfaceError,
@@ -326,11 +446,6 @@ def index_runs(
         inserted += 1
         # ADR-0204 (experimental): content-index the redacted capsule text.
         # Fail-open — never blocks runs_cache population.
-        from novafabric.query.content_index import (  # noqa: PLC0415
-            delete_run,
-            maybe_index_capsule,
-        )
-
         if moved:
             # The run's content rows were extracted from the previous holder, and
             # maybe_index_capsule skips a run whose index state is current, so
@@ -346,6 +461,8 @@ def index_runs(
                 )
         maybe_index_capsule(conn, d, run_id)
     conn.commit()
+    if to_stamp:
+        _keep_stamps(conn, to_stamp)
     return RunsIndexResult(inserted=inserted, conflicts=conflicts)
 
 
@@ -386,10 +503,38 @@ def query_runs(
     after: tuple[str | None, str] | None = None,
     agent: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Return (page, total_count) from the index.
+    """Return (page, total_count) from the index. The page is :func:`query_runs_page`'s.
 
     ``total_count`` counts every row the filters match, on every page: ``after``
-    and ``offset`` choose the page and never change it.
+    and ``offset`` choose the page and never change it. Counting reads every match,
+    so a caller with no use for the total asks for the page alone.
+    """
+    page = query_runs_page(
+        conn, limit=limit, offset=offset, since=since, until=until, status=status, q=q,
+        after=after, agent=agent,
+    )
+    if after is None and len(page) < limit and (page or offset == 0):
+        # The matches ended on this page. A search for text few runs hold compares
+        # every command once here, and would once more in a count.
+        return page, offset + len(page)
+    where, params = _run_filters(conn, since, until, status, q, agent)
+    total = conn.execute(f"SELECT COUNT(*) FROM runs_cache WHERE {where}", params).fetchone()[0]
+    return page, total
+
+
+def query_runs_page(
+    conn: sqlite3.Connection,
+    *,
+    limit: int = 100,
+    offset: int = 0,
+    since: str | None = None,
+    until: str | None = None,
+    status: str | None = None,
+    q: str | None = None,
+    after: tuple[str | None, str] | None = None,
+    agent: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return one page of runs from the index: newest first, undated runs last.
 
     ``q`` matches the run_id or the command, ``agent`` the command only: a literal
     substring, ignoring case.
@@ -405,6 +550,48 @@ def query_runs(
     ``created_at`` element is None seeks within that tail by ``run_id``
     alone (ADR-0206 D1 / spec "NULL ordering").
     """
+    where, params = _run_filters(conn, since, until, status, q, agent)
+
+    def fetch(seek: str, seek_params: list[Any], limit: int, offset: int = 0) -> list[Any]:
+        return conn.execute(
+            f"SELECT {_COLUMNS} FROM runs_cache WHERE {where}{seek}"
+            " ORDER BY created_at DESC, run_id DESC LIMIT ? OFFSET ?",
+            [*params, *seek_params, limit, offset],
+        ).fetchall()
+
+    if after is None:
+        rows = fetch("", [], limit, offset)
+    else:
+        # The dated runs older than the cursor, then the undated ones, as two
+        # statements: "older OR undated" in one makes SQLite walk the index from the
+        # newest run, or read and sort every older run, for each page.
+        created_at, run_id = after
+        rows = []
+        tail, tail_params = " AND created_at IS NULL", list[Any]()
+        if created_at is None:
+            tail, tail_params = f"{tail} AND run_id < ?", [run_id]
+        else:
+            rows = fetch(" AND (created_at, run_id) < (?, ?)", [created_at, run_id], limit)
+        if len(rows) < limit:
+            rows += fetch(tail, tail_params, limit - len(rows))
+    out = []
+    for row in rows:
+        d = dict(row)
+        cmd = d.pop("command_json", None)
+        d["command"] = json.loads(cmd) if cmd else []
+        out.append(d)
+    return out
+
+
+def _run_filters(
+    conn: sqlite3.Connection,
+    since: str | None,
+    until: str | None,
+    status: str | None,
+    q: str | None,
+    agent: str | None,
+) -> tuple[str, list[Any]]:
+    """The ``WHERE`` text of the list filters and its parameters."""
     where_parts = ["1=1"]
     params: list[Any] = []
     if since:
@@ -426,39 +613,7 @@ def query_runs(
         # Run-history report filter. SQL-side so keyset pages stay full-sized.
         where_parts.append("nf_text_matches(NULL, command_json, ?)")
         params.append(agent.lower())
-
-    total = conn.execute(
-        f"SELECT COUNT(*) FROM runs_cache WHERE {' AND '.join(where_parts)}", params
-    ).fetchone()[0]
-
-    # The cursor position is applied after the count: it selects the page only.
-    seek_parts: list[str] = []
-    seek_params: list[Any] = []
-    if after is not None:
-        if after[0] is None:
-            # Cursor already in the NULL created_at tail: page by run_id.
-            seek_parts.append("(created_at IS NULL AND run_id < ?)")
-            seek_params.append(after[1])
-        else:
-            # DESC keyset: strictly older than the cursor position — plus the
-            # NULL tail, which sorts after every non-NULL created_at.
-            seek_parts.append(
-                "((created_at, run_id) < (?, ?) OR created_at IS NULL)"
-            )
-            seek_params.extend([after[0], after[1]])
-    where = " AND ".join([*where_parts, *seek_parts])
-    rows = conn.execute(
-        f"SELECT * FROM runs_cache WHERE {where} ORDER BY created_at DESC, run_id DESC"
-        f" LIMIT ? OFFSET ?",
-        [*params, *seek_params, limit, 0 if after is not None else offset],
-    ).fetchall()
-    out = []
-    for row in rows:
-        d = dict(row)
-        cmd = d.pop("command_json", None)
-        d["command"] = json.loads(cmd) if cmd else []
-        out.append(d)
-    return out, total
+    return " AND ".join(where_parts), params
 
 
 def _window_where(
@@ -685,7 +840,7 @@ def get_run_summary(
     directory is missing on disk but the run's metadata is still indexed.
     """
     row = conn.execute(
-        "SELECT * FROM runs_cache WHERE run_id = ?", (run_id,)
+        f"SELECT {_COLUMNS} FROM runs_cache WHERE run_id = ?", (run_id,)
     ).fetchone()
     if row is None:
         return None
@@ -698,6 +853,11 @@ def get_run_summary(
 def count_cached_runs(conn: sqlite3.Connection) -> int:
     """Return total rows in runs_cache. Zero means the cache is unpopulated."""
     return int(conn.execute("SELECT COUNT(*) FROM runs_cache").fetchone()[0])
+
+
+def has_cached_runs(conn: sqlite3.Connection) -> bool:
+    """Whether the cache is populated, without counting it."""
+    return conn.execute("SELECT 1 FROM runs_cache LIMIT 1").fetchone() is not None
 
 
 def prune_orphaned_runs(conn: sqlite3.Connection) -> int:

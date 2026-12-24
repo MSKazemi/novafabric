@@ -169,3 +169,25 @@ def test_a_registry_that_may_not_be_written_is_one_line(home: Path) -> None:
 
     assert code == 2, output
     assert output.startswith("error: ") and str(home) in output
+
+
+@pytest.mark.parametrize("command", ["list", "inspect x", "lineage metrics", "label list x"])
+def test_a_damaged_registry_is_one_line(command: str, home: Path) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "registry.db").write_bytes(b"this is not a database" * 100)
+
+    code, output = _run(command)
+
+    assert code == 2, output
+    assert output.startswith("error: ") and str(home) in output
+    assert "file is not a database" in output
+
+
+def test_a_damaged_alias_table_is_one_line(home: Path, tmp_path: Path) -> None:
+    damaged = tmp_path / "alias.db"
+    damaged.write_bytes(b"this is not a database" * 100)
+
+    code, output = _run(f"kg alias list x --alias-db {damaged}")
+
+    assert code == 2, output
+    assert "is not a SQLite database" in output

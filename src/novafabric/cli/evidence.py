@@ -7,6 +7,7 @@ signed variants use the same local Ed25519 key as ``nova export-evidence``.
 from __future__ import annotations
 
 import json
+import shlex
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
@@ -20,17 +21,24 @@ import typer
 from rich.console import Console
 
 from novafabric._capsule_fs import CapsuleEntryError
+from novafabric._oneline import printable
 from novafabric._paths import default_capsule_dir, default_replays_dir
 from novafabric.audit import resolve_audit_log_path
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._capsule_check import require_readable_capsule
-from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+from novafabric.cli._capsule_ref import (
+    CapsuleRefError,
+    UnfinishedCapsuleRefError,
+    resolve_capsule_ref,
+)
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import check_chosen_output
 from novafabric.cli.evidence_runai import runai_app
 from novafabric.compliance.export._seal_guard import (
+    ReportSeal,
     StrictCoverageError,
+    broken_seal,
     refuse_uncovered,
 )
 from novafabric.evidence.admissibility import (
@@ -101,10 +109,33 @@ _OutOpt = Annotated[
 ]
 
 
+def _run_id(capsule_dir: Path) -> str:
+    """The ``run_id`` of ``capsule.yaml``; the folder name, with a note, when it names none."""
+    from novafabric._bounded_yaml import YamlLimitError  # noqa: PLC0415
+    from novafabric.kg.capsule_ingest import recorded_run_id  # noqa: PLC0415
+
+    try:
+        run_id = recorded_run_id(capsule_dir)
+    except YamlLimitError:  # refused as a manifest: it names no run here
+        run_id = None
+    if run_id is None:
+        name = capsule_dir.resolve().name
+        typer.echo(
+            f"Note: the capsule.yaml of {printable(name)} names no run_id; "
+            "its folder name is used as the run id.",
+            err=True,
+        )
+        return name
+    return run_id
+
+
 def _resolve_capsule(ref: str) -> Path:
     """Resolve a run_id or a capsule path to a valid capsule directory."""
     try:
         return resolve_capsule_ref(ref, capsule_dir=default_capsule_dir())
+    except UnfinishedCapsuleRefError as exc:
+        console.print(str(exc), style="red", markup=False, soft_wrap=True)
+        raise typer.Exit(code=1) from None
     except CapsuleRefError:
         console.print(f"[red]Not a valid capsule (path or run_id): {safe(ref)}[/red]")
         raise typer.Exit(code=1) from None
@@ -120,6 +151,19 @@ def _require_covered(capsule_dir: Path) -> None:
     except StrictCoverageError as exc:
         console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
+
+
+def _say_broken_seal(capsule_dir: Path) -> ReportSeal:
+    """What an unsigned report says about a seal that does not verify, also on stderr."""
+    seal = broken_seal(capsule_dir)
+    if seal.broken:
+        typer.echo(
+            f"Finding: the seal of {printable(capsule_dir.name)} does not verify (reason: "
+            f"{seal.reason}), so what this report counts may have been changed. Run "
+            f"`nova verify {printable(shlex.quote(str(capsule_dir)))}` for the reasons.",
+            err=True,
+        )
+    return seal
 
 
 def _require_anchorable(
@@ -196,6 +240,10 @@ def evidence_completeness_cmd(
     window, and active hooks — so "no events" is distinguishable from
     "not captured".
 
+    It is an account of what is there, not a check: exit code 0 does not say
+    that the evidence is sound. A seal that does not verify is reported on
+    stderr and as seal_status in the unsigned JSON; with --key nothing is signed.
+
     Scope: single capsule.
 
     \b
@@ -214,10 +262,13 @@ def evidence_completeness_cmd(
     # --coverage reports what is missing, so it runs on a damaged capsule. An empty
     # manifest with --key is refused below, by the signer's own message.
     if not coverage and (key is None or (capsule_dir / "capsule.yaml").stat().st_size):
-        require_readable_capsule(capsule_dir, "nova evidence completeness")
+        require_readable_capsule(
+            capsule_dir, "nova evidence completeness", seal_checked=True
+        )
     if coverage:
-        report = compute_coverage(capsule_dir, run_id=capsule_dir.name)
-        payload = report.model_dump_json(indent=2)
+        report = compute_coverage(capsule_dir, run_id=_run_id(capsule_dir))
+        # Added only when there is something to say, so the plain report keeps its shape.
+        document = report.model_dump(mode="json") | _say_broken_seal(capsule_dir).fields()
         if mlflow_run is not None:
             from novafabric.interop.mlflow_compare import compare_run  # noqa: PLC0415
             from novafabric.interop.mlflow_link import MlflowLinkError  # noqa: PLC0415
@@ -227,19 +278,19 @@ def evidence_completeness_cmd(
             except MlflowLinkError as exc:
                 console.print(f"[red]✗[/red] Not compared with MLflow: {safe(exc)}")
                 raise typer.Exit(code=2) from exc
-            # Only when asked for, so the plain report keeps its shape.
-            document = report.model_dump(mode="json")
             document["mlflow"] = compared.model_dump(mode="json")
-            payload = json.dumps(document, indent=2)
+        payload = json.dumps(document, indent=2, ensure_ascii=False)
         if output:
             _write_output(output, payload + "\n")
             console.print(f"Wrote coverage report to {safe(output)}")
         else:
             typer.echo(payload)
         return
-    assertion = compute_completeness(capsule_dir, run_id=capsule_dir.name)
+    assertion = compute_completeness(capsule_dir, run_id=_run_id(capsule_dir))
     if key is None:
-        payload = assertion.model_dump_json(indent=2)
+        # Beside the assertion, never in it: a signed one has no such fields.
+        document = assertion.model_dump(mode="json") | _say_broken_seal(capsule_dir).fields()
+        payload = json.dumps(document, indent=2, ensure_ascii=False)
         if output:
             _write_output(output, payload + "\n")
             console.print(f"Wrote unsigned assertion to {safe(output)}")
@@ -326,7 +377,7 @@ def evidence_bind_cmd(
         return
     signer = _load_signer(key)
     try:
-        envelope = attest_bindings(capsule_dir, capsule_dir.name, bindings, signer)
+        envelope = attest_bindings(capsule_dir, _run_id(capsule_dir), bindings, signer)
     except (CapsuleEntryError, FileNotFoundError) as exc:
         # capsule.yaml is the signed subject: a linked or vanished one signs nothing.
         console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.")
@@ -701,7 +752,7 @@ def evidence_bind_custody_cmd(
       nova evidence bind-custody path/to/capsule -o custody.json
     """
     capsule_dir = _resolve_capsule(capsule)
-    require_readable_capsule(capsule_dir, "nova evidence bind-custody")
+    require_readable_capsule(capsule_dir, "nova evidence bind-custody", seal_checked=True)
     # Signed or not, the block asserts how the capsule was acquired.
     _require_covered(capsule_dir)
     custodian = None
@@ -715,11 +766,18 @@ def evidence_bind_custody_cmd(
     block = admissibility_block(
         capsule_dir,
         audit_log_path=resolve_audit_log_path(),
-        run_id=capsule_dir.name,
         custodian=custodian,
         signer=signer,
         timestamp_ok=timestamp_ok,
     )
+    unattributed = block["chain_of_custody"].get("unattributed_events")
+    if unattributed:
+        typer.echo(
+            f"Note: {len(unattributed)} audit entry(ies) under the folder name "
+            f"{printable(capsule_dir.name)} name no run; the block lists them under "
+            "unattributed_events, not as custody events.",
+            err=True,
+        )
     payload = json.dumps(block, indent=2)
     if output:
         _write_output(output, payload + "\n")
@@ -804,6 +862,8 @@ def evidence_check_admissibility_cmd(
         console.print(f"  {mark} {safe(point)}")
     for reason in result.reasons:
         console.print(f"    - {escape(reason)}")
+    for note in result.notes:
+        console.print(f"  Note: {escape(note)}", soft_wrap=True)
     console.print(f"admissibility_status: [bold]{safe(result.status)}[/bold]")
     if result.status != "self-authenticating":
         raise typer.Exit(code=3)

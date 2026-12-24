@@ -976,6 +976,16 @@ def test_lineage_emit_openlineage_without_a_run_id_is_an_error(
     assert data["error"] == "capsule.yaml has no run_id"
 
 
+def test_lineage_emit_openlineage_counts_unreadable_lines(
+    client: TestClient, capsule_dir: Path
+) -> None:
+    url = f"/api/lineage/{_FIXTURE_RUN_ID}/emit-openlineage"
+    assert client.get(url, headers=AUTH_HEADERS).json()["skipped_lines"] == 0
+    (capsule_dir / _FIXTURE_RUN_ID / "lineage.jsonl").write_text("{torn\n[1]\n")
+    data = client.get(url, headers=AUTH_HEADERS).json()
+    assert (data["ok"], data["event_count"], data["skipped_lines"]) == (True, 2, 2)
+
+
 # ── /api/assets/register-from-yaml ───────────────────────────────────────────
 
 

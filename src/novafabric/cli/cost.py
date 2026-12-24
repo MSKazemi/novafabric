@@ -11,7 +11,7 @@ from typing import Any, Optional
 import typer
 
 from novafabric._oneline import printable
-from novafabric.cli._capsule_check import require_readable_capsule
+from novafabric.cli._capsule_check import require_readable_capsule, warn_skipped_lines
 
 app = typer.Typer(
     help="Report LLM cost attribution per run.",
@@ -315,6 +315,7 @@ def cost_estimate_cmd(
                         row[name] = sorted({*row.get(name, []), *found})
             totals_key = (basis, currency)
             totals[totals_key] = totals.get(totals_key, 0.0) + cost["amount"]
+        warn_skipped_lines(capsule_dir, ("model-calls.jsonl",), "the estimate")
 
     for row in grouped.values():
         if isinstance(row["amount"], float):

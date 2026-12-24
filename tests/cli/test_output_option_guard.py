@@ -462,6 +462,7 @@ _CAPSULE_WRITERS: dict[str, tuple[str, ...]] = {
         "capture/secrets.py:_scan_large_artifact",
         "capture/secrets.py:_scan_text_bytes",
         "capture/workload_health.py:_write_handoff",
+        "capture/workload_hooks.py:report_active_hooks",
         "energy/_sampler.py:_flush_locked",
         "masking/_pipeline.py:_rewrite",
         "pii/capture_stage.py:_write_manifest",

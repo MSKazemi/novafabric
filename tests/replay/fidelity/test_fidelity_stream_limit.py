@@ -13,12 +13,12 @@ import pytest
 pytest.importorskip("openai")
 
 from novafabric.cli.main import app  # noqa: E402
+from replay.fidelity._cli_runner import runner  # noqa: E402
 from replay.test_stream_fragments_replay import (  # noqa: E402
     _capture,
-    _replay,
+    _result,
     _Server,
     env,
-    runner,
     server,
 )
 
@@ -70,14 +70,15 @@ def test_a_stream_past_the_fragment_limit_is_not_compared(
     server.events = _events(strings)
     capsule = _capture(env, monkeypatch, "chat")
 
-    fidelity, check = _replay(env, capsule)
+    # The flag only reads the finished result (``cli/replay.py``), so one replay shows both.
+    result = runner.invoke(
+        app, ["replay", str(capsule), "-o", str(env["replays"]), "--require-faithful"]
+    )
+    assert result.exit_code == exit_code, result.output
+
+    fidelity, check = _result(env)
     assert server.hits == 1, "the replay reached the server"
     assert fidelity["verdict"] == verdict, fidelity
     assert check["equal"] is (True if verdict == "faithful" else None), check
     if verdict == "not_compared":
         assert f"more than {LIMIT} fragments" in check["note"]
-
-    result = runner.invoke(
-        app, ["replay", str(capsule), "-o", str(env["replays"]), "--require-faithful"]
-    )
-    assert result.exit_code == exit_code, result.output

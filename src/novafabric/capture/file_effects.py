@@ -272,7 +272,9 @@ def _reaches_loader(env: Any, site: str | None) -> bool:
         value = mapping["PYTHONPATH"] if "PYTHONPATH" in mapping else mapping.get(b"PYTHONPATH", "")
         entries = os.fsdecode(value).split(os.pathsep)
         return any(e and os.path.realpath(e) == site for e in entries)
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return False
 
 
@@ -315,7 +317,9 @@ def observed_program(
             )
         real = os.path.basename(os.path.realpath(name))
         return bool(_PYTHON_NAME.fullmatch(real)) and not _skips_site(options)
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return False
 
 
@@ -360,7 +364,9 @@ def _loads_or_logs(env: Any) -> bool:
             _process_environment_names() if env is None
             else [os.fsdecode(key) for key, _ in env.items()]  # as subprocess reads it
         )
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return True
     return any(name.startswith(_LOADER_ENV_PREFIXES) for name in names)
 
@@ -377,7 +383,9 @@ def popen_without_preexec(frame: Any) -> bool:
             and os.path.basename(frame.f_code.co_filename) == "subprocess.py"
             and frame.f_locals.get("preexec_fn", True) is None
         )
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return False
 
 
@@ -424,7 +432,9 @@ def read_only_probe(program: Any, argv: Any, cwd: Any, env: Any) -> bool:
         return os.path.basename(path) == "uname" and all(
             _UNAME_FLAGS.fullmatch(option) for option in words[1:]
         )
-    except Exception:  # noqa: BLE001 -- unknown is not observed
+    except Exception as exc:  # noqa: BLE001 -- unknown is not observed
+        if _raised_by_a_signal_handler(exc):
+            raise
         return False
 
 
@@ -482,6 +492,33 @@ def _called_from_novafabric(frame: Any, stdlib: tuple[str, ...]) -> bool:
             return False  # the workload's own code (a tool body included)
         frame = frame.f_back
     return False
+
+
+def _raised_by_a_signal_handler(exc: BaseException) -> bool:
+    """Did *exc* come out of a signal handler that ran while the observer did?
+
+    Python calls a handler with the frame it interrupted. In the traceback that is the
+    frame before the handler's own, and nothing the observer calls is given that one.
+    """
+    at = exc.__traceback__
+    while at is not None and at.tb_next is not None:
+        for value in at.tb_next.tb_frame.f_locals.values():
+            given = value if isinstance(value, tuple) else (value,)  # ``def handler(*args)``
+            if any(one is at.tb_frame for one in given):
+                return True
+        at = at.tb_next
+    return False
+
+
+def _stat(path: str, *, follow: bool) -> os.stat_result | None:
+    """``None`` when nothing is there. ``os.path.isdir`` and ``lexists`` would also take
+    a signal handler's ``TimeoutError`` for that."""
+    try:
+        return os.stat(path, follow_symlinks=follow)
+    except (OSError, ValueError) as exc:
+        if _raised_by_a_signal_handler(exc):
+            raise
+        return None
 
 
 class FileWriteObserver:
@@ -631,8 +668,10 @@ class FileWriteObserver:
                 self._written(args[1], args[2])
             elif event == "sqlite3.connect":
                 self._connected(args[0])
-        except Exception:  # noqa: BLE001 -- observation must never break the workload
-            pass
+        except Exception as exc:  # noqa: BLE001 -- observation must never break the workload
+            # A time limit of the workload's own: it stops the operation, as without capture.
+            if _raised_by_a_signal_handler(exc):
+                raise
         finally:
             self._busy.on = False
 
@@ -712,7 +751,9 @@ class FileWriteObserver:
         if not os.path.isabs(text) and isinstance(dir_fd, int) and dir_fd >= 0:
             try:
                 text = os.path.join(os.readlink(f"/proc/self/fd/{dir_fd}"), text)
-            except OSError:
+            except OSError as exc:
+                if _raised_by_a_signal_handler(exc):
+                    raise
                 self.capped = True
                 return None
         return _settled(text, follow=False)
@@ -724,14 +765,13 @@ class FileWriteObserver:
         source, target = self._target(args[0], args[2]), self._target(args[1], args[3])
         if source is None or target is None or source == target:
             return
-        if not os.path.lexists(source) or (self._ignored(source) and self._ignored(target)):
+        moved = _stat(source, follow=False)
+        if moved is None or (self._ignored(source) and self._ignored(target)):
             return  # the hook runs before the call: nothing is there to move
-        try:
-            if os.lstat(source).st_dev != os.stat(os.path.dirname(target)).st_dev:
-                return  # the call fails (EXDEV): nothing moves
-        except OSError:
-            return  # no such target directory: nothing moves
-        move = (source, target, os.path.isdir(source) and not os.path.islink(source))
+        folder = _stat(os.path.dirname(target), follow=True)
+        if folder is None or folder.st_dev != moved.st_dev:
+            return  # no such target directory, or the call fails (EXDEV): nothing moves
+        move = (source, target, stat.S_ISDIR(moved.st_mode))
         with self._lock:
             if len(self._renames) >= self._cap or max(len(source), len(target)) > MAX_PATH_CHARS:
                 self.capped = True
@@ -758,7 +798,7 @@ class FileWriteObserver:
         path = self._target(args[0], args[1])
         if path is None or self._ignored(path) or len(path) > MAX_PATH_CHARS:
             return
-        there = os.path.lexists(path)
+        there = _stat(path, follow=False) is not None
         with self._lock:
             kept = self._removed if there else self._remove_attempted
             if len(kept) >= self._cap:
@@ -779,11 +819,12 @@ class FileWriteObserver:
             with self._lock:
                 self._removed.add(unnamed)
             return
-        if os.path.isdir(text):
+        there = _stat(text, follow=True)
+        if there is not None and stat.S_ISDIR(there.st_mode):
             return  # no directory opens as a file: tempfile.TemporaryFile's opener
         if (
             isinstance(flags, int) and flags & os.O_TRUNC and not flags & os.O_EXCL
-            and (os.access(text, os.W_OK) or not os.path.lexists(text))
+            and (os.access(text, os.W_OK) or _stat(text, follow=False) is None)
         ):
             with self._lock:  # empties what is there, or makes it: not left as found
                 self._truncated.add(text)

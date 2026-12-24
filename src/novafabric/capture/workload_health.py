@@ -167,7 +167,12 @@ def _flush_at_exit(capsule_dir: Path, registered_pid: int) -> None:
 
 
 def register_workload_flush(capsule_dir: Path) -> None:
-    """Flush this process's drop counts into *capsule_dir* at interpreter exit."""
+    """Flush this process's drop counts into *capsule_dir* at interpreter exit.
+
+    Write no other kind of file from here. The loader that calls this has the text of the
+    NovaFabric on the host, which may be older than this one, and an older host seals a
+    file it does not know into the capsule. Something new needs a function of its own.
+    """
     atexit.register(_flush_at_exit, Path(capsule_dir), os.getpid())
 
 

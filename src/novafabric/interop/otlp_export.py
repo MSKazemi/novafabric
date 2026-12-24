@@ -116,6 +116,8 @@ class OtlpExportResult:
     rejected_spans: int
     capsule_run_id: str
     seal_status: Literal["absent", "valid"]
+    #: Lines of the capsule's record streams that could not be read: no span was sent for them.
+    skipped_lines: int = 0
 
 
 def _capsule_identity(capsule_dir: Path) -> tuple[str, Literal["absent", "valid"]]:
@@ -124,9 +126,6 @@ def _capsule_identity(capsule_dir: Path) -> tuple[str, Literal["absent", "valid"
     from novafabric.trust.novaseal.capsule_verify import seal_status_of  # noqa: PLC0415
 
     try:
-        manifest = read_capsule_manifest(capsule_dir, operation="otlp-export")
-        if manifest is None:
-            raise OtlpExportError(f"{capsule_dir} is not a capsule: no manifest")
         # A seal that verifies but does not bind a stream read here would label
         # unsealed bytes "valid".
         present = [
@@ -134,13 +133,23 @@ def _capsule_identity(capsule_dir: Path) -> tuple[str, Literal["absent", "valid"
             for name in _RECORD_STREAMS
             if (capsule_dir / name).exists() or (capsule_dir / name).is_symlink()
         ]
-        seal = seal_status_of(seal_verdict(capsule_dir, present))
+        verdict = seal_verdict(capsule_dir, present)
+        seal = seal_status_of(verdict)
+        if verdict.reason == "seal_config_unusable":
+            raise OtlpExportError(
+                "the capsule's seal could not be checked, the NovaSeal configuration failed: "
+                f"{verdict.detail}; not exporting it"
+            )
+        # Before the manifest, which a broken seal can make unreadable: this names the cause.
+        if seal == "invalid":
+            raise OtlpExportError(
+                "the capsule seal does not verify or does not cover its records; not exporting it"
+            )
+        manifest = read_capsule_manifest(capsule_dir, operation="otlp-export")
+        if manifest is None:
+            raise OtlpExportError(f"{capsule_dir} is not a capsule: no manifest")
     except (OSError, CapsuleEntryError, CapsuleManifestError) as exc:
         raise OtlpExportError(f"cannot read capsule {capsule_dir}: {exc}") from exc
-    if seal == "invalid":
-        raise OtlpExportError(
-            "the capsule seal does not verify or does not cover its records; not exporting it"
-        )
     return str(manifest.data.get("run_id", capsule_dir.name)), seal
 
 
@@ -207,8 +216,8 @@ def _wire_span(span: Mapping[str, Any]) -> dict[str, Any]:
     return wire
 
 
-def _request_for(capsule_dir: Path) -> dict[str, Any]:
-    spans = emit_spans(capsule_dir, capture_content=False)
+def _request_for(capsule_dir: Path, skipped: dict[str, int] | None = None) -> dict[str, Any]:
+    spans = emit_spans(capsule_dir, capture_content=False, skipped=skipped)
     if len(spans) > MAX_SPANS:
         raise OtlpExportError(f"{len(spans)} spans is over the limit of {MAX_SPANS}")
     return {
@@ -354,9 +363,13 @@ def _post(endpoint: str, headers: Mapping[str, str], body: bytes, timeout_s: flo
     merged["accept-encoding"] = "identity"
     status: int | None = None
     try:
+        client = httpx.Client(trust_env=False, follow_redirects=False, timeout=timeout_s)
+    except OSError:  # it reads its CA file here: no file handle left, say
+        return _Reply("unreachable", None)
+    try:
         with (
+            client,
             _TimeLimit(_STEPS * timeout_s) as limit,
-            httpx.Client(trust_env=False, follow_redirects=False, timeout=timeout_s) as client,
             client.stream(
                 "POST",
                 endpoint,
@@ -391,13 +404,15 @@ class _Prepared(NamedTuple):
     seal_status: Literal["absent", "valid"]
     body: bytes
     spans: int
+    skipped_lines: int
 
 
 def _prepare(capsule_dir: Path) -> _Prepared:
     """The checked, size-bounded request for one capsule. Reads only; sends nothing."""
+    skipped: dict[str, int] = {}
     try:
         run_id, seal = _capsule_identity(capsule_dir)
-        request = _request_for(capsule_dir)
+        request = _request_for(capsule_dir, skipped)
         body = json.dumps(request, separators=(",", ":")).encode("utf-8")
     except (ValueError, OverflowError, RecursionError) as exc:
         # The type only, and not as the cause: the message can quote a record.
@@ -409,7 +424,7 @@ def _prepare(capsule_dir: Path) -> _Prepared:
             f"the request is {len(body)} bytes, over the limit of {MAX_REQUEST_BYTES}"
         )
     spans = len(request["resourceSpans"][0]["scopeSpans"][0]["spans"])
-    return _Prepared(run_id, seal, body, spans)
+    return _Prepared(run_id, seal, body, spans, sum(skipped.values()))
 
 
 def export_capsule(
@@ -425,9 +440,9 @@ def export_capsule(
     reported in ``status``, not raised.
 
     Raises:
-        OtlpExportError: not a capsule, a seal that fails or does not cover the
-            records, unsafe endpoint or header, or a request over :data:`MAX_SPANS`
-            or :data:`MAX_REQUEST_BYTES`.
+        OtlpExportError: not a capsule, a seal that fails, does not cover the records
+            or could not be checked (NovaSeal configuration), unsafe endpoint or header,
+            or a request over :data:`MAX_SPANS` or :data:`MAX_REQUEST_BYTES`.
             Nothing has been sent.
     """
     _check_endpoint(endpoint)
@@ -441,4 +456,5 @@ def export_capsule(
         rejected_spans=reply.rejected_spans,
         capsule_run_id=_label(prepared.run_id),
         seal_status=prepared.seal_status,
+        skipped_lines=prepared.skipped_lines,
     )

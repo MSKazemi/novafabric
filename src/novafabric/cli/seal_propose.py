@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shlex
 import sqlite3
@@ -19,7 +20,11 @@ from rich.console import Console
 
 from novafabric import _paths as _nf_paths
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._path_arg import policy_db_to_read, require_local_path
+from novafabric.cli._path_arg import (
+    policy_db_to_read,
+    require_local_path,
+    require_sqlite_database,
+)
 from novafabric.promote.bundle_store import PromoteBundleStore
 from novafabric.promote.exceptions import (
     BundleNotFoundError,
@@ -38,7 +43,7 @@ from novafabric.promote.predicates import (
     validate_predicate,
     verify_promote_envelope,
 )
-from novafabric.promote.verifier import verify_sod
+from novafabric.promote.verifier import ReplacedDecision, replaced_decisions, verify_sod
 
 console = Console()
 err_console = Console(stderr=True)
@@ -128,7 +133,7 @@ def _promote_trust(ca_bundle: Path | None, insecure_self_signed: bool) -> Promot
 def _refuse_broken_seal(manifest_path: Path) -> None:
     """Exit 2, signing nothing, when *manifest_path* sits in a capsule whose seal fails."""
     capsule_dir = manifest_path.parent
-    if not manifest_path.is_file() or not (capsule_dir / ".seal").exists():
+    if not manifest_path.is_file() or not os.path.lexists(capsule_dir / ".seal"):
         return
     from novafabric.compliance.export._seal_guard import (
         CapsuleSealInvalidError,
@@ -153,7 +158,7 @@ def _say_trust_flags(manifest_path: Path) -> None:
     """Print the flags of the capsule the signed manifest sits in, if it sits in one."""
     capsule_dir = manifest_path.parent
     if not manifest_path.is_file() or not (
-        (capsule_dir / "capsule.yaml").exists() or (capsule_dir / ".seal").exists()
+        (capsule_dir / "capsule.yaml").exists() or os.path.lexists(capsule_dir / ".seal")
     ):
         console.print("  Capsule seal: not checked (the manifest is not in a capsule)")
         return
@@ -558,7 +563,14 @@ def seal_approve_cmd(
         raise typer.Exit(code=1)
 
     # Store
-    approval_uuid = bundle_store.put_approval(capsule_id, approval_envelope, proposal_uuid)
+    try:
+        approval_uuid = bundle_store.put_approval(capsule_id, approval_envelope, proposal_uuid)
+    except OSError as exc:
+        err_console.print(
+            f"[red]Error:[/red] The approval could not be stored ({escape(type(exc).__name__)}). "
+            "Nothing was approved."
+        )
+        raise typer.Exit(code=1) from exc
 
     # Record human approval event in the active capsule, if one is running (fail-open).
     try:
@@ -692,7 +704,7 @@ def seal_verify_cmd(
 
     Exit codes:
       0  — all checks passed
-      2  — the --ca-bundle cannot be read
+      2  — the --ca-bundle cannot be read, or the policy database is not one
       3  — proposer not in policy, untrusted signer, or no trust root configured
       4  — approver not in policy
       5  — proposal_digest mismatch
@@ -709,7 +721,9 @@ def seal_verify_cmd(
     require_local_path(db_path, "--db")
     capsule_dir = _capsule_dir_or_absent(capsule_id)
     capsule_id = _run_id_or_exit(capsule_id, code=10)
-    policy_store = PolicyStore(_policy_db(db_path), read_only=True)
+    policy_db = _policy_db(db_path)
+    require_sqlite_database(policy_db, what="policy database")
+    policy_store = PolicyStore(policy_db, read_only=True)
     bundle_store = _bundle_store(data_dir)
 
     trust = _promote_trust(ca_bundle, insecure_self_signed)
@@ -717,6 +731,7 @@ def seal_verify_cmd(
         capsule_id, policy_store, bundle_store, offline=offline, trust=trust,
         capsule_dir=capsule_dir,
     )
+    replaced = replaced_decisions(capsule_id, bundle_store, trust=trust)
 
     if result.passed:
         console.print("[green]SoD verification passed[/green]")
@@ -724,10 +739,29 @@ def seal_verify_cmd(
             console.print("[yellow]  (bypass active — SoD checks skipped)[/yellow]")
         if result.target_environment:
             console.print(f"  signed for environment: {escape(result.target_environment)}")
+        _print_replaced(replaced)
         raise typer.Exit(code=0)
     else:
         err_console.print(f"[red]SoD verification failed:[/red] {escape(result.message)}")
+        _print_replaced(replaced)
         sys.exit(result.exit_code)
+
+
+def _print_replaced(replaced: list[ReplacedDecision]) -> None:
+    """Name the approvals a later one replaced; they do not change the result."""
+    for kept in replaced:
+        if kept.decision is None:
+            what = (
+                "not established (the file is damaged, its signer is not trusted, or it was "
+                "signed for another proposal)"
+            )
+        else:
+            what = f"{kept.decision} by {kept.approver_subject} at {kept.timestamp}"
+        console.print(
+            f"  replaced approval {escape(kept.approval_uuid or 'without an id')}: {escape(what)}; "
+            f"proposal {escape(kept.proposal_uuid)}",
+            highlight=False, soft_wrap=True,
+        )
 
 
 @seal_app.command("bypass")
@@ -1056,12 +1090,14 @@ def log_verify_cmd(
     Exit codes:
       0 — log is consistent (or empty)
       1 — consistency errors found
-      2 — consistency proof failed (--consistency), or --old-root without --consistency
+      2 — consistency proof failed (--consistency), --old-root without --consistency,
+          the log cannot be read, or novaseal.yaml cannot be used, so its place is unknown
       3 — no log exists at that location (nothing was created)
     """
-    from novafabric.trust.novaseal.config import resolve_merkle_db_uri
+    from novafabric.trust.novaseal.config import SealConfigError, resolve_merkle_db_uri
     from novafabric.trust.novaseal.log_location import is_postgres_dsn, redact_location
     from novafabric.trust.novaseal.merkle import (
+        MerkleError,
         PostgresMerkleLog,
         open_existing_merkle_log,
         verify_consistency_proof,
@@ -1070,11 +1106,26 @@ def log_verify_cmd(
     if old_root is not None and consistency is None:
         err_console.print("[red]Error:[/red] --old-root needs --consistency N")
         raise typer.Exit(code=2)
-    resolved_db = db if db is not None else resolve_merkle_db_uri()
+    try:
+        resolved_db = db if db is not None else resolve_merkle_db_uri()
+    except SealConfigError as exc:
+        err_console.print(
+            f"[red]Error:[/red] no log was checked: {escape(str(exc))}. Fix the file, or name "
+            "the log with --db.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=2) from None
     # Review cli-b-05: verification must never create a log (ADR-0297 S2).
-    merkle_log = open_existing_merkle_log(
-        resolved_db, read_only=not is_postgres_dsn(str(resolved_db))
-    )
+    try:
+        merkle_log = open_existing_merkle_log(
+            resolved_db, read_only=not is_postgres_dsn(str(resolved_db))
+        )
+    except (MerkleError, sqlite3.DatabaseError) as exc:
+        err_console.print(
+            f"[red]Error:[/red] the Merkle log at {escape(redact_location(resolved_db))} "
+            f"cannot be read: {escape(str(exc))}"
+        )
+        raise typer.Exit(code=2) from exc
     if merkle_log is None:
         err_console.print(
             f"[red]Error:[/red] no Merkle log at {escape(redact_location(resolved_db))} "
@@ -1206,6 +1257,8 @@ def ratchet_rotate_cmd(
     Best-effort secure erase (overwrite + delete) — see ADR-0089 for the
     honest limits on journaling filesystems and SSDs.
 
+    One entry goes to the audit log first; if it cannot, nothing is rotated.
+
     Scope: local ratchet state under NOVAFABRIC_HOME/seal/ratchet.
 
     \b
@@ -1215,7 +1268,7 @@ def ratchet_rotate_cmd(
     from novafabric.trust.novaseal.ratchet import RatchetError, rotate
 
     try:
-        state = rotate(node_id)
+        state = rotate(node_id, actor="cli-user")
     except RatchetError as exc:
         console.print(f"[red]✗[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc

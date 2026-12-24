@@ -11,8 +11,15 @@ import typer
 from rich.console import Console
 from rich.tree import Tree
 
+from novafabric._oneline import printable
 from novafabric.capsule._manifest_write import sealed_capsule_containing
-from novafabric.cli._capsule_check import capsule_problem, require_readable_capsule
+from novafabric.cli._capsule_check import (
+    capsule_problem,
+    echo_skipped_lines,
+    require_readable_capsule,
+    warn_skipped_lines,
+)
+from novafabric.cli._lineage_args import check_node_kind
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
@@ -39,7 +46,7 @@ lineage_app = typer.Typer(
 
 _KindArg = Annotated[
     Optional[str],
-    typer.Option("--kind", help="Node kind: run|asset|artifact"),
+    typer.Option("--kind", callback=check_node_kind, help="Node kind: run|asset|artifact"),
 ]
 _OutputArg = Annotated[
     LineageOutputFormat,
@@ -226,6 +233,7 @@ def blast_radius_cmd(
 
     Traces forward through the lineage graph. Useful for impact analysis:
     which runs will be affected if this asset is retracted or rolled back?
+    An asset that was removed from the registry is named in a note on stderr.
 
     Scope: lineage graph.
 
@@ -253,6 +261,10 @@ def blast_radius_cmd(
         typer.echo(json.dumps(results, indent=2))
     else:
         _render_nodes_text(results, f"Blast radius of {ref}")
+    for gone in store.deleted_assets(
+        [ref, *(str(n["ref"]) for n in results if n["kind"] == "asset")]
+    ):
+        typer.echo(f"Note: {printable(gone)} was deleted from the registry.", err=True)
     if store.cut_by_depth(ref, kind, depth, filter_types, downstream=True):
         _warn_cut_by_depth(depth)
     if with_facets:
@@ -364,7 +376,8 @@ def import_cmd(
 
     Accepts a single capsule directory or a parent directory containing
     multiple capsule subdirectories. Each capsule's lineage.jsonl is
-    indexed into the lineage graph store.
+    indexed into the lineage graph store, under the run_id of its capsule.yaml.
+    The folder name is used only when capsule.yaml names no run_id.
 
     Exits 1 when a capsule's capsule.yaml or lineage.jsonl is damaged: nothing
     is indexed for that capsule (the others are still indexed). A capsule with
@@ -422,13 +435,30 @@ def _refuse_capsule_without_manifest(path: Path, command: str) -> None:
 
 
 def _print_import_result(r: ImportResult) -> None:
+    where = f" from {r.folder}" if r.folder != r.capsule_run_id else ""
     if r.skipped:
         msg = r.warning or "no lineage.jsonl"
-        console.print(f"[yellow]![/yellow] skipped {safe(r.capsule_run_id)} ({escape(msg)})")
-    else:
         console.print(
-            f"[green]ok[/green] indexed {r.capsule_run_id} "
-            f"({r.edges_indexed} edges, {r.nodes_indexed} nodes)"
+            f"[yellow]![/yellow] skipped {safe(r.capsule_run_id)}{safe(where)} ({escape(msg)})",
+            soft_wrap=True,
+        )
+        return
+    console.print(
+        f"[green]ok[/green] indexed {safe(r.capsule_run_id)}{safe(where)} "
+        f"({r.edges_indexed} edges, {r.nodes_indexed} nodes)",
+        soft_wrap=True,
+    )
+    if r.edges_dropped:
+        typer.echo(
+            f"Warning: {r.edges_dropped} edge(s) that the index had for "
+            f"{printable(r.capsule_run_id)} are not in this capsule and were removed.",
+            err=True,
+        )
+    if r.run_id_from_folder:
+        typer.echo(
+            f"Note: the capsule.yaml of {printable(r.folder)} names no run_id; "
+            "its folder name is used as the run id.",
+            err=True,
         )
 
 
@@ -472,7 +502,10 @@ def export_prov_cmd(
         raise typer.Exit(code=2)
 
     require_readable_capsule(
-        capsule_dir, "nova lineage export-prov", records=("lineage.jsonl",)
+        capsule_dir,
+        "nova lineage export-prov",
+        records=("lineage.jsonl",),
+        seal_checked=True,
     )
 
     try:
@@ -489,6 +522,7 @@ def export_prov_cmd(
     except FileNotFoundError as exc:
         console.print(f"[red]x[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
+    warn_skipped_lines(capsule_dir, ("lineage.jsonl",), "the PROV document")
 
     out_path = Path(output) if output else capsule_dir / default_name
     if not output:  # a named --output is checked for every command
@@ -531,6 +565,9 @@ def emit_openlineage_cmd(
     Scope: single capsule or a directory of capsules. Exits 1 and emits nothing
     when any of them has a damaged capsule.yaml.
 
+    A line of lineage.jsonl that cannot be read is left out and counted in a
+    warning on stderr; the exit code stays 0.
+
     \b
     Examples:
       # Print OpenLineage events to stdout
@@ -564,6 +601,7 @@ def emit_openlineage_cmd(
         raise typer.Exit(code=0)
 
     from novafabric.lineage._openlineage import (
+        OPENLINEAGE_EVENTS,
         build_events_from_capsule,
         unexportable_reason,
     )
@@ -599,11 +637,14 @@ def emit_openlineage_cmd(
         shown = redact_url(target)  # userinfo, path and query can carry a token
     delivered = 0
     for capsule_dir in capsule_dirs:
+        skipped: dict[str, int] = {}
         events = build_events_from_capsule(
             capsule_dir,
             with_facets=effective_facets,
             with_otel_correlation=otel_correlation,
+            skipped=skipped,
         )
+        echo_skipped_lines(capsule_dir, skipped, OPENLINEAGE_EVENTS)
         try:
             emit_to(events, target)
         except (OSError, ValueError) as exc:  # URLError is an OSError
