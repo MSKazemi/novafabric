@@ -7,6 +7,14 @@ the active capsule's ``model-calls.jsonl``. Token-count requests
 (``/messages/count_tokens``, ``/responses/input_tokens``) are forwarded but not
 recorded: they are not model calls.
 
+Inside ``nova capture`` the capture hooks see each call twice more: in the client, when it
+is a Python program, and in the proxy's own HTTP client. So that the capsule does not call a
+recorded call missing, the proxy counts a call as missing before it forwards it, removes
+that count once the record is written
+(:class:`~novafabric.capture.workload_health.ProxyAccounts`), and says so to the client's
+hook in the response header ``x-novafabric-proxy-account``. That header is the one addition
+to what the upstream sent, and only a proxy that runs inside a capture makes it.
+
 Scope locked by ADR-0026:
 
 * **Base-URL override only.** Users configure their client to point at
@@ -42,12 +50,15 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
 from novafabric.capture._ulid import new_ulid
+from novafabric.capture.hooks._fail_open import MODEL_CALLS_STREAM
 from novafabric.capture.hooks._finish_reason import (
     attach_provider_finish_reasons,
     canonical_finish_reason,
@@ -71,8 +82,11 @@ from novafabric.capture.hooks._tool_call_refs import (
     openai_tool_call_refs_with_dropped,
     parse_tool_arguments,
 )
+from novafabric.capture.hooks._unlisted_host import PROXY_ACCOUNT_HEADER
 from novafabric.capture.hooks._url_registry import load_url_registry
 from novafabric.capture.hooks._wire_usage import apply_usage
+from novafabric.capture.record_roles import sdk_call_scope
+from novafabric.capture.workload_health import ProxyAccounts
 from novafabric.cost.usage_types import usage_from_anthropic, usage_from_openai
 from novafabric.proxy._relay import HandlerSink as _HandlerSink
 from novafabric.proxy._relay import ResponseSink as _ResponseSink
@@ -99,6 +113,10 @@ _TOKEN_COUNT_PATHS = ("/messages/count_tokens", "/responses/input_tokens")
 def _endpoint_path(url: str) -> str:
     """The path of a request URL, without query or trailing slash."""
     return urlsplit(url).path.rstrip("/")
+
+
+def _counts_tokens(url: str) -> bool:
+    return _endpoint_path(url).endswith(_TOKEN_COUNT_PATHS)
 
 
 def _count_sse_events(body: bytes) -> int:
@@ -486,11 +504,12 @@ def _filter_response_headers(headers: Any) -> list[tuple[str, str]]:
     ``x-should-retry``, ``x-ratelimit-*`` and ``request-id`` never reached the client SDK,
     whose retry and backoff logic then acted on a 429 with no hints (review
     capture-runners-14). Hop-by-hop headers and the ones re-set from the relayed body are
-    dropped.
+    dropped, and so is an account of calls that another proxy upstream gave: it is about
+    that proxy's record, not this one's.
     """
     return [
         (str(k), str(v)) for k, v in headers.items()
-        if str(k).lower() not in _RESPONSE_OWN_HEADERS
+        if str(k).lower() not in _RESPONSE_OWN_HEADERS | {PROXY_ACCOUNT_HEADER}
     ]
 
 
@@ -527,6 +546,36 @@ def _upstream_client(timeout_s: float) -> httpx.Client:
     )
 
 
+class _Account:
+    """One call the proxy forwards, counted as missing until its record is written."""
+
+    def __init__(self, accounts: ProxyAccounts | None, url: str) -> None:
+        #: The id of the call's record.
+        self.call_id = new_ulid()
+        self._held = (
+            accounts.hold(MODEL_CALLS_STREAM)
+            if accounts is not None and not _counts_tokens(url) else None
+        )
+        #: What tells the client's hook that this call is accounted for.
+        self.headers: list[tuple[str, str]] = (
+            [(PROXY_ACCOUNT_HEADER, accounts.token)]
+            if accounts is not None and self._held is not None else []
+        )
+
+    @contextmanager
+    def forwarding(self) -> Iterator[None]:
+        """Around the upstream request: the proxy's own HTTP client is hooked too, and
+        what it sends is this call, not another one."""
+        if self._held is None:
+            yield
+            return
+        with sdk_call_scope(self.call_id):
+            yield
+
+    def release(self) -> None:
+        ProxyAccounts.release(self._held)
+
+
 class ApiProxy:
     """Transparent LLM API proxy.
 
@@ -550,6 +599,9 @@ class ApiProxy:
         call (a stream may run longer). Connecting gives up sooner, after 5s per
         upstream address. A relayed stream also gives up on a client that accepts
         no bytes for this long. Default 60s.
+    accounts:
+        How the proxy tells the hooks of the capture it runs in that it accounts for a
+        call; ``None`` outside a capture.
     """
 
     def __init__(
@@ -562,6 +614,7 @@ class ApiProxy:
         parent_span_id: str,
         upstream_timeout_s: float = 60.0,
         allowed_hosts: frozenset[str] = frozenset(),
+        accounts: ProxyAccounts | None = None,
     ) -> None:
         if (problem := upstream_url_error(upstream_url)) is not None:
             raise ValueError(f"upstream_url {problem}")
@@ -575,6 +628,7 @@ class ApiProxy:
         self._parent_span_id = parent_span_id
         self._upstream_timeout_s = upstream_timeout_s
         self._allowed_hosts = allowed_hosts
+        self._accounts = accounts
         self._registry = load_url_registry()
         self._client = _upstream_client(upstream_timeout_s)
         if credentials is not None:
@@ -649,12 +703,14 @@ class ApiProxy:
         # POST: forward + record as model-call.
         started_at = _now()
         t0 = time.monotonic()
+        account = _Account(self._accounts, full_upstream)
         try:
-            response = self._client.post(
-                full_upstream,
-                content=body,
-                headers=forward_headers,
-            )
+            with account.forwarding():
+                response = self._client.post(
+                    full_upstream,
+                    content=body,
+                    headers=forward_headers,
+                )
         except httpx.HTTPError as exc:
             duration_ms = int((time.monotonic() - t0) * 1000)
             error_body = json.dumps({
@@ -672,8 +728,9 @@ class ApiProxy:
                 started_at=started_at,
                 duration_ms=duration_ms,
                 upstream_error=failure_text(exc),
+                account=account,
             )
-            return 502, error_body, "application/json", []
+            return 502, error_body, "application/json", account.headers
 
         duration_ms = int((time.monotonic() - t0) * 1000)
         ct_header = response.headers.get("content-type", "application/json")
@@ -688,10 +745,11 @@ class ApiProxy:
             started_at=started_at,
             duration_ms=duration_ms,
             upstream_error=None,
+            account=account,
         )
         return (
             response.status_code, response.content, content_type,
-            _filter_response_headers(response.headers),
+            _filter_response_headers(response.headers) + account.headers,
         )
 
     def _relay_stream(
@@ -716,8 +774,9 @@ class ApiProxy:
         streaming = False
         client_gone = False
         failure: Exception | None = None
+        account = _Account(self._accounts, full_upstream)
         try:
-            with self._client.stream(
+            with account.forwarding(), self._client.stream(
                 "POST", full_upstream, content=body,
                 headers=_filter_forwarded_headers(headers),
             ) as response:
@@ -725,7 +784,7 @@ class ApiProxy:
                 content_type = (
                     response.headers.get("content-type", "application/json").split(";")[0].strip()
                 )
-                relayed_headers = _filter_response_headers(response.headers)
+                relayed_headers = _filter_response_headers(response.headers) + account.headers
                 if content_type != "text/event-stream":
                     relayed.append(response.read())
                 else:
@@ -755,6 +814,7 @@ class ApiProxy:
                 request_body=body, request_url=full_upstream, response_body=b"",
                 response_status=502, content_type="application/json",
                 started_at=started_at, duration_ms=duration_ms, upstream_error=failed_with,
+                account=account,
             )
             prefix = (
                 "upstream unreachable" if isinstance(failure, httpx.HTTPError)
@@ -763,7 +823,7 @@ class ApiProxy:
             error_body = json.dumps({
                 "error": {"type": type(failure).__name__, "message": f"{prefix}: {failed_with}"}
             }).encode()
-            sink.start(502, "application/json", [], len(error_body))
+            sink.start(502, "application/json", account.headers, len(error_body))
             sink.write(error_body)
             return
 
@@ -773,7 +833,7 @@ class ApiProxy:
             request_body=body, request_url=full_upstream, response_body=response_body,
             response_status=status, content_type=content_type, started_at=started_at,
             duration_ms=duration_ms, upstream_error=failed_with,
-            stream_complete=False if cut_short else None,
+            stream_complete=False if cut_short else None, account=account,
         )
         if not streaming:
             sink.start(status, content_type, relayed_headers, len(response_body))
@@ -802,14 +862,16 @@ class ApiProxy:
         duration_ms: int,
         upstream_error: str | None,
         stream_complete: bool | None = None,
+        account: _Account | None = None,
     ) -> None:
         """Build and persist one model-calls.jsonl record.
 
         ``stream_complete=False`` flags a relayed stream that did not run to its end
         (the upstream failed part-way, or the client hung up); the record holds what
-        reached the client. A token-count request writes nothing.
+        reached the client. A token-count request writes nothing. *account* is released
+        once the record is written; one that was not written stays counted as missing.
         """
-        if _endpoint_path(request_url).endswith(_TOKEN_COUNT_PATHS):
+        if _counts_tokens(request_url):
             return
 
         try:
@@ -824,7 +886,7 @@ class ApiProxy:
         status = "error" if upstream_error or response_status >= 400 else "success"
 
         record = build_record_envelope(
-            model_call_id=new_ulid(),
+            model_call_id=account.call_id if account is not None else new_ulid(),
             parent_span_id=self._parent_span_id,
             started_at=started_at,
             finished_at=_now(),
@@ -988,6 +1050,8 @@ class ApiProxy:
 
         try:
             self._writer.append_model_call(record)
+            if account is not None:
+                account.release()
         except Exception:
             # Bookkeeping failure must never break the proxy.
             pass

@@ -170,9 +170,9 @@ def add_cmd(
 
     capsule_dir = capsule_ref_path(capsule, default_capsule_dir())
     if not capsule_dir.is_dir():
-        looked_up = f", and no {escape(str(capsule_dir))}" if capsule_dir != Path(capsule) else ""
+        looked_up = f", and no {capsule_dir}" if capsule_dir != Path(capsule) else ""
         console.print(
-            f"[red]Capsule not found:[/red] {escape(capsule)} (not a directory{looked_up})"
+            f"[red]Capsule not found:[/red] {escape(capsule)} (not a directory{escape(looked_up)})"
         )
         raise typer.Exit(code=1)
     try:

@@ -36,8 +36,8 @@ when a complete fix needs longer than the window.
   `examples/plugin-hook-reference/uv.lock`, plus the hash-locked CI tool list in
   `.github/tools/mcp-client/`) daily; HIGH/CRITICAL findings fail the job.
 - CI runs `npm audit` against every tracked npm lockfile (`ui/dashboard/`,
-  `packages/nova-dashboard/`, `packages/nova-sdk-ts/` and
-  `.github/tools/mcp-inspector/`) daily, behind the same severity gate;
+  `packages/nova-dashboard/`, `packages/nova-sdk-ts/`,
+  `examples/typescript-ai-sdk/` and `.github/tools/mcp-inspector/`) daily, behind the same severity gate;
   HIGH/CRITICAL advisories fail the job.
 - Both audits report on every pull request to `main`. They audit it when it changes a
   dependency manifest or lockfile, or the audit itself; otherwise the job succeeds without

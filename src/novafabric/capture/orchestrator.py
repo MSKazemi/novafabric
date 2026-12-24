@@ -23,7 +23,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._lines import split_lines
-from novafabric._paths import abbreviate_home
+from novafabric._paths import abbreviate_home, unwritable_home_hint
 from novafabric.capture._finalise_guard import (
     capsule_to_protect,
     defer_signals,
@@ -355,11 +355,18 @@ class CaptureOrchestrator:
             # Name the path, say it was NovaFabric's choice and not the
             # workload's, and give the operator the next move -- the workload
             # has not started yet, so nothing is half-captured.
+            home_hint = unwritable_home_hint(exc, self._base_dir)
+            if home_hint:
+                _chosen = "the capsule directory"
             raise CapsuleDirectoryError(
                 f"cannot create {_chosen} {self._base_dir}: "
                 f"{exc.strerror or exc} (errno {exc.errno}). "
-                f"The workload was not started. Free space, fix the permissions, "
-                f"or choose another location with `-o <dir>`."
+                f"The workload was not started. "
+                + (
+                    home_hint
+                    or "Free space, fix the permissions, "
+                    "or choose another location with `-o <dir>`."
+                )
             ) from exc
         # ADR-0025: orchestrator depends only on the RunnerSpec protocol;
         # default to LocalRunner to preserve v0.5.x behavior.

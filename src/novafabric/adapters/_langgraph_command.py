@@ -134,13 +134,13 @@ def _encode_update(update: Any, call_id: Any) -> dict[str, Any] | None:
         )
     entries: list[list[Any]] = []
     for key, value in update.items():
-        where = f"Command.update[{key!r}]"
+        where = "a value of Command.update"  # the reason is stored: a state key is content
         if type(key) is not str:
-            raise CommandNotServable(f"{where} has a non-string key; {_SERVED_ONLY}")
+            raise CommandNotServable(f"Command.update has a non-string key; {_SERVED_ONLY}")
         if type(value) in (list, tuple) and value and all(
             _tool_message.is_tool_message(v) for v in value
         ):
-            messages = [_encode_message(m, f"{where}[{i}]", call_id) for i, m in enumerate(value)]
+            messages = [_encode_message(m, where, call_id) for m in value]
             entries.append([key, {"messages": messages, "tuple": type(value) is tuple}])
             continue
         if type(value) in (list, tuple) and any(_is_class(v, "BaseMessage", "langchain_core")

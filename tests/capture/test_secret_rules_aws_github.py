@@ -57,7 +57,7 @@ def test_fixture_shapes() -> None:
 
 
 def test_pack_version_and_new_rule_ids() -> None:
-    assert PACK_VERSION == "0.12.3"
+    assert PACK_VERSION == "0.12.4"
     assert {
         "aws-access-key-id",
         "aws-secret-access-key",
@@ -97,6 +97,18 @@ def test_prefixed_credentials_are_redacted_in_full(secret: str, rule_id: str) ->
         '"SecretAccessKey": "{v}"',  # `aws sts assume-role` output
         "boto3.client('s3', aws_secret_access_key='{v}')",
         "aws configure set --aws-secret-access-key {v}",
+        # Before pack 0.12.4 these kept the value in clear.
+        "url=${{AWS_SECRET_ACCESS_KEY:-{v}}}",  # shell default
+        ": ${{AWS_SECRET_ACCESS_KEY:='{v}'}}",
+        "aws_secret_access_key,{v}",  # CSV
+        "id,aws_secret_access_key , \"{v}\"",
+        "aws_secret_access_key=,{v}",
+        "aws_secret_access_key -= {v}",
+        "aws_secret_access_key - {v}",
+        "aws_secret_access_key:\n  - {v}",  # YAML list
+        "('aws_secret_access_key' = '{v}')",
+        '{{"text": "aws_secret_access_key:\\n  {v}"}}',  # a line break in a JSON line
+        '{{"text": "{{\\"t\\": \\"AWS_SECRET_ACCESS_KEY=\\\\t{v}\\"}}"}}',  # escaped twice
     ],
 )
 def test_aws_secret_key_is_redacted_when_its_key_name_anchors_it(template: str) -> None:
@@ -114,6 +126,14 @@ def test_aws_secret_key_is_redacted_when_its_key_name_anchors_it(template: str) 
         AWS_SECRET,  # a bare 40-char base64 run is NOT an AWS secret on its own
         "sha1 8f14e45fceea167a5a36dedd4bea2543deadbeef",
         "secret_access_key_id=" + "x" * 12,  # too short to be a value
+        "aws-secret-access-key-" + AWS_SECRET,  # hyphens join one identifier
+        "aws-secret-access-key--" + AWS_SECRET,
+        "aws_secret_access_key:-" + AWS_SECRET + "x",  # 41 characters are not a value
+        "aws_secret_access_key:-" + AWS_SECRET[:39],
+        "aws_secret_access_key: str, region: str, " + AWS_SECRET,  # a word in between
+        "aws_secret_access_key=(" + AWS_SECRET,  # another character in between
+        "aws_secret_access_key/" + AWS_SECRET[1:] + "/x",  # a path
+        "aws_secret_access_key=\\n" + AWS_SECRET + "x",
         "XAKIA" + "QZ7XK2M4PZT3W6RN",  # embedded in a longer token
         "akia" + "qz7xk2m4pzt3w6rn",  # lowercase is not an access key id
         "ghp" + "_" + "short",  # under the 36-char body

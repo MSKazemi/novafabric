@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shlex
 import sqlite3
 import sys
 from pathlib import Path
@@ -140,7 +141,7 @@ def _refuse_broken_seal(manifest_path: Path) -> None:
         err_console.print(
             f"Refused: the seal of {capsule_dir.name} failed verification "
             f"(reason: {exc.reason}); nothing was signed. "
-            f"Run `nova verify {capsule_dir}` to list the problem.",
+            f"Run `nova verify {shlex.quote(str(capsule_dir))}` to list the problem.",
             markup=False,
             highlight=False,
             soft_wrap=True,

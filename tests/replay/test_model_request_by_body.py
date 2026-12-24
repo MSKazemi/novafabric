@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -245,3 +246,34 @@ def test_an_ordinary_local_api_with_a_model_field_still_works(
     assert [json.loads(b) for b in server[1]] == [ORDINARY_BODIES["device"]] * len(CLIENTS)
     assert (code, doc["status"]) == (0, "success")
     assert not doc["replay_contract"].get("divergences")
+
+
+@pytest.mark.parametrize(
+    ("path", "action"),
+    [
+        ("/model/m/converse", "converse"),
+        ("/proxy/model/m/invoke/", "invoke"),
+        ("/model/arn:aws:bedrock:r:1:inference-profile%2Fm/converse-stream", "converse-stream"),
+        ("/model/arn:x/model/arn:y/invoke", "invoke"),
+        ("/model/m/converse%0A", "converse"),
+        ("/model/converse", None),
+        ("/model/a/b/invoke", None),
+        ("/model/arn:/x", None),
+        ("/models/m/invoke", None),
+        ("/model/m/invoke-later", None),
+        ("/invoke", None),
+    ],
+)
+def test_a_bedrock_route_is_recognised(path: str, action: str | None) -> None:
+    expected = f"/model/{{modelId}}/{action}" if action else None
+    assert _model_request.model_api_path(f"https://h{path}") == expected
+
+
+def test_a_long_path_does_not_stall_the_workload() -> None:
+    """The workload may have been given the URL by someone else. A search quadratic in the
+    path took over 40 s for this one; the limit is far above what a linear one needs."""
+    url = "https://h" + "/model/arn:x" * 16_000
+    started = time.monotonic()
+    assert _model_request.model_api_path(url) is None
+    assert _model_request.model_api_path(f"{url}/invoke") == "/model/{modelId}/invoke"
+    assert time.monotonic() - started < 5

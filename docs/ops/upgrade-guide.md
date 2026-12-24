@@ -16,6 +16,102 @@ when you need to go back. Labels follow the
 
 ---
 
+## This release: before, during, after, going back
+
+**Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. This list is
+for a working v0.122.0 installation. 0.123.0 was never published, so its
+[release note](../releases/v0.123.0.md#behaviour-changes-and-upgrade-notes) applies as well. From an older release, read
+the entries in [§6](#6-version-specific-upgrade-notes) between yours and this one first.
+
+### Before
+
+Install this release in a second virtualenv (here `new/`) and run its checks against your current configuration, while
+the old release still serves.
+
+| Do this | Check |
+|---|---|
+| Take a backup with the **old** release. | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`; `pg_dump` alone misses the keys, SCIM users and workspaces in `registry.db`) exits 0 |
+| Correct settings that now stop `nova server start` (exit 2): TLS paths without `tls.enabled`, a step-up age without `step_up.enabled`, an unknown key or a repeated `tls`, `step_up` or `api_keys` block, a misspelt TLS, step-up or API-key variable, a switch that is not `1/true/yes/on` or `0/false/no/off`, the `postgres` backend without `NOVAFABRIC_POSTGRES_DSN`. | `new/bin/nova doctor --check-server` prints no FAIL, except `listen-port` while the old server runs |
+| Correct unknown keys in `novaseal.yaml`. Captures still run, but are **not sealed**. | the same command, line `seal-key` |
+| Correct unknown keys in `retention-policy.yaml`. Every delete is refused until then; `--check-server` does not read this file. | `new/bin/nova retention plan -r <registry>` exits 0 |
+| Correct a masking file that cannot be read: `nova capture` now exits 2. | `new/bin/nova capture -- true` in the project directory exits 0 |
+| Set `NOVA_AI_ACT_RETENTION_MONTHS` to a whole number from 0 to 1200, and `NOVA_API_KEY_ROTATE_OVERLAP_S` to whole seconds. | `env \| grep -E 'RETENTION_MONTHS\|ROTATE_OVERLAP'` |
+| Server run with `--insecure-no-auth`: list every name clients use in `NOVAFABRIC_SERVER_ALLOWED_HOSTS`. An IP address, `localhost` and the bind host need no entry; other names get 403. | after the start: `curl -i http://<name>:7433/livez` is not 403 |
+| `nova api-proxy` and `nova mcp-proxy --listen`: add `--allowed-host <name>` for each other name. | a request to that name is not 403 |
+| `nova server` with the S3 capsule store: give it normal AWS credentials. It no longer reads `NOVA_S3_ACCESS_KEY` and `NOVA_S3_SECRET_KEY`. | `aws sts get-caller-identity` as the service user |
+| Go collector with `local_wal: true` and `NOVAFABRIC_ENV=prod` or `production` does not start. To forward unsigned, set `local_wal: false` and `fail_open: true`. | `grep -n -E 'local_wal\|fail_open' <collector config>` |
+| Building the collector from source needs Go 1.27.0. | `go version` |
+| Helm: remove unknown keys from `networkPolicy` and `externalDatabase`, and keep `upgradeAcknowledged: true`. | `helm upgrade nova <chart> -f <values> --dry-run` renders |
+| Ansible: remove or rename every `novafabric_` variable the role does not have, your own helpers included. The play stops on them before it changes the host. | compare your inventory with `roles/novafabric/defaults/main.yml` |
+| Docker: move a volume mounted on `/home/nova/.novafabric` to `/data/nova`, and use the compose file of this release. A backup made inside an older container may hold no capsules, so copy the data volume too. | `docker compose config \| grep -E '/data\|CAPSULE_DIR'` |
+| Compose: look for `NOVA_MODE`, `NOVA_PORT`, `NOVA_WORKERS` and `NOVA_DB_REVISION` in `.env`. They did not reach the container before; now they do. | `docker compose config \| grep -E 'NOVA_(MODE\|PORT\|WORKERS\|DB_REVISION)'` |
+| Postgres: count signatures without a tenant, as a superuser or a role with `BYPASSRLS`. The migration stops on them and changes nothing ([§4c](#4c-metadatastore-tables-in-server-mode)). | `SELECT count(*) FROM signatures WHERE tenant_id IS NULL;` returns 0 |
+| ClickHouse cost store: the user of `nova serve` must be allowed to create a table and add a column in `nova`. | `SHOW GRANTS` lists `CREATE TABLE` and `ALTER ADD COLUMN` |
+
+### During
+
+One database migration is new: MetadataStore `v006` on Postgres and `v002` on SQLite. The registry track has none.
+**Stop every old server before you migrate**: a server on v0.122.0 cannot store signatures in the migrated table.
+Helm (`Recreate`) and the Ansible role already stop, migrate and start in this order; for Compose, run
+`docker compose down` first.
+
+| Step | Check |
+|---|---|
+| 1. HPC: on each node stop the old spool forwarder, then start the new one. Do this before you upgrade the programs that write to the spool, because the old forwarder leaves their `*.jsonl.staged` files unsent. The old one ignores `forwarder.lock`, so never run both on one spool. | `pgrep -a novafabric-spool` shows one process per spool |
+| 2. If you use `libnovaspool.so`, rebuild it. With an old copy the slower Python writer is used. | the build in the [collector reference](../collector-reference.md) exits 0 |
+| 3. Stop all old servers and captures. | `pgrep -af 'nova (server\|serve\|capture)'` prints nothing |
+| 4. Install the new release. Never replace the package under a running server. | `nova --version` |
+| 5. Migrate the MetadataStore track, as the owner of the tables. Postgres needs `NOVAFABRIC_METADATA_DSN`; with `NOVAFABRIC_METADATA_BACKEND` unset the store is SQLite. | `nova db upgrade --backend postgres` (or `sqlite`) exits 0 |
+| 6. Migrate the registry track. | `nova db upgrade --track registry --backend postgres` (or `sqlite`) exits 0 |
+| 7. Start one server. | `curl -fsS http://127.0.0.1:7433/readyz` |
+| 8. Use the dashboard that ships with this server, and reload open pages. | the page loads without a version warning |
+| 9. NovaSeal log on Postgres: open it once as the owner of its tables, which adds the triggers that refuse changes. | `nova seal log verify` prints no trigger warning |
+
+### After
+
+| What is different | Check |
+|---|---|
+| `nova server` over TLS on a real host name tells browsers to use HTTPS only, for one year. Do not go back to plain HTTP on that name. | `curl -sI https://<name>/livez \| grep -i strict-transport` |
+| `nova capsule delete` and `nova retention apply` exit 4 when another configured store may still hold the data. The capsule itself is deleted. Set `NOVAFABRIC_METADATA_TENANT_ID` to also clear that tenant's rows in a Postgres metadata store. | the output lists the stores as `not_erased` |
+| `nova retention apply` exits 1 when any action failed, and the longest retention of any registry now applies to every delete. | `nova retention plan -r <registry>` |
+| Runs ended by a signal or a deadline have `status: aborted`, not `failure`. Change alerts and queries that count failures. | `grep '^status:' <capsule>/capsule.yaml` |
+| Spool forwarder: exit 3 means events are left in the spool, exit 4 means another forwarder holds it. | `echo $?` after a drain |
+| A spool stops accepting events at `NOVAFABRIC_SPOOL_MAX_MB` (default 256, minimum 16). | `du -sm <spool>` |
+| `nova server` answers 413 for a capsule over 100,000 calls, 60 MB or a 4 MB manifest. Limits: `NOVA_SERVE_MAX_DIFF_CALLS`, `_BYTES`, `_MANIFEST_BYTES`. | search client logs for `capsule_file_too_large` |
+| Lists on `nova server` stop at 10,000 rows and say so; SCIM lists return at most 200 per page. | page through long lists |
+| `/api/reports/release-comparison` answers 404 for a version without eval results, not an empty table. Results recorded before this release carry no version, so they do not count. | run your evals again, then `curl -i` the report |
+| Exporting a run again gives a new `bundle_id`; the earlier one answers 404. | use the id of the last export |
+| Step-up, when on, also covers workspace members, API keys and service accounts. The API key of a disabled `svc:` account is refused. | issue a test key |
+| `mocked` server replay needs `bwrap`, which the published image does not have. The command gets no server environment and no host files. A refused job ends as `failed`. | `bwrap --version` on the server |
+| Workspace-bound keys cannot read stored data or `/metrics`. Give those jobs an unbound key. | `curl -H "Authorization: Bearer <key>" http://<host>:7433/metrics` |
+| A dashboard on another origin needs `NOVAFABRIC_SERVE_DEV_CORS=1` on the `nova serve` it connects to. | open it |
+| `nova verify` exits 2 for an option it would not read and 1 for an unfinished capture. | run your verify scripts once |
+| CI gates that can now fail: `nova assure --strict` (needs a seal and a `ca_bundle`), `nova diff --assert-no-regressions`, `nova eval` over nothing, `nova replay` of a run with unrecorded model calls (`--permissive` allows them), `nova capture --require-asset-status` without `--asset`. | run each gate once on a known good run |
+| Below capture level `forensic`, A2A content and the error messages of failed runs are not kept. | `NOVA_CAPTURE_LEVEL=forensic` keeps them |
+| A capture that was killed must be recovered before you export it. | `nova doctor --recover` |
+| Ansible with nginx: the access log has no query string and no Referer. Adapt log parsers. | `tail` the access log |
+| Helm: the application pod has a new label, `novafabric.ai/component: app`. | `kubectl get pods -l novafabric.ai/component=app` |
+| Slurm: `prolog.sh` and `epilog.sh` read `/etc/novafabric/env`, which every user of the node can read. Keep secrets out of it. | `ls -l /etc/novafabric/env` |
+| Redaction knows more secret formats. Make support bundles again before you share them. | `nova support-bundle` |
+
+Then run the general checks in [§8](#8-post-upgrade-verification).
+
+### Going back
+
+`nova db upgrade` of v0.122.0 stops on the migrated database (`Can't locate revision identified by 'v006'`, or `'v002'`
+on SQLite). The image, the chart and the systemd unit run it first, so they do not start.
+
+| Do this | Check |
+|---|---|
+| 1. Drain the spools with the **new** forwarder; the old one leaves `*.jsonl.staged` files. | `novafabric-spool-forwarder --spool <dir> --drain-until-empty` exits 0 |
+| 2. Finish interrupted deletes with the new release; v0.122.0 does not know this folder. | `ls <capsule store>/.novafabric/deleting` is empty or absent |
+| 3. Stop every server, then follow [Back to v0.122.0](#back-to-v01220-from-metadatastore-v006): restore the backup, or undo the one migration by hand. That section also explains a false `Restore FAILED` of v0.122.0. | `nova db upgrade` of v0.122.0 exits 0 |
+| 4. Keep HTTPS on names that used it (see After). | `curl -I https://<name>/livez` |
+
+Capsules written by this release can be read by v0.122.0. The extra ClickHouse table and column do no harm.
+
+---
+
 ## 1. The compatibility contract: expand-contract, N/N+1
 
 **Status: contract — accepted
@@ -436,17 +532,59 @@ rollback of this step. Note the capsule format overall is **experimental**
 (not frozen until the v1.0 schema freeze) — newer minors read older capsules;
 `migrate-schema` exists for the v0-era layout specifically.
 
-### 5.3 Switching a Compose or Helm deployment from dashboard to server mode
+### 5.3 Two capsule stores on one data volume
 
-**Status: works today** (both modes are experimental). The two modes keep capsules in different
-directories of the same data volume: dashboard mode (`NOVA_MODE=dashboard`, Helm
-`mode: dashboard`) passes `--capsule-dir /data/capsules`, while server mode leaves
-`NOVAFABRIC_CAPSULE_DIR` unset and uses `$NOVAFABRIC_HOME/capsules` (`/data/nova/capsules`).
-When you switch to server mode, set `NOVAFABRIC_CAPSULE_DIR=/data/capsules` (Compose: the
-`nova` service's `environment:`; Helm: `extraEnv`) so the server keeps using the capsules
-recorded so far. Nothing moves or re-points them for you. If capsules sit in the store the
-server does not use, `nova server start` logs a warning naming both paths, and
-`nova doctor --check-server` reports it as the `capsule-store` check (WARN).
+**Status: works today** (both modes are experimental). A data volume can hold capsules in
+`/data/capsules` and in `/data/nova/capsules` (`$NOVAFABRIC_HOME/capsules`). A running container
+uses one of them, and nothing moves or re-points the other for you:
+
+- **Dashboard mode** always reads `/data/capsules`. Up to v0.122.0, a capture run inside the
+  Compose container without `-o` went to `/data/nova/capsules`. At start, the container says so
+  when it finds capsules there (`[nova] notice:` in its log).
+- **Server mode** reads `NOVAFABRIC_CAPSULE_DIR`. The Compose files set it to `/data/capsules`. A
+  plain `docker run` and the Helm chart do not set it in server mode, so the server uses
+  `/data/nova/capsules`: when you switch such a deployment from dashboard to server mode, set
+  `NOVAFABRIC_CAPSULE_DIR=/data/capsules` (Helm: `extraEnv`) so it keeps using the capsules
+  recorded so far. If capsules sit in the store the server does not use, `nova server start` logs
+  a warning naming both paths, and `nova doctor --check-server` reports it as the `capsule-store`
+  check (WARN).
+
+To have the capsules of `/data/nova/capsules` listed too, stop the container and move their
+directories, each with everything in it, into `/data/capsules`. Do not overwrite a directory that is
+already there.
+
+### 5.4 A container started with `docker run`: home, audit log and keyring
+
+**Status: works today.** Only for a plain `docker run`. The Compose files, the release bundle
+and the Helm chart set these paths themselves, and nothing changes for them.
+
+The image now keeps everything on the data volume. Images up to v0.122.0 used `/home/nova`,
+which they did not create, so server mode did not start unless you mounted that directory or
+set the paths yourself:
+
+| What | Up to v0.122.0 | Now | Variable |
+|---|---|---|---|
+| Home (token, keys, capsules, legal holds) | `/home/nova/.novafabric` | `/data/nova` | `NOVAFABRIC_HOME` |
+| Hash-chained audit log | `/home/nova/.local/share/novafabric/audit.jsonl` | `/data/nova/audit/audit.jsonl` | `NOVAFABRIC_AUDIT_LOG_PATH` |
+| Trust keyring | `/home/nova/.config/novafabric/keyring` | `/data/nova/keyring` | `NOVAFABRIC_KEYRING_DIR` |
+
+If you mounted the old location, the new image uses the new one and leaves yours alone: it
+starts with a new token, new keys, no legal holds and a new audit log. At every start it
+prints which path is in use and where the older one is; look for `[nova] notice:` in
+`docker logs`. NovaFabric never moves, merges or deletes the older files. Choose one:
+
+- **Keep the old location** (nothing to copy): start the new container with the same mount and
+
+  ```
+  -e NOVAFABRIC_HOME=/home/nova/.novafabric
+  -e NOVAFABRIC_AUDIT_LOG_PATH=/home/nova/.local/share/novafabric/audit.jsonl
+  -e NOVAFABRIC_KEYRING_DIR=/home/nova/.config/novafabric/keyring
+  ```
+
+- **Move to the data volume:** with the container stopped, copy the older files to the new
+  paths, owned by uid 1000, before the new image first starts. Once the new image has written
+  its own audit log, do not merge the two: each is a hash chain of its own. Keep the older
+  file and verify it on its own.
 
 ---
 
@@ -546,30 +684,6 @@ set.
 **Behaviour.** Evidence export, `--require-faithful` and `nova assure` gates,
 server request limits and OTLP content capture also changed; see the release
 note.
-
-### After v0.124.0 — a protection that is configured but not on stops the start
-
-- **`nova server start`** exits 2 on TLS paths without `tls.enabled`, a step-up age without `step_up.enabled`, a misspelt
-  TLS, step-up or API-key variable, or a repeated `tls`, `step_up` or `api_keys` block; Helm refuses unknown keys in
-  `networkPolicy` and `externalDatabase`. Run `nova doctor --check-server` before restarting.
-- **Go collector** with `local_wal: true` does not start when `NOVAFABRIC_ENV` is `prod` or `production`, and
-  **the Ansible role** stops on a `novafabric_` variable it does not have, your own helpers included.
-
-### v0.124.0 — sandboxed server replay and stricter verification
-
-These changes were prepared as 0.123.0, which was never tagged or published. Read the
-[0.123.0 release note](../releases/v0.123.0.md#behaviour-changes-and-upgrade-notes) before upgrading.
-
-- **Server replay:** `mocked` jobs need `bwrap` and get no server environment or host files; the published image
-  has no `bwrap`.
-- **CI scripts:** remove options `nova verify` would not read (now exit 2); an unfinished capture now exits 1.
-- **Cross-origin dashboards:** set `NOVAFABRIC_SERVE_DEV_CORS=1` on the server being connected to.
-- **Capture below `forensic`:** A2A content and failed-run error messages are no longer kept.
-- **Workspace-bound keys:** jobs that read stored data or `/metrics` need an unbound key.
-- **Killed captures:** run `nova doctor --recover` before exporting one.
-- **Postgres MetadataStore:** stop v0.122.0 servers before `nova db upgrade` (`v006`, §4c).
-- **Going back** to v0.122.0 needs the backup or one SQL step: see
-  [§7](#back-to-v01220-from-metadatastore-v006).
 
 ### v0.122.0 — broader redaction and stricter evidence checks
 
@@ -690,7 +804,7 @@ Honesty section. Supported:
   `Can't locate revision identified by '…'`, and the Docker entrypoint, the Helm
   init container and the systemd unit run it first. Restore the
   pre-upgrade backup (`NOVAFABRIC_ALLOW_SCHEMA_SKEW=1` is unsupported
-  break-glass, and does not help `nova db upgrade`). The release after v0.122.0 adds
+  break-glass, and does not help `nova db upgrade`). This release adds
   such a migration: see [below](#back-to-v01220-from-metadatastore-v006). Also excluded
   is the v0.110.0 per-track version
   table (last bullet): an older build that runs the MetadataStore track (the
@@ -725,7 +839,7 @@ Not supported:
 
 ### Back to v0.122.0 from MetadataStore `v006`
 
-**Status: works today.** The release after v0.122.0 adds MetadataStore migration `v006` on
+**Status: works today.** This release adds MetadataStore migration `v006` on
 Postgres and `v002` on SQLite. v0.122.0 then stops with `Can't locate revision identified by
 'v006'` (or `'v002'`). Stop every server first, then use one of two ways. Both were run on
 Postgres 16 and on SQLite: afterwards both `nova db upgrade` tracks of v0.122.0 exit 0, its

@@ -145,7 +145,8 @@ def _retention(level: CaptureLevel, ceiling: CaptureLevel | None) -> ContentRete
     return ContentRetention.MINIMIZED
 
 
-def _key_failure_reason(exc: BaseException) -> str:
+def key_failure_reason(exc: BaseException) -> str:
+    """The fixed text for why the content-digest key cannot be used. Holds no path."""
     from novafabric.capture.content_digest import (
         DigestKeyInsecureError,
         DigestKeyLocationError,
@@ -174,7 +175,7 @@ def _load_key(
         key = load_digest_key(key_dir)
         key_id = digest_key_id(key)
     except Exception as exc:  # noqa: BLE001 -- any failure means no key, never a fallback
-        return None, None, _key_failure_reason(exc)
+        return None, None, key_failure_reason(exc)
     if key_id in revoked_key_ids:
         return None, None, REASON_KEY_REVOKED
     return key, key_id, None

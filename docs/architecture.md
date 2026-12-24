@@ -33,7 +33,9 @@ that one run equals one process, that one capsule has one writer, that every
 agent is Python, that all capture is full capture, or that events arrive in
 order.
 
-SQLite is the local-mode default; Postgres is the server-mode backend.
+SQLite is the local-mode default; Postgres is an opt-in server-mode backend, which does not
+hold the data of the `/v0` routes yet
+([what is stored where](ops/server-deployment.md#what-is-stored-where)).
 **Postgres is never required for local mode** — if you find a code path that
 makes it required, that is a bug worth reporting.
 
@@ -300,7 +302,7 @@ because each one is load-bearing for a promise the project makes to users.
 | Mode | What runs | Storage | When |
 |---|---|---|---|
 | **Local** | The CLI only | Filesystem + SQLite | A laptop, a workstation, an HPC login node. The default. |
-| **Server** (experimental) | `nova server start` | SQLite or Postgres metadata + a capsule directory on the server | A team sharing capsules, with auth. Single-tenant today. |
+| **Server** (experimental) | `nova server start` | SQLite `registry.db` + a capsule directory on the server; Postgres opt-in ([what is stored where](ops/server-deployment.md#what-is-stored-where)) | A team sharing capsules, with auth. Single-tenant today. |
 | **Cluster-scale** (experimental, partial) | Node spools + spool forwarder + NATS consumers | Local capsules + off-node indexes | Many nodes producing capsules concurrently. |
 
 Every mode reads the same capsule format. Moving up a tier is a deployment

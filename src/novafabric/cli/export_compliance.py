@@ -30,6 +30,7 @@ CLI.
 from __future__ import annotations
 
 import json
+import shlex
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated, Any, Optional
@@ -204,7 +205,8 @@ def iso42001_cmd(
                 "(edited after sealing, a digested stream the seal does not cover, a seal "
                 "made before evidence digests that cannot vouch for any stream, or a "
                 f"damaged or substituted seal; reason: {verdict.reason}); refusing to "
-                f"export evidence from it — run `nova verify {capsule}` for the details"
+                f"export evidence from it — run "
+                f"`nova verify {shlex.quote(str(capsule))}` for the details"
             )
         if capsule_id is not None and capsule_id != ref.capsule_id:
             raise typer.BadParameter(

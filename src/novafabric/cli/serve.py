@@ -33,8 +33,8 @@ _EXPERIMENTAL_BANNER = """\
 [bold yellow]nova serve is EXPERIMENTAL.[/bold yellow]
 
 This dashboard:
-  • is opt-in (you ran `--experimental` to enable it),
-  • binds to 127.0.0.1 only (localhost),
+  • is opt-in (it starts only with `--experimental`),
+  • {reach},
   • requires a session token on /api/* routes (reused across restarts),
   • is NOT read-only: that token (scope `admin`, ADR-0228) can delete runs,
     erase PII, bypass a seal and assign roles — guard it like a root password.
@@ -57,6 +57,16 @@ class LinkScope(str, Enum):
 
     read = "read"
     operate = "operate"
+
+
+def _reach(host: str) -> str:
+    """Who can connect to *host*, for the start banner."""
+    if host in LOOPBACK_HOSTS:
+        return "answers this machine only (localhost)"
+    return (
+        f"listens on {safe(host)}, not only on localhost: any machine that reaches\n"
+        "    this address can use it with the token"
+    )
 
 
 def _url_host(host: str) -> str:
@@ -278,7 +288,8 @@ def serve_cmd(
 ) -> None:
     """Start the local dashboard.
 
-    Binds to 127.0.0.1 only. Requires --experimental and the
+    Binds to 127.0.0.1 unless --host names another address, which needs
+    --insecure. Requires --experimental and the
     'novafabric\\[serve]' extra (`pip install 'novafabric\\[serve]'`).
 
     Not read-only: Layer B mutations (register, promote, redact, export)
@@ -398,7 +409,7 @@ def serve_cmd(
             "[bold red]The `serve` extra is not installed.[/bold red]\n\n"
             "Install it with:\n\n"
             f"  [bold]{rich_install_command('serve')}[/bold]\n\n"
-            "(adds fastapi + uvicorn — both Apache-2.0 / MIT, ADR-0024 Tier A).",
+            "(adds the local web server and the DuckDB and PyArrow libraries it uses).",
             title="nova serve",
             border_style="red",
         ))
@@ -571,7 +582,7 @@ def serve_cmd(
             f"{escape(base_url)}/dashboard and paste it there.[/dim]\n"
         )
     console.print(Panel(
-        _EXPERIMENTAL_BANNER + "\n"
+        _EXPERIMENTAL_BANNER.format(reach=_reach(host)) + "\n"
         f"[bold]Listening:[/bold] {escape(base_url)}\n"
         + (
             f"[bold]Also answers:[/bold] {safe(', '.join(allowed_hosts))}\n"

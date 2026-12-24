@@ -11586,8 +11586,10 @@ refused without `--force`. With `--force`, a pre-flight first refuses a schema
 that holds an extension or a dump script psql could run a command from, a safety
 dump is taken into the `.pre-restore-…/` directory, and the dump's schemas are
 replaced and the dump replayed in one `psql` transaction (needs `psql`); an empty
-target is restored with `pg_restore` in one transaction. Failure leaves the DB
-unchanged. Then alembic migrations, manifest-anchored
+target is restored with `pg_restore` in one transaction. Against a server older than 17,
+which does not know the `transaction_timeout` setting that `pg_restore` 17 and later send, the
+restore runs again through `psql` without it. Failure leaves the DB
+unchanged. The home in the set is restored by the same command, into `--home`. Then alembic migrations, manifest-anchored
 row counts, and RLS enforcement are verified. `manifest`-only sets verify
 every pinned chain head against the live bucket and rebuild the metadata DB
 from the chain.
@@ -11848,7 +11850,10 @@ create`, for example) also exit `1`.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `NOVAFABRIC_HOME` | `~/.novafabric` | Root directory for all NovaFabric data. Controls the default locations of the capsule spool, registry DB, audit log, and token file. Set this for Docker (`/data/nova`), multi-user, or non-default-home deployments. |
+| `NOVAFABRIC_HOME` | `~/.novafabric` | Root directory for NovaFabric data. Controls the default locations of the capsules, event spool, registry DB, signing keys, dashboard audit log and token file. Set this for multi-user or non-default-home deployments; the container image sets it to `/data/nova`. It does **not** move the three paths in the next rows. |
+| `NOVAFABRIC_AUDIT_LOG_PATH` | `$XDG_DATA_HOME/novafabric/audit.jsonl`, else `~/.local/share/novafabric/audit.jsonl` | The hash-chained audit log. The container image sets it to `/data/nova/audit/audit.jsonl` |
+| `NOVAFABRIC_KEYRING_DIR` | `~/.config/novafabric/keyring` | The trust keyring (promotion and approval keys). The container image sets it to `/data/nova/keyring` |
+| `NOVAFABRIC_VIEWS_DIR` | `./.novafabric/views` | Saved views. The container image sets it to `/data/nova/views` |
 | `NOVAFABRIC_DB_PATH` | `~/.novafabric/registry.db` | Path to the SQLite registry database (registry and lineage index only) |
 | `NOVAFABRIC_METADATA_DB_PATH` | `$NOVAFABRIC_HOME/metadata.db` | Path to the SQLite MetadataStore database — the runtime store and `nova db upgrade` (metadata track) |
 | `OPENLINEAGE_URL` | — | HTTP endpoint for `nova lineage emit-openlineage` (and auto-emit at capture) |
@@ -15186,8 +15191,11 @@ The adapter wraps `invoke_agent()` and passes the `completion` EventStream throu
 Each trace part it carries (with `enableTrace=True`) becomes one record in
 `bedrock-traces.jsonl`, one per `Trace` kind present (orchestration, pre-/post-processing,
 routing classifier, custom orchestration, guardrail, failure). A record holds the agent
-identifiers and event time plus the trace body at the `forensic` capture level, or only its
-`sha256` digest otherwise: an orchestration trace contains the full model prompt. The
+identifiers and event time plus the trace body at the `forensic` capture level. Otherwise it
+holds a digest of the body, taken after secrets are masked and keyed with this installation's
+content-digest key (`digest`, `digest_key_id`), because an orchestration trace contains the full
+model prompt. Without a usable key, or for a trace over 64 KiB, there is no digest and
+`digest_omitted` says why. Records written by earlier versions hold a plain `sha256` digest. The
 manifest points at the file (`extensions."com.amazonaws.bedrock".traces_ref`) only when
 one was written, and it never copies `inputText`. A trace that cannot be written (a full
 disk, say) does not interrupt the stream: `metadata.dropped_traces` counts the events whose
@@ -15420,7 +15428,8 @@ nova replay <run-id>                 # tool bodies do not run; results come from
   (`transport: python`, `io.novafabric.tool_surface: langchain.tool`, the model's
   `io.novafabric.langchain_tool_call_id`). Arguments are the ones the model sent:
   values `ToolNode` injects (state, store, runtime, call id) are left out and named in
-  `io.novafabric.ignored_arguments`, so a served call is matched on its arguments alone,
+  `io.novafabric.ignored_arguments` (an input key the tool does not declare is written there as
+  `(undeclared)`), so a served call is matched on its arguments alone,
   not on the state it would have seen. Arguments and the body's result are kept only at
   the `forensic` / `air_gapped` capture level; otherwise only after-redaction digests
   are kept and replay refuses the call with a re-capture hint.

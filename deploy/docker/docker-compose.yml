@@ -127,8 +127,14 @@ services:
       dockerfile: deploy/docker/Dockerfile
     container_name: novafabric-serve
     ports:
-      - "127.0.0.1:4321:4321"
+      # Port 4321 of this host in both modes, whatever NOVA_PORT says inside.
+      - "127.0.0.1:4321:${NOVA_PORT:-4321}"
     environment:
+      # What this container runs (docs/operator-guide.md §7.6). Set them in .env.
+      NOVA_MODE: ${NOVA_MODE:-dashboard}
+      NOVA_PORT: ${NOVA_PORT:-4321}
+      NOVA_WORKERS: ${NOVA_WORKERS:-1}
+      NOVA_DB_REVISION: ${NOVA_DB_REVISION:-head}
       NOVAFABRIC_HOME: /data/nova
       NOVAFABRIC_EVIDENCE_DIR: /data/capsules/evidence
       # The store the dashboard serves. It is outside NOVAFABRIC_HOME, so without this
@@ -173,7 +179,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    # Both modes expose /livez; port follows NOVA_PORT (4321 dashboard default).
+    # Both modes expose /livez.
     healthcheck:
       test:
         - CMD-SHELL

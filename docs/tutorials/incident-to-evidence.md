@@ -14,8 +14,10 @@ and replay as much as the record allows. Start from what exists:
 | Neither | Nothing to seal. A trace or log you did not keep cannot be rebuilt | none |
 
 NovaFabric does not fetch or read a Langfuse trace export. The trace route takes OTLP/JSON
-(`resourceSpans`), for example what your application's OpenTelemetry exporter sends; it has not been
-tried with anything exported from Langfuse. Nothing here starts on its own: a person runs each step.
+(`resourceSpans`), for example what your application's OpenTelemetry exporter sends. Langfuse documents
+its file exports as [CSV, JSON, JSONL and
+Parquet](https://langfuse.com/docs/api-and-data-platform/features/export-to-blob-storage), not as OTLP, so
+this route cannot read them. Nothing here starts on its own: a person runs each step.
 
 ## Before you start
 

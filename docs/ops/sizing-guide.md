@@ -26,7 +26,7 @@ your own workload before committing hardware.
 | **`runs_cache` index** | table inside `registry.db` | one row per run | Yes — always rebuildable from the capsule filesystem (`src/novafabric/registry/runs_cache.py`) |
 | **Lineage graph** (SQLite) | `registry.db` (`lineage_nodes`/`lineage_edges`) | edges per run (typically a handful) | Capture-written edges yes (from each capsule's `lineage.jsonl`); `depends_on` edges declared when an asset is registered are in no capsule, so no |
 | **NovaSeal Merkle log** | `~/.novafabric/novaseal-merkle.db` | one entry per sealed capsule | No — append-only evidence |
-| **Server metadata DB** | Postgres (server mode) or SQLite (`~/.novafabric/metadata.db`) | runs, capsules, signatures, RBAC, audit | Partially — see `nova rebuild-metadata-db` |
+| **Server metadata DB** | Postgres (server mode) or SQLite (`~/.novafabric/metadata.db`) | tables for runs, capsules and signatures; **`nova server` adds no row to them today** ([what is stored where](server-deployment.md#what-is-stored-where)) | Partially — see `nova rebuild-metadata-db` |
 | **WORM object store** | S3/Azure/GCS/Ceph bucket (experimental, cluster tier) | capsule objects + manifest chain | Capsule records in the metadata DB are rebuildable *from* it, not vice versa |
 
 `~/.novafabric` is the default `$NOVAFABRIC_HOME`; every `~/.novafabric/…`
@@ -107,7 +107,7 @@ that instead wherever possible.
 | Runs | Capsule store (light / typical / heavy) | `runs_cache` (~0.5 KB/run) | Lineage SQLite (~1 KB/run) | Notes |
 |---|---|---|---|---|
 | 1 000 | 50 MB / 500 MB / 5 GB | < 1 MB | ~1 MB | Laptop-class. SQLite everywhere. |
-| 100 000 | 5 GB / 50 GB / 500 GB | ~50 MB | ~100 MB | Still fine for SQLite indexes; capsule *payload* disk is the real budget. Consider Postgres server mode for multi-user access. |
+| 100 000 | 5 GB / 50 GB / 500 GB | ~50 MB | ~100 MB | Still fine for SQLite indexes; capsule *payload* disk is the real budget. Consider server mode for multi-user access. |
 | 1 000 000 | 50 GB / 500 GB / 5 TB | ~500 MB | ~1 GB (≈ millions of edges — **past** the documented SQLite lineage comfort zone) | One directory per run × ~12 files ⇒ ~12 M inodes: plan filesystem limits, or move capsule objects to the WORM object store tier. KuzuDB lineage tier recommended. |
 
 Two non-obvious limits at the top end:
@@ -128,7 +128,7 @@ Two non-obvious limits at the top end:
 | Concern | Local (SQLite) | Server mode (Postgres) |
 |---|---|---|
 | Default | Yes — zero setup, `~/.novafabric/registry.db` | Opt-in (`pip install 'novafabric[server]'`, [Server Deployment Guide](server-deployment.md)) |
-| Concurrency | Single machine, single writer per DB file | Multi-user over `/v0` REST; RLS tenant isolation |
+| Concurrency | Single machine, single writer per DB file | Multi-user over `/v0` REST, for a single tenant. The routes use the server's SQLite `registry.db` with this backend too ([what is stored where](server-deployment.md#what-is-stored-where)) |
 | Writers | One | **Still one** — see §7 (ADR-0180) |
 | Migration | — | `nova migrate-to-postgres` (idempotent; the SQLite file is never modified) |
 | Query latency | — | **Not measured.** `docs/releases/v0.24.0.md` names a `query_runs` p99 ≤ 200 ms test, but `tests/metadata_store/test_scale_migration.py` today gates only a 100 K-row SQLite insert at < 30 s; no test gates `query_runs` latency |
@@ -229,12 +229,14 @@ server process.** What *is* contractual:
   through v1.0.** Multi-writer, clustering, leader election, automatic
   failover, and cross-region active-active are explicitly **not promised**.
 - Practical consequence for sizing: **ingest throughput scales vertically
-  only** (bigger box, faster Postgres). If one tenant can saturate the
+  only** (a bigger box with a faster disk; uploads do not write to Postgres today, see
+  [what is stored where](server-deployment.md#what-is-stored-where)). If one tenant can saturate the
   writer, enable rate limiting/quotas (ADR-0179) rather than adding writers.
 - A passive standby pointed at the same Postgres + object store may be
   pre-provisioned; promotion is operator-driven with a strict
-  never-two-writers fencing invariant (ADR-0180 D2). RPO is bounded by
-  Postgres replication lag plus WORM object-store durability.
+  never-two-writers fencing invariant (ADR-0180 D2). The server's `registry.db` and capsule
+  directory are local files, so the standby needs a copy of them, and the RPO is bounded by
+  how old that copy is; Postgres replication does not carry them.
 - The Helm chart pins `replicaCount: 1` deliberately — do not scale it out.
 
 For growth beyond one writer + one Postgres, the design intent (collector
@@ -253,8 +255,9 @@ federation remains **future design**.
 2. Budget capsule-store disk = per-capsule × expected runs × retention
    window; add ~1 KB/run (*estimate*) for indexes and lineage.
 3. Below ~1 M lineage edges and single-machine access: stay on SQLite.
-4. Multi-user or > ~100 K runs: Postgres server mode; size Postgres with
-   standard tooling; keep exactly one writer (ADR-0180).
+4. Multi-user: server mode, with exactly one writer (ADR-0180). Size the disk of its
+   `registry.db` and capsule directory; `--backend postgres` does not take that data today
+   ([what is stored where](server-deployment.md#what-is-stored-where)).
 5. Millions of runs / inode pressure: move capsule objects to a WORM object
    store (experimental) and plan lineage on an at-scale backend such as KuzuDB
    (experimental; not yet a `nova lineage-store migrate` target —

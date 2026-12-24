@@ -22,11 +22,11 @@ import pytest
 import yaml
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from tests.serve.test_otlp_split_traces import seal_profile  # noqa: F401
 
 from novafabric.otel import genai_ingest
 from novafabric.serve import otlp_resend, token_store
 from novafabric.serve.app import create_app
+from serve.test_otlp_split_traces import seal_profile  # noqa: F401
 
 TOKEN = "serve-token-" + "for-resend-tests"
 SPLIT = "NOVA_OTLP_SPLIT_TRACES"
