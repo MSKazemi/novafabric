@@ -27,7 +27,8 @@
 #   NOVAFABRIC_HPC_STORAGE           Set to "lustre" to use Lustre-based spool path
 #   LUSTRE_SPOOL_PATH                Lustre mount point (required if NOVAFABRIC_HPC_STORAGE=lustre)
 #   NOVAFABRIC_CLUSTER_ID            Cluster identifier string (default: local)
-#   NOVAFABRIC_EPILOG_DRAIN_TIMEOUT  Wall-clock seconds the spool drain may take (default: 40).
+#   NOVAFABRIC_EPILOG_DRAIN_TIMEOUT  Wall-clock seconds the spool drain may take (default: 40;
+#                                    a whole number, anything else means the default).
 #                                    The forwarder checks it between passes; a hard kill
 #                                    follows 10 s later.
 #   NOVAFABRIC_EPILOG_DRAIN_PASSES   Most drain passes (default: 100).
@@ -125,6 +126,14 @@ is_hub() {
 DRAIN_TIMEOUT="${NOVAFABRIC_EPILOG_DRAIN_TIMEOUT:-40}"
 DRAIN_PASSES="${NOVAFABRIC_EPILOG_DRAIN_PASSES:-100}"
 FORWARDER="${NOVAFABRIC_SPOOL_FORWARDER:-novafabric-spool-forwarder}"
+# A value such as "40s" or "08" in the arithmetic below ends a POSIX shell with a
+# non-zero status: the drain never runs and Slurm drains the node.
+case "${DRAIN_TIMEOUT}" in
+    *[!0-9]*|0*)
+        log "NOVAFABRIC_EPILOG_DRAIN_TIMEOUT=${DRAIN_TIMEOUT} is not a whole number of seconds; using 40"
+        DRAIN_TIMEOUT=40
+        ;;
+esac
 if [ -z "${SPOOL_OK}" ] || [ -z "${LOG_OK}" ]; then
     :  # no usable spool, or no log to write to: the redirect below would never run
 elif ! command -v "${FORWARDER}" > /dev/null 2>&1; then
@@ -141,7 +150,7 @@ else
     rc=$?
     case "${rc}" in
         0) log "spool ${SPOOL_DIR} drained" ;;
-        3) log "spool ${SPOOL_DIR} not empty after the drain limits; kept for a later drain (or it holds *.unreadable files)" ;;
+        3) log "spool ${SPOOL_DIR} not empty after the drain limits; kept for a later drain (or it holds *.unreadable or *.jsonl.tmp files)" ;;
         124|143|137) log "spool drain gave up after ${DRAIN_TIMEOUT} s; spool ${SPOOL_DIR} kept" ;;
         *) log "spool drain failed: exit ${rc}; spool ${SPOOL_DIR} kept" ;;
     esac

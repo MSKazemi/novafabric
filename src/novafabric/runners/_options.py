@@ -177,6 +177,30 @@ def coerce_str_dict(value: Any, *, name: str = "runner option") -> dict[str, str
     return {str(k): str(v) for k, v in value.items()}
 
 
+def coerce_json_object(value: Any, *, name: str) -> dict[str, Any] | None:
+    """A nested option from a real mapping or a JSON object string; ``None`` when unset.
+
+    Unlike :func:`coerce_str_dict` its values may be of any type, so there is no
+    ``k=v`` form. Anything else is refused: dropping a memory limit in silence
+    starts the workload without it.
+
+    Raises:
+        RunnerOptionError: the value is neither a mapping nor a valid JSON object.
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        try:
+            value = json.loads(value, object_pairs_hook=_reject_duplicate_keys)
+        except _DuplicateKey as dup:
+            raise RunnerOptionError(f"{name} names {dup.key!r} more than once") from None
+        except (ValueError, RecursionError):
+            raise RunnerOptionError(f"{name} is not valid JSON") from None
+    if not isinstance(value, dict):
+        raise RunnerOptionError(f"{name} must be a mapping or a JSON object")
+    return value
+
+
 def directive_value(name: str, value: str, *, allow_spaces: bool = False) -> str:
     """*value* as it may appear on a ``#BSUB`` / ``#PBS`` directive line.
 

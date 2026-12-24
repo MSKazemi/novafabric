@@ -68,6 +68,14 @@ from novafabric.runners._types import RunnerJobResult, RunnerJobSpec
 _PBS_UNKNOWN_JOB = "UNKNOWN"
 _PBS_TERMINAL_STATES = {"C", "F", _PBS_UNKNOWN_JOB}  # Completed / Finished (OpenPBS)
 
+#: OpenPBS's ``JOB_EXEC_KILL_*`` codes: the job ran and MOM killed it at a limit
+#: (https://github.com/openpbs/openpbs/blob/master/src/include/job.h). Torque's own
+#: limit codes (-10 to -12) mean something else on OpenPBS, so they are not named.
+_PBS_LIMIT_KILLS = {
+    -24: "ncpus (burst)", -25: "ncpus (sum)", -26: "vmem", -27: "mem", -28: "cput",
+    -29: "walltime",
+}
+
 #: ``qstat``'s exit status for ``PBSE_UNKJOBID`` (15001), as the shell sees it.
 _QSTAT_UNKNOWN_JOB_EXIT = 15001 & 0xFF
 
@@ -94,7 +102,7 @@ _PBS_SCRIPT_TEMPLATE = """\
 cd "$PBS_O_WORKDIR"
 
 {extra_exports}# NovaFabric sitecustomize injection — enables wire-level capture on compute node
-export PYTHONPATH={sitecustomize_dir}:"$PYTHONPATH"
+export PYTHONPATH={sitecustomize_dir}${{PYTHONPATH:+":$PYTHONPATH"}}
 export NOVAFABRIC_CAPSULE_DIR={capsule_dir}
 export NOVAFABRIC_SPAN_ID={span_id}
 
@@ -450,13 +458,16 @@ class PBSRunner:
             )
 
         # Outside 0-255 the status is PBS's own: negative means it could not run
-        # the job, 256+N that signal N killed it. Neither fits a process exit code.
+        # the job or killed it at a limit, 256+N that signal N killed it. Neither fits a
+        # process exit code.
         runner_status, runner_error = "completed", None
         if workload_exit < 0 or workload_exit >= 256:
-            cause = (
-                "PBS could not run the job" if workload_exit < 0
-                else f"killed by signal {workload_exit - 256}"
-            )
+            if workload_exit in _PBS_LIMIT_KILLS:
+                cause = f"killed for exceeding its {_PBS_LIMIT_KILLS[workload_exit]} limit"
+            elif workload_exit < 0:
+                cause = "PBS could not run the job"
+            else:
+                cause = f"killed by signal {workload_exit - 256}"
             runner_status = "killed"
             runner_error = f"job {job_id}: PBS exit status {workload_exit} ({cause})"
             workload_exit = 1 if workload_exit < 0 else 128 + workload_exit - 256
