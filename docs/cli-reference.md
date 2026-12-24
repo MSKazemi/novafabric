@@ -9453,16 +9453,21 @@ nova diff --cycles q1.json q2.json \
 The first argument is the earlier cycle. Options:
 - `--previous-bundles PATH`, `--current-bundles PATH` — an Evidence Bundle of the earlier or later
   cycle, or a directory whose `.zip` files (not those in subdirectories) are its bundles. Required,
-  repeatable. Give every bundle the cycle lists and no other.
+  repeatable. Give every bundle the cycle lists and no other. A `note:` line on stderr names what
+  else is in the directory and was not read, for example `X.ZIP` (at most 10 names, then a count).
 - `--public-key PEM` — a public key allowed to sign a cycle file. Required, repeatable.
 - `--bundle-key PEM` — a public key allowed to sign a bundle. Repeatable; without it the
-  `--public-key` keys are used.
+  `--public-key` keys are used. Give one Ed25519 key per file. Every key file is loaded first, and
+  one that holds no such key is refused even if another key verifies.
 - `--json` (or `--output-format json`) — the comparison as JSON, with `equivalent`: `true` only when
   there is no change, no gap and nothing unknown.
 - `--assert-no-regressions` — set the exit code from the result, as below.
 
-These options without `--cycles`, or `--cycles` with `--media`, `--significance`, `--group-by`,
-`--environment`, `--graph-shape`, `--assert-same-shape` or `github-annotation`, are a usage error.
+The bundle and key options without `--cycles` are a usage error. So is `--cycles` with any option of
+another mode, such as `--media`, `--perceptual`, `--significance`, `--baseline`, `--metric`,
+`--group-by`, `--graph-shape` or `--output-format github-annotation`.
+
+Two files with the same cycle ID are compared, and `same_cycle_id_in_both` is listed as unknown.
 
 Exit codes:
 
@@ -9470,7 +9475,7 @@ Exit codes:
 |---|---|
 | `0` | The cycles were compared. With `--assert-no-regressions`: they are equivalent |
 | `1` | `--assert-no-regressions` only: a change or a gap is listed |
-| `2` | Nothing was compared: a file cannot be read, a signature, signer or bundle does not verify, a bundle is missing or not listed, the systems differ, the order is wrong, or a usage error. One `error:` line is on stderr and nothing on stdout. Or, with `--assert-no-regressions`, no change or gap is listed but something is unknown or not comparable |
+| `2` | Nothing was compared: a file cannot be read, a key is not an Ed25519 public key, a signature, signer or bundle does not verify, a bundle is missing or not listed, the systems differ, the order is wrong, or a usage error. One `error:` line is on stderr and nothing on stdout. Or, with `--assert-no-regressions`, no change or gap is listed but something is unknown or not comparable |
 
 ### nova diff --significance (experimental)
 

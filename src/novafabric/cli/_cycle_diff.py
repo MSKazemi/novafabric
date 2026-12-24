@@ -22,6 +22,8 @@ from novafabric.cli._output import emit_json
 _MAX_CYCLE_FILE_BYTES = 17 * 1024 * 1024
 #: A PEM public key is well under 1 KiB; this only stops a wrong path from filling memory.
 _MAX_KEY_BYTES = 64 * 1024
+#: Names printed for one bundle directory; the rest are counted.
+_MAX_NAMES = 10
 
 
 def _read(path: Path, limit: int, what: str) -> bytes:
@@ -35,6 +37,17 @@ def _read(path: Path, limit: int, what: str) -> bytes:
     return data
 
 
+def _key(path: Path, what: str) -> bytes:
+    from novafabric.evidence.signing import verify_with_pem  # noqa: PLC0415
+
+    pem = _read(path, _MAX_KEY_BYTES, what)
+    try:
+        verify_with_pem(pem, b"", b"")  # raises for a key that cannot verify anything
+    except ValueError as exc:
+        raise ValueError(f"{what} {path}: not an Ed25519 public key in PEM format") from exc
+    return pem
+
+
 def _envelope(path: Path) -> dict[str, Any]:
     try:
         document = json.loads(_read(path, _MAX_CYCLE_FILE_BYTES, "cycle file"))
@@ -46,11 +59,21 @@ def _envelope(path: Path) -> dict[str, Any]:
 
 
 def _bundle_files(paths: Sequence[Path]) -> list[Path]:
-    """Each path, with a directory replaced by the ``*.zip`` files directly in it."""
+    """Each path, with a directory replaced by the ``*.zip`` files directly in it.
+
+    What else a directory holds is named on stderr: a bundle saved as ``X.ZIP`` would
+    otherwise only show up as "not supplied".
+    """
     found: list[Path] = []
     for path in paths:
         if path.is_dir():
-            inside = sorted(p for p in path.iterdir() if p.suffix == ".zip")
+            entries = sorted(path.iterdir())
+            inside = [p for p in entries if p.suffix == ".zip"]
+            others = [p.name + "/" * p.is_dir() for p in entries if p.suffix != ".zip"]
+            if others:
+                more = len(others) - _MAX_NAMES
+                names = ", ".join(others[:_MAX_NAMES]) + (f" and {more} more" if more > 0 else "")
+                typer.echo(visible(f"note: not read in {path}: {names}"), err=True)
             if not inside:
                 raise ValueError(f"bundle directory {path}: no .zip file in it")
             found += inside
@@ -81,8 +104,8 @@ def run_cycle_diff(
     from novafabric.evidence.assessment_cycle import diff_cycles  # noqa: PLC0415
 
     try:
-        cycle_pems = [_read(p, _MAX_KEY_BYTES, "public key") for p in public_keys]
-        bundle_pems = [_read(p, _MAX_KEY_BYTES, "bundle key") for p in bundle_keys]
+        cycle_pems = [_key(p, "public key") for p in public_keys]
+        bundle_pems = [_key(p, "bundle key") for p in bundle_keys]
         diff = diff_cycles(
             _envelope(previous),
             _bundle_files(previous_bundles),

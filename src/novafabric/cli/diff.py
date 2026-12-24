@@ -405,6 +405,28 @@ def _run_significance(
         raise typer.Exit(code=code)
 
 
+#: The parameters ``--cycles`` reads. Every other one is refused with it, so an option
+#: added for another mode is refused too instead of being ignored.
+_CYCLES_PARAMETERS = frozenset(
+    {
+        "ref_a", "ref_b", "cycles", "previous_bundles", "current_bundles", "public_key",
+        "bundle_key", "output_format", "json_flag", "assert_no_regressions",
+    }
+)
+
+
+def _options_not_for_cycles(ctx: typer.Context) -> list[str]:
+    """The options given on this command line that ``--cycles`` would not read."""
+    given: list[str] = []
+    for parameter in ctx.command.params:
+        if parameter.name is None or parameter.name in _CYCLES_PARAMETERS:
+            continue
+        source = ctx.get_parameter_source(parameter.name)
+        if source is not None and source.name != "DEFAULT":
+            given.append(parameter.opts[0])
+    return given
+
+
 def _resolve_output_format(
     ctx: typer.Context, output_format: DiffOutputFormat, json_flag: bool
 ) -> DiffOutputFormat:
@@ -642,15 +664,12 @@ def diff_cmd(
     output_format = _resolve_output_format(ctx, output_format, json_flag)
     cycle_inputs = (previous_bundles, current_bundles, public_key, bundle_key)
     if cycles:
-        if (
-            media or significance or graph_shape or assert_same_shape
-            or group_by is not None or environment is not None
-            or output_format == DiffOutputFormat.github_annotation
-        ):
+        refused = _options_not_for_cycles(ctx)
+        if output_format == DiffOutputFormat.github_annotation:
+            refused.append("--output-format github-annotation")
+        if refused:
             raise typer.BadParameter(
-                "--cycles cannot be combined with --media, --significance, --group-by, "
-                "--environment, --graph-shape, --assert-same-shape or "
-                "--output-format github-annotation",
+                f"--cycles cannot be combined with {', '.join(refused)}",
                 param_hint="'--cycles'",
             )
         if ref_a is None or ref_b is None:

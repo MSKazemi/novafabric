@@ -15,6 +15,8 @@ from typing import Any
 
 import pytest
 from click.testing import Result
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import x25519
 from evidence.test_assessment_cycle import _World
 from typer.testing import CliRunner
 
@@ -170,7 +172,72 @@ def test_another_signer_is_refused(files: _Files, tmp_path: Path, option: str) -
 
 def test_a_key_file_without_a_key_is_refused(files: _Files) -> None:
     files.key.write_text("not a key")
-    _refused(files.run(), "not signed by a trusted cycle signer")
+    _refused(files.run(), f"public key {files.key}: not an Ed25519 public key")
+
+
+@pytest.mark.parametrize("option", ["--public-key", "--bundle-key"])
+@pytest.mark.parametrize("kind", ["text", "empty", "private", "other type"])
+def test_one_bad_key_is_refused_after_a_good_one(
+    files: _Files, tmp_path: Path, option: str, kind: str
+) -> None:
+    bad = tmp_path / "bad.pem"
+    if kind == "private":
+        bad = generate_keypair(tmp_path / "other")[0]
+    elif kind == "other type":
+        bad.write_bytes(
+            x25519.X25519PrivateKey.generate().public_key().public_bytes(
+                serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+            )
+        )
+    else:
+        bad.write_text("not a key" if kind == "text" else "")
+    good = ("--bundle-key", str(files.key))
+    result = files.run(*good, option, str(bad))
+    _refused(result, f"{option[2:].replace('-', ' ')} {bad}: not an Ed25519 public key")
+
+
+def test_a_second_good_key_is_accepted(files: _Files, tmp_path: Path) -> None:
+    other, _ = generate_keypair(tmp_path / "other")
+    pem = tmp_path / "other.pub.pem"
+    pem.write_bytes(LocalSigner(other).public_pem)
+    result = files.run("--public-key", str(pem))
+    assert result.exit_code == 0, result.output
+
+
+def test_one_cycle_id_for_both_cycles_is_reported(files: _Files, world: _World) -> None:
+    files.sign(world.q1(), _same_as_q1(world, cycle_id="2026-Q1"))
+    result = files.run("--assert-no-regressions")
+    assert result.exit_code == 2, result.output
+    assert "Unknown or not comparable: 1\n  cycle 2026-Q1: same_cycle_id_in_both" in result.stdout
+
+
+def test_what_a_bundle_directory_holds_besides_bundles_is_named(files: _Files) -> None:
+    (files.b1 / "X.ZIP").write_bytes(b"x")
+    (files.b1 / "notes\n.txt").write_text("x")
+    (files.b1 / "older").mkdir()
+    result = files.run("--json")
+    assert result.exit_code == 0, result.output
+    json.loads(result.stdout)
+    assert result.stderr == f"note: not read in {files.b1}: X.ZIP, notes\\n.txt, older/\n"
+
+
+def test_the_names_not_read_are_bounded(files: _Files) -> None:
+    for number in range(12):
+        (files.b2 / f"n{number:02}.txt").write_text("x")
+    stderr = files.run().stderr
+    assert stderr.endswith("n08.txt, n09.txt and 2 more\n")
+    assert stderr.count("\n") == 1
+
+
+def test_a_bundle_with_another_suffix_is_named_before_the_error(files: _Files) -> None:
+    (bundle,) = files.b1.iterdir()
+    bundle.rename(bundle.with_suffix(".ZIP"))
+    result = files.run()
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    note, error = result.stderr.splitlines()
+    assert note == f"note: not read in {files.b1}: {bundle.stem}.ZIP"
+    assert error == f"error: cycles not compared: bundle directory {files.b1}: no .zip file in it"
 
 
 def test_a_listed_bundle_that_is_not_there_is_refused(files: _Files, world: _World) -> None:
@@ -230,6 +297,15 @@ def test_a_name_cannot_forge_a_line_or_drive_the_terminal(
         ("--group-by", "variant"),
         ("--environment", "production"),
         ("--output-format", "github-annotation"),
+        ("--baseline", "base"),
+        ("--candidate", "cand"),
+        ("--metric", "task_pass"),  # the default value, but given
+        ("--p0", "0.9"),
+        ("--p1", "0.7"),
+        ("--alpha", "0.05"),
+        ("--beta", "0.05"),
+        ("--perceptual",),
+        ("--hamming", "10"),
     ],
 )
 def test_another_mode_is_a_usage_error(files: _Files, other: tuple[str, ...]) -> None:
@@ -237,6 +313,7 @@ def test_another_mode_is_a_usage_error(files: _Files, other: tuple[str, ...]) ->
     assert result.exit_code == 2
     assert result.stdout == ""
     assert "--cycles" in result.stderr
+    assert other[0] in result.stderr
 
 
 @pytest.mark.parametrize("option", ["--previous-bundles", "--current-bundles", "--public-key"])

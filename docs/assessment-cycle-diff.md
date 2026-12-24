@@ -50,7 +50,8 @@ Unknown or not comparable: 0
 ```
 
 If a cycle file or a bundle does not verify, the command prints one `error:` line on stderr,
-nothing on stdout, and exits `2`. Options and exit codes:
+nothing on stdout, and exits `2`. In a bundle directory only `.zip` files are read; a `note:` line
+on stderr names what else is there, for example `X.ZIP`. Options and exit codes:
 [CLI reference](cli-reference.md#nova-diff---cycles-experimental).
 
 ## Compare two cycles from Python
@@ -84,10 +85,11 @@ inventoried, never as unchanged.
 - **Unknown or not comparable:** missing sections or values, a different standard or
   control-map version (controls are then not compared), a control ID that only one cycle lists
   (`not_comparable`, never reported as added, removed or unchanged), results no bundle backs, a bundle
-  reused from the earlier cycle and overlapping periods.
+  reused from the earlier cycle, overlapping periods, and one cycle ID in both files
+  (`same_cycle_id_in_both`).
 
 No comparison is returned if either manifest or any bundle fails verification, a signer is
-not trusted, the systems differ, or the cycles are out of order.
+not trusted, one of the keys you give is not an Ed25519 public key (even if another one verifies), the systems differ, or the cycles are out of order.
 
 ## Limits
 
