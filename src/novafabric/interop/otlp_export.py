@@ -31,8 +31,11 @@ or drop them, and an ``accepted`` result says only that it replied with success.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+import socket
+import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -54,6 +57,8 @@ MAX_SPANS = 10_000
 #: Largest request body sent.
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 _MAX_REPLY_BYTES: Final = 64 * 1024
+#: Connect, send, wait for the headers, read the body: each may take the timeout once.
+_STEPS: Final = 4
 _MAX_FINISH_REASONS: Final = 64
 #: The record files the spans are built from, besides the manifest.
 _RECORD_STREAMS: Final = ("model-calls.jsonl", "tool-calls.jsonl", "trace.jsonl")
@@ -129,7 +134,11 @@ def _capsule_identity(capsule_dir: Path) -> tuple[str, Literal["absent", "valid"
             if (capsule_dir / name).exists() or (capsule_dir / name).is_symlink()
         ]
         seal = seal_status_of(seal_verdict(capsule_dir, present))
-    except (OSError, CapsuleEntryError, CapsuleManifestError) as exc:
+    except CapsuleManifestError as exc:
+        # Not its message, and not as the cause: a YAML error quotes the manifest.
+        why = type(exc.__cause__).__name__ if exc.__cause__ else "not a usable manifest"
+        raise OtlpExportError(f"cannot read {exc.rel} of capsule {capsule_dir} ({why})") from None
+    except (OSError, CapsuleEntryError) as exc:
         raise OtlpExportError(f"cannot read capsule {capsule_dir}: {exc}") from exc
     if seal == "invalid":
         raise OtlpExportError(
@@ -279,16 +288,69 @@ class _Reply(NamedTuple):
     retry_after: str | None = None
 
 
+class _TimeLimit:
+    """Cuts one request's connection after *seconds*, whatever it is doing.
+
+    The HTTP library's timeout is per read, so a reply sent a byte at a time would
+    never end. The library names each new connection to its documented ``trace``
+    extension.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        self._timer = threading.Timer(min(seconds, threading.TIMEOUT_MAX), self._cut)
+        self._timer.daemon = True
+        self._lock = threading.Lock()
+        self._over = False
+        self._connection: socket.socket | None = None
+
+    def __enter__(self) -> _TimeLimit:
+        self._timer.start()
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._timer.cancel()
+        with self._lock:
+            if self._connection is not None:
+                self._connection.close()
+                self._connection = None
+
+    def trace(self, event: str, info: Mapping[str, Any]) -> None:
+        if event != "connection.connect_tcp.complete":
+            return
+        with self._lock:
+            # A duplicate: starting TLS takes the library's socket object apart.
+            self._connection = info["return_value"].get_extra_info("socket").dup()
+        if self._over:
+            self._cut()
+
+    def _cut(self) -> None:
+        with self._lock:
+            self._over = True
+            if self._connection is not None:
+                with contextlib.suppress(OSError):  # the other side closed it already
+                    self._connection.shutdown(socket.SHUT_RDWR)
+
+
 def _post(endpoint: str, headers: Mapping[str, str], body: bytes, timeout_s: float) -> _Reply:
-    """Send once. No redirects, proxies or netrc: the caller's host is the only one."""
+    """Send once. No redirects, proxies or netrc: the caller's host is the only one.
+
+    Once connected, it ends at most :data:`_STEPS` times *timeout_s* after it began.
+    """
     merged = httpx.Headers(dict(headers))
     merged["content-type"] = "application/json"
     merged["accept-encoding"] = "identity"
     status: int | None = None
     try:
         with (
+            _TimeLimit(_STEPS * timeout_s) as limit,
             httpx.Client(trust_env=False, follow_redirects=False, timeout=timeout_s) as client,
-            client.stream("POST", endpoint, content=body, headers=merged) as response,
+            client.stream(
+                "POST",
+                endpoint,
+                content=body,
+                headers=merged,
+                extensions={"trace": limit.trace},
+            ) as response,
         ):
             status = response.status_code
             if status in _RETRYABLE:
@@ -325,10 +387,10 @@ def _prepare(capsule_dir: Path) -> _Prepared:
         request = _request_for(capsule_dir)
         body = json.dumps(request, separators=(",", ":")).encode("utf-8")
     except (ValueError, OverflowError, RecursionError) as exc:
-        # The type only: the message of such an error can quote a record.
+        # The type only, and not as the cause: the message can quote a record.
         raise OtlpExportError(
             f"a record of the capsule cannot be encoded ({type(exc).__name__})"
-        ) from exc
+        ) from None
     if len(body) > MAX_REQUEST_BYTES:
         raise OtlpExportError(
             f"the request is {len(body)} bytes, over the limit of {MAX_REQUEST_BYTES}"
@@ -364,6 +426,6 @@ def export_capsule(
         http_status=reply.http_status,
         spans_sent=prepared.spans,
         rejected_spans=reply.rejected_spans,
-        capsule_run_id=prepared.run_id,
+        capsule_run_id=_label(prepared.run_id),
         seal_status=prepared.seal_status,
     )

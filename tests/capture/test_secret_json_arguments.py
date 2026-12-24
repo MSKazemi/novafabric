@@ -68,20 +68,44 @@ def test_everything_but_the_value_stays_as_typed(typed: str, recorded: str) -> N
     '{"user": "u", "note": "the password is in the vault"}',
     '{"max_tokens": 5, "tokenizer": "t", "pad_token": "[PAD]", "password_file": "/run/pw"}',
     '{"password": null, "token": false, "secret": "", "api_key": {}, "passwd": []}',
-    '["password", "token"]', "[]", "{}", "[", "{password: x}", "{ echo a; }", "[ -f x ]",
-    '{"password": "x"} trailing', "[REDACTED:github-token]", '"password"', "password", "",
+    '["password", "token"]', "[]", "{}", "[", "{ echo a; }", "[ -f x ]",
+    "{ TOKEN=$T run; }", "{'user': 'u',}", "[INST] the password: none", "[REDACTED:github-token]", '"password"', "password", "",
 ])
 def test_other_arguments_are_left_alone(argument: str) -> None:
     assert _masked(argument) == argument
 
 
-@pytest.mark.parametrize("argument", [
-    f'--config={{"password": "{PW}"}}', f' {{"password": "{PW}"}}',
-    json.dumps({"config": json.dumps({"password": PW})}),
+@pytest.mark.parametrize("before", [
+    "--config=", "-c=", "--max-tokens=", " ", "\n", " \t\r\n ", "--config= \n",
 ])
-def test_documented_limits(argument: str) -> None:
-    """Not read as JSON: after ``--name=``, after a space, and inside a JSON string."""
+def test_json_after_a_flag_name_or_white_space_is_read(before: str) -> None:
+    typed = f'{before}{{ "db": [{{"password": "{PW}"}}], "user": "u" }}\n'
+    assert _masked(typed) == typed.replace(PW, MARK)
+    assert _masked(typed.replace(PW, MARK)) == typed.replace(PW, MARK)
+
+
+@pytest.mark.parametrize("argument", [
+    '--config={"user": "u", "password": null}', "--config={'user': 'x'}", "--config={", "--x=[1]",
+    " {", "\n", " ", "--config=", "--={}", "-", "--note=see {\"password\": \"x\"}",
+])
+def test_the_same_forms_without_a_secret_are_left_alone(argument: str) -> None:
     assert _masked(argument) == argument
+
+
+def test_a_secret_flag_name_still_masks_all_of_its_value() -> None:
+    assert _masked(f'--token={{"user": "{PW}"}}') == f"--token={MARK}"
+    assert mask_secret_flag_values(["t", "--token", f' {{"user": "{PW}"}}']) == [
+        "t", "--token", MARK]
+
+
+@pytest.mark.parametrize("argv", [
+    ["tool", json.dumps({"config": json.dumps({"password": PW})})],
+    ["tool", f'config={{"password": "{PW}"}}'],
+    ["sh", "-c", f"tool '{{\"password\": \"{PW}\"}}'"],
+])
+def test_documented_limits(argv: list[str]) -> None:
+    """Not read as JSON: in a JSON string, after a name with no dash, in a shell line."""
+    assert mask_secret_flag_values(argv) == argv
 
 
 def test_a_json_argument_after_a_flag() -> None:
@@ -98,11 +122,35 @@ def test_only_a_brace_or_bracket_starts_a_parse(monkeypatch: pytest.MonkeyPatch)
     def refuse(text: str) -> Any:
         raise AssertionError(f"parsed {text!r}")
 
-    monkeypatch.setattr(secrets, "loads_bounded", refuse)
-    argv = ["python", "agent.py", "--note", 'say {"password": "x"}', "a=[1]", '"x"', "12", ""]
+    monkeypatch.setattr(secrets, "_loads_lenient", refuse)
+    argv = ["python", "agent.py", "--note", 'say {"password": "x"}', "a=[1]", '"x"', "12", "",
+            "--n=1", "--note=a {}", " x", "\n"]
     assert mask_secret_flag_values(argv) == argv
-    with pytest.raises(AssertionError, match="parsed"):
-        mask_secret_flag_values(["{}"])
+    for argument in ("{}", " []", "--config={}"):
+        with pytest.raises(AssertionError, match="parsed"):
+            mask_secret_flag_values([argument])
+
+
+@pytest.mark.parametrize("before", ["", "\ufeff", " \ufeff ", "--config=\ufeff"])
+@pytest.mark.parametrize("value", ["line 1\nline 2", "tab\there", "nul\x00\x1b"])
+def test_control_characters_and_a_byte_order_mark_are_read(before: str, value: str) -> None:
+    """A key of several lines that was pasted into a string."""
+    typed = f'{before}{{"password": "{value}", "a\n": {{"token": ["{value}"]}}, "u": 1}}'
+    assert _masked(typed) == f'{before}{{"password": "{MARK}", "a\n": {{"token": "{MARK}"}}, "u": 1}}'
+    out = mask_flag_values_in_text(f"no key {value}!", ["t", typed])
+    assert out == f"no key {MARK}!"
+
+
+@pytest.mark.parametrize("argument", [
+    f'{{"password": "{PW}",}}', f'{{"a": 1}} {{"password": "{PW}"}}', f'{{"password": "{PW}"}} rest',
+    f"{{'n': None, 'db_password': '{PW}'}}", f"{{password: {PW}}}", f"{{n: 1, token : {PW}}}",
+    f'{{\\"password\\": \\"{PW}\\"}}', f"{{'p\\x61ssword': '{PW}'}}", f'{{"p\\u0061ssword": "{PW}",}}',
+    f'{{"password": "{PW}"', f'[{{"api_key" : "{PW}"}}, ...]',
+])
+def test_what_strict_json_refuses_is_masked_whole_if_it_names_a_secret(argument: str) -> None:
+    assert _masked(argument) == MARK
+    assert _masked(f"--config={argument}") == f"--config={MARK}"
+    assert _masked(f"\n{argument}") == MARK
 
 
 def test_an_argument_that_cannot_be_checked_is_masked_whole(
@@ -111,6 +159,8 @@ def test_an_argument_that_cannot_be_checked_is_masked_whole(
     deep = '{"a":' * 600 + f'{{"password": "{PW}"}}' + "}" * 600
     assert _masked(deep) == MARK
     assert _masked("[" * 100_000) == MARK
+    assert _masked("\n" + deep) == MARK
+    assert _masked("--config=" + deep) == "--config=" + MARK  # the name stays readable
     assert _masked(f'{{"password": "{PW}", "n": {"9" * 5000}}}') == MARK
     fits = '{"a":' * 500 + f'{{"password": "{PW}"}}' + "}" * 500
     assert _masked(fits) == fits.replace(PW, MARK)
@@ -149,15 +199,29 @@ def test_a_token_the_pack_knows_keeps_its_rule_and_the_finding_is_recorded(
     assert again == redacted and none == []
 
 
+@pytest.mark.parametrize("before", ["", "--config=", " \n", "--config= "])
 @pytest.mark.parametrize("value", [PW, "1", "a$b'c", "é\\/"])
-def test_an_error_text_that_quotes_the_command_holds_no_value(value: str) -> None:
-    argument = f'{{"password": {json.dumps(value)}, "user": "u"}}'
-    kept = f'{{"password": "{MARK}", "user": "u"}}'
+def test_an_error_text_that_quotes_the_command_holds_no_value(value: str, before: str) -> None:
+    argument = f'{before}{{"password": {json.dumps(value)}, "user": "u"}}'
+    kept = f'{before}{{"password": "{MARK}", "user": "u"}}'
     for quote in (str, shlex.quote, json.dumps):
         for typed in (argument, argument.replace("$", "$$")):
             text = f"rejected: tool {quote(typed)} at line 1"
             assert mask_flag_values_in_text(text, ["tool", argument]) == (
                 f"rejected: tool {quote(kept)} at line 1")
+
+
+@pytest.mark.parametrize("shown", [
+    "--config='{}'", '--config "{}"', "bad value: {}", "--config={}",
+])
+def test_an_error_text_may_quote_only_the_json(shown: str) -> None:
+    body = '{"password": "1", "user": "u"}'
+    kept = body.replace('"1"', f'"{MARK}"')
+    for argument in (f"--config={body}", f" {body}\n", f"--config=\n{body}"):
+        assert mask_flag_values_in_text(
+            shown.replace("{}", body), ["tool", argument]) == shown.replace("{}", kept)
+    # After --token the argument is one value, whatever it looks like.
+    assert mask_flag_values_in_text(body, ["t", "--token", f"-x={body}"]) == MARK
 
 
 def test_a_captured_run_holds_no_value_and_is_not_re_run(tmp_path: Path) -> None:
@@ -174,3 +238,39 @@ def test_a_captured_run_holds_no_value_and_is_not_re_run(tmp_path: Path) -> None
     assert manifest["command"][-1] == json.dumps({"db": {"password": MARK}, "user": "u"})
     assert "argv_redacted" in str(not_reexecutable_reason(manifest))
     assert CliRunner().invoke(app, ["validate", str(capsule)]).exit_code == 0
+
+
+def test_nova_capture_keeps_no_value_in_any_file_or_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The whole command, with a batch system that refuses the job and quotes it back."""
+    tools, sent = tmp_path / "tools", tmp_path / "sent"
+    tools.mkdir()
+    for name, body in (
+        ("qsub", f'[ "$1" = --version ] && exit 0\n'
+                 f"cat > {sent}; echo 'qsub: refused:' >&2; cat {sent} >&2; exit 1"),
+        ("qstat", "exit 0"), ("qdel", "exit 0"),
+    ):
+        (tools / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (tools / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}:/usr/bin:/bin")
+    data = f'{{"db": {{"password": "{PW}"}}, "user": "u"}}'
+    arguments = [data, f"--config={data}", f"\n {data}"]
+    done = CliRunner().invoke(app, [
+        "capture", "--runner", "pbs", "--output-dir", str(tmp_path / "runs"),
+        "--", "agent", *arguments])
+    assert done.exit_code != 0
+    assert sent.read_text(encoding="utf-8").count(PW) == 3  # the job has the real values
+    assert PW not in done.output
+
+    files = {p.name: p.read_bytes() for p in (tmp_path / "runs").rglob("*") if p.is_file()}
+    assert [name for name, content in files.items() if PW.encode() in content] == []
+    kept = [argument.replace(PW, MARK) for argument in arguments]
+    manifest = yaml.safe_load(files["capsule.yaml"])
+    assert manifest["command"] == ["agent", *kept]
+    assert manifest["error"]["type"] == "WorkloadNotStarted"
+    spans = [json.loads(line) for line in files["trace.jsonl"].splitlines()]
+    assert json.dumps(kept[1])[1:-1] in json.dumps(spans)
+    refused = [content for name, content in files.items()
+               if b"qsub: refused:" in content and name != "trace.jsonl"]
+    assert refused and all(content.count(MARK.encode()) >= 3 for content in refused)

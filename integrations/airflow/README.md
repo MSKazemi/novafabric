@@ -362,6 +362,19 @@ python3 integrations/airflow/live/check.py --work ~/nova-airflow-live
 - If Airflow does not start, it stops at once and prints the end of the log.
 - On a failure, look at `standalone.log` and `airflow-home/logs` in the work folder.
 
+**Overhead.** *Experimental; no result is published yet.* `live/overhead.py` times a command that
+does nothing: started directly, under `nova capture`, in `NovaCaptureOperator`, and the two forms of
+`NovaVerifyOperator`. It uses the environments that `check.py` left:
+
+```bash
+W=~/nova-airflow-live
+$W/airflow-venv/bin/python integrations/airflow/live/overhead.py \
+  --nova $W/nova-venv/bin/nova --work ~/nova-airflow-overhead --out ~/airflow-overhead.json
+```
+
+It calls the operators directly, so Airflow's scheduling and its XCom requests are not in the
+numbers. `--work` must be a new or empty folder on a disk.
+
 ## What it touches
 
 - **Airflow.** The Task SDK's `BaseOperator`, the task instance in the context, and

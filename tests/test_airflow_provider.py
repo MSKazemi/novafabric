@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import os
 import shutil
 import signal
@@ -447,6 +448,48 @@ def test_live_check_never_clears_a_folder_it_did_not_make(tmp_path: Path) -> Non
     for arguments in ([], ["--reuse"]):
         assert _live_check("--work", str(tmp_path), *arguments).returncode == 2
     assert kept.is_dir()
+
+
+def _overhead() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("airflow_overhead", LIVE / "overhead.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_overhead_script_times_captures_that_worked(
+    operators: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nova, overhead = _nova(), _overhead()
+    (tmp_path / "ok").mkdir()
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    subprocess.run([nova, "seal", "init"], capture_output=True, check=True, timeout=60)
+    ca = str(tmp_path / "home" / "keys" / "novaseal" / "ca.crt.pem")
+    report = overhead.measure(nova, sys.executable, ca, tmp_path / "ok", 1, warmup=0)
+    assert report["archived_rounds"] == 1
+    assert [len(times) for times in report["samples_s"].values()] == [1] * 5
+    times = report["times"]
+    assert times["capture operator"]["added_median_ms"] == pytest.approx(
+        times["capture operator"]["median_ms"] - times["command"]["median_ms"], abs=0.2)
+
+    # A command that ran uncaptured is an error, not a cheap capture.
+    (tmp_path / "bad").mkdir()
+    with pytest.raises((OSError, operators.EvidenceGateError)):
+        overhead.measure(str(tmp_path / "no-nova"), sys.executable, ca, tmp_path / "bad", 1)
+
+
+def test_the_overhead_script_reports_nearest_rank_and_keeps_a_used_folder(
+    tmp_path: Path
+) -> None:
+    assert _overhead().summary([n / 1000 for n in range(20, 0, -1)]) == {
+        "median_ms": 10.5, "p95_ms": 19.0}
+    (tmp_path / "kept").touch()
+    done = subprocess.run(
+        [sys.executable, str(LIVE / "overhead.py"), "--nova", sys.executable,
+         "--work", str(tmp_path)], capture_output=True, text=True, check=False, timeout=60)
+    assert done.returncode == 2 and "not an empty folder" in done.stderr
+    assert [p.name for p in tmp_path.iterdir()] == ["kept"]
 
 
 def test_live_check_uses_the_versions_that_are_pinned_elsewhere() -> None:

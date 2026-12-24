@@ -34,6 +34,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from novafabric._json_depth import check_nesting
+from novafabric.capture._credential_names import credential_name_in
 from novafabric.capture.secrets import redact_secrets_in_text
 from novafabric.envelopes.scitt import ScittError, _check_bundle
 from novafabric.evidence.bundle_verify import BundleVerification
@@ -61,7 +62,11 @@ _LOCAL_SUFFIXES = (
     ".local", ".localhost", ".localdomain", ".internal", ".intranet", ".private",
     ".corp", ".home", ".home.arpa", ".lan",
 )
-_URL_CHARS = re.compile(r"[A-Za-z0-9\-._~:/\[\]@!$&'()*+,;=%]+")
+_URL_CHARS = re.compile(r"[A-Za-z0-9\-._~:/\[\]@!$&'()*+,=%]+")
+#: What can stand before the name in ``name=value``, once a URL is decoded.
+_NAME_START = re.compile(r"[/;?&#,:]")
+#: A URL that is still percent-encoded after this many rounds is refused, not read further.
+_MAX_DECODE_ROUNDS = 5
 
 
 class EvidenceExtensionError(ValueError):
@@ -76,14 +81,21 @@ class EvidenceClaim:
     bundle_url: str | None = None
 
 
+def _holds_secret(text: str) -> bool:
+    """True if *text* contains a known secret, or a value named like a credential."""
+    named = (name for part in _NAME_START.split(text) for name in part.split("=")[:-1])
+    return redact_secrets_in_text(text) != text or any(map(credential_name_in, named))
+
+
 def _checked_url(url: object, digest: str) -> str:
     """*url* if it is a plain public https address; the errors never repeat it."""
     if not isinstance(url, str) or not 0 < len(url) <= MAX_URL_CHARS:
         raise EvidenceExtensionError(f"bundle_url must be text of 1 to {MAX_URL_CHARS} characters")
-    # Also refuses ``?`` and ``#``: a signed download link carries its credential there.
+    # Also refuses ``?``, ``#`` and ``;``: a signed download link carries its credential there.
     if not _URL_CHARS.fullmatch(url):
         raise EvidenceExtensionError(
-            "bundle_url must be a plain URL without a query, a fragment or unescaped characters"
+            "bundle_url must be a plain URL without a query, a fragment, a ';' "
+            "or unescaped characters"
         )
     try:
         parts = urlsplit(url)
@@ -98,10 +110,13 @@ def _checked_url(url: object, digest: str) -> str:
         raise EvidenceExtensionError("bundle_url must name a public DNS host")
     # A long hexadecimal string reads as a secret; this entry's own digest is not one.
     plain = url.replace(digest.removeprefix("sha256:"), "digest")
-    for text in (plain, unquote(plain)):
-        if redact_secrets_in_text(text) != text:
+    for _ in range(_MAX_DECODE_ROUNDS):
+        if _holds_secret(plain):
             raise EvidenceExtensionError("bundle_url contains what looks like a secret")
-    return url
+        encoded, plain = plain, unquote(plain)
+        if plain == encoded:
+            return url
+    raise EvidenceExtensionError("bundle_url is percent-encoded too many times")
 
 
 def build_evidence_extension(
