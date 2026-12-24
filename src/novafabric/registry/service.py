@@ -1490,6 +1490,74 @@ def _withdrawn_by_rollback(conn: sqlite3.Connection, name: str) -> set[str]:
     }
 
 
+def _choose_rollback(
+    conn: sqlite3.Connection, name: str, target_version: str | None
+) -> tuple[sqlite3.Row, sqlite3.Row, bool]:
+    """What :func:`rollback_asset` would do now: ``(withdraw, restore, was_in_production)``.
+
+    Raises:
+        AssetNotFoundError, RollbackError: as :func:`rollback_asset` documents.
+    """
+    in_production = {
+        str(r["version"]): r
+        for r in conn.execute(
+            "SELECT * FROM assets WHERE name = ? AND status = ?",
+            (name, AssetStatus.production.value),
+        )
+    }
+    if not in_production:
+        raise RollbackError(
+            f"No current production version found for asset '{name}'. "
+            "Use 'nova list --status production' to check the registry."
+        )
+    previously_production = _production_history(conn, name)
+    # `promote` does not archive the version already in production, so there
+    # can be several: the one to withdraw is the latest to enter it.
+    current_version = next(
+        (v for v in previously_production if v in in_production),
+        next(iter(in_production)),
+    )
+
+    if target_version:
+        target_row = conn.execute(
+            "SELECT * FROM assets WHERE name = ? AND version = ?",
+            (name, target_version),
+        ).fetchone()
+        if not target_row:
+            raise AssetNotFoundError(
+                f"Asset '{name}@{target_version}' not found in the registry."
+            )
+        if target_version == current_version:
+            raise RollbackError(
+                f"'{name}@{target_version}' is already the current production version."
+            )
+    else:
+        target_row = None
+        withdrawn = _withdrawn_by_rollback(conn, name)
+        for v in previously_production:
+            if v == current_version or v in withdrawn:
+                continue
+            target_row = conn.execute(
+                "SELECT * FROM assets WHERE name = ? AND version = ?",
+                (name, v),
+            ).fetchone()
+            if target_row is not None:
+                break
+        if target_row is None:
+            raise RollbackError(
+                f"No previous production version found for asset '{name}' in the "
+                "registry's status history (a version an earlier rollback withdrew "
+                "is not chosen automatically). Specify an explicit target with "
+                "--to <version>; a version that was never in production needs a "
+                "'promote_direct' policy allow (ADR-0312) or maker-checker."
+            )
+    return (
+        in_production[current_version],
+        target_row,
+        str(target_row["version"]) in previously_production,
+    )
+
+
 def rollback_asset(
     name: str,
     target_version: str | None,
@@ -1530,7 +1598,8 @@ def rollback_asset(
     Raises:
         AssetNotFoundError: *target_version* doesn't exist.
         RollbackError: No current production version; no previous production
-            version; or the target is already the current production version.
+            version; the target is already the current production version; or the
+            versions changed while the rollback ran (nothing is written).
         DirectPromotionDeniedError: a target with no production history lacks an
             explicit ``promote_direct`` allow.
         InvalidLifecycleTransitionError / PromotionBlockedError: a target with no
@@ -1543,73 +1612,19 @@ def rollback_asset(
     init_schema(conn)
     try:
         # ------------------------------------------------------------------ #
-        # 1. Find the current production version.                             #
+        # 1. Choose the version to withdraw and the one to restore.          #
         # ------------------------------------------------------------------ #
-        in_production = {
-            str(r["version"]): r
-            for r in conn.execute(
-                "SELECT * FROM assets WHERE name = ? AND status = ?",
-                (name, AssetStatus.production.value),
-            )
-        }
-        if not in_production:
-            raise RollbackError(
-                f"No current production version found for asset '{name}'. "
-                "Use 'nova list --status production' to check the registry."
-            )
-        previously_production = _production_history(conn, name)
-        # `promote` does not archive the version already in production, so there
-        # can be several: the one to withdraw is the latest to enter it.
-        current_version = next(
-            (v for v in previously_production if v in in_production),
-            next(iter(in_production)),
-        )
-        prod_row = in_production[current_version]
-
-        # ------------------------------------------------------------------ #
-        # 2. Resolve the target version.                                      #
-        # ------------------------------------------------------------------ #
-        if target_version:
-            target_row = conn.execute(
-                "SELECT * FROM assets WHERE name = ? AND version = ?",
-                (name, target_version),
-            ).fetchone()
-            if not target_row:
-                raise AssetNotFoundError(
-                    f"Asset '{name}@{target_version}' not found in the registry."
-                )
-            if target_version == current_version:
-                raise RollbackError(
-                    f"'{name}@{target_version}' is already the current production version."
-                )
-        else:
-            target_row = None
-            withdrawn = _withdrawn_by_rollback(conn, name)
-            for v in previously_production:
-                if v == current_version or v in withdrawn:
-                    continue
-                target_row = conn.execute(
-                    "SELECT * FROM assets WHERE name = ? AND version = ?",
-                    (name, v),
-                ).fetchone()
-                if target_row is not None:
-                    break
-            if target_row is None:
-                raise RollbackError(
-                    f"No previous production version found for asset '{name}' in the "
-                    "registry's status history (a version an earlier rollback withdrew "
-                    "is not chosen automatically). Specify an explicit target with "
-                    "--to <version>; a version that was never in production needs a "
-                    "'promote_direct' policy allow (ADR-0312) or maker-checker."
-                )
-            target_version = str(target_row["version"])
+        requested = target_version
+        prod_row, target_row, was_in_production = _choose_rollback(conn, name, requested)
+        current_version = str(prod_row["version"])
+        target_version = str(target_row["version"])
 
         skipped_archived = target_row["status"] == AssetStatus.archived.value
 
         # ------------------------------------------------------------------ #
-        # 3. Gate: restore ungated only with production history (ADR-0312). #
+        # 2. Gate: restore ungated only with production history (ADR-0312). #
         # ------------------------------------------------------------------ #
-        if target_version in previously_production:
+        if was_in_production:
             gate = "previously_production"
             if skipped_archived:
                 _log.info(
@@ -1640,7 +1655,7 @@ def rollback_asset(
             )
 
         # ------------------------------------------------------------------ #
-        # 4. Atomic transaction: archive current, promote target.             #
+        # 3. Atomic transaction: archive current, promote target.             #
         # ------------------------------------------------------------------ #
         rollback_id = str(uuid.uuid4())
         rolled_back_at = _now()
@@ -1651,6 +1666,22 @@ def rollback_asset(
                 raise RollbackError(
                     f"The evaluations of '{name}@{target_version}' changed during the "
                     "rollback; nothing was written. Retry."
+                )
+            # The versions were chosen before the lock, because the gates call the policy
+            # engine. A version promoted since is now the current one: archiving the
+            # older one would leave the newest in production and report a rollback.
+            try:
+                prod_now, target_now, _ = _choose_rollback(conn, name, requested)
+                changed = (tuple(prod_now), tuple(target_now)) != (
+                    tuple(prod_row),
+                    tuple(target_row),
+                )
+            except (AssetNotFoundError, RollbackError):
+                changed = True
+            if changed:
+                raise RollbackError(
+                    f"The versions of '{name}' changed during the rollback; nothing was "
+                    "written. Check their status and retry."
                 )
             # Both rows were read before the transaction. If either has changed,
             # archiving one without restoring the other would leave no production
@@ -1726,7 +1757,7 @@ def rollback_asset(
         conn.close()
 
     # ------------------------------------------------------------------ #
-    # 5. Audit entry (outside the DB transaction; DB row is authoritative).#
+    # 4. Audit entry (outside the DB transaction; DB row is authoritative).#
     # ------------------------------------------------------------------ #
     AuditLog(resolve_audit_log_path()).append(
         event_type=AuditEventType.ROLLBACK,

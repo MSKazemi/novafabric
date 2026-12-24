@@ -378,3 +378,32 @@ def test_an_eval_refusal_is_recorded_after_the_policy_allow(tmp_path: Path, db: 
     service.promote_asset("t", "1.0.0", AssetStatus.staging, "ci", force=True, db_path=db)
     events = [e["event_type"] for e in _audit_events(tmp_path)]
     assert events == ["policy.allow", "promote.refused", "policy.allow"]
+
+
+@pytest.mark.parametrize("target", [None, "1.0.0"])
+def test_a_version_promoted_during_a_rollback_is_not_left_in_production(
+    tmp_path: Path, db: Path, target: str | None
+) -> None:
+    for version in ("1.0.0", "2.0.0", "3.0.0"):
+        _register(tmp_path, db, version)
+    for version in ("1.0.0", "2.0.0"):
+        service.promote_asset("t", version, AssetStatus.production, "ci", db_path=db)
+    real = service._now
+    promoted: list[str] = []
+
+    def promote_first() -> str:
+        # Runs after the rollback chose its versions and before it takes the lock.
+        if not promoted:
+            promoted.append("3.0.0")
+            service.promote_asset("t", "3.0.0", AssetStatus.production, "ci", db_path=db)
+        return real()
+
+    with (
+        patch.object(service, "_now", side_effect=promote_first),
+        pytest.raises(service.RollbackError, match="nothing was written"),
+    ):
+        service.rollback_asset("t", target, actor="sre", db_path=db)
+    assert service.get_asset("t", "2.0.0", db_path=db)["status"] == "production"
+
+    done = service.rollback_asset("t", target, actor="sre", db_path=db)
+    assert done["archived_version"] == "3.0.0"
