@@ -514,6 +514,18 @@ def test_an_apostrophe_does_not_end_a_secret(line: str, expected: str) -> None:
     assert redact_line(shown) == shown
 
 
+@pytest.mark.parametrize("second", [
+    "'secret\": Zx9kQ2mNp7Lw", "'(password=\"Zx9kQ2mNp7Lw\"", "'%2Fkey=\"Zx9kQ2mNp7Lw",
+    "'%7B%22tokens = Zx9kQ2mNp7Lw", "'api_key: Zx9kQ2mNp7Lw", "'client_secret: 'Zx9kQ2mNp7Lw'",
+    "'token=b'Zx9kQ2mNp7Lw'", "'db_password\\\": \\\"Zx9kQ2mNp7Lw\\\"",
+])
+@pytest.mark.parametrize("first", ["token=", "#tokens: ", "?auth=", "x[password]=", "--token "])
+def test_a_secret_does_not_run_over_the_name_of_the_next(first: str, second: str) -> None:
+    """With the name gone, nothing would say that the second value is a secret."""
+    out = redact_line(first + _FAKE + second)
+    assert _FAKE not in out and "Zx9kQ2mNp7Lw" not in out
+
+
 @pytest.mark.parametrize("run", [
     "key:[" * 40_000, "key:[]" * 40_000, "key:" + "[" * 200_000, "key:['" * 30_000,
     r'key\":\"' * 30_000, "key" + "\\" * 200_000, "key:[" + "\\" * 200_000, "key=a'b" * 30_000,
@@ -710,3 +722,15 @@ def test_a_bare_provider_key_is_removed_in_full(key: str) -> None:
 @pytest.mark.parametrize("text", ["task-lf-1", "sk-lf-short", "sk-proj-short"])
 def test_text_that_only_looks_like_a_key_prefix_stays(text: str) -> None:
     assert redact_line(text) == text
+
+
+@pytest.mark.parametrize("unit", [
+    "%22%3A.", "%22a%22%3A%22b", "%22a%22%3A.", "%22token%22%3A.", "a%22%3A%22%5C%22", "%27%3A",
+    "'key", "'key=", "'token ", "token=a'", "'%22key",
+])
+def test_a_long_run_of_keys_is_read_in_linear_time(unit: str) -> None:
+    """An open string under a key that is no secret was read to the end once per key."""
+    text = "token=x" + unit * (100_000 // len(unit))
+    started = time.process_time()
+    redact_line(text)
+    assert time.process_time() - started < 5.0

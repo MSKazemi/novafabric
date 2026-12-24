@@ -209,6 +209,33 @@ def _capture(name: str) -> tuple[logging.Logger, list[str]]:
     return target, lines
 
 
+@pytest.mark.parametrize("name", ["token", "access_token", "client_secret", "password"])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("body '", "'"), ("['", "']"), ("b'", "'"), ("('", "', 1)"), ("'", "&grant_type=x'"),
+        ("data='", "'"), ("data=b'", "'"), ("'grant=1&", "'"), ("it's '", "'"), ("''", "'"),
+        ("%27", "%27"), ("'/a?x=1;", "'"),
+    ],
+)
+def test_a_parameter_after_an_opening_quote_is_redacted(before: str, after: str, name: str) -> None:
+    """The ``repr`` of a form body: the apostrophe opens it and is no part of the name."""
+    out = redact_token_query(f"{before}{name}=Zx9kQ2mNp7Lw{after}")
+    assert "Zx9k" not in out and "Q2mNp7Lw" not in out
+    assert out.startswith(f"{before}{name}=[REDACTED]")
+
+
+def test_an_encoded_parameter_before_an_apostrophe_and_a_plain_one_is_redacted() -> None:
+    for text in ("#auth%3DZx9kQ2mNp7Lw@h'body=v", ";password%253DZx9kQ2mNp7Lw's/b=b'x'"):
+        assert "Zx9k" not in redact_token_query(text)
+
+
+def test_an_often_plain_name_after_an_opening_quote_is_kept() -> None:
+    """``key``, ``code`` and ``auth`` count only as a URL parameter."""
+    for text in ("'key=tenant-settings'", "x='key=tenant-settings'", "b'auth=basic'"):
+        assert redact_token_query(text) == text
+
+
 def test_an_access_log_line_is_written_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
     name = "novafabric.tests.access-redaction"
     target, lines = _capture(name)

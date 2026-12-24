@@ -99,6 +99,23 @@ _DENY_FRAGMENTS = (
 #: the env-only secret precedent of ``novafabric.server.config``.
 DENY_KEY_PATTERN = re.compile(f"({_DENY_FRAGMENTS})", re.IGNORECASE)
 
+def _inner_apostrophe(ends: str = "") -> str:
+    """An apostrophe that belongs to an unquoted value, which also ends at one of *ends*.
+
+    When the name of another secret and its separator follow (``token=x'secret": "y"``), the
+    second value goes too: the first one takes the name with it, and nothing else would say
+    that the second is a secret. No run passes an apostrophe outside a string, so a text full
+    of them is read once.
+    """
+    name = rf"""[^\s"',;:=\\{ends}]"""
+    return (
+        rf"(?:'(?={name}*?(?:{_DENY_FRAGMENTS})){name}*+"
+        r"""(?:\\*+["'])?\s*+[:=]\s*+"""
+        r"""(?:\\++["']|"(?:[^"\\\r\n]|\\.)*+"?|'(?:[^'\\\r\n]|\\.)*+'?|(?=[^\s"',;]))|"""
+        rf"{INNER_APOSTROPHE})"
+    )
+
+
 #: Ruleset v2 — line-level form of the same deny classes, for free-text log
 #: lines: any ``<something-token/secret/…> = value`` or ``…: value`` pair has
 #: its value replaced. Applied by :func:`redact_line` to every log line
@@ -126,7 +143,7 @@ _LINE_SECRET_RE = re.compile(
         (?<=")(?:[^"\\\r\n]|\\.)++              # quote (or the end of the line when
       | (?<=')(?:[^'\\\r\n]|\\.)++              # it was cut off), a bare one to the
       | (?!\\++["'])[^\s"',;](?:[^\s"',;]|"""  # first space or delimiter
-    + INNER_APOSTROPHE
+    + _inner_apostrophe()
     + r""")*+
     )""",
     re.IGNORECASE | re.VERBOSE,
@@ -192,7 +209,7 @@ _QUERY_SECRET_RE = re.compile(
     rf"((?:{_PARAM_START}|(?<![A-Za-z0-9_.\-])(?=client_assertion=))(?:"  # v17: or first in a body
     + _QUERY_SECRET_NAMES
     + r"""|code(?==(?:[^&#\s"'\\]|\\(?!u0026)){16}))=)[^&#\s"'](?:[^&#\s"']|"""
-    + INNER_APOSTROPHE
+    + _inner_apostrophe("&#")
     + ")*+",
     re.IGNORECASE,
 )
@@ -220,7 +237,7 @@ _BODY_NAME_RE = re.compile(
 )
 _NEXT_PARAM_RE = re.compile(r"(?:&(?:amp;)?|\\u0026)[A-Za-z0-9_.%\[\]\-]{1,128}+=(?!=)")
 _NESTED_VALUE_RE = re.compile(
-    r"""(?!')(?:[^&#\s"'\\]|\\(?!u0026)|""" + INNER_APOSTROPHE + ")++"
+    r"""(?!')(?:[^&#\s"'\\]|\\(?!u0026)|""" + _inner_apostrophe("&#") + ")++"
 )
 
 #: Ruleset v19 — the parts of percent-encoded text, each escape encoded any number of times
@@ -266,7 +283,7 @@ _REPEATED_ESCAPE_RE = re.compile(r"%(?:25)++(?=[0-9A-Fa-f]{2})")
 #: for a plain user name (``psql -U nova``).
 _CLI_USER_PASSWORD_RE = re.compile(
     r"""((?<!\S)(?:-u|--user|--proxy-user)(?:\s+|=)["']?[^\s:"']+:)[^\s"'](?:[^\s"']|"""
-    + INNER_APOSTROPHE
+    + _inner_apostrophe()
     + ")*+"
 )
 
@@ -283,7 +300,7 @@ _SECRET_FLAG_RE = re.compile(_SECRET_FLAG, re.IGNORECASE)
 _FLAG_VALUE_RE = re.compile(
     "(" + _SECRET_FLAG + r"""(?:["']\s*,\s*|[ \t]+))"""
     r"""(?:(["'])(?:(?<=")[^"\r\n]+|(?<=')[^'\r\n]+)|(?![-\[<"'])(?:[^\s"',;]|"""
-    + INNER_APOSTROPHE
+    + _inner_apostrophe()
     + "){4,})",
     re.IGNORECASE,
 )
@@ -690,8 +707,11 @@ def _encoded_parameter_spans(text: str) -> list[tuple[int, int]]:
             separator_end = part.end() if part[0][0] == "%" else -1
             continue
         if part["colon"]:
+            # The name first: an open string runs to the end of the text, once per key.
+            if not DENY_KEY_PATTERN.search(_decode_fully(part["name"])):
+                continue
             value = _ENCODED_JSON_VALUE_RE.match(text, part.end())
-            if value is not None and DENY_KEY_PATTERN.search(_decode_fully(part["name"])):
+            if value is not None:
                 masked = value.end()
                 spans.append(value.span())
             continue
