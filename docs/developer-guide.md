@@ -2063,7 +2063,7 @@ A custom notifier counts as a configured channel: its class name is signed into 
 bypass predicate's `notification_sent_to` (status `pending`). Build the predicate's
 notification fields from `PromoteBundleStore.notification_channels()` before signing, as
 `nova seal bypass` does. `put_bypass()` raises `BypassAuditError`, and stores nothing, when its
-`seal.bypass.create` audit entry cannot be written.
+`seal.bypass.create` audit entry cannot be written or the audit log does not verify.
 
 ### SigningBackend — Cloud KMS signing
 

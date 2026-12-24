@@ -12,6 +12,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from novafabric._decode_error import without_document
 from novafabric._safe_path import (
@@ -35,6 +36,9 @@ from novafabric.promote.exceptions import (
     UnsafeBundleIdError,
 )
 from novafabric.promote.state_migration import copy_new
+
+if TYPE_CHECKING:
+    from novafabric.audit import AuditLog
 
 try:
     import fcntl
@@ -110,6 +114,49 @@ def _read_bundle_field(path: Path, field: str, what: str) -> str:
             f"{what} is damaged: its {field!r} cannot be read ({type(exc).__name__})"
         ) from without_document(exc)
     return value
+
+
+def audit_log_damage(audit_log: AuditLog) -> str | None:
+    """Why *audit_log* does not verify, or ``None`` when it does or does not exist yet.
+
+    Names the number of problems and the first line, never what the log holds.
+    Raises ``OSError`` when the log cannot be read.
+    """
+    errors = audit_log.verify()
+    if not errors:
+        return None
+    where = errors[0].partition(":")[0]  # the rest can quote the entry
+    return f"the audit log does not verify ({len(errors)} problem(s), the first on {where})"
+
+
+def _require_intact_audit_log(capsule_id: str) -> None:
+    """Refuse a bypass that verification would never honour.
+
+    A damaged log vouches for no bypass, and later entries do not heal it.
+
+    Raises:
+        BypassAuditError: the audit log cannot be read or does not verify.
+    """
+    from novafabric.audit import AuditLog, resolve_audit_log_path  # noqa: PLC0415
+
+    try:
+        damage = audit_log_damage(AuditLog(resolve_audit_log_path()))
+    except (OSError, ValueError, RecursionError) as exc:
+        logger.error(
+            "bypass refused: the audit log could not be read: %s",
+            type(exc).__name__,
+            extra={"capsule_id": capsule_id},
+        )
+        raise BypassAuditError(
+            f"bypass refused: the audit log could not be read ({type(exc).__name__}); "
+            "nothing was stored"
+        ) from exc
+    if damage is not None:
+        logger.error("bypass refused: %s", damage, extra={"capsule_id": capsule_id})
+        raise BypassAuditError(
+            f"bypass refused: {damage}, so no bypass would count; nothing was stored. "
+            "Keep the damaged log as evidence, start a new one and create the bypass again"
+        )
 
 
 def _audit_bypass_created(
@@ -483,6 +530,10 @@ class PromoteBundleStore:
     ) -> str:
         """Store a bypass envelope, audit it, then notify; return the generated UUID.
 
+        Before anything is written, the audit log must verify, else
+        :class:`BypassAuditError` is raised: verification honours no bypass while the
+        log is damaged, so a new one would be reported as created and never count.
+
         Order, and why:
 
         1. The bundle is written to a temporary file the store never lists.
@@ -510,6 +561,7 @@ class PromoteBundleStore:
 
         check_export_directory(self._base)
         _require_store_ids(capsule_id=capsule_id)
+        _require_intact_audit_log(capsule_id)
         bypass_uuid = str(uuid.uuid4())
         path = self.bypass_path(capsule_id, bypass_uuid)
         path.parent.mkdir(parents=True, exist_ok=True)

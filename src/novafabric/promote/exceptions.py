@@ -46,11 +46,12 @@ class BypassRefusedError(Exception):
 
 
 class BypassAuditError(BypassRefusedError):
-    """A seal bypass was refused because its audit entry could not be written.
+    """A seal bypass was refused because the audit log cannot vouch for it.
 
     A bypass skips the two-person rule; the hash-chained ``seal.bypass.create``
-    entry is its compensating control. With no entry there is no bypass: nothing
-    is stored and nothing is announced (fail closed).
+    entry is its compensating control. With no entry there is no bypass, and a log
+    that does not verify vouches for none: nothing is stored and nothing is
+    announced (fail closed).
     """
 
 
