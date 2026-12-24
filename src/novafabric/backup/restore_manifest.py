@@ -254,14 +254,14 @@ def _probe_bucket(adapter: WormAdapter, listing: ObjectStoreListing) -> RestoreS
     except Exception as exc:  # noqa: BLE001 — network/auth failures land here
         raise BucketUnreachableError(
             f"Cannot reach the object store the listing describes: {exc}. "
-            "Point restore at the right backend (--backend / NOVA_OCS_BACKEND)."
+            "Point restore at the right store (--backend / NOVA_OCS_BACKEND, NOVA_S3_BUCKET)."
         ) from exc
     if not reachable:
         raise BucketUnreachableError(
             "None of the listed chain heads exist in the reachable bucket — "
             "this is not the bucket the backup describes (or it lost the "
-            "chain log). Point restore at the right backend "
-            "(--backend / NOVA_OCS_BACKEND)."
+            "chain log). Point restore at the right store "
+            "(--backend / NOVA_OCS_BACKEND, NOVA_S3_BUCKET)."
         )
     return RestoreStepResult(
         name=name, ok=True, detail=f"bucket reachable ({len(probe_keys)} head(s) probed)"

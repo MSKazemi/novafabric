@@ -313,7 +313,8 @@ nova storage validate
 capsules, and there is no switch that makes capture or `nova server` store
 capsules in the object store: the server keeps capsule content on the
 filesystem. `NOVA_OCS_BACKEND` only sets the default `--backend` of
-`nova backup`, `nova restore` and `nova rebuild-metadata-db`.
+`nova backup`, `nova restore` and `nova rebuild-metadata-db`, which read the
+bucket named by `NOVA_S3_BUCKET`.
 
 ---
 
