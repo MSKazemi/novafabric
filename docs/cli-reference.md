@@ -3891,8 +3891,8 @@ Requires the `scale` extra (nats-py) and the `scale-kg` extra (kuzu):
 `pip install 'novafabric[scale,scale-kg]'`.
 
 - `--nats-url` — defaults to `$NOVA_NATS_URL`
-- `--kuzu-path` — defaults to `$NOVA_KUZU_PATH` or `.nova/kg/lineage.kuzu`
-- `--subject` — NATS subject pattern (default `novafabric.lineage.>`)
+- `--kuzu-path` — defaults to `$NOVA_KUZU_PATH` or `.nova/kg/lineage.kuzu`; missing parent directories are created
+- `--subject` — NATS subject pattern (default `novafabric.lineage.>`). When no stream carries it, the command creates the stream `novafabric-lineage`
 - `--batch-size` — max messages pulled per NATS fetch (default 500)
 - `--fetch-timeout` — seconds per NATS fetch (default 1.0)
 - `--flush-batch-size` — edges accumulated before a KuzuDB COPY flush (default

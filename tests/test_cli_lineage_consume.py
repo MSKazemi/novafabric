@@ -1,14 +1,22 @@
 """`nova lineage consume` CLI smoke tests (cap-006, ADR-0061/0066/0219)."""
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from _help_assert import assert_flag_in_help
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
 
 runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def _own_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The command creates the directories above its default graph in the working directory."""
+    monkeypatch.chdir(tmp_path)
 
 
 def test_help_smoke() -> None:
