@@ -634,7 +634,7 @@ def _(live: Live) -> None:
 # -- checks: feedback and scores -----------------------------------------------------
 
 
-@check("feedback", "human feedback becomes scores, once, and a deleted one is withdrawn")
+@check("feedback", "feedback becomes scores, once; an edit or a deletion there is a new record")
 def _(live: Live) -> None:
     capsule, trace_id = live.capsules["ok"], live.trace_id("ok")
     who = REVIEW["reviewer"]
@@ -643,8 +643,9 @@ def _(live: Live) -> None:
     text = live.assess(trace_id, "tone", REVIEW["text"], "HUMAN", who)
     judge = live.assess(trace_id, "helpful", False, "LLM_JUDGE", "a-judge")
 
-    def read() -> dict[str, str]:
-        items = live.nova("feedback", capsule, trace_id, tracking_uri=live.relay.url)["items"]
+    def read(**more: object) -> dict[str, str]:
+        items = live.nova("feedback", capsule, trace_id, tracking_uri=live.relay.url,
+                          **more)["items"]
         return {item["assessment_id"]: item["status"] for item in items}
 
     expect(read(), {good: "imported", text: "imported", judge: "skipped_not_human"}, "import")
@@ -661,8 +662,20 @@ def _(live: Live) -> None:
     expect(read()[correction], "imported", "a correction")
     last = live.scores("ok")[-1]
     expect((last["value"], last["supersedes"]), (False, lines[0]["score_id"]), "the correction")
-    live.api("DELETE", f"3.0/mlflow/traces/{trace_id}/assessments/{text}")
+    path = f"3.0/mlflow/traces/{trace_id}/assessments/{text}"
+    live.api("PATCH", path, {"assessment": {
+        "assessment_id": text, "trace_id": trace_id,
+        "feedback": {"value": REVIEW["text"] + "-EDITED"}}, "update_mask": "feedback"})
+    expect(read()[text], "revised", "a value edited in MLflow")
+    expect(read()[text], "already_imported", "the edited value again")
+    last = live.scores("ok")[-1]
+    expect(last["supersedes"], lines[1]["score_id"], "what the edited value replaces")
+    expect(REVIEW["text"] in json.dumps(last), False, "the edited text is in the capsule")
+    live.api("DELETE", path)
     expect(read()[text], "withdrawn", "a deleted feedback")
+    expect(read(sources=["human", "judge"])[judge], "imported", "a model judge, asked for")
+    last = live.scores("ok")[-1]
+    expect((last["source"], last["evaluator_id"]), ("judge", "mlflow:judge:a-judge"), "its score")
 
 
 @check("scores", "scores of an MLflow evaluation are receipted, unverified, and drift is seen")
