@@ -1,7 +1,11 @@
 {
   "title": "NovaFabric chart values",
-  "description": "Type and shape checks that Helm runs before rendering (helm lint, template, install, upgrade). Security posture is enforced at render time by the guards in templates/_helpers.tpl, which print the fix; this schema only rejects values of the wrong type or outside a fixed set. Unknown keys are allowed.",
+  "description": "Type and shape checks that Helm runs before rendering (helm lint, template, install, upgrade). Security posture is enforced at render time by the guards in templates/_helpers.tpl, which print the fix; this schema only rejects values of the wrong type or outside a fixed set. Unknown keys are allowed, except in networkPolicy and externalDatabase, and as a misspelling of networkPolicy: ignoring one there leaves a protection off.",
   "type": "object",
+  "propertyNames": {
+    "if": {"pattern": "^[nN]et(work)?[-_]?[pP]ol"},
+    "then": {"const": "networkPolicy"}
+  },
   "properties": {
     "image": {
       "type": "object",
@@ -101,6 +105,7 @@
     },
     "networkPolicy": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "enabled": {"type": "boolean"},
         "ingressFrom": {"type": "array", "items": {"type": "object"}}
@@ -154,6 +159,7 @@
     },
     "externalDatabase": {
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "host": {"type": "string"},
         "port": {"type": ["integer", "string"]},
