@@ -65,6 +65,7 @@ from novafabric.retention.models import (
 )
 from novafabric.retention.sweep import (
     EXPIRED_MARKER,
+    NO_SEAL_DIGEST,
     SEALED_SKIPPED,
     is_sealed,
     read_seal_root_digest,
@@ -531,9 +532,7 @@ class SweepExecutor:
             seal_digest = read_seal_root_digest(path)
             if seal_digest is None:
                 # The record must keep the integrity evidence of what was destroyed.
-                return self._record(
-                    decision, SweepOutcome.SKIPPED, reason="seal_root_digest_unavailable"
-                )
+                return self._record(decision, SweepOutcome.SKIPPED, reason=NO_SEAL_DIGEST)
         graph = graph_entry(path)  # before the delete moves it
         known = self._known_run_ids()
         left: list[str] = []  # local stores that keep rows of the run

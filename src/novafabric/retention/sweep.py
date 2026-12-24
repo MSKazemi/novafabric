@@ -262,6 +262,8 @@ def _envelope_subject_refs(capsule_dir: Path) -> list[str]:
 
 #: Plan / record reason for a binding not yet due by the sealed capsule's signed date.
 SIGNED_WINDOW = "window_not_due_by_signed_date"
+#: Plan / record reason for a sealed capsule whose seal digest a purge could not record.
+NO_SEAL_DIGEST = "seal_root_digest_unavailable"
 #: Plan / record reason for a capsule whose manifest names another run.
 IDENTITY_MISMATCH = "identity_mismatch"
 #: Plan / record reason for a NovaSeal-sealed capsule a purge leaves alone.
@@ -649,7 +651,16 @@ def plan_sweep(
             if not matches(primary, signed, now) or now < compute_due_at(
                 primary.window, signed.created_at
             ):
-                decisions.append(_make(Decision.HELD, SIGNED_WINDOW))
+                # Without a signed manifest there is no date to wait for: say what is missing.
+                undigested = (
+                    action is RetentionAction.PURGE
+                    and include_sealed
+                    and item.path is not None
+                    and read_seal_root_digest(item.path) is None
+                )
+                decisions.append(
+                    _make(Decision.HELD, NO_SEAL_DIGEST if undigested else SIGNED_WINDOW)
+                )
                 continue
         if action is RetentionAction.PURGE and holds.deletion_mode == "prohibited":
             decisions.append(_make(Decision.HELD, "deletion_prohibited"))

@@ -606,6 +606,11 @@ def test_an_older_capsule_is_compared_with_the_rules_it_was_recorded_with(  # ty
     calls.write_text(masked.replace("[REDACTED:named-secret-value]", "web-tls-1"))
     stated = json.loads(proof.read_text())
     stated["packs"][0]["version"] = "0.13.2"
+    # Its proof names no finding of a rule it did not have: one would say that a newer
+    # release redacted the capsule again.
+    older = [f for f in stated["findings"] if f["rule_id"] != "named-secret-value"]
+    assert len(older) < len(stated["findings"])
+    stated["findings"] = older
     proof.write_text(json.dumps(stated))
 
     _, same = run.replay()

@@ -13433,7 +13433,8 @@ While any leftover remains, `apply` warns with its path and exits 1.
 
 A sealed capsule is also held to its **signed** `created_at`: a binding must be due by that
 date too (`window_not_due_by_signed_date`), and a signed manifest that cannot be read counts
-as written now.
+as written now. A `purge --include-sealed` that also cannot take the seal digest gives
+`seal_root_digest_unavailable` instead.
 
 ```bash
 nova retention apply --registry my-registry --dry-run          # preview
