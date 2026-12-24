@@ -251,7 +251,10 @@ class JobStore:
         return self.get(job_id)
 
     def _stale(self, job_id: str, worker_id: str) -> StaleWorkerError:
-        job = self.get(job_id)
+        try:
+            job = self.get(job_id)
+        except JobNotFoundError:  # removed with its capsule while it ran
+            return StaleWorkerError(f"job {job_id} no longer exists")
         return StaleWorkerError(
             f"worker {worker_id!r} no longer holds job {job_id} "
             f"(state={job.state.value}, holder={job.worker_id!r})"
@@ -351,6 +354,31 @@ class JobStore:
                 (*params, max(1, min(limit, 1000))),
             ).fetchall()
         return [_row_to_job(r) for r in rows]
+
+
+def remove_replay_jobs(conn: sqlite3.Connection, capsule_path: str) -> list[tuple[str, object]]:
+    """Delete the replay jobs of the capsule at the resolved *capsule_path*; no commit.
+
+    Matched by the directory each job was given, not by run id alone: another capsule
+    store may hold a run of the same id. Returns each job's state and the id of the
+    replay it recorded, if any.
+    """
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'jobs'").fetchone():
+        return []
+    rows = conn.execute(
+        "SELECT job_id, state, payload, result FROM jobs WHERE kind = 'replay'"
+        " AND json_valid(payload) AND json_extract(payload, '$.run_id') = ?",
+        (Path(capsule_path).name,),
+    ).fetchall()
+    removed: list[tuple[str, object]] = []
+    for job_id, state, payload, result in rows:
+        given = json.loads(payload).get("capsule_dir")
+        if not isinstance(given, str) or str(Path(given).resolve()) != capsule_path:
+            continue
+        report = (json.loads(result) if result else {}).get("report")
+        removed.append((state, report.get("replay_id") if isinstance(report, dict) else None))
+        conn.execute("DELETE FROM jobs WHERE job_id = ?", (job_id,))
+    return removed
 
 
 def _row_to_job(row: sqlite3.Row) -> Job:

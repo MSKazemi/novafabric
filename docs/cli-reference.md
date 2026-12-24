@@ -11995,6 +11995,13 @@ Which capsules "stay" is read from the `capsule.yaml` files of the deleted capsu
   store holds a capsule with the same id. Give each store its own databases, or ingest the
   remaining capsule again (lineage and graph only).
 
+**Replay jobs** (experimental). The same commands and routes remove the `nova server` replay jobs
+of the capsule from the jobs database, with their stored reports, and the directory a job wrote
+when it holds only `replay_result.yaml` and `dry_run_report.txt`. Jobs given a capsule of another
+store are kept. A held or WORM-locked capsule keeps its jobs, and a failure while removing them
+keeps the capsule. A replay that is still running stops being a job and is named under
+`not_erased` (`replay-outputs`), because it may still write its output.
+
 **Knowledge graph** (experimental). The command, the server and dashboard delete routes and a
 `nova retention apply` purge also remove the run from the local knowledge graph and its ingest
 tracker. The graph is looked for at `NOVA_KG_PATH` when set, else at `<capsule-dir>/.nova/kg/`
@@ -12038,8 +12045,17 @@ and `ingest_tracker.db` aside, run `nova kg init` and ingest the remaining capsu
   `NOVA_EVIDENCE_DUCKDB_PATH` are not deleted, so delete the run's rows there.
 - **ClickHouse evidence store** (experimental). Rows in the database at `NOVA_CLICKHOUSE_URL`
   are not deleted, so delete the run's rows there.
+- **Replay output** (experimental). Replay capsules, and the output of `nova replay` and of the
+  dashboard's replay routes, stay in the capsule store or `$NOVAFABRIC_HOME/replays`. A replay
+  capsule has its own run id and may be sealed: delete it as a capsule of its own.
+- **Evidence Bundles** (experimental). A bundle is signed and is never deleted here.
+- **Seal proposals, approvals and bypasses** (experimental). They are signed records under
+  `promote/<run_id>/` and are never deleted here.
+- **Also kept, and not named** (experimental): the audit logs and the usage ledger (append-only),
+  incident records, annotation queue items, session manifests, the redaction subject index, and
+  exports or bundles written to a path of your choice.
 
-When one of these is configured, the command names it, records `not_erased` in the audit log
+When one of these is configured or present for the run, the command names it, records `not_erased` in the audit log
 and exits **4**: deleted, but the erasure is incomplete. No network connection is made, so the
 store *may* hold the run's data. It is detected from:
 
@@ -12059,6 +12075,9 @@ store *may* hold the run's data. It is detected from:
 | `local-spool` | a `.jsonl`, `.jsonl.tmp` or `.unreadable` file in `NOVAFABRIC_SPOOL_DIR` (else `$NOVAFABRIC_HOME/spool`) |
 | `duckdb-evidence-store` | `NOVA_EVIDENCE_DUCKDB_PATH` set, or `$NOVAFABRIC_HOME/evidence.duckdb` holds a row or cannot be read |
 | `clickhouse-evidence-store` | `NOVA_CLICKHOUSE_URL` set |
+| `replay-outputs` | a `replay_result.yaml` of the run beside the capsules or in `$NOVAFABRIC_HOME/replays`, or a replay job that was running |
+| `evidence-bundles` | `<run_id>.zip`, or a cart bundle that holds the run or cannot be read, in `NOVAFABRIC_EVIDENCE_DIR` or `$NOVAFABRIC_HOME/evidence` |
+| `seal-proposals` | a `promote/<run_id>` directory in the `nova seal` data directory |
 
 **Exit 0 is not proof of complete erasure.** A store that only your own code uses (Apache
 AGE has no setting at all), a KuzuDB file named with `--kuzu-path`, a spool directory or
@@ -12069,7 +12088,7 @@ The server and dashboard delete routes remove the same local rows. They do not r
 so deleted text can remain on free pages of those databases. Their responses carry the same
 names in an optional `not_erased` list (experimental): `DELETE /v0/capsules/{run_id}`,
 `POST /v0/capsules/bulk-delete` (top level, over the items deleted) and the dashboard's
-`DELETE /api/runs/{id}`. The field is absent when no such store is configured and on a bulk
+`DELETE /api/runs/{id}`. The field is absent when no such store or record is found and on a bulk
 `dry_run`. `postgresql-metadata-store` is left out when a server delete removed the caller
 tenant's rows from it. When a route cannot remove all of the moved-aside capsule, its response
 also carries `residue`, the name of the leftover directory (on the bulk route, on that item).
