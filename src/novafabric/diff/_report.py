@@ -44,6 +44,9 @@ class DiffReport:
     #: The MCP tools both runs called, by what is known of their definitions
     #: (``diff._definitions``). Information only: no count or verdict reads it.
     tool_definitions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    #: The skill files both runs checked (``diff._assets.compare_skill_files``).
+    #: Information only, as ``tool_definitions``.
+    skill_files: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     @property
     def changed_count(self) -> int:
@@ -199,6 +202,8 @@ class DiffReport:
             document["withheld_not_compared"] = dict(self.withheld_not_compared)
         if self.tool_definitions:
             document["tool_definitions"] = dict(self.tool_definitions)
+        if self.skill_files:
+            document["skill_files"] = dict(self.skill_files)
         return document
 
     def write(self, output_path: Path) -> None:

@@ -14,8 +14,8 @@ RECORD_FILES = {
     "assets": "assets.jsonl",
 }
 
-#: Tools named in the line on definitions that are not known; the JSON has them all.
-_MAX_LISTED_TOOLS = 10
+#: Names in the line on what is not known; the JSON has them all.
+_MAX_LISTED_NAMES = 10
 
 #: Verdict line when nothing differs but record lines were skipped: "no
 #: differences" is then not established, only "none among what parsed".
@@ -72,8 +72,13 @@ def _no_diff_verdict(report: DiffReport) -> str:
             "No differences found in what could be compared; a recorded asset version "
             "is unresolved."
         )
-    if report.tool_definitions.get("changed"):
+    definition, skill = report.tool_definitions.get("changed"), report.skill_files.get("changed")
+    if definition and skill:
+        return "No differences found in the runs; an MCP tool definition and a skill file differ."
+    if definition:
         return "No differences found in the runs; an MCP tool definition differs."
+    if skill:
+        return "No differences found in the runs; a skill file differs."
     return "No differences found."
 
 
@@ -93,14 +98,34 @@ def tool_definition_messages(report: DiffReport) -> list[str]:
         f"{_digests(entry['before'])} → {_digests(entry['after'])}"
         for entry in found.get("changed", [])
     ]
-    unknown = sorted({str(entry["tool_name"]) for entry in found.get("not_known", [])})
-    if unknown:
-        listed = ", ".join(_shown(name) for name in unknown[:_MAX_LISTED_TOOLS])
-        more = len(unknown) - _MAX_LISTED_TOOLS
-        messages.append(
-            f"not known, so not compared: {listed}" + (f" and {more} more" if more > 0 else "")
-        )
-    return messages
+    return messages + _not_known({str(entry["tool_name"]) for entry in found.get("not_known", [])})
+
+
+def skill_file_messages(report: DiffReport) -> list[str]:
+    """One sentence per skill file that differs, and one for those not known."""
+    found = report.skill_files
+    messages = [
+        f"{_shown(_asset_name(entry))}: "
+        f"{_digests(entry['before'])} ({_statuses(entry, 'a')}) → "
+        f"{_digests(entry['after'])} ({_statuses(entry, 'b')})"
+        for entry in found.get("changed", [])
+    ]
+    return messages + _not_known({
+        f"{_asset_name(entry)} ({_statuses(entry, 'a')} → {_statuses(entry, 'b')})"
+        for entry in found.get("not_known", [])
+    })
+
+
+def _statuses(entry: dict[str, Any], side: str) -> str:
+    return _shown(", ".join(entry["statuses"][side]) or "not checked")
+
+
+def _not_known(names: set[str]) -> list[str]:
+    if not names:
+        return []
+    listed = ", ".join(_shown(name) for name in sorted(names)[:_MAX_LISTED_NAMES])
+    more = len(names) - _MAX_LISTED_NAMES
+    return [f"not known, so not compared: {listed}" + (f" and {more} more" if more > 0 else "")]
 
 
 def _digests(digests: list[str]) -> str:
@@ -118,9 +143,12 @@ def _asset_line(change: dict[str, Any]) -> str:
         or "not recorded"
         for side in ("before", "after")
     ]
-    kind = change.get("asset_type")
-    name = f"{kind}:{change['asset_name']}" if kind else change["asset_name"]
-    return f"{name}: {sides[0]} → {sides[1]}"
+    return f"{_asset_name(change)}: {sides[0]} → {sides[1]}"
+
+
+def _asset_name(entry: dict[str, Any]) -> str:
+    kind = entry.get("asset_type")
+    return f"{kind}:{entry['asset_name']}" if kind else str(entry["asset_name"])
 
 
 def malformed_line_messages(report: DiffReport) -> list[str]:
@@ -260,6 +288,11 @@ def format_text(report: DiffReport) -> str:
         lines.append("MCP tool definitions (information, not counted):")
         lines.extend(f"  i {message}" for message in definitions)
 
+    skills = skill_file_messages(report)
+    if skills:
+        lines.append("Skill files (information, not counted):")
+        lines.extend(f"  i {message}" for message in skills)
+
     if not report.has_changes:
         lines.append(_no_diff_verdict(report))
 
@@ -347,6 +380,10 @@ def format_github_annotations(report: DiffReport) -> str:
     lines.extend(
         f"::notice title=NovaFabric Diff::{_annotation_data(f'MCP tool definition: {m}')}"
         for m in tool_definition_messages(report)
+    )
+    lines.extend(
+        f"::notice title=NovaFabric Diff::{_annotation_data(f'Skill file: {m}')}"
+        for m in skill_file_messages(report)
     )
 
     if not report.has_changes:

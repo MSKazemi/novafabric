@@ -410,6 +410,9 @@ file equals what your local registry holds, not who wrote it, and anyone who can
 write that registry can change both. It does not show that the agent used the
 file, or followed it. Outside capture the call does nothing and returns `None`.
 
+`nova diff` says when the file differs between two runs, also under the same registry version
+([details](cli-reference.md#nova-diff-capsule-a-capsule-b)).
+
 ### `record.wrap_retriever(fn, *, vector_store, collection=None, operation="query")`
 
 Wraps any sync callable retriever; emits `VectorRetrievalStarted` before the

@@ -219,6 +219,228 @@
         }
       }
     },
+    "skill_files": {
+      "type": "object",
+      "description": "The skill files of the assets both runs recorded, sorted by the file digests record.skill wrote: 'changed', 'same', or 'not_known' when a run holds no digest. 'statuses' is what each run said of the file against its registry. Information only: it takes no part in summary, has_changes or complete. Absent when neither run checked the file of a shared asset. Optional.",
+      "required": [
+        "changed",
+        "same",
+        "not_known"
+      ],
+      "properties": {
+        "changed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "asset_type",
+              "asset_name",
+              "before",
+              "after",
+              "statuses",
+              "unknown_checks"
+            ],
+            "properties": {
+              "asset_type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "asset_name": {
+                "type": "string"
+              },
+              "before": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "after": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "statuses": {
+                "type": "object",
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "b": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "unknown_checks": {
+                "type": "object",
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "b": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "same": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "asset_type",
+              "asset_name",
+              "before",
+              "after",
+              "statuses",
+              "unknown_checks"
+            ],
+            "properties": {
+              "asset_type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "asset_name": {
+                "type": "string"
+              },
+              "before": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "after": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "statuses": {
+                "type": "object",
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "b": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "unknown_checks": {
+                "type": "object",
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "b": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "not_known": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "asset_type",
+              "asset_name",
+              "statuses",
+              "unknown_checks"
+            ],
+            "properties": {
+              "asset_type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "asset_name": {
+                "type": "string"
+              },
+              "statuses": {
+                "type": "object",
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "b": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "unknown_checks": {
+                "type": "object",
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "b": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "approximate_alignment": {
       "type": "array",
       "items": {

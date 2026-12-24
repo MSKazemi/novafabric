@@ -2131,6 +2131,15 @@ not counted, and it changes neither the exit code nor `has_changes` or `complete
 the server gave no name, or when a side is a replay capsule, whose records are copies of the original
 run's. `unknown_calls` counts the calls of a listed tool without a digest.
 
+**Skill files** *(experimental)*. When both runs recorded the same asset and checked its file with
+[`record.skill`](python-api.md#recordskillref-path), the report says whether the file differs, also when
+the registry version is the same. This is information, as for tool definitions: it changes no count, exit
+code, `has_changes` or `complete`. The `json` report adds `skill_files` with `changed`, `same` and
+`not_known`, and in `statuses` what each run said of its file against its registry. A file is `not_known`,
+never `same` or `changed`, when a run holds no digest for it: the file was missing or could not be read,
+or the run recorded the asset without checking a file. The digest is of the raw bytes, so other line
+endings alone make a file `changed` while both runs say `match`.
+
 Environment gating, as run against a temporary `NOVAFABRIC_HOME` (capsule A captured with
 `--environment production`, B with `--environment staging`):
 

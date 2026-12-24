@@ -19,7 +19,7 @@ from novafabric._capsule_incomplete import capsule_streams_present, capture_inco
 from novafabric._record_limit import TooManyRecordsError, check_record_count
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.diff._align import align_model_calls, align_tool_calls
-from novafabric.diff._assets import compare_assets
+from novafabric.diff._assets import compare_assets, compare_skill_files
 from novafabric.diff._definitions import compare_definitions
 from novafabric.diff._first_divergence import StreamComparison, first_divergence
 from novafabric.diff._report import DiffReport
@@ -1025,6 +1025,7 @@ class DiffEngine:
         report.asset_changes, report.assets_not_comparable, unreadable = compare_assets(
             records_a, records_b
         )
+        report.skill_files = compare_skill_files(records_a, records_b)
         # The key appears only when a line was skipped, so other reports are unchanged.
         for side, count in (("a", skipped_a + unreadable[0]), ("b", skipped_b + unreadable[1])):
             if count:
