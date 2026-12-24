@@ -1001,6 +1001,10 @@ is relayed as the upstream sends it, so the client sees tokens as they arrive; i
 record is written when the stream ends, and a stream that did not run to its end is
 flagged `io.novafabric.stream_complete: false`. Every other answer is sent whole.
 
+SIGINT, SIGTERM and SIGHUP stop the proxy: it records each call still open (a stream as far
+as the client got it, any other call as `NoResponse`) and exits with 128 plus the signal
+number.
+
 A request body over 32 MiB is refused with `413`, and an unusable `Content-Length`
 with `400`; nothing is forwarded or recorded.
 

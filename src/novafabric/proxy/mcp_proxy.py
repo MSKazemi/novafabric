@@ -46,14 +46,12 @@ from __future__ import annotations
 import io
 import json
 import logging
-import signal
 import subprocess
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from types import FrameType
 from typing import IO, TYPE_CHECKING, Any, TypeGuard
 
 from novafabric.capture._mcp_offer import (
@@ -80,6 +78,8 @@ from novafabric.proxy._relay import (
     browser_refusal,
     read_request_body,
 )
+from novafabric.proxy._stop import STOP_DRAIN_SECONDS as _STOP_DRAIN_SECONDS
+from novafabric.proxy._stop import StopSignals as _StopSignals
 from novafabric.proxy._url import failure_text, redacted_url, upstream_url_error
 from novafabric.proxy.api_proxy import _filter_forwarded_headers, _filter_response_headers
 
@@ -89,88 +89,11 @@ _log = logging.getLogger(__name__)
 #: responses to be forwarded and recorded.
 _DRAIN_SECONDS = 10.0
 
-#: After a signal, how long the upstream has to exit before it is killed, and how long
-#: its output is still read; also how long the HTTP proxy waits for the pieces it is
-#: passing on, all requests together. Short: an MCP client that stops a server follows SIGTERM
-#: with SIGKILL after about two seconds, and the records must be written before that.
-_STOP_GRACE_SECONDS = 1.0
-_STOP_DRAIN_SECONDS = 0.5
-
 #: ``tools/list`` requests remembered while they are open.
 _MAX_LISTINGS = 1000
 
 #: Bytes of a stdio line read, and forwarded, at a time.
 _PIECE_BYTES = 64 * 1024
-
-
-class _Stopped(BaseException):
-    """A stop signal arrived while the proxy was waiting for the upstream to exit."""
-
-
-class _StopSignals:
-    """SIGINT, SIGTERM and SIGHUP end the session instead of the process.
-
-    The default action killed the proxy where it stood: the calls still open left no
-    record and the upstream server was left running. Only the main thread can set
-    handlers; elsewhere this does nothing. A signal the parent ignores stays ignored.
-    """
-
-    def __init__(self) -> None:
-        self.received = 0
-        self._waiting = False
-        self._previous: dict[int, Any] = {}
-
-    def __enter__(self) -> "_StopSignals":
-        if threading.current_thread() is threading.main_thread():
-            for name in ("SIGINT", "SIGTERM", "SIGHUP"):
-                number = getattr(signal, name, None)
-                if number is None or signal.getsignal(number) in (signal.SIG_IGN, None):
-                    continue
-                self._previous[number] = signal.signal(number, self._on_signal)
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        for number, handler in self._previous.items():
-            signal.signal(number, handler)
-
-    def _on_signal(self, number: int, _frame: FrameType | None) -> None:
-        self.received = number
-        if self._waiting:
-            # Raised once only: a second signal must not cut off the recording.
-            self._waiting = False
-            raise _Stopped
-
-    def wait(self, proc: "subprocess.Popen[bytes]") -> int:
-        """The upstream's exit code, or ``128 + signal`` after stopping it."""
-        try:
-            self._waiting = True
-            try:
-                if not self.received:
-                    return proc.wait()
-            finally:
-                self._waiting = False
-        except _Stopped:
-            pass
-        proc.terminate()
-        try:
-            proc.wait(timeout=_STOP_GRACE_SECONDS)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-        return 128 + self.received
-
-    def serve(self, server: Any) -> int:
-        """Run *server* until it is shut down or a signal arrives; the exit code."""
-        try:
-            self._waiting = True
-            try:
-                if not self.received:
-                    server.serve_forever()
-            finally:
-                self._waiting = False
-        except _Stopped:
-            pass
-        return 128 + self.received if self.received else 0
 
 
 def _new_tracker() -> ExchangeTracker:
