@@ -751,7 +751,7 @@ One request reads at most 2,000 of them.
 | `/api/stats` | no manifest is read; the run counts are `null` and `aggregate.condition` is `truncated_source` |
 | `/api/reports/run-history` and its export | the report covers only the capsules read and says so: the JSON adds `truncation` and `notes`, and the CSV is named `run-history-partial.csv`, with the headers below |
 | `/api/reports/{cost-burn,throughput,executive-summary}` and their exports | no total is computed: `aggregate.condition` is `truncated_source` in JSON, and an export answers `409` |
-| `/api/cost/report` | only capsules whose `model-calls.jsonl` was written inside the `days` window are read. If those are still over the limit, `totals` is `null`, `by_model` is empty and `aggregate.condition` is `truncated_source`. A `run_id` query reads that run only |
+| `/api/cost/report` | runs that ended before the `days` window are not read: `finished_at` in the manifest is before it, and `model-calls.jsonl` was not written later. A run without `finished_at` is read. If the rest is still over the limit, `totals` is `null`, `by_model` is empty and `aggregate.condition` is `truncated_source`. A `run_id` query reads that run only |
 
 Rebuild the index (`POST /api/admin/reindex-runs`) to list and count every run.
 
@@ -924,7 +924,8 @@ and adds at most 2,000 new or changed runs, or the byte limit, to the index:
 - a query or widget whose rows are cut has `truncated: true` and the reasons in `truncated_reasons`;
 - `runs` and `suggest` answer from the newest runs, with `truncated: true` and the reason in
   `incomplete_reasons` (`suggest` sends that field only then);
-- a run with a capsule file over a read limit is left out and named in `unusable_capsules`.
+- a run with a capsule file over a read limit is left out and named in `unusable_capsules`. With a
+  time window, so is a run whose manifest is not valid, whatever date it states.
 
 **Other lists with a row limit** *(works today)*, on every server. `/api/reports/eval-regression`,
 `/policy-audit` and `/seal-verification` list the newest 500 rows, and `/evidence-inventory` opens the
