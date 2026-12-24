@@ -11666,7 +11666,9 @@ paths:
         \ log_inclusion, unanchored_claims — what the logs established\n    (ADR-0297 Amendment 2); unanchored_claims\
         \ lists what `nova verify --strict`\n    would fail on\n  identity_trust, signer_subject, local_seal_identity\
         \ — signer trust level (ADR-0301)\n  not_covered_by_seal — files the seal says nothing about (they\
-        \ never fail valid);\n    null when the per-file check did not run"
+        \ never fail valid);\n    null when the per-file check did not run\n  sealed_manifest_digest,\
+        \ sealed_manifest_digest_status — the signed manifest this\n    answer is about, or why there\
+        \ is none, as in `nova verify --json`; both are\n    absent when the check did not run"
       parameters:
       - in: path
         name: run_id
