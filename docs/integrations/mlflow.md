@@ -122,6 +122,22 @@ no `flock`, so tags are written without a lock and two links can race.
 `check_link(receipt, capsule, client=...)` says whether the capsule still has the recorded digest
 and whether the tags `matches`, `differs` or are `missing`.
 
+### Checking a linked run from a coding agent
+
+**Status: experimental.** The steps below follow from the tools' documented results. They have not
+been tried with an MLflow MCP server.
+
+A coding agent that can read MLflow runs can also check the linked capsule through the read-only
+[MCP evidence server](mcp-evidence-server.md), started with the capsule store as its `--scope`:
+
+1. Read the tag `novafabric.capsule.run_id` of the MLflow run.
+2. Call `list_capsules`, then `get_capsule_summary` until its `fields.run_id` equals the tag.
+3. Call `verify_capsule` for that capsule and report `valid` together with `errors`.
+
+The evidence server never contacts MLflow and writes nothing. None of its tools returns the capsule
+digest, so these steps do not compare the `novafabric.capsule.digest` tag: use `check_link` above for
+that. A valid capsule does not show that the MLflow run is the execution it recorded.
+
 ### Limits
 
 - An MLflow tag is mutable. Anyone who can write to the run can change it. A tag is a pointer,

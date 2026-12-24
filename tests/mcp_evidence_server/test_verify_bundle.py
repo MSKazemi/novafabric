@@ -14,6 +14,7 @@ from novafabric.evidence.signing import generate_keypair
 from novafabric.mcp import evidence_tools
 from novafabric.mcp.evidence_server import EvidenceServer
 from novafabric.mcp.evidence_tools import EvidenceScope, EvidenceToolError
+from novafabric.serve import evidence_verify
 
 from .conftest import PROMPT, snapshot, write_bundle
 
@@ -126,6 +127,30 @@ def test_what_cannot_be_read_is_refused(runs: Path, monkeypatch: pytest.MonkeyPa
     assert _refusal(scope, "empty.zip") == "bundle_unreadable"
     monkeypatch.setattr(evidence_tools, "MAX_BUNDLE_BYTES", 4)
     assert _refusal(scope, "garbage.zip") == "bundle_unreadable"
+
+
+@pytest.mark.parametrize(
+    ("limit", "value"), [("MAX_VERIFY_UNCOMPRESSED_BYTES", 1 << 20), ("MAX_VERIFY_MEMBERS", 3)]
+)
+def test_a_small_file_that_inflates_past_the_limits_is_refused_unread(
+    runs: Path, bundle: Path, monkeypatch: pytest.MonkeyPatch, limit: str, value: int
+) -> None:
+    with zipfile.ZipFile(bundle, "a", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("zeros.bin", bytes(4 << 20))
+    assert bundle.stat().st_size < 1 << 20  # the file-size limit does not catch it
+    opened: list[object] = []
+
+    def record(_self: zipfile.ZipFile, name: object, *_: object, **__: object) -> Any:
+        opened.append(name)
+        raise AssertionError("a member was read before the limits were checked")
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", record)
+    monkeypatch.setattr(evidence_verify, limit, value)
+    with pytest.raises(EvidenceToolError) as caught:
+        _scope(runs).verify_bundle("run.zip")
+    assert caught.value.code == "bundle_unreadable"
+    assert "BundleTooLargeError" in caught.value.message
+    assert opened == []
 
 
 def test_a_name_in_two_scopes_needs_root(tmp_path: Path) -> None:
