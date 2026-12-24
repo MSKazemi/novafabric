@@ -110,6 +110,7 @@ def diagnose_cmd(
         int,
         typer.Option(
             "--max-interventions",
+            min=1,
             help=(
                 "Bound on how many causal-root candidates --search-root-cause "
                 "will test (default: 8, hard ceiling: 50). Only with "

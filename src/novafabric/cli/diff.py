@@ -493,7 +493,9 @@ def diff_cmd(
     ] = False,
     hamming_threshold: Annotated[
         int,
-        typer.Option("--hamming", help="Near-duplicate distance for --perceptual."),
+        typer.Option(
+            "--hamming", min=0, max=64, help="Near-duplicate distance for --perceptual."
+        ),
     ] = 10,
     graph_shape: Annotated[
         bool,

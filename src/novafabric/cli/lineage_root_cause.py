@@ -31,7 +31,7 @@ def root_cause_cmd(
         str, typer.Argument(help="Run id whose upstream root cause to rank.")
     ],
     depth: Annotated[
-        int, typer.Option("--depth", "-d", help="Max provenance depth.")
+        int, typer.Option("--depth", "-d", min=1, max=1000, help="Max provenance depth.")
     ] = 5,
     capsule_dir: Annotated[
         Optional[Path],

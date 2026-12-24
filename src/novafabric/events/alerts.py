@@ -244,6 +244,21 @@ def _parse_adapters(raw: str, count: int) -> list[Adapter]:
     return (parsed + [Adapter.WEBHOOK] * count)[:count]
 
 
+def _dedup_window(env: Mapping[str, str]) -> float:
+    """The dedup window; ``0`` turns it off, an unusable value does not.
+
+    ``nan`` and a negative number sent every alert, ``inf`` sent each only once.
+    """
+    window = _float_env(env, ENV_DEDUP_WINDOW_S, DEFAULT_DEDUP_WINDOW_S)
+    if math.isfinite(window) and window >= 0:
+        return window
+    logger.warning(
+        "%s=%r is not a finite number of 0 or more; using %g",
+        ENV_DEDUP_WINDOW_S, env.get(ENV_DEDUP_WINDOW_S), DEFAULT_DEDUP_WINDOW_S,
+    )
+    return DEFAULT_DEDUP_WINDOW_S
+
+
 def load_alerts_config_from_env(
     env: Mapping[str, str] | None = None,
 ) -> AlertsConfig:
@@ -283,7 +298,7 @@ def load_alerts_config_from_env(
     audit_raw = env.get(ENV_AUDIT_LOG, "").strip()
     return AlertsConfig(
         endpoints=endpoints,
-        dedup_window_s=_float_env(env, ENV_DEDUP_WINDOW_S, DEFAULT_DEDUP_WINDOW_S),
+        dedup_window_s=_dedup_window(env),
         dedup_max_entries=_int_env(
             env, ENV_DEDUP_MAX_ENTRIES, DEFAULT_DEDUP_MAX_ENTRIES
         ),

@@ -144,7 +144,7 @@ class ScimConfig(BaseModel):
 class RateLimitClassConfig(BaseModel):
     """One limit class: sustained ``rate`` (tokens/second) + ``burst`` capacity."""
 
-    rate: float = Field(gt=0)
+    rate: float = Field(gt=0, allow_inf_nan=False)
     burst: int = Field(ge=1)
 
 
@@ -251,7 +251,7 @@ class UsageConfig(BaseModel):
 
     metering_enabled: bool = True
     #: ``api_requests`` accumulator flush interval (never a per-request write).
-    flush_interval_s: float = Field(default=60.0, gt=0)
+    flush_interval_s: float = Field(default=60.0, gt=0, allow_inf_nan=False)
     #: LRU bound on the accumulator map (ADR-0179 bucket-map discipline).
     accumulator_max_entries: int = Field(default=10_000, ge=1)
     #: Monthly rollup retention (chargeback rows).
@@ -308,7 +308,7 @@ class IngestConfig(BaseModel):
     zip_max_uncompressed_bytes: int = Field(default=2_147_483_648, ge=0)  # 2 GiB
     #: Max compression ratio (uncompressed/compressed), per member (past the
     #: 1 MiB floor) and for the archive total. 0 = disabled.
-    zip_max_ratio: float = Field(default=100.0, ge=0)
+    zip_max_ratio: float = Field(default=100.0, ge=0, allow_inf_nan=False)
     #: B15: how many capsules one worker may unpack at once. Unpacking is
     #: blocking CPU+disk work; before this existed it ran inline on the event
     #: loop, so a worker served exactly one upload at a time and a fleet
@@ -379,7 +379,7 @@ class WebhooksConfig(BaseModel):
     enabled: bool = False
     queue_max: int = Field(default=1000, ge=1)
     max_attempts: int = Field(default=5, ge=1, le=10)
-    timeout_s: float = Field(default=5.0, gt=0)
+    timeout_s: float = Field(default=5.0, gt=0, allow_inf_nan=False)
     delivery_retention_days: int = Field(default=30, ge=1)
     delivery_retention_rows: int = Field(default=10_000, ge=1)
     allow_insecure_url: bool = False

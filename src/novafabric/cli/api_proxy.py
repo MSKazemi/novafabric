@@ -104,6 +104,7 @@ def api_proxy_cmd(
         typer.Option(
             "--upstream-timeout",
             min=0.001,
+            max=86_400,
             help=(
                 "Timeout in seconds for each upstream read (not the whole call). "
                 "Connecting gives up after at most 5s per address."

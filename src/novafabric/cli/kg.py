@@ -1172,7 +1172,8 @@ def kg_detect_cmd(
         ),
     ] = [],
     top: Annotated[
-        int, typer.Option("--top", "-k", help="Number of most-anomalous edges to report.")
+        int,
+        typer.Option("--top", "-k", min=0, help="Number of most-anomalous edges to report."),
     ] = 5,
     as_json: Annotated[
         bool,

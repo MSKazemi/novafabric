@@ -59,7 +59,10 @@ def export_graph_cmd(
         typer.Option("--kind", help="Node kind for --ref: run|asset|artifact"),
     ] = None,
     depth: Annotated[
-        int, typer.Option("--depth", "-d", help="Neighbourhood depth for --ref.")
+        int,
+        typer.Option(
+            "--depth", "-d", min=1, max=1000, help="Neighbourhood depth for --ref."
+        ),
     ] = 5,
 ) -> None:
     """Export the lineage graph for enterprise graph tooling.

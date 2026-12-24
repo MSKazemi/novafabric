@@ -1426,6 +1426,7 @@ def api_key_rotate_cmd(
         Optional[int],  # noqa: UP007
         typer.Option(
             "--overlap-seconds",
+            min=0,
             help=(
                 "Overlap window (seconds) during which BOTH keys stay valid. "
                 "Default: NOVA_API_KEY_ROTATE_OVERLAP_S or 86400 (24h)."

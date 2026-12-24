@@ -129,7 +129,7 @@ def ledger_anchor_cmd(
         str, typer.Option("--node-id", help="Signing node identity")
     ] = "local",
     epoch: Annotated[
-        int, typer.Option("--epoch", help="Ratchet epoch of the signing key")
+        int, typer.Option("--epoch", min=0, help="Ratchet epoch of the signing key")
     ] = 0,
     agent_id: Annotated[
         Optional[str], typer.Option("--agent-id", help="Agent identity to bind")
@@ -303,7 +303,7 @@ def ledger_verify_cmd(
     ] = None,
     observed_epoch: Annotated[
         Optional[int],
-        typer.Option("--observed-epoch", help="Reject a checkpoint epoch below this"),
+        typer.Option("--observed-epoch", min=0, help="Reject a checkpoint epoch below this"),
     ] = None,
     merkle_db: Annotated[
         Optional[str],
