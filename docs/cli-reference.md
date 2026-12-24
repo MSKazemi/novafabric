@@ -10841,7 +10841,10 @@ request can be traced across access logs, audit events, and SIEM egress.
 **Connection pooling (ADR-0221, experimental, opt-in).** Set `NOVAFABRIC_METADATA_DB_POOL=1` to
 back the Postgres metadata store with a psycopg pool (`NOVAFABRIC_METADATA_DB_POOL_MIN` /
 `_MAX`, default `1`/`10`). Off by default; SQLite is unaffected. Pool utilisation is exported as
-the `nova_db_pool_in_use` / `nova_db_pool_size` gauges, sampled at scrape time.
+the `nova_db_pool_in_use` / `nova_db_pool_size` gauges, sampled at scrape time. Each request
+first checks its pooled connection (one round trip) and replaces one that Postgres closed, so a
+Postgres restart does not fail the next requests. A request cut off inside its transaction still
+fails and is not retried.
 
 ---
 

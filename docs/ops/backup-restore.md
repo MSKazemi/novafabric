@@ -524,7 +524,8 @@ local stores (the ones it does not carry are listed below): `registry.db`, `caps
 `tsa_nonces.db`, `registries/` (legal holds, WORM locks, retention policies;
 restore adds missing files and never overwrites a live one, even with `--force`;
 new in this release), `novaseal-merkle.db` (when local — a Postgres-backed seal
-log is skipped with a signed coverage row and covered by the server backup;
+log is skipped with a signed coverage row: it is in a set only when `--profile pg` dumped
+the database that holds it;
 a home `novaseal.yaml` that cannot be parsed makes the row `skipped` with
 that reason, never `absent`),
 `seal/ratchet/` (sensitive; epoch regression is burned on restore),
@@ -598,6 +599,14 @@ hold files; back them up yourself. A configured capsule store that is not there
 (an unmounted volume) is named by a `capsule-store-missing` row, and a `--tenant`
 with no run chain is named in the `object-store` row. The command still exits 0,
 so read the coverage table.
+
+**A metadata store in another Postgres database (works today):** `--profile pg` dumps the
+one database that `--dsn`, `NOVA_DSN` or `NOVAFABRIC_POSTGRES_DSN` names. The server keeps its
+runs index in the database that `NOVAFABRIC_METADATA_DSN` names. When
+`NOVAFABRIC_METADATA_BACKEND=postgres` and that DSN is not the dumped one, a
+`metadata-postgres` coverage row says that the metadata store is not in the set, with host and
+database name only. Two spellings of one database also give the row. Run the backup with the
+server's environment, or the command cannot know about that database.
 
 **Capsule store outside the home (works today):** `nova backup create` finds
 capsules the way `nova capture` writes them — `$NOVAFABRIC_CAPSULE_DIR` when

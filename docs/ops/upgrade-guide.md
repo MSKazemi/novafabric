@@ -309,7 +309,9 @@ MetadataStore track (§4), so its tables exist before the server starts:
 security with the `tenant_isolation` policy, and the `novafabric_app` /
 `novafabric_migrator` roles. The server still calls
 `PostgresMetadataStore.bootstrap()` (`server/deps.py`) on first use; on a migrated
-database its `CREATE … IF NOT EXISTS` statements change nothing.
+database its `CREATE … IF NOT EXISTS` statements change nothing. Bootstrap and the migrations
+of both tracks take one advisory lock per database, so replicas started together wait for each
+other.
 
 - **Privileges.** Migration `v001` creates the two roles if they are absent. That
   needs `CREATEROLE`, and under PostgreSQL's `CREATE ROLE` rules creating a role

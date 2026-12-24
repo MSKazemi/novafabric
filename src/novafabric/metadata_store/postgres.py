@@ -47,6 +47,7 @@ from novafabric.metadata_store.interface import (
     MetadataStore,
     RLSContextMissing,
 )
+from novafabric.metadata_store.version_table import MIGRATION_LOCK_KEY
 from novafabric.server.pagination import encode_keyset_cursor
 
 # Module-level ContextVar so each asyncio task / thread gets its own active connection.
@@ -177,6 +178,10 @@ class PostgresMetadataStore(MetadataStore):
             min_size=min_size,
             max_size=max_size,
             kwargs={"autocommit": False, "row_factory": psycopg.rows.dict_row},
+            # A connection the server closed while idle (a restart, a failover) is
+            # replaced here, before the request has sent anything, so this is safe for
+            # writes too. Nothing is retried once the request's transaction has begun.
+            check=ConnectionPool.check_connection,
             open=True,
         )
         return cls(dsn, pool=pool, statement_timeout_ms=statement_timeout_ms)
@@ -234,6 +239,10 @@ class PostgresMetadataStore(MetadataStore):
         bootstrap() is safe even if the migration has already run.
         """
         with self._connect() as conn:
+            # Servers started together on a new database raced: ``IF NOT EXISTS`` does not
+            # stop two sessions from both creating a table, and all but one failed. The
+            # migrations take the same lock, so neither runs in the middle of the other.
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (MIGRATION_LOCK_KEY,))
             conn.execute(_DDL_SQL)
             # Roles
             conn.execute(_RLS_ROLE_DDL)

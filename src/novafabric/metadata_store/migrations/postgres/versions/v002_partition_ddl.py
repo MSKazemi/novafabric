@@ -11,8 +11,13 @@ multi-tenancy.
 Strategy A: PARTITION BY RANGE (started_at)
 -------------------------------------------
 - Quarterly partitions covering 2024-Q1 through 2027-Q4 (16 total).
-- The composite PRIMARY KEY (run_id, started_at) includes the partition key
-  as required by Postgres declarative partitioning.
+- The composite PRIMARY KEY (run_id, tenant_id, started_at) includes the partition
+  key as required by Postgres declarative partitioning. It was (run_id, started_at)
+  until 2026-12-24: two tenants with the same run id and time then collided, and the
+  copy dropped one tenant's row. A database migrated before that keeps the narrow key
+  until v004 re-keys it.
+- A DEFAULT partition holds runs outside those quarters, as in v004. Without it one
+  such run stopped the upgrade, and v004, which has one, was never reached.
 - RLS (ENABLE + FORCE ROW LEVEL SECURITY, ``tenant_isolation`` policy) is
   re-applied to the partitioned table after rename.
 - Grants for ``novafabric_app`` and ``novafabric_migrator`` are re-applied.
@@ -20,8 +25,9 @@ Strategy A: PARTITION BY RANGE (started_at)
 Upgrade
 -------
 1. Create ``runs_partitioned`` (same schema, PARTITION BY RANGE (started_at)).
-2. Create 16 quarterly child tables: ``runs_y2024q1`` ... ``runs_y2027q4``.
-3. Copy data: INSERT INTO runs_partitioned SELECT ... FROM runs ON CONFLICT DO NOTHING.
+2. Create 16 quarterly child tables: ``runs_y2024q1`` ... ``runs_y2027q4``, and
+   ``runs_default``.
+3. Copy data: INSERT INTO runs_partitioned SELECT ... FROM runs.
 4. DROP TABLE runs (old un-partitioned table).
 5. RENAME runs_partitioned -> runs.
 6. Re-create indexes (tenant_id, global_run_id, started_at).
@@ -31,7 +37,8 @@ Upgrade
 Downgrade
 ---------
 1. Create ``runs_unpartitioned`` (same schema, no PARTITION BY).
-2. Copy data from partitioned ``runs``.
+2. Copy data from partitioned ``runs``. A run stored twice with different start times
+   does not fit the old key: the copy fails and names it, and nothing is changed.
 3. DROP TABLE runs (cascades all child partitions).
 4. RENAME runs_unpartitioned -> runs.
 5. Re-create indexes.
@@ -109,7 +116,7 @@ def _create_partitioned_runs(op: Any, table_name: str) -> None:
             world_size        BIGINT,
             expected_children BIGINT,
             children_arrived  BIGINT      NOT NULL DEFAULT 0,
-            CONSTRAINT {table_name}_pkey PRIMARY KEY (run_id, started_at)
+            CONSTRAINT {table_name}_pkey PRIMARY KEY (run_id, tenant_id, started_at)
         ) PARTITION BY RANGE (started_at)
         """  # noqa: S608
     )
@@ -120,6 +127,7 @@ def _create_partitioned_runs(op: Any, table_name: str) -> None:
                 FOR VALUES FROM ('{from_date}') TO ('{to_date}')
             """  # noqa: S608
         )
+    op.execute(f"CREATE TABLE runs_default PARTITION OF {table_name} DEFAULT")  # noqa: S608
 
 
 def _create_unpartitioned_runs(op: Any, table_name: str) -> None:
@@ -146,7 +154,7 @@ def _copy_runs_up(op: Any, src: str, dst: str) -> None:
     """Copy rows from un-partitioned src to partitioned dst.
 
     COALESCE(started_at, NOW()) ensures the partition key is non-null.
-    ON CONFLICT DO NOTHING is safe for idempotent re-runs.
+    No ON CONFLICT: a row that does not fit must stop the migration, not vanish.
     """
     op.execute(
         f"""
@@ -157,7 +165,6 @@ def _copy_runs_up(op: Any, src: str, dst: str) -> None:
             run_id, tenant_id, event_type, global_run_id,
             COALESCE(started_at, NOW()), status, world_size, expected_children, children_arrived
         FROM {src}
-        ON CONFLICT DO NOTHING
         """  # noqa: S608
     )
 
@@ -165,7 +172,7 @@ def _copy_runs_up(op: Any, src: str, dst: str) -> None:
 def _copy_runs_down(op: Any, src: str, dst: str) -> None:
     """Copy rows from partitioned src to un-partitioned dst.
 
-    ON CONFLICT DO NOTHING is safe for idempotent re-runs.
+    No ON CONFLICT: Postgres then refuses a second row of a run and names its key.
     """
     op.execute(
         f"""
@@ -176,7 +183,6 @@ def _copy_runs_down(op: Any, src: str, dst: str) -> None:
             run_id, tenant_id, event_type, global_run_id,
             started_at, status, world_size, expected_children, children_arrived
         FROM {src}
-        ON CONFLICT DO NOTHING
         """  # noqa: S608
     )
 

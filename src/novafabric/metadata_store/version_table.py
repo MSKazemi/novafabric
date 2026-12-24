@@ -40,7 +40,8 @@ METADATA_VERSION_TABLE = "alembic_version_metadata"
 SHARED_VERSION_TABLE = "alembic_version"
 #: Where an operator finds the manual checks and the reverse move.
 RECOVERY_DOC = "docs/ops/upgrade-guide.md section 4b"
-#: Postgres advisory-lock key that serializes MetadataStore migration runs
+#: Postgres advisory-lock key that serializes the migration runs of both tracks and
+#: ``PostgresMetadataStore.bootstrap``
 #: (ASCII "NOVAMETA"; any fixed bigint works, it only has to be the same everywhere).
 MIGRATION_LOCK_KEY = 0x4E4F56414D455441
 
