@@ -651,13 +651,18 @@ is stored, audited or announced. To get a working bypass:
    lines. A torn line after a crash and a deliberate edit look the same to the chain.
 2. Keep the damaged log. It is evidence: do not delete it and do not repair it in place.
    Move it aside under a new name in a safe place, for example
-   `mv audit.jsonl audit.damaged-2026-12-24.jsonl`. The next entry starts a new log.
+   `mv -n audit.jsonl "audit.damaged-$(date -u +%Y%m%dT%H%M%SZ).jsonl"`. `-n` never
+   overwrites an earlier damaged log; check that `audit.jsonl` is gone, or nothing was
+   moved. The next entry starts a new log.
    Or point `NOVAFABRIC_AUDIT_LOG_PATH` at a new file, for every process that writes or
    verifies.
 3. Create the bypass again. Bypasses recorded only in the old log no longer count, so
    create again each one you still need.
 
-The new log does not hold the old entries. `nova restore` replays logged erasures and
+The new log does not hold the old entries. `nova backup create` does not put the moved
+log into a backup set and does not say so: keep your own copy of it. A later
+`nova restore` then does not fail on the missing entries, so a key destroyed by an erasure
+recorded only there can come back without an error. `nova restore` replays logged erasures and
 crypto-shreds only from the logs it reads, so note where the old log is, and after a later
 restore re-apply by hand what only the old log records
 ([a broken decision log](ops/backup-restore.md#decision-log-chain-breaks)).
