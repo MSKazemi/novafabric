@@ -13,6 +13,7 @@ from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._capsule_manifest import CapsuleManifestError
 from novafabric._paths import looks_like_url
+from novafabric._token_env import UnusableTokenError
 from novafabric.buildinfo import detect_build
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.capsule.cli import capsule_phase3_app
@@ -294,13 +295,13 @@ class _NovaGroup(TyperGroup):
                 typer.echo(f"error: {exc}", err=True)
                 raise typer.Exit(code=2) from exc
             except ValueError as exc:
-                # A refused Merkle log location: its message masks the password,
-                # which a traceback would show.
+                # A refused Merkle log location or token variable: the message
+                # leaves out the secret, which a traceback would show.
                 from novafabric.trust.novaseal.log_location import (  # noqa: PLC0415
                     MerkleLocationError,
                 )
 
-                if not isinstance(exc, MerkleLocationError):
+                if not isinstance(exc, (MerkleLocationError, UnusableTokenError)):
                     raise
                 typer.echo(f"error: {exc}", err=True)
                 raise typer.Exit(code=2) from exc

@@ -87,6 +87,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, FailFast, Field, ValidationError, field_validator
 
+from novafabric._token_env import read_token_env
 from novafabric.serve.auth import PROXY_HEADERS, is_localhost_host, token_matches
 from novafabric.serve.body_limits import read_body_capped
 from novafabric.serve.validation_errors import install_bounded_validation_errors
@@ -374,7 +375,7 @@ def create_collector_app(accumulator: Any = None) -> FastAPI:
         with ingest_lock:
             return _ingest(events)
 
-    collector_token: str | None = os.environ.get(TOKEN_ENV) or None
+    collector_token: str | None = read_token_env(TOKEN_ENV) or None
     tenant = os.environ.get(TENANT_ENV, "").strip() or DEFAULT_TENANT
     if collector_token is None:
         logger.warning(

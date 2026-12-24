@@ -64,6 +64,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
+from novafabric._token_env import read_token_env
 from novafabric.buildinfo import detect_build, detect_build_sha
 
 if TYPE_CHECKING:
@@ -962,7 +963,7 @@ def install_server_observability(app: FastAPI, config: ServerConfig) -> None:
                 or DEFAULT_SELF_TRACE_ENDPOINT
             ),
             app_name="server",
-            token=os.environ.get(SELF_TRACE_TOKEN_ENV),
+            token=read_token_env(SELF_TRACE_TOKEN_ENV, header=True) or None,
         )
         app.state.self_trace_emitter = emitter
         install_self_tracing_middleware(app, emitter)
