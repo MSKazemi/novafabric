@@ -74,10 +74,21 @@ func CheckEvent(eventJSON []byte) ([]byte, error) {
 	return eventJSON, nil
 }
 
-// newEventScanner returns a line scanner that accepts lines up to maxLineBytes.
+// newEventScanner returns a line scanner that accepts lines up to maxLineBytes and yields
+// each line without its newline, byte for byte. bufio.ScanLines also drops a \r before the
+// newline: the event was not sent as written, and the offset after it came out short.
 func newEventScanner(r io.Reader) *bufio.Scanner {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64<<10), maxLineBytes+1)
+	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			return i + 1, data[:i], nil
+		}
+		if atEOF && len(data) > 0 {
+			return len(data), data, nil
+		}
+		return 0, nil, nil
+	})
 	return sc
 }
 
@@ -111,7 +122,7 @@ type SpoolStats struct {
 	TotalBytes     int64
 	OldestEventAge time.Duration
 	// RefusedWrites counts the writes this Spool refused because it was full.
-	RefusedWrites  uint64
+	RefusedWrites uint64
 }
 
 // Spool is a durable on-disk event queue.  A single Spool must not be shared
@@ -183,8 +194,8 @@ func NewSpool(dir string, maxBytes int64, metrics SpoolMetrics) (*Spool, error) 
 	var readOffset int64
 	if cp.HasAcked() {
 		for i, seg := range segments {
-			if partlyAcked(seg, cp) {
-				readIdx, readOffset = i, cp.LastAckOffset()
+			if offset, ok := partlyAcked(seg, cp); ok {
+				readIdx, readOffset = i, offset
 				break
 			}
 			if seqFromPath(seg) > cp.LastAckSeq() {

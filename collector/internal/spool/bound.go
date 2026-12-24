@@ -127,8 +127,10 @@ func evictUntilFits(dir string, size, maxBytes int64) (int64, error) {
 	sort.Strings(names)
 	for _, name := range names {
 		path := filepath.Join(dir, name)
-		if total+size <= maxBytes-maxBytes/10 ||
-			seqFromPath(path) > cp.LastAckSeq() || partlyAcked(path, cp) {
+		if total+size <= maxBytes-maxBytes/10 || seqFromPath(path) > cp.LastAckSeq() {
+			break
+		}
+		if _, partly := partlyAcked(path, cp); partly {
 			break
 		}
 		info, err := os.Stat(path)
