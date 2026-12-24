@@ -451,6 +451,18 @@ def _maybe_touch_last_used(
         logger.debug("last_used_at not updated: %s", exc)
 
 
+def _stored_roles(text: Any) -> list[str] | None:
+    """The roles a row holds, or None unless they are a JSON list of strings.
+
+    ``list()`` of another type would invent roles: the names of an object's members.
+    """
+    try:
+        roles = stored_json(text, list)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return roles if all(isinstance(role, str) for role in roles) else None
+
+
 def verify_key(
     key: str,
     *,
@@ -460,8 +472,9 @@ def verify_key(
     """Resolve a full key string to its principal + roles, or None.
 
     None (never an exception) for: malformed keys, unknown key_ids, secret
-    mismatch, revoked keys, expired keys, and rotated predecessors whose
-    overlap window has elapsed (ADR-0193 D3). The secret comparison is
+    mismatch, revoked keys, expired keys, rotated predecessors whose
+    overlap window has elapsed (ADR-0193 D3), and keys whose stored roles are
+    not a list of strings. The secret comparison is
     constant-time (``hmac.compare_digest`` over sha256 hex digests).
 
     On success, ``last_used_at`` is refreshed at most once per
@@ -502,6 +515,11 @@ def verify_key(
         ):
             return None
 
+        roles = _stored_roles(row["roles"])
+        if roles is None:
+            logger.warning("API key %s refused: its stored roles cannot be read", key_id)
+            return None
+
         _maybe_touch_last_used(
             conn,
             key_id,
@@ -511,12 +529,11 @@ def verify_key(
         )
         from novafabric.server.auth import AuthContext  # noqa: PLC0415 — see the TYPE_CHECKING import
 
-        roles = json.loads(row["roles"])
         # ADR-0208: surface the key's workspace binding as attribution
         # context (metering consumes it; it is still not enforced).
         return AuthContext(
             subject=row["owner"],
-            roles=list(roles),
+            roles=roles,
             workspace=row["workspace"],
             inherits_subject_roles=False,  # the key's roles are its whole grant
         )

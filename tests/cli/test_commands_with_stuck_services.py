@@ -18,6 +18,8 @@ import http.client
 import json
 import socket
 import time
+import traceback
+import urllib.error
 from pathlib import Path
 from typing import Any
 
@@ -140,6 +142,61 @@ def test_kms_signing_waits_ten_seconds_to_connect_and_keeps_its_attempts(
     assert config.retries == plain.retries
 
 
+def _kms_backends(folder: Path) -> list[Any]:
+    from novafabric.trust.novaseal import signing_backend as backends
+
+    signing = backends.AwsKmsSigningBackend("alias/k", folder / "c.pem")
+    wrapping = backends.AwsKmsWrappingBackend("alias/k")
+    return [
+        lambda: signing.sign_digest(b"0" * 32),
+        lambda: wrapping.wrap_key(b"0" * 32),
+        lambda: wrapping.unwrap_key(b"0" * 32),
+    ]
+
+
+@pytest.mark.parametrize("variable", ["AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_KMS"])
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        f"http://nova:{SECRET}@127.0.0.1:1",
+        f"http://127.0.0.1:1/?key={SECRET}",
+        f"http://127.0.0.1:1/#{SECRET}",
+        f"nova:{SECRET}@127.0.0.1",
+        f"http://nova:{SECRET}@127.0.0.1:1/a b",
+    ],
+)
+def test_a_kms_error_does_not_quote_a_password_of_the_endpoint_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, endpoint: str, variable: str
+) -> None:
+    pytest.importorskip("boto3")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "x")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "y")
+    monkeypatch.setenv("AWS_MAX_ATTEMPTS", "1")
+    monkeypatch.delenv("AWS_ENDPOINT_URL", raising=False)
+    monkeypatch.setenv(variable, endpoint)
+    for call in _kms_backends(tmp_path):
+        with pytest.raises(Exception) as caught:  # noqa: PT011 — any type, no secret
+            call()
+        shown = "".join(traceback.format_exception(caught.value))
+        assert SECRET not in shown
+        assert "KMS" in str(caught.value)
+
+
+def test_a_kms_error_is_unchanged_when_the_endpoint_url_holds_no_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("boto3")
+    from botocore.exceptions import EndpointConnectionError
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "x")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "y")
+    monkeypatch.setenv("AWS_MAX_ATTEMPTS", "1")
+    monkeypatch.setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1")
+    for call in _kms_backends(tmp_path):
+        with pytest.raises(EndpointConnectionError, match="http://127.0.0.1:1"):
+            call()
+
+
 # --- nova lineage emit-openlineage ------------------------------------------------------
 
 
@@ -197,3 +254,27 @@ def test_emit_openlineage_reports_a_server_that_does_not_speak_http(
     assert result.exit_code == 1, result.output
     assert isinstance(result.exception, SystemExit), repr(result.exception)
     assert "delivery to http://127.0.0.1:22" in result.output
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        http.client.BadStatusLine("\x1b[2J\x1b[31mdelivered\r\n✓ all sent \u202e" + "x" * 5000),
+        urllib.error.HTTPError("http://h", 500, "\x1b[2Jdelivered\r\n✓ all sent", None, None),  # type: ignore[arg-type]
+    ],
+)
+def test_emit_openlineage_shows_the_text_of_a_server_on_one_line(
+    capsule: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def answer(*_args: Any, **_kwargs: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(_ol_transport, "_open", answer)
+    result = runner.invoke(
+        app, ["lineage", "emit-openlineage", str(capsule), "--output", "http://127.0.0.1:22"]
+    )
+    assert result.exit_code == 1, result.output
+    line = next(x for x in result.output.split("\n") if "delivery to" in x)
+    assert "delivered" in line and "later capsules not sent" in line
+    assert line.isprintable()
+    assert len(line) < 600

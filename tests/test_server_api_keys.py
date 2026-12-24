@@ -224,6 +224,38 @@ class TestVerifyKey:
         with pytest.raises(KeyError):
             revoke_key("nosuchid", actor="test", db_path=db)
 
+    @pytest.mark.parametrize(
+        "stored",
+        [
+            '{"admin": 1}', '"admin"', '["admin", 1]', '[["admin"]]', "[null]", "null", "1",
+            "admin", "", "[" * 100_000,
+        ],
+    )
+    def test_roles_that_are_not_a_list_of_strings_grant_nothing(
+        self, db: Path, stored: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        damaged, record = create_key("alice@x", ["admin"], actor="test", db_path=db)
+        other, _ = create_key("bob@x", ["reader"], actor="test", db_path=db)
+        conn = sqlite3.connect(str(db))
+        conn.execute(
+            "UPDATE api_keys SET roles = ? WHERE key_id = ?", (stored, record["key_id"])
+        )
+        conn.commit()
+        conn.close()
+        with caplog.at_level("WARNING", logger="novafabric"):
+            assert verify_key(damaged, db_path=db) is None
+        assert record["key_id"] in caplog.text
+        assert damaged not in caplog.text
+        ctx = verify_key(other, db_path=db)
+        assert ctx is not None and ctx.roles == ["reader"]
+        # A refused key is not a used key.
+        conn = sqlite3.connect(str(db))
+        used = conn.execute(
+            "SELECT last_used_at FROM api_keys WHERE key_id = ?", (record["key_id"],)
+        ).fetchone()
+        conn.close()
+        assert used == (None,)
+
 
 # ---------------------------------------------------------------------------
 # list_keys — never secrets, never hashes

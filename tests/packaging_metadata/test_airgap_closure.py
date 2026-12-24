@@ -2444,10 +2444,10 @@ def test_the_ci_verification_steps_pass_in_a_real_network_namespace(tmp_path: Pa
     """Run the two workflow scripts as written; only the privilege tools are stand-ins."""
     runner = tmp_path / "runner"
     priv, _pub = generate_keypair(runner / "airgap-keys")
-    files = {
-        "requirements.txt": b"a==1.0\n",
-        "bundle-info.json": b'{"target": {"architecture": "amd64"}}\n',
-    }
+    # The workflow passes --require-complete, so every part of the install is here.
+    files = {name: name.encode() for name in _COMPLETE if name != "SHA256SUMS"}
+    files["requirements.txt"] = b"a==1.0\n"
+    files["bundle-info.json"] = b'{"target": {"architecture": "amd64"}}\n'
     files["verify_airgap_bundle.py"] = VERIFIER.read_bytes()
     files["SHA256SUMS"] = "".join(
         f"{hashlib.sha256(data).hexdigest()}  {arc}\n" for arc, data in sorted(files.items())
@@ -2475,7 +2475,7 @@ def test_the_ci_verification_steps_pass_in_a_real_network_namespace(tmp_path: Pa
         "ARCH": "amd64",
     }
     for step, said in (
-        (VERIFY_STEP, "signature valid, 4 members verified"),
+        (VERIFY_STEP, f"signature valid, {len(_COMPLETE) + 1} members verified"),
         (REFUSE_STEP, "all four refused"),
     ):
         done = subprocess.run(

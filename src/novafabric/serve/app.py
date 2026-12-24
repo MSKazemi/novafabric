@@ -14200,18 +14200,16 @@ def create_app(
     @app.get("/api/ops/daemon-status", dependencies=[Depends(verify_token)])
     async def api_daemon_status(request: Request) -> dict[str, Any]:
         """Report whether the warm capture daemon socket is alive (read-only)."""
-        import socket as _socket
-
         try:
             from novafabric._paths import daemon_socket_path
+            from novafabric.daemon.client import connect
 
             path = daemon_socket_path()
             alive = False
             if path.exists():
                 try:
-                    sock = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
-                    sock.connect(str(path))
-                    sock.close()
+                    # In a thread: a daemon that does not answer must not hold the server.
+                    (await asyncio.to_thread(connect, str(path))).close()
                     alive = True
                 except OSError:
                     alive = False
