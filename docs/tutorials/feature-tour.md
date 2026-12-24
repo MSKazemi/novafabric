@@ -567,7 +567,7 @@ merkle_db: ~/.novafabric/novaseal-merkle.db
 
 ```bash
 nova capture python my_agent.py
-nova verify "$NOVAFABRIC_HOME/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/"
+nova verify "${NOVAFABRIC_HOME:-$HOME/.novafabric}/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/"
 # signature_ok=True, timestamp_ok=True, log_integrity_ok=True, ..., identity_trust=self-asserted
 # (timestamp_ok=None when no tsa_url is configured: no trusted time, still valid)
 ```
