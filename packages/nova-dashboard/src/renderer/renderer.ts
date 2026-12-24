@@ -160,6 +160,12 @@ export class SigmaRenderer {
     this.fit();
   }
 
+  /** Lay out a graph that was replaced while the layered layout was on. */
+  relayoutLayered(): void {
+    this._savedLayout = null; // the positions of the graph that is gone
+    this.applyLayeredLayout();
+  }
+
   /** Restore the force/centroid positions captured before applyLayeredLayout(). */
   restoreForceLayout(): void {
     if (!this._savedLayout) return;

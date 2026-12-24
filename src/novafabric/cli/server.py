@@ -27,6 +27,7 @@ import typer
 
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import atomic_write_bytes
+from novafabric._token_env import check_header_token, read_token_env
 from novafabric.cli._path_arg import (
     require_local_path,
     require_sqlite_database,
@@ -41,6 +42,13 @@ server_app = typer.Typer(
     help="Manage the multi-user REST API server (Postgres + OIDC).",
     no_args_is_help=True,
 )
+
+
+def _admin_token(option: str | None) -> str | None:
+    """``--token``, else ``NOVA_ADMIN_TOKEN``; None when neither is set."""
+    if option:
+        return check_header_token(option, "--token")
+    return read_token_env("NOVA_ADMIN_TOKEN", header=True) or None
 
 
 def _exit_on_config_file_error(exc: Exception) -> "typer.Exit":
@@ -191,15 +199,19 @@ def start_cmd(
     try:
         import pydantic
 
+        from novafabric.server._protections import UnprotectedStartError, check_protections
         from novafabric.server.app import create_app
         from novafabric.server.config import (
             InsecureBindError,
             MissingPostgresDsnError,
             ServerConfigFileError,
+            TlsConfigError,
             check_insecure_bind,
             check_postgres_dsn,
+            check_tls_config,
             load_config,
         )
+        from novafabric.server.observability import SELF_TRACE_TOKEN_ENV
     except ImportError as exc:
         typer.echo(
             f"Server module not available: {exc}. "
@@ -207,6 +219,11 @@ def start_cmd(
             err=True,
         )
         raise typer.Exit(code=1)
+
+    # Before the config, whose error would wrap this one in several lines.
+    for name in ("NOVAFABRIC_SERVER_TOKEN", "NOVAFABRIC_SCIM_TOKEN"):
+        read_token_env(name)
+    read_token_env(SELF_TRACE_TOKEN_ENV, header=True)
 
     try:
         # strict: an explicit --config that is missing or unreadable is an
@@ -240,9 +257,16 @@ def start_cmd(
     try:
         check_insecure_bind(cfg)
         check_postgres_dsn(cfg)
-    except (InsecureBindError, MissingPostgresDsnError) as exc:
+        check_protections(cfg)
+    except (InsecureBindError, MissingPostgresDsnError, UnprotectedStartError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2)
+    try:
+        check_tls_config(cfg.tls)
+    except TlsConfigError as exc:
+        # Before the token file is written.
+        typer.echo(f"Refusing to start: {exc}", err=True)
+        raise typer.Exit(code=2) from None
 
     # Structured startup logging (uvicorn configures its own loggers later).
     # configure_logging honours --log-format / NOVAFABRIC_SERVER_LOG_FORMAT and
@@ -346,6 +370,8 @@ def start_cmd(
             app,
             host=cfg.host,
             port=cfg.port,
+            # The length of a compressed answer can give away a secret in it.
+            ws_per_message_deflate=False,
             ssl_certfile=ssl_certfile,
             ssl_keyfile=ssl_keyfile,
         )
@@ -363,6 +389,12 @@ def _start_input_problem(cfg: "ServerConfig", log_format: str) -> Optional[str]:
     return sqlite_file_problem(
         Path(cfg.db_path) if cfg.db_path else _nf_paths.registry_db_path()
     )
+
+
+#: uvicorn kills a worker that does not answer within this time, and starts another. The time
+#: includes the start of the interpreter and the import of the app: with uvicorn's own 5 s, a
+#: busy or CPU-limited host killed every worker before it was up, for ever.
+_WORKER_ANSWER_SECONDS = 60
 
 
 def _launch_workers(
@@ -405,6 +437,8 @@ def _launch_workers(
         host=cfg.host,  # type: ignore[attr-defined]
         port=cfg.port,  # type: ignore[attr-defined]
         workers=workers,
+        ws_per_message_deflate=False,
+        timeout_worker_healthcheck=_WORKER_ANSWER_SECONDS,
         ssl_certfile=_ssl_paths(cfg)[0],
         ssl_keyfile=_ssl_paths(cfg)[1],
     )
@@ -670,7 +704,6 @@ def _revoke_token_on_server(
     revoked. Anything else (an HTTP error, a non-JSON body, a proxy's 200 page)
     exits 1, so a script never reads an unconfirmed revocation as done.
     """
-    import os
     import re
     from urllib.parse import quote
 
@@ -691,7 +724,7 @@ def _revoke_token_on_server(
         typer.echo("Error: --server must be an http:// or https:// URL.", err=True)
         raise typer.Exit(code=2)
 
-    bearer: str | None = token or os.environ.get("NOVA_ADMIN_TOKEN")
+    bearer: str | None = _admin_token(token)
     if not bearer:
         try:
             from novafabric.cli.login import get_token
@@ -1110,12 +1143,10 @@ def flush_jwks_cache_cmd(
       nova server flush-jwks-cache
       nova server flush-jwks-cache --server https://nova.example.com --token $ADMIN_TOKEN
     """
-    import os
-
     import httpx
 
     server_url = server.rstrip("/")
-    bearer: str | None = token or os.environ.get("NOVA_ADMIN_TOKEN")
+    bearer: str | None = _admin_token(token)
 
     if not bearer:
         # Try stored credentials
@@ -1407,6 +1438,7 @@ def api_key_rotate_cmd(
         Optional[int],  # noqa: UP007
         typer.Option(
             "--overlap-seconds",
+            min=0,
             help=(
                 "Overlap window (seconds) during which BOTH keys stay valid. "
                 "Default: NOVA_API_KEY_ROTATE_OVERLAP_S or 86400 (24h)."
@@ -1439,6 +1471,7 @@ def api_key_rotate_cmd(
     require_local_path(db_path, "--db-path")
     from novafabric.server.api_keys import (
         RevokedKeyError,
+        RotateOverlapError,
         UnknownKeyError,
         rotate_key,
     )
@@ -1453,6 +1486,9 @@ def api_key_rotate_cmd(
     except UnknownKeyError as exc:
         typer.echo(str(exc.args[0]) if exc.args else str(exc), err=True)
         raise typer.Exit(code=1)
+    except RotateOverlapError as exc:
+        typer.echo(f"Error: {exc}. No key was rotated.", err=True)
+        raise typer.Exit(code=2) from None
     except RevokedKeyError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1)

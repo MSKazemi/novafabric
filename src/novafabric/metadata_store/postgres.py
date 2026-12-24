@@ -42,11 +42,13 @@ from novafabric.metadata_store._keyset import (
     utc_if_naive,
     validate_typed_key,
 )
+from novafabric.metadata_store._signature_key import PG_KEY_BY_TENANT
 from novafabric.metadata_store.interface import (
     MetadataQueryTimeoutError,
     MetadataStore,
     RLSContextMissing,
 )
+from novafabric.metadata_store.version_table import MIGRATION_LOCK_KEY
 from novafabric.server.pagination import encode_keyset_cursor
 
 # Module-level ContextVar so each asyncio task / thread gets its own active connection.
@@ -90,7 +92,7 @@ CREATE TABLE IF NOT EXISTS signatures (
     tenant_id      UUID,
     signature_hash TEXT,
     payload_json   JSONB,
-    PRIMARY KEY (run_id, signature_hash)
+    PRIMARY KEY (run_id, tenant_id, signature_hash)
 );
 
 CREATE TABLE IF NOT EXISTS retention_policies (
@@ -104,16 +106,20 @@ _TENANT_TABLES = ("runs", "capsules", "signatures", "retention_policies")
 
 # RLS roles + policy DDL applied by bootstrap() for local-mode and test environments.
 # In production, Alembic v001_init.py applies these in a managed migration.
+# Roles belong to the whole server, and the bootstrap lock to one database: a first start
+# in another database may create the role after the check, which is as good.
 _RLS_ROLE_DDL = """
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'novafabric_app') THEN
     CREATE ROLE novafabric_app NOLOGIN NOBYPASSRLS;
   END IF;
+EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
 END $$;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'novafabric_migrator') THEN
     CREATE ROLE novafabric_migrator NOLOGIN BYPASSRLS;
   END IF;
+EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
 END $$;
 """
 
@@ -177,6 +183,10 @@ class PostgresMetadataStore(MetadataStore):
             min_size=min_size,
             max_size=max_size,
             kwargs={"autocommit": False, "row_factory": psycopg.rows.dict_row},
+            # A connection the server closed while idle (a restart, a failover) is
+            # replaced here, before the request has sent anything, so this is safe for
+            # writes too. Nothing is retried once the request's transaction has begun.
+            check=ConnectionPool.check_connection,
             open=True,
         )
         return cls(dsn, pool=pool, statement_timeout_ms=statement_timeout_ms)
@@ -234,7 +244,12 @@ class PostgresMetadataStore(MetadataStore):
         bootstrap() is safe even if the migration has already run.
         """
         with self._connect() as conn:
+            # Servers started together on a new database raced: ``IF NOT EXISTS`` does not
+            # stop two sessions from both creating a table, and all but one failed. The
+            # migrations take the same lock, so neither runs in the middle of the other.
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (MIGRATION_LOCK_KEY,))
             conn.execute(_DDL_SQL)
+            conn.execute(PG_KEY_BY_TENANT)  # tables an earlier release created
             # Roles
             conn.execute(_RLS_ROLE_DDL)
             # Per-table RLS
@@ -356,12 +371,21 @@ class PostgresMetadataStore(MetadataStore):
         for row" — a second defect that was hidden behind the first. A
         ``started_at`` without an offset is read as UTC.
 
-        **Residual race, stated rather than papered over:** two concurrent
-        registrations of the same run with *different* ``started_at`` can both
-        pass the ``NOT EXISTS`` probe and insert. The database cannot prevent it
-        while the partition key is a timestamp. See ADR-0226.
+        The first registration wins: a later one changes nothing, whatever
+        ``started_at`` it carries. That holds for concurrent ones too. Two that
+        overlapped both passed the ``NOT EXISTS`` probe, so the run was stored
+        twice, or the second failed when both named the same ``started_at``.
+        Each now takes a lock on the run until its transaction ends; other runs
+        do not wait. A transaction that registers several runs should do so in
+        a fixed order, or two of them can deadlock.
         """
         conn = self._conn()
+        # A statement of its own: under READ COMMITTED the probe below then sees the
+        # row that the previous holder of the lock committed.
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            (f"novafabric.runs:{UUID(str(tenant_id))}:{UUID(str(run_id))}",),
+        )
         conn.execute(
             """
             INSERT INTO runs
@@ -386,10 +410,15 @@ class PostgresMetadataStore(MetadataStore):
         )
 
     def lookup_run(self, run_id: UUID, tenant_id: UUID) -> dict[str, Any] | None:
-        """Return run row dict or None if not found within the tenant's scope."""
+        """Return run row dict or None if not found within the tenant's scope.
+
+        An earlier release could store a run twice; the earliest row is the run, the
+        one migration v004 keeps.
+        """
         conn = self._conn()
         row: dict[str, Any] | None = conn.execute(
-            "SELECT * FROM runs WHERE run_id = %s AND tenant_id = %s",
+            "SELECT * FROM runs WHERE run_id = %s AND tenant_id = %s "
+            "ORDER BY started_at LIMIT 1",
             (str(run_id), str(tenant_id)),
         ).fetchone()
         return row
@@ -425,6 +454,10 @@ class PostgresMetadataStore(MetadataStore):
                 ``run_id``) nor a legacy offset cursor.
             RLSContextMissing: called outside ``begin_tenant_context``.
 
+        A run that an earlier release stored twice is listed once, by its earliest
+        row, as :meth:`lookup_run` returns it. Its other row is left out of its page, which
+        is then shorter than ``limit``: only a ``next_cursor`` of None ends the list.
+
         ``filters`` are accepted for interface compatibility and ignored.
         ``limit < 1`` is clamped to 1.
         """
@@ -446,6 +479,15 @@ class PostgresMetadataStore(MetadataStore):
             offset = parsed.offset
         sql += f" ORDER BY {RUNS_ORDER_BY} LIMIT %s OFFSET %s"
         params.extend([page_size + 1, offset])
+        # Asked about the page's rows only: the same condition inside the page query
+        # made Postgres join the tenant's whole table with itself for each page.
+        sql = (
+            f"WITH page AS MATERIALIZED ({sql}) "  # noqa: S608
+            "SELECT page.*, EXISTS (SELECT 1 FROM runs AS earlier "
+            "WHERE earlier.run_id = page.run_id AND earlier.tenant_id = page.tenant_id "
+            "AND earlier.started_at < page.started_at) AS repeated "
+            f"FROM page ORDER BY {RUNS_ORDER_BY}"
+        )
         conn = self._conn()
         rows: list[dict[str, Any]] = conn.execute(sql, params).fetchall()
 
@@ -457,7 +499,7 @@ class PostgresMetadataStore(MetadataStore):
             next_cursor = encode_keyset_cursor(
                 timestamp_key(last["started_at"]), str(last["run_id"])
             )
-        return page, next_cursor
+        return [row for row in page if not row.pop("repeated")], next_cursor
 
     def delete_run(self, run_id: UUID, tenant_id: UUID) -> int:
         """Remove one run's index rows (runs, capsules, signatures) in the open transaction.
@@ -466,12 +508,13 @@ class PostgresMetadataStore(MetadataStore):
         :meth:`MetadataStore.delete_run`. Atomic with the enclosing
         ``begin_tenant_context()`` transaction, so deleting several runs inside one
         context is all-or-nothing. RLS scopes every statement to the tenant; the explicit
-        ``tenant_id`` predicate is defence in depth. Returns ``runs`` rows removed.
+        ``tenant_id`` predicate is defence in depth. Returns 1 when the run was there,
+        also when an earlier release had stored it twice, else 0.
         """
         conn = self._conn()
         rid, tid = str(run_id), str(tenant_id)
         cur = conn.execute("DELETE FROM runs WHERE run_id = %s AND tenant_id = %s", (rid, tid))
-        removed = cur.rowcount
+        removed = min(cur.rowcount, 1)
         conn.execute("DELETE FROM capsules WHERE run_id = %s AND tenant_id = %s", (rid, tid))
         conn.execute("DELETE FROM signatures WHERE run_id = %s AND tenant_id = %s", (rid, tid))
         return int(removed)
@@ -483,13 +526,13 @@ class PostgresMetadataStore(MetadataStore):
         signature_hash: str,
         payload: dict[str, Any],
     ) -> None:
-        """Index a NovaSeal signature.  Idempotent on (run_id, signature_hash)."""
+        """Index a NovaSeal signature.  Idempotent on (run_id, tenant_id, signature_hash)."""
         conn = self._conn()
         conn.execute(
             """
             INSERT INTO signatures (run_id, tenant_id, signature_hash, payload_json)
             VALUES (%s, %s, %s, %s)
-            ON CONFLICT (run_id, signature_hash) DO NOTHING
+            ON CONFLICT (run_id, tenant_id, signature_hash) DO NOTHING
             """,
             (
                 str(run_id),

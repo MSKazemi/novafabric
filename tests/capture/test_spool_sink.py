@@ -8,9 +8,12 @@ used here, so these run on the laptop without ``libnovaspool.so``.
 from __future__ import annotations
 
 import json
+import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import jsonschema
+import pytest
 
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.spool_sink import SpoolSink, emit_call_events_from_capsule
@@ -214,3 +217,58 @@ def test_re_emitted_calls_keep_the_time_of_the_call(tmp_path: Path) -> None:
     schema = json.loads(_SCHEMA_PATH.read_text())
     for envelope in (model, tool):
         jsonschema.validate(envelope, schema)
+
+
+#: What the Go reader takes (``time.RFC3339Nano``) and the schema's ``date-time``.
+_RFC3339 = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)")
+
+
+@pytest.mark.parametrize(
+    ("recorded", "written"),
+    [
+        ("2026-12-24T05:00:00.123456789Z", "2026-12-24T05:00:00.123456789Z"),
+        ("2026-12-24T07:30:00+02:30", "2026-12-24T07:30:00+02:30"),
+        ("20261224T073000+0230", "2026-12-24T05:00:00+00:00"),
+        ("2026-12-24T05:00+00:00", "2026-12-24T05:00:00+00:00"),
+        ("2026-W52-4T05:00:00Z", "2026-12-24T05:00:00+00:00"),
+        ("2026-12-24T05:00:00,250Z", "2026-12-24T05:00:00.250000+00:00"),
+    ],
+)
+def test_a_recorded_time_is_written_as_rfc3339(
+    tmp_path: Path, recorded: str, written: str
+) -> None:
+    """The Go reader refuses the whole event for any other ISO 8601 form."""
+    _write_jsonl(
+        tmp_path / "tool-calls.jsonl",
+        {"tool_name": "t", "status": "success", "started_at": recorded},
+    )
+    sink = SpoolSink(tmp_path / "spool")
+    emit_call_events_from_capsule(sink, tmp_path, run_id=new_ulid(), agent_id="a")
+    sink.close()
+
+    (envelope,) = _read_envelopes(tmp_path / "spool")
+    assert envelope["started_at"] == written
+    assert _RFC3339.fullmatch(envelope["started_at"])
+
+
+def test_the_time_of_emission_has_milliseconds(tmp_path: Path) -> None:
+    sink = SpoolSink(tmp_path / "spool")
+    before = datetime.now(timezone.utc) - timedelta(milliseconds=1)
+    sink.emit_event(event_type="RunStarted", run_id=new_ulid(), agent_id="a")
+    after = datetime.now(timezone.utc)
+    sink.close()
+
+    (envelope,) = _read_envelopes(tmp_path / "spool")
+    assert re.search(r"T\d\d:\d\d:\d\d\.\d{3}\+00:00$", envelope["started_at"])
+    assert before <= datetime.fromisoformat(envelope["started_at"]) <= after
+
+
+def test_an_event_with_nan_is_still_json(tmp_path: Path) -> None:
+    """``NaN`` made the event unreadable to Go, which then lost its run_id."""
+    sink = SpoolSink(tmp_path / "spool")
+    payload = {"duration_ms": float("nan"), "n": [float("inf"), {"x": float("-inf")}, 1.5, 7]}
+    sink.emit_event(event_type="RunStarted", run_id=new_ulid(), agent_id="a", payload=payload)
+    sink.close()
+
+    (envelope,) = _read_envelopes(tmp_path / "spool")
+    assert envelope["payload"] == {"duration_ms": None, "n": [None, {"x": None}, 1.5, 7]}

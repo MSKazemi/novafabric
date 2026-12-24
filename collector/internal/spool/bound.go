@@ -133,7 +133,7 @@ func evictUntilFits(dir string, size, maxBytes int64) (int64, error) {
 		if _, partly := partlyAcked(path, cp); partly {
 			break
 		}
-		info, err := os.Stat(path)
+		info, err := os.Lstat(path)
 		if err != nil {
 			continue // the forwarder reclaimed it first
 		}

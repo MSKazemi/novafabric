@@ -40,6 +40,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from novafabric._token_env import UnusableTokenError, read_token_env
 from novafabric.cli._extras import install_command
 
 if TYPE_CHECKING:
@@ -178,6 +179,9 @@ def check_config(config_path: Path | None) -> tuple[PreflightResult, ServerConfi
             ),
             None,
         )
+    except server_config.ServerConfigFileError as exc:
+        # Its message names keys and never quotes the file.
+        return _result("config", "FAIL", str(exc), "correct the named key(s)"), None
     except Exception as exc:  # noqa: BLE001 — YAML errors, a non-mapping file, OSError
         return (
             _result(
@@ -189,22 +193,37 @@ def check_config(config_path: Path | None) -> tuple[PreflightResult, ServerConfi
             None,
         )
 
+    from novafabric.server._protections import protection_problems, protection_warnings
+
+    if refusals := protection_problems(cfg):
+        return (
+            _result(
+                "config",
+                "FAIL",
+                f"nova server start refuses this: {'; '.join(refusals)}",
+                "correct the named settings",
+            ),
+            cfg,
+        )
+    notes = protection_warnings(cfg, files=False)
     if path.is_file():
         detail = f"{path} parses and validates"
         ignored = _ignored_config_keys(path, server_config)
         if ignored:
-            return (
-                _result(
-                    "config",
-                    "WARN",
-                    f"{detail}, but ignores {ignored} (their settings stay at the default)",
-                    "fix the spelling of each key (docs/ops/server-admin-guide.md); set "
-                    "secrets through the environment, not YAML",
-                ),
-                cfg,
-            )
+            notes.insert(0, f"ignores {ignored}")
     else:
         detail = f"no file at {path}; built-in defaults plus environment validate"
+    if notes:
+        return (
+            _result(
+                "config",
+                "WARN",
+                f"{detail}, but {'; '.join(notes)}",
+                "correct each named setting (docs/ops/server-admin-guide.md); set "
+                "secrets through the environment, not YAML",
+            ),
+            cfg,
+        )
     return _result("config", "PASS", detail), cfg
 
 
@@ -220,7 +239,8 @@ def _ignored_config_keys(path: Path, server_config: Any) -> str:
     from novafabric import _bounded_yaml  # noqa: PLC0415
 
     try:
-        raw = _bounded_yaml.safe_load(path.read_text())
+        text = path.read_text()
+        raw = _bounded_yaml.safe_load(text)
     except (OSError, yaml.YAMLError):
         return ""
     if not isinstance(raw, dict):
@@ -228,10 +248,16 @@ def _ignored_config_keys(path: Path, server_config: Any) -> str:
     parts = []
     unknown = server_config.unknown_config_keys(raw)
     if unknown:
-        parts.append(f"{len(unknown)} unknown key(s): {', '.join(unknown)}")
+        parts.append(
+            f"{len(unknown)} unknown key(s): {', '.join(unknown)} "
+            "(their settings stay at the default)"
+        )
     secret_keys = server_config.yaml_secret_keys(raw)
     if secret_keys:
         parts.append(f"environment-only key(s): {', '.join(secret_keys)}")
+    repeated = server_config.repeated_config_keys(text)
+    if repeated:
+        parts.append(f"all but the last value of repeated key(s): {', '.join(repeated)}")
     return "; ".join(parts)
 
 
@@ -333,6 +359,11 @@ def check_secret_files(cfg: ServerConfig | None) -> PreflightResult:
             missing_configured.append(f"NOVAFABRIC_OFFLINE_KEY_PATH {configured}")
         if private is not None:
             candidates.append(("offline signing key", private))
+    if kek := os.environ.get("NOVAFABRIC_WEBHOOKS_KEK_PATH", "").strip():
+        if Path(kek).is_file():
+            candidates.append(("webhook key-encryption key", Path(kek)))
+        else:
+            missing_configured.append(f"NOVAFABRIC_WEBHOOKS_KEK_PATH {kek}")
 
     exposed: list[str] = []
     exposed_paths: list[str] = []
@@ -356,7 +387,7 @@ def check_secret_files(cfg: ServerConfig | None) -> PreflightResult:
             "secret-files",
             "FAIL",
             "configured but missing: " + ", ".join(missing_configured),
-            "point NOVAFABRIC_OFFLINE_KEY_PATH at the existing key (or its .pub)",
+            "point the variable at the existing key (an offline key may be its .pub)",
         )
     if exposed:
         return _result(
@@ -666,20 +697,13 @@ def check_tls(cfg: ServerConfig) -> PreflightResult:
         fix = (
             f"chmod 600 {tls.key_path}"
             if "group/world" in str(exc)
+            else f"make both files readable by the service user ({tls.cert_path}, {tls.key_path})"
+            if "not readable" in str(exc)
             else "fix the tls block (NOVA_TLS_CERT_PATH / NOVA_TLS_KEY_PATH)"
         )
         return _result("tls", "FAIL", str(exc), fix)
 
     cert_path = Path(str(tls.cert_path))
-    key_path = Path(str(tls.key_path))
-    for label, path in (("certificate", cert_path), ("private key", key_path)):
-        if not os.access(path, os.R_OK):
-            return _result(
-                "tls",
-                "FAIL",
-                f"TLS {label} {path} is not readable by the current user",
-                f"chown {path} to the service user",
-            )
 
     try:
         from cryptography import x509
@@ -743,7 +767,10 @@ def check_auth_token(cfg: ServerConfig) -> PreflightResult:
             "unset insecure_no_auth / NOVAFABRIC_SERVER_INSECURE_NO_AUTH",
         )
 
-    env_token = os.environ.get(TOKEN_ENV, "").strip()
+    try:
+        env_token = read_token_env(TOKEN_ENV)
+    except UnusableTokenError as exc:
+        return _result("auth-token", "FAIL", str(exc), f"set {TOKEN_ENV} to a UTF-8 token")
     token_file = _paths.server_token_path()
     if env_token:
         token, source = env_token, TOKEN_ENV

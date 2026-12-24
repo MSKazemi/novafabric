@@ -27,6 +27,9 @@ export function clustersUrl(loc: PageLocation): string {
   return `${loc.origin}/topology/clusters`;
 }
 
+/** Names what the server's last grouping or layout could not do; absent when all is well. */
+export const TOPOLOGY_PROBLEM_HEADER = "X-Nova-Topology-Problem";
+
 export function clusterEdgesUrl(loc: PageLocation): string {
   return `${loc.origin}/topology/cluster-edges`;
 }

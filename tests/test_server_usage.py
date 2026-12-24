@@ -341,6 +341,17 @@ class TestLedgerStore:
             assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 7
             assert usage.lifetime_totals(db_path=db_path)["default"][METRIC_BYTES] == 7
 
+    def test_delete_by_a_clock_a_month_behind_is_not_forgotten(self, db_path: Path) -> None:
+        self._upload(db_path, "r-may", 7, _dt(2026, 5))
+        self._upload(db_path, "r-july", 100, _dt(2026, 7))  # June has no write, so it is open
+        assert self._delete(db_path, "r-july", _dt(2026, 6, 30)) == "default"
+        self._upload(db_path, "r-oct", 1, _dt(2026, 10))  # prunes June, keeps July
+
+        assert self._delete(db_path, "r-july", _dt(2026, 10)) is None
+        assert self._upload(db_path, "r-july", 40, _dt(2026, 10)) == 2  # not a replay
+        for totals in (usage.all_time_totals, usage.lifetime_totals):
+            assert totals(db_path=db_path)["default"] == {METRIC_CAPSULES: 3, METRIC_BYTES: 48}
+
     @pytest.mark.parametrize(("rollup", "ledger"), [(24, 3), (4, 2), (1, 1), (2, 6)])
     def test_quota_figure_is_what_the_window_holds_in_any_order(
         self, db_path: Path, rollup: int, ledger: int

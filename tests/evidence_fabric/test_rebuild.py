@@ -94,7 +94,7 @@ class TestCli:
         result = runner.invoke(
             collector_app, ["rebuild", "--target", str(tmp_path / "r")]
         )
-        assert result.exit_code == 2
+        assert result.exit_code == 2, result.output
         assert "ORDER VIOLATION" in result.output
 
     def test_rebuild_cli_broker_unreachable(self, tmp_path: Path) -> None:

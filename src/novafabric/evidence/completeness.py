@@ -129,6 +129,8 @@ class ImportSpans(BaseModel):
     seen: int | None = None
     ingested: int | None = None
     skipped: int | None = None
+    #: exact repeats of a span in the same request, not counted again
+    repeated: int | None = None
 
 
 class CoverageReport(BaseModel):
@@ -139,8 +141,24 @@ class CoverageReport(BaseModel):
     capture_level: str
     capture_incomplete: str | None = None
     import_spans: ImportSpans | None = None
+    not_captured: list[str] = Field(
+        default_factory=list,
+        description=(
+            "What this capture mode cannot record, whatever the streams hold. Empty "
+            "means nothing is stated for the mode, not that nothing was missed"
+        ),
+    )
     streams: list[StreamCoverage]
 
+
+#: what an OpenTelemetry import cannot show, compared with ``nova capture``
+_NOT_CAPTURED_BY_OTEL_IMPORT = (
+    "calls and errors the agent's telemetry did not export as spans",
+    "the agent's process: command line, exit code, stdout and stderr",
+    "the agent's machine and environment: env.lock describes the importing machine",
+    "files the agent read or wrote",
+    "network connections the agent opened",
+)
 
 #: manifest fields that count the records of one stream
 _MANIFEST_COUNTS = {
@@ -294,27 +312,34 @@ def _recorded_int(value: Any) -> int | None:
     return int(text) if text.isascii() and text.isdigit() and len(text) <= 18 else None
 
 
-def _disabled_emitters(capsule_dir: Path) -> set[str]:
-    """Streams whose emitter never started (``capture-health.json``)."""
+def _emitters_and_uncertain(capsule_dir: Path) -> tuple[set[str], dict[str, int]]:
+    """Streams whose emitter never started, and per stream the drops that may not have
+    been lost (``capture-health.json``)."""
     text = read_required_capsule_member(
         capsule_dir / _HEALTH_REPORT, operation="evidence completeness"
     )
     # _health_drops has already refused a report that does not parse.
-    disabled = json.loads(text).get("disabled_emitters") if text is not None else None
-    return set(disabled) if isinstance(disabled, dict) else set()
+    report = json.loads(text) if text is not None else {}
+    disabled, uncertain = report.get("disabled_emitters"), report.get("uncertain_events")
+    return (
+        set(disabled) if isinstance(disabled, dict) else set(),
+        {k: n for k, n in uncertain.items() if type(n) is int and n > 0}
+        if isinstance(uncertain, dict) else {},
+    )
 
 
 def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
     """Per-stream coverage of one capsule. Not part of the signed assertion.
 
     A stream with no records and no sign of loss is ``unknown``: nothing in a
-    capsule shows that no event happened.
+    capsule shows that no event happened. So is one whose only sign of loss is a drop
+    of which capture does not know whether the record was written after all.
     """
     assertion = compute_completeness(capsule_dir, run_id)
     manifest = _read_manifest(capsule_dir)
     metadata = manifest.get("metadata")
     metadata = metadata if isinstance(metadata, dict) else {}
-    disabled = _disabled_emitters(capsule_dir)
+    disabled, uncertain = _emitters_and_uncertain(capsule_dir)
 
     streams: list[StreamCoverage] = []
     for stream in _COUNTED_STREAMS:
@@ -326,13 +351,15 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
         expected = _recorded_int(manifest.get(field)) if field else None
         # Drops are keyed by file name; the signs may overlap, so take the largest.
         missing = max(
-            assertion.dropped_counts.get(stream, 0),
+            assertion.dropped_counts.get(stream, 0) - uncertain.get(stream, 0),
             unreadable,
             (expected or 0) - observed,
         )
         state: Literal["observed", "missing", "unsupported", "unknown"] = "unknown"
         if missing or stream in disabled:
             state = "missing"
+        elif stream in uncertain:
+            state = "unknown"
         elif observed:
             state = "observed"
         elif stream == TOOL_PERMISSION_EVENTS_FILE:
@@ -353,7 +380,7 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
         spans = ImportSpans(
             **{
                 name: _recorded_int(metadata.get(f"otlp.spans_{name}"))
-                for name in ("seen", "ingested", "skipped")
+                for name in ("seen", "ingested", "skipped", "repeated")
             }
         )
     return CoverageReport(
@@ -362,6 +389,9 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
         capture_level=assertion.capture_level,
         capture_incomplete=incomplete_capsule_kind(capsule_dir),
         import_spans=spans,
+        not_captured=(
+            list(_NOT_CAPTURED_BY_OTEL_IMPORT) if capture_mode == "otel-import" else []
+        ),
         streams=streams,
     )
 

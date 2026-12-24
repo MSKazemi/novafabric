@@ -6,9 +6,12 @@ import { api } from '../../../../lib/api';
 import CopyButton from '../../../ui/CopyButton';
 import { EU_TIER_CONFIG, NIST_IMPACT_CONFIG } from './tiers';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 export default function ManualClassifyPanel() {
   const [name, setName] = useState('');
+  const gate = useActionAvailability(FEATURE_CAPABILITY.classifyManual);
   const [description, setDescription] = useState('');
   const [useCaseDomain, setUseCaseDomain] = useState('');
   const [deploymentContext, setDeploymentContext] = useState('');
@@ -156,16 +159,17 @@ export default function ManualClassifyPanel() {
 
       <button
         onClick={run}
-        disabled={loading || !name.trim() || !description.trim()}
+        disabled={loading || !name.trim() || !description.trim() || !gate.enabled}
         className={clsx(
           'text-xs font-mono px-4 py-1.5 rounded border transition-colors',
-          loading || !name.trim() || !description.trim()
+          loading || !name.trim() || !description.trim() || !gate.enabled
             ? 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-not-allowed'
             : 'border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-accent-fg)]',
         )}
       >
         {loading ? 'classifying…' : 'Classify'}
       </button>
+      <ActionGateNote availability={gate} />
 
       {error && (
         <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2">

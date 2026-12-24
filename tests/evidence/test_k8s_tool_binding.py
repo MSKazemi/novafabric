@@ -86,6 +86,7 @@ def _bind(
     calls: list[dict[str, Any]] | None = None,
     events: list[dict[str, Any]] | None = None,
     spans: list[dict[str, Any]] | None = None,
+    namespaces: list[str] | None = None,
     **kwargs: Any,
 ) -> BindingReport:
     capsule = tmp_path / "capsule"
@@ -105,7 +106,7 @@ def _bind(
         encoding="utf-8",
     )
     envelope = derive_k8s_audit_evidence(
-        audit, namespaces=["agents"], otlp_trace=otlp, signer=signer
+        audit, namespaces=namespaces or ["agents"], otlp_trace=otlp, signer=signer
     )
     kwargs.setdefault("trusted_public_key_pem", signer.public_pem)
     kwargs.setdefault("audit_log", audit)
@@ -264,3 +265,163 @@ def test_unreadable_tool_call_line_blocks_allowed(tmp_path: Path, signer: LocalS
 def test_missing_tool_calls_file_is_an_error(tmp_path: Path, signer: LocalSigner) -> None:
     with pytest.raises(FileNotFoundError):
         bind_tool_calls_to_k8s_audit(tmp_path, {}, trusted_public_key_pem=signer.public_pem)
+
+
+# -- two tenants: nothing of tenant B may be reported as allowed for a call of tenant A
+
+USER_B = "system:serviceaccount:tenant-b:mcp-server"
+AUDIT_ID_B = "22222222-2222-4222-8222-222222222222"
+TRACE_B = "1af7651916cd43dd8448eb211c80319d"
+
+
+def _span_b(span_id: str, audit_id: str) -> dict[str, Any]:
+    return {**_span(span_id, None, audit_id), "traceId": TRACE_B}
+
+
+def _sent(arguments: Any, *, recorded: Any = None) -> dict[str, Any]:
+    """A call whose request carried *arguments* and whose record holds *recorded*."""
+    call = _call(arguments=recorded)
+    call["mcp"]["envelope"]["params"]["arguments"] = arguments
+    return call
+
+
+def _bind_ab(
+    tmp_path: Path,
+    signer: LocalSigner,
+    *,
+    call: dict[str, Any] | None = None,
+    spans: list[dict[str, Any]] | None = None,
+    event_b: dict[str, Any] | None = None,
+    namespaces: tuple[str, ...] = ("agents", "tenant-b"),
+    expected_user: str | None = None,
+) -> BindingReport:
+    """Tenant A's capsule against one audit log and one trace export of both tenants."""
+    event_b = event_b or _event(
+        auditID=AUDIT_ID_B,
+        user={"username": USER_B},
+        objectRef={"resource": "pods", "namespace": "tenant-b", "name": "web"},
+    )
+    return _bind(
+        tmp_path,
+        signer,
+        calls=[call or _call()],
+        events=[_event(), event_b],
+        spans=spans or [*CHAIN, _span_b("c" * 16, AUDIT_ID_B)],
+        namespaces=list(namespaces),
+        expected_user=expected_user,
+    )
+
+
+#: Tenant A's API span names tenant B's audit ID; B's own span is not in the export.
+SWAPPED = [*CHAIN[:2], _span(API_SPAN, SERVER_SPAN, AUDIT_ID_B)]
+
+
+def test_both_tenants_in_one_export_bind_to_their_own(tmp_path: Path, signer: LocalSigner) -> None:
+    (call,) = _bind_ab(tmp_path, signer, expected_user=USER).calls
+    assert (call.api_user, call.authorization, call.reasons) == (USER, "allowed", [])
+    assert [r.namespace for r in call.requests] == ["agents"]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "reason"),
+    [
+        # The other tenant's audit ID in this tenant's span.
+        ({"spans": SWAPPED}, "namespace_mismatch"),
+        ({"spans": SWAPPED, "namespaces": ("agents",)}, "audit_id_not_in_evidence"),
+        ({"spans": SWAPPED, "call": _sent({})}, "namespace_not_stated"),
+        # The other tenant's trace names this tenant's request too.
+        ({"spans": [*CHAIN, _span_b("c" * 16, AUDIT_ID)]}, "audit_id_outside_call"),
+        # The namespace was sent, but is not in the record's own arguments, or differs.
+        ({"spans": SWAPPED, "call": _sent({"namespace": "agents"})}, "namespace_mismatch"),
+        (
+            {"call": _sent({"namespace": "tenant-b"}, recorded={"namespace": "agents"})},
+            "namespace_mismatch",
+        ),
+        ({"call": _sent({"namespace": ["tenant-b"]})}, "namespace_mismatch"),
+        # The other tenant's identity, in this tenant's namespace.
+        (
+            {
+                "spans": SWAPPED,
+                "event_b": _event(auditID=AUDIT_ID_B, user={"username": USER_B}),
+                "expected_user": USER,
+            },
+            "unexpected_user",
+        ),
+        (
+            {
+                "spans": SWAPPED,
+                "event_b": _event(auditID=AUDIT_ID_B, impersonatedUser={"username": USER_B}),
+                "expected_user": USER,
+            },
+            "unexpected_user",
+        ),
+        # One audit ID sent by both tenants (a client can choose it).
+        (
+            {"event_b": _event(user={"username": USER_B})},
+            "audit_evidence_not_verified",
+        ),
+        (
+            {"event_b": _event(objectRef={"resource": "pods", "namespace": "tenant-b"})},
+            "audit_evidence_not_verified",
+        ),
+    ],
+)
+def test_swapped_tenant_is_never_allowed(
+    tmp_path: Path, signer: LocalSigner, kwargs: dict[str, Any], reason: str
+) -> None:
+    (call,) = _bind_ab(tmp_path, signer, **kwargs).calls
+    assert call.authorization == "unknown"
+    assert reason in call.reasons
+
+
+def test_span_with_two_audit_ids_is_not_allowed(tmp_path: Path, signer: LocalSigner) -> None:
+    api = _span(API_SPAN, SERVER_SPAN, AUDIT_ID_B)
+    api["attributes"].append(
+        {"key": "http.response.header.audit-id", "value": {"stringValue": AUDIT_ID}}
+    )
+    (call,) = _bind_ab(tmp_path, signer, spans=[*CHAIN[:2], api]).calls
+    assert call.authorization == "unknown"
+    assert "audit_evidence_has_gaps" in call.reasons
+
+
+@pytest.mark.parametrize("swapped", ["envelope", "audit_log", "otlp_trace"])
+def test_other_tenants_evidence_file_binds_nothing(
+    tmp_path: Path, signer: LocalSigner, swapped: str
+) -> None:
+    """Same signer for both tenants, so only the content tells them apart."""
+    evidence: dict[str, dict[str, Any]] = {}
+    for tenant, namespace, user in (("a", "agents", USER), ("b", "tenant-b", USER_B)):
+        root = tmp_path / tenant
+        root.mkdir()
+        ref = {"resource": "pods", "namespace": namespace, "name": "web"}
+        (root / "audit.jsonl").write_text(
+            json.dumps(_event(user={"username": user}, objectRef=ref)) + "\n", encoding="utf-8"
+        )
+        spans = [{**span, "name": tenant} for span in CHAIN]
+        (root / "otlp.json").write_text(
+            json.dumps({"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]}), encoding="utf-8"
+        )
+        evidence[tenant] = {
+            "audit_log": root / "audit.jsonl",
+            "otlp_trace": root / "otlp.json",
+            "envelope": derive_k8s_audit_evidence(
+                root / "audit.jsonl",
+                namespaces=[namespace],
+                otlp_trace=root / "otlp.json",
+                signer=signer,
+            ),
+        }
+    capsule = tmp_path / "capsule"
+    capsule.mkdir()
+    (capsule / "tool-calls.jsonl").write_text(json.dumps(_call()) + "\n", encoding="utf-8")
+
+    def bind(**parts: Any) -> BindingReport:
+        return bind_tool_calls_to_k8s_audit(
+            capsule, trusted_public_key_pem=signer.public_pem, **parts
+        )
+
+    assert bind(**evidence["a"]).calls[0].authorization == "allowed"
+    report = bind(**{**evidence["a"], swapped: evidence["b"][swapped]})
+    assert report.audit_evidence.status == "INVALID"
+    assert report.calls[0].reasons == ["audit_evidence_not_verified"]
+    assert report.calls[0].requests == []

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Annotated, Any, NoReturn, Optional
 
 if TYPE_CHECKING:
     from novafabric.kg.spkg.graph_store import SpkgGraphStore
+    from novafabric.kg.store import KGStore
 
 import typer
 from rich.console import Console
@@ -104,6 +105,20 @@ def _store_is_built(ctx: typer.Context, path: str) -> bool:
     raise typer.Exit(1)
 
 
+def _open_store(path: str) -> KGStore:
+    """Open (or create) the store at *path*; exit 1 with the reason when it cannot be opened."""
+    try:
+        from novafabric.kg.store import KGStore  # noqa: PLC0415
+
+        store = KGStore(path)
+        store.init_schema()
+    # The constructor imports kuzu; it is also what refuses a file or a locked database.
+    except (ImportError, RuntimeError) as exc:
+        console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
+        raise typer.Exit(1)
+    return store
+
+
 # ---------------------------------------------------------------------------
 # nova kg init
 # ---------------------------------------------------------------------------
@@ -126,18 +141,7 @@ def kg_init_cmd(
       nova kg init --path /custom/kg/store
     """
     require_local_path(path, "--path")
-    try:
-        from novafabric.kg.store import KGStore
-    except ImportError as exc:
-        console.print(f"[red]Error:[/red] {exc}", highlight=False)
-        raise typer.Exit(1)
-
-    try:
-        store = KGStore(path)
-        store.init_schema()
-    except RuntimeError as exc:  # not a KuzuDB database, or locked
-        console.print(f"[red]Error:[/red] {escape(str(exc))}", highlight=False, soft_wrap=True)
-        raise typer.Exit(1)
+    _open_store(path)
     console.print(f"[green]KG schema initialised at[/green] {path}")
 
 
@@ -164,7 +168,7 @@ def kg_status_cmd(
     try:
         from novafabric.kg.store import KGStore
     except ImportError as exc:
-        console.print(f"[red]Error:[/red] {exc}", highlight=False)
+        console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
         raise typer.Exit(1)
 
     _store_is_built(ctx, path)
@@ -186,12 +190,14 @@ def kg_status_cmd(
                 tbl.add_row(label, str(cnt))
             console.print(tbl)
         if status.get("error"):
-            console.print(f"[red]Error:[/red] {status['error']}", highlight=False)
+            console.print(
+                f"[red]Error:[/red] {escape(status['error'])}", highlight=False, soft_wrap=True
+            )
             raise typer.Exit(1)
     except typer.Exit:
         raise
     except Exception as exc:
-        console.print(f"[red]Error:[/red] {exc}", highlight=False)
+        console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
         raise typer.Exit(1)
 
 
@@ -315,13 +321,11 @@ def kg_ingest_cmd(
         try:
             from novafabric.kg.capsule_ingest import ingest_capsule_dir  # noqa: PLC0415
             from novafabric.kg.pipeline import KGIngestionPipeline  # noqa: PLC0415
-            from novafabric.kg.store import KGStore  # noqa: PLC0415
         except ImportError as exc:
-            console.print(f"[red]Error:[/red] {exc}", highlight=False)
+            console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
             raise typer.Exit(1)
 
-        store = KGStore(path)
-        store.init_schema()
+        store = _open_store(path)
         pipeline = KGIngestionPipeline(store)
         # KG ingest reads model-calls.jsonl / tool-calls.jsonl / events.jsonl
         # directly and never reads capsule.yaml, so discover capsule dirs by the
@@ -394,13 +398,11 @@ def kg_ingest_cmd(
 
     try:
         from novafabric.kg.pipeline import KGIngestionPipeline
-        from novafabric.kg.store import KGStore
     except ImportError as exc:
-        console.print(f"[red]Error:[/red] {exc}", highlight=False)
+        console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
         raise typer.Exit(1)
 
-    store = KGStore(path)
-    store.init_schema()
+    store = _open_store(path)
     pipeline = KGIngestionPipeline(store)
 
     if source == "nats":
@@ -412,30 +414,36 @@ def kg_ingest_cmd(
                 NatsIngestError,
             )
         except ImportError as exc:
-            console.print(f"[red]Error:[/red] {exc}", highlight=False)
+            console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
             raise typer.Exit(1)
 
+        # Events that added an edge, and those that did not; ``batch_*``: not stored yet.
         stored = batch = written = 0
+        skipped = batch_skipped = 0
         unstored = False
 
         def _flush() -> bool:
             # Called before the batch is acked (a failed write must not lose it).
-            nonlocal stored, batch, written, unstored
+            nonlocal stored, batch, written, unstored, skipped, batch_skipped
             unstored = True  # stays set if the flush raises
             written += pipeline.flush_to_store()
             unstored = pipeline.pending_count > 0
             if not unstored:
                 stored, batch = stored + batch, 0
+                skipped, batch_skipped = skipped + batch_skipped, 0
             return not unstored
 
+        consumer = CapsuleEventConsumer()
+
         async def _run_nats() -> int:
-            nonlocal batch
-            consumer = CapsuleEventConsumer()
+            nonlocal batch, batch_skipped
             async for event in consumer.iter_from_nats(
                 nats_url, nats_subject, flush=_flush
             ):
-                pipeline.ingest_event(event, novaseal_valid=novaseal_verified)
-                batch += 1
+                if pipeline.ingest_event(event, novaseal_valid=novaseal_verified):
+                    batch += 1
+                else:
+                    batch_skipped += 1
             return stored
 
         failure: str | None = None
@@ -447,6 +455,18 @@ def kg_ingest_cmd(
             f"Ingested [cyan]{ingested}[/cyan] NATS events → "
             f"wrote [green]{written}[/green] KG edge updates to {path}"
         )
+        if skipped:
+            console.print(
+                f"Skipped {escape(skipped)} event(s) that add no KG edge: another event type "
+                "(a run start or end, for example), or no agent, model, tool or endpoint named.",
+                highlight=False,
+            )
+        if consumer.unusable_messages:
+            console.print(
+                f"[yellow]Warning:[/yellow] {escape(consumer.unusable_messages)} message(s) held "
+                "no JSON event object and will not be delivered again; the stream has them.",
+                highlight=False,
+            )
         if failure is not None:
             console.print("NATS ingest failed: " + failure, style="red", markup=False)
             raise typer.Exit(1)
@@ -535,7 +555,7 @@ def kg_query_cmd(
     try:
         from novafabric.kg.store import KGStore
     except ImportError as exc:
-        console.print(f"[red]Error:[/red] {exc}", highlight=False)
+        console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
         raise typer.Exit(1)
 
     _store_is_built(ctx, path)
@@ -581,7 +601,7 @@ def kg_query_cmd(
             if not models and not tools and not mcp_servers:
                 console.print(f"No KG entries found for agent {agent_id!r}")
     except Exception as exc:
-        console.print(f"[red]Error:[/red] {exc}", highlight=False)
+        console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
         raise typer.Exit(1)
 
 
@@ -615,7 +635,7 @@ def kg_audit_cmd(
     try:
         from novafabric.kg.store import KGStore
     except ImportError as exc:
-        console.print(f"[red]Error:[/red] {exc}", highlight=False)
+        console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
         raise typer.Exit(1)
 
     if not _store_is_built(ctx, path):
@@ -631,7 +651,7 @@ def kg_audit_cmd(
         store = KGStore(path, read_only=True)
         audit = store.get_audit()
     except Exception as exc:
-        console.print(f"[red]Error:[/red] {exc}", highlight=False)
+        console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
         raise typer.Exit(1)
 
     if output == "json":
@@ -1038,7 +1058,8 @@ def kg_build_provenance_cmd(
         )
     except ImportError as exc:
         console.print(
-            f"[red]Error:[/red] {exc} — install the SPKG extra: {rich_install_command('spkg')}",
+            f"[red]Error:[/red] {escape(exc)} — install the SPKG extra: "
+            f"{rich_install_command('spkg')}",
             highlight=False,
         )
         raise typer.Exit(1)
@@ -1123,16 +1144,21 @@ def kg_build_cmd(
         from novafabric.kg.spkg.graph_store import SpkgGraphStore
     except ImportError as exc:
         console.print(
-            f"[red]Error:[/red] {exc} — install the SPKG extra: {rich_install_command('spkg')}",
+            f"[red]Error:[/red] {escape(exc)} — install the SPKG extra: "
+            f"{rich_install_command('spkg')}",
             highlight=False,
         )
         raise typer.Exit(1)
 
-    store = SpkgGraphStore(path)
+    try:
+        store = SpkgGraphStore(path)
+    except ImportError as exc:  # kuzu is imported here, not with the module above
+        console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
+        raise typer.Exit(1)
     try:
         result = build_spkg(capsule_dir, store, validate=validate)
     except SpkgValidationError as exc:
-        console.print(f"[red]✗[/red] {exc}", highlight=False)
+        console.print(f"[red]✗[/red] {escape(exc)}", highlight=False, soft_wrap=True)
         raise typer.Exit(1)
     finally:
         store.close()
@@ -1164,7 +1190,8 @@ def kg_detect_cmd(
         ),
     ] = [],
     top: Annotated[
-        int, typer.Option("--top", "-k", help="Number of most-anomalous edges to report.")
+        int,
+        typer.Option("--top", "-k", min=0, help="Number of most-anomalous edges to report."),
     ] = 5,
     as_json: Annotated[
         bool,
@@ -1304,7 +1331,8 @@ def _spkg_store(edges: list[dict[str, Any]]) -> SpkgGraphStore:
         from novafabric.kg.spkg.graph_store import SpkgGraphStore
     except ImportError as exc:
         console.print(
-            f"[red]Error:[/red] {exc} — install the SPKG extra: {rich_install_command('spkg')}",
+            f"[red]Error:[/red] {escape(exc)} — install the SPKG extra: "
+            f"{rich_install_command('spkg')}",
             highlight=False,
         )
         raise typer.Exit(1)

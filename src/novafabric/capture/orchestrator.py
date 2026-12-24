@@ -23,7 +23,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._lines import split_lines
-from novafabric._paths import abbreviate_home
+from novafabric._paths import abbreviate_home, unwritable_home_hint
 from novafabric.capture._finalise_guard import (
     capsule_to_protect,
     defer_signals,
@@ -232,7 +232,11 @@ def check_asset_status(
     # Lazily import registry helpers to avoid a mandatory dependency at module
     # import time (keeps the orchestrator usable without a registry DB).
     try:
-        from novafabric.registry.service import AssetNotFoundError, get_asset
+        from novafabric.registry.service import (
+            AssetNotFoundError,
+            get_asset,
+            latest_selector_note,
+        )
     except ImportError as exc:
         _log.warning(
             "novafabric.registry not importable — skipping asset status check: %s",
@@ -249,16 +253,25 @@ def check_asset_status(
     try:
         asset = get_asset(name, version, db_path=db_path)
     except AssetNotFoundError:
-        msg = (
-            f"[novafabric] Asset '{asset_ref}' is not registered in the registry."
-        )
         if require_registered:
             raise AssetStatusCheckError(
                 f"Asset '{asset_ref}' is not registered. "
                 "Remove --require-registered to allow unregistered assets."
             )
-        _log.warning(msg)
+        _log.warning(
+            "[novafabric] Asset '%s' is not registered in the registry.%s",
+            asset_ref,
+            ""
+            if require_statuses is None
+            else f" The required status ({', '.join(require_statuses)}) was NOT enforced "
+            "and the capture continues; add --require-registered to refuse an "
+            "unregistered asset.",
+        )
         return
+
+    note = latest_selector_note(name, version, asset["version"], db_path=db_path)
+    if note:
+        _log.warning("%s", note)
 
     current_status: str = asset["status"]
 
@@ -342,11 +355,18 @@ class CaptureOrchestrator:
             # Name the path, say it was NovaFabric's choice and not the
             # workload's, and give the operator the next move -- the workload
             # has not started yet, so nothing is half-captured.
+            home_hint = unwritable_home_hint(exc, self._base_dir)
+            if home_hint:
+                _chosen = "the capsule directory"
             raise CapsuleDirectoryError(
                 f"cannot create {_chosen} {self._base_dir}: "
                 f"{exc.strerror or exc} (errno {exc.errno}). "
-                f"The workload was not started. Free space, fix the permissions, "
-                f"or choose another location with `-o <dir>`."
+                f"The workload was not started. "
+                + (
+                    home_hint
+                    or "Free space, fix the permissions, "
+                    "or choose another location with `-o <dir>`."
+                )
             ) from exc
         # ADR-0025: orchestrator depends only on the RunnerSpec protocol;
         # default to LocalRunner to preserve v0.5.x behavior.

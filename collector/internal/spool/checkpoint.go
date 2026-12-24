@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -20,6 +19,13 @@ import (
 // tmpGrace is how old a staged file must be before recovery treats it as a
 // crashed writer's and commits or removes it; younger ones may belong to a live writer.
 const tmpGrace = 5 * time.Minute
+
+// maxCheckpointBytes is more than any checkpoint holds (three short fields). It is what a
+// reader takes into memory of a file it did not necessarily write.
+const maxCheckpointBytes = 4 << 10
+
+// openTmpFn opens the file a checkpoint is staged in; a variable so tests can fill the disk.
+var openTmpFn = OpenRegular
 
 // checkpointFile is the name of the checkpoint JSON file within the spool dir.
 const checkpointFile = "checkpoint.json"
@@ -58,7 +64,7 @@ func LoadCheckpoint(dir string) (*Checkpoint, error) {
 	}
 	path := filepath.Join(dir, checkpointFile)
 
-	raw, err := os.ReadFile(path)
+	raw, err := readCheckpointFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return cp, nil
@@ -73,6 +79,19 @@ func LoadCheckpoint(dir string) (*Checkpoint, error) {
 	// without one, or with the sentinel, acknowledges nothing.
 	cp.data.Initialized = cp.data.LastAckSeq != neverAckedSentinel
 	return cp, nil
+}
+
+func readCheckpointFile(path string) ([]byte, error) {
+	f, err := OpenRegular(path, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxCheckpointBytes+1))
+	if err == nil && len(raw) > maxCheckpointBytes {
+		err = fmt.Errorf("it is larger than %d bytes", maxCheckpointBytes)
+	}
+	return raw, err
 }
 
 // ErrCheckpointMoved is returned by Advance when the checkpoint on disk is already past the
@@ -103,7 +122,7 @@ func (cp *Checkpoint) Advance(seq uint64, offset int64) error {
 	dstPath := filepath.Join(cp.dir, checkpointFile)
 	tmpPath := dstPath + ".tmp"
 
-	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	f, err := openTmpFn(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("spool: open checkpoint tmp: %w", err)
 	}
@@ -161,18 +180,18 @@ func partlyAcked(path string, cp *Checkpoint) (resume int64, ok bool) {
 	if !cp.HasAcked() || seqFromPath(path) != cp.LastAckSeq() || off <= 0 {
 		return 0, false
 	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return off, !errors.Is(err, fs.ErrNotExist)
-	}
-	if info.Size()-headerSize <= off {
-		return 0, false
-	}
-	f, err := os.Open(path)
+	f, err := OpenRegular(path, os.O_RDONLY, 0)
 	if err != nil {
 		return off, !errors.Is(err, fs.ErrNotExist)
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return off, true
+	}
+	if info.Size()-headerSize <= off {
+		return 0, false
+	}
 	before := make([]byte, min(off, maxLineBytes+1))
 	start := off - int64(len(before))
 	if _, err := f.ReadAt(before, headerSize+start); err != nil {
@@ -184,33 +203,40 @@ func partlyAcked(path string, cp *Checkpoint) (resume int64, ok bool) {
 	return 0, true
 }
 
-// recoverSegments scans dir and returns the paths of all fully committed
+// recoverSegments scans dir and returns the names of all fully committed
 // .jsonl segment files, sorted by sequence number. A complete event that a killed
 // writer staged is committed first; a half-written one is deleted (both with a warning).
-func recoverSegments(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, fmt.Errorf("spool: read spool dir %s: %w", dir, err)
-	}
-
-	var segments []string
-	for _, e := range entries {
+// With more than maxFiles entries (0: no limit) nothing is changed.
+func recoverSegments(dir string, maxFiles int) ([]string, error) {
+	// What crashed writers left is dealt with after the listing, which could otherwise
+	// also return the segment that a staged file was renamed to.
+	var segments, left []string
+	err := eachEntry(dir, maxFiles, func(e fs.DirEntry) {
 		name := e.Name()
 		if isStaged(name) {
 			// Review go-collector-ts-packages-04: a writer in another process holds
 			// its temp file for milliseconds between write and rename; deleting it
 			// on every forwarder restart lost that event silently. Only a temp file
 			// older than tmpGrace is a crashed writer's.
-			if info, statErr := e.Info(); statErr != nil || time.Since(info.ModTime()) < tmpGrace {
-				continue
+			if info, statErr := e.Info(); statErr == nil && time.Since(info.ModTime()) >= tmpGrace {
+				left = append(left, name)
 			}
-			if promoted := recoverStaged(dir, filepath.Join(dir, name)); promoted != "" {
-				segments = append(segments, promoted)
-			}
-			continue
+			return
 		}
 		if strings.HasSuffix(name, ".jsonl") {
-			segments = append(segments, filepath.Join(dir, name))
+			segments = append(segments, name)
+		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("spool: read spool dir %s: %w", dir, err)
+	}
+
+	warnings := warnLimit{}
+	defer warnings.summarize("spool: more files that crashed writers left; see the warnings above")
+	sort.Strings(left)
+	for _, name := range left {
+		if promoted := recoverStaged(dir, filepath.Join(dir, name), &warnings); promoted != "" {
+			segments = append(segments, filepath.Base(promoted))
 		}
 	}
 
@@ -223,15 +249,15 @@ func recoverSegments(dir string) ([]string, error) {
 // segment, or "" if there is none. It deletes a file only if it knows that its event is
 // half-written or committed already; one it cannot read or commit now is kept for the next
 // start.
-func recoverStaged(dir, path string) string {
+func recoverStaged(dir, path string, w *warnLimit) string {
 	hdr, complete, err := stagedHeader(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "" // its writer has just committed it
 	}
 	if err == nil && !complete {
-		slog.Warn("spool: discarding incomplete segment from crashed writer", "path", path)
+		w.warn("spool: discarding incomplete segment from crashed writer", "path", path)
 		if rmErr := os.Remove(path); rmErr != nil {
-			slog.Warn("spool: failed to remove incomplete segment", "path", path, "error", rmErr)
+			w.warn("spool: failed to remove incomplete segment", "path", path, "error", rmErr)
 		}
 		return ""
 	}
@@ -240,10 +266,10 @@ func recoverStaged(dir, path string) string {
 		// A temp that finished writing (header WriteComplete=1, fsynced) whose rename a
 		// power loss did not persist holds an acknowledged-to-the-writer event: promote it
 		// (review go-collector-ts-packages-16). Never over an existing segment.
-		dst, err = promoteStaged(dir, path, hdr)
+		dst, err = promoteStaged(dir, path, hdr, w)
 	}
 	if err != nil {
-		slog.Warn("spool: could not commit the event a crashed writer left; it is kept, unsent",
+		w.warn("spool: could not commit the event a crashed writer left; it is kept, unsent",
 			"path", path, "error", err)
 		return ""
 	}
@@ -252,7 +278,7 @@ func recoverStaged(dir, path string) string {
 
 // setHeaderSeq rewrites and syncs the sequence in a segment file's header.
 func setHeaderSeq(path string, seq uint64) error {
-	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	f, err := OpenRegular(path, os.O_WRONLY, 0)
 	if err != nil {
 		return err
 	}
@@ -269,7 +295,7 @@ func setHeaderSeq(path string, seq uint64) error {
 // event. An error means that the file could not be read, or that its complete event has a
 // format this version does not know.
 func stagedHeader(path string) (hdr segmentHeader, complete bool, err error) {
-	f, err := os.Open(path)
+	f, err := OpenRegular(path, os.O_RDONLY, 0)
 	if err != nil {
 		return segmentHeader{}, false, err
 	}
@@ -291,21 +317,20 @@ func stagedHeader(path string) (hdr segmentHeader, complete bool, err error) {
 // UncommittedEvents counts the staged files in dir that hold a complete event, or that
 // cannot be read and so may hold one. The writer is about to commit it, or was killed first;
 // recovery commits it once it is older than tmpGrace. Until then a drain does not send it, so
-// a spool that holds one is not drained.
-func UncommittedEvents(dir string) (int, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return 0, fmt.Errorf("spool: list %s: %w", dir, err)
-	}
+// a spool that holds one is not drained. More than maxFiles entries (0: no limit) are an error.
+func UncommittedEvents(dir string, maxFiles int) (int, error) {
 	n := 0
-	for _, e := range entries {
+	err := eachEntry(dir, maxFiles, func(e fs.DirEntry) {
 		if !isStaged(e.Name()) {
-			continue
+			return
 		}
 		_, complete, err := stagedHeader(filepath.Join(dir, e.Name()))
 		if complete || (err != nil && !errors.Is(err, fs.ErrNotExist)) {
 			n++
 		}
+	})
+	if err != nil {
+		return 0, fmt.Errorf("spool: list %s: %w", dir, err)
 	}
 	return n, nil
 }
@@ -319,7 +344,7 @@ func UncommittedEvents(dir string) (int, error) {
 // reached would be skipped by the reader and then deleted as acknowledged, so the search
 // starts above the checkpoint. An event that had been forwarded after all is sent twice
 // (delivery is at least once).
-func promoteStaged(dir, path string, hdr segmentHeader) (string, error) {
+func promoteStaged(dir, path string, hdr segmentHeader, w *warnLimit) (string, error) {
 	name, _, _ := strings.Cut(filepath.Base(path), ".")
 	seq, err := strconv.ParseUint(name, 10, 64)
 	if err != nil {
@@ -360,10 +385,10 @@ func promoteStaged(dir, path string, hdr segmentHeader) (string, error) {
 		}
 		_ = os.Remove(path)
 		if err := syncDirFn(dir); err != nil {
-			slog.Warn("spool: promoted a completed temp segment but the directory fsync failed",
+			w.warn("spool: promoted a completed temp segment but the directory fsync failed",
 				"path", dst, "error", err)
 		}
-		slog.Warn("spool: committed the event a crashed writer had staged", "path", dst)
+		w.warn("spool: committed the event a crashed writer had staged", "path", dst)
 		return dst, nil
 	}
 }

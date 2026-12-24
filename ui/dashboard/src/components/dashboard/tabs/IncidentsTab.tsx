@@ -18,6 +18,9 @@ import TriagePanel from '../triage/TriagePanel';
 import { incidentTriage } from '../triage/triageModel';
 import IncidentOpenForm from '../incidents/IncidentOpenForm';
 import { transitionPreview, type IncidentTarget } from '../incidents/transitionPreview';
+import { INCIDENTS_QUERY, incidentWindow } from '../incidents/incidentWindow';
+import { ActionGateNotes, useActionAvailability } from '../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 
 const NEXT_STATUS: Record<string, IncidentTarget | null> = { open: 'reported', reported: 'closed', closed: null };
 
@@ -44,6 +47,11 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
   const [error, setError] = useState<string | null>(null);
   // Set only when the server returned the newest incidents and not all of them.
   const [total, setTotal] = useState<number | null>(null);
+  // What the last successful read covered; null until one answered.
+  const [covers, setCovers] = useState<string | null>(null);
+  // Follow the scope the server reports for this credential; the server still decides each request.
+  const openGate = useActionAvailability(FEATURE_CAPABILITY.incidentCreate);
+  const transitionGate = useActionAvailability(FEATURE_CAPABILITY.incidentTransition);
   const [now, setNow] = useState(() => Date.now());
   const [showForm, setShowForm] = useState(false);
   // Issue #276: the incident whose triage panel is open (read-only drill-down).
@@ -76,6 +84,7 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
         // Older incidents past the server's cap are not returned: say so.
         const page = r as { total?: unknown; truncated?: unknown };
         setTotal(page.truncated === true && typeof page.total === 'number' ? page.total : null);
+        setCovers(incidentWindow(list, page, Date.now()));
         onCountChange?.(list.filter((i) => i.status !== 'closed').length);
       })
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
@@ -166,7 +175,14 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
       actions={
         <>
           <ActionButton onClick={load} variant="ghost" size="sm">Refresh</ActionButton>
-          <ActionButton onClick={() => setShowForm((v) => !v)} variant="primary" size="sm">{showForm ? 'Cancel' : 'Open incident'}</ActionButton>
+          <ActionButton
+            onClick={() => setShowForm((v) => !v)}
+            disabled={!openGate.enabled && !showForm}
+            variant="primary"
+            size="sm"
+          >
+            {showForm ? 'Cancel' : 'Open incident'}
+          </ActionButton>
         </>
       }
     >
@@ -175,6 +191,14 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
           <h3 className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">New incident</h3>
           <IncidentOpenForm onOpened={() => { setShowForm(false); load(); }} />
         </section>
+      )}
+
+      <ActionGateNotes id="incident-gates" gates={[openGate, transitionGate]} />
+
+      {!error && !loading && covers !== null && (
+        <p data-testid="incident-source" className="text-[11px] font-mono text-[var(--color-text-muted)]">
+          Source: <code>{INCIDENTS_QUERY}</code>. {covers}
+        </p>
       )}
 
       {!error && !loading && total !== null && (
@@ -213,6 +237,8 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
                 <Button
                   onClick={() => setConfirming({ incident: r, to: next })}
                   pending={transition.pending}
+                  disabled={!transitionGate.enabled}
+                  aria-describedby={transitionGate.enabled ? undefined : 'incident-gates'}
                   size="sm"
                   aria-haspopup="dialog"
                 >→ {next}</Button>

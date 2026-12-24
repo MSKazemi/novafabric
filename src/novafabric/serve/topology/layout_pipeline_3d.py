@@ -1,4 +1,4 @@
-"""TV-5 server-side layout pipeline using networkx spring_layout."""
+"""TV-5 server-side layout pipeline: every node up to 499, the clusters from 500 on."""
 from __future__ import annotations
 
 import asyncio
@@ -10,10 +10,20 @@ from typing import TYPE_CHECKING, Any
 
 import networkx as nx  # type: ignore[import-untyped]
 
+from novafabric.serve.topology.cluster_layout import (
+    MEMBER_RADIUS,
+    group_nodes,
+    place_clusters,
+    spiral,
+)
+
 if TYPE_CHECKING:
     from novafabric.serve.topology.snapshot_store_3d import SnapshotStore3D
 
 logger = logging.getLogger(__name__)
+
+#: From this many nodes on, networkx lays out with SciPy, which is not a dependency.
+_CLUSTERED_FROM = 500
 
 #: How long :meth:`LayoutPipeline3D.close` lets a running layout finish.
 _CLOSE_GRACE_S = 5.0
@@ -43,12 +53,16 @@ def _compute_layout_3d(
 
     Note: networkx spring_layout produces 2D by default.
     We run two 2D spring layouts and use the second as Z coordinate.
+    A large graph gets the layout of its clusters, with the members round each centre.
     """
     G: nx.DiGraph = nx.DiGraph()
     G.add_edges_from(edges)
 
     if len(G) == 0:
         return {}
+
+    if len(G) >= _CLUSTERED_FROM:
+        return _clustered_layout_3d(edges)
 
     # 2D XY positions
     pos_xy: dict[str, Any] = nx.spring_layout(
@@ -68,6 +82,41 @@ def _compute_layout_3d(
     return positions
 
 
+def _clustered_layout_3d(edges: list[tuple[str, str]]) -> dict[str, list[float]]:
+    """Lay out the clusters, and put each cluster's nodes on a ball round its centre."""
+    partition = group_nodes({n for edge in edges for n in edge}, edges)
+    members: dict[int, list[str]] = {}
+    for node in sorted(partition):
+        members.setdefault(partition[node], []).append(node)
+    links: dict[tuple[int, int], int] = {}
+    for u, v in edges:
+        pair = (partition[u], partition[v])
+        links[pair] = links.get(pair, 0) + 1
+    sizes = {c: len(nodes) for c, nodes in members.items()}
+    flat, deep = place_clusters(sizes, links), place_clusters(sizes, links, seed=99)
+    if not (flat.computed and deep.computed):
+        raise RuntimeError("the clusters could not be laid out")
+
+    # The same room as the small layout: 100 to each side, 50 in depth.
+    widest = max(abs(v) for p in flat.centres.values() for v in p) + MEMBER_RADIUS
+    deepest = max(abs(p[1]) for p in deep.centres.values()) + MEMBER_RADIUS
+    positions: dict[str, list[float]] = {}
+    for c, nodes in members.items():
+        x, y = flat.centres[c]
+        z = deep.centres[c][1]
+        for i, node in enumerate(nodes):
+            # Evenly over a sphere: even steps in height, the spiral's angle round it.
+            height = 1.0 - 2.0 * (i + 0.5) / len(nodes)
+            ax, ay = spiral(i, 1.0)
+            ring = MEMBER_RADIUS * (1.0 - height * height) ** 0.5 / (i + 0.5) ** 0.5
+            positions[node] = [
+                (x + ax * ring) / widest * 100,
+                (y + ay * ring) / widest * 100,
+                (z + MEMBER_RADIUS * height) / deepest * 50,
+            ]
+    return positions
+
+
 class LayoutPipeline3D:
     """Computes 3D force-directed layout for TV-5 topology snapshots."""
 
@@ -76,9 +125,16 @@ class LayoutPipeline3D:
         self._executor: ProcessPoolExecutor = ProcessPoolExecutor(max_workers=1)
         self._latest_window_id: str | None = None
         self._callbacks: list[Any] = []
+        self._failure_callbacks: list[Any] = []
+        #: The last layout failed: the newest snapshot is older than the graph.
+        self.failed = False
 
     def add_snapshot_callback(self, callback: Any) -> None:
         self._callbacks.append(callback)
+
+    def add_failure_callback(self, callback: Any) -> None:
+        """Await *callback* (no arguments) when a layout fails."""
+        self._failure_callbacks.append(callback)
 
     def close(self) -> None:
         """Shut down the layout process pool and wait until its worker has exited.
@@ -129,7 +185,14 @@ class LayoutPipeline3D:
             )
         except Exception as e:  # noqa: BLE001
             logger.error(f"Layout computation failed: {e}")
+            self.failed = True
+            for failure_cb in self._failure_callbacks:
+                try:
+                    await failure_cb()
+                except Exception as cb_error:  # noqa: BLE001
+                    logger.warning(f"Layout failure callback error: {cb_error}")
             return {}
+        self.failed = False
 
         elapsed_s = time.monotonic() - t0
         elapsed_ms = elapsed_s * 1000

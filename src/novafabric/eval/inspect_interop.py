@@ -56,6 +56,7 @@ import json
 import math
 import os
 import stat
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -68,6 +69,7 @@ from novafabric.capture.secrets import (
     redact_secrets_in_text,
 )
 from novafabric.compliance.export._seal_guard import sealed_export
+from novafabric.eval._inspect_run import CapturedRun, read_captured_run
 from novafabric.eval.score_store import capsule_scores as scores_of_capsule
 from novafabric.eval.scores import (
     Score,
@@ -530,6 +532,58 @@ def _source_total(kept: object, key: str) -> int | None:
     return value
 
 
+def _captured_run(capsule_dir: Path) -> CapturedRun | None:
+    """The capsule's own run, unless it holds an imported log: then the log is exported."""
+    record = capsule_dir / IMPORT_RECORD_PATH
+    if any(os.path.lexists(p) for p in (record, record.with_name("eval-import.json"))):
+        return None
+    return read_captured_run(capsule_dir)
+
+
+def _sample_scores(scores: list[Score]) -> dict[str, Any]:
+    """Inspect scores by name; two scores of one name are both kept (``name~2``)."""
+    found: dict[str, Any] = {}
+    for s in scores:
+        name, n = s.name, 2
+        while name in found:
+            name, n = f"{s.name}~{n}", n + 1
+        found[name] = {
+            "value": s.value,
+            "answer": None,
+            "explanation": None,
+            "metadata": {
+                "dev.novafabric.score_id": s.score_id,
+                "dev.novafabric.subject": s.subject,
+                "dev.novafabric.source": s.source.value,
+                "dev.novafabric.eval_card_digest": s.eval_card_digest,
+            },
+        }
+    return found
+
+
+def _run_sample(run: CapturedRun, scores: list[Score]) -> dict[str, Any]:
+    """The captured run as one Inspect sample, holding its run-level scores."""
+    sample: dict[str, Any] = {
+        "id": run.run_id,
+        "epoch": 1,
+        "input": "",
+        "target": "",
+        "scores": _sample_scores(scores),
+        "metadata": {"dev.novafabric.run_status": run.run_status},
+        "model_usage": run.usage,
+        "started_at": run.created_at or None,
+        "completed_at": run.finished_at or None,
+        "total_time": run.duration_s,
+    }
+    if run.unknown_usage:
+        sample["metadata"]["dev.novafabric.unknown_usage"] = run.unknown_usage
+    if run.lost_calls_unknown:
+        sample["metadata"]["dev.novafabric.lost_model_calls"] = "unknown"
+    if run.error:
+        sample["error"] = run.error
+    return sample
+
+
 @sealed_export("capsule")
 def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
     """Export a capsule's ``scores.jsonl`` as an Inspect-compatible JSON log dict.
@@ -541,6 +595,10 @@ def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
     record does not name is numbered. So are its sample totals: a sample that errored
     before it was scored has no score here, and counting only scored samples would
     make an incomplete run read as a complete one.
+
+    A capsule NovaFabric captured itself is exported as one sample for the run, with
+    its outcome, model and token usage, before any sample for a scored span. Usage
+    that was not recorded is left out and named in the metadata, never written as 0.
     """
     capsule_dir = Path(capsule)
     if not capsule_dir.is_dir():
@@ -567,25 +625,19 @@ def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
     taken = {str(sample_id) for sample_id, _ in identities.values()}
     numbers = (n for n in itertools.count(1) if str(n) not in taken)
 
-    samples: list[dict[str, Any]] = []
+    run = _captured_run(capsule_dir)
+    samples: list[dict[str, Any]] = [_run_sample(run, capsule_scores)] if run else []
     for subject in subjects:
-        sample_scores: dict[str, Any] = {}
-        for s in span_scores:
-            if s.subject != subject:
-                continue
-            sample_scores[s.name] = {
-                "value": s.value,
-                "answer": None,
-                "explanation": None,
-                "metadata": {
-                    "dev.novafabric.score_id": s.score_id,
-                    "dev.novafabric.subject": s.subject,
-                    "dev.novafabric.source": s.source.value,
-                    "dev.novafabric.eval_card_digest": s.eval_card_digest,
-                },
-            }
         sample_id, epoch = identities.get(subject) or (next(numbers), 1)
-        samples.append({"id": sample_id, "epoch": epoch, "scores": sample_scores})
+        samples.append(
+            {
+                "id": sample_id,
+                "epoch": epoch,
+                "input": "",
+                "target": "",
+                "scores": _sample_scores([s for s in span_scores if s.subject == subject]),
+            }
+        )
 
     # Aggregate metrics: booleans → accuracy (pass rate), numerics → mean.
     results_scores: list[dict[str, Any]] = []
@@ -611,6 +663,18 @@ def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
     # Capsule-level scores (e.g. re-exported Inspect aggregates) pass through.
     for s in capsule_scores:
         scorer, _, metric = s.name.partition("/")
+        if isinstance(s.value, str):
+            # Inspect metrics are numeric; a categorical score is not one.
+            results_scores.append(
+                {
+                    "name": s.name,
+                    "scorer": scorer or s.name,
+                    "metrics": {},
+                    "params": {},
+                    "metadata": {"dev.novafabric.value": s.value},
+                }
+            )
+            continue
         results_scores.append(
             {
                 "name": s.name,
@@ -624,30 +688,43 @@ def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
 
     total = _source_total(kept, "total_samples")
     completed = _source_total(kept, "completed_samples")
+    finished = sum(1 for sample in samples if "error" not in sample)
+    metadata = {
+        "dev.novafabric.exporter": "novafabric",
+        "dev.novafabric.mapping_version": INSPECT_MAPPING_VERSION,
+        "dev.novafabric.token_usage": run.usage_state if run else "not-exported",
+    }
 
     return {
         "version": prov.get("log_version", SUPPORTED_LOG_VERSIONS[-1]),
-        "status": status if isinstance(status, str) else "success",
+        "status": (
+            run.inspect_status if run else status if isinstance(status, str) else "success"
+        ),
         "eval": {
-            "run_id": prov.get("inspect_run_id", ""),
-            "created": prov.get("created", ""),
+            "run_id": run.run_id if run else prov.get("inspect_run_id", ""),
+            # Inspect refuses a log without a creation time.
+            "created": (run.created_at if run else prov.get("created"))
+            or datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "task": prov.get("task", "novafabric/capsule"),
             "task_id": prov.get("task_id", ""),
-            "model": prov.get("model", "novafabric/unknown"),
+            "model": (run.model if run else prov.get("model")) or "novafabric/unknown",
             "dataset": {"name": prov.get("dataset_name", ""), "samples": len(samples)},
             "packages": {},
-            "metadata": {
-                "dev.novafabric.exporter": "novafabric",
-                "dev.novafabric.mapping_version": INSPECT_MAPPING_VERSION,
-            },
+            "config": {},
+            "metadata": metadata,
         },
         "plan": {"name": "plan", "steps": []},
         "results": {
             # Scores added after the import can name samples the source did not have.
             "total_samples": len(samples) if total is None else max(total, len(samples)),
-            "completed_samples": len(samples) if completed is None else completed,
+            "completed_samples": finished if completed is None else completed,
             "scores": results_scores,
         },
-        "stats": {"started_at": "", "completed_at": ""},
+        "stats": {
+            "started_at": run.created_at if run else "",
+            "completed_at": run.finished_at if run else "",
+            "model_usage": run.usage if run else {},
+        },
+        "error": run.error if run and run.inspect_status == "error" else None,
         "samples": samples,
     }

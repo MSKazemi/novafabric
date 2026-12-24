@@ -323,3 +323,29 @@ def test_agent_writes_no_decision_when_the_model_reply_is_invalid(tmp_path: Path
     assert "invalid decision" in result.stderr
     assert "rm -rf" not in result.stdout + result.stderr
     assert not (tmp_path / "outputs" / "decision.json").exists()
+
+
+def test_demo_without_openai_says_what_to_install(tmp_path: Path) -> None:
+    """The agent's ImportError is only in the capsule; the script printed no reason."""
+    fake_nova = tmp_path / "fake-nova"
+    fake_nova.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    fake_nova.chmod(0o700)
+    python = tmp_path / "python-without-openai"
+    python.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = -c ]; then echo \"No module named 'openai'\" >&2; exit 1; fi\n"
+        f'exec "{sys.executable}" "$@"\n',
+        encoding="utf-8",
+    )
+    python.chmod(0o700)
+    result = subprocess.run(
+        ["sh", str(SCRIPT)],
+        capture_output=True,
+        text=True,
+        env=_isolated_env(tmp_path, NOVA=str(fake_nova), PYTHON=str(python), SKIP_VERIFY="1"),
+        cwd=tmp_path,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert "bad-run capture failed" in result.stderr
+    assert f"{python} -m pip install openai" in result.stderr

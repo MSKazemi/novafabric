@@ -8,10 +8,107 @@ when you need to go back. Labels follow the
 
 > **Before every upgrade: take a backup.** The
 > [Backup & Restore Runbook](backup-restore.md) is the authoritative
-> procedure (`nova backup create` for local installs, `pg_dump` for server
-> mode). Its cadence table says it plainly: back up *before upgrades,
+> procedure (`nova backup create` for local installs, `nova backup create
+> --profile pg` for server mode; `pg_dump` alone misses the API keys, SCIM users
+> and capsules in the server's home). Its cadence table says it plainly: back up *before upgrades,
 > always*. A verified backup is also the only fully supported downgrade path
 > (§7).
+
+---
+
+## This release: before, during, after, going back
+
+**Status: works today** for the upgrade itself; a feature marked experimental elsewhere stays experimental. This list is
+for a working v0.122.0 installation. 0.123.0 was never published, so its
+[release note](../releases/v0.123.0.md#behaviour-changes-and-upgrade-notes) applies as well. From an older release, read
+the entries in [§6](#6-version-specific-upgrade-notes) between yours and this one first.
+
+### Before
+
+Install this release in a second virtualenv (here `new/`) and run its checks against your current configuration, while
+the old release still serves.
+
+| Do this | Check |
+|---|---|
+| Take a backup with the **old** release. | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`; `pg_dump` alone misses the keys, SCIM users and workspaces in `registry.db`) exits 0 |
+| Correct settings that now stop `nova server start` (exit 2): TLS paths without `tls.enabled`, a step-up age without `step_up.enabled`, an unknown key or a repeated `tls`, `step_up` or `api_keys` block, a misspelt TLS, step-up or API-key variable, a switch that is not `1/true/yes/on` or `0/false/no/off`, the `postgres` backend without `NOVAFABRIC_POSTGRES_DSN`. | `new/bin/nova doctor --check-server` prints no FAIL, except `listen-port` while the old server runs |
+| Correct unknown keys in `novaseal.yaml`. Captures still run, but are **not sealed**. | the same command, line `seal-key` |
+| Correct unknown keys in `retention-policy.yaml`. Every delete is refused until then; `--check-server` does not read this file. | `new/bin/nova retention plan -r <registry>` exits 0 |
+| Correct a masking file that cannot be read: `nova capture` now exits 2. | `new/bin/nova capture -- true` in the project directory exits 0 |
+| Set `NOVA_AI_ACT_RETENTION_MONTHS` to a whole number from 0 to 1200, and `NOVA_API_KEY_ROTATE_OVERLAP_S` to whole seconds. | `env \| grep -E 'RETENTION_MONTHS\|ROTATE_OVERLAP'` |
+| Server run with `--insecure-no-auth`: list every name clients use in `NOVAFABRIC_SERVER_ALLOWED_HOSTS`. An IP address, `localhost` and the bind host need no entry; other names get 403. | after the start: `curl -i http://<name>:7433/livez` is not 403 |
+| `nova api-proxy` and `nova mcp-proxy --listen`: add `--allowed-host <name>` for each other name. | a request to that name is not 403 |
+| `nova server` with the S3 capsule store: give it normal AWS credentials. It no longer reads `NOVA_S3_ACCESS_KEY` and `NOVA_S3_SECRET_KEY`. | `aws sts get-caller-identity` as the service user |
+| Go collector with `local_wal: true` and `NOVAFABRIC_ENV=prod` or `production` does not start. To forward unsigned, set `local_wal: false` and `fail_open: true`. | `grep -n -E 'local_wal\|fail_open' <collector config>` |
+| Building the collector from source needs Go 1.27.0. | `go version` |
+| Helm: remove unknown keys from `networkPolicy` and `externalDatabase`, and keep `upgradeAcknowledged: true`. | `helm upgrade nova <chart> -f <values> --dry-run` renders |
+| Ansible: remove or rename every `novafabric_` variable the role does not have, your own helpers included. The play stops on them before it changes the host. | compare your inventory with `roles/novafabric/defaults/main.yml` |
+| Docker: move a volume mounted on `/home/nova/.novafabric` to `/data/nova`, and use the compose file of this release. A backup made inside an older container may hold no capsules, so copy the data volume too. | `docker compose config \| grep -E '/data\|CAPSULE_DIR'` |
+| Compose: look for `NOVA_MODE`, `NOVA_PORT`, `NOVA_WORKERS` and `NOVA_DB_REVISION` in `.env`. They did not reach the container before; now they do. | `docker compose config \| grep -E 'NOVA_(MODE\|PORT\|WORKERS\|DB_REVISION)'` |
+| Postgres: count signatures without a tenant, as a superuser or a role with `BYPASSRLS`. The migration stops on them and changes nothing ([§4c](#4c-metadatastore-tables-in-server-mode)). | `SELECT count(*) FROM signatures WHERE tenant_id IS NULL;` returns 0 |
+| ClickHouse cost store: the user of `nova serve` must be allowed to create a table and add a column in `nova`. | `SHOW GRANTS` lists `CREATE TABLE` and `ALTER ADD COLUMN` |
+
+### During
+
+One database migration is new: MetadataStore `v006` on Postgres and `v002` on SQLite. The registry track has none.
+**Stop every old server before you migrate**: a server on v0.122.0 cannot store signatures in the migrated table.
+Helm (`Recreate`) and the Ansible role already stop, migrate and start in this order; for Compose, run
+`docker compose down` first.
+
+| Step | Check |
+|---|---|
+| 1. HPC: on each node stop the old spool forwarder, then start the new one. Do this before you upgrade the programs that write to the spool, because the old forwarder leaves their `*.jsonl.staged` files unsent. The old one ignores `forwarder.lock`, so never run both on one spool. | `pgrep -a novafabric-spool` shows one process per spool |
+| 2. If you use `libnovaspool.so`, rebuild it. With an old copy the slower Python writer is used. | the build in the [collector reference](../collector-reference.md) exits 0 |
+| 3. Stop all old servers and captures. | `pgrep -af 'nova (server\|serve\|capture)'` prints nothing |
+| 4. Install the new release. Never replace the package under a running server. | `nova --version` |
+| 5. Migrate the MetadataStore track, as the owner of the tables. Postgres needs `NOVAFABRIC_METADATA_DSN`; with `NOVAFABRIC_METADATA_BACKEND` unset the store is SQLite. | `nova db upgrade --backend postgres` (or `sqlite`) exits 0 |
+| 6. Migrate the registry track. | `nova db upgrade --track registry --backend postgres` (or `sqlite`) exits 0 |
+| 7. Start one server. | `curl -fsS http://127.0.0.1:7433/readyz` |
+| 8. Use the dashboard that ships with this server, and reload open pages. | the page loads without a version warning |
+| 9. NovaSeal log on Postgres: open it once as the owner of its tables, which adds the triggers that refuse changes. | `nova seal log verify` prints no trigger warning |
+
+### After
+
+| What is different | Check |
+|---|---|
+| `nova server` over TLS on a real host name tells browsers to use HTTPS only, for one year. Do not go back to plain HTTP on that name. | `curl -sI https://<name>/livez \| grep -i strict-transport` |
+| `nova capsule delete` and `nova retention apply` exit 4 when another configured store may still hold the data. The capsule itself is deleted. Set `NOVAFABRIC_METADATA_TENANT_ID` to also clear that tenant's rows in a Postgres metadata store. | the output lists the stores as `not_erased` |
+| `nova retention apply` exits 1 when any action failed, and the longest retention of any registry now applies to every delete. | `nova retention plan -r <registry>` |
+| Runs ended by a signal or a deadline have `status: aborted`, not `failure`. Change alerts and queries that count failures. | `grep '^status:' <capsule>/capsule.yaml` |
+| Spool forwarder: exit 3 means events are left in the spool, exit 4 means another forwarder holds it. | `echo $?` after a drain |
+| A spool stops accepting events at `NOVAFABRIC_SPOOL_MAX_MB` (default 256, minimum 16). | `du -sm <spool>` |
+| `nova server` answers 413 for a capsule over 100,000 calls, 60 MB or a 4 MB manifest. Limits: `NOVA_SERVE_MAX_DIFF_CALLS`, `_BYTES`, `_MANIFEST_BYTES`. | search client logs for `capsule_file_too_large` |
+| Lists on `nova server` stop at 10,000 rows and say so; SCIM lists return at most 200 per page. | page through long lists |
+| `/api/reports/release-comparison` answers 404 for a version without eval results, not an empty table. Results recorded before this release carry no version, so they do not count. | run your evals again, then `curl -i` the report |
+| Exporting a run again gives a new `bundle_id`; the earlier one answers 404. | use the id of the last export |
+| Step-up, when on, also covers workspace members, API keys and service accounts. The API key of a disabled `svc:` account is refused. | issue a test key |
+| `mocked` server replay needs `bwrap`, which the published image does not have. The command gets no server environment and no host files. A refused job ends as `failed`. | `bwrap --version` on the server |
+| Workspace-bound keys cannot read stored data or `/metrics`. Give those jobs an unbound key. | `curl -H "Authorization: Bearer <key>" http://<host>:7433/metrics` |
+| A dashboard on another origin needs `NOVAFABRIC_SERVE_DEV_CORS=1` on the `nova serve` it connects to. | open it |
+| `nova verify` exits 2 for an option it would not read and 1 for an unfinished capture. | run your verify scripts once |
+| CI gates that can now fail: `nova assure --strict` (needs a seal and a `ca_bundle`), `nova diff --assert-no-regressions`, `nova eval` over nothing, `nova replay` of a run with unrecorded model calls (`--permissive` allows them), `nova capture --require-asset-status` without `--asset`. | run each gate once on a known good run |
+| Below capture level `forensic`, A2A content and the error messages of failed runs are not kept. | `NOVA_CAPTURE_LEVEL=forensic` keeps them |
+| A capture that was killed must be recovered before you export it. | `nova doctor --recover` |
+| Ansible with nginx: the access log has no query string and no Referer. Adapt log parsers. | `tail` the access log |
+| Helm: the application pod has a new label, `novafabric.ai/component: app`. | `kubectl get pods -l novafabric.ai/component=app` |
+| Slurm: `prolog.sh` and `epilog.sh` read `/etc/novafabric/env`, which every user of the node can read. Keep secrets out of it. | `ls -l /etc/novafabric/env` |
+| Redaction knows more secret formats. Make support bundles again before you share them. | `nova support-bundle` |
+
+Then run the general checks in [§8](#8-post-upgrade-verification).
+
+### Going back
+
+`nova db upgrade` of v0.122.0 stops on the migrated database (`Can't locate revision identified by 'v006'`, or `'v002'`
+on SQLite). The image, the chart and the systemd unit run it first, so they do not start.
+
+| Do this | Check |
+|---|---|
+| 1. Drain the spools with the **new** forwarder; the old one leaves `*.jsonl.staged` files. | `novafabric-spool-forwarder --spool <dir> --drain-until-empty` exits 0 |
+| 2. Finish interrupted deletes with the new release; v0.122.0 does not know this folder. | `ls <capsule store>/.novafabric/deleting` is empty or absent |
+| 3. Stop every server, then follow [Back to v0.122.0](#back-to-v01220-from-metadatastore-v006): restore the backup, or undo the one migration by hand. That section also explains a false `Restore FAILED` of v0.122.0. | `nova db upgrade` of v0.122.0 exits 0 |
+| 4. Keep HTTPS on names that used it (see After). | `curl -I https://<name>/livez` |
+
+Capsules written by this release can be read by v0.122.0. The extra ClickHouse table and column do no harm.
 
 ---
 
@@ -37,12 +134,15 @@ applied.
 
 What this buys you as an operator:
 
-1. The standard upgrade "**migrate the schema, then roll the writer**" is
-   safe, with a bounded write-unavailability window.
+1. The standard upgrade (§3) is safe, with a bounded write-unavailability window. A
+   migration that the previous release cannot write through is an exception and is named
+   in §4c and §6; MetadataStore `v006` is one.
 2. **Rolling the code back one minor version without rolling back the schema
-   is safe only if the release added no registry migration.** The previous
-   minor's queries run against the upgraded schema, but `nova server` refuses to
-   start on a registry revision it does not know (§4a, §7).
+   is safe only if the release added no migration, on the registry track or on
+   the MetadataStore track.** The previous minor does not know a new revision:
+   `nova server` refuses to start on a registry one (§4a), and `nova db upgrade`,
+   which the Docker entrypoint, the Helm init container and the systemd unit run
+   before the server, stops on either. §7 has the ways back.
 3. Skipping minors (N → N+3 in one hop) is **outside** the stated window.
    It usually works because contraction is rare, but the contract only
    covers N/N+1 — for multi-minor jumps, step through minors or lean on the
@@ -87,20 +187,30 @@ see §4a.
 **Status: experimental** (server mode itself is experimental).
 
 The supported topology is a **single writer** (ADR-0180), so the sequence is
-strictly: back up → migrate schema → roll the one writer.
+strictly: back up → stop the writer → upgrade the package → migrate the schema → start the
+new writer.
+
+Stop the server **before** `pip install -U` in the same environment. A running server loads
+some modules only when it first needs them, so after the files change it mixes the two
+releases: in a rehearsal from v0.122.0, a replay on the still running server failed with an
+`ImportError`. To keep the old server up while you migrate, install the new release in a
+second environment (or image) and run the migrations from there. That is safe only for a
+release whose migrations the old writer can use: v0.122.0 cannot store signatures once
+MetadataStore `v006` is applied (§4c), so stop it first.
 
 ```bash
-# 1. Back up (pg_dump; see backup-restore.md §1.2)
+# 1. Back up the database and the server's home (see backup-restore.md §1.2)
 export NOVAFABRIC_POSTGRES_DSN="$NOVA_DSN"   # what nova db upgrade / nova server read
 # `nova backup create` keeps the password out of pg_dump's argv (PGPASSWORD);
 # a raw `pg_dump --dbname="$NOVA_DSN"` would show it to every local user in `ps`.
 nova backup create --profile pg -o pre-upgrade.tar.gz   # reads NOVA_DSN
 
-# 2. Upgrade the package on the server host
+# 2. Stop the server process
+
+# 3. Upgrade the package on the server host
 pip install -U 'novafabric[server]'
 
-# 3. Apply migrations (expand-contract-safe per §1) while the OLD writer
-#    is still running — N code against N+1 schema is within the contract:
+# 4. Apply migrations.
 # Note --track registry: this migrates the registry/server DB the server
 # opens — a bare `nova db upgrade` migrates the separate MetadataStore tier
 # instead (ADR-0211 D5):
@@ -113,11 +223,11 @@ nova db upgrade --track registry --backend postgres    # experimental
 # BEFORE the registry track (§4b):
 #   nova db upgrade --backend postgres
 
-# 4. Roll the writer: stop the old process, start the new one.
+# 5. Start the new server.
 #    Never run two writers at once (ADR-0180 fencing invariant).
 nova server start --backend postgres
 
-# 5. Verify
+# 6. Verify
 nova doctor --check-storage --backend postgres --postgres-dsn "$NOVA_DSN"
 ```
 
@@ -222,7 +332,7 @@ transaction:
 | `alembic_version` holds | `alembic_version_metadata` holds | What the MetadataStore track does |
 |---|---|---|
 | no MetadataStore revision (absent, empty, or a registry revision such as `p0003`) | nothing | Nothing to move. Migrates from its base and stamps `alembic_version_metadata`. A registry stamp is left alone. |
-| exactly one row, a MetadataStore revision (`v001`…`v005`) | nothing | **Moves the stamp:** copies it into `alembic_version_metadata` and deletes it from `alembic_version` in the same transaction, then migrates from there. `alembic_version` is left empty, not dropped. |
+| exactly one row, a MetadataStore revision (`v001`…`v006`) | nothing | **Moves the stamp:** copies it into `alembic_version_metadata` and deletes it from `alembic_version` in the same transaction, then migrates from there. `alembic_version` is left empty, not dropped. |
 | no MetadataStore revision | a stamp | Already moved: nothing to do. |
 | a MetadataStore revision | a stamp | **Refuses** with `Refusing to migrate: both alembic_version (…) and alembic_version_metadata (…) hold a MetadataStore stamp`. Nothing is changed. |
 | a MetadataStore revision next to other rows | nothing | **Refuses** with `… expected exactly one`. Nothing is changed. |
@@ -305,13 +415,17 @@ the MetadataStore stamp in `alembic_version` only.
 **Status: works today (new in v0.110.0).** The init container now migrates the
 MetadataStore track (§4), so its tables exist before the server starts:
 `runs` partitioned by quarter (`v002`, re-keyed by `v004`), `capsules`,
-`signatures`, `retention_policies`, the `v003` knowledge-graph tables, row-level
-security with the `tenant_isolation` policy, and the `novafabric_app` /
+`signatures` (re-keyed by `v006`), `retention_policies`, the `v003` knowledge-graph
+tables, row-level security with the `tenant_isolation` policy, and the `novafabric_app` /
 `novafabric_migrator` roles. The server still calls
 `PostgresMetadataStore.bootstrap()` (`server/deps.py`) on first use; on a migrated
-database its `CREATE … IF NOT EXISTS` statements change nothing.
+database its `CREATE … IF NOT EXISTS` statements change nothing. Bootstrap and the migrations
+of both tracks take one advisory lock per database, so replicas started together wait for each
+other.
 
-- **Privileges.** Migration `v001` creates the two roles if they are absent. That
+- **Privileges.** Migration `v001` creates the two roles if they are absent. Roles
+  belong to the whole server, so two databases may be migrated for the first time
+  together: the second uses the roles the first one created. Creating them
   needs `CREATEROLE`, and under PostgreSQL's `CREATE ROLE` rules creating a role
   with `BYPASSRLS` also needs a creator that is superuser or has `BYPASSRLS`
   itself. A missing privilege now fails the init container at deploy time, as it
@@ -321,6 +435,31 @@ database its `CREATE … IF NOT EXISTS` statements change nothing.
   (`CREATE ROLE novafabric_app NOLOGIN NOBYPASSRLS;`
   `CREATE ROLE novafabric_migrator NOLOGIN BYPASSRLS;`). The migration skips
   existing roles.
+- **`v006`: one signature per tenant.** The key of `signatures` was
+  `(run_id, signature_hash)`, so the signature of a second tenant that holds the same
+  run was not stored. `v006` puts `tenant_id` in the key. It changes the key in place
+  under a lock that blocks writers and copies no row. Signatures that were not stored
+  before are not brought back. A local SQLite file gets the same key (`v002` of its own
+  track) from `nova db upgrade`, or when the store next opens it. If a row has no
+  `tenant_id`, which only the tables an older server bootstrapped allow, `v006` and the
+  bootstrap stop, say how many there are, and change nothing: give each its tenant or delete
+  it, as a superuser or a role with `BYPASSRLS`. **Old replicas:** once `v006` is applied, by
+  `nova db upgrade` or by the first start of the new release, a replica still on v0.122.0
+  cannot store signatures in this table (`InvalidColumnReference`), so stop the old replicas
+  before you migrate. Its reads, its run records and the `/v0` routes keep working.
+  This is an accepted exception to the rule that a migration works with the code of the
+  previous minor version ([release process, §0](../release-process.md)): no command or route
+  of v0.122.0 or of this release stores signatures through this table. The exception ends with
+  the first release in which something does. From then on, a change of this key has to be split
+  over two releases like any other.
+- **`v004` keeps one row per run and tenant.** If a run is stored under more than one start
+  time, only the earliest row is kept. The migration logs how many rows it drops and at most
+  20 run ids; it does not stop, because a race between two writers can store a run twice and
+  the upgrade would then need manual SQL.
+- **Downgrades that do not fit.** The downgrades of `v006` and `v004` go back to keys
+  without the tenant. When rows of two tenants would then have the same key, the
+  downgrade stops, Postgres names that key, and no row is changed. Decide what to do with
+  those rows first. In earlier releases the `v004` downgrade silently kept only one of them.
 - **Upgrading a database the server bootstrapped.** A server-mode database
   deployed by the registry-only chart or image has a registry stamp and the
   MetadataStore tables `bootstrap()` created: a non-partitioned `runs` table and no
@@ -393,17 +532,59 @@ rollback of this step. Note the capsule format overall is **experimental**
 (not frozen until the v1.0 schema freeze) — newer minors read older capsules;
 `migrate-schema` exists for the v0-era layout specifically.
 
-### 5.3 Switching a Compose or Helm deployment from dashboard to server mode
+### 5.3 Two capsule stores on one data volume
 
-**Status: works today** (both modes are experimental). The two modes keep capsules in different
-directories of the same data volume: dashboard mode (`NOVA_MODE=dashboard`, Helm
-`mode: dashboard`) passes `--capsule-dir /data/capsules`, while server mode leaves
-`NOVAFABRIC_CAPSULE_DIR` unset and uses `$NOVAFABRIC_HOME/capsules` (`/data/nova/capsules`).
-When you switch to server mode, set `NOVAFABRIC_CAPSULE_DIR=/data/capsules` (Compose: the
-`nova` service's `environment:`; Helm: `extraEnv`) so the server keeps using the capsules
-recorded so far. Nothing moves or re-points them for you. If capsules sit in the store the
-server does not use, `nova server start` logs a warning naming both paths, and
-`nova doctor --check-server` reports it as the `capsule-store` check (WARN).
+**Status: works today** (both modes are experimental). A data volume can hold capsules in
+`/data/capsules` and in `/data/nova/capsules` (`$NOVAFABRIC_HOME/capsules`). A running container
+uses one of them, and nothing moves or re-points the other for you:
+
+- **Dashboard mode** always reads `/data/capsules`. Up to v0.122.0, a capture run inside the
+  Compose container without `-o` went to `/data/nova/capsules`. At start, the container says so
+  when it finds capsules there (`[nova] notice:` in its log).
+- **Server mode** reads `NOVAFABRIC_CAPSULE_DIR`. The Compose files set it to `/data/capsules`. A
+  plain `docker run` and the Helm chart do not set it in server mode, so the server uses
+  `/data/nova/capsules`: when you switch such a deployment from dashboard to server mode, set
+  `NOVAFABRIC_CAPSULE_DIR=/data/capsules` (Helm: `extraEnv`) so it keeps using the capsules
+  recorded so far. If capsules sit in the store the server does not use, `nova server start` logs
+  a warning naming both paths, and `nova doctor --check-server` reports it as the `capsule-store`
+  check (WARN).
+
+To have the capsules of `/data/nova/capsules` listed too, stop the container and move their
+directories, each with everything in it, into `/data/capsules`. Do not overwrite a directory that is
+already there.
+
+### 5.4 A container started with `docker run`: home, audit log and keyring
+
+**Status: works today.** Only for a plain `docker run`. The Compose files, the release bundle
+and the Helm chart set these paths themselves, and nothing changes for them.
+
+The image now keeps everything on the data volume. Images up to v0.122.0 used `/home/nova`,
+which they did not create, so server mode did not start unless you mounted that directory or
+set the paths yourself:
+
+| What | Up to v0.122.0 | Now | Variable |
+|---|---|---|---|
+| Home (token, keys, capsules, legal holds) | `/home/nova/.novafabric` | `/data/nova` | `NOVAFABRIC_HOME` |
+| Hash-chained audit log | `/home/nova/.local/share/novafabric/audit.jsonl` | `/data/nova/audit/audit.jsonl` | `NOVAFABRIC_AUDIT_LOG_PATH` |
+| Trust keyring | `/home/nova/.config/novafabric/keyring` | `/data/nova/keyring` | `NOVAFABRIC_KEYRING_DIR` |
+
+If you mounted the old location, the new image uses the new one and leaves yours alone: it
+starts with a new token, new keys, no legal holds and a new audit log. At every start it
+prints which path is in use and where the older one is; look for `[nova] notice:` in
+`docker logs`. NovaFabric never moves, merges or deletes the older files. Choose one:
+
+- **Keep the old location** (nothing to copy): start the new container with the same mount and
+
+  ```
+  -e NOVAFABRIC_HOME=/home/nova/.novafabric
+  -e NOVAFABRIC_AUDIT_LOG_PATH=/home/nova/.local/share/novafabric/audit.jsonl
+  -e NOVAFABRIC_KEYRING_DIR=/home/nova/.config/novafabric/keyring
+  ```
+
+- **Move to the data volume:** with the container stopped, copy the older files to the new
+  paths, owned by uid 1000, before the new image first starts. Once the new image has written
+  its own audit log, do not merge the two: each is a hash chain of its own. Keep the older
+  file and verify it on its own.
 
 ---
 
@@ -503,19 +684,6 @@ set.
 **Behaviour.** Evidence export, `--require-faithful` and `nova assure` gates,
 server request limits and OTLP content capture also changed; see the release
 note.
-
-### v0.124.0 — sandboxed server replay and stricter verification
-
-These changes were prepared as 0.123.0, which was never tagged or published. Read the
-[0.123.0 release note](../releases/v0.123.0.md#behaviour-changes-and-upgrade-notes) before upgrading.
-
-- **Server replay:** `mocked` jobs need `bwrap` and get no server environment or host files; the published image
-  has no `bwrap`.
-- **CI scripts:** remove options `nova verify` would not read (now exit 2); an unfinished capture now exits 1.
-- **Cross-origin dashboards:** set `NOVAFABRIC_SERVE_DEV_CORS=1` on the server being connected to.
-- **Capture below `forensic`:** A2A content and failed-run error messages are no longer kept.
-- **Workspace-bound keys:** jobs that read stored data or `/metrics` need an unbound key.
-- **Killed captures:** run `nova doctor --recover` before exporting one.
 
 ### v0.122.0 — broader redaction and stricter evidence checks
 
@@ -630,10 +798,15 @@ Always read the release note for the version you are moving to
 Honesty section. Supported:
 
 - **Code rollback by one minor, schema left upgraded** — safe only if the
-  release you are leaving added no registry migration. If it added one, the
-  older `nova server start` refuses to start (`E-SKEW-AHEAD`, §4a): restore the
+  release you are leaving added no migration on **either** track. After a registry
+  migration the older `nova server start` refuses to start (`E-SKEW-AHEAD`, §4a);
+  after a migration on either track the older `nova db upgrade` stops with
+  `Can't locate revision identified by '…'`, and the Docker entrypoint, the Helm
+  init container and the systemd unit run it first. Restore the
   pre-upgrade backup (`NOVAFABRIC_ALLOW_SCHEMA_SKEW=1` is unsupported
-  break-glass). Also excluded is the v0.110.0 per-track version
+  break-glass, and does not help `nova db upgrade`). This release adds
+  such a migration: see [below](#back-to-v01220-from-metadatastore-v006). Also excluded
+  is the v0.110.0 per-track version
   table (last bullet): an older build that runs the MetadataStore track (the
   Docker image in every mode, `mode: dashboard`, a separate
   `NOVAFABRIC_METADATA_DSN` database) does not start on a schema v0.110.0
@@ -643,8 +816,9 @@ Honesty section. Supported:
   Rolling back the Compose stack from 0.113.0 also needs the `nats-data` backup
   of §6 if you run the `prod` profile: that store does not go back.
 - **Restore from a pre-upgrade backup** — the general downgrade path for
-  anything beyond one minor: restore the DB/home from backup and reinstall
-  the matching version ([Backup & Restore Runbook](backup-restore.md);
+  anything beyond one minor: reinstall the matching version, then restore the
+  DB/home from backup with it, because `nova restore` migrates a Postgres database to
+  the release that runs it ([Backup & Restore Runbook](backup-restore.md);
   `nova restore` for local-profile sets, `pg_restore` for Postgres).
 - **Rolling back across the per-track version table** — an older build looks
   for the MetadataStore stamp in `alembic_version`. Server mode needs no SQL;
@@ -662,6 +836,43 @@ Not supported:
   is a snapshot of the moment you migrated — not a downgrade of later data.
 - **Downgrading capsules.** Sealed evidence and Merkle log entries are
   append-only by design; there is no "unmigrate" for evidence.
+
+### Back to v0.122.0 from MetadataStore `v006`
+
+**Status: works today.** This release adds MetadataStore migration `v006` on
+Postgres and `v002` on SQLite. v0.122.0 then stops with `Can't locate revision identified by
+'v006'` (or `'v002'`). Stop every server first, then use one of two ways. Both were run on
+Postgres 16 and on SQLite: afterwards both `nova db upgrade` tracks of v0.122.0 exit 0, its
+server answers `/readyz`, it reads the old runs and writes new ones, and a later upgrade works.
+
+1. **Install v0.122.0, then restore the pre-upgrade backup with it**
+   ([Backup & Restore Runbook](backup-restore.md)), in this order: a newer `nova restore`
+   migrates a Postgres database again. What was recorded after the backup is lost. Tested with
+   `pg_restore` into a new database, and on SQLite with `nova restore <set> --force`, which
+   keeps the replaced files aside. On a server that never sealed a capsule, the
+   `nova restore` of v0.122.0 can end with `Restore FAILED` because `novaseal-merkle.db` `is
+   not a NovaSeal Merkle log (no leaves table)`. If that is the only `✗` and
+   `sqlite3 novaseal-merkle.db .tables` lists `promote_policy` and nothing else, there was no
+   log to verify and the data is restored. Later releases do not report it.
+2. **Undo this one migration by hand**, which keeps what was recorded since. Only for these two
+   revisions, and only after a new backup. On Postgres, as the owner of the tables:
+
+   ```sql
+   BEGIN;
+   LOCK TABLE signatures IN ACCESS EXCLUSIVE MODE;
+   ALTER TABLE signatures DROP CONSTRAINT signatures_pkey,
+       ADD CONSTRAINT signatures_pkey PRIMARY KEY (run_id, signature_hash);
+   UPDATE alembic_version_metadata SET version_num = 'v005' WHERE version_num = 'v006';
+   COMMIT;
+   ```
+
+   If two tenants hold the same signature of one run, the `ALTER` fails, names the key, and
+   nothing is changed: use the backup. On SQLite v0.122.0 works with the new key, so only the
+   stamp in `metadata.db` (in `$NOVAFABRIC_HOME`, or `NOVAFABRIC_METADATA_DB_PATH`) moves:
+
+   ```sql
+   UPDATE alembic_version_metadata SET version_num = 'v001' WHERE version_num = 'v002';
+   ```
 
 ---
 

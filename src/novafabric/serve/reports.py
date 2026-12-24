@@ -19,6 +19,7 @@ from novafabric._sqlite_util import read_database
 from novafabric._time_bounds import lower_bound, upper_bound
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.serve.aggregates import AggregateCondition, AggregateVerdict, refuse
+from novafabric.serve.audit import TailBudget
 from novafabric.serve.capsule_loader import (
     TooManyCapsulesError,
     Truncation,
@@ -40,6 +41,40 @@ if TYPE_CHECKING:
 # push their reduction into SQL; the one row-level report (run history) caps at
 # this many rows per response until the cursor-paged route envelope lands.
 MAX_REPORT_ROWS = 10_000
+
+#: Newest rows the evaluation, policy and seal reports list.
+MAX_LISTED_ROWS = 500
+
+#: Answer headers of a CSV that is cut. A note line in the file would read as a row.
+CSV_TRUNCATED_HEADER = "X-Nova-Report-Truncated"
+CSV_ROWS_HEADER = "X-Nova-Report-Rows"
+
+
+def csv_headers(name: str, rows: int, *, cut: bool) -> dict[str, str]:
+    """For ``<name>.csv``; when *cut*, for ``<name>-partial.csv`` with the headers that say so."""
+    filename = f"{name}-partial.csv" if cut else f"{name}.csv"
+    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    if cut:
+        headers |= {CSV_TRUNCATED_HEADER: "true", CSV_ROWS_HEADER: str(rows)}
+    return headers
+
+
+def cut_rows(
+    rows: list[dict[str, Any]], most: int | None
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """The first *most* of *rows*, and the note that says so when there were more."""
+    if most is None or len(rows) <= most:
+        return rows, []
+    return rows[:most], [
+        f"Only the newest {most:,} rows are listed; more match. Narrow the filters to see the rest."
+    ]
+
+
+class ReportTooLargeError(HTTPException):
+    """413: the report is about a whole that is over the row limit, so no part is given."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(status_code=413, detail=detail)
 
 
 def _read_rows(db_path: Path, sql: str, params: list[Any]) -> list[Any]:
@@ -635,10 +670,15 @@ def report_evidence_inventory(
     and the TSA chain check. This report used to run the verifier with no anchors,
     so a bundle signed outside the trust list read ``verified: True`` here and
     ``False`` in the list. ``signer_trust`` says whether a trusted key was checked.
+
+    The newest ``MAX_REPORT_ROWS`` bundles are opened, before the dates filter them:
+    :func:`evidence_inventory_notes` says when older ones were left out.
     """
     from novafabric.serve.app import _list_evidence_bundles  # noqa: PLC0415
 
-    listed, _total = _list_evidence_bundles(verdicts=verdicts)
+    listed, _total = _list_evidence_bundles(
+        limit=MAX_REPORT_ROWS, verdicts=verdicts
+    )
     out = [
         {
             "bundle_id": item["bundle_id"],
@@ -654,6 +694,20 @@ def report_evidence_inventory(
     return EVIDENCE_COLS, out
 
 
+def evidence_inventory_notes() -> list[str]:
+    """What the evidence inventory leaves out: bundles past the newest it opens."""
+    from novafabric import _paths  # noqa: PLC0415
+
+    folder = _paths.evidence_dir()
+    stored = sum(1 for _ in folder.glob("*.zip")) if folder.is_dir() else 0
+    if stored <= MAX_REPORT_ROWS:
+        return []
+    return [
+        f"Only the newest {MAX_REPORT_ROWS:,} of {stored:,} stored bundles were read; "
+        "older ones are not in this report, whatever its dates."
+    ]
+
+
 # ── 6–10: DB-backed reports (degrade gracefully when table absent) ─────────────
 
 EVAL_REGRESSION_COLS = ["suite_name", "run_at", "passed", "score"]
@@ -663,6 +717,7 @@ def report_eval_regression(
     from_ts: str | None = None,
     to_ts: str | None = None,
     suite: str | None = None,
+    limit: int = MAX_LISTED_ROWS,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     if not db_path or not db_path.exists():
         return EVAL_REGRESSION_COLS, []
@@ -678,8 +733,8 @@ def report_eval_regression(
         if suite:
             sql += " AND suite_name = ?"
             params.append(suite)
-        sql += " ORDER BY run_at DESC, rowid DESC LIMIT 500"
-        rows = _read_rows(db_path, sql, params)
+        sql += " ORDER BY run_at DESC, rowid DESC LIMIT ?"
+        rows = _read_rows(db_path, sql, [*params, limit])
         import json as _json
         out = []
         for r in rows:
@@ -708,6 +763,7 @@ def report_policy_audit(
     to_ts: str | None = None,
     policy_id: str | None = None,
     result: str | None = None,
+    limit: int = MAX_LISTED_ROWS,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     if not db_path or not db_path.exists():
         return POLICY_AUDIT_COLS, []
@@ -726,8 +782,8 @@ def report_policy_audit(
         if result:
             sql += " AND result = ?"
             params.append(result)
-        sql += " ORDER BY checked_at DESC LIMIT 500"
-        rows = _read_rows(db_path, sql, params)
+        sql += " ORDER BY checked_at DESC LIMIT ?"
+        rows = _read_rows(db_path, sql, [*params, limit])
         return POLICY_AUDIT_COLS, [dict(r) for r in rows]
     except Exception as exc:  # noqa: BLE001 — only an absent table is empty
         _nothing_recorded(exc)
@@ -740,6 +796,7 @@ def report_seal_verification(
     db_path: Path | None,
     from_ts: str | None = None,
     to_ts: str | None = None,
+    limit: int = MAX_LISTED_ROWS,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     if not db_path or not db_path.exists():
         return SEAL_VERIFICATION_COLS, []
@@ -752,8 +809,8 @@ def report_seal_verification(
         if to_ts:
             sql += " AND proposed_at <= ?"
             params.append(upper_bound(to_ts))
-        sql += " ORDER BY proposed_at DESC LIMIT 500"
-        rows = _read_rows(db_path, sql, params)
+        sql += " ORDER BY proposed_at DESC LIMIT ?"
+        rows = _read_rows(db_path, sql, [*params, limit])
         return SEAL_VERIFICATION_COLS, [dict(r) for r in rows]
     except Exception as exc:  # noqa: BLE001 — only an absent table is empty
         _nothing_recorded(exc)
@@ -772,13 +829,22 @@ def report_capsule_compare(
     run_b: str,
     seals: SealListing | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    from novafabric.serve.capsule_loader import discover_capsule_dirs, load_capsule_manifest
+    from novafabric.serve.capsule_loader import (
+        ManifestTooLargeError,
+        _read_manifest_for_index,
+        discover_capsule_dirs,
+        load_capsule_manifest,
+    )
 
     def _find(run_id: str) -> tuple[Path | None, dict[str, Any]]:
         for d in discover_capsule_dirs(capsule_dir):
             if d.name == run_id or d.name.startswith(run_id):
                 try:
-                    return d, load_capsule_manifest(d)
+                    return d, load_capsule_manifest(d, _read_manifest_for_index)
+                except ManifestTooLargeError as exc:
+                    raise ReportTooLargeError(
+                        f"run {d.name!r} was not compared: {exc} (NOVA_INDEX_MAX_MANIFEST_KB)"
+                    ) from exc
                 except Exception:  # noqa: BLE001
                     return d, {}
         return None, {}
@@ -816,7 +882,7 @@ _LATEST_PER_SUITE_SQL = (
     "PARTITION BY suite_name ORDER BY run_at DESC, rowid DESC) AS age "
     "FROM eval_results WHERE CASE WHEN json_valid(score_json) "
     "THEN json_extract(score_json, '$.novafabric_version') END = ?"
-    ") WHERE age = 1"
+    ") WHERE age = 1 LIMIT ?"
 )
 
 
@@ -836,6 +902,7 @@ def report_release_comparison(
 
     Raises:
         ReportNotFoundError: a version has no recorded eval result.
+        ReportTooLargeError: a version has results for more suites than the row limit.
     """
     import json as _json
 
@@ -843,9 +910,14 @@ def report_release_comparison(
         rows: list[Any] = []
         if db_path and db_path.exists():
             try:
-                rows = _read_rows(db_path, _LATEST_PER_SUITE_SQL, [version])
+                rows = _read_rows(db_path, _LATEST_PER_SUITE_SQL, [version, MAX_REPORT_ROWS + 1])
             except Exception as exc:  # noqa: BLE001 — only an absent table is empty
                 _nothing_recorded(exc)
+        if len(rows) > MAX_REPORT_ROWS:
+            raise ReportTooLargeError(
+                f"version {version!r} has results for more than {MAX_REPORT_ROWS:,} suites; "
+                "no part of them is compared"
+            )
         if not rows:
             raise ReportNotFoundError(
                 f"no eval results recorded for NovaFabric version {version!r}; "
@@ -927,6 +999,8 @@ def report_alert_digest(
     from_ts: str | None = None,
     to_ts: str | None = None,
     limit: int = ALERT_DIGEST_LIMIT,
+    *,
+    cuts: list[str] | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Alert delivery outcomes + emitted ops.* events, newest first.
 
@@ -941,12 +1015,16 @@ def report_alert_digest(
     (so the logs cannot be located), raises :class:`ReportSourceUnreadableError`
     (503) — never an empty digest, the same rule as ``GET /api/alerts/recent``.
     Malformed lines inside a readable log are still skipped one by one.
+
+    At most *limit* rows of each log are read, from its last ``MAX_ALERT_SCAN_BYTES``.
+    When older alerts of the period may be missing for that reason, *cuts* gets a note.
     """
     try:
         from novafabric.audit import resolve_audit_log_path
         from novafabric.events.alerts import load_alerts_config_from_env
         from novafabric.events.emitter import load_config_from_env
         from novafabric.serve.routers.alerts import (
+            MAX_ALERT_SCAN_BYTES,
             delivery_rows,
             emitted_rows,
             parse_alert_ts,
@@ -962,13 +1040,31 @@ def report_alert_digest(
     # exists and was not read.
     merged: list[dict[str, Any]] = []
     covered: set[str] = set()
+    of_deliveries, of_events = TailBudget(MAX_ALERT_SCAN_BYTES), TailBudget(MAX_ALERT_SCAN_BYTES)
+
+    def cut_in_period(rows: list[dict[str, Any]], budget: TailBudget) -> bool:
+        # Rows are newest first: what was not read is older than the last of them.
+        if not budget.cut and len(rows) <= limit:
+            return False
+        # Without a date it does not say that they are outside the period.
+        return (
+            not rows
+            or parse_alert_ts(str(rows[-1].get("timestamp"))) == parse_alert_ts("")
+            or bool(_filter_by_date(rows[-1:], from_ts, None, ts_field="timestamp"))
+        )
+
+    deliveries_cut = events_cut = False
     try:
-        merged, covered = delivery_rows(audit_path, limit)
+        merged, covered = delivery_rows(audit_path, limit + 1, budget=of_deliveries)
+        deliveries_cut = cut_in_period(merged, of_deliveries)
+        merged = merged[:limit]
     except Exception as exc:  # noqa: BLE001 — any read failure is reported
         raise ReportSourceUnreadableError("alert audit log", exc) from exc
     if events_cfg.log_path is not None:
         try:
-            merged.extend(emitted_rows(events_cfg.log_path, covered, limit))
+            emitted = emitted_rows(events_cfg.log_path, covered, limit + 1, budget=of_events)
+            events_cut = cut_in_period(emitted, of_events)
+            merged.extend(emitted[:limit])
         except Exception as exc:  # noqa: BLE001 — any read failure is reported
             raise ReportSourceUnreadableError("events log", exc) from exc
     merged.sort(key=lambda r: parse_alert_ts(str(r.get("timestamp", ""))), reverse=True)
@@ -996,6 +1092,16 @@ def report_alert_digest(
             "detail": detail,
         })
     out = _filter_by_date(out, from_ts, to_ts, ts_field="ts")
+    if cuts is not None and (deliveries_cut or events_cut or len(out) > limit):
+        cuts.append(
+            f"Older alerts of this period are missing: at most {limit:,} rows are listed, from "
+            f"the last {MAX_ALERT_SCAN_BYTES // 2**20} MiB of the alert audit log and of the "
+            "events log. Choose a period that starts later to get a whole list."
+        )
+    if cuts is not None and deliveries_cut:
+        cuts.append(
+            "An alert listed as emitted may have a delivery that is older than the ones read."
+        )
     return ALERT_DIGEST_COLS, out[:limit]
 
 
@@ -1048,21 +1154,32 @@ DASHBOARD_AUDIT_LIMIT = 5000
 def report_dashboard_audit(
     action: str | None = None,
     limit: int = DASHBOARD_AUDIT_LIMIT,
+    *,
+    cuts: list[str] | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Recent dashboard-audit entries (Layer B mutations), newest first.
 
     Reads the append-only ``dashboard-audit.jsonl`` via the bounded
     :func:`novafabric.serve.audit.read_recent_tail` helper. Optional exact
-    ``action`` filter. Missing log → empty rows.
+    ``action`` filter. Missing log → empty rows. When the log goes further back than
+    was read, *cuts* gets a note.
     """
-    from novafabric.serve.audit import read_recent_tail
+    from novafabric.serve.audit import MAX_AUDIT_SCAN_BYTES, read_recent_tail
 
+    most = min(limit, DASHBOARD_AUDIT_LIMIT)
     try:
-        entries, _cursor = read_recent_tail(
-            limit=min(limit, DASHBOARD_AUDIT_LIMIT), action=action or None
+        entries, older = read_recent_tail(
+            limit=most, action=action or None, budget=TailBudget(MAX_AUDIT_SCAN_BYTES)
         )
     except Exception:  # noqa: BLE001
         return DASHBOARD_AUDIT_COLS, []
+    if cuts is not None and older is not None:
+        cuts.append(
+            f"Only the newest entries were read: at most {most:,}, from the last "
+            f"{MAX_AUDIT_SCAN_BYTES // 2**20} MiB of the log. Older ones"
+            f"{' with this action may exist' if action else ' exist'}; the Audit view "
+            "pages through all of them."
+        )
     out = [
         {c: e.get(c) for c in DASHBOARD_AUDIT_COLS}
         for e in entries

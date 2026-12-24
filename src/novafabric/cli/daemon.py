@@ -59,7 +59,7 @@ def _listener_pid() -> int | None:
 @app.command()
 def start(
     max_concurrency: int = typer.Option(
-        64, help="Maximum concurrent runs (forked workers)."
+        64, min=1, help="Maximum concurrent runs (forked workers)."
     ),
 ) -> None:
     """Start the daemon in the foreground.

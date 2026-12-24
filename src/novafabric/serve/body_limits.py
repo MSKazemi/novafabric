@@ -17,10 +17,11 @@ The OTLP routes read through :func:`read_otlp_body`, which also takes
 
 from __future__ import annotations
 
+import asyncio
 import os
 import zlib
-from collections.abc import Callable
-from typing import Protocol
+from collections.abc import Callable, Coroutine
+from typing import Any, Protocol, TypeVar
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -30,9 +31,11 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 __all__ = [
     "BODY_HOLD_SCOPE_KEY",
+    "BODY_KEEP_SCOPE_KEY",
     "BodyLimitMiddleware",
     "BodyTooLargeError",
     "declared_over",
+    "finish_with_body",
     "max_body_bytes",
     "read_body_capped",
     "read_otlp_body",
@@ -42,6 +45,9 @@ _DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024
 #: ASGI scope key under which the in-flight body budget takes bytes a route made
 #: from the body (decompression), which it cannot count on the wire.
 BODY_HOLD_SCOPE_KEY = "novafabric.hold_body_bytes"
+#: ASGI scope key under which that budget takes a task that works on the body: the
+#: bytes stay counted until it is done, also when the request ends before it.
+BODY_KEEP_SCOPE_KEY = "novafabric.keep_body_bytes"
 #: Routes that read their own body through :func:`read_body_capped`.
 _OWN_CAP_PATHS = frozenset({"/api/otlp/v1/traces", "/api/otlp/v1/logs"})
 
@@ -54,6 +60,26 @@ def max_body_bytes() -> int:
     except ValueError:
         value = _DEFAULT_MAX_BODY_BYTES
     return max(1, value)
+
+
+_T = TypeVar("_T")
+#: The event loop keeps only weak references to its tasks.
+_unfinished: set[asyncio.Task[Any]] = set()
+
+
+async def finish_with_body(request: Request, work: Coroutine[Any, Any, _T]) -> _T:
+    """Await *work*, which goes on to its end when the request is cancelled.
+
+    A worker thread cannot be stopped, and a write must not stop half-way. The
+    request's body stays in the in-flight budget until *work* has ended.
+    """
+    task = asyncio.create_task(work)
+    _unfinished.add(task)
+    task.add_done_callback(_unfinished.discard)
+    keep = request.scope.get(BODY_KEEP_SCOPE_KEY)
+    if keep is not None:
+        keep(task)
+    return await asyncio.shield(task)
 
 
 class _StreamingRequest(Protocol):

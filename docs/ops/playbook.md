@@ -453,13 +453,17 @@ Supported ([Upgrade guide](upgrade-guide.md) §7):
      `src/novafabric/server/schema_skew.py`). So if the release you are leaving added a registry
      migration, the older `nova server start` refuses to start. `NOVAFABRIC_ALLOW_SCHEMA_SKEW=1` is the
      documented break-glass. It is unsupported for normal operation; unset it after the incident.
+   - A migration on the MetadataStore track rules it out too: the older `nova db upgrade`, which the
+     image, the chart and the systemd unit run before the server, stops with `Can't locate revision`.
+     This release adds one; the ways back are in
+     [Upgrade guide §7](upgrade-guide.md#back-to-v01220-from-metadatastore-v006).
    - **v0.110.0 → v0.109.0:** no migration revision was added, but v0.110.0 moved the MetadataStore
      stamp to its own table (§7). A registry-only server installed with pip needs no SQL (not run for
      this page). The v0.109.0 image (any mode) and chart run the MetadataStore migration at start, so
      they need the pre-upgrade backup restored; this was checked for the Compose dashboard only. For
      the other cases, see [Upgrade guide §4b](upgrade-guide.md#4b-the-metadatastore-version-table-and-the-one-time-stamp-move).
-2. **Anything further, or a failed migration:** restore the pre-upgrade backup (§6) and reinstall the
-   version that wrote it.
+2. **Anything further, or a failed migration:** reinstall the version that wrote the pre-upgrade
+   backup, then restore the backup with it (§6): a newer `nova restore` may migrate the data again.
 
 Not supported: schema downgrades (`alembic downgrade`), Postgres → SQLite, and downgrading capsules or
 sealed evidence.

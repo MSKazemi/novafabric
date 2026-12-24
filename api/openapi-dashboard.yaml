@@ -105,6 +105,45 @@ components:
       - provenance
       title: CallProvenance
       type: object
+    CartExpect:
+      description: What a preview showed. The export refuses to sign anything else.
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/CartExpectedItem'
+          maxItems: 50
+          title: Items
+          type: array
+        signing_key_id:
+          anyOf:
+          - maxLength: 128
+            type: string
+          - type: 'null'
+          title: Signing Key Id
+      title: CartExpect
+      type: object
+    CartExpectedItem:
+      description: One reference as the preview resolved it; ``digest`` null when it did not resolve.
+      properties:
+        digest:
+          anyOf:
+          - maxLength: 128
+            type: string
+          - type: 'null'
+          title: Digest
+        kind:
+          maxLength: 32
+          title: Kind
+          type: string
+        ref:
+          maxLength: 512
+          title: Ref
+          type: string
+      required:
+      - kind
+      - ref
+      title: CartExpectedItem
+      type: object
     CartExportRequest:
       properties:
         accept_unresolved:
@@ -122,6 +161,10 @@ components:
           default: false
           title: Confirmed
           type: boolean
+        expect:
+          anyOf:
+          - $ref: '#/components/schemas/CartExpect'
+          - type: 'null'
         items:
           items:
             $ref: '#/components/schemas/CartItemIn'
@@ -222,6 +265,169 @@ components:
       - added_at
       title: CartItemIn
       type: object
+    CartPlannedCapsule:
+      properties:
+        capsule_hash:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Capsule Hash
+        left_out:
+          items:
+            type: string
+          title: Left Out
+          type: array
+        problem:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Problem
+        ref:
+          title: Ref
+          type: string
+        run_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Run Id
+        statements:
+          items:
+            type: string
+          title: Statements
+          type: array
+      required:
+      - ref
+      title: CartPlannedCapsule
+      type: object
+    CartPlannedFile:
+      properties:
+        path:
+          title: Path
+          type: string
+        what:
+          title: What
+          type: string
+      required:
+      - path
+      - what
+      title: CartPlannedFile
+      type: object
+    CartPreviewResponse:
+      properties:
+        appends_to:
+          items:
+            $ref: '#/components/schemas/CartPlannedFile'
+          title: Appends To
+          type: array
+        bundle_statements:
+          items:
+            type: string
+          title: Bundle Statements
+          type: array
+        capsules:
+          items:
+            $ref: '#/components/schemas/CartPlannedCapsule'
+          title: Capsules
+          type: array
+        contains_held_evidence:
+          title: Contains Held Evidence
+          type: boolean
+        creates:
+          items:
+            $ref: '#/components/schemas/CartPlannedFile'
+          title: Creates
+          type: array
+        expect:
+          $ref: '#/components/schemas/CartExpect'
+        exportable:
+          title: Exportable
+          type: boolean
+        legal_hold_status_unknown_count:
+          title: Legal Hold Status Unknown Count
+          type: integer
+        legal_holds:
+          items:
+            type: string
+          title: Legal Holds
+          type: array
+        not_checked:
+          items:
+            type: string
+          title: Not Checked
+          type: array
+        signing_key:
+          $ref: '#/components/schemas/CartSigningKey'
+        unresolved:
+          items:
+            additionalProperties: true
+            type: object
+          title: Unresolved
+          type: array
+      required:
+      - exportable
+      - signing_key
+      - creates
+      - appends_to
+      - capsules
+      - bundle_statements
+      - unresolved
+      - contains_held_evidence
+      - legal_holds
+      - legal_hold_status_unknown_count
+      - not_checked
+      - expect
+      title: CartPreviewResponse
+      type: object
+    CartSelection:
+      properties:
+        accept_unresolved:
+          default: false
+          title: Accept Unresolved
+          type: boolean
+        cart_id:
+          anyOf:
+          - maxLength: 64
+            pattern: ^[A-Za-z0-9_-]+$
+            type: string
+          - type: 'null'
+          title: Cart Id
+        items:
+          items:
+            $ref: '#/components/schemas/CartItemIn'
+          title: Items
+          type: array
+        require_seal:
+          default: false
+          title: Require Seal
+          type: boolean
+      title: CartSelection
+      type: object
+    CartSigningKey:
+      properties:
+        action:
+          enum:
+          - use
+          - create
+          title: Action
+          type: string
+        key_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Key Id
+        path:
+          title: Path
+          type: string
+        public_key_path:
+          title: Public Key Path
+          type: string
+      required:
+      - action
+      - key_id
+      - path
+      - public_key_path
+      title: CartSigningKey
+      type: object
     CollectorStatusResponse:
       description: '``GET /api/infra/collector``: documents the body; it does not filter it.
 
@@ -316,6 +522,16 @@ components:
             $ref: '#/components/schemas/InvalidFile'
           title: Invalid Files
           type: array
+        truncated:
+          title: Truncated
+          type: boolean
+        truncated_reasons:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Truncated Reasons
         widgets:
           items:
             $ref: '#/components/schemas/WidgetSummary'
@@ -325,6 +541,7 @@ components:
       - dashboards
       - widgets
       - invalid_files
+      - truncated
       - cli_equivalent
       title: DashboardListResponse
       type: object
@@ -735,6 +952,13 @@ components:
         dimension:
           title: Dimension
           type: string
+        incomplete_reasons:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Incomplete Reasons
         since:
           title: Since
           type: string
@@ -947,6 +1171,9 @@ components:
         linked_traces:
           title: Linked Traces
           type: integer
+        names_withheld:
+          title: Names Withheld
+          type: integer
         partialSuccess:
           additionalProperties: true
           title: Partialsuccess
@@ -982,6 +1209,7 @@ components:
       - unlinked
       - sealed_runs
       - redacted_fields
+      - names_withheld
       - store_body
       - capsule_amended
       - storage
@@ -1086,6 +1314,10 @@ components:
           - over_limit
           title: Calls State
           type: string
+        comparison:
+          anyOf:
+          - $ref: '#/components/schemas/ReplayComparison'
+          - type: 'null'
         counts:
           additionalProperties:
             anyOf:
@@ -1120,6 +1352,17 @@ components:
           - type: string
           - type: 'null'
           title: Mode
+        network_observation_coverage:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Network Observation Coverage
+        network_observation_gaps:
+          default: []
+          items:
+            type: string
+          title: Network Observation Gaps
+          type: array
         replay_dir:
           title: Replay Dir
           type: string
@@ -1178,6 +1421,25 @@ components:
       - name
       - holds
       title: RegistryHolds
+      type: object
+    ReplayComparison:
+      description: Whether ``GET /api/diff`` answers for the run and this replay, and if not, why.
+      properties:
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+        state:
+          enum:
+          - available
+          - not_openable
+          - no_capsule
+          title: State
+          type: string
+      required:
+      - state
+      title: ReplayComparison
       type: object
     ReplayabilityResponse:
       description: Body of ``GET /api/runs/{run_id}/replayability``.
@@ -1265,6 +1527,11 @@ components:
       title: ReplayabilityResponse
       type: object
     RollbackRequest:
+      additionalProperties: false
+      description: 'Confirm a rollback. A field the route does not know is refused with 422.
+
+
+        A misspelt ``to_version`` would otherwise be the automatic choice of a version.'
       properties:
         actor:
           default: dashboard
@@ -1278,6 +1545,12 @@ components:
           default: ''
           title: Reason
           type: string
+        to_version:
+          anyOf:
+          - minLength: 1
+            type: string
+          - type: 'null'
+          title: To Version
       title: RollbackRequest
       type: object
     SaveViewRequest:
@@ -1468,6 +1741,22 @@ components:
       - type
       title: ValidationError
       type: object
+    VersionAccess:
+      description: What the credential of this request may not call. A report, not a decision.
+      properties:
+        held_scope:
+          title: Held Scope
+          type: string
+        refused:
+          additionalProperties:
+            type: string
+          title: Refused
+          type: object
+      required:
+      - held_scope
+      - refused
+      title: VersionAccess
+      type: object
     VersionArtifactSchemas:
       description: The schema version each of the server's writers stamps.
       properties:
@@ -1481,6 +1770,9 @@ components:
     VersionContractResponse:
       description: '``GET /api/version`` — what this server is and what it serves.'
       properties:
+        access:
+          $ref: '#/components/schemas/VersionAccess'
+          title: Access
         api_contract:
           title: Api Contract
           type: string
@@ -1560,6 +1852,9 @@ components:
       type: object
     ViewsListResponse:
       properties:
+        truncated:
+          title: Truncated
+          type: boolean
         views:
           items:
             additionalProperties: true
@@ -1578,6 +1873,7 @@ components:
       - views_dir
       - views
       - warnings
+      - truncated
       title: ViewsListResponse
       type: object
     WidgetDataResponse:
@@ -1625,6 +1921,13 @@ components:
         truncated:
           title: Truncated
           type: boolean
+        truncated_reasons:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Truncated Reasons
         widget:
           $ref: '#/components/schemas/WidgetDefinition'
       required:
@@ -5473,6 +5776,51 @@ paths:
       summary: Export Cart
       tags:
       - evidence-cart
+  /api/evidence/cart/preview:
+    post:
+      description: 'What an export of this cart would sign, with which key, and which files it
+
+        would create. Writes nothing. Experimental.'
+      operationId: dashboardPreviewEvidenceCart
+      parameters:
+      - in: query
+        name: token
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Token
+      - in: header
+        name: authorization
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CartSelection'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CartPreviewResponse'
+          description: Successful Response
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      summary: Preview Cart
+      tags:
+      - evidence-cart
   /api/evidence/completeness/{run_id}:
     get:
       description: Compute the completeness assertion for a capsule.
@@ -6285,6 +6633,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/HoldsListResponse'
           description: Successful Response
+        '413':
+          description: The ledgers are too large for one list; no part is returned.
         '422':
           content:
             application/json:
@@ -8192,6 +8542,15 @@ paths:
         a capsule that was not written. Its spans are counted in
 
         ``partialSuccess.rejectedSpans``. The request is a 500 if none was written.
+
+
+        The same request sent again with the same credential writes no second capsule
+
+        (experimental): the answer names the ones it already made, and
+
+        ``received_again`` says how often it came before. A capsule deleted since is
+
+        not written again; its entry is ``{"capsule_id": null, "deleted": true}``.
 
 
         By default, OTLP ingest keeps span structure and keyed digests and

@@ -432,11 +432,13 @@ def assess(
     *,
     replay_policy: Mapping[str, Any] | None = None,
     unrecorded_model_calls: int = 0,
+    uncertain_model_calls: int = 0,
 ) -> ReplayabilitySummary:
     """Classify a capsule's recorded calls as a strict mocked replay would.
 
     *model_records* is the whole ``model-calls.jsonl`` (transport records
-    included: ADR-0305 roles depend on the records around them).
+    included: ADR-0305 roles depend on the records around them). Of the
+    *unrecorded_model_calls*, *uncertain_model_calls* may be recorded after all.
     """
     from novafabric.mcp.exchanges import is_exchange_leg
     from novafabric.replay._echo_recovery import recover_tool_results_from_echo
@@ -461,12 +463,13 @@ def assess(
     reasons = [*([reexec_reason] if reexec_reason else []), *model_reasons, *tool_reasons]
     if unrecorded_model_calls > 0:
         n = unrecorded_model_calls
+        up_to = "up to " if uncertain_model_calls else ""
         reasons.append(Reason(
             MODEL_CALL_NOT_RECORDED, n, False,
-            f"{_plural(n, 'model call')} not recorded (see capture-health.json)",
-            f"capture could not record {_plural(n, 'model call')} (a client no hook "
-            "records, such as urllib.request, or a failed write): the capsule holds "
-            "nothing to serve for them",
+            f"{up_to}{_plural(n, 'model call')} not recorded (see capture-health.json)",
+            f"capture could not record {up_to}{_plural(n, 'model call')} (a host the URL "
+            "registry does not list, a client no hook records, such as urllib.request, "
+            "or a failed write): the capsule holds nothing to serve for them",
         ))
     reasons.sort(key=lambda r: _REASON_ORDER.index(r.code))
     refusals: dict[str, Any] = dict(tool_refusals)
@@ -566,16 +569,18 @@ def _read_jsonl(capsule_dir: Path, name: str, operation: str) -> list[Any]:
     return records
 
 
-def _unrecorded_model_calls(capsule_dir: Path, operation: str) -> int:
-    """The ``model-calls.jsonl`` drops of ``capture-health.json``; 0 when there is
-    no report or it is not well formed."""
+def _unrecorded_model_calls(
+    capsule_dir: Path, operation: str, block: str = "dropped_events"
+) -> int:
+    """The ``model-calls.jsonl`` drops of ``capture-health.json``, or its count in another
+    *block*; 0 when there is no report or it is not well formed."""
     from novafabric._capsule_fs import read_required_capsule_member
 
     text = read_required_capsule_member(
         capsule_dir / "capture-health.json", operation=operation
     )
     try:
-        count = json.loads(text or "{}")["dropped_events"]["model-calls.jsonl"]
+        count = json.loads(text or "{}")[block]["model-calls.jsonl"]
     except (json.JSONDecodeError, KeyError, TypeError):
         return 0
     return count if type(count) is int and count > 0 else 0
@@ -597,6 +602,8 @@ def assess_capsule(
         _read_jsonl(capsule_dir, "tool-calls.jsonl", operation),
         replay_policy=policy if isinstance(policy, dict) else None,
         unrecorded_model_calls=_unrecorded_model_calls(capsule_dir, operation),
+        uncertain_model_calls=_unrecorded_model_calls(
+            capsule_dir, operation, "uncertain_events"),
     )
 
 

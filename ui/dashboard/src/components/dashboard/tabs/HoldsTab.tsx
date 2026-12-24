@@ -6,12 +6,19 @@ import { SuggestInput } from '../../ui/SuggestInput';
 import EmptyState from '../../ui/EmptyState';
 import ConfirmDialog from '../../ui/ConfirmDialog';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
+import SuggestionsNotice from '../../ui/SuggestionsNotice';
+import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
+import { useSuggestions } from '../../../lib/useSuggestions';
 
 function HoldRow({
   hold,
+  canRelease,
   onRelease,
 }: {
   hold: HoldRecord;
+  /** False when the server says this credential may not release a hold. */
+  canRelease: boolean;
   onRelease: (hold_id: string) => void;
 }) {
   const [releasing, setReleasing] = useState(false);
@@ -53,9 +60,10 @@ function HoldRow({
       </div>
       <button
         onClick={() => setConfirming(true)}
-        disabled={releasing}
+        disabled={releasing || !canRelease}
+        aria-describedby={canRelease ? undefined : 'hold-release-gate'}
         className={clsx(
-          'shrink-0 text-[10px] font-mono px-2 py-1 rounded border',
+          'shrink-0 text-[10px] font-mono px-2 py-1 rounded border disabled:opacity-50 disabled:cursor-not-allowed',
           releasing
             ? 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-wait'
             : 'border-[var(--color-status-failure)] text-[var(--color-status-failure)] hover:bg-[var(--color-status-failure)] hover:text-[var(--color-on-status)]',
@@ -88,10 +96,11 @@ function PlaceHoldForm({ onCreated, registryNames }: { onCreated: () => void; re
   const [days, setDays] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const gate = useActionAvailability(FEATURE_CAPABILITY.holdPlace);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!registry.trim() || !reason.trim()) return;
+    if (!registry.trim() || !reason.trim() || !gate.enabled) return;
     setSubmitting(true);
     setError(null);
     try {
@@ -161,10 +170,10 @@ function PlaceHoldForm({ onCreated, registryNames }: { onCreated: () => void; re
         </div>
         <button
           type="submit"
-          disabled={submitting || !registry.trim() || !reason.trim()}
+          disabled={submitting || !registry.trim() || !reason.trim() || !gate.enabled}
           className={clsx(
             'text-xs font-mono px-3 py-1.5 rounded border',
-            submitting || !registry.trim() || !reason.trim()
+            submitting || !registry.trim() || !reason.trim() || !gate.enabled
               ? 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-not-allowed'
               : 'border-[var(--color-status-pending)] text-[var(--color-status-pending)] hover:bg-[var(--color-status-pending)] hover:text-[var(--color-on-status)]',
           )}
@@ -172,6 +181,7 @@ function PlaceHoldForm({ onCreated, registryNames }: { onCreated: () => void; re
           {submitting ? 'placing…' : 'place hold'}
         </button>
       </div>
+      <ActionGateNote availability={gate} />
       {error && (
         <p className="text-xs text-[var(--color-status-failure)] font-mono">{error}</p>
       )}
@@ -188,7 +198,17 @@ export default function HoldsTab({
 }) {
   const [data, setData] = useState<{ total_active: number; registries: HoldRegistry[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [assetRegistryNames, setAssetRegistryNames] = useState<string[]>([]);
+  const releaseGate = useActionAvailability(FEATURE_CAPABILITY.holdRelease);
+  // Unique registry-like prefixes of the registered asset names, as suggestions.
+  const assetRegistries = useSuggestions(async () => {
+    const r = await api.listAssets({ limit: 500 });
+    const names = new Set<string>();
+    r.assets.forEach(a => {
+      const parts = a.name.split('/');
+      if (parts.length > 1) names.add(parts[0]);
+    });
+    return [...names].sort();
+  });
 
   const refresh = useCallback(() => {
     setError(null);
@@ -201,20 +221,6 @@ export default function HoldsTab({
   }, [onCountChange]);
 
   useEffect(() => { refresh(); }, [refresh, refreshTick]);
-
-  useEffect(() => {
-    // Collect unique registry-like prefixes from registered asset names for suggestions.
-    api.listAssets({ limit: 500 })
-      .then(r => {
-        const names = new Set<string>();
-        r.assets.forEach(a => {
-          const parts = a.name.split('/');
-          if (parts.length > 1) names.add(parts[0]);
-        });
-        setAssetRegistryNames([...names].sort());
-      })
-      .catch(() => {});
-  }, []);
 
   const handleRelease = useCallback((_hold_id: string) => { refresh(); }, [refresh]);
 
@@ -254,9 +260,10 @@ export default function HoldsTab({
       <PlaceHoldForm
         onCreated={refresh}
         registryNames={[
-          ...new Set([...data.registries.map(r => r.name), ...assetRegistryNames]),
+          ...new Set([...data.registries.map(r => r.name), ...assetRegistries.values]),
         ].sort()}
       />
+      <SuggestionsNotice what="registry names from the asset list" suggestions={assetRegistries} />
 
       {!hasHolds ? (
         <EmptyState
@@ -265,6 +272,7 @@ export default function HoldsTab({
         />
       ) : (
         <div className="space-y-3">
+          <ActionGateNote id="hold-release-gate" availability={releaseGate} />
           {data.registries.filter(r => r.holds.length > 0).map(reg => (
             <div key={reg.name} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-hidden">
               <div className="px-4 py-2 border-b border-[var(--color-border)] bg-[var(--color-bg-sunken)]">
@@ -277,7 +285,7 @@ export default function HoldsTab({
               </div>
               <ul className="divide-y divide-[var(--color-border)]">
                 {reg.holds.map(hold => (
-                  <HoldRow key={hold.hold_id} hold={hold} onRelease={handleRelease} />
+                  <HoldRow key={hold.hold_id} hold={hold} canRelease={releaseGate.enabled} onRelease={handleRelease} />
                 ))}
               </ul>
             </div>

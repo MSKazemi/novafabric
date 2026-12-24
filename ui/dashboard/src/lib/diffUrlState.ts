@@ -45,6 +45,18 @@ export function withDiffPair(search: string, pair: DiffPair): string {
   return params.toString();
 }
 
+/**
+ * A link that opens the comparison of `pair` and carries nothing else: the two ids, never
+ * a token or a filter. Null when an id cannot travel in a link.
+ */
+export function diffHref(
+  pair: DiffPair,
+  pathname: string = typeof window === 'undefined' ? '/dashboard/' : window.location.pathname,
+): string | null {
+  if (!isValidRunId(pair.a) || !isValidRunId(pair.b)) return null;
+  return `${pathname}?${withDiffPair('tab=diff', pair)}`;
+}
+
 function currentPair(): DiffPair {
   return typeof window === 'undefined' ? { a: '', b: '' } : parseDiffPair(window.location.search);
 }

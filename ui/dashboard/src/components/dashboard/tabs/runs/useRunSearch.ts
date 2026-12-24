@@ -30,7 +30,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef, type Dispatch, type SetStateAction } from 'react';
 import { api, getConnection, openManagedRunStream, LIVE_UPDATES_UNSUPPORTED, type RunStreamHandle } from '../../../../lib/api';
 import type { RunListTruncation, RunSummary } from '../../../../lib/api';
-import { withBearer } from '../../../../lib/bearer';
+import { authedFetch } from '../../../../lib/authedFetch';
 import type { RunCostEntry, StatusFilter } from './types';
 import { LIVE_RUNS_MAX, appendBounded, chunk, isAtCap, prependBounded, pruneRecord } from '../../../../lib/boundedList';
 import { isRefusal, refusalText, type LiveTracker } from '../../../../lib/freshness';
@@ -343,16 +343,14 @@ export function useRunSearch({
   // Degrades silently when ClickHouse is absent (endpoint returns {costs:{}}).
   useEffect(() => {
     if (!runs || runs.length === 0) return;
-    const { token, base } = getConnection();
-    if (!token) return;
+    if (!getConnection().token) return;
     const keep = runs.map(r => r.run_id);
     const listed = new Set(keep);
     for (const id of costAskedRef.current) if (!listed.has(id)) costAskedRef.current.delete(id);
     const wanted = costIdsToFetch(runs, costAskedRef.current);
     let cancelled = false;
     for (const batch of chunk(wanted, COST_SUMMARY_BATCH)) {
-      const url = `${base}/api/runs/cost-summary?run_ids=${encodeURIComponent(batch.join(','))}`;
-      fetch(url, withBearer(token))
+      authedFetch(`/api/runs/cost-summary?run_ids=${encodeURIComponent(batch.join(','))}`)
         .then(res => res.ok ? res.json() : null)
         .then((data: { costs?: Record<string, RunCostEntry> } | null) => {
           if (cancelled || data === null) return; // a superseded effect re-asks these ids

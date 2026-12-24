@@ -165,19 +165,16 @@ def add_cmd(
     content-addressed reference (relative path + sha256 of capsule.yaml).
     """
     require_local_path(session_dir, "--session-dir")
-    capsule_dir = Path(capsule)
-    if not capsule_dir.is_dir():
-        from novafabric._paths import default_capsule_dir
+    from novafabric._paths import default_capsule_dir
+    from novafabric._safe_path import capsule_ref_path
 
-        candidate = default_capsule_dir() / capsule
-        if candidate.is_dir():
-            capsule_dir = candidate
-        else:
-            console.print(
-                f"[red]Capsule not found:[/red] {escape(capsule)} "
-                f"(not a directory, and no {escape(str(candidate))})"
-            )
-            raise typer.Exit(code=1)
+    capsule_dir = capsule_ref_path(capsule, default_capsule_dir())
+    if not capsule_dir.is_dir():
+        looked_up = f", and no {capsule_dir}" if capsule_dir != Path(capsule) else ""
+        console.print(
+            f"[red]Capsule not found:[/red] {escape(capsule)} (not a directory{escape(looked_up)})"
+        )
+        raise typer.Exit(code=1)
     try:
         with session_lock(session_id, root=session_dir):
             manifest = load_session(session_id, root=session_dir)

@@ -74,6 +74,9 @@ _PRODUCER_ATTRS: tuple[tuple[str, str | None], ...] = (
     ("datacontenttype", _DATA_CONTENT_TYPE),
 )
 
+# Attributes that only the envelope's own fields may set.
+_NOT_FROM_STASH = (_RESERVED_ATTRS | _KNOWN_EXTENSIONS) - {name for name, _ in _PRODUCER_ATTRS}
+
 # Stash key in the envelope's ``extra`` block for foreign extensions.
 _FOREIGN_EXT_KEY = "cloudevents_extensions"
 
@@ -122,9 +125,10 @@ def to_cloudevents(envelope: EventEnvelope) -> dict[str, Any]:
     # Re-emit foreign extensions captured on a prior from_cloudevents().
     foreign = wire.get(_FOREIGN_EXT_KEY)
     if isinstance(foreign, dict):
-        producer_attrs = {name for name, _ in _PRODUCER_ATTRS}
         for name, value in foreign.items():
-            if name not in ce or name in producer_attrs:
+            # Never an attribute the envelope has a field for: with a null
+            # ``tenant_id`` the stash could otherwise name the tenant.
+            if value is not None and name not in _NOT_FROM_STASH:
                 ce[name] = value
 
     payload = wire.get("payload")
@@ -222,7 +226,8 @@ def from_cloudevents(event: dict[str, Any]) -> EventEnvelope:
     foreign = {
         name: value
         for name, value in event.items()
-        if name not in _RESERVED_ATTRS and name not in _KNOWN_EXTENSIONS
+        # A null attribute is an unset one (CloudEvents JSON format, section 2.2).
+        if value is not None and name not in _RESERVED_ATTRS and name not in _KNOWN_EXTENSIONS
     }
     for name, emitted in _PRODUCER_ATTRS:
         value = event.get(name)

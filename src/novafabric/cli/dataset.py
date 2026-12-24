@@ -136,7 +136,7 @@ def provenance_card_cmd(
             registry_digest=registry_digest,
         )
     except DatasetCardError as exc:
-        console.print(f"[red]✗[/red] {exc}", markup=True, highlight=False)
+        console.print(f"[red]✗[/red] {escape(exc)}", markup=True, highlight=False)
         raise typer.Exit(code=2) from exc
 
     if sign:

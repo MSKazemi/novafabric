@@ -16,6 +16,7 @@ from typing import Any
 import typer
 
 from novafabric._oneline import printable
+from novafabric.cli._path_arg import require_local_path
 from novafabric.events.emitter import ENV_LOG, build_emitter_from_env
 from novafabric.events.model import EventType, LifecycleEvent, Subject, SubjectKind
 
@@ -117,6 +118,7 @@ def events_tail_cmd(
       nova events tail --log ./events.jsonl --type capsule.created --json
     """
     path = _resolve_log_path(log)
+    require_local_path(path, "--log" if log is not None else ENV_LOG)
     if not path.exists():
         typer.echo(f"Error: events log not found: {path}", err=True)
         raise typer.Exit(1)

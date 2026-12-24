@@ -108,7 +108,7 @@ def test_urllib_call_that_is_not_a_model_call_is_not_counted(
         if case == "get":
             urllib.request.urlopen(url, timeout=10).close()
         else:
-            _post(url)
+            _post(url.replace("/v1/chat/completions", "/jobs"))
     finally:
         hook.uninstall()
     assert recorder.drop_counts == {}

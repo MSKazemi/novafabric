@@ -35,7 +35,7 @@ export interface LocalRunsView {
 
 type ServerState =
   | { kind: 'loading' }
-  | { kind: 'ok'; views: ServerSavedView[] }
+  | { kind: 'ok'; views: ServerSavedView[]; more: string | null }
   | { kind: 'unavailable'; reason: string };
 
 const pill = 'inline-flex items-center rounded border border-[var(--color-border)] overflow-hidden text-[10px]';
@@ -67,7 +67,11 @@ export default function RunsSavedViewsBar({
       return;
     }
     api.listSavedViews()
-      .then(r => { if (gateOpen.current) setServer({ kind: 'ok', views: r.views }); })
+      .then(r => { if (gateOpen.current) setServer({
+        kind: 'ok',
+        views: r.views,
+        more: r.truncated ? (r.warnings.at(-1) ?? 'not every saved view is listed') : null,
+      }); })
       .catch(e => { if (gateOpen.current) setServer({ kind: 'unavailable', reason: (e as Error).message }); });
   }, []);
 
@@ -87,7 +91,8 @@ export default function RunsSavedViewsBar({
 
   const save = async () => {
     const trimmed = name.trim();
-    if (!trimmed) return;
+    // Until the list has answered, where the view would go is not known.
+    if (!trimmed || server.kind === 'loading') return;
     setMessage(null);
     if (server.kind !== 'ok') {
       local.save(trimmed, current);
@@ -112,6 +117,8 @@ export default function RunsSavedViewsBar({
       setBusy(false);
     }
   };
+
+  const canSave = !!name.trim() && !busy && server.kind !== 'loading';
 
   const applyServer = (v: ServerSavedView) => {
     if (!v.dashboard) return;
@@ -179,7 +186,9 @@ export default function RunsSavedViewsBar({
           </span>
         ))}
         {(server.kind !== 'ok' || server.views.length === 0) && local.views.length === 0 && (
-          <span className="text-[10px] text-[var(--color-text-faint)] italic">none saved</span>
+          <span className="text-[10px] text-[var(--color-text-faint)] italic">
+            {server.kind === 'loading' ? 'loading…' : server.kind === 'ok' ? 'none saved' : 'none saved in this browser'}
+          </span>
         )}
         <input
           value={name}
@@ -192,16 +201,19 @@ export default function RunsSavedViewsBar({
         <button
           type="button"
           onClick={() => void save()}
-          disabled={!name.trim() || busy}
+          disabled={!canSave}
           title={server.kind === 'ok' ? 'Save as a NovaFabric saved view (nova view)' : 'Save in this browser'}
           className={clsx(
             'text-[10px] font-mono px-2 py-0.5 rounded border transition-colors',
-            name.trim() && !busy
+            canSave
               ? 'border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-accent-fg)]'
               : 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-not-allowed',
           )}
         >Save</button>
       </div>
+      {server.kind === 'ok' && server.more && (
+        <p role="note" className="text-[10px] text-[var(--color-status-pending)]">Truncated: {server.more}.</p>
+      )}
       {server.kind === 'unavailable' && (
         <p className="text-[10px] text-[var(--color-text-faint)]" data-testid="views-local-fallback">
           Saving in this browser only — server saved views unavailable ({server.reason}).

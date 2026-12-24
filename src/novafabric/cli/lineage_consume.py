@@ -10,6 +10,7 @@ and the KuzuDB bulk-COPY write path) was fully implemented and tested.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Annotated, Optional
 
 import typer
@@ -39,10 +40,16 @@ def consume_cmd(
         str, typer.Option("--subject", help="NATS subject pattern to subscribe to")
     ] = "novafabric.lineage.>",
     batch_size: Annotated[
-        int, typer.Option("--batch-size", min=1, help="Max messages pulled per NATS fetch")
+        int,
+        typer.Option(
+            "--batch-size", min=1, max=100_000, help="Max messages pulled per NATS fetch"
+        ),
     ] = 500,
     fetch_timeout: Annotated[
-        float, typer.Option("--fetch-timeout", min=0.001, help="Seconds to wait per NATS fetch")
+        float,
+        typer.Option(
+            "--fetch-timeout", min=0.001, max=86_400, help="Seconds to wait per NATS fetch"
+        ),
     ] = 1.0,
     flush_batch_size: Annotated[
         int,
@@ -104,7 +111,11 @@ def consume_cmd(
     except ImportError:  # run_from_nats reports the missing extra
         pass
 
-    consumer = LineageConsumer(nats_url=nats_url, kuzu_path=kuzu_path)
+    try:
+        consumer = LineageConsumer(nats_url=nats_url, kuzu_path=kuzu_path)
+    except ValueError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from None
     if consumer.refusal is not None:
         console.print(f"[red]{safe(consumer.refusal)}[/red]")
         raise typer.Exit(1)
@@ -113,6 +124,9 @@ def consume_cmd(
         f"kuzu={safe(consumer.kuzu_path)} subject={safe(repr(subject))}[/dim]"
     )
     try:
+        # KuzuDB creates its file, not the directories above it; the default path
+        # (.nova/kg/lineage.kuzu) names two that a new working directory lacks.
+        Path(consumer.kuzu_path or ".").parent.mkdir(parents=True, exist_ok=True)
         asyncio.run(
             consumer.run_from_nats(
                 subject=subject,

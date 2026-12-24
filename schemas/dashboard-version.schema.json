@@ -14,13 +14,28 @@
     "api_contract": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+$" },
     "capabilities": { "$ref": "#/$defs/names" },
     "flag_dependent": { "$ref": "#/$defs/names" },
-    "identity": { "$ref": "#/$defs/identity" }
+    "identity": { "$ref": "#/$defs/identity" },
+    "access": { "$ref": "#/$defs/access" }
   },
   "$defs": {
     "names": {
       "type": "array",
       "uniqueItems": true,
       "items": { "type": "string", "minLength": 1 }
+    },
+    "access": {
+      "description": "Optional, added in contract 1.9. What the credential of this request may not call. Absent means the server does not report it, never that everything is allowed. It grants nothing: the server authorizes every request.",
+      "type": "object",
+      "required": ["held_scope", "refused"],
+      "properties": {
+        "held_scope": { "type": "string", "minLength": 1 },
+        "refused": {
+          "description": "Each mounted write (METHOD /path/{template}) the held scope does not cover, mapped to the scope it needs. A route left out may still refuse.",
+          "type": "object",
+          "propertyNames": { "pattern": "^[A-Z]+ /" },
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        }
+      }
     },
     "protocolIds": {
       "type": "array",

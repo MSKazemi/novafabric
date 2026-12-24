@@ -97,6 +97,8 @@ npm run check:licenses  # Tier-A gate
 npm run test:unit       # vitest
 npm run test:live       # Playwright against a real `nova serve` (skips if no browser;
                         # PW_CHANNEL=chrome uses installed Chrome; NOVA_E2E_PYTHON picks the interpreter)
+npm run test:perf       # after `npm run build:dashboard`: measures INP, frame rate, bytes and
+                        # memory on a real `nova serve` and prints them; no pass mark, not in CI
 npm run test:e2e        # Playwright e2e
 npm run test:browser-gates  # after `npm run build`: DOM/heap budgets (browser-budget.json),
                             # proof status, keyboard-only journeys, axe, Runs list and shell in

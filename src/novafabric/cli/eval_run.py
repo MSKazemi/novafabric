@@ -19,7 +19,7 @@ from novafabric.evals._metric_checks import (
     unverifiable_metrics,
 )
 from novafabric.evals._seal import broken_seal_finding, not_passed
-from novafabric.registry.service import AssetNotFoundError
+from novafabric.registry.service import AssetNotFoundError, latest_selector_note
 
 console = Console()
 err_console = Console(stderr=True)
@@ -88,6 +88,11 @@ def eval_agent_cmd(
     except AssetNotFoundError as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1)
+
+    evaluated = next((s.get("asset_version") for s in result.get("suites", [])), None)
+    note = latest_selector_note(name, agent_version, evaluated) if evaluated else None
+    if note:
+        typer.echo(note, err=True)
 
     status = "[green]PASS[/green]" if result["passed"] else "[red]FAIL[/red]"
     console.print(f"Eval result for {escape(f'{name}@{agent_version}')}: {status}")

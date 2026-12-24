@@ -46,6 +46,9 @@ comparing the replay with what the capsule recorded:
 * ``observation`` -- the launched program is a Python interpreter the replay can
   hook, and that process reported its observers installed
   (``_launched_program.py``). Required;
+* ``network_coverage`` -- only when the network observation coverage is not
+  ``complete``, and then ``null``: a live call could have been made without being
+  counted, so the verdict cannot be ``faithful``. Required;
 * ``outcome_evidence`` -- something beyond the exit code was compared: recorded
   stdout, the content of a recorded file the replay wrote again, or a served
   call. Required. The content of an empty file is not such evidence.
@@ -67,7 +70,7 @@ import json
 import os
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -101,7 +104,10 @@ from novafabric.capture.file_effects import (
 from novafabric.capture.hooks._stream_fragments import MAX_FRAGMENTS
 from novafabric.mcp.exchanges import is_exchange_leg
 from novafabric.pii.envelope import TOKEN_RE
+from novafabric.replay._child_observer import UNOBSERVED_PATHS
 from novafabric.replay._contract import (
+    COVERAGE_COMPLETE,
+    COVERAGE_NONE,
     MODEL_SURFACES,
     TOOL_SURFACE_MCP,
     ReplayContractReport,
@@ -157,8 +163,9 @@ REQUIRED_CHECKS: tuple[str, ...] = (
 )
 
 #: Checks reported only when they apply, and then required like the ones above:
-#: ``stream_bytes``, when a streamed call was served from the capsule.
-REQUIRED_WHEN_PRESENT: tuple[str, ...] = ("stream_bytes",)
+#: ``stream_bytes``, when a streamed call was served from the capsule;
+#: ``network_coverage``, when the replay cannot say that it saw every connection attempt.
+REQUIRED_WHEN_PRESENT: tuple[str, ...] = ("stream_bytes", "network_coverage")
 
 #: ``finding`` of the ``file_effects`` check: every recorded file effect was compared
 #: and matched; the complete record lists none; one differs; or the observation of
@@ -1298,6 +1305,44 @@ def _observation_check(report: ReplayContractReport) -> FidelityCheck:
     )
 
 
+def coverage_gap_words(gaps: Iterable[Any]) -> str:
+    """Name the ``network_observation_gaps``: what a process loaded, or a path it used."""
+    names = [str(g) for g in gaps]
+    native = [n for n in names if n not in UNOBSERVED_PATHS]
+    parts = []
+    if native:
+        parts.append(f"native transport {', '.join(native)} loaded")
+    parts += [f"a {n} connection made" for n in names if n in UNOBSERVED_PATHS]
+    return " and ".join(parts)
+
+
+def _coverage_check(report: ReplayContractReport) -> FidelityCheck | None:
+    """``None`` when every process of the tree reported in and no gap is known.
+
+    Otherwise "no live call was counted" does not show that none was made, so the check is
+    ``null``, never unequal: nothing was seen to differ either.
+    """
+    coverage = report.network_observation_coverage
+    if coverage == COVERAGE_COMPLETE:
+        return None
+    if coverage == COVERAGE_NONE:
+        why = "no network observer reported in"
+    elif report.network_observation_gaps:
+        why = (
+            f"{coverage_gap_words(sorted(report.network_observation_gaps))} in an observed "
+            "process, whose connections are not seen"
+        )
+    elif report.child_processes_unobserved:
+        why = f"{report.child_processes_unobserved} child process(es) did not report in"
+    else:
+        why = report.launch_unobserved_reason or "child processes were not counted"
+    return FidelityCheck(
+        "network_coverage", None, COVERAGE_COMPLETE, coverage,
+        f"network_observation_coverage is {coverage}: {why}, so the live-call count is a "
+        "lower bound and a live call cannot be ruled out",
+    )
+
+
 def served_recorded_call(events: list[dict[str, Any]]) -> bool:
     """Was at least one recorded model or tool call served from the capsule?"""
     return any(ev.get("event") in SERVED_EVENTS for ev in events)
@@ -1483,11 +1528,11 @@ def compute_fidelity(
     ``failed``: the replayed command did not run to completion (timeout, launch
     error, dispatcher not installed). ``diverged``: any computed check is
     unequal. ``not_compared``: a required check (exit code, normalised stdout,
-    file effects, observation, outcome evidence) could not be computed, whatever
-    the reason: unknown is never "not applicable". ``faithful``: none of these --
-    which needs positive evidence that every required comparison succeeded, that
-    the launched process was observed and that something beyond the exit code was
-    compared, never merely that no live call was counted.
+    file effects, observation, outcome evidence) could not be computed, or the network
+    observation coverage is not ``complete``, whatever the reason: unknown is never
+    "not applicable". ``faithful``: none of these -- which needs positive evidence that
+    every required comparison succeeded, that the launched process was observed and that
+    something beyond the exit code was compared, never merely that no live call was counted.
 
     *cwd* / *home*: the directories the replayed process ran in, against which
     recorded file paths resolve (default: this process's). *reach*: the only
@@ -1566,6 +1611,9 @@ def compute_fidelity(
     if undeclared is not None:
         checks.append(undeclared)
     checks.append(_observation_check(report))
+    coverage = _coverage_check(report)
+    if coverage is not None:
+        checks.append(coverage)
     checks.append(_evidence_check(checks, events))
 
     not_run_kinds = {str(d.get("kind")) for d in report.divergences} & _NOT_RUN_DIVERGENCES
@@ -1588,4 +1636,6 @@ def compute_fidelity(
             fidelity.reason = stream_bytes.note
         elif requests.enforced and requests.equal is None:
             fidelity.reason = requests.note
+        elif coverage is not None:
+            fidelity.reason = coverage.note
     return fidelity

@@ -188,7 +188,7 @@ byte-identical**: each generation gets new run ids, timestamps and durations, so
 ## API read-back and ingest sweep (experimental)
 
 Both stages are off by default; a run without the flags is unchanged. Status: **experimental**
-(implemented, unstable, and its tests have not yet run in CI at the time of writing).
+(implemented, unstable).
 
 - `--api-readback` hard-links the generated capsules into `<out>/api-readback/capsules` (one
   flat directory, because `nova serve` lists the capsules directly under one directory; it

@@ -92,7 +92,7 @@ export default function SubjectProofPanel() {
         <div className="space-y-2">
           <div className="flex items-center justify-between">
             <span className="text-[10px] text-[var(--color-text-faint)]">
-              {records !== null ? `${records.length} redaction record${records.length !== 1 ? 's' : ''}` : 'Proof ready'}
+              {records !== null ? `${records.length} redaction record${records.length !== 1 ? 's' : ''}${result.truncated ? ' — partial list, more exist' : ''}` : 'Proof ready'}
             </span>
             <button
               onClick={downloadJson}

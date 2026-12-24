@@ -88,6 +88,7 @@ def join(
     dag_run_id: str,
     task_id: str,
     map_index: int,
+    deployment: str | None = None,
     expected_tries: Iterable[int] = (),
 ) -> Report:
     """One row for every try with a receipt, and for every one of *expected_tries*.
@@ -95,15 +96,17 @@ def join(
     *mlflow_receipts* are the parsed JSON objects of MLflow link or publish
     receipts. Supply all you have: a contradiction in one that is left out cannot
     be seen. A receipt of either kind that cannot be read might be the
-    contradicting one, so it leaves no row ``JOINED``.
+    contradicting one, so it leaves no row ``JOINED``. *deployment* works as in
+    :func:`receipts.load`; a try with a receipt of an unknown one is ``UNKNOWN``.
 
     Raises:
         OSError: *receipt_root*, or a directory in it, cannot be listed.
     """
     loaded = receipts.load(
         receipt_root, dag_id=dag_id, dag_run_id=dag_run_id,
-        task_id=task_id, map_index=map_index,
+        task_id=task_id, map_index=map_index, deployment=deployment,
     )
+    unclear = {r.try_number for r in loaded.unknown_deployment}
     parsed = [_claim(value) for value in mlflow_receipts]
     claims = [claim for claim in parsed if claim is not None]
     rejected = len(parsed) - len(claims)
@@ -111,9 +114,11 @@ def join(
     by_try = {r.try_number: r for r in loaded.receipts}
 
     rows = []
-    for number in sorted({*by_try, *expected_tries}):
+    for number in sorted({*by_try, *unclear, *expected_tries}):
         receipt = by_try.get(number)
-        if receipt is None:
+        if number in unclear:
+            row = Row(number, UNKNOWN, "deployment_unknown")
+        elif receipt is None:
             row = Row(number, UNKNOWN, "no_airflow_receipt")
         elif number in loaded.conflicting_tries:
             row = Row(number, CONFLICT, "several_capsules")

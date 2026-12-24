@@ -162,7 +162,7 @@ def verify_envelope_cmd(
     try:
         statement = dsse_verify(env, _verify)
     except (ValueError, KeyError, IndexError) as exc:
-        console.print(f"[red]✗ envelope verification FAILED[/red]: {exc}")
+        console.print(f"[red]✗ envelope verification FAILED[/red]: {safe(exc)}")
         raise typer.Exit(code=1) from exc
     if binds_empty_input(statement):
         console.print(

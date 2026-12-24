@@ -22,7 +22,10 @@ from _sealed_capsule import seal_home, sealed_capsule  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.server.app import create_app  # noqa: E402
-from novafabric.server.capsule_store import CapsuleStoreUnavailableError  # noqa: E402
+from novafabric.server.capsule_store import (  # noqa: E402
+    CapsuleStoreIntegrityError,
+    CapsuleStoreUnavailableError,
+)
 from novafabric.server.config import ServerConfig  # noqa: E402
 from novafabric.server.pagination import encode_cursor  # noqa: E402
 from novafabric.server.s3_capsule_store import S3CapsuleStore  # noqa: E402
@@ -191,3 +194,23 @@ def test_an_unchanged_capsule_is_not_read_again_to_be_listed(
 
     assert _listed(client) == first
     assert {op for op, _key in bucket.calls} == {"list"}
+
+
+def test_a_commit_that_omits_the_folder_of_a_file_is_damage_not_an_outage(
+    tmp_path: Path, bucket: FakeS3, store: S3CapsuleStore, client: TestClient
+) -> None:
+    run_id = _publish(tmp_path, store)
+    assert client.get(f"/v0/capsules/{run_id}").status_code == 200
+    key = f"nova/commits/{run_id}.json"
+    commit = json.loads(bucket.objects[key])
+    assert "logs" in commit["directories"]
+    commit["directories"].remove("logs")
+    bucket.objects[key] = json.dumps(commit).encode()
+
+    with pytest.raises(CapsuleStoreIntegrityError, match="does not list the folder of 'logs/"):
+        store.materialize(run_id)
+    answer = client.get(f"/v0/capsules/{run_id}")
+
+    assert answer.status_code == 500, answer.text
+    assert answer.json()["error"]["code"] == "capsule_integrity_failed"
+    assert _listed(client) == [(run_id, "unreadable")]

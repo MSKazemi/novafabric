@@ -71,6 +71,8 @@ VALID_ROLES = frozenset({"reader", "writer", "admin", "auditor"})
 ROTATE_OVERLAP_ENV = "NOVA_API_KEY_ROTATE_OVERLAP_S"
 LASTUSED_INTERVAL_ENV = "NOVA_API_KEY_LASTUSED_INTERVAL_S"
 _DEFAULT_ROTATE_OVERLAP_S = 86_400  # 24h — a full day for agents to swap
+#: 100 years. The end of the window must be a date, and those stop at the year 9999.
+MAX_ROTATE_OVERLAP_S = 100 * 365 * 86_400
 _DEFAULT_LASTUSED_INTERVAL_S = 86_400  # daily
 
 # Fresh DBs get the full slice-2 column set; deployed pre-slice-2 DBs are
@@ -112,6 +114,10 @@ class UnknownKeyError(KeyError):
     """Raised when a ``key_id`` is not present in the store."""
 
 
+class RotateOverlapError(ValueError):
+    """The overlap window is not a whole number of seconds up to ``MAX_ROTATE_OVERLAP_S``."""
+
+
 class RevokedKeyError(ValueError):
     """Raised when a lifecycle op (e.g. rotate) targets an already-revoked key."""
 
@@ -136,26 +142,48 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def _get_conn(db_path: Path | None) -> sqlite3.Connection:
-    from novafabric.registry.store import get_connection, get_db_path
+def _get_conn(db_path: Path | None, *, read: bool = False) -> sqlite3.Connection:
+    from novafabric.registry.store import get_connection, get_db_path, get_read_connection
 
     resolved = db_path or get_db_path()
-    conn = get_connection(resolved)
+    conn = get_read_connection(resolved) if read else get_connection(resolved)
     conn.row_factory = sqlite3.Row
     _ensure_schema(conn)
     return conn
 
 
+def rotate_overlap_from_env() -> int:
+    """How long a rotated key stays valid, from :data:`ROTATE_OVERLAP_ENV`.
+
+    A bad value is refused, not replaced by the 24 h default: an operator who meant
+    ``5m`` would otherwise leave the old key valid for a day.
+
+    Raises:
+        RotateOverlapError: the value is not a whole number from 0 to
+            :data:`MAX_ROTATE_OVERLAP_S`.
+    """
+    raw = os.environ.get(ROTATE_OVERLAP_ENV, "").strip()
+    if not raw:
+        return _DEFAULT_ROTATE_OVERLAP_S
+    # The length first: ``int`` itself refuses a few thousand digits.
+    usable = raw.isascii() and raw.isdigit() and len(raw) <= 20
+    if not usable or int(raw) > MAX_ROTATE_OVERLAP_S:
+        shown = raw if len(raw) <= 40 else f"{raw[:40]}..."
+        raise RotateOverlapError(
+            f"{ROTATE_OVERLAP_ENV} must be a whole number of seconds from 0 to "
+            f"{MAX_ROTATE_OVERLAP_S} (100 years), got {shown!r}"
+        )
+    return int(raw)
+
+
 def _rotate_overlap_seconds(override: int | None) -> int:
-    if override is not None:
-        return max(0, override)
-    raw = os.environ.get(ROTATE_OVERLAP_ENV)
-    if raw is None:
-        return _DEFAULT_ROTATE_OVERLAP_S
-    try:
-        return max(0, int(raw))
-    except ValueError:
-        return _DEFAULT_ROTATE_OVERLAP_S
+    if override is None:
+        return rotate_overlap_from_env()
+    if override > MAX_ROTATE_OVERLAP_S:
+        raise RotateOverlapError(
+            f"the overlap must be at most {MAX_ROTATE_OVERLAP_S} seconds (100 years)"
+        )
+    return max(0, override)
 
 
 def _lastused_interval_seconds(override: int | None) -> int:
@@ -493,7 +521,7 @@ def list_keys(
     (ADR-0199); ``None`` keeps the historical return-everything behavior.
     ``workspace`` keeps the keys of that workspace only, before the limit.
     """
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         rows = conn.execute(
             f"SELECT {_LIST_COLUMNS} FROM api_keys WHERE ? IS NULL OR workspace = ?"
@@ -512,7 +540,7 @@ def list_keys(
 
 def count_keys(*, db_path: Path | None = None) -> int:
     """Return the total number of API keys in the store (any status)."""
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         row = conn.execute("SELECT COUNT(*) FROM api_keys").fetchone()
         return int(row[0])
@@ -575,7 +603,9 @@ def rotate_key(
     background job). Raises :class:`UnknownKeyError` if the predecessor is
     absent and :class:`RevokedKeyError` if it is already revoked or already
     rotated: a key rotates once, so a retried rotation can neither extend the
-    predecessor's window nor orphan a still-valid successor.
+    predecessor's window nor orphan a still-valid successor. Raises
+    :class:`RotateOverlapError`, before anything is written, when the window is
+    over :data:`MAX_ROTATE_OVERLAP_S` or the one in the environment is not usable.
     """
     overlap = _rotate_overlap_seconds(overlap_seconds)
     now = datetime.now(timezone.utc)

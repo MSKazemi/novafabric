@@ -586,3 +586,101 @@ def test_first_divergence_stream_is_bounded(client: TestClient, tmp_path: Path) 
     )
     r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
     assert len(r.json()["alerts"][0]["first_divergence"]["stream"]) <= 64
+
+
+# --------------------------------------------------------------------------- #
+# Issue #276: which run of this store the failed directory is
+# --------------------------------------------------------------------------- #
+
+
+def _capsule(store: Path, name: str, run_id: str) -> Path:
+    path = store / name
+    path.mkdir(parents=True)
+    (path / "capsule.yaml").write_text(f"run_id: {run_id}\nstatus: success\n", encoding="utf-8")
+    return path
+
+
+def _seal_alert(tmp_path: Path, **details: object) -> None:
+    AuditLog(tmp_path / "audit.jsonl").append(
+        event_type=AuditEventType.ALERT_DELIVERY,
+        actor="alert-router",
+        resource_id="EVT-F",
+        details={
+            "event_id": "EVT-F",
+            "event_type": "ops.seal.verify_failed",
+            "outcome": "delivered",
+            "subject": "capsule:abc",
+            **details,
+        },
+    )
+
+
+def _failed_run(client: TestClient) -> Any:
+    r = client.get("/api/alerts/recent", headers=AUTH_HEADERS)
+    assert r.status_code == 200
+    return r.json()["alerts"][0]["failed_run"]
+
+
+def test_failed_directory_in_the_store_names_the_run_view_that_opens_it(
+    client: TestClient, tmp_path: Path
+) -> None:
+    # The changed manifest names another run that exists too: the link must open
+    # the directory that failed, never the run its manifest claims.
+    store = (tmp_path / "capsules").resolve()
+    _capsule(store, "run-innocent", "run-innocent")
+    failed = _capsule(store, "run-failed", "run-innocent")
+    _seal_alert(tmp_path, capsule_dir=str(failed), claimed_run_id="run-innocent")
+
+    assert _failed_run(client) == {"state": "held", "run_id": "run-failed"}
+    detail = client.get("/api/runs/run-failed", headers=AUTH_HEADERS)
+    assert detail.status_code == 200
+    assert Path(detail.json()["capsule_path"]).name == "run-failed"
+
+
+@pytest.mark.parametrize(
+    ("where", "state"),
+    [
+        ("elsewhere/run-1", "outside_store"),  # the store holds another "run-1"
+        ("capsules/run-1/nested", "outside_store"),
+        ("capsules/gone", "missing"),
+        ("capsules/no-manifest", "missing"),
+        ("capsules/linked", "not_linkable"),
+        ("capsules/two words", "not_linkable"),
+        ("capsules/..", "not_linkable"),
+    ],
+)
+def test_failed_directory_that_cannot_be_opened_says_why(
+    client: TestClient, tmp_path: Path, where: str, state: str
+) -> None:
+    root = tmp_path.resolve()
+    elsewhere = _capsule(root / "elsewhere", "run-1", "run-1")
+    _capsule(root / "capsules", "run-1", "run-1")
+    _capsule(root / "capsules", "two words", "run-2")
+    (root / "capsules" / "no-manifest").mkdir()
+    (root / "capsules" / "linked").symlink_to(elsewhere)
+    _seal_alert(tmp_path, capsule_dir=f"{root}/{where}", claimed_run_id="run-1")
+    assert _failed_run(client) == {"state": state, "run_id": None}
+
+
+def test_unreadable_store_is_unknown_not_missing(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failed = _capsule((tmp_path / "capsules").resolve(), "run-1", "run-1")
+    _seal_alert(tmp_path, capsule_dir=str(failed))
+    real = Path.lstat
+
+    def refuse(self: Path) -> Any:
+        if self == failed:
+            raise PermissionError(13, "Permission denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "lstat", refuse)
+    assert _failed_run(client) == {"state": "unreadable", "run_id": None}
+
+
+def test_alert_without_a_failed_directory_names_no_failed_run(
+    client: TestClient, tmp_path: Path
+) -> None:
+    _capsule(tmp_path / "capsules", "run-1", "run-1")
+    _seal_alert(tmp_path, claimed_run_id="run-1")
+    assert _failed_run(client) is None

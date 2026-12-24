@@ -46,6 +46,7 @@ from novafabric.capsule._manifest_write import (
     ManifestWriteError,
     write_capsule_manifest,
 )
+from novafabric.cli._capsule_ref import capsule_path_field
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import check_chosen_output
 from novafabric.cli.hitl import CapsuleLoadError, Manifest, read_manifest
@@ -204,7 +205,8 @@ def consent_record(
         _write_manifest(manifest, outcome.capsule, force_unseal=force_unseal)
     body = receipt.model_dump(exclude_none=True)
     if as_json:
-        _emit_json({"receipt": body, "written": not dry_run})
+        where = capsule_path_field(manifest.capsule_dir)
+        _emit_json({"receipt": body, "written": not dry_run, **where})
     else:
         verb = "Would record" if dry_run else "Recorded"
         console.print(
@@ -271,6 +273,7 @@ def consent_withdraw(
                 "receipt": receipt.model_dump(exclude_none=True),
                 "index": outcome.index,
                 "written": not dry_run,
+                **capsule_path_field(manifest.capsule_dir),
             }
         )
     else:
@@ -311,7 +314,8 @@ def consent_show(
     rows = [{"index": i, **r.model_dump(exclude_none=True)} for i, r in loaded.records]
     defects = [{"index": d.index, "error": d.error} for d in loaded.defects]
     if as_json:
-        _emit_json({"consents": rows, "defects": defects})
+        where = capsule_path_field(manifest.capsule_dir)
+        _emit_json({"consents": rows, "defects": defects, **where})
     else:
         console.print(f"Consent receipts: {len(rows)}", highlight=False)
         for i, r in loaded.records:
@@ -356,6 +360,7 @@ def consent_verify(
                 "defects": [{"index": d.index, "error": d.error} for d in result.defects],
                 "manifest_digest": manifest.digest,
                 "binding": BINDING_NOTE,
+                **capsule_path_field(manifest.capsule_dir),
             }
         )
     else:

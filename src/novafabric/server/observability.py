@@ -64,6 +64,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
+from novafabric._token_env import read_token_env
 from novafabric.buildinfo import detect_build, detect_build_sha
 
 if TYPE_CHECKING:
@@ -936,6 +937,8 @@ def install_server_observability(app: FastAPI, config: ServerConfig) -> None:
     the serve app can reuse this module's helpers on a lean ``[serve]`` install.
     """
     from novafabric.server.rbac import Role, require_role  # noqa: PLC0415
+    from novafabric.server.resource_schemas import VersionResponse
+    from novafabric.server.schemas import answers
 
     metrics = maybe_http_metrics("server")
     if metrics is not None:
@@ -960,7 +963,7 @@ def install_server_observability(app: FastAPI, config: ServerConfig) -> None:
                 or DEFAULT_SELF_TRACE_ENDPOINT
             ),
             app_name="server",
-            token=os.environ.get(SELF_TRACE_TOKEN_ENV),
+            token=read_token_env(SELF_TRACE_TOKEN_ENV, header=True) or None,
         )
         app.state.self_trace_emitter = emitter
         install_self_tracing_middleware(app, emitter)
@@ -995,7 +998,11 @@ def install_server_observability(app: FastAPI, config: ServerConfig) -> None:
     async def readyz() -> JSONResponse:
         return readiness_response(checks, metrics=metrics)
 
-    @app.get("/v0/version", dependencies=[Depends(require_role(Role.reader))])
+    @app.get(
+        "/v0/version",
+        dependencies=[Depends(require_role(Role.reader))],
+        responses=answers(200, VersionResponse),
+    )
     async def version() -> dict[str, Any]:
         return build_version_payload(
             schema_revision=(

@@ -190,6 +190,30 @@ class MigrationSummary:
         return 0
 
 
+# ── Failures ─────────────────────────────────────────────────────────────────
+
+
+class SourceUnreadableError(RuntimeError):
+    """The source database could not be read to the end. Nothing was migrated."""
+
+
+class TargetWriteError(RuntimeError):
+    """Postgres failed after the connection was made."""
+
+
+def source_read_problem(exc: sqlite3.Error) -> str:
+    """The text of *exc* without the row data SQLite quotes in it."""
+    # "Could not decode to UTF-8 column 'x' with text '<the value>'"
+    return str(exc).split(" with text ", 1)[0]
+
+
+def postgres_problem(exc: Exception) -> str:
+    """The first line of a psycopg error. Its DETAIL can quote the whole row."""
+    primary = getattr(getattr(exc, "diag", None), "message_primary", None)
+    text = primary or (str(exc).splitlines() or [""])[0]
+    return f"{type(exc).__name__}: {text}"
+
+
 # ── SQLite read helpers ───────────────────────────────────────────────────────
 
 
@@ -389,12 +413,21 @@ def run_migration(
     ------
     SealedCapsuleError
         A capsule's seal covers *log_path*.  Nothing is migrated.
+    SourceUnreadableError
+        The source is damaged, or a registry table lacks a column.  Nothing is migrated.
+    TargetWriteError
+        Postgres refused a row or failed during the write.
     """
     if log_path is not None:
         from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
         check_export_target(log_path)
-    sqlite_conn = _open_sqlite(source)
+    try:
+        sqlite_conn = _open_sqlite(source)
+    except sqlite3.Error as exc:
+        raise SourceUnreadableError(
+            f"the source database cannot be opened: {source_read_problem(exc)}"
+        ) from None
     try:
         return _execute_migration(
             sqlite_conn=sqlite_conn,
@@ -415,14 +448,22 @@ def _execute_migration(
 ) -> MigrationSummary:
     summary = MigrationSummary(dry_run=dry_run)
 
-    summary.not_migrated = _tables_left_behind(sqlite_conn)
-
     # Phase 1: read from SQLite
     table_data: dict[str, tuple[int, list[tuple[Any, ...]]]] = {}
-    for table in _TABLE_ORDER:
-        count, rows = _read_table(sqlite_conn, table)
-        table_data[table] = (count, rows)
-        summary.sqlite_counts[table] = count
+    reading = "the list of tables"
+    try:
+        summary.not_migrated = _tables_left_behind(sqlite_conn)
+        for table in _TABLE_ORDER:
+            reading = f"table {table}"
+            count, rows = _read_table(sqlite_conn, table)
+            table_data[table] = (count, rows)
+            summary.sqlite_counts[table] = count
+    except sqlite3.Error as exc:
+        # ``from None``: the original text can quote the value it could not decode.
+        raise SourceUnreadableError(
+            f"the source database cannot be read ({reading}): {source_read_problem(exc)}. "
+            "Nothing was migrated."
+        ) from None
 
     if dry_run:
         for table in _TABLE_ORDER:
@@ -449,11 +490,17 @@ def _execute_migration(
     try:
         pg_conn = psycopg.connect(target_dsn)
     except Exception as exc:
-        raise ConnectionError(f"Cannot connect to Postgres: {exc}") from exc
+        from novafabric.storage._postgres import connect_failure  # noqa: PLC0415
 
+        # libpq quotes the part of the DSN it cannot parse, password included.
+        raise ConnectionError(connect_failure(psycopg, target_dsn, exc)) from None
+
+    pg_error = getattr(psycopg, "Error", None)
+    writing: str | None = None
     try:
         with pg_conn:
             for table in _TABLE_ORDER:
+                writing = table
                 count, rows = table_data[table]
                 _ensure_postgres_schema(pg_conn, table)
                 written, not_landed = _write_table(pg_conn, table, rows)
@@ -472,9 +519,24 @@ def _execute_migration(
                     )
                 summary.table_results.append(result)
 
+            writing = None
+
             # Phase 3: verify row counts
             for table in _TABLE_ORDER:
                 summary.postgres_counts[table] = _count_table(pg_conn, table)
+    except Exception as exc:
+        if not (isinstance(pg_error, type) and isinstance(exc, pg_error)):
+            raise
+        problem = postgres_problem(exc)
+        if writing is None:  # the commit itself may have failed: claim no outcome
+            raise TargetWriteError(
+                f"Postgres failed at the end of the migration: {problem}. Run it again: "
+                "rows that are already there are skipped."
+            ) from None
+        # One transaction covers every table, so this rolled all of them back.
+        raise TargetWriteError(
+            f"Postgres refused the rows of {writing}: {problem}. Nothing was migrated."
+        ) from None
     finally:
         pg_conn.close()
 

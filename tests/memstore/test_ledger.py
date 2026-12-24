@@ -708,3 +708,33 @@ def test_valid_ledger_fixture_attached_to_a_capsule_validates(
     doc = json.loads(VALID_LEDGER.read_text())
     facet = MemstoreMutationFacet.model_validate(doc["facet"])
     jsonschema.validate(attach_facet(capsule, facet), schema)
+
+
+def test_a_later_refused_name_is_refused_when_new_and_read_when_stored() -> None:
+    row = {
+        "store_id": "kb", "namespace": "n", "entry_id": "e", "op": "create",
+        "by": {"agent": "a", "pwd": "/srv/agent"}, "at": "2026-07-20T09:00:00Z",
+        "value_digest": digest_value("v"), "passphrase": "x",
+    }
+    with pytest.raises(ContentCaptureError):
+        MutationRecord.model_validate(row)
+    with pytest.raises(ContentCaptureError):
+        MutationActor.model_validate(row["by"])
+    stored = {"facets": {"memstore_mutation": {"store_id": "kb", "records_in_this_run": [row]}}}
+    facet = facet_from_capsule(stored)
+    assert facet is not None
+    assert facet.records_in_this_run[0].model_extra == {"passphrase": "x"}
+    assert facet.records_in_this_run[0].by.model_extra == {"pwd": "/srv/agent"}
+
+
+def test_a_ledger_sidecar_with_a_later_refused_name_still_reads(tmp_path: Path) -> None:
+    from novafabric.cli.memstore import _load_sidecar
+
+    row = {
+        "store_id": "kb", "namespace": "n", "entry_id": "e", "op": "create",
+        "by": {"agent": "a"}, "at": "2026-07-20T09:00:00Z",
+        "value_digest": digest_value("v"), "passphrase": "x",
+    }
+    path = tmp_path / "ledger.json"
+    path.write_text(json.dumps({"ledger": [row]}))
+    assert _load_sidecar(path)[0].model_extra == {"passphrase": "x"}

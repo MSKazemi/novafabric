@@ -416,8 +416,17 @@ def _try_offline_token(request: Request, config: ServerConfig) -> AuthContext | 
     except sqlite3.Error as exc:  # the revocation list could not be read
         logger.exception("Offline-token audit lookup failed; refusing the request")
         raise RegistryUnavailableError("offline-token audit lookup") from exc
-    except Exception as exc:  # noqa: BLE001 — any other failure is a clean 401
+    except jwt.PyJWTError as exc:
         raise _unauthenticated(f"Invalid offline token: {exc}")
+    except Exception as exc:  # noqa: BLE001 — any other failure is a clean 401
+        if isinstance(exc, PermissionError) and exc.errno is None:  # revoked
+            raise _unauthenticated(f"Invalid offline token: {exc}")
+        # The key file, or the token list beside it: its path is not for a caller
+        # who is not signed in.
+        logger.error("Offline token not checked; refusing the request: %s", exc)
+        raise _unauthenticated(
+            "Invalid offline token: the server could not check it (see the server log)"
+        ) from exc
 
     # A13: revocations recorded in the server registry (POST
     # /v0/admin/offline-tokens/{token_id}/revoke). The file beside the key, which
@@ -663,9 +672,12 @@ def _unauthenticated(message: str) -> _Unauthenticated:
 
 
 async def unauthenticated_handler(request: Request, exc: _Unauthenticated) -> JSONResponse:
+    from novafabric.server.challenge import bearer_challenge
     from novafabric.server.errors import error_response
 
-    return error_response(401, "unauthenticated", str(exc))
+    answer = error_response(401, "unauthenticated", str(exc))
+    answer.headers.update(bearer_challenge(request))
+    return answer
 
 
 # ---------------------------------------------------------------------------

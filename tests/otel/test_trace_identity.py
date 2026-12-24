@@ -7,8 +7,13 @@ letters does not make it another id.
 
 from __future__ import annotations
 
+import copy
+import json
 from pathlib import Path
 from typing import Any
+
+import pytest
+import yaml
 
 from novafabric.otel.genai_ingest import (
     GenAIIngestResult,
@@ -56,6 +61,10 @@ def _models(result: GenAIIngestResult) -> list[str]:
     return [call["gen_ai.request.model"] for call in result.model_calls]
 
 
+def _lines(capsule: Path, name: str) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in (capsule / name).read_text().splitlines()]
+
+
 def test_one_trace_in_three_requests_is_three_distinct_imports(tmp_path: Path) -> None:
     requests = [
         _span(TRACE, ROOT, "m1"),
@@ -88,11 +97,88 @@ def test_a_parent_in_another_trace_is_not_a_parent() -> None:
     assert result.status_reasons == ["multiple_traces", "parent_span_missing"]
 
 
-def test_a_span_repeated_within_one_export_is_kept_and_reported() -> None:
+def test_a_span_repeated_within_one_export_is_one_call() -> None:
     span = _span(TRACE, ROOT, "m1")
-    result = _ingest(span, span)
-    assert _models(result) == ["m1", "m1"]
+    result = _ingest(span, copy.deepcopy(span), copy.deepcopy(span))
+    assert _models(result) == ["m1"]
+    assert (result.spans_seen, result.spans_repeated) == (3, 2)
+    assert result.status_reasons == []  # a delivery fact; nothing about the run is unknown
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"name": "chat other"},
+        {"endTimeUnixNano": "1700000002000000000"},
+        {"status": {"code": 2}},
+        {"events": [{"name": "exception"}]},  # not read by ingest, and still a difference
+        {"kind": True},  # equal to 1 in Python
+    ],
+    ids=["name", "end", "status", "event", "type"],
+)
+def test_spans_that_share_an_id_and_differ_are_all_kept_and_marked(
+    change: dict[str, Any], tmp_path: Path
+) -> None:
+    first = {**_span(TRACE, ROOT, "m1"), "kind": 1}
+    second = {**first, **change}
+    result = _ingest(first, second, first, _span(TRACE, CHILD, "m2"))
+
+    assert _models(result) == ["m1", "m1", "m2"]
+    assert result.spans_repeated == 1
+    assert "duplicate_span_id" in result.status_reasons
+    capsule = write_ingest_capsule(result, tmp_path)
+    root, shared = _lines(capsule, "trace.jsonl")
+    assert (shared["name"], shared["status"]) == ("novafabric.otlp_ingest.shared_span_id", "error")
+    assert (shared["parent_span_id"], shared["attributes"]) == (root["span_id"], {"calls": 2})
+    assert [c["parent_span_id"] for c in _lines(capsule, "model-calls.jsonl")] == [
+        shared["span_id"], shared["span_id"], root["span_id"],
+    ]
+
+
+@pytest.mark.parametrize("trace_id", ["", "0" * 32])
+def test_a_repeat_without_a_trace_id_is_kept_and_reported(trace_id: str) -> None:
+    """Without a trace id nothing shows that the two are one span."""
+    span = _span(trace_id, ROOT, "m1")
+    result = _ingest(span, copy.deepcopy(span))
+    assert (_models(result), result.spans_repeated) == (["m1", "m1"], 0)
     assert result.status_reasons == ["duplicate_span_id"]
+
+
+def test_a_repeat_is_counted_in_its_own_trace_when_traces_are_split() -> None:
+    one, two = _span(TRACE, ROOT, "m1"), _span(OTHER, ROOT, "m2")
+    results = _by_trace(one, two, copy.deepcopy(one))
+    assert [(_models(r), r.spans_repeated) for r in results] == [(["m1"], 1), (["m2"], 0)]
+    assert [r.status_reasons for r in results] == [[], []]
+
+
+def test_the_calls_of_two_traces_in_one_capsule_can_be_told_apart(tmp_path: Path) -> None:
+    late = _span(OTHER, ROOT, "m2")
+    late["startTimeUnixNano"] = "1700000100000000000"
+    late["endTimeUnixNano"] = "1700000103000000000"
+    result = _ingest(_span(TRACE, ROOT, "m1"), late, _span(TRACE, CHILD, "m3"))
+    capsule = write_ingest_capsule(result, tmp_path)
+
+    root, first, second = _lines(capsule, "trace.jsonl")
+    assert [s["name"] for s in (first, second)] == ["novafabric.otlp_ingest.trace"] * 2
+    assert {s["parent_span_id"] for s in (first, second)} == {root["span_id"]}
+    assert [s["attributes"] for s in (first, second)] == [
+        {"calls": 2, "trace_number": 1}, {"calls": 1, "trace_number": 2},
+    ]
+    # Each run's own time; the capsule's covers both and the gap between them.
+    assert [s["duration_ms"] for s in (root, first, second)] == [103_000, 1_000, 3_000]
+    assert [c["parent_span_id"] for c in _lines(capsule, "model-calls.jsonl")] == [
+        first["span_id"], second["span_id"], first["span_id"],
+    ]
+    manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
+    assert manifest["status"] == "partial"
+    assert manifest["metadata"]["otlp.trace_count"] == "2"
+
+
+def test_one_trace_adds_no_trace_span(tmp_path: Path) -> None:
+    capsule = write_ingest_capsule(_ingest(_span(TRACE, ROOT, "m1")), tmp_path)
+    assert len(_lines(capsule, "trace.jsonl")) == 1
+    manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
+    assert "otlp.trace_count" not in manifest["metadata"]
 
 
 def test_a_repeated_export_is_a_second_import_and_the_first_is_untouched(
@@ -117,9 +203,9 @@ def test_one_trace_written_in_two_hex_cases_is_one_trace() -> None:
     assert only.status_reasons == []
 
 
-def test_a_span_repeated_in_another_hex_case_is_still_reported() -> None:
+def test_a_span_repeated_in_another_hex_case_is_still_a_repeat() -> None:
     result = _ingest(_span(TRACE, ROOT, "m1"), _span(TRACE.upper(), ROOT.upper(), "m1"))
-    assert result.status_reasons == ["duplicate_span_id"]
+    assert (_models(result), result.spans_repeated) == (["m1"], 1)
 
 
 def test_parsed_spans_keep_the_ids_as_sent() -> None:

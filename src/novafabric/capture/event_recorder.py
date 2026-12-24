@@ -55,6 +55,7 @@ from novafabric.capture.events import (
     RerankerEvent,
     StateTransitionEvent,
     VectorRetrievalEvent,
+    url_without_parameters,
 )
 
 logger = logging.getLogger(__name__)
@@ -783,6 +784,7 @@ class EventRecorder:
         # Bounded: one key per source, one per stream within it.
         self._merged: dict[str, dict[str, int]] = {}
         self._warned: set[str] = set()
+        self._late_streams: set[str] = set()  # those a late event was reported for
         # Capsule paths the workload replaced with a link or special file
         # (capture.tamper); written to capture-health.json as evidence.
         self._tampered: list[dict[str, str]] = []
@@ -794,6 +796,7 @@ class EventRecorder:
         # while another capture was live, per stream: the thread may have been serving another
         # run, and nothing says which. Counts only, never content.
         self._discarded_ambiguous: dict[str, int] = {}
+        self._uncertain: dict[str, int] = {}
         # Set when the capture is released: nothing is appended afterwards.
         self._closed = False
 
@@ -809,9 +812,16 @@ class EventRecorder:
         try:
             with self._lock:
                 self._drops[stream] = self._drops.get(stream, 0) + 1
+        except Exception:  # pragma: no cover — last-resort guard
+            pass
+        self.warn_dropped(stream)
+
+    def warn_dropped(self, stream: str) -> None:
+        """Log, once per stream, that events for *stream* are being lost. Never raises."""
+        try:
+            with self._lock:
                 first = stream not in self._warned
-                if first:
-                    self._warned.add(stream)
+                self._warned.add(stream)
             if first:
                 logger.warning(
                     "capture fail-open: dropping event(s) for %s "
@@ -822,6 +832,20 @@ class EventRecorder:
                 )
         except Exception:  # pragma: no cover — last-resort guard
             pass
+
+    def _note_late(self, stream: str) -> None:
+        """Say, once per stream, that an event came after the capsule was finished.
+
+        capture-health.json is written by then, so the log is the only place left.
+        """
+        if stream not in self._late_streams:
+            self._late_streams.add(stream)
+            logger.warning(
+                "capture: an event for %s arrived after run %s was finished; it is not in the "
+                "capsule, and further ones are dropped without a message",
+                stream,
+                self._run_id,
+            )
 
     def _refuse_ambiguous(self, stream: str) -> bool:
         """True when this write comes through a thread scope that was only inherited while
@@ -851,15 +875,17 @@ class EventRecorder:
             with self._lock as held:
                 if not held:
                     raise CaptureBusy("the event recorder was busy")
-                if self._closed:
-                    return
-                # O_NOFOLLOW | O_NONBLOCK: a link or FIFO planted at the stream
-                # is refused (counted as a drop), never written through.
-                with open_capsule_file_for_write(
-                    self._capsule_dir, filename, mode="a", operation="the event recorder"
-                ) as f:
-                    # A failed write (disk full) leaves no partial line behind.
-                    append_line(f, line.encode("utf-8"))
+                late = self._closed
+                if not late:
+                    # O_NOFOLLOW | O_NONBLOCK: a link or FIFO planted at the stream
+                    # is refused (counted as a drop), never written through.
+                    with open_capsule_file_for_write(
+                        self._capsule_dir, filename, mode="a", operation="the event recorder"
+                    ) as f:
+                        # A failed write (disk full) leaves no partial line behind.
+                        append_line(f, line.encode("utf-8"))
+            if late:
+                self._note_late(filename)
         except Exception:
             # fail-open: never block the agent workflow — but never lose
             # the fact that an event was lost, either.
@@ -915,6 +941,32 @@ class EventRecorder:
         """
         self._note_drop(stream)
 
+    def hold_drop(self, stream: str) -> EventRecorder | None:
+        """Count one record that is lost unless :meth:`take_back_drop` follows.
+
+        Counted first, so that a call still under way when the process ends is not
+        forgotten. Returns the recorder that counted it, on which the caller takes it
+        back or logs the loss (:meth:`warn_dropped`). Never raises.
+        """
+        try:
+            with self._lock:
+                self._drops[stream] = self._drops.get(stream, 0) + 1
+        except Exception:  # pragma: no cover — last-resort guard
+            return None
+        return self
+
+    def take_back_drop(self, stream: str) -> None:
+        """Undo one :meth:`hold_drop`: the record was written after all. Never raises."""
+        try:
+            with self._lock:
+                left = self._drops.get(stream, 0) - 1
+                if left > 0:
+                    self._drops[stream] = left
+                else:
+                    self._drops.pop(stream, None)
+        except Exception:  # pragma: no cover — last-resort guard
+            pass
+
     def note_disabled_emitter(self, stream: str, error_type: str) -> None:
         """An emitter could not be set up: nothing more is sent to *stream*.
 
@@ -930,12 +982,16 @@ class EventRecorder:
         except Exception:  # pragma: no cover — last-resort guard
             pass
 
-    def merge_drops(self, counts: Mapping[str, int], *, source: str) -> None:
+    def merge_drops(
+        self, counts: Mapping[str, int], *, source: str,
+        uncertain: Mapping[str, int] | None = None,
+    ) -> None:
         """Add drops another recorder counted, e.g. the workload process's (M14).
 
         The counts join :attr:`drop_counts`, and :meth:`finalize_health` then
         breaks the total down by source in the optional ``sources`` block. A
-        non-positive or non-integer count is ignored. Never raises.
+        non-positive or non-integer count is ignored. *uncertain* is the share of
+        *counts* that may have been recorded after all. Never raises.
         """
         try:
             with self._lock:
@@ -945,6 +1001,8 @@ class EventRecorder:
                         continue
                     self._drops[stream] = self._drops.get(stream, 0) + n
                     bucket[stream] = bucket.get(stream, 0) + n
+                for stream, n in (uncertain or {}).items():
+                    self._uncertain[stream] = self._uncertain.get(stream, 0) + n
         except Exception:  # pragma: no cover — last-resort guard
             pass
 
@@ -980,6 +1038,11 @@ class EventRecorder:
         return self._lock
 
     @property
+    def capsule_dir(self) -> Path:
+        """The capsule this recorder writes to."""
+        return self._capsule_dir
+
+    @property
     def drop_counts(self) -> dict[str, int]:
         """Events dropped by fail-open handling, keyed by JSONL stream."""
         with self._lock:
@@ -1001,6 +1064,7 @@ class EventRecorder:
                 disabled = dict(self._disabled)
                 unattributed = dict(self._unattributed)
                 discarded = dict(self._discarded_ambiguous)
+                uncertain = dict(self._uncertain)
             if not drops and not tampered:
                 return
             target_dir = capsule_dir or self._capsule_dir
@@ -1022,6 +1086,10 @@ class EventRecorder:
             # unattributed_events, with the same counts as dropped_events). Counts only.
             if discarded:
                 report["discarded_ambiguous_events"] = discarded
+            # Additive, optional: the share of dropped_events of which it is not known
+            # whether they were lost (an api-proxy had to forget what it recorded).
+            if uncertain:
+                report["uncertain_events"] = uncertain
             # Additive, optional (M14): present only when another process's
             # drops were merged in, so every earlier report shape is unchanged.
             sources = self._sources_block()
@@ -1099,8 +1167,16 @@ class EventRecorder:
         is_ai_api: bool = False,
         port: int | None = None,
     ) -> None:
-        """Append a NetworkEvent to ``network_events.jsonl``. Fail-open."""
+        """Append a NetworkEvent to ``network_events.jsonl``. Fail-open.
+
+        Below ``forensic`` the URL is recorded without its query, fragment and path
+        parameters.
+        """
         try:
+            from novafabric.capture.record import _payloads_enabled
+
+            if not _payloads_enabled():
+                url = url_without_parameters(url)
             event = NetworkEvent(
                 run_id=self._run_id,
                 capsule_id=self._capsule_id,

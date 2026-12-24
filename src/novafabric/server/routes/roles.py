@@ -29,6 +29,13 @@ from novafabric.server.rbac import (
 )
 from novafabric.server.rbac_store import LastAdminError
 from novafabric.server.read_limits import MAX_LIST_ROWS
+from novafabric.server.resource_schemas import (
+    DetailError,
+    RoleAssigned,
+    RoleListResponse,
+    RoleRevoked,
+)
+from novafabric.server.schemas import answers
 from novafabric.server.step_up import require_step_up
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -96,7 +103,7 @@ def _list_roles_response(db_path: Path | None) -> dict[str, Any]:
     }
 
 
-@router.get("/roles")
+@router.get("/roles", responses=answers(200, RoleListResponse))
 async def list_roles(
     _auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
     db_path: DbPath,
@@ -106,7 +113,10 @@ async def list_roles(
 
 
 @router.post(
-    "/roles", status_code=201, dependencies=[Depends(require_step_up("role.assign"))]
+    "/roles",
+    status_code=201,
+    dependencies=[Depends(require_step_up("role.assign"))],
+    responses=answers(201, RoleAssigned),
 )
 async def assign_role(
     body: AssignRoleRequest,
@@ -140,6 +150,14 @@ async def assign_role(
 @router.delete(
     "/roles/{subject}/{role}",
     dependencies=[Depends(require_step_up("role.revoke"))],
+    responses={
+        200: {"model": RoleRevoked},
+        404: {"model": DetailError, "description": "The subject does not hold the role."},
+        409: {
+            "model": DetailError,
+            "description": "Revoking the role would leave no way to administer the server.",
+        },
+    },
 )
 async def revoke_role(
     subject: str,

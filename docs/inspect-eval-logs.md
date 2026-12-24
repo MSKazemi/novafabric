@@ -5,8 +5,10 @@
 
 > **Status: experimental.** Library API only; there is no CLI command. The automated tests use
 > synthetic archives. Import and export were also checked by hand with Inspect 0.3.297, using logs
-> from its mock model, and its `read_eval_log` reads the exported archives. They have **not** been
-> opened in Inspect's viewer. For JSON logs see `nova eval import-inspect` in the
+> from its mock model, and its `read_eval_log` reads the exported archives. A separate [CI workflow](ci.md),
+> `optional-integrations.yml`, holds a test that opens the export of a captured run with the reader of
+> a pinned `inspect-ai`; it is not a required check. Exports have **not** been opened in Inspect's
+> viewer. For JSON logs see `nova eval import-inspect` in the
 > [CLI reference](cli-reference.md).
 
 ```python
@@ -60,7 +62,36 @@ original bytes back. Otherwise the archive is synthesised from the scores and th
   status is written as `started`);
 - an errored sample carries a fixed notice instead of the error text;
 - inputs, targets and messages are empty, and
-  `eval.metadata["dev.novafabric.synthesised_from_scores"]` is set.
+  `eval.metadata["dev.novafabric.synthesised_from_scores"]` is set;
+- the source log's token usage is not in it (`dev.novafabric.token_usage` is `not-exported`).
+
+### A run NovaFabric captured itself
+
+A capsule with no imported log is exported from its own run (experimental), here and by
+`nova eval export-inspect`. The run is one sample, with the run id as its id:
+
+| Inspect field | Source |
+|---|---|
+| `status` | `success`; `failure` → `error`; `aborted` → `cancelled`; `partial` → `started` |
+| `eval.model` | the requested model; `novafabric/multiple` for several, `novafabric/unknown` for none |
+| `model_usage` (log and sample) | tokens per model, summed over the run's model calls |
+| `error` | the error's type and the exit code; the error text is not copied |
+| `scores` | the run-level scores; a second score of one name is written as `name~2` |
+
+A scored span is a further sample of its own, without usage.
+
+**Unknown usage is never written as 0.** Inspect's usage record cannot say "not reported", so a model
+with a call whose tokens are unknown has no `model_usage` entry. It is named with its call counts in
+the sample's `metadata["dev.novafabric.unknown_usage"]`, and `eval.metadata["dev.novafabric.token_usage"]`
+is `recorded`, `partly-unknown`, `unknown` or `no-model-calls`. If a call could not be read at all, or
+`capture-health.json` says capture lost one, no model has an entry and the call is counted under
+`novafabric/unknown`. If that report is damaged, or the manifest lists it and it is gone, usage is
+`unknown` and the sample has `metadata["dev.novafabric.lost_model_calls"]: "unknown"`. A run that lost
+nothing has no such report.
+
+Inspect counts cached tokens beside the input. They are taken out of the input for OpenAI and Gemini
+and are already beside it for Anthropic. For any other provider the input is passed on as reported and
+no cache count is given.
 
 ## Versions and limits
 

@@ -23,6 +23,11 @@ Environment variables
     How many times one event is delivered before a failed ingest is dead-lettered
     and terminated instead of nak-ed (default: ``10``; a positive integer). The
     ``max_deliver`` constructor argument overrides it.
+``NOVA_COLLECTOR_TENANT``
+    The one tenant of this deployment. An event that names no tenant is stored for it, one
+    that names another tenant under ``(unknown)``. Unset: ``default``, unless
+    ``NOVAFABRIC_SERVE_TENANCY=multi`` or an event names a tenant of its own
+    (:mod:`novafabric.evidence_fabric._ingest_tenant`).
 """
 
 from __future__ import annotations
@@ -36,9 +41,11 @@ from typing import Any
 
 from novafabric._dsn import redact_url_credentials
 from novafabric.evidence_fabric._event_fields import (
+    event_label,
     invalid_fields,
     missing_required_fields,
 )
+from novafabric.evidence_fabric._ingest_tenant import IngestTenant
 from novafabric.evidence_fabric._nats_names import (
     DEFAULT_EVIDENCE_STREAM,
     DEFAULT_EVIDENCE_SUBJECT,
@@ -141,6 +148,14 @@ def _delivery_count(msg: Any) -> int | None:
     if isinstance(delivered, bool) or not isinstance(delivered, int):
         return None
     return delivered
+
+
+def _raw_label(raw: str) -> str:
+    """:func:`event_label` of an event that may not parse."""
+    try:
+        return event_label(json.loads(raw))
+    except (ValueError, RecursionError):
+        return event_label(None)
 
 
 def _nak_delay(delivered: int | None) -> float:
@@ -249,6 +264,7 @@ class NATSJetStreamConsumer:
             accumulator = DuckDBAccumulator(Path(":memory:"))
 
         self._accumulator = accumulator
+        self._tenant = IngestTenant()
         self._batch_size = batch_size
         self._fetch_timeout = fetch_timeout
 
@@ -440,6 +456,16 @@ class NATSJetStreamConsumer:
         return len(self._dead_letter)
 
     @property
+    def dead_letter(self) -> list[dict[str, Any]]:
+        """A copy of the dead-letter list: ``_raw`` (the event's text) and ``_error`` each.
+
+        Held in memory only, at most ``1000`` entries: read it before the process ends.
+        The events themselves stay in the stream, where ``nova collector rebuild`` reads
+        them, for as long as the stream keeps them.
+        """
+        return list(self._dead_letter)
+
+    @property
     def stats(self) -> dict[str, int]:
         """Return consumer statistics."""
         return {
@@ -604,9 +630,10 @@ class NATSJetStreamConsumer:
                     )
                     logger.warning(
                         "NATSJetStreamConsumer: ingest failed on delivery %d of %d; "
-                        "dead-lettering the event and terminating its redelivery",
+                        "dead-lettering the event and terminating its redelivery (%s)",
                         delivered,
                         self._effective_max_deliver,
+                        _raw_label(raw),
                     )
                     # Recorded before term(): if term() fails, the record still exists.
                     self._add_to_dead_letter(
@@ -661,7 +688,12 @@ class NATSJetStreamConsumer:
             # RecursionError: deeply nested JSON. It is not a ValueError, and raising out
             # of here left the whole batch unsettled and redelivered with the bad event.
             except (ValueError, RecursionError) as exc:
-                logger.warning("NATSJetStreamConsumer: failed to decode event: %s", exc)
+                logger.warning(
+                    "NATSJetStreamConsumer: failed to decode an event of %d bytes; "
+                    "dead-lettered: %s",
+                    len(raw),
+                    exc,
+                )
                 failed.append(raw)
                 continue
             if not isinstance(decoded, dict):
@@ -670,7 +702,7 @@ class NATSJetStreamConsumer:
                 # in the batch was acked or nak-ed and JetStream redelivered the whole
                 # batch, poison message included, after every ack wait, forever.
                 logger.warning(
-                    "NATSJetStreamConsumer: event is JSON %s, not an object",
+                    "NATSJetStreamConsumer: event is JSON %s, not an object; dead-lettered",
                     type(decoded).__name__,
                 )
                 not_objects.append(raw)
@@ -683,8 +715,9 @@ class NATSJetStreamConsumer:
                 # nak-ed, redelivered with the bad one, and failed again, forever.
                 # Redelivery cannot fix a malformed event, so settle it here alone.
                 logger.warning(
-                    "NATSJetStreamConsumer: event lacks required field(s) %s",
+                    "NATSJetStreamConsumer: event lacks required field(s) %s; dead-lettered (%s)",
                     ", ".join(missing),
+                    event_label(event),
                 )
                 malformed.append((raw, missing))
                 continue
@@ -693,7 +726,9 @@ class NATSJetStreamConsumer:
                 # Same failure for a value the accumulator cannot coerce, such as
                 # tokens_in "abc" (int() raises): settle this event alone.
                 logger.warning(
-                    "NATSJetStreamConsumer: event has invalid field(s) %s", ", ".join(invalid)
+                    "NATSJetStreamConsumer: event has invalid field(s) %s; dead-lettered (%s)",
+                    ", ".join(invalid),
+                    event_label(event),
                 )
                 self._add_to_dead_letter(
                     [
@@ -716,7 +751,7 @@ class NATSJetStreamConsumer:
         if edges:
             try:
                 await loop.run_in_executor(
-                    None, self._accumulator.ingest_edges, edges
+                    None, self._accumulator.ingest_edges, self._tenant.stamp(edges)
                 )
                 self._processed += len(edges)
             except Exception as exc:  # noqa: BLE001
@@ -737,7 +772,9 @@ class NATSJetStreamConsumer:
         if capsule_events:
             try:
                 await loop.run_in_executor(
-                    None, self._accumulator.ingest_capsule_events, capsule_events
+                    None,
+                    self._accumulator.ingest_capsule_events,
+                    self._tenant.stamp(capsule_events),
                 )
                 self._processed += len(capsule_events)
             except Exception as exc:  # noqa: BLE001

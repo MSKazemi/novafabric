@@ -62,6 +62,11 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from novafabric._hashutil import sha256_prefixed
+from novafabric.capture._credential_names import (
+    STORED_CONTEXT,
+    credential_name_in,
+    is_stored_read,
+)
 from novafabric.science.provenance import (
     FACET_NAME,
     PayloadCaptureError,
@@ -161,7 +166,8 @@ _PAYLOAD_KEY_MARKERS: tuple[str, ...] = (
     "pixels",
 )
 #: Credential markers — never exempt, not even under a ``_digest`` name: a hash
-#: of a low-entropy secret is brute-forceable, so it is still a secret.
+#: of a low-entropy secret is brute-forceable, so it is still a secret. The names of
+#: the shared credential list are refused as well, see :func:`_shared_credential_name`.
 _SECRET_KEY_MARKERS: tuple[str, ...] = (
     "secret",
     "password",
@@ -173,6 +179,11 @@ _SECRET_KEY_MARKERS: tuple[str, ...] = (
     "bearer",
     "cookie",
 )
+#: Names of the shared credential list that are ordinary data here: a calibration
+#: record or a protocol may carry its signature.
+_ORDINARY_NAMES = frozenset({"sig", "signature"})
+#: The name of a ``name=value`` pair inside a string.
+_ASSIGNED_NAME_RE = re.compile(r"(?<![\w.\-])([\w.\-]++)=")
 #: Credential shapes in a *value*, matched case-insensitively as substrings.
 _SECRET_VALUE_MARKERS: tuple[str, ...] = (
     "-----begin",
@@ -256,7 +267,13 @@ def _exempt_by_shape(norm_key: str, value: object) -> bool:
     return False
 
 
-def _check_key(key: object, value: object, path: str) -> None:
+def _shared_credential_name(name: str, *, stored: bool) -> str | None:
+    """The shared credential name in *name*; none for a stored record, which was
+    written under the markers of this module only."""
+    return None if stored else credential_name_in(name, ordinary=_ORDINARY_NAMES)
+
+
+def _check_key(key: object, value: object, path: str, *, stored: bool) -> None:
     if not isinstance(key, str):
         raise InstrumentTelemetryError(path, "non-string key")
     if len(key) > MAX_STRING_LENGTH:
@@ -265,12 +282,15 @@ def _check_key(key: object, value: object, path: str) -> None:
     for marker in _SECRET_KEY_MARKERS:
         if marker in norm:
             raise InstrumentTelemetryError(path, f"credential-named key ({marker})")
+    shared = _shared_credential_name(key, stored=stored)
+    if shared:
+        raise InstrumentTelemetryError(path, f"credential-named key ({shared})")
     for marker in _PAYLOAD_KEY_MARKERS:
         if marker in norm and not _exempt_by_shape(norm, value):
             raise InstrumentTelemetryError(path, f"payload-named key ({marker})")
 
 
-def _check_scalar(value: object, path: str) -> None:
+def _check_scalar(value: object, path: str, *, stored: bool) -> None:
     if isinstance(value, (bytes, bytearray, memoryview)):
         raise InstrumentTelemetryError(path, f"{type(value).__name__} buffer")
     if isinstance(value, (bool, int, float)) or value is None:
@@ -288,6 +308,11 @@ def _check_scalar(value: object, path: str) -> None:
         for marker in _SECRET_VALUE_MARKERS:
             if marker in lowered:
                 raise InstrumentTelemetryError(path, "credential-shaped value")
+        if any(
+            _shared_credential_name(name, stored=stored)
+            for name in _ASSIGNED_NAME_RE.findall(value)
+        ):
+            raise InstrumentTelemetryError(path, "credential-shaped value")
         from novafabric.capture.secrets import scan_text_rule_ids
 
         rules = scan_text_rule_ids(value)
@@ -298,12 +323,14 @@ def _check_scalar(value: object, path: str) -> None:
     raise InstrumentTelemetryError(path, f"non-JSON value of type {type(value).__name__}")
 
 
-def check_no_payload(block: object, *, path: str = "") -> None:
+def check_no_payload(block: object, *, path: str = "", stored: bool = False) -> None:
     """Reject telemetry, raw data, or credentials anywhere in ``block`` (I-2).
 
     Iterative, depth- and size-bounded: this runs inside offline verifiers on
     capsules they did not produce. Keys are normalised before marker matching;
-    every string is length-capped and scanned with the ADR-0009 rule pack.
+    every string is length-capped and scanned with the ADR-0009 rule pack. A *stored*
+    block being read back is not held to the shared credential names, which may be
+    newer than the record.
 
     Raises:
         InstrumentTelemetryError: on the first offending field, naming its path.
@@ -320,7 +347,7 @@ def check_no_payload(block: object, *, path: str = "") -> None:
         if isinstance(value, Mapping):
             for key, child in value.items():
                 child_path = f"{where}.{key}" if where else str(key)
-                _check_key(key, child, child_path)
+                _check_key(key, child, child_path, stored=stored)
                 stack.append((child, child_path, depth + 1))
         elif isinstance(value, (list, tuple)):
             if len(value) > MAX_INSTRUMENTS:
@@ -330,7 +357,7 @@ def check_no_payload(block: object, *, path: str = "") -> None:
             for i, child in enumerate(value):
                 stack.append((child, f"{where}[{i}]", depth + 1))
         else:
-            _check_scalar(value, where)
+            _check_scalar(value, where, stored=stored)
 
 
 # ── Field validators ──────────────────────────────────────────────────────
@@ -423,8 +450,8 @@ class InstrumentRecord(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _boundary(cls, data: object) -> object:
-        check_no_payload(data, path=INSTRUMENTS_KEY)
+    def _boundary(cls, data: object, info: ValidationInfo) -> object:
+        check_no_payload(data, path=INSTRUMENTS_KEY, stored=is_stored_read(info.context))
         return data
 
     @field_validator(
@@ -482,8 +509,8 @@ class LabExperiment(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _boundary(cls, data: object) -> object:
-        check_no_payload(data, path=LAB_KEY)
+    def _boundary(cls, data: object, info: ValidationInfo) -> object:
+        check_no_payload(data, path=LAB_KEY, stored=is_stored_read(info.context))
         return data
 
     @field_validator("lab_kind", mode="before")
@@ -716,7 +743,7 @@ def lab_from_facet_block(science: Mapping[str, Any]) -> LabProvenance:
     if raw_exp is not None:
         if not isinstance(raw_exp, Mapping):
             raise InvalidLabRecordError(f"{LAB_KEY} must be a mapping")
-        experiment = LabExperiment.model_validate(dict(raw_exp))
+        experiment = LabExperiment.model_validate(dict(raw_exp), context={STORED_CONTEXT: True})
     instruments: list[InstrumentRecord] = []
     if raw_instruments is not None:
         if not isinstance(raw_instruments, list):
@@ -726,7 +753,9 @@ def lab_from_facet_block(science: Mapping[str, Any]) -> LabProvenance:
         for item in raw_instruments:
             if not isinstance(item, Mapping):
                 raise InvalidLabRecordError(f"{INSTRUMENTS_KEY} entries must be mappings")
-            instruments.append(InstrumentRecord.model_validate(dict(item)))
+            instruments.append(
+                InstrumentRecord.model_validate(dict(item), context={STORED_CONTEXT: True})
+            )
         digests = [r.record_digest for r in instruments]
         if len(set(digests)) != len(digests):
             raise DuplicateInstrumentError("two instrument records share one record_digest")

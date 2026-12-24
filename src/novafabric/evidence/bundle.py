@@ -7,13 +7,17 @@ import re
 import tempfile
 import zipfile
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from novafabric import __version__ as NF_VERSION
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
+    CapsuleEntryError,
     CapsuleLinkError,
     CapsuleSpecialFileError,
     copy_capsule_tree,
@@ -23,12 +27,17 @@ from novafabric._capsule_fs import (
 )
 from novafabric._capsule_incomplete import holds_unredacted_streams
 from novafabric._hashutil import sha256_file_prefixed, sha256_prefixed
-from novafabric._safe_path import UnsafePathSegmentError, fsync_dir, require_path_segment
+from novafabric._safe_path import (
+    UnsafePathSegmentError,
+    fsync_dir,
+    replacing_file,
+    require_path_segment,
+)
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.capture._ulid import new_ulid
 from novafabric.evidence.admissibility import Custodian, admissibility_block
 from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
-from novafabric.evidence.merkle import capsule_merkle_root
+from novafabric.evidence.merkle import capsule_merkle_root, capsule_root
 from novafabric.evidence.signing import LocalSigner
 from novafabric.policy import (
     PolicyDeniedError,
@@ -225,6 +234,10 @@ class CapsuleValidationError(Exception):
 
 class UnusableProofError(CapsuleValidationError):
     """``redaction-proof.json`` cannot be read, or lacks what an export attests."""
+
+
+class CapsuleChangedError(CapsuleValidationError):
+    """The capsule copied for the bundle is not the one the caller resolved."""
 
 
 class UnsafeSkipsError(Exception):
@@ -670,16 +683,13 @@ def reseal_bundle_members(bundle_path: Path, signer: LocalSigner) -> None:
         manifest, {n: _sha256_bytes(b) for n, b in data.items()}, signer
     )
     data.update(files)
-    tmp = bundle_path.with_name(f".{bundle_path.name}.reseal.tmp")
-    try:
-        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
-            zout.writestr("manifest.json", json.dumps(manifest, indent=2, sort_keys=True))
-            for name in sorted(data):
-                zout.writestr(name, data[name])
-        tmp.replace(bundle_path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    with (
+        replacing_file(bundle_path) as out,
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout,
+    ):
+        zout.writestr("manifest.json", json.dumps(manifest, indent=2, sort_keys=True))
+        for name in sorted(data):
+            zout.writestr(name, data[name])
 
 
 class EvidenceBundleBuilder:
@@ -701,8 +711,14 @@ class EvidenceBundleBuilder:
         audit_log_path: Path | None = None,
         require_seal: bool = False,
         include_derived: bool = False,
+        workspace: Path | None = None,
     ) -> None:
         self._capsule_dir = capsule_dir
+        #: Where the capsule copy is staged (:func:`~novafabric.evidence.workspace.
+        #: export_workspace`); the system's temporary folder when ``None``.
+        self._workspace = workspace
+        #: Resolved capsule directory -> the Merkle root its copy must have.
+        self._expected_roots: Mapping[Path, str] = {}
         #: Carry the allowlisted post-seal files under ``derived/``. Off by default.
         self._include_derived = include_derived
         #: Refuse a capsule that carries no ``.seal`` (default: it exports, visibly unsealed).
@@ -788,7 +804,7 @@ class EvidenceBundleBuilder:
         self._validate_capsule()
         self._run_policy_gate()
 
-        with tempfile.TemporaryDirectory() as raw_tmp:
+        with tempfile.TemporaryDirectory(dir=self._workspace) as raw_tmp:
             staging = Path(raw_tmp) / "bundle"
             staging.mkdir()
             copy = self._stage_capsule_copy(staging)
@@ -942,6 +958,11 @@ class EvidenceBundleBuilder:
         if source in self._sealed and not sealed:
             # The seal was removed after validation: not the same as never sealed.
             raise CapsuleSealInvalidError(capsule_dir or self._capsule_dir)
+        expected = self._expected_roots.get(source)
+        if expected is not None and _capsule_hash(dest) != expected:
+            raise CapsuleChangedError(
+                f"capsule {source.name} changed after it was resolved; nothing was signed"
+            )
         # A set bundle stages each capsule at run-capsule/<run_id>: its carried files go
         # under derived/<run_id>/. A single capsule stages at run-capsule: under derived/.
         suffix = dest_rel.removeprefix("run-capsule").strip("/")
@@ -1293,12 +1314,15 @@ class EvidenceBundleBuilder:
 
         The archive is written to a new ``O_EXCL | O_NOFOLLOW`` temporary file
         beside the output and renamed over it, so a link or hard link already at
-        the output name is replaced, never written through.
+        the output name is replaced, never written through. When the output's folder
+        holds the workspace, the temporary file goes there, where a killed export's is swept.
         """
         out = self._output_path
         out.parent.mkdir(parents=True, exist_ok=True)
+        work = self._workspace
+        beside = work if work is not None and out.parent in work.parents else out.parent
         with tempfile.NamedTemporaryFile(
-            dir=out.parent, prefix=f".{out.name}.", suffix=".tmp", delete=False
+            dir=beside, prefix=f".{out.name}.", suffix=".tmp", delete=False
         ) as handle:
             tmp = Path(handle.name)
             try:
@@ -1339,17 +1363,23 @@ def _set_member_run_ids(capsule_dirs: Sequence[Path]) -> list[str]:
     """
     run_ids: list[str] = []
     for capsule_dir in capsule_dirs:
-        raw = _bounded_yaml.safe_load(_capsule_text(capsule_dir, "capsule.yaml")).get("run_id")
-        try:
-            run_id = require_path_segment(str(raw) if raw is not None else "", "run_id")
-        except UnsafePathSegmentError as exc:
-            raise CapsuleValidationError(f"capsule {capsule_dir.name}: {exc}") from exc
-        if run_id in run_ids:
-            raise CapsuleValidationError(
-                f"capsule {capsule_dir.name}: run_id {run_id!r} appears twice in the capsule set"
-            )
-        run_ids.append(run_id)
+        run_ids.append(_set_member_run_id(capsule_dir, run_ids))
     return run_ids
+
+
+def _set_member_run_id(capsule_dir: Path, taken: Sequence[str]) -> str:
+    """One capsule's ``run_id``, by the rules of :func:`_set_member_run_ids`."""
+    manifest = _bounded_yaml.safe_load(_capsule_text(capsule_dir, "capsule.yaml"))
+    raw = manifest.get("run_id") if isinstance(manifest, dict) else None
+    try:
+        run_id = require_path_segment(str(raw) if raw is not None else "", "run_id")
+    except UnsafePathSegmentError as exc:
+        raise CapsuleValidationError(f"capsule {capsule_dir.name}: {exc}") from exc
+    if run_id in taken:
+        raise CapsuleValidationError(
+            f"capsule {capsule_dir.name}: run_id {run_id!r} appears twice in the capsule set"
+        )
+    return run_id
 
 
 def _read_receipt_lines(data: bytes) -> tuple[list[dict[str, Any]], int]:
@@ -1392,6 +1422,44 @@ def _count_lines(path: Path) -> int:
 CURATION_FILENAME = "curation.json"
 
 
+@dataclass(frozen=True)
+class CapsulePlan:
+    """What an export signs for one capsule, worked out without signing anything."""
+
+    run_id: str
+    #: The digest the run statement signs: the capsule without *left_out*.
+    capsule_hash: str
+    #: The predicate type of each statement signed for this capsule.
+    statements: tuple[str, ...]
+    #: Files the seal does not cover, which the bundle names and does not carry.
+    left_out: tuple[str, ...]
+
+
+class _SignsNothing(LocalSigner):
+    """The signer of a builder that only plans: it holds no key, so nothing is read or made."""
+
+    def __init__(self) -> None:
+        pass
+
+    def sign(self, data: bytes) -> bytes:
+        raise RuntimeError("a plan signs nothing")
+
+
+def plan_capsule_set(
+    capsule_dirs: Sequence[Path], *, require_seal: bool = False
+) -> dict[Path, CapsulePlan | Exception]:
+    """What :class:`CapsuleSetBundleBuilder` would sign for each capsule, or why it refuses it.
+
+    Runs the builder's own checks and writes nothing. The export policy is **not** evaluated:
+    its decision is recorded in the audit log, so it belongs to an export. Keyed by the
+    resolved directory.
+    """
+    builder = CapsuleSetBundleBuilder(
+        capsule_dirs, _SignsNothing(), Path(os.devnull), require_seal=require_seal
+    )
+    return builder.plan()
+
+
 class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
     """One Evidence Bundle over **several** capsules (ADR-0011 Amendment 1).
 
@@ -1424,7 +1492,14 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
         actor: str = "cli",
         curation: dict[str, Any] | None = None,
         require_seal: bool = False,
+        expected_roots: Mapping[Path, str] | None = None,
+        workspace: Path | None = None,
     ) -> None:
+        """*expected_roots*: the Merkle root each capsule had when the caller resolved it.
+
+        A copy with another root raises :class:`CapsuleChangedError` before anything is
+        signed, so a digest in *curation* always names what the bundle carries.
+        """
         ordered = self._normalize(capsule_dirs)
         super().__init__(
             capsule_dir=ordered[0],
@@ -1433,9 +1508,13 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
             allow_unsafe_skips=allow_unsafe_skips,
             actor=actor,
             require_seal=require_seal,
+            workspace=workspace,
         )
         self._capsule_dirs = ordered
         self._curation = curation
+        self._expected_roots = {
+            Path(d).resolve(): root for d, root in (expected_roots or {}).items()
+        }
 
     @staticmethod
     def _normalize(capsule_dirs: Sequence[Path]) -> tuple[Path, ...]:
@@ -1483,7 +1562,7 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
 
         self._run_policy_gate(self._capsule_dirs)
 
-        with tempfile.TemporaryDirectory() as raw_tmp:
+        with tempfile.TemporaryDirectory(dir=self._workspace) as raw_tmp:
             staging = Path(raw_tmp) / "bundle"
             staging.mkdir()
 
@@ -1522,6 +1601,31 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
             )
             self._zip_staging(staging)
         return self._output_path
+
+    def plan(self) -> dict[Path, CapsulePlan | Exception]:
+        """See :func:`plan_capsule_set`."""
+        from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+            CapsuleSealInvalidError,
+        )
+
+        plans: dict[Path, CapsulePlan | Exception] = {}
+        run_ids: list[str] = []
+        for capsule_dir in self._capsule_dirs:
+            try:
+                self._validate_capsule(capsule_dir)
+                run_id = _set_member_run_id(capsule_dir, run_ids)
+                plans[capsule_dir] = _plan_capsule(capsule_dir, run_id)
+            except (
+                CapsuleEntryError,
+                CapsuleSealInvalidError,
+                CapsuleValidationError,
+                UnsafeSkipsError,
+                yaml.YAMLError,
+            ) as exc:
+                plans[capsule_dir] = exc
+                continue
+            run_ids.append(run_id)
+        return plans
 
     def _build_set_manifest(
         self,
@@ -1573,6 +1677,26 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
         }
         manifest["manifest_hash"] = _canonical_manifest_hash(manifest)
         return manifest
+
+
+def _plan_capsule(capsule_dir: Path, run_id: str) -> CapsulePlan:
+    """The plan for a capsule that passed ``_validate_capsule``, whose proof the seal covers."""
+    from novafabric.compliance.export._seal_guard import files_outside_seal  # noqa: PLC0415
+
+    left_out = tuple(item.path for item in files_outside_seal(capsule_dir))
+    # The same statements, in the same order, as _stage_attestations_and_signatures.
+    statements = [PREDICATE_RUN, PREDICATE_REDACTION, PREDICATE_LINEAGE]
+    energy = "energy-receipts.jsonl"
+    if energy not in left_out and (capsule_dir / energy).exists():
+        statements.append(PREDICATE_ENERGY)
+    return CapsulePlan(
+        run_id=run_id,
+        capsule_hash=capsule_root(
+            capsule_dir, exclude=lambda p: p.relative_to(capsule_dir).as_posix() in left_out
+        ),
+        statements=tuple(statements),
+        left_out=left_out,
+    )
 
 
 def _covered_by_for(rel: str, subjects: list[dict[str, Any]]) -> list[str]:

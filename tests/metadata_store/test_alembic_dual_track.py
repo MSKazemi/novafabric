@@ -45,6 +45,7 @@ def test_sqlite_migration_files_exist() -> None:
         _SQLITE_TRACK / "script.py.mako",
         _SQLITE_TRACK / "versions" / "__init__.py",
         _SQLITE_TRACK / "versions" / "v001_init.py",
+        _SQLITE_TRACK / "versions" / "v002_signatures_tenant_key.py",
     ]
     for path in required:
         assert path.exists(), f"Missing SQLite migration file: {path}"
@@ -65,6 +66,7 @@ def test_postgres_migration_files_exist() -> None:
         _POSTGRES_TRACK / "versions" / "v001_init.py",
         _POSTGRES_TRACK / "versions" / "v002_partition_ddl.py",
         _POSTGRES_TRACK / "versions" / "v005_delete_grants.py",
+        _POSTGRES_TRACK / "versions" / "v006_signatures_tenant_key.py",
     ]
     for path in required:
         assert path.exists(), f"Missing Postgres migration file: {path}"

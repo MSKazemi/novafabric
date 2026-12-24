@@ -70,17 +70,21 @@ def note_capture_failure(hook: str, stream: str, exc: BaseException) -> None:
             "stream": stream,
             "error_type": error_type,
         }
+        recorder = get_current_recorder()
         if _first_time((hook, stream, error_type)):
             _log.warning(
                 "capture fail-open: the %s hook could not write a %s record (%s); "
-                "the workload continues and the loss is counted in capture-health.json",
+                "the workload continues and the loss is %s",
                 hook, stream, error_type,
+                # Without a recorder (after the capsule was finished, or no run) there is
+                # no capture-health.json to count it in.
+                "counted in capture-health.json" if recorder is not None
+                else "recorded in this log only",
                 extra=extra,
             )
         else:
             _log.debug("capture fail-open: the %s hook dropped a %s record (%s)",
                        hook, stream, error_type, extra=extra)
-        recorder = get_current_recorder()
         if recorder is not None:
             # The recorder's own per-stream drop accounting, which
             # finalize_health() writes to capture-health.json.

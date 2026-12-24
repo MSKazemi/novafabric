@@ -112,7 +112,7 @@ def test_v0_roles_list_reports_effective_now_truthfully(
 
 
 def _bound_conn(real: object, db: Path) -> object:
-    def _conn(db_path: Path | None = None) -> object:
-        return real(db_path or db)  # type: ignore[operator]
+    def _conn(db_path: Path | None = None, **kwargs: object) -> object:
+        return real(db_path or db, **kwargs)  # type: ignore[operator]
 
     return _conn

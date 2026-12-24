@@ -153,5 +153,8 @@ def validate_sha256(content: bytes, asserted_sha256: str) -> str:
 
 
 def sha256_to_base64(sha256_hex: str) -> str:
-    """Convert a 64-char hex SHA-256 to standard base64 (for S3 checksum header, FR-15)."""
+    """Convert a 64-char hex SHA-256 to standard base64 (for S3 checksum header, FR-15).
+
+    The S3 header wants the SHA-256 of the body, not :func:`compute_sha256`.
+    """
     return base64.b64encode(bytes.fromhex(sha256_hex)).decode("ascii")

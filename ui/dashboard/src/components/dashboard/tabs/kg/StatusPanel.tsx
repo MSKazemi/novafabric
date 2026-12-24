@@ -3,11 +3,11 @@
 import { clsx } from 'clsx';
 import { labelClass, type KGStatus } from './shared';
 
-function StatusBadge({ status }: { status: KGStatus | null }) {
+function StatusBadge({ status, failed }: { status: KGStatus | null; failed: boolean }) {
   if (!status) {
     return (
       <span className="text-[10px] font-mono px-2 py-1 rounded border border-[var(--color-border)] text-[var(--color-text-faint)]">
-        loading…
+        {failed ? 'unknown' : 'loading…'}
       </span>
     );
   }
@@ -34,14 +34,9 @@ export default function StatusPanel({ status, error }: { status: KGStatus | null
             ADR-0067 · KuzuDB-backed Capsule Knowledge Graph
           </p>
         </div>
-        <StatusBadge status={status} />
+        <StatusBadge status={status} failed={error !== null} />
       </div>
 
-      {error && (
-        <div className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2 font-mono">
-          {error}
-        </div>
-      )}
 
       {status && (
         <div className="space-y-2">

@@ -259,8 +259,8 @@ def _lock_for_write(conn: sqlite3.Connection) -> None:
     conn.execute("BEGIN IMMEDIATE")
 
 
-def _open(db_path: Path | None) -> sqlite3.Connection:
-    conn = _labels._open(db_path)
+def _open(db_path: Path | None, *, read: bool = False) -> sqlite3.Connection:
+    conn = _labels._open(db_path, read=read)
     ensure_protected_schema(conn)
     return conn
 
@@ -516,7 +516,7 @@ def get_protection(
 ) -> dict[str, Any] | None:
     """The current protection config record, or ``None`` if never configured."""
     validate_label_name(label)
-    conn = _open(db_path)
+    conn = _open(db_path, read=True)
     try:
         row = _protection_row(conn, asset_name, label)
         return None if row is None else _config_record(row)
@@ -528,7 +528,7 @@ def list_protections(
     asset_name: str, *, db_path: Path | None = None
 ) -> list[dict[str, Any]]:
     """Current protection config per label (projection of newest events)."""
-    conn = _open(db_path)
+    conn = _open(db_path, read=True)
     try:
         names = [
             r["label"]
@@ -1026,7 +1026,7 @@ def find_protection_change(
     asset_name: str, change_id: str, *, db_path: Path | None = None
 ) -> dict[str, Any] | None:
     """One protection-change record by id, or ``None`` if there is none."""
-    conn = _open(db_path)
+    conn = _open(db_path, read=True)
     try:
         row = _get_change_row(conn, asset_name, change_id)
         return None if row is None else _change_record(conn, row)
@@ -1041,7 +1041,7 @@ def list_protection_changes(
     db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Protection-change records for an asset (newest first), optionally one label."""
-    conn = _open(db_path)
+    conn = _open(db_path, read=True)
     try:
         query = "SELECT * FROM asset_label_protection_changes WHERE asset_name = ?"
         params: list[str] = [asset_name]
@@ -1608,7 +1608,7 @@ def get_move(
     asset_name: str, move_id: str, *, db_path: Path | None = None
 ) -> dict[str, Any]:
     """One pending-move record by id."""
-    conn = _open(db_path)
+    conn = _open(db_path, read=True)
     try:
         row = _get_move_row(conn, asset_name, move_id)
         if row is None:
@@ -1628,7 +1628,7 @@ def list_moves(
     db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Pending-move records for an asset (newest first), optionally filtered."""
-    conn = _open(db_path)
+    conn = _open(db_path, read=True)
     try:
         query = "SELECT * FROM asset_label_pending_moves WHERE asset_name = ?"
         params: list[str] = [asset_name]

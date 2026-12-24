@@ -276,7 +276,9 @@ Alert-specific guarantees on top of the ADR-0137 fail-safe rules:
   cannot render or send one event gets an `error` entry with `attempts: 0` and
   never stops delivery to the other endpoints. Line breaks in an email header
   (from a subject such as a drift metric name) are replaced by spaces, and
-  `NOVA_ALERTS_DEDUP_MAX_ENTRIES` below 1 counts as 1.
+  `NOVA_ALERTS_DEDUP_MAX_ENTRIES` below 1 counts as 1. A `NOVA_ALERTS_DEDUP_WINDOW_S`
+  that is negative or not a finite number is replaced by 300, with a warning; `0`
+  turns the window off.
 
 ### Notification adapters (Slack / PagerDuty / email)
 
@@ -342,7 +344,8 @@ skipped on its own:
       "event_type": "ops.quota.breached", "severity": "critical",
       "subject": "quota:capsules", "outcome": "delivered",
       "endpoint_id": "webhook-1", "attempts": 1,
-      "capsule_dir": null, "claimed_run_id": null, "first_divergence": null
+      "capsule_dir": null, "claimed_run_id": null, "first_divergence": null,
+      "failed_run": null
     }
   ],
   "total": 1,
@@ -379,9 +382,16 @@ Three additive, nullable row fields feed the dashboard's triage panel (**experim
 - `first_divergence` — `{path, reason, stream, divergent_files}`: the first evidence file that
   no longer matches the seal (file granularity).
 
-They ride in the event `payload` and, for delivered alerts, in the `alert.delivery` audit
+These three ride in the event `payload` and, for delivered alerts, in the `alert.delivery` audit
 entry's details (`capsule_dir` locally only, as above). Alerts raised before this change carry
 none of them.
+
+A fourth additive field, `failed_run`, is not recorded with the alert: the server works it out for
+each answer. It is `null` when the alert has no `capsule_dir`, otherwise `{state, run_id}`. With
+`held`, `GET /api/runs/{run_id}` serves exactly that directory; it is matched by its place in the
+capsule store, not by its `capsule.yaml`, and describes the directory now. For `missing`,
+`outside_store`, `not_linkable` (a link, or a name that is not a plain run id) and `unreadable`,
+`run_id` is `null`. A server without this field does not look the directory up.
 
 Decision record: [ADR-0192 — Alerting & notification bus](../decisions.md). The
 full variable reference and normative semantics are in the maintainers' internal

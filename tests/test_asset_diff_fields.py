@@ -15,6 +15,8 @@ from typer.testing import CliRunner
 
 import novafabric.cli.asset as asset_cli
 import novafabric.cli.diff as diff_cli
+import novafabric.cli.eval_run as eval_cli
+from novafabric.capture.orchestrator import check_asset_status
 from novafabric.cli.main import app
 from novafabric.registry.labels import list_labels, set_label
 from novafabric.registry.prompts import register_prompt_version
@@ -33,12 +35,12 @@ def db_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path / "registry.db"
 
 
-def _register_model(db_path: Path, version: str) -> None:
+def _register_model(db_path: Path, version: str, artifact_path: str = "model.pt") -> None:
     spec = ModelSpec(
         novafabric_spec_version="0.1.0",
         name="scorer",
         version=version,
-        spec={"framework": "pytorch", "artifact_path": "model.pt"},
+        spec={"framework": "pytorch", "artifact_path": artifact_path},
     )
     register_asset(spec, db_path.parent / f"scorer-{version}.yaml", db_path=db_path)
 
@@ -144,6 +146,58 @@ def test_cli_says_nothing_when_latest_agrees(db_path: Path) -> None:
     result = runner.invoke(app, ["asset", "diff", "scorer@1.0.0", "scorer@latest"])
 
     assert result.stderr == ""
+
+
+def test_unified_diff_keeps_a_long_line_whole(db_path: Path) -> None:
+    old, new = "word " * 40 + "old", "word " * 40 + "new"
+    _register_model(db_path, "1.0.0", old)
+    _register_model(db_path, "2.0.0", new)
+    register_prompt_version("triage", old, db_path=db_path)
+    register_prompt_version("triage", new, db_path=db_path)
+
+    asset = runner.invoke(app, ["asset", "diff", "scorer@1.0.0", "scorer@2.0.0"])
+    prompt = runner.invoke(app, ["prompt", "diff", "triage@1", "triage@2"])
+
+    for result in (asset, prompt):
+        assert result.exit_code == 1, result.output
+        lines = result.stdout.rstrip("\n").split("\n")
+        assert all(line[:1] in ("+", "-", "@", " ") for line in lines), result.stdout
+        assert any(line.startswith("-") and old in line for line in lines)
+        assert any(line.startswith("+") and new in line for line in lines)
+
+
+def test_prompt_diff_keeps_a_line_holding_u2028_whole(db_path: Path) -> None:
+    register_prompt_version("triage", "one\u2028two", db_path=db_path)
+    register_prompt_version("triage", "one\u2028three", db_path=db_path)
+
+    result = runner.invoke(app, ["prompt", "diff", "triage@1", "triage@2"])
+
+    lines = result.stdout.split("\n")
+    assert any(line.startswith("-") and "one\u2028two" in line for line in lines), lines
+    assert any(line.startswith("+") and "one\u2028three" in line for line in lines), lines
+
+
+@pytest.mark.parametrize(("selector", "noted"), [("latest", True), ("1.4.1", False)])
+def test_eval_and_capture_check_say_which_version_latest_was(
+    db_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    selector: str,
+    noted: bool,
+) -> None:
+    for version in ("2.0.0", "1.4.1"):
+        _register_model(db_path, version)
+    suites = [{"suite_name": "s", "passed": True, "asset_version": "1.4.1"}]
+    monkeypatch.setattr(
+        eval_cli, "run_evals", lambda name, version: {"passed": True, "suites": suites}
+    )
+
+    evaluated = runner.invoke(app, ["eval", "agent", f"scorer@{selector}"])
+    check_asset_status(f"scorer@{selector}", ["development"], None, False, db_path=db_path)
+
+    assert evaluated.exit_code == 0, evaluated.output
+    assert ("the 'latest' label is 2.0.0" in evaluated.stderr) is noted
+    assert ("the 'latest' label is 2.0.0" in caplog.text) is noted
 
 
 def test_missing_asset_says_nothing_was_compared(db_path: Path) -> None:

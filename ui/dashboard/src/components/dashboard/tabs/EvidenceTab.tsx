@@ -8,12 +8,15 @@ import ActionButton from '../../ui/ActionButton';
 import { useMutation } from '../../../lib/useMutation';
 import { ignoreSingleKeyShortcut } from '../../../lib/shortcuts';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 
 /** Audit-grade evidence assertions (nova evidence, ADR-0087). */
 function AssertionsPanel() {
   const [runId, setRunId] = useState('');
   const completeness = useMutation((rid: string) => api.evidenceCompleteness(rid), { silentSuccess: true });
   const bind = useMutation((rid: string) => api.evidenceBind(rid), { silentSuccess: true });
+  const bindGate = useActionAvailability(FEATURE_CAPABILITY.evidenceBind);
   const rid = runId.trim();
   return (
     <div className="rounded border border-[var(--color-border)] p-4 space-y-2">
@@ -25,8 +28,9 @@ function AssertionsPanel() {
           <input value={runId} onChange={(e) => setRunId(e.target.value)} placeholder="01JABC…" className={`${FIELD_EDGE} w-56 px-2 py-1 text-xs font-mono rounded bg-[var(--color-bg)] text-[var(--color-text)]`} />
         </label>
         <ActionButton onClick={() => completeness.run(rid)} pending={completeness.pending} disabled={!rid} variant="primary">Completeness</ActionButton>
-        <ActionButton onClick={() => bind.run(rid)} pending={bind.pending} disabled={!rid}>Bind (NIST AI RMF)</ActionButton>
+        <ActionButton onClick={() => bind.run(rid)} pending={bind.pending} disabled={!rid || !bindGate.enabled}>Bind (NIST AI RMF)</ActionButton>
       </div>
+      <ActionGateNote availability={bindGate} />
       {completeness.result?.assertion && (
         <pre className="whitespace-pre-wrap font-mono text-[10px] text-[var(--color-text-muted)] bg-[var(--color-bg-sunken)] rounded p-2 max-h-48 overflow-auto">{JSON.stringify(completeness.result.assertion, null, 2)}</pre>
       )}

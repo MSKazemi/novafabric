@@ -130,6 +130,30 @@ def test_a_faithful_comparison_with_no_binding_is_not_a_match() -> None:
     assert verdict_for(_result(fidelity=_AGREEING)) == "semantic-match"
 
 
+@pytest.mark.parametrize(
+    ("contract", "expected"),
+    [
+        (None, "semantic-match"),  # a result that records no coverage: judged as before
+        ({"network_observation_coverage": "complete"}, "semantic-match"),
+        ({"network_observation_coverage": "partial"}, "not-compared"),
+        ({"network_observation_coverage": "none"}, "not-compared"),
+    ],
+)
+def test_an_older_faithful_result_with_incomplete_coverage_is_not_a_match(
+    contract: dict[str, Any] | None, expected: str
+) -> None:
+    result = _result(fidelity=_AGREEING)
+    result.replay_contract = contract
+    assert verdict_for(result) == expected
+
+
+def test_a_block_that_reports_its_coverage_as_unknown_backs_no_match() -> None:
+    unknown = {"name": "network_coverage", "equal": None, "recorded": "complete",
+               "replayed": "partial"}
+    block = {**_AGREEING, "checks": [*_AGREEING["checks"], unknown]}
+    assert verdict_for(_result(fidelity=block)) == "not-compared"
+
+
 def test_a_replay_that_did_not_succeed_is_still_a_mismatch() -> None:
     assert verdict_for(_result(status="failure", fidelity=_AGREEING)) == "mismatch"
 

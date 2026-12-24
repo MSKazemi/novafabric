@@ -1,14 +1,15 @@
-"""Where the server keeps capsules: the interface for ingest, get and list.
+"""Where the server keeps capsules: the interface for ingest and reads.
 
 :class:`CapsuleStore` is what ``POST /v0/capsules``, ``GET /v0/capsules`` and
-``GET /v0/capsules/{run_id}`` go through. :class:`FilesystemCapsuleStore`, one
+``GET /v0/capsules/{run_id}`` go through, and, with a store other than the
+filesystem one, evidence export and seal verification. :class:`FilesystemCapsuleStore`, one
 directory per run under the server's capsule directory, is the default;
 :class:`~novafabric.server.s3_capsule_store.S3CapsuleStore` (experimental) is
 selected by ``server.capsule_store.backend: s3``.
 
-Governed delete, score submission, replay, evidence export and seal checks do
-not use this interface: they work on the capsule directory path directly, so the
-server refuses them when the capsules are not there
+Governed delete, score submission, replay, registration suggestions and usage
+reports do not use this interface: they work on the capsule directory path
+directly, so the server refuses them when the capsules are not there
 (:func:`novafabric.server.deps.require_local_capsules`).
 
 Every method that takes a ``run_id`` raises

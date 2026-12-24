@@ -61,8 +61,27 @@ and [`dashboard.md`](../dashboard.md) for limitations.
 
 **Status: experimental.**
 
-Operators running a shared team deployment can use Postgres as the storage
+Operators running a shared team deployment can start the server with the Postgres
 backend. SQLite remains the default; Postgres is opt-in.
+
+### What is stored where
+
+**`--backend postgres` does not move the server's data to Postgres today.** The `/v0`
+routes read and write the same local files with either backend:
+
+| Data | Where it is, with either backend |
+|---|---|
+| Capsules | the capsule directory, or the [S3 capsule store](#s3-capsule-store-experimental) |
+| Run list (runs cache), assets, evaluation results, lineage | SQLite `registry.db` (`db_path`, `NOVAFABRIC_SERVER_DB_PATH`) |
+| API keys, roles, organizations, workspaces, SCIM users, webhooks, usage | the same `registry.db` |
+| Run metadata (`runs`, with row-level security) | the MetadataStore that `NOVAFABRIC_METADATA_BACKEND` selects, but an upload adds **no row**: it is written only for a caller with a tenant, and no credential carries one ([Tenancy and isolation](server-admin-guide.md#4-tenancy-and-isolation)) |
+
+With `--backend postgres` the server checks the registry schema in Postgres when it starts and
+on `/readyz`, reports not ready when Postgres is down, and accepts `--workers` above 1. All
+workers then share the one `registry.db`, so they must run on the same host. **Keep and back up
+the server's data directory: Postgres does not hold a copy of it.** Whether uploads should fill
+the metadata tables, and under which tenant, is not decided
+([ADR-0271](../decisions.md), proposed).
 
 ### Install the server extra
 
@@ -160,7 +179,9 @@ nova doctor --check-storage --backend postgres
 It copies five registry tables (`assets`, `eval_results`, `lineage_nodes`,
 `lineage_edges`, `asset_status_history`) and no capsules: capsules stay on the
 filesystem. MetadataStore rows (`metadata.db`) need
-`nova db migrate-to-postgres`.
+`nova db migrate-to-postgres`. The `/v0` routes do not read the copied tables
+([What is stored where](#what-is-stored-where)): the server keeps using its SQLite
+`registry.db`, and what it writes there later is not in the copy.
 
 It is safe to re-run after a partial failure. It inserts with
 `ON CONFLICT DO NOTHING`, not an upsert, so a row already in Postgres is never
@@ -569,7 +590,11 @@ pinned-below revision breaks the deploy.
 ### Container (Docker / Compose)
 
 Set `NOVA_MODE=server` on the image. It listens on `NOVA_PORT` (default `7433`)
-and, with `NOVA_WORKERS>1`, runs that many uvicorn workers (requires Postgres):
+and, with `NOVA_WORKERS>1`, runs that many uvicorn workers (requires Postgres).
+With the bundled `docker-compose.yml`, put `NOVA_MODE=server` in `deploy/docker/.env` and run
+`make dev-up`: the server answers on `127.0.0.1:4321`
+([variables](../operator-guide.md#76-deployment-mode-dashboard-or-server-nova_mode)). With
+`docker run`:
 
 The entrypoint waits for Postgres with `pg_isready` against `PGHOST` (default
 `postgres`) / `PGPORT` / `PGUSER`, then, in server mode, runs
@@ -586,19 +611,38 @@ docker run -e NOVA_MODE=server \
   -e NOVAFABRIC_POSTGRES_DSN=postgresql://nova:***@my-pg:5432/nova \
   -e NOVAFABRIC_METADATA_DSN=postgresql://nova:***@my-pg:5432/nova \
   -e NOVA_WORKERS=4 \
-  -p 7433:7433 ghcr.io/mskazemi/novafabric:<X.Y.Z>
+  -v nova-data:/data/nova \
+  -p 127.0.0.1:7433:7433 ghcr.io/mskazemi/novafabric:<X.Y.Z>
 ```
+
+This publishes the server on this machine only. Before you publish it on another address, put TLS in
+front of it or turn it on in the server: the token travels in every request.
 
 For OIDC, mount a `server.yaml` with an `oidc:` block at
 `/home/nova/.config/novafabric/server.yaml`, the container user's
 `~/.config/novafabric/server.yaml` (see Scenario 3). The file must be readable by uid 1000:
 add `-v "$PWD/server.yaml:/home/nova/.config/novafabric/server.yaml:ro"`.
 
-The image sets `NOVAFABRIC_HOME=/data/nova`, a volume, so the server token, keys and
-server-mode capsules are kept there; name it (`-v nova-data:/data/nova`) to reuse it in a
-new container. `/home/nova` is writable but is not a volume: what is written there, such as
-the trust keyring (`~/.config/novafabric/keyring`, moved with `NOVAFABRIC_KEYRING_DIR`),
-goes with the container.
+Everything the server keeps is under `/data/nova`, a volume. Name it, as above, to reuse it
+in a new container; without a name each new container starts with an empty one. The image
+sets:
+
+| Variable | Value in the image | Holds |
+|---|---|---|
+| `NOVAFABRIC_HOME` | `/data/nova` | Server token, keys, server-mode capsules |
+| `NOVAFABRIC_AUDIT_LOG_PATH` | `/data/nova/audit/audit.jsonl` | The hash-chained audit log |
+| `NOVAFABRIC_KEYRING_DIR` | `/data/nova/keyring` | The trust keyring |
+| `NOVAFABRIC_VIEWS_DIR` | `/data/nova/views` | Saved views |
+
+`-e`, the Compose files and the Helm chart override them. `/home/nova` is writable but is
+not a volume: what is written there goes with the container. Images up to v0.122.0 set none
+of them and used `/home/nova`: if you mounted it, read
+[the upgrade note](upgrade-guide.md#54-a-container-started-with-docker-run-home-audit-log-and-keyring)
+before you replace the container.
+
+A platform that assigns the user id (for example `--user 12345:0`) works with a new named
+volume, which group 0 can write. Keep the same user id for that volume: the files are
+private to the user that made them. A host directory keeps its own owner and mode.
 
 **With the bundled Compose file** (`deploy/docker/docker-compose.yml`), the
 DSNs are assembled from `NOVA_POSTGRES_PASSWORD`, which has no default: Compose
@@ -727,8 +771,8 @@ Ansible itself runs on your controller; it is not a NovaFabric dependency. TLS
 certificates, firewalling and where backup sets are kept are also yours. The role can put
 nginx in front of the loopback server with your certificate (opt-in, experimental:
 [TLS reverse proxy](../../deploy/ansible/README.md#tls-reverse-proxy-opt-in)). The README
-lists every variable, the recovery steps and the rollback (restore the pre-upgrade set,
-then install the older release; an older release alone refuses the newer schema).
+lists every variable, the recovery steps and the rollback (install the older release, then
+restore the pre-upgrade set with it; an older release alone refuses the newer schema).
 
 ---
 
@@ -761,7 +805,8 @@ and a `Content-Security-Policy` that loads and runs nothing. An answer to a requ
 `Authorization` header that names no cache policy of its own is sent with
 `Cache-Control: private, no-store`. Over TLS (on the server or at a trusted proxy) a
 non-loopback host name also gets `Strict-Transport-Security: max-age=31536000`, so do not
-reuse that name for plain HTTP. An unhandled server error (500) carries none of these.
+reuse that name for plain HTTP. An unhandled server error (500)
+carries the same headers, and its body is only `Internal Server Error`.
 
 ---
 
@@ -857,12 +902,12 @@ to the `/v0/` API, capsules, assets, lineage, or evidence.
 |---|---|---|
 | `POST` | `/scim/v2/Users` | Provision a user (409 `uniqueness` on duplicate `userName`). |
 | `GET` | `/scim/v2/Users/{id}` | Read one user. |
-| `GET` | `/scim/v2/Users?filter=…` | List; `eq` filter on `userName`/`externalId`/`active`; `startIndex`/`count` pagination. |
+| `GET` | `/scim/v2/Users?filter=…` | List; `eq` filter on `userName`/`externalId`/`active`; `startIndex`/`count` paging, at most 200 per page. |
 | `PATCH` | `/scim/v2/Users/{id}` | Partial update — `active: false` **de-provisions** (Okta and Entra ID PATCH dialects accepted). |
 | `DELETE` | `/scim/v2/Users/{id}` | Hard delete (discouraged; prefer deactivate — it preserves the trail). Leaves a tombstone that keeps the `userName` blocked. |
-| `POST` | `/scim/v2/Groups` | Provision a group (group→role mapping applied via `nova server scim-map-group`). |
+| `POST` | `/scim/v2/Groups` | Provision a group (group→role mapping applied via `nova server scim-map-group`). A group has at most 100,000 members: a create or change over that is a 413. |
 | `GET` | `/scim/v2/Groups/{id}` | Read one group. |
-| `GET` | `/scim/v2/Groups?filter=…` | List groups. |
+| `GET` | `/scim/v2/Groups?filter=…` | List; `eq` filter on `displayName`/`externalId`; paged like Users. |
 | `PATCH` | `/scim/v2/Groups/{id}` | Partial update (membership add/remove). |
 | `PUT` | `/scim/v2/Groups/{id}` | Full-replace update. |
 | `DELETE` | `/scim/v2/Groups/{id}` | Delete a group. |
@@ -989,7 +1034,9 @@ acknowledgement flags `insecure_no_auth`, `i_know_this_is_public`,
 `base_url`, `log_level` or `otel_endpoint` keys — worker count is the
 `--workers` flag. An unknown key under `tls`, `step_up` or `api_keys`, or a
 near-miss of one of those names, stops the server; any other unknown key is
-ignored with a warning in the log.
+ignored with a warning in the log. TLS paths or a step-up age without the block's
+`enabled` stop it too: see the
+[server admin guide](server-admin-guide.md).
 
 **Environment overrides** are a fixed list, not one per key. The main ones:
 `NOVAFABRIC_SERVER_HOST`, `NOVAFABRIC_SERVER_PORT`, `NOVAFABRIC_SERVER_BACKEND`,
@@ -1073,6 +1120,8 @@ What changes with `backend: s3`:
 - **Only sealed capsules** are accepted. An upload without a seal that verifies
   is `422 capsule_not_sealed`; the filesystem store would keep it and answer
   `seal_invalid: true`. The list does not check seals: no `seal_invalid` there.
+- **A manifest that could not be served later** is refused with `400` before
+  anything is written: a `capsule.yaml` that is unreadable or over 16 MiB.
 - A `201` means every file was written, read back and compared, and the commit
   object was created. A stored run id is never overwritten; a second upload of
   it is `409`, also when the content is the same.
@@ -1135,6 +1184,53 @@ What changes with `backend: s3`:
   object version, so it needs no `s3:DeleteObjectVersion`; a write it cannot
   confirm as locked is answered `503` and the object stays in the bucket.
 - Back up the bucket yourself: `nova backup` does not read it.
+
+### Files left by an interrupted upload
+
+An upload writes its files first and its commit object last. If it stops in between, the files
+stay under `<prefix>/blobs/<run_id>/` without a commit. They are never served. No `nova` command
+lists or removes them (**planned**). This script lists them; it only reads, with the same
+credentials as the server, and needs list access only:
+
+```python
+from datetime import datetime, timedelta, timezone
+
+import boto3
+
+BUCKET = "nova-capsules"
+PREFIX = "nova/"  # the configured prefix and a slash; "" when none is configured
+ENDPOINT = None   # the configured endpoint_url, if any
+
+s3 = boto3.client("s3", endpoint_url=ENDPOINT)
+
+
+def objects(folder):
+    pages = s3.get_paginator("list_objects_v2")
+    for page in pages.paginate(Bucket=BUCKET, Prefix=PREFIX + folder):
+        yield from page.get("Contents", [])
+
+
+# The files first, then the commits: an upload that finishes in between is not reported.
+runs = {}
+for item in objects("blobs/"):
+    run_id = item["Key"][len(PREFIX + "blobs/"):].split("/")[0]
+    runs.setdefault(run_id, []).append(item)
+committed = {
+    item["Key"][len(PREFIX + "commits/"):].removesuffix(".json") for item in objects("commits/")
+}
+
+day_ago = datetime.now(timezone.utc) - timedelta(hours=24)
+for run_id, items in sorted(runs.items()):
+    if run_id not in committed and max(i["LastModified"] for i in items) < day_ago:
+        print(run_id, len(items), "files", sum(i["Size"] for i in items), "bytes")
+```
+
+- A run with a file newer than 24 hours is skipped: its upload may still be running.
+- If a listing fails, the script stops with the error and prints no run. Do not act on part of a list.
+- It does not find surplus files of a run that **was** committed, for example from a second upload
+  of the same run id that lost the race.
+- It is a report, not a delete list. Before you remove anything by hand, check that the run id is
+  not in use, and expect a bucket with Object Lock to keep the files until their retention ends.
 
 ---
 
@@ -1258,8 +1354,10 @@ nova server start --backend postgres
 nova doctor --check-storage --backend postgres
 ```
 
-The SQLite file is never deleted or modified. Keep it as a backup until the
-team has confirmed that Postgres is stable.
+The migration never deletes or modifies the SQLite file. **Keep it: the server still
+reads and writes `registry.db` after step 6**, and the Postgres copy is not updated
+([What is stored where](#what-is-stored-where)). To move the server to another host, move
+its `registry.db` and capsule directory too.
 
 Postgres-to-SQLite downgrade migration is explicitly not supported per
 [ADR-0016](../decisions.md).

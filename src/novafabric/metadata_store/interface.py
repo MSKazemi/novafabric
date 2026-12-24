@@ -91,7 +91,7 @@ class MetadataStore(abc.ABC):
         signature_hash: str,
         payload: dict[str, Any],
     ) -> None:
-        """Index a NovaSeal signature for a run. Idempotent on (run_id, signature_hash)."""
+        """Index a signature of a run. Idempotent on (run_id, tenant_id, signature_hash)."""
 
     def delete_run(self, run_id: UUID, tenant_id: UUID) -> int:
         """Remove one run's rows from the derived index; return runs rows removed (0 or 1).

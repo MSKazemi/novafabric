@@ -235,8 +235,11 @@ def _write(
         err_console.print(f"[bold red]{UNSEAL_WARNING}[/bold red]", soft_wrap=True)
 
 
-def _emit_json(key: str, body: Any) -> None:
-    print(json.dumps({key: body, "in_mission_boundary": IN_MISSION_BOUNDARY}, indent=2))
+def _emit_json(key: str, body: Any, capsule_dir: Path) -> None:
+    from novafabric.cli._capsule_ref import capsule_path_field
+
+    where = capsule_path_field(capsule_dir)
+    print(json.dumps({key: body, **where, "in_mission_boundary": IN_MISSION_BOUNDARY}, indent=2))
 
 
 def _boundary() -> None:
@@ -324,7 +327,7 @@ def liability_show(
         raise _fail(f"Invalid liability chain: {exc}") from exc
 
     if json_out:
-        _emit_json("liability_chain", body)
+        _emit_json("liability_chain", body, capsule_dir)
         raise typer.Exit(0)
     if body is None:
         console.print(
@@ -417,7 +420,7 @@ def sla_verify(
         raise _fail(f"Invalid SLA input: {exc}") from exc
 
     if json_out:
-        _emit_json("sla_breach", body)
+        _emit_json("sla_breach", body, capsule_dir)
         raise typer.Exit(0)
     unit = f" {body['unit']}" if body.get("unit") else ""
     console.print(f"sla_ref: {body['sla_ref']}")
@@ -502,7 +505,7 @@ def coverage_check(
         raise _fail(f"Invalid coverage input: {exc}") from exc
 
     if json_out:
-        _emit_json("coverage_trigger", body)
+        _emit_json("coverage_trigger", body, capsule_dir)
         raise typer.Exit(0)
     console.print(f"covered_event_kind: {body['covered_event_kind']}")
     console.print(f"exclusion_set_ref: {body['exclusion_set_ref']}")

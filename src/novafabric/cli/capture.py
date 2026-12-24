@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import math
 import os
+import sqlite3
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Optional
@@ -14,7 +15,7 @@ import typer
 from rich.console import Console
 
 from novafabric._capsule_fs import CapsuleRootChangedError
-from novafabric._paths import default_capsule_dir
+from novafabric._paths import default_capsule_dir, registry_db_path
 from novafabric.capture._finalise_guard import EXIT_STATUS_ATTR
 from novafabric.capture.deployment_env import InvalidDeploymentEnvironmentError
 from novafabric.capture.orchestrator import (
@@ -22,6 +23,7 @@ from novafabric.capture.orchestrator import (
     AssetStatusCheckError,
     CapsuleDirectoryError,
     CaptureOrchestrator,
+    check_asset_status,
 )
 from novafabric.capture.session import InvalidSessionMembershipError
 from novafabric.capture.variant import InvalidVariantAttributionError
@@ -32,7 +34,7 @@ from novafabric.cli._community import (
     is_first_capsule,
 )
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._path_arg import non_empty_path
+from novafabric.cli._path_arg import non_empty_path, sqlite_file_problem
 from novafabric.runners import (
     UnknownRunnerError,
     get_runner,
@@ -495,7 +497,7 @@ def capture_cmd(
                     # in-process, as if no daemon were running.
                     Console(stderr=True).print(
                         "[yellow]warning:[/yellow] a capture daemon is running but "
-                        f"`novacap` could not be started ({exc.strerror or exc}); "
+                        f"`novacap` could not be started ({escape(exc.strerror or exc)}); "
                         "capturing in-process instead."
                     )
 
@@ -533,6 +535,12 @@ def capture_cmd(
     db_env = os.environ.get("NOVAFABRIC_DB_PATH")
     registry_db_path = Path(db_env) if db_env else None
 
+    if asset_ref and (require_statuses or warn_statuses is not None or require_registered):
+        # Here, not in run(): the orchestrator creates the capsule directory first.
+        _check_asset_or_exit(
+            asset_ref, require_statuses, warn_statuses, require_registered, registry_db_path
+        )
+
     base_dir = output_dir or default_capsule_dir()
     try:
         orch = CaptureOrchestrator(
@@ -559,10 +567,6 @@ def capture_cmd(
             runner_options=options_dict or None,
             timeout_s=timeout,
             asset_ref=asset_ref,
-            require_asset_statuses=require_statuses,
-            warn_if_asset_statuses=warn_statuses,
-            require_registered=require_registered,
-            registry_db_path=registry_db_path,
             environment=environment,
             experiment=experiment,
             variant=variant,
@@ -572,9 +576,6 @@ def capture_cmd(
             session_id=session_id,
             session_sequence=session_sequence,
         )
-    except AssetStatusCheckError as exc:
-        console.print(f"[red]Asset status check failed:[/red] {exc}")
-        raise typer.Exit(code=1)
     except InvalidDeploymentEnvironmentError as exc:
         raise typer.BadParameter(str(exc), param_hint="'--environment'") from exc
     except InvalidVariantAttributionError as exc:
@@ -600,7 +601,7 @@ def capture_cmd(
             raise
         console.print(
             f"[red]✗ nova capture stopped:[/red] {escape(exc.strerror or str(exc))} "
-            f"(errno {exc.errno}) while writing under {escape(str(base_dir))}. A capsule "
+            f"(errno {escape(exc.errno)}) while writing under {escape(str(base_dir))}. A capsule "
             "it did not finish has no capsule.yaml or carries "
             "metadata.capture_incomplete, and `nova validate` and `nova verify` fail "
             "it. Free space and capture again.",
@@ -620,8 +621,13 @@ def capture_cmd(
         console.print(f"[red]✗[/red] Workload never started: {escape(detail)}")
     console.print(
         f"{status_icon} Capsule written: {escape(str(result.capsule_dir))}  "
-        f"(run_id={result.run_id})"
+        f"(run_id={result.run_id})",
+        # One line: a hard wrap splits the path (and the run id in it) for anyone who
+        # copies it or reads it from a log.
+        soft_wrap=True,
     )
+    if result.exit_code != 0 and result.runner_status != "failed_setup":
+        console.print(_failed_command_line(result.capsule_dir, result.exit_code), soft_wrap=True)
     if result.unsealed_reason:
         # Review capture-runners-21: a configured seal that failed is not a ✓ alone.
         console.print(
@@ -669,6 +675,20 @@ def capture_cmd(
             soft_wrap=True,
         )
         raise typer.Exit(code=REQUIRE_REPLAYABLE_EXIT)
+
+
+def _failed_command_line(capsule_dir: Path, exit_code: int) -> str:
+    """Where to read why the command failed.
+
+    Capture stores the command's output instead of passing it through, so without this
+    line a failed run shows no reason at all. It names the file and never quotes it.
+    """
+    outputs = capsule_dir / "outputs"
+    status = f"  The command exited with status {process_exit_status(exit_code)}"
+    for name in ("stderr.txt", "stdout.txt"):
+        if (outputs / name).is_file():
+            return f"{status}. Its output is in {escape(str(outputs / name))}"
+    return f"{status} and printed nothing."
 
 
 #: ``errno`` values that mean the capsule's filesystem is full (or over quota).
@@ -760,6 +780,40 @@ def _build_masking_pipeline(
     except (MaskingConfigError, MaskerRegistrationError) as exc:
         console.print(f"[red]Masking pipeline error (fail-closed):[/red] {escape(str(exc))}")
         raise typer.Exit(code=2) from exc
+
+
+def _check_asset_or_exit(
+    asset_ref: str,
+    require_statuses: list[str] | None,
+    warn_statuses: list[str] | None,
+    require_registered: bool,
+    db_path: Path | None,
+) -> None:
+    """The asset pre-flight of ``nova capture``; exits when a requirement is not met.
+
+    A registry that cannot be read refuses a requirement, which would otherwise read
+    as met. With ``--warn-if-asset-status`` alone it is a warning: capture does not
+    block the workload for a check that never could.
+    """
+    path = db_path or registry_db_path()
+    problem = sqlite_file_problem(path)
+    if problem is None:
+        try:
+            check_asset_status(
+                asset_ref, require_statuses, warn_statuses, require_registered, db_path
+            )
+            return
+        except AssetStatusCheckError as exc:
+            console.print(
+                f"[red]Asset status check failed:[/red] {escape(exc)}", soft_wrap=True
+            )
+            raise typer.Exit(code=1) from None
+        except (sqlite3.Error, OSError) as exc:
+            problem = f"the registry database {path} cannot be read ({exc})."
+    if require_statuses or require_registered:
+        typer.echo(f"error: asset {asset_ref} cannot be checked: {problem}", err=True)
+        raise typer.Exit(code=2)
+    typer.echo(f"warning: the status of asset {asset_ref} was not checked: {problem}", err=True)
 
 
 def _print_suggestion_hint(capsule_dir: Path, db_path: Path | None) -> None:

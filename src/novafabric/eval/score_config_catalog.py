@@ -41,7 +41,7 @@ from novafabric.eval.score_config import (
     validate_score_against_config,
 )
 from novafabric.eval.scores import Score, ScoreValueType, append_score
-from novafabric.registry.store import get_connection, get_db_path
+from novafabric.registry.store import get_connection, get_db_path, get_read_connection
 
 __all__ = [
     "ScoreConfigImmutabilityError",
@@ -197,7 +197,7 @@ def get_config(
     name: str, version: int | None = None, db_path: Path | None = None
 ) -> ScoreConfig:
     """Load a config by *name*; latest version when *version* is ``None``."""
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     try:
         _ensure_table(conn)
         if version is None:
@@ -220,7 +220,7 @@ def get_config(
 
 def get_config_by_digest(digest: str, db_path: Path | None = None) -> ScoreConfig:
     """Load a config by its ``sha256:`` content digest (reproducibility-stable ref)."""
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     try:
         _ensure_table(conn)
         row = conn.execute(
@@ -319,7 +319,7 @@ def list_configs(
 ) -> list[ScoreConfig]:
     """List configs — latest version per ``name`` by default; every version with
     ``all_versions=True``. Ordered by ``name`` then descending ``version``."""
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     try:
         _ensure_table(conn)
         if all_versions:
@@ -343,7 +343,7 @@ def list_configs(
 
 def find_config_for_score(name: str, db_path: Path | None = None) -> ScoreConfig | None:
     """Latest config governing metric *name*, or ``None`` (free score — D2 lookup)."""
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     try:
         _ensure_table(conn)
         return _latest(conn, name)

@@ -325,8 +325,9 @@ The directory holds, at its top level, the files the release manifest lists:
 | File | Required | What is checked beyond size and SHA-256 |
 |---|---|---|
 | `novafabric-<version>-*.whl` or `novafabric-<version>.tar.gz` | at least one | that one of the manifest's version is listed |
-| `novafabric-compose-<version>.tar.gz` | yes | the Compose bundle's own `check` (pins, ports, credentials, `SHA256SUMS`), its version, and that `compose.yaml` and `bundle.json` name the same images; read once, from the bytes that were hashed |
+| `novafabric-compose-<version>.tar.gz` | yes, unless `airgap-collection.json` says there is none | the Compose bundle's own `check` (pins, ports, credentials, `SHA256SUMS`), its version, and that `compose.yaml` and `bundle.json` name the same images; read once, from the bytes that were hashed |
 | `<anything>.oci.tar` | one per image the Compose bundle pins | see below |
+| `airgap-collection.json` | no | see [Collected directories](#collected-directories) |
 | other artifacts (Helm chart, SBOM) | no | none |
 | the release manifest | no | may sit in the directory |
 
@@ -369,10 +370,29 @@ bundle, distribution or image archive, 5 an archive that holds an image the Comp
 not pin. `--json` adds `compose_bundle`, `images_checked_offline` (reference, archive, complete
 platforms) and `manifest_signature`.
 
+### Collected directories
+
+`scripts/collect_airgap_release.py` (**experimental**) makes such a directory from a published
+release and adds `airgap-collection.json`, `requirements.txt` and the release's own
+`release-manifest.json` with its `.sigstore.json`
+([Air-gapped installation §9](ops/air-gapped-install.md#9-collect-a-published-release-into-one-directory-experimental)).
+When the manifest lists `airgap-collection.json`, the check also requires (exit 1 unless noted):
+
+- the other three files are listed (exit 4);
+- `requirements.txt` and the wheels match one to one by SHA-256, and no wheel is for another
+  architecture than the collected platform;
+- `release-manifest.json` has the same version, source commit, image digests and chart digests as
+  the directory's manifest, and the same size and SHA-256 for the NovaFabric wheel and chart;
+- each image archive holds the collected platform.
+
+`--manifest-sha256 <64 hex>` refuses any manifest but the one with that SHA-256 (exit 3), before
+an artifact is read. Bring the value across separately from the directory.
+
 What this does not do yet:
 
 - **No signature.** `manifest_signature` is always *not checked*: like `verify`, this detects a
-  file that changed or is missing, not a directory replaced together with its manifest. To carry
+  file that changed or is missing, not a directory replaced together with its manifest, unless you
+  pass `--manifest-sha256`. To carry
   the directory with a signature today, put its files in the signed air-gap tar of
   [Air-gapped installation §8](ops/air-gapped-install.md#8-signed-air-gap-bundle-with-a-complete-wheelhouse-adr-0249)
   (`build_airgap_bundle.py --member <name>=<file>` for each file, signed with your own ed25519
@@ -381,5 +401,5 @@ What this does not do yet:
   keyless by the release check ([above](#signed-manifest-on-the-github-release-experimental));
   this script does not check that signature, so run `cosign verify-blob` on the manifest first.
 - **No load or install.** It does not run `docker load`, `pip install` or the Compose stack.
-- **No Helm OCI chart check** beyond the chart file's hash, and no wheelhouse of dependencies
-  (that is the closure bundle of Air-gapped installation §8).
+- **No Helm OCI chart check** beyond the chart file's hash. Dependency wheels are checked only in
+  a collected directory; the closure bundle of Air-gapped installation §8 carries them too.

@@ -4,7 +4,7 @@ Wraps a ``boto3`` ``bedrock-agent-runtime`` client. ``invoke_agent()`` is
 intercepted and its ``completion`` EventStream is passed through unchanged while
 each AgentCore trace part (every ``Trace`` kind: orchestration, pre-/post-
 processing, routing, custom orchestration, guardrail, failure) is appended to
-``bedrock-traces.jsonl`` — the body at the ``forensic`` capture level, a digest
+``bedrock-traces.jsonl`` — the body at the ``forensic`` capture level, a keyed digest
 otherwise. The capsule is written on the shared adapter core and closes when the
 stream ends, however it ends (``success`` / ``failure`` / ``partial``). A stream
 that reports a ``failureTrace`` is a ``failure`` although it ends normally.
@@ -15,7 +15,6 @@ that reports a ``failureTrace`` is a ``failure`` although it ends normally.
 from __future__ import annotations
 
 import contextvars
-import hashlib
 import json
 from collections.abc import Iterator, Mapping
 from pathlib import Path
@@ -28,7 +27,10 @@ from novafabric.adapters._streaming import (
     guard_iterator,
     record_outcome,
 )
+from novafabric.capture._content_policy import allows_unkeyed_digests, key_failure_reason
 from novafabric.capture._jsonable import json_default
+from novafabric.capture._tool_codec import RESULT_DIGEST_MAX_BYTES, redact_for_digest
+from novafabric.capture.content_digest import cached_digest_key, digest_key_id, keyed_digest
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.record import _payloads_enabled
 
@@ -52,9 +54,30 @@ _in_flight: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 
 
-def _digest(value: Any) -> str:
-    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), default=json_default)
-    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+_DIGEST_DOMAIN = "bedrock.trace.v1"
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=json_default)
+
+
+def _digest_fields(body: Any) -> dict[str, str]:
+    """What stands in for a trace *body* that is not kept.
+
+    A keyed digest of the secret-redacted body and the key's id. A plain hash of a short
+    body can be found by hashing guesses, so without a usable key there is no digest and
+    ``digest_omitted`` says why. Redaction runs in the workload, so its input is bounded.
+    """
+    text = _canonical(body)
+    if len(text.encode("utf-8", "surrogatepass")) > RESULT_DIGEST_MAX_BYTES:
+        return {"digest_omitted": f"the trace is over the {RESULT_DIGEST_MAX_BYTES}-byte limit"}
+    redacted = _canonical(redact_for_digest(json.loads(text)))
+    try:
+        key = cached_digest_key()
+        digest = keyed_digest(key, redacted, domain=_DIGEST_DOMAIN)
+        return {"digest": f"hmac-sha256:{digest}", "digest_key_id": digest_key_id(key)}
+    except Exception as exc:  # noqa: BLE001 -- the record is still written
+        return {"digest_omitted": key_failure_reason(exc)}
 
 
 def trace_records(event: Any, *, payloads: bool) -> list[dict[str, Any]]:
@@ -64,8 +87,8 @@ def trace_records(event: Any, *, payloads: bool) -> list[dict[str, Any]]:
     trace kinds under its own ``trace`` member. Each kind present becomes one
     record: identifiers and the event time always; the trace body itself only
     when the capture level keeps payloads (``forensic``/``air_gapped``,
-    ADR-0066 Amendment 1), otherwise its digest — an orchestration trace holds
-    the full model prompt.
+    ADR-0066 Amendment 1), otherwise :func:`_digest_fields` — an orchestration trace
+    holds the full model prompt. Records written before that carry a ``sha256:`` digest.
     """
     part = event.get("trace") if isinstance(event, Mapping) else None
     if not isinstance(part, Mapping):
@@ -88,7 +111,7 @@ def trace_records(event: Any, *, payloads: bool) -> list[dict[str, Any]]:
         if payloads:
             record[kind] = inner[kind]
         else:
-            record["digest"] = _digest(inner[kind])
+            record.update(_digest_fields(inner[kind]))
         records.append(record)
     return records
 
@@ -141,12 +164,13 @@ def _recorded(stream: Iterator[Any], cap: AdapterCapture) -> Iterator[Any]:
     logged, counted, and said in the capsule (``metadata.dropped_traces``, the
     number of events whose trace was not recorded).
     """
-    payloads = _payloads_enabled(cap.writer)
+    # Under a content policy the writer gets the body and stores what the policy allows.
+    payloads = _payloads_enabled(cap.writer) or not allows_unkeyed_digests(cap.writer)
     dropped = 0
     for event in stream:
         try:
             for record in trace_records(event, payloads=payloads):
-                cap.writer.append_jsonl(_TRACES_FILE, record)
+                cap.writer.append_jsonl(_TRACES_FILE, record, content=_TRACE_KINDS)
                 cap.extensions.setdefault("com.amazonaws.bedrock", {"traces_ref": _TRACES_FILE})
         except Exception as exc:  # noqa: BLE001 -- capture must never block the workload
             note_capture_failure(_FRAMEWORK, _TRACES_FILE, exc)

@@ -25,7 +25,9 @@ from novafabric._capsule_fs import (
 )
 from novafabric._dsn import redact_url_credentials
 from novafabric._lines import split_lines
+from novafabric._paths import evidence_dir
 from novafabric._safe_path import in_store_tombstones
+from novafabric._staging import EXPORT_STAGING
 from novafabric.capture.record_roles import (
     as_counted,
     classify_model_calls,
@@ -59,12 +61,19 @@ def _walk_no_follow(base: Path) -> list[Path]:
     """Every real directory and ``*.zip`` file under *base* (not *base* itself), sorted.
 
     ``os.walk(followlinks=False)`` never descends into a linked directory, and a
-    link entry is never returned, so the walk cannot leave *base*.
+    link entry is never returned, so the walk cannot leave *base*. An evidence folder may
+    lie in the store: the copies its running exports stage are not capsules of it.
     """
     out: list[Path] = []
+    staging = os.path.realpath(evidence_dir() / EXPORT_STAGING)
     for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
         here = Path(dirpath)
-        dirnames[:] = [d for d in dirnames if not in_store_tombstones((here / d).relative_to(base))]
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if not in_store_tombstones((here / d).relative_to(base))
+            and not (d == EXPORT_STAGING and os.path.realpath(here / d) == staging)
+        ]
         for name in dirnames:
             if not (here / name).is_symlink():
                 out.append(here / name)
@@ -97,6 +106,10 @@ class NatsIngestError(RuntimeError):
 
 class CapsuleEventConsumer:
     """Async iterator that yields event dicts from one or more capsule sources."""
+
+    def __init__(self) -> None:
+        #: NATS messages that held no event (not JSON, or JSON that is not an object).
+        self.unusable_messages = 0
 
     # ------------------------------------------------------------------
     # Local-dir source
@@ -240,7 +253,8 @@ class CapsuleEventConsumer:
         A message whose payload is not UTF-8 JSON is terminated (``term()``), not
         nak'd: it can never parse, and a nak asks JetStream to redeliver it at
         once, so the drain loop would fetch the same message forever and never
-        reach the empty fetch that ends it.
+        reach the empty fetch that ends it. JSON that is not an object is acked without
+        being yielded. Both are logged and counted in :attr:`unusable_messages`.
 
         Args:
             nats_url:   NATS server URL (e.g. ``nats://localhost:4222``).
@@ -279,7 +293,14 @@ class CapsuleEventConsumer:
                 for msg in msgs:
                     try:
                         event = json.loads(msg.data.decode("utf-8"))
-                        if isinstance(event, dict):
+                        if not isinstance(event, dict):
+                            self.unusable_messages += 1
+                            logger.warning(
+                                "CapsuleEventConsumer: skipping a NATS message that is a "
+                                "JSON %s, not an event object",
+                                type(event).__name__,
+                            )
+                        else:
                             yield event
                         if flush is None:
                             await msg.ack()
@@ -289,6 +310,7 @@ class CapsuleEventConsumer:
                         # Not nak(): an undecodable payload never decodes, and a
                         # nak'd message is redelivered at once — a drain that
                         # never ends. term() drops it from the consumer for good.
+                        self.unusable_messages += 1
                         logger.warning(
                             "CapsuleEventConsumer: dropping undecodable NATS message: %s",
                             type(exc).__name__,

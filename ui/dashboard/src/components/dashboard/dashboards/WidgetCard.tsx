@@ -12,6 +12,8 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { api, ServeApiError } from '../../../lib/api';
 import type { WidgetDataResponse, WidgetDefinition } from '../../../lib/dashboardTypes';
+import { isRefusal } from '../../../lib/freshness';
+import { askIndexed, queryFailureText } from '../../../lib/queryFailure';
 import { useQuery } from '../../../lib/useQuery';
 import { useToast } from '../../../lib/ToastContext';
 import Badge from '../../ui/primitives/Badge';
@@ -325,12 +327,17 @@ export default function WidgetCard({
   // 422 = the file or its query was refused by validation (ADR-0235 D7):
   // a refusal, not an outage — retrying will not change it, so it is a
   // result state rather than an error with a Retry button.
-  const q = useQuery<WidgetLoad>(async () => {
+  const [waiting, setWaiting] = useState<string | null>(null);
+  const q = useQuery<WidgetLoad>(async (signal) => {
     try {
-      return { data: await api.getWidgetData(widget.id), refusal: null };
+      const data = await askIndexed(
+        () => api.getWidgetData(widget.id), () => !signal.aborted, setWaiting,
+      );
+      return { data, refusal: null };
     } catch (e) {
-      if (e instanceof ServeApiError && e.status === 422) return { data: null, refusal: e.message };
-      throw e;
+      if (e instanceof ServeApiError && e.status === 422) return { data: null, refusal: queryFailureText(e) };
+      // `useQuery` reads the status of a refusal to clear the data it may no longer show.
+      throw isRefusal(e) ? e : new Error(queryFailureText(e));
     }
   }, [widget.id, refreshTick]);
   const headingId = `widget-${widget.id}-title`;
@@ -376,7 +383,9 @@ export default function WidgetCard({
             </div>
             {data.truncated && (
               <p role="note" className="text-[var(--color-status-pending)]">
-                Truncated — more rows exist than are shown. Narrow the widget&apos;s query or raise its limit.
+                {data.truncated_reasons?.length
+                  ? `Truncated: ${data.truncated_reasons.join('; ')}.`
+                  : <>Truncated — more rows exist than are shown. Narrow the widget&apos;s query or raise its limit.</>}
               </p>
             )}
             {data.tree_scope && !data.tree_scope.complete && (
@@ -391,6 +400,7 @@ export default function WidgetCard({
       }
     >
       {widget.description && <p className="mb-2 text-2xs text-[var(--color-text-muted)]">{widget.description}</p>}
+      {waiting && <p role="status" className="mb-2 text-xs text-[var(--color-text-muted)]">{waiting}</p>}
       {q.loading && !data && !refusal && (
         <div role="status" aria-live="polite" className="space-y-2">
           <span className="sr-only">Loading {widget.title}…</span>
@@ -401,7 +411,7 @@ export default function WidgetCard({
       {refusal && (
         <div role="alert" className="text-xs space-y-1" data-testid="widget-refused">
           <Badge tone="danger" dot>refused</Badge>
-          <p className="text-[var(--color-text-muted)]">This widget was refused and is not rendered:</p>
+          <p className="text-[var(--color-text-muted)]">The server did not run this widget&apos;s query:</p>
           <p className="font-mono text-2xs text-[var(--color-text-faint)] break-words">{refusal}</p>
         </div>
       )}

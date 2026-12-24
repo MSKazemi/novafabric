@@ -15,6 +15,11 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._markup import safe
+from novafabric.cli._path_arg import (
+    non_empty_path,
+    require_writable_directory,
+    require_writable_file,
+)
 
 console = Console()
 
@@ -35,7 +40,13 @@ def _collector_callback() -> None:
 @collector_app.command("rebuild")
 def collector_rebuild_cmd(
     target: Annotated[
-        Path, typer.Option("--target", help="Directory to materialize per-run JSONL into")
+        Path,
+        typer.Option(
+            "--target",
+            help="Directory to materialize per-run JSONL into",
+            parser=non_empty_path,
+            metavar="PATH",
+        ),
     ],
     nats_url: Annotated[
         Optional[str],
@@ -73,32 +84,56 @@ def collector_rebuild_cmd(
       nova collector rebuild --target ./rebuilt
       nova collector rebuild --target ./rebuilt --stream NOVA_EVIDENCE --report report.json
     """
-    from novafabric.evidence_fabric.rebuild import OffsetReplayRebuilder, RebuildError
-
-    if target.exists() and not target.is_dir():
-        console.print(f"[red]✗[/red] --target is not a directory: {safe(target)}", soft_wrap=True)
-        raise typer.Exit(code=2)
-
-    rebuilder = OffsetReplayRebuilder(
-        nats_url=nats_url, stream=stream, subject=subject
+    from novafabric.evidence_fabric.rebuild import (
+        OffsetReplayRebuilder,
+        RebuildError,
+        RebuildInputError,
     )
+
+    require_writable_directory(target, "--target")
+    # The rebuild creates --target, so a report directly in it needs no directory yet.
+    require_writable_file(
+        report_path,
+        "--report",
+        creates_parents=report_path is not None and report_path.parent == target,
+    )
+
+    try:
+        rebuilder = OffsetReplayRebuilder(nats_url=nats_url, stream=stream, subject=subject)
+    except RebuildInputError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from None
     try:
         report = asyncio.run(rebuilder.rebuild(target))
     except RebuildError as exc:
-        console.print(f"[red]✗[/red] {safe(exc)}")
+        console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
-    except OSError as exc:
-        console.print(f"[red]✗[/red] broker unreachable: {safe(exc)}")
+    except OSError as exc:  # the broker's own errors are RebuildError
+        console.print(
+            f"[red]✗[/red] cannot write to --target {safe(target)}: {safe(exc)}", soft_wrap=True
+        )
         raise typer.Exit(code=1) from exc
 
     console.print(
         f"[green]✓[/green] Replayed {report.events_replayed} event(s) into "
         f"{safe(report.target_dir)} ({len(report.runs)} run partition(s))"
     )
+    if not report.events_replayed:
+        typer.echo(
+            f"warning: no event in stream {report.stream} matches subject {report.subject}",
+            err=True,
+        )
     for run in report.runs:
         flag = "" if run.order_preserved else "  [red]ORDER VIOLATION[/red]"
         console.print(
             f"  {safe(run.run_id)}: {run.events} events  sha256={safe(run.sha256[:16])}…{flag}"
+        )
+    if report.conflicting_event_ids:
+        shown = ", ".join(event_id[:80] for event_id in report.conflicting_event_ids[:5])
+        console.print(
+            f"[yellow]Warning:[/yellow] {len(report.conflicting_event_ids)} event id(s) name "
+            f"more than one event; every copy was kept: {safe(shown)}",
+            soft_wrap=True,
         )
     if report_path is not None:
         report_path.write_text(report.model_dump_json(indent=2) + "\n")

@@ -1,5 +1,5 @@
 import { useRef, useEffect, useState, useCallback, useMemo, lazy, Suspense } from 'react';
-import { api, getConnection, clearConnection, ping, validateToken, onAuthChange, setConnection, ServeApiError } from '../../lib/api';
+import { api, getConnection, clearConnection, disconnect, followOtherTabs, ping, validateToken, onAuthChange, setConnection, ServeApiError } from '../../lib/api';
 import { isCookieSession } from '../../lib/bearer';
 import {
   endBrowserSession, linkRefusal, NEW_LINK_COMMAND, signInFromUrl, signInWithToken, type LinkSignIn,
@@ -7,7 +7,7 @@ import {
 // #283: the launcher checks /api/version before opening a view the server does not mount.
 import TopologyLauncher, { requestTopology } from './TopologyLauncher';
 import { TabCapabilityGate } from '../ui/CapabilityGate';
-import { TAB_CAPABILITY, primeCapabilities } from '../../lib/featureGate';
+import { TAB_CAPABILITY, forgetCapabilities, primeCapabilities } from '../../lib/featureGate';
 import Sidebar, { type Tab, ALL_TABS, NAV_GROUPS, SHORTCUT_TAB, TAB_SHORTCUT } from './Sidebar';
 import ConnectPanel from './ConnectPanel';
 import { classifySupportFailure, type ConnectFailure } from '../../lib/supportFailure';
@@ -26,7 +26,8 @@ import {
 import { Loading } from './helpers';
 import { usePolling } from '../../lib/usePolling';
 import { useServerReachable } from '../../lib/useServerReachable';
-import { parseRunIds, recallDiffPair } from '../../lib/diffUrlState';
+import { diffHref, parseRunIds, recallDiffPair, type DiffPair } from '../../lib/diffUrlState';
+import { dropStoredInputs } from '../../lib/signOutMemory';
 import { ToastProvider, useToast } from '../../lib/ToastContext';
 import { ignoreSingleKeyShortcut, isTypingTarget, keyboardHelpOpen, singleKeyShortcutsEnabled } from '../../lib/shortcuts';
 
@@ -182,7 +183,15 @@ function DashboardInner() {
   const connectedByHand = useRef(false);
 
   // Reduce the diff session entry to its two ids at start, whichever tab opens.
-  useEffect(() => { recallDiffPair(); }, []);
+  useEffect(() => { recallDiffPair(); dropStoredInputs(); }, []);
+
+  // Nothing read under one sign-in may show under the next.
+  const endView = useCallback(() => {
+    setConnected(false);
+    setServerInfo(null);
+    setCounts({});
+    setStoreRunCount(null);
+  }, []);
 
   // Initial connect / token-from-URL
   useEffect(() => {
@@ -242,28 +251,37 @@ function DashboardInner() {
       }
     })();
 
-    const unsubscribe = onAuthChange(() => {
-      setConnected(false);
-      setServerInfo(null);
+    const unsubscribe = onAuthChange((elsewhere) => {
+      endView();
+      if (elsewhere) {
+        const message = 'The connection was ended in another tab. Connect again to go on.';
+        setBootError(prev => prev ?? { message, kind: 'unauthorized' });
+        return;
+      }
       setBootError({ message: 'Session expired — please reconnect with the current token.', kind: 'unauthorized' });
     });
-    return unsubscribe;
-  }, []);
+    const unfollow = followOtherTabs();
+    return () => { unsubscribe(); unfollow(); };
+  }, [endView]);
 
   // #283: start the one /api/version read as soon as we are connected, so it has
   // usually answered before a gated view mounts (they wait for it, bounded).
+  // Disconnected: forget it, the next credential may hold another scope.
   useEffect(() => {
     if (connected) primeCapabilities();
+    else forgetCapabilities();
   }, [connected]);
 
   // Populate sidebar counts on connect
   useEffect(() => {
     if (!connected) return;
+    let live = true;
     Promise.all([
       api.getStats().catch(() => null),
       api.listHolds().catch(() => null),
       api.incidentList().catch(() => null),
     ]).then(([stats, holds, incidents]) => {
+      if (!live) return; // signed out meanwhile
       setStoreRunCount(typeof stats?.run_count === 'number' ? stats.run_count : null);
       setCounts(prev => ({
         ...prev,
@@ -275,6 +293,7 @@ function DashboardInner() {
         incidents: incidents?.ok === false ? undefined : incidents?.incidents?.filter(i => i.status !== 'closed').length,
       }));
     });
+    return () => { live = false; };
   }, [connected]);
 
   // Keyboard shortcuts. Navigation uses stable mnemonic `g`-sequences
@@ -364,12 +383,9 @@ function DashboardInner() {
   const handleDisconnect = useCallback(() => {
     const { token, base } = getConnection();
     if (token && isCookieSession(token)) void endBrowserSession(base, token);
-    clearConnection();
-    setConnected(false);
-    setServerInfo(null);
-    setCounts({});
-    setStoreRunCount(null);
-  }, []);
+    disconnect();
+    endView();
+  }, [endView]);
 
   const handleTabChange = useCallback((t: Tab) => {
     setTab(t);
@@ -418,6 +434,16 @@ function DashboardInner() {
     handleOpenInvestigation(target, ctx, { newEntry: true });
     document.getElementById('main-content')?.focus({ preventScroll: true });
   }, [handleOpenInvestigation]);
+
+  // The comparison of a run and its replay (#269): a history entry, so Back returns to the
+  // replay workspace. The Diff tab reads the pair from the URL when it opens.
+  const handleCompareReplay = useCallback((pair: DiffPair) => {
+    const href = diffHref(pair);
+    if (href === null) return;
+    window.history.pushState({}, '', `${href}${window.location.hash}`);
+    setTab('diff');
+    document.getElementById('main-content')?.focus({ preventScroll: true });
+  }, []);
 
   // Stable per-section callbacks — created once, never recreated, so tabs don't
   // loop when onCountChange is in their useCallback deps.
@@ -557,6 +583,7 @@ function DashboardInner() {
               onCountChange={handleCountChange('runs')}
               onNavigate={handleTabChange}
               onCompareTo={handleCompareTo}
+              onCompareReplay={handleCompareReplay}
               onInvestigate={handleOpenInvestigation}
             />
           )}

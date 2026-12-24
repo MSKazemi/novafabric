@@ -123,3 +123,17 @@ def test_a_recorded_removal_is_still_unsealed_not_tampering(tmp_path: Path, log:
     assert data["unsealed"] is True
     assert "tampered" not in data
     assert "removed on purpose" in data["message"]
+
+
+def test_a_log_in_postgres_is_said_to_be_not_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.trust.novaseal.removed_seal import LOG_NOT_CHECKED
+
+    monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", "postgresql://db.invalid/seals")
+
+    answer = _verify(tmp_path, _capsule(tmp_path)).json()
+
+    assert answer["sealed"] is False
+    assert "tampered" not in answer
+    assert LOG_NOT_CHECKED in answer["message"]

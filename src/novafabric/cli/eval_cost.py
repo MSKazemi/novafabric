@@ -20,6 +20,8 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 err_console = Console(stderr=True)
 
@@ -54,7 +56,7 @@ def eval_cost_cmd(
         err_console.print(f"[red]Could not read document:[/red] {document} is not UTF-8 text")
         raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Document must be a JSON object.[/red]")
@@ -78,7 +80,7 @@ def eval_cost_cmd(
     except (ValueError, TypeError, OverflowError) as exc:
         # OverflowError: int(1e999) (JSON reads 1e999 as infinity) and float() of an
         # integer literal past the float range both raise it, which escaped as a traceback.
-        err_console.print(f"[red]Invalid eval-cost input:[/red] {exc}")
+        err_console.print(f"[red]Invalid eval-cost input:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
     if json_out:

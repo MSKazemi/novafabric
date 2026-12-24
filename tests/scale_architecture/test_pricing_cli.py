@@ -386,7 +386,13 @@ class TestCostEstimate:
             ]
         )
         capsule = _write_capsule(
-            [{"gen_ai.request.model": "m", "gen_ai.usage.input_tokens": 1000}]
+            [
+                {
+                    "gen_ai.request.model": "m",
+                    "gen_ai.usage.input_tokens": 1000,
+                    "gen_ai.usage.output_tokens": 0,
+                }
+            ]
         )
         result = runner.invoke(
             cost_app, ["estimate", str(capsule), "--at", "2026-03-02", "--format", "json"]

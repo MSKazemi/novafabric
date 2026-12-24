@@ -89,7 +89,9 @@ def test_an_object_event_is_unchanged() -> None:
     event = json.dumps({"event_type": "model_call", "run_id": "r"}).encode()
     assert asyncio.run(consumer._process_raw([event])) == [True]
     assert consumer.dead_letter_count == 0
-    acc.ingest_capsule_events.assert_called_once_with([{"event_type": "model_call", "run_id": "r"}])
+    acc.ingest_capsule_events.assert_called_once_with(
+        [{"event_type": "model_call", "run_id": "r", "tenant": "default"}]
+    )
 
 
 def test_drain_loop_acks_the_whole_batch_around_a_non_object(

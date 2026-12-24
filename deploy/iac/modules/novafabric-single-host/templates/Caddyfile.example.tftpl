@@ -5,6 +5,9 @@
 # automatically when the name resolves to this host and ports 80/443 are
 # reachable by the CA; otherwise configure `tls <cert> <key>` with your own.
 ${hostname} {
-	encode zstd gzip
+	# Compress only the dashboard's own script, style and font files. Never /api: an
+	# answer's length would let whoever can add text to a run guess a secret in it.
+	@dashboard_files path /_astro/* /topology/assets/*
+	encode @dashboard_files zstd gzip
 	reverse_proxy ${listen_host}:${port}
 }

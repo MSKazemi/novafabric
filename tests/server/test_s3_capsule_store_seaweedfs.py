@@ -278,3 +278,51 @@ def test_a_bucket_without_object_lock_stops_a_store_that_requires_it(
     print("object lock check on SeaweedFS:", type(raised.value).__name__, raised.value)
     assert sorted(store._objects.list_keys("")) == before
 
+
+
+class _WithoutLock:
+    """The real gateway for a bucket without Object Lock: only the lock is made up.
+
+    The body and its checksum reach the gateway exactly as the adapter sent them.
+    """
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+        self._until: Any = None
+
+    def put_object(self, **request: Any) -> dict[str, Any]:
+        request.pop("ObjectLockMode")
+        self._until = request.pop("ObjectLockRetainUntilDate")
+        return {"VersionId": "none", **self._client.put_object(**request)}
+
+    def get_object_retention(self, **_request: Any) -> dict[str, Any]:
+        return {"Retention": {"Mode": "COMPLIANCE", "RetainUntilDate": self._until}}
+
+
+def test_the_worm_adapter_sends_a_checksum_the_gateway_accepts(
+    seaweedfs_s3_endpoint: str,
+) -> None:
+    """The object capsule store's S3 adapter, not the server's store. Object Lock is not tested."""
+    import base64
+
+    from botocore.exceptions import ClientError
+
+    from novafabric.object_capsule_store.cas import compute_sha256
+    from novafabric.object_capsule_store.worm.s3 import S3WormAdapter
+
+    client = _client(seaweedfs_s3_endpoint)
+    key, body = f"worm/{uuid.uuid4().hex}", b"capsule bytes"
+    address = compute_sha256(body)
+    # The gateway does check the header: the content address is not the body's SHA-256.
+    with pytest.raises(ClientError) as refused:
+        client.put_object(
+            Bucket=_BUCKET,
+            Key=key,
+            Body=body,
+            ChecksumSHA256=base64.b64encode(bytes.fromhex(address)).decode(),
+        )
+    assert refused.value.response["Error"]["Code"] == "BadDigest"
+
+    S3WormAdapter(bucket=_BUCKET, client=_WithoutLock(client)).put_object(key, body, address, 1)
+
+    assert client.get_object(Bucket=_BUCKET, Key=key)["Body"].read() == body

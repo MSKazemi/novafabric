@@ -124,6 +124,20 @@ def _trace_key(record: dict[str, Any]) -> SpanKey | None:
     return match.group(1), match.group(2)
 
 
+def _stated_namespaces(record: dict[str, Any]) -> list[Any]:
+    """Every ``namespace`` the call names: as recorded, and in the request as sent.
+
+    The record's own arguments can be absent or redacted, so the request that
+    carries the trace context is read too. A value that is not a string is kept:
+    it equals no namespace.
+    """
+    value: Any = record
+    for key in ("mcp", "envelope", "params", "arguments"):
+        value = value.get(key) if isinstance(value, dict) else None
+    named = [a.get("namespace") for a in (record.get("arguments"), value) if isinstance(a, dict)]
+    return [n for n in named if n is not None and n != ""]
+
+
 def _read_tool_calls(data: bytes) -> tuple[list[dict[str, Any]], int]:
     """The MCP ``tools/call`` records and the number of lines that could not be read."""
     calls: list[dict[str, Any]] = []
@@ -163,21 +177,29 @@ def _run_id(capsule_dir: Path) -> str | None:
 
 def _attribute_spans(
     otlp: bytes, call_keys: set[SpanKey]
-) -> tuple[dict[SpanKey, set[str]], int]:
-    """``{call span: audit IDs below it}`` and the count of unusable audit-ID spans.
+) -> tuple[dict[SpanKey, set[str]], set[str], int]:
+    """``{call span: audit IDs below it}``, the audit IDs also seen elsewhere, and
+    the count of unusable audit-ID spans.
 
     Each audit-ID span goes to its nearest ancestor (or itself) that is a
-    recorded tool call.
+    recorded tool call. An audit ID is one API request, so a span that carries it
+    below no recorded call means the request may belong to someone else.
     """
     parents: dict[SpanKey, set[str | None]] = {}
+    conflicting = 0
     for span in parse_otlp_json(json.loads(otlp)):
         trace_id = span["trace_id"].lower()
         parent = span["parent_span_id"]
         parents.setdefault((trace_id, span["span_id"].lower()), set()).add(
             parent.lower() if parent else None
         )
+        # ``_span_links`` takes the first attribute; two that disagree name two requests.
+        ids = [span["attributes"].get(name) for name in k8s_audit.LINK_ATTRIBUTES]
+        ids = [i[0] if isinstance(i, list) and len(i) == 1 else i for i in ids if i is not None]
+        conflicting += any(i != ids[0] for i in ids)
     links, ambiguous = k8s_audit._span_links(otlp)
     below: dict[SpanKey, set[str]] = {}
+    outside: set[str] = set()
     for audit_id, spans in links.items():
         for link in spans:
             trace_id = link.trace_id.lower()
@@ -192,7 +214,9 @@ def _attribute_spans(
                 found = parents.get(key, set())
                 above = next(iter(found)) if len(found) == 1 else None
                 key = (trace_id, above) if above else None
-    return below, ambiguous
+            else:
+                outside.add(audit_id)
+    return below, outside, ambiguous + conflicting
 
 
 def _judge(
@@ -254,6 +278,7 @@ def bind_tool_calls_to_k8s_audit(
     namespaces: list[str] = []
     audit_records: dict[str, k8s_audit.AuditRecord] = {}
     below: dict[SpanKey, set[str]] = {}
+    outside: set[str] = set()
     blockers: list[str] = []
     unusable: str | None = None
     if (
@@ -274,7 +299,7 @@ def bind_tool_calls_to_k8s_audit(
             if k8s_audit._digest(otlp) != derivation.otlp_source:
                 unusable = "audit_evidence_not_verified"
             else:
-                below, ambiguous = _attribute_spans(otlp, {k for k in keys if k})
+                below, outside, ambiguous = _attribute_spans(otlp, {k for k in keys if k})
                 if ambiguous or any(getattr(derivation.coverage, name) for name in _GAPS):
                     blockers.append("audit_evidence_has_gaps")
     if unreadable:
@@ -298,6 +323,8 @@ def bind_tool_calls_to_k8s_audit(
                 reason = "no_audit_id_for_call"
             elif any(shared[a] > 1 for a in audit_ids):
                 reason = "audit_id_shared_between_calls"
+            elif audit_ids & outside:
+                reason = "audit_id_outside_call"
             elif not audit_ids <= audit_records.keys():
                 # Absent from the log, or outside the authorized namespaces.
                 reason = "audit_id_not_in_evidence"
@@ -315,10 +342,12 @@ def bind_tool_calls_to_k8s_audit(
                 for a in sorted(audit_ids)
             ]
             call_blockers = list(blockers)
-            arguments = record.get("arguments")
-            asked = _string(arguments.get("namespace")) if isinstance(arguments, dict) else None
-            if asked is not None and any(r.namespace != asked for r in requests):
+            stated = _stated_namespaces(record)
+            if any(r.namespace != name for r in requests for name in stated):
                 call_blockers.append("namespace_mismatch")
+            elif not stated and len(namespaces) > 1:
+                # Which of the namespaces the call was meant for is not known.
+                call_blockers.append("namespace_not_stated")
             identity, api_user, authorization, reasons = _judge(
                 requests, call_blockers, expected_user
             )

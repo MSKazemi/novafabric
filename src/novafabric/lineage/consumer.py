@@ -37,13 +37,13 @@ this module only makes the window and the dedup cache size configurable.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import tempfile
 import time
 from collections import OrderedDict
-from datetime import timedelta
 from typing import Any, Callable
 
 from novafabric._dsn import redact_url_credentials
@@ -82,6 +82,40 @@ _MIN_ACK_WAIT_S = 60.0
 _FETCH_ERROR_BACKOFF_S = 1.0
 
 
+#: Longest duplicate window accepted, in seconds: JetStream counts it in int64 ns.
+_MAX_DUPLICATE_WINDOW_S = 9_000_000_000.0
+
+
+def _duplicate_window_from_env() -> float:
+    """``NOVA_NATS_DUPLICATE_WINDOW_S`` in seconds, 120 when unset.
+
+    Raises:
+        ValueError: it is not a number above 0 that JetStream can hold. As with
+            ``NOVA_NATS_MAX_DELIVER``, a typo is refused, not replaced.
+    """
+    raw = os.environ.get("NOVA_NATS_DUPLICATE_WINDOW_S", "").strip()
+    if not raw:
+        return 120.0
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 0.0
+    if not 0 < value <= _MAX_DUPLICATE_WINDOW_S:
+        raise ValueError(
+            f"NOVA_NATS_DUPLICATE_WINDOW_S={raw!r} is not a number of seconds above 0"
+        )
+    return value
+
+
+def _event_digest(event: dict[str, Any]) -> str | None:
+    """A digest of *event* that ignores key order; ``None`` when it cannot be taken."""
+    try:
+        text = json.dumps(event, sort_keys=True, separators=(",", ":"))
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 class EdgeDataError(ValueError):
     """The rows cannot be built from these edges, so no retry will ever write them."""
 
@@ -115,20 +149,22 @@ class LineageConsumer:
         self._edge_handlers: dict[str, Callable[..., Any]] = {}
         #: Events skipped because they were not objects or lacked a required id.
         self.malformed_events = 0
+        #: Events skipped because another one with the same event_id, and other content,
+        #: was processed first. A redelivery is not one of them: it is the same event.
+        self.conflicting_duplicates = 0
         #: Messages acked without being written because their rows cannot be built.
         self.poison_messages = 0
         # Persists across run_once() calls (i.e. across NATS fetch batches)
         # for the consumer's lifetime — see SCALE-ADR-001 dedup note above.
         self._dedup_cache_size = dedup_cache_size
-        self._seen_event_ids: OrderedDict[str, None] = OrderedDict()
+        #: event_id -> digest of the event processed under it.
+        self._seen_event_ids: OrderedDict[str, str | None] = OrderedDict()
         # Server-side JetStream Nats-Msg-Id dedup window for the stream this
         # consumer creates (SCALE-ADR-001). NATS' own default is 2 minutes;
         # exposed here so an operator can widen it once real HPC reconnect
         # latency is benchmarked — that benchmark itself remains open pending
         # real cluster hardware, this only makes the window configurable.
-        self.duplicate_window_s = duplicate_window_s or float(
-            os.getenv("NOVA_NATS_DUPLICATE_WINDOW_S", "120")
-        )
+        self.duplicate_window_s = duplicate_window_s or _duplicate_window_from_env()
         logger.info(
             "LineageConsumer configured: nats=%s kuzu=%s dedup_cache_size=%d "
             "duplicate_window_s=%.0f",
@@ -209,7 +245,9 @@ class LineageConsumer:
         for event in events:
             if not isinstance(event, dict):
                 self.malformed_events += 1
-                logger.warning("Skipping a lineage event that is not an object: %r", event)
+                logger.warning(
+                    "Skipping a lineage event that is a %s, not an object", type(event).__name__
+                )
                 continue
             event_id: str | None = event.get("event_id")
             if event_id is not None and not isinstance(event_id, str):
@@ -222,8 +260,19 @@ class LineageConsumer:
                     type(event_id).__name__,
                 )
                 continue
+            digest = _event_digest(event) if event_id is not None else None
             if event_id is not None and event_id in self._seen_event_ids:
-                logger.debug("Deduplicating event_id=%s (redelivered)", event_id)
+                first = self._seen_event_ids[event_id]
+                if first is None or digest is None or first == digest:
+                    logger.debug("Deduplicating event_id=%s (redelivered)", event_id)
+                    continue
+                self.conflicting_duplicates += 1
+                logger.warning(
+                    "Skipping lineage event %r (run %r): an event with the same event_id and "
+                    "different content was processed first; its producer reuses event ids",
+                    event_id,
+                    event.get("run_id"),
+                )
                 continue
 
             # One bad event must not abort the batch (and, from the NATS loop, be
@@ -242,7 +291,7 @@ class LineageConsumer:
             # Remembered only once processed: a resend of a rejected event id, now
             # well-formed, is not a duplicate (review replay-lineage-registry-12).
             if event_id is not None:
-                self._seen_event_ids[event_id] = None
+                self._seen_event_ids[event_id] = digest
                 if len(self._seen_event_ids) > self._dedup_cache_size:
                     self._seen_event_ids.popitem(last=False)
             all_edges.extend(edges)
@@ -333,7 +382,8 @@ class LineageConsumer:
             await js.add_stream(
                 name=stream_name,
                 subjects=[subject],
-                duplicate_window=timedelta(seconds=self.duplicate_window_s),
+                # Seconds as a number: nats-py multiplies it by 1e9, so a timedelta raised.
+                duplicate_window=float(self.duplicate_window_s),
             )
 
         # Acks are held until the flush, so a new consumer is allowed a whole
@@ -425,10 +475,12 @@ class LineageConsumer:
                     )
                     isolated, ok_ids = _isolate()
                     # Or the redelivery would be dropped as a duplicate.
-                    for event_id in unflushed_ids:
-                        self._seen_event_ids.pop(event_id, None)
+                    digests = {
+                        event_id: self._seen_event_ids.pop(event_id, None)
+                        for event_id in unflushed_ids
+                    }
                     for event_id in ok_ids:  # written alone: a redelivery is a duplicate
-                        self._seen_event_ids[event_id] = None
+                        self._seen_event_ids[event_id] = digests.get(event_id)
             acks = unacked if written else isolated
             pending_edges = []
             unacked = []
@@ -462,6 +514,7 @@ class LineageConsumer:
                 try:
                     event = json.loads(msg.data)
                 except (ValueError, RecursionError) as exc:  # too deeply nested to parse
+                    self.malformed_events += 1
                     logger.warning("Skipping malformed NATS message: %s", exc)
                     await msg.ack()
                     continue

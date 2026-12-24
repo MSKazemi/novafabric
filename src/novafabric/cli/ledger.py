@@ -27,6 +27,7 @@ import typer
 from rich.console import Console
 
 from novafabric._capsule_fs import CapsuleEntryError
+from novafabric._paths import EVIDENCE_KEY_NAME, nova_home
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._markup import safe
 from novafabric.compliance.export._seal_guard import StrictCoverageError, refuse_uncovered
@@ -56,6 +57,8 @@ from novafabric.trust.ledger._verify import (
 
 console = Console()
 
+_SIGNING_KEY = "signing key"
+
 ledger_app = typer.Typer(
     help=(
         "Adversary-Anchored Accountability Ledger: per-stream sidecar chains + "
@@ -81,7 +84,13 @@ def _load_signer(path: Path, what: str) -> LocalSigner:
     try:
         return LocalSigner(path)
     except (OSError, ValueError) as exc:
-        console.print(f"[red]Failed to load {safe(what)}:[/red] {safe(exc)}")
+        console.print(f"[red]Failed to load {safe(what)}:[/red] {safe(exc)}", soft_wrap=True)
+        if isinstance(exc, FileNotFoundError) and what == _SIGNING_KEY:
+            made = nova_home() / "keys" / EVIDENCE_KEY_NAME
+            console.print(
+                f"`nova init` creates a signing key at {safe(made)}; pass it with --key.",
+                soft_wrap=True,
+            )
         raise typer.Exit(code=1) from exc
 
 
@@ -108,13 +117,19 @@ def ledger_anchor_cmd(
     capsule: Annotated[str, typer.Argument(help="Capsule directory")],
     key: Annotated[
         Path,
-        typer.Option("--key", help="PEM ed25519 private key (DSSE-signs the checkpoint)"),
+        typer.Option(
+            "--key",
+            help=(
+                "PEM ed25519 private key (DSSE-signs the checkpoint); `nova init` creates "
+                "one at $NOVAFABRIC_HOME/keys/signing_key.pem"
+            ),
+        ),
     ],
     node_id: Annotated[
         str, typer.Option("--node-id", help="Signing node identity")
     ] = "local",
     epoch: Annotated[
-        int, typer.Option("--epoch", help="Ratchet epoch of the signing key")
+        int, typer.Option("--epoch", min=0, help="Ratchet epoch of the signing key")
     ] = 0,
     agent_id: Annotated[
         Optional[str], typer.Option("--agent-id", help="Agent identity to bind")
@@ -191,7 +206,7 @@ def ledger_anchor_cmd(
         console.print("[red]No .jsonl evidence streams to anchor.[/red]")
         raise typer.Exit(code=1)
 
-    signer = _load_signer(key, "signing key")
+    signer = _load_signer(key, _SIGNING_KEY)
     outgoing = None
     if rotate_from is not None:
         outgoing = _load_signer(rotate_from, "--rotate-from key")
@@ -288,7 +303,7 @@ def ledger_verify_cmd(
     ] = None,
     observed_epoch: Annotated[
         Optional[int],
-        typer.Option("--observed-epoch", help="Reject a checkpoint epoch below this"),
+        typer.Option("--observed-epoch", min=0, help="Reject a checkpoint epoch below this"),
     ] = None,
     merkle_db: Annotated[
         Optional[str],

@@ -347,6 +347,11 @@ export default function DashboardsView({ refreshTick: externalTick = 0 }: { refr
             </ul>
           </div>
         )}
+        {data.truncated && (
+          <p role="note" className="text-2xs text-[var(--color-status-pending)]">
+            Truncated: {data.truncated_reasons?.join('; ') ?? 'not every file is listed'}.
+          </p>
+        )}
         <RefusedFiles files={invalid} />
       </nav>
 

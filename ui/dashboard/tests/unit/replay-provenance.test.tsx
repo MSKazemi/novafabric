@@ -224,6 +224,29 @@ describe('faithfulCaveats', () => {
     expect(screen.getByText(/out\.tmp \(moved_to_compared_file\)/)).toBeInTheDocument();
   });
 
+  it('never shows a stored faithful verdict with incomplete network coverage as a pass', () => {
+    const fidelity = { verdict: 'faithful', checks: OBSERVED };
+    for (const [coverage, gaps, shown] of [
+      ['partial', ['grpc', 'unix_socket'], 'partial (grpc, unix_socket)'],
+      ['partial', undefined, 'partial'],
+      ['none', [], 'none'],
+    ] as const) {
+      const r = replay({
+        fidelity, counts: CLEAN, network_observation_coverage: coverage,
+        network_observation_gaps: gaps ? [...gaps] : undefined,
+      });
+      expect(faithfulCaveats(r)).toEqual([expect.stringContaining(`coverage was ${shown}:`)]);
+      expect(verdictView(r).label).toBe('faithful'); // as recorded
+      expect(verdictView(r).tone).toBe('pending');
+      const { unmount } = render(<ReplayProvenance view={view([r])} loading={false} capsuleRef="" />);
+      expect(screen.getByText(`network coverage: ${shown}`)).toBeInTheDocument();
+      unmount();
+    }
+    const complete = replay({ fidelity, counts: CLEAN, network_observation_coverage: 'complete' });
+    expect(faithfulCaveats(complete)).toEqual([]);
+    expect(verdictView(complete).tone).toBe('success');
+  });
+
   it('is empty for any verdict other than faithful', () => {
     expect(faithfulCaveats(replay({ fidelity: { verdict: 'diverged' }, counts: { model_calls_mocked: 0, tool_calls_mocked: 0 } }))).toEqual([]);
     expect(faithfulCaveats(replay({ fidelity: null }))).toEqual([]);

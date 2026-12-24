@@ -173,6 +173,16 @@ not a tree over the files of one capsule.
   `$NOVAFABRIC_HOME/novaseal-merkle.db` (set with `merkle_db`, or override
   process-wide with `NOVAFABRIC_SEAL_DB_PATH`). A Postgres backend (a
   `postgresql://` DSN in either place) is experimental.
+- Triggers refuse `UPDATE` and `DELETE` on the leaves. On Postgres they also refuse
+  `TRUNCATE` on both tables and any change to a stored tree head; a log that an
+  earlier release created gets these triggers the next time the owner of its tables
+  opens it. An append that finds a tree head for the size it is about to reach fails with
+  "leaves were removed from the Postgres seal log": the run is captured but not sealed, and
+  `nova seal log verify` reports the log as failed. In SQLite the tree heads have no triggers. **Triggers stop mistakes, not
+  the operator:** the owner of the tables, a superuser, or whoever can write the
+  SQLite file can disable them and rewrite the log. The protection against that is a
+  tree head kept outside the operator's control, witnessed or anchored, and checked
+  with `nova seal log verify --consistency N --old-root HEX`.
 - `.seal/log-entry.json` records `leaf_index`, `leaf_hash`, `root_hash`,
   `tree_size` and `entry` for this capsule. New seals also carry the Merkle
   inclusion proof in this file, and the entry is bound to the sealed capsule.
@@ -276,6 +286,11 @@ and an entry that records `run_id`: a capsule sealed by an earlier release, or v
 no log is configured, still reads as not sealed. A capsule with no `.seal/` whose
 `capsule.yaml` cannot be parsed has no `run_id` to match: where the log names any run, it
 is reported the same way, because nothing tells whether it was sealed.
+**A log in Postgres is not read by this check.** `nova verify` (also in `--json`, as
+`removed_seal_not_checked`), `nova assure`, `nova forensics timeline` and
+`POST /api/runs/{run_id}/verify` then say that the log was not checked and that a removed seal
+cannot be ruled out. Exports, regulatory reports and the trust radar do not say it: there such a
+capsule reads as not sealed.
 
 A seal **renamed** away (a `.seal.unsealed-*` directory that no unseal record names, or a record
 that cannot be used) needs no log. `nova verify` reports `UNSEALED` and exits `1`; `nova assure`,

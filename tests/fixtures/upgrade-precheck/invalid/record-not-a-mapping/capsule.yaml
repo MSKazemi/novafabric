@@ -1,0 +1,4 @@
+run_id: synthetic-record-not-a-mapping
+extensions:
+  io.novafabric.upgrade_precheck:
+  - approved

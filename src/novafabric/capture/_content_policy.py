@@ -145,7 +145,8 @@ def _retention(level: CaptureLevel, ceiling: CaptureLevel | None) -> ContentRete
     return ContentRetention.MINIMIZED
 
 
-def _key_failure_reason(exc: BaseException) -> str:
+def key_failure_reason(exc: BaseException) -> str:
+    """The fixed text for why the content-digest key cannot be used. Holds no path."""
     from novafabric.capture.content_digest import (
         DigestKeyInsecureError,
         DigestKeyLocationError,
@@ -174,7 +175,7 @@ def _load_key(
         key = load_digest_key(key_dir)
         key_id = digest_key_id(key)
     except Exception as exc:  # noqa: BLE001 -- any failure means no key, never a fallback
-        return None, None, _key_failure_reason(exc)
+        return None, None, key_failure_reason(exc)
     if key_id in revoked_key_ids:
         return None, None, REASON_KEY_REVOKED
     return key, key_id, None
@@ -229,3 +230,14 @@ def allows_unkeyed_digests(writer: Any) -> bool:
     policy = getattr(writer, "content_policy", None)
     return policy is None or policy.is_legacy
 
+
+def withholds_content(writer: Any) -> bool:
+    """Whether *writer*'s run has a content policy that keeps content out of the capsule.
+
+    For text that has no record of its own to project, such as the manifest's error
+    message. Only a full policy with a usable key stores content.
+    """
+    policy = getattr(writer, "content_policy", None)
+    if policy is None or policy.is_legacy:
+        return False
+    return not (policy.retention is ContentRetention.FULL and policy.has_key)

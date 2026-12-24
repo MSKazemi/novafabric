@@ -153,7 +153,7 @@ def _resolve_registry_files(
                 if path != canonical_worm:
                     warn_legacy_registry_file(path, canonical_worm, used=True)
     except InvalidRegistryNameError as exc:
-        console.print(f"[red]✗[/red] {exc}")
+        console.print(f"[red]✗[/red] {escape(exc)}")
         raise typer.Exit(code=1) from exc
     except RegistryStateUnreadableError as exc:
         _refuse(f"{POLICY_UNAVAILABLE}: {exc}")
@@ -244,7 +244,7 @@ def _read_active_hold_ids(
     try:
         return active_hold_ids(registry, extra_roots=locations)
     except InvalidRegistryNameError as exc:
-        console.print(f"[red]✗[/red] {exc}")
+        console.print(f"[red]✗[/red] {escape(exc)}")
         raise typer.Exit(code=1) from exc
 
 

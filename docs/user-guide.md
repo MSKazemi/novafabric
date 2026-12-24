@@ -12,10 +12,9 @@ once you are capturing, replaying, diffing, and auditing real runs.
   [Run Capsule](concepts.md) — with no changes to your application code.
 - How to **inspect and validate** a capsule, and how to gate CI on capsule
   integrity and on the secret scanner's findings.
-- How to **replay** a captured run, and how to run the checks that execute nothing
-  (`forensic`, `semantic`, `exact`, `mocked`, and the experimental
-  `intervention`) and **diff** two runs
-  structurally as a regression gate.
+- How to **replay** a captured run (`mocked`, and the experimental `intervention`), how to
+  run the checks that execute nothing (`forensic`, `semantic`, `exact`), and how to
+  **diff** two runs structurally as a regression gate.
 - How to query the **lineage graph** — provenance, blast-radius, replay-chain,
   time-travel — and emit OpenLineage events to a data catalog.
 - How to use the **trust layer** — redaction and signed Evidence Bundles an
@@ -138,6 +137,16 @@ On success:
 
 ```
 ✓ Capsule written: /home/me/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX  (run_id=01HXAY7M5JZ8R7K4P9DPBYK2WX)
+```
+
+A line that starts with `replay:` follows. It says whether a strict mocked replay could serve
+what was recorded.
+
+When the command fails, a second line says where its output is:
+
+```
+✗ Capsule written: /home/me/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX  (run_id=01HXAY7M5JZ8R7K4P9DPBYK2WX)
+  The command exited with status 1. Its output is in /home/me/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/outputs/stderr.txt
 ```
 
 **What gets captured.** The following transports are hooked automatically via a
@@ -267,7 +276,11 @@ restart it; the manifest then says `otlp.content: full`, and each record also li
 digests under `otlp.content_digests`. A request cannot change this. In Python, the level is read
 when `ingest_otlp_json` is called, or pass `content="full"` or `content="digest"` (and
 optionally `digest_key=` with 32 bytes). Span, tool and agent names are kept in both modes, cut
-to 256 characters. Capsules ingested before this default are not changed.
+to 256 characters; one over 4,096 characters is replaced by `[withheld: N characters]`. So is
+each further name once a request's names of over 256 characters, with the names of the producers it
+lists, reach 131,072 characters; a repeated name counts once. `metadata.otlp.names_withheld` and
+`names_withheld` in the response say how many. Capsules
+ingested before this default are not changed.
 
 `nova diff` compares withheld content by digest only when both sides use the same `key_id`;
 otherwise it reports the call's content as **not comparable**, never as unchanged, and
@@ -350,8 +363,8 @@ toolkit exports functions, workflows and tasks all as `CHAIN`, so ingest also re
 sink)*. **Export the `openinference` projection** if refusals matter: it is the only one of the
 three whose guardrail spans ingest can read. A refusal there becomes a `blocked` record named
 after the guardrail, with the refused tool in `details.target_name`. A target that is not
-shaped like a name (up to 256 letters, digits and `_.:/@+-`), or that matches a secret rule, is
-left out and the record says `details.target_name_withheld: true`. What an import does not
+shaped like a name (up to 256 letters, digits and `_.:/@+-`), that matches a secret rule, or that has over 4,096
+characters, is left out and the record says `details.target_name_withheld: true`. What an import does not
 show, and why:
 
 - **A tool that started and never ended** was in none of the three projections. Nothing else in
@@ -455,8 +468,8 @@ or defaulted to `chat`, `tool_name` when taken from the span name or `unknown`, 
 call counts and `lineage.jsonl`.
 
 **Filled in by the importer** on each call record: `schema_version`, `semconv_version` (of
-the attribute names the record uses, not the exporter's), `parent_span_id` (the capsule's one
-ingest span, never the exported parent), and on tool calls `tool_version`, `tool_provider` and
+the attribute names the record uses, not the exporter's), `parent_span_id` (the capsule's
+ingest span, or one that groups calls as in the table below; never the exported parent), and on tool calls `tool_version`, `tool_provider` and
 `mutation_class` as `unknown`, with `agent_call_id`, `arguments_schema_ref` and
 `result_schema_ref` null.
 
@@ -486,7 +499,7 @@ OpenTelemetry's `generate_content`; releases before this change reject that name
 | `mutating_tool_count` | Always `0`. Ingest does not decide whether a tool changes anything, so `0` is **not** evidence that none did |
 | `command`, `inputs`, `outputs` | Empty because an import carries none, not because the run had none |
 | `created_at`, `finished_at`, `duration_ms` | From the earliest start and latest end of the mapped calls. With no start time, `created_at` is the earliest end time, or the ingest time if there is none either; with no end time, `finished_at` equals `created_at`; `duration_ms` is then `0` |
-| the record in `trace.jsonl`, named by `trace_root_span_id` | A root span **NovaFabric makes itself**, named `novafabric.otlp_ingest`, to record the import. It is not a span from the export: its `status` is `error` when the run is `partial` and `ok` when it is `success`, and its attributes are the capture level and the span counts |
+| the records in `trace.jsonl`; the first is named by `trace_root_span_id` | A root span **NovaFabric makes itself**, named `novafabric.otlp_ingest`, to record the import. It is not a span from the export: its `status` is `error` when the run is `partial` and `ok` when it is `success`, and its attributes are the capture level and the span counts. A mixed export adds the grouping spans described in the table below, also made by NovaFabric |
 
 **Unavailable** (not recorded, and not guessed): the command line and process output, span
 and parent ids, anything the exporter sampled out or never emitted, and whether the trace is
@@ -508,8 +521,9 @@ lists the codes, comma separated; the codes hold no value from the export.
 | A model asked for a tool call and no tool span has that call id (without an id: that tool name) | Run: `tool_outcome_missing`. Tool spans that carry no call id give this too |
 | More requested tool calls in one attribute than ingest reads | Run: `tool_requests_truncated` |
 | A tool call under the Vercel AI SDK `LegacyOpenTelemetry` names (`ai.toolCall.*`, `ai.response.toolCalls`) | No tool call record: ingest does not map these names. Run: `tool_call_not_recorded` |
-| The same span id twice | Both calls are recorded; nothing is removed. Run: `duplicate_span_id` |
-| More than one trace id, or more than one `gen_ai.conversation.id` or `session.id` | **One** capsule holding all of them (by default; see "One capsule per trace" below). Run: `multiple_traces`, `multiple_sessions`. A collector that batches unrelated traces gives this |
+| The same span again in one request: same trace id, same span id, same content (a retry inside a collector gives this) | One call. The copies left out are counted in `metadata.otlp.spans_repeated`; the run's status does not change |
+| Different spans with one trace id and span id, or a repeated span without a trace id | All are recorded, because nothing shows which one is right, so token and call totals may be too high. Run: `duplicate_span_id`, and the server logs a warning. The calls concerned have one `parent_span_id`, a `novafabric.otlp_ingest.shared_span_id` span in `trace.jsonl` |
+| More than one trace id, or more than one `gen_ai.conversation.id` or `session.id` | **One** capsule holding all of them (by default; see "One capsule per trace" below). Run: `multiple_traces`, `multiple_sessions`. With several trace ids, `metadata.otlp.trace_count` says how many, and `trace.jsonl` has one `novafabric.otlp_ingest.trace` span per trace that has a call, with that trace's own times; each call's `parent_span_id` names its trace's span. The manifest's `duration_ms`, the token totals and `otlp.agent_name` do not separate them, and a guardrail record does not say which trace it is from. A collector that batches unrelated traces gives this |
 | A span with an end time and no status | `success`: OpenTelemetry leaves the status unset on a normal end. It does **not** show the operation did what it was meant to |
 | A span that is left out and that nothing else points at | Its call is absent. Nothing reports the gap |
 | A NeMo Guardrails rail span with `rail.stop` true: the rail blocked the request | A `GuardrailEvaluated` record in `guardrail_events.jsonl`, outcome `blocked`. Run: `guardrail_blocked` |
@@ -521,6 +535,23 @@ lists the codes, comma separated; the codes hold no value from the export.
 | A token count that is text, negative or fractional | Not recorded as usage; kept under `otlp.unmapped` |
 | `NaN` or `Infinity` | The string `"NaN"`, `"Infinity"` or `"-Infinity"`. In a numeric model-call field (such as `temperature`) the string is not written under that name: by default only its length and keyed digest are kept, under `otlp.content_withheld` |
 | An attribute value nested more than 32 levels, or a body that is not valid JSON or protobuf | The whole export is refused with HTTP 400; nothing is written |
+
+**Which producer versions the mapping was tested with (experimental).** Producers rename
+attributes between versions, so reading a version nobody tested is a guess. Two manifest fields
+say so; neither changes the run's `status`:
+
+- `metadata.otlp.producers`: a JSON list of the instrumentation scopes that sent the spans, as
+  `name@version` (at most 16 entries; the last then says how many more).
+- `metadata.otlp.producer_support`:
+
+| Value | Meaning |
+|---|---|
+| `tested` | Every scope is one whose real output is a fixture in this repository: `@mastra/otel-exporter` 1.6.5, `nemo-guardrails` and `nemo_guardrails` 0.25.0, or NovaFabric's own exporter at the current mapping version |
+| `untested` | At least one scope has another name or version. **The mapping is a guess for its spans**: a call may be missing or a field misread |
+| `unidentified` | At least one span does not say which version produced it (no scope, no version, or a version that is not the producer's), so nothing can be said. NeMo Relay, NeMo Agent Toolkit and the Vercel AI SDK give this, although releases of them were tested |
+
+All spans count, also the skipped ones, because a renamed attribute makes a span look like one
+that is not a GenAI span. `tested` covers the named scope, not what else was installed with it.
 
 **One capsule per trace (experimental).** An OTLP request is a transport batch, not a run: a
 collector may put unrelated traces into one. Start the server with
@@ -535,8 +566,8 @@ must be `1`, and a request cannot change it.
 - A request with more than 32 trace ids is not split. It becomes one capsule, `partial` with
   `multiple_traces`, as with the setting off. Nothing is refused or dropped.
 - A trace sent in two requests stays two capsules. Capsules are never appended to.
-- The same export sent twice makes two capsules: ingest does not deduplicate requests, and a
-  capsule records no trace id or request digest to match them by.
+- The same request sent again does not make a second capsule; see "A request that is sent
+  again" below.
 - Resource attributes are not a split key: two tenants' traces in one request are kept apart
   only if their trace ids differ.
 
@@ -562,11 +593,35 @@ a 500. When a capsule was not written, the JSON answer also carries the OTLP fie
 protobuf request, so a protobuf exporter may not read it.
 **Check `write_error` or `partialSuccess`: a 200 is not proof that every trace was stored.**
 
+**A request that is sent again (experimental).** An exporter that gets no answer in time sends
+the same request again. `nova serve` recognises it and answers with the capsules it already
+made: a normal success, with `received_again` saying how often the request came before.
+
+- *Same* means the same bytes after gunzip, from the same token, in the same encoding, with the
+  same capsule directory, split setting and content mode. An exporter that regroups its spans
+  sends another request, and that makes a new capsule. So does a changed token: two senders
+  are never told about each other's requests.
+- The manifest holds `metadata.otlp.request_digest`, a keyed digest like the content digests. An
+  unsealed capsule also counts the later copies in `metadata.otlp.request_received_again`. A
+  sealed capsule is never changed; the server log names it each time.
+- Copies that arrive together make one capsule: the later ones wait, at most 60 seconds, and then
+  get a 503, which exporters retry.
+- If the first attempt failed or the server was killed, the retry writes what is missing. Files a
+  killed attempt left behind stay for `nova doctor --recover`.
+- **If the capsule was deleted, by retention, erasure or hand, it is not written again.** The
+  answer is still a success, with `{"capsule_id": null, "deleted": true}` for that capsule, so
+  that an automatic retry does not bring back what somebody removed. To import the data again on
+  purpose, send it with another token. This is not an erasure control: the same spans in another
+  request are ingested.
+- The index is `$NOVAFABRIC_HOME/otlp-requests/`. It holds digests, capsule ids and counts, and the
+  newest 100,000 requests. A request older than that, or sent after the index was lost, is new. If
+  the index or the digest key cannot be used, ingest goes on without this check and logs a warning.
+
 Each capsule is scanned, sealed and, with a timestamp authority configured, timestamped on its
 own, one after another, before the request is answered. A split request therefore takes
 several times as long as the same spans in one capsule, and can exceed an exporter's timeout;
-the exporter's retry then makes the capsules a second time. Lower the exporter's batch size or
-raise its timeout.
+the exporter's retry then waits for the first attempt and gets its capsules. Lower the
+exporter's batch size or raise its timeout.
 
 Measured on an AWS c7i.8xlarge (32 vCPU), one request at a time, four spans per trace, sealed
 with a local `nova seal init` key; median of 30 requests, one run. The timestamp authority (TSA)
@@ -624,7 +679,10 @@ metadata is kept: times, severity (mapped to `log_level` exactly as above), ids,
 (`body.content_digest`: HMAC-SHA-256 under this installation's content-digest key, so
 digests are comparable only within one installation, under one `key_id`). Set
 `NOVAFABRIC_OTLP_LOGS_STORE_BODY=1` to also keep body text and attribute values, redacted
-with the capture secret rules and truncated. Bounds: 16 MiB per request, 10 000 records per
+with the capture secret rules and truncated. Attribute keys, severity text, service and event names
+are always redacted; one over 4,096 characters, and each further one once a request's names reach
+131,072 characters, is kept as `[withheld: N characters]` and counted in the answer's
+`names_withheld` (experimental). Bounds: 16 MiB per request, 10 000 records per
 request, 64 MiB per stream file; records over the file cap come back as OTLP
 `partialSuccess.rejectedLogRecords`.
 
@@ -1112,10 +1170,13 @@ Clean output:
 With findings:
 
 ```
-! 01HXAY7M5JZ8R7K4P9DPBYK2WX: 2 findings (critical=2, high=0, medium=0, low=0)
-rule_id          severity  target           strategy
-openai-api-key   critical  model-calls.jsonl  mask
-github-token     critical  outputs/stdout.txt  mask
+! 01HXAY7M5JZ8R7K4P9DPBYK2WX: 2 findings (critical=1, high=1, medium=0, low=0)
+┏━━━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━┓
+┃ rule_id         ┃ severity ┃ target             ┃ strategy ┃
+┡━━━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━┩
+│ openai-api-key  │ critical │ outputs/stdout.txt │ mask     │
+│ mistral-api-key │ high     │ outputs/stdout.txt │ mask     │
+└─────────────────┴──────────┴────────────────────┴──────────┘
 ```
 
 Use `--fail-on <severity>` to gate CI on severity level:
@@ -1140,12 +1201,13 @@ what the agent actually said or did — not just by run id or command:
 nova search "invoice INV-2291"        # which run mentioned this invoice?
 nova search "rm -rf"                  # where did an agent run this? (literal)
 nova search "429" --status failure    # failed runs that saw a rate limit
-nova search --reindex                 # one-time backfill of older capsules
+nova search --reindex                 # index what `nova capture` wrote; run it first
 ```
 
 The index lives in the local registry DB (SQLite FTS5, zero new
-dependencies) and only ever contains **post-redaction** capsule text — the
-same four files the secret scanner redacts before a capsule is complete.
+dependencies) and only ever contains **post-redaction** capsule text, from four files:
+`model-calls.jsonl`, `tool-calls.jsonl`, `trace.jsonl` and `capsule.yaml`. What the
+workload printed (`outputs/stdout.txt`, `outputs/stderr.txt`) is not indexed.
 New capsules are indexed automatically at ingest (`nova serve` /
 `nova ingest-capsule`); run `nova search --reindex` once to backfill
 capsules captured before this feature. A capsule missing one of those files
@@ -1308,8 +1370,8 @@ unsupported surface (`parse`, legacy completions, `with_raw_response`), an MCP o
 `record.tool` call whose record cannot be served (`tool_result_not_servable`), or a
 recorded response that is never requested makes the replay `failure` with a
 `divergence_reason`. A model request with no recorded answer is not sent, also when
-it goes around the SDK to a model-API path such as `/v1/chat/completions` on any
-host (experimental;
+it goes around the SDK to a model-API path such as `/v1/chat/completions`, or with a
+JSON body that names a model and its input, on any host (experimental;
 [which requests, and what is not detected](architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304)).
 `--permissive` keeps the older warn-and-continue behaviour: it sends such a request,
 prints it and only reports — except that an unmatched MCP or `record.tool` call runs live only if
@@ -1327,11 +1389,11 @@ plugin, and OpenAI Agents and LangChain tools through their `wrap_tools`) — an
 `allow: true` override — and never stop a tool replay does not intercept:
 
 ```bash
-nova replay ~/.novafabric/capsules/01HX.../ --mode mocked \
-  --allow-readonly             # rung: read-only tool calls
-  --allow-mutating             # rung: idempotent / non-idempotent writes (+ policy gate)
-  --allow-external-side-effects  # rung: external-side-effect tools (+ policy gate)
-  --allow-unknown-mutation     # rung: unclassified tools (+ policy gate)
+# Pass only the rungs you need; the flags can be combined.
+nova replay <capsule> --mode mocked --allow-readonly               # read-only tool calls
+nova replay <capsule> --mode mocked --allow-mutating               # idempotent / non-idempotent writes (+ policy gate)
+nova replay <capsule> --mode mocked --allow-external-side-effects  # external-side-effect tools (+ policy gate)
+nova replay <capsule> --mode mocked --allow-unknown-mutation       # unclassified tools (+ policy gate)
 ```
 
 **Per-tool overrides** (experimental, since v0.105.0, ADR-0306). A capsule's
@@ -1403,6 +1465,8 @@ Sample output:
 ```
 Diff: 01HX... → 01HY...
   changed=1  added=0  removed=0
+  First divergence: none in model or tool calls
+
 Outputs:
   ~ outputs/stdout.txt
 ```
@@ -1463,8 +1527,8 @@ nova diff --significance --baseline base/ --candidate cand/ --metric task_pass
 change, replay it in `mocked` mode (which fails closed if the new code makes a
 model or MCP call the recording does not hold), then capture the changed run and
 diff that capture against the baseline under `--assert-no-regressions`. A
-`mocked` replay writes a report, not a capsule, so it is not itself a diff
-input; an `intervention` replay's counterfactual capsule is.
+`mocked` or `intervention` replay also writes a capsule next to its report, so you can
+diff that against the original too.
 
 ---
 
@@ -1616,7 +1680,8 @@ NovaFabric's custom facets to the COMPLETE event — `novafabric_capsule` (capsu
 and hash), `novafabric_eval` (verdict + suite + metrics), `novafabric_policy` (promotion
 gate decision), and the standard `executionParameters` facet. Add `--otel-correlation`
 (implies `--with-facets`) to also attach `novafabric_otel_correlation` (`trace_id` /
-`span_id`) so a lineage node links to its OTel GenAI spans. Facets are additive and
+`span_id`) so a lineage node links to its OTel GenAI spans: the ids are those of the
+`invoke_agent` span that `nova capture --emit-otel-genai` writes for the run. Facets are additive and
 schema-validated before emission, so a consumer that ignores them still sees unchanged
 core OpenLineage events:
 
@@ -1718,6 +1783,10 @@ nova redact ~/.novafabric/capsules/01HX.../
 nova redact <capsule> --strategy-override openai-api-key:hash
 nova redact <capsule> --strategy-override github-token:drop
 ```
+
+Capture already replaced what it found, so a re-scan sees only what is left in the files: an
+override does not change values that are already masked, and the new proof lists only the
+findings of the re-scan.
 
 **Mark a finding as an acknowledged false positive:**
 
@@ -1873,11 +1942,11 @@ Two transport modes are supported.
 **Stdio mode (default):** wraps the upstream MCP server process.
 
 ```bash
-NOVAFABRIC_CAPSULE_DIR=/path/to/.novafabric/runs/01HX...
+export NOVAFABRIC_CAPSULE_DIR=/path/to/.novafabric/runs   # a fresh capsule is created under it
 nova mcp-proxy -- npx -y @modelcontextprotocol/server-filesystem /tmp
 ```
 
-Or with an explicit flag:
+Or name the capsule directory itself:
 
 ```bash
 nova mcp-proxy \
@@ -1960,26 +2029,37 @@ each record is secret-scanned and redacted before it is appended, as for
 `nova mcp-proxy` above. Credentials in `--upstream-url` (`user:password@`) are sent
 upstream as Basic auth and are not printed or recorded.
 
+Inside `nova capture` the proxy records into the active capsule. Its answers then carry one extra
+header, `x-novafabric-proxy-account`, which tells the capture hooks of a Python client that the proxy
+has taken the call over, so that it is not counted as a missing model call too. The value is good for
+that one answer: an answer that a gateway in front of the proxy sends again leaves the call counted.
+So does a redirect from the proxy to a server that nothing records, and a retry of a request that
+something other than the proxy answered first. A call that the proxy
+cannot record, or that is under way when the proxy is killed, is counted as missing. So is one whose
+client gave up before the answer, even when the proxy recorded it.
+
 ```bash
 # Terminal 1: start the proxy
 nova api-proxy \
   --upstream-url https://api.openai.com \
   --listen 127.0.0.1:8765
 
-# Terminal 2: point your LLM client at the proxy
-export OPENAI_BASE_URL=http://127.0.0.1:8765
-claude ...     # Claude Code
-# or: cursor, continue, any Node/Go/Rust LLM client
+# Terminal 2: point your LLM client at the proxy. The path is forwarded as it is, and
+# OpenAI clients expect the /v1 in the base URL.
+export OPENAI_BASE_URL=http://127.0.0.1:8765/v1
+node my_agent.js     # any client that reads OPENAI_BASE_URL
 ```
 
-For Anthropic:
+For Anthropic, whose clients add `/v1` themselves:
 
 ```bash
 nova api-proxy \
   --upstream-url https://api.anthropic.com \
   --listen 127.0.0.1:8765
 
+# in a second terminal
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8765
+claude               # Claude Code
 ```
 
 **Options:**
@@ -2306,14 +2386,17 @@ Steps performed in a single DB transaction:
    Without `--to`, a version an earlier rollback withdrew is skipped, so a second rollback goes
    further back and does not restore the version you just withdrew. `--to` still restores it,
    and the version that rollback had put in its place can still be chosen later (works today).
-   When the history does not say whether a version was withdrawn, the command writes nothing
-   and asks for `--to`.
+   A version an operator archived while it was in production is skipped too, until `--to` restores
+   it. If nothing is left to choose, or the history does not say whether a version was
+   withdrawn, the command writes nothing, exits 1 and prints the `nova rollback … --to` command
+   for each version that can be named, with a note on those an operator archived. The dashboard's
+   rollback dialog offers the same list.
 3. Archive the current production version.
 4. Promote the prior version back to `production`.
 5. Write an audit log entry with a `rollback_reason` and a `gate` field.
 
 "Prior production version" comes from the registry's append-only status history. A version
-that was in production before is restored at once, even if it is archived — that is what
+that was in production before is restored without a policy decision, even if it is archived — that is what
 incident response needs. A `--to` target that was **never** in production is refused unless
 the `promote_direct` policy action explicitly allows it (ADR-0312), the same gate as
 `nova promote direct`; otherwise `promote --to staging` followed by a rollback would be a
@@ -2350,6 +2433,9 @@ group.
 ```bash
 nova eval agent support-triage-agent@v1.0.0
 ```
+
+A suite that no installed package registers fails the eval (exit 1). `triage_accuracy_suite` in
+the example spec is such a name: replace it with a suite you have.
 
 After a passing eval, `nova promote direct <name@version> --to staging` will succeed without
 `--force`. `production` is a protected stage: reach it with `nova promote propose` +
@@ -2394,14 +2480,19 @@ extra (WeasyPrint); without it the command exits 1 with an install hint.
 Sample Markdown output:
 
 ```markdown
-# NovaFabric Asset Report
+# NovaFabric Asset Inventory
 
-## Summary
-| Type | Count |
-|---|---|
-| model | 3 |
-| agent | 2 |
-...
+## Agents
+
+| Name | Version | Status | Created At |
+| ---- | ------- | ------ | ---------- |
+| `support-triage-agent` | `v1.0.0` | development | 2026-12-24T03:41:19 |
+
+## Models
+
+| Name | Version | Status | Created At |
+| ---- | ------- | ------ | ---------- |
+| `fraud-detection-model` | `1.2.0` | staging | 2026-12-24T03:41:13 |
 ```
 
 ---
@@ -2422,7 +2513,8 @@ dashboard does is invisible to the CLI-first audit trail.
 pip install 'novafabric[serve]'
 ```
 
-This adds FastAPI and uvicorn (both Apache-2.0 / MIT licensed).
+This adds FastAPI and uvicorn, and the DuckDB, PyArrow and python-louvain libraries the
+dashboard uses.
 
 **Start the server:**
 
@@ -2485,7 +2577,7 @@ nova ingest-capsule <run_id>                    # index a single capsule
 nova ingest-capsule --watch                     # foreground watcher loop
 ```
 
-Two watcher backends: `WatchdogBackend` (`pip install novafabric[watch]`; uses
+Two watcher backends: `WatchdogBackend` (`pip install 'novafabric[watch]'`; uses
 inotify/FSEvents) and `PollingBackend` (zero extra deps). The default, `auto`, uses
 watchdog when it is installed and falls back to polling otherwise. Force one with
 `NOVA_WATCHER_BACKEND=polling|watchdog` and set the poll period with
@@ -2553,7 +2645,8 @@ unchanged.)
   [opted in](api-reference.md#cross-origin-dashboards-development-cors) with `NOVAFABRIC_SERVE_DEV_CORS=1`
 - Every write action is confirm-gated and audit-logged
 
-Stop the server with `Ctrl+C`. The session token is invalidated on stop.
+Stop the server with `Ctrl+C`. The session token is kept: a server started again with the
+same `NOVAFABRIC_HOME` accepts it.
 
 **Status: experimental.** The dashboard API (endpoint shapes, field names)
 may change between minor versions.

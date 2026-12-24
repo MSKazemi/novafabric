@@ -1,6 +1,6 @@
 @import 'tailwindcss';
 @import '@fontsource-variable/inter';
-@import '@fontsource/jetbrains-mono';
+@import './jetbrains-mono.css';
 @import './tokens.css';
 
 @layer base {

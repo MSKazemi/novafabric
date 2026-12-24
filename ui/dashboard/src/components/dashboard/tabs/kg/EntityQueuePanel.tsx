@@ -4,9 +4,12 @@ import { useCallback, useState } from 'react';
 import { api } from '../../../../lib/api';
 import EmptyState from '../../../ui/EmptyState';
 import { inputClass } from './shared';
+import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 export default function EntityQueuePanel() {
   const [loading, setLoading] = useState(false);
+  const gate = useActionAvailability(FEATURE_CAPABILITY.kgReview);
   const [stats, setStats] = useState<{ ok: boolean; pending: number; approved: number; rejected: number } | null>(null);
   const [items, setItems] = useState<Array<Record<string, unknown>>>([]);
   const [approveInputs, setApproveInputs] = useState<Record<string, string>>({});
@@ -70,6 +73,7 @@ export default function EntityQueuePanel() {
           {loading ? '…' : 'Refresh'}
         </button>
       </div>
+      <ActionGateNote availability={gate} />
       {stats && (
         <div className="flex gap-3 text-[10px] font-mono">
           <span className="text-[var(--color-status-pending)]">pending {stats.pending}</span>
@@ -108,10 +112,12 @@ export default function EntityQueuePanel() {
                   />
                   <button
                     onClick={() => handleApprove(id)}
+                    disabled={!gate.enabled}
                     className="text-[10px] font-mono px-2 py-1 rounded border border-[color-mix(in_oklab,var(--color-status-success)_50%,transparent)] text-[var(--color-status-success)] hover:bg-[color-mix(in_oklab,var(--color-status-success)_12%,transparent)] transition-colors"
                   >Approve</button>
                   <button
                     onClick={() => handleReject(id)}
+                    disabled={!gate.enabled}
                     className="text-[10px] font-mono px-2 py-1 rounded border border-[color-mix(in_oklab,var(--color-status-failure)_50%,transparent)] text-[var(--color-status-failure)] hover:bg-[color-mix(in_oklab,var(--color-status-failure)_12%,transparent)] transition-colors"
                   >Reject</button>
                 </div>

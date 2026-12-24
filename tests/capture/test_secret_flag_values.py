@@ -26,6 +26,7 @@ PW = "synthetic-pw-NOT-REAL"
         "--password", "--passwd", "--passphrase", "--token", "--api-key", "--api_key",
         "--apikey", "--secret", "--client-secret", "--secret-key", "--db-password",
         "--auth-token", "--access-token", "--openai-api-key", "--Password", "-token",
+        "--access-key", "--access_key", "--accesskey", "--s3-access-key", "--secret-access-key",
     ],
 )
 def test_the_value_after_a_secret_flag_is_masked(flag: str) -> None:
@@ -45,6 +46,11 @@ def test_a_value_that_starts_with_one_dash_is_still_a_value() -> None:
         ["t", "--password-stdin", "name"],
         ["t", "--password-file", "/run/secrets/pw"],
         ["t", "--token-file=/run/secrets/t"],
+        ["t", "--private-key", "/home/u/.ssh/id_ed25519"],
+        ["t", "--key", "/etc/tls/server.key"],
+        ["t", "--access-key-file", "/run/secrets/ak"],
+        ["t", "--pwd", "/work"],
+        ["t", "--access-keyspace", "app"],
         ["t", "--no-password", "mydb"],
         ["t", "--max-tokens", "100"],
         ["t", "--max-token", "100"],

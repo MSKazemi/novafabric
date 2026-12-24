@@ -34,6 +34,7 @@ from novafabric.registry.signers import (
 )
 from novafabric.registry.store import (
     get_connection,
+    get_read_connection,
     init_schema,
     record_status_change,
     spec_digest,
@@ -126,7 +127,16 @@ class SelfApprovalError(SoDViolationError):
 
 
 class RollbackError(Exception):
-    pass
+    """A rollback was refused; nothing was written.
+
+    When no version could be chosen automatically, *versions* lists those that can be
+    named instead, latest in production first: ``version``, and ``archived_by_operator``
+    (``None`` when the status history does not say how it left production).
+    """
+
+    def __init__(self, message: str, versions: list[dict[str, Any]] | None = None) -> None:
+        super().__init__(message)
+        self.versions = versions or []
 
 
 class UnregisterBlockedError(Exception):
@@ -396,7 +406,7 @@ def list_assets(
 
     *asset_type* and *status* have no default; pass ``None`` to leave a filter off.
     """
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         query = "SELECT * FROM assets WHERE 1=1"
@@ -435,13 +445,13 @@ def list_assets_paginated(
         status: Optional lifecycle-status filter.
         limit: Maximum rows to return in the page.
         offset: Row offset for the page.
-        db_path: Registry database path (default: resolved by ``get_connection``).
+        db_path: Registry database path (default: resolved by ``get_read_connection``).
 
     Returns:
         A tuple ``(rows, total)`` where ``rows`` is the requested page of
         list-view dicts and ``total`` is the full filtered row count.
     """
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         where = "WHERE 1=1"
@@ -462,7 +472,7 @@ def list_assets_paginated(
             "promoted_at, git_commit_sha, "
             "(SELECT COUNT(*) FROM eval_results WHERE asset_id = assets.id) "
             f"AS eval_results_total FROM assets {where} "
-            "ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            f"ORDER BY {ASSET_KEYSET_ORDER} LIMIT ? OFFSET ?",
             [*params, limit, offset],
         ).fetchall()
         page = [{k: r[k] for k in r.keys()} for r in rows]
@@ -498,7 +508,7 @@ def list_assets_keyset(
     filters only when ``with_total`` (the first page), else ``None``.
     ``spec_json`` is not selected.
     """
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         where = "WHERE 1=1"
@@ -557,7 +567,7 @@ def get_asset(
     Raises:
         AssetNotFoundError: no such asset.
     """
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         # "latest" and None both mean newest.
@@ -642,7 +652,7 @@ def eval_verdict_sha256(asset_id: str, db_path: Path | None = None) -> str | Non
     score, run time), oldest first. ``None`` when the asset has no recorded eval: there
     is no verdict to bind, and none is invented (review cli-b-13).
     """
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     try:
         init_schema(conn)
         rows = conn.execute(
@@ -863,7 +873,7 @@ def _recorded_unsafe_skips(
     from novafabric.lineage._store import LineageStore  # noqa: PLC0415
 
     try:
-        with LineageStore(db_path) as store:
+        with LineageStore(db_path, read=True) as store:
             run_ids = [
                 str(r[0])
                 for r in store._conn.execute(
@@ -1434,7 +1444,7 @@ def production_history_versions(
     :func:`rollback_asset` needs to restore a version without the ADR-0312
     ``promote_direct`` gate.
     """
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         return _production_history(conn, name)
@@ -1492,10 +1502,13 @@ def _production_history(conn: sqlite3.Connection, name: str) -> list[str]:
     return versions
 
 
-def _withdrawn_by_rollback(
+def _withdrawn_versions(
     conn: sqlite3.Connection, name: str
-) -> tuple[set[str], set[str]]:
-    """``(withdrawn, unclear)``: versions of *name* a rollback must not pick by itself.
+) -> tuple[set[str], set[str], set[str]]:
+    """``(withdrawn, archived, unclear)``: what a rollback of *name* must not pick by itself.
+
+    *archived* holds the versions an operator archived while they were in
+    production, until they enter it again.
 
     A rollback withdraws the version it archives, until that version enters
     production again. The exception is an undo: a rollback to a version that is
@@ -1512,10 +1525,11 @@ def _withdrawn_by_rollback(
     stand_in: dict[str, str] = {}  # withdrawn version -> the version restored instead
     entered_via: dict[str, str] = {}
     last_status: dict[str, str] = {}
+    archived: set[str] = set()  # by an operator, not by a rollback
     unclear: set[str] = set()
     archiving: sqlite3.Row | None = None  # a rollback's first row, until its second
     for h in conn.execute(
-        "SELECT version, to_status, via, changed_at FROM asset_status_history "
+        "SELECT version, from_status, to_status, via, changed_at FROM asset_status_history "
         "WHERE asset_name = ? ORDER BY id",
         (name,),
     ):
@@ -1540,9 +1554,13 @@ def _withdrawn_by_rollback(
         if restoring:
             stand_in.pop(version, None)
             unclear.discard(version)
+            archived.discard(version)
             entered_via[version] = via
-        elif via == "rollback" and h["to_status"] == AssetStatus.archived.value:
-            archiving = h
+        elif h["to_status"] == AssetStatus.archived.value:
+            if via == "rollback":
+                archiving = h
+            elif h["from_status"] == AssetStatus.production.value:
+                archived.add(version)
     if archiving is not None:
         unclear.add(str(archiving["version"]))
     for a in conn.execute(
@@ -1551,7 +1569,7 @@ def _withdrawn_by_rollback(
     ):
         if last_status.get(str(a["version"])) != AssetStatus.archived.value:
             unclear.add(str(a["version"]))
-    return set(stand_in), unclear
+    return set(stand_in), archived, unclear
 
 
 def _choose_rollback(
@@ -1597,15 +1615,21 @@ def _choose_rollback(
             )
     else:
         target_row = None
-        withdrawn, unclear = _withdrawn_by_rollback(conn, name)
+        withdrawn, archived, unclear = _withdrawn_versions(conn, name)
+        nameable: list[dict[str, Any]] = [
+            {"version": v, "archived_by_operator": None if v in unclear else v in archived}
+            for v in previously_production
+            if v != current_version
+        ]
         for v in previously_production:
-            if v == current_version or v in withdrawn:
+            if v == current_version or v in withdrawn or v in archived:
                 continue
             if v in unclear:
                 raise RollbackError(
                     f"The status history of '{name}@{v}' does not say whether it was "
                     "withdrawn, so it is not chosen automatically; nothing was written. "
-                    "Name the version to restore with --to <version>."
+                    "Name the version to restore with --to <version>.",
+                    nameable,
                 )
             target_row = conn.execute(
                 "SELECT * FROM assets WHERE name = ? AND version = ?",
@@ -1616,10 +1640,12 @@ def _choose_rollback(
         if target_row is None:
             raise RollbackError(
                 f"No previous production version found for asset '{name}' in the "
-                "registry's status history (a version an earlier rollback withdrew "
-                "is not chosen automatically). Specify an explicit target with "
+                "registry's status history (a version an earlier rollback withdrew, "
+                "or an operator archived while it was in production, is not chosen "
+                "automatically). Specify an explicit target with "
                 "--to <version>; a version that was never in production needs a "
-                "'promote_direct' policy allow (ADR-0312) or maker-checker."
+                "'promote_direct' policy allow (ADR-0312) or maker-checker.",
+                nameable,
             )
     return (
         in_production[current_version],
@@ -1656,7 +1682,8 @@ def rollback_asset(
             version with production history, other than the current one, is used;
             no other version is ever chosen automatically. A version an earlier
             rollback withdrew is skipped: only naming it restores it, and the
-            version that rollback had restored stays eligible. A version whose
+            version that rollback had restored stays eligible. A version whose last
+            exit from production was an operator's archive is skipped too. A version whose
             history does not say whether it was withdrawn is refused.
         actor: Operator identity written to the audit trail and ``promoted_by``.
         db_path: Override the registry DB path.
@@ -1670,8 +1697,9 @@ def rollback_asset(
     Raises:
         AssetNotFoundError: *target_version* doesn't exist.
         RollbackError: No current production version; no previous production
-            version; the target is already the current production version; or the
-            versions changed while the rollback ran (nothing is written).
+            version (``versions`` lists those that can be named); the target is
+            already the current production version; or the versions changed while
+            the rollback ran (nothing is written).
         DirectPromotionDeniedError: a target with no production history lacks an
             explicit ``promote_direct`` allow.
         InvalidLifecycleTransitionError / PromotionBlockedError: a target with no
@@ -1999,7 +2027,7 @@ def list_stale_assets(
     """
     from datetime import datetime, timedelta, timezone
 
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         query = "SELECT * FROM assets WHERE 1=1"
@@ -2030,7 +2058,7 @@ def list_stale_assets(
     try:
         from novafabric.lineage._store import LineageStore
 
-        lineage_store = LineageStore(db_path)
+        lineage_store = LineageStore(db_path, read=True)
         lconn = lineage_store._conn
         consumed_rows = lconn.execute(
             """
@@ -2151,7 +2179,7 @@ def get_open_proposal(
     The approver needs ``proposal_id``, ``to_status`` and ``proposer_sig`` to build the
     payload it signs (:func:`novafabric.registry.signers.approval_payload`).
     """
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         row = conn.execute(
@@ -2171,7 +2199,7 @@ def get_open_proposal(
 def asset_spec_sha256(name: str, version: str, db_path: Path | None = None) -> str:
     """``spec_digest`` of the registered asset's ``spec_json`` — what a maker-checker
     proposal and approval sign (review replay-lineage-registry-04)."""
-    conn = get_connection(db_path)
+    conn = get_read_connection(db_path)
     init_schema(conn)
     try:
         row = conn.execute(

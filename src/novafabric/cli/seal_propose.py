@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shlex
 import sqlite3
 import sys
 from pathlib import Path
@@ -98,7 +99,7 @@ def _policy_db(db: Path | None) -> Path:
     try:
         return default_policy_db()
     except PolicyDbLocationError as exc:
-        err_console.print(f"[red]Error:[/red] {exc}")
+        err_console.print(f"[red]Error:[/red] {escape(exc)}")
         raise typer.Exit(code=2) from None
 
 
@@ -111,8 +112,8 @@ def _print_legacy_policy_hint(explicit_db: bool) -> None:
     legacy = legacy_policy_db()
     if legacy is not None:
         err_console.print(
-            f"[yellow]Note:[/yellow] a policy store exists at the old default {legacy}. "
-            f"Pass [bold]--db {legacy}[/bold], or re-sign the policy without --db."
+            f"[yellow]Note:[/yellow] a policy store exists at the old default {escape(legacy)}. "
+            f"Pass [bold]--db {escape(legacy)}[/bold], or re-sign the policy without --db."
         )
 
 
@@ -120,7 +121,7 @@ def _promote_trust(ca_bundle: Path | None, insecure_self_signed: bool) -> Promot
     try:
         return PromoteTrust.resolve(ca_bundle, insecure_self_signed=insecure_self_signed)
     except EnvelopeError as exc:
-        err_console.print(f"[red]Error:[/red] {exc}")
+        err_console.print(f"[red]Error:[/red] {escape(exc)}")
         raise typer.Exit(code=2) from exc
 
 
@@ -140,7 +141,7 @@ def _refuse_broken_seal(manifest_path: Path) -> None:
         err_console.print(
             f"Refused: the seal of {capsule_dir.name} failed verification "
             f"(reason: {exc.reason}); nothing was signed. "
-            f"Run `nova verify {capsule_dir}` to list the problem.",
+            f"Run `nova verify {shlex.quote(str(capsule_dir))}` to list the problem.",
             markup=False,
             highlight=False,
             soft_wrap=True,
@@ -240,7 +241,7 @@ def seal_sign_cmd(
             manifest_bytes = capsule_manifest.encode("utf-8")
         except (_json.JSONDecodeError, ValueError):
             err_console.print(
-                f"[red]Error:[/red] {capsule_manifest!r} is neither a valid path "
+                f"[red]Error:[/red] {escape(repr(capsule_manifest))} is neither a valid path "
                 "nor valid JSON."
             )
             raise typer.Exit(code=1)
@@ -297,7 +298,7 @@ def seal_sign_cmd(
             err_console.print(str(exc), style="red", markup=False, soft_wrap=True)
             raise typer.Exit(code=1)
         except RuntimeError as exc:
-            err_console.print(f"[red]Sigstore signing failed:[/red] {exc}")
+            err_console.print(f"[red]Sigstore signing failed:[/red] {escape(exc)}")
             raise typer.Exit(code=1)
 
         bundle_path = SigstoreBundleStore.store_bundle(
@@ -328,7 +329,7 @@ def seal_sign_cmd(
 
     else:
         err_console.print(
-            f"[red]Error:[/red] Unknown backend {backend!r}. "
+            f"[red]Error:[/red] Unknown backend {escape(repr(backend))}. "
             "Choose 'local' or 'sigstore'."
         )
         raise typer.Exit(code=1)
@@ -385,7 +386,7 @@ def seal_propose_cmd(
         policy_version = str(policy_store.get_latest_version())
     except PolicyNotFoundError:
         err_console.print(
-            f"[red]Error:[/red] No promotion policy found in {shown_location(db_path)}. "
+            f"[red]Error:[/red] No promotion policy found in {escape(shown_location(db_path))}. "
             "Run [bold]nova policy sign[/bold] first."
         )
         _print_legacy_policy_hint(explicit_db)
@@ -398,7 +399,7 @@ def seal_propose_cmd(
         attrs = cert_obj.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
         proposer_subject = str(attrs[0].value) if attrs else cert_obj.subject.rfc4514_string()
     except Exception as exc:  # pragma: no cover
-        err_console.print(f"[red]Error:[/red] Failed to read certificate: {exc}")
+        err_console.print(f"[red]Error:[/red] Failed to read certificate: {escape(exc)}")
         raise typer.Exit(code=1)
 
     # Review cli-b-01: sign the capsule's real content digest, never a hash of its id.
@@ -421,7 +422,7 @@ def seal_propose_cmd(
     try:
         validate_predicate("promote_proposal_v1.json", predicate)
     except PredicateValidationError as exc:  # pragma: no cover
-        err_console.print(f"[red]Schema validation error:[/red] {exc}")
+        err_console.print(f"[red]Schema validation error:[/red] {escape(exc)}")
         raise typer.Exit(code=1)
 
     # Sign
@@ -429,7 +430,7 @@ def seal_propose_cmd(
     try:
         envelope = sign_promote_envelope(payload, PROPOSAL_PAYLOAD_TYPE, key, cert)
     except Exception as exc:  # pragma: no cover
-        err_console.print(f"[red]Signing error:[/red] {exc}")
+        err_console.print(f"[red]Signing error:[/red] {escape(exc)}")
         raise typer.Exit(code=1)
 
     # Store
@@ -487,7 +488,8 @@ def seal_approve_cmd(
         raise typer.Exit(code=1) from exc
     except BundleNotFoundError:
         err_console.print(
-            f"[red]Error:[/red] Proposal not found: capsule={capsule_id!r} uuid={proposal_uuid!r}"
+            f"[red]Error:[/red] Proposal not found: capsule={escape(repr(capsule_id))} "
+            f"uuid={escape(repr(proposal_uuid))}"
         )
         raise typer.Exit(code=1)
 
@@ -502,7 +504,7 @@ def seal_approve_cmd(
     except typer.Exit:
         raise
     except Exception as exc:  # pragma: no cover
-        err_console.print(f"[red]Error:[/red] Cannot read proposal envelope: {exc}")
+        err_console.print(f"[red]Error:[/red] Cannot read proposal envelope: {escape(exc)}")
         raise typer.Exit(code=1)
 
     if proposal_pred.get("capsule_id") != capsule_id:
@@ -532,7 +534,7 @@ def seal_approve_cmd(
         attrs = cert_obj.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
         approver_subject = str(attrs[0].value) if attrs else cert_obj.subject.rfc4514_string()
     except Exception as exc:  # pragma: no cover
-        err_console.print(f"[red]Error:[/red] Failed to read certificate: {exc}")
+        err_console.print(f"[red]Error:[/red] Failed to read certificate: {escape(exc)}")
         raise typer.Exit(code=1)
 
     # Build and validate approval predicate
@@ -542,7 +544,7 @@ def seal_approve_cmd(
     try:
         validate_predicate("promote_approval_v1.json", approval_pred)
     except PredicateValidationError as exc:  # pragma: no cover
-        err_console.print(f"[red]Schema validation error:[/red] {exc}")
+        err_console.print(f"[red]Schema validation error:[/red] {escape(exc)}")
         raise typer.Exit(code=1)
 
     # Sign
@@ -552,7 +554,7 @@ def seal_approve_cmd(
             approval_payload, APPROVAL_PAYLOAD_TYPE, key, cert
         )
     except Exception as exc:  # pragma: no cover
-        err_console.print(f"[red]Signing error:[/red] {exc}")
+        err_console.print(f"[red]Signing error:[/red] {escape(exc)}")
         raise typer.Exit(code=1)
 
     # Store
@@ -591,12 +593,13 @@ def seal_approve_cmd(
 
 def _capsule_dir_or_absent(capsule_id: str) -> Path:
     """The capsule *capsule_id* names, or a path that does not exist (verify then fails)."""
+    from novafabric._safe_path import capsule_ref_path
     from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 
     try:
         return resolve_capsule_ref(capsule_id)
     except CapsuleRefError:
-        return _nf_paths.default_capsule_dir() / capsule_id
+        return capsule_ref_path(capsule_id, _nf_paths.default_capsule_dir())
 
 
 def _run_id_or_exit(capsule_ref: str, *, code: int = 1) -> str:
@@ -622,7 +625,7 @@ def _capsule_digest_or_exit(capsule_id: str, consequence: str) -> str:
     try:
         return capsule_content_digest(resolve_capsule_ref(capsule_id))
     except (CapsuleRefError, CapsuleDigestError) as exc:
-        err_console.print(f"[red]Error:[/red] {exc} — {consequence}.")
+        err_console.print(f"[red]Error:[/red] {escape(exc)} — {escape(consequence)}.")
         raise typer.Exit(code=1) from exc
 
 
@@ -801,7 +804,7 @@ def seal_bypass_cmd(
     try:
         hours = _parse_duration_hours(duration)
     except ValueError as exc:
-        err_console.print(f"[red]Error:[/red] {exc}")
+        err_console.print(f"[red]Error:[/red] {escape(exc)}")
         raise typer.Exit(code=1)
     if hours > 168:
         err_console.print("[red]Error:[/red] --duration cannot exceed 168h (7 days)")
@@ -826,7 +829,7 @@ def seal_bypass_cmd(
         attrs = cert_obj.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
         authorized_by = str(attrs[0].value) if attrs else cert_obj.subject.rfc4514_string()
     except Exception as exc:
-        err_console.print(f"[red]Error:[/red] Failed to read certificate: {exc}")
+        err_console.print(f"[red]Error:[/red] Failed to read certificate: {escape(exc)}")
         raise typer.Exit(code=1)
 
     now = datetime.now(UTC)
@@ -864,14 +867,14 @@ def seal_bypass_cmd(
     try:
         validate_predicate("promote_bypass_v1.json", predicate)
     except PredicateValidationError as exc:
-        err_console.print(f"[red]Schema validation error:[/red] {exc}")
+        err_console.print(f"[red]Schema validation error:[/red] {escape(exc)}")
         raise typer.Exit(code=1)
 
     payload = json.dumps(predicate).encode()
     try:
         envelope = sign_promote_envelope(payload, BYPASS_PAYLOAD_TYPE, key, cert)
     except Exception as exc:
-        err_console.print(f"[red]Signing error:[/red] {exc}")
+        err_console.print(f"[red]Signing error:[/red] {escape(exc)}")
         raise typer.Exit(code=1)
 
     try:
@@ -885,7 +888,7 @@ def seal_bypass_cmd(
             recipients=[f"mailto:{r}" for r in notify],
         )
     except BypassRefusedError as exc:
-        err_console.print(f"[red]Error:[/red] {exc}")
+        err_console.print(f"[red]Error:[/red] {escape(exc)}")
         raise typer.Exit(code=1) from None
 
     # Record bypass event in the active capsule, if one is running (fail-open).
@@ -916,7 +919,7 @@ def seal_bypass_cmd(
         console.print(f"  rekor log:   {log_uuid}")
     console.print(
         "\n[yellow]Warning:[/yellow] Bypasses are permanently audited. "
-        f"Run [bold]nova seal verify {capsule_id}[/bold] to confirm bypass is active."
+        f"Run [bold]nova seal verify {escape(capsule_id)}[/bold] to confirm bypass is active."
     )
 
 
@@ -1074,7 +1077,7 @@ def log_verify_cmd(
     )
     if merkle_log is None:
         err_console.print(
-            f"[red]Error:[/red] no Merkle log at {redact_location(resolved_db)} "
+            f"[red]Error:[/red] no Merkle log at {escape(redact_location(resolved_db))} "
             "— nothing to verify, and nothing was created"
         )
         raise typer.Exit(code=3)
@@ -1085,7 +1088,9 @@ def log_verify_cmd(
         result = merkle_log.verify_consistency()
 
     # Never print a DSN's password (audit H2).
-    console.print(f"Merkle log: {redact_location(resolved_db)}  [backend: {backend}]")
+    console.print(
+        f"Merkle log: {escape(redact_location(resolved_db))}  \\[backend: {escape(backend)}]"
+    )
     console.print(f"  Leaves:      {result.leaf_count}")
     console.print(f"  Root version: v{result.root_version}  (ADR-0313)")
     if result.root_hash:
@@ -1102,7 +1107,7 @@ def log_verify_cmd(
     if result.errors:
         console.print("\n[red]Errors:[/red]")
         for e in result.errors:
-            console.print(f"  {e}")
+            console.print(f"  {escape(e)}")
         raise typer.Exit(code=1)
 
     if consistency is not None:
@@ -1111,7 +1116,7 @@ def log_verify_cmd(
         try:
             proof = merkle_log.consistency_proof(consistency)
         except MerkleError as exc:
-            console.print(f"\n[red]Consistency proof error:[/red] {exc}")
+            console.print(f"\n[red]Consistency proof error:[/red] {escape(exc)}")
             raise typer.Exit(code=2) from exc
         # Review cli-b-06: the stored head is rewritten with the leaves, so only an
         # old root obtained outside this log makes the proof an append-only proof.

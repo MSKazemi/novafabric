@@ -27,6 +27,7 @@ from novafabric.query.content_index import (
     EmptyQueryError,
     PartialRuns,
     RunContentHits,
+    has_indexed_runs,
     partly_indexed_runs,
     reindex,
     search_content,
@@ -149,11 +150,16 @@ def search_cmd(
     ] = None,
 ) -> None:
     """Search the redacted text of local run capsules (experimental, ADR-0204)."""
-    from novafabric.registry.store import get_connection, init_schema  # noqa: PLC0415
+    from novafabric.registry.store import (  # noqa: PLC0415
+        get_connection,
+        get_read_connection,
+        init_schema,
+    )
 
     require_local_path(capsule_dir, "--capsule-dir")
     require_sqlite_database(db_path)
-    conn = get_connection(db_path or registry_db_path())
+    opener = get_connection if reindex_flag else get_read_connection
+    conn = opener(db_path or registry_db_path())
     try:
         init_schema(conn)
 
@@ -237,6 +243,12 @@ def search_cmd(
             return
 
         if not hits:
+            if not has_indexed_runs(conn):
+                typer.echo(
+                    "No matches: no capsule is indexed yet. Run `nova search --reindex` "
+                    "first (`nova capture` does not index; `nova serve` does)."
+                )
+                return
             typer.echo("No matches in the indexed text." if partial.total else "No matches.")
             _echo_incomplete(partial)
             return

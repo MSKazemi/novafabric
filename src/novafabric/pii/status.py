@@ -45,7 +45,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError
 
 from novafabric import _paths as _nf_paths
-from novafabric._safe_path import in_store_tombstones
+from novafabric._safe_path import capsule_ref_path, in_store_tombstones, is_safe_path_segment
 from novafabric.compliance.pii.manifest import RedactionManifest
 from novafabric.pii.dek import DEKStore, DEKSubjectRecord
 
@@ -193,9 +193,9 @@ def _resolve_capsule(
     Resolution order:
 
     1. *capsule* is an existing directory → use it (manifest optional);
-    2. ``capsule_dir/<capsule>`` is an existing directory → use it;
-    3. scan *capsule_dir* recursively for a ``redaction_manifest.json`` whose
-       ``capsule_id`` equals *capsule*.
+    2. *capsule* is a plain id and ``capsule_dir/<capsule>`` is an existing directory → use it;
+    3. *capsule* is a plain id → scan *capsule_dir* recursively for a
+       ``redaction_manifest.json`` whose ``capsule_id`` equals it.
 
     Raises:
         CapsuleNotFoundError: If none of the above resolves.
@@ -205,12 +205,12 @@ def _resolve_capsule(
         manifest_path = candidate / _MANIFEST_FILENAME
         return candidate.name, candidate, manifest_path if manifest_path.is_file() else None
 
-    nested = capsule_dir / capsule
+    nested = capsule_ref_path(capsule, capsule_dir)
     if nested.is_dir():
         manifest_path = nested / _MANIFEST_FILENAME
         return capsule, nested, manifest_path if manifest_path.is_file() else None
 
-    if capsule_dir.is_dir():
+    if is_safe_path_segment(capsule) and capsule_dir.is_dir():
         for manifest_path in sorted(capsule_dir.rglob(_MANIFEST_FILENAME)):
             if in_store_tombstones(manifest_path.relative_to(capsule_dir)):
                 continue

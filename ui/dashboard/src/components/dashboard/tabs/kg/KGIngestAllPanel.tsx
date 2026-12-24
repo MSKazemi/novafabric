@@ -4,9 +4,12 @@ import { useCallback, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import CopyButton from '../../../ui/CopyButton';
+import ActionGateNote, { useActionAvailability } from '../../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 export default function KGIngestAllPanel({ onDone }: { onDone: () => void }) {
   const [loading, setLoading] = useState(false);
+  const gate = useActionAvailability(FEATURE_CAPABILITY.kgIngestAll);
   const [result, setResult] = useState<{
     ok: boolean;
     total?: number;
@@ -43,10 +46,10 @@ export default function KGIngestAllPanel({ onDone }: { onDone: () => void }) {
         </div>
         <button
           onClick={handleIngestAll}
-          disabled={loading}
+          disabled={loading || !gate.enabled}
           className={clsx(
             'text-xs font-mono px-3 py-1.5 rounded border transition-colors shrink-0',
-            loading
+            loading || !gate.enabled
               ? 'border-[var(--color-border)] text-[var(--color-text-faint)] cursor-not-allowed'
               : 'border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)] hover:text-[var(--color-accent-fg)]',
           )}
@@ -54,6 +57,7 @@ export default function KGIngestAllPanel({ onDone }: { onDone: () => void }) {
           {loading ? 'ingesting…' : 'Re-ingest All'}
         </button>
       </div>
+      <ActionGateNote availability={gate} />
 
       {result && (
         <div className={clsx(

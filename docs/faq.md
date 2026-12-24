@@ -160,7 +160,8 @@ whether it **reproduced** the recording: exit code, normalized stdout, the files
 workload wrote, and the model and tool call sequence, with no divergence and no live
 call that replay can observe (it observes only part of the network). A zero count is not enough:
 the verdict is `not_compared` unless the launched program was a Python interpreter or script
-that replay observed, something beyond the exit code was compared, and every file the run
+that replay observed, the network observation has no known gap (a request made through
+`grpcio` or `uvloop` is one), something beyond the exit code was compared, and every file the run
 wrote, renamed or removed was compared — a file a served tool wrote is not, so such a run reads
 `not_compared` (see
 [what `faithful` covers](architecture/replay-modes.md#what-faithful-covers-the-supported-scope)).
@@ -188,8 +189,9 @@ see [Lineage Graph](concepts.md#lineage-graph).
 That is deliberate: a run that never started is evidence too. When the runner could
 not start the workload (for example, the command does not exist), `nova capture`
 prints `✗ Workload never started: <reason>` before the `Capsule written` line and
-exits `127`. A workload that ran and failed gets only the `✗ Capsule written` line
-and exits with the workload's own code.
+exits `127`. A workload that ran and failed gets the `✗ Capsule written` line, then a line
+that names its exit status and the file holding its output, and exits with the workload's
+own code.
 
 ### `nova verify` says "No .seal/ directory found"
 
@@ -321,6 +323,10 @@ nested `key` or `code` (`filter[key]`) is kept too, as it usually holds a plain 
   under these names is recorded as `[REDACTED:url-credential]`. A value a scanner rule
   masks whole keeps that rule's name instead. The URL of a redirect hop is stricter: the
   server chose it, so it is recorded without any query or fragment (works today).
+- Below the `forensic` capture level a network event `url` has no query, fragment or
+  `;name=value` path parameter at all: scheme, host, port and path only (experimental). The
+  path is kept as sent, so a secret in it that no scanner rule matches is recorded. The
+  `endpoint` of a model call keeps its query at every level, masked as above.
 - In any other captured text, such as an exception message in `outputs/stderr.txt`, the
   `url-credential` rule (pack 0.12.0; `access_token` has its own rule) masks them after `?`,
   `&` or `#`. It reads a value up to the next `&`, `#`, space, quote, backslash, `<` or `>`,

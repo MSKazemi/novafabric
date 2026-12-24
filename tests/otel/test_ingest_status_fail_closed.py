@@ -215,8 +215,15 @@ def test_requested_tool_calls_are_read_in_other_shapes(
     assert reasons(manifest) == ["tool_outcome_missing"]
 
 
-def test_a_repeated_span_is_not_success(tmp_path: Path) -> None:
+def test_an_exact_repeat_of_a_span_does_not_change_the_outcome(tmp_path: Path) -> None:
     manifest = manifest_of(export(*clean(), tool()), tmp_path)
+    assert manifest["status"] == "success"
+    assert manifest["tool_call_count"] == 1
+    assert manifest["metadata"]["otlp.spans_repeated"] == "1"
+
+
+def test_a_span_id_reused_for_another_span_is_not_success(tmp_path: Path) -> None:
+    manifest = manifest_of(export(*clean(), {**tool(), "name": "another"}), tmp_path)
     assert manifest["status"] == "partial"
     assert reasons(manifest) == ["duplicate_span_id"]
     assert manifest["tool_call_count"] == 2  # both kept; nothing is overwritten

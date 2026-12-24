@@ -28,6 +28,14 @@ _KEY_TAIL = _TAIL_ALNUM[:33]
 
 UNDETECTED: dict[str, tuple[str, str]] = {
     # case id: (sample text, phrase the doc's "Not detected" list must carry)
+    "aws-secret-joined-by-hyphens": (
+        "aws-secret-access-key-" + ("Ab3dEf6hIj/+" * 4)[:40],
+        "joined to its key name by hyphens only",
+    ),
+    "aws-secret-in-xml": (
+        "<SecretAccessKey>" + ("Ab3dEf6hIj/+" * 4)[:40] + "</SecretAccessKey>",
+        "any other character between the name and the value",
+    ),
     "aws-secret-bare-with-slash": (
         ("Ab3dEf6hIj/+" * 4)[:40],
         "bare 40-character AWS secret access key",

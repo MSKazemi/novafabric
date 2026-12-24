@@ -40,6 +40,7 @@ import sqlite3
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -208,11 +209,11 @@ def close_anchors() -> None:
         _anchors.clear()
 
 
-def _get_conn(db_path: Path | None) -> sqlite3.Connection:
-    from novafabric.registry.store import get_connection, get_db_path
+def _get_conn(db_path: Path | None, *, read: bool = False) -> sqlite3.Connection:
+    from novafabric.registry.store import get_connection, get_db_path, get_read_connection
 
     resolved = db_path or get_db_path()
-    conn = get_connection(resolved)
+    conn = get_read_connection(resolved) if read else get_connection(resolved)
     conn.row_factory = sqlite3.Row
     # WAL + synchronous=NORMAL for metering commits (connection-local; other
     # registry writers keep their own durability settings). Worst case under
@@ -222,18 +223,20 @@ def _get_conn(db_path: Path | None) -> sqlite3.Connection:
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(_DDL)
     conn.commit()
-    _ensure_anchor(resolved)
+    if resolved.exists():  # a read of an absent registry must not create it
+        _ensure_anchor(resolved)
     return conn
 
 
-def open_usage_db(db_path: Path | None = None) -> sqlite3.Connection:
+def open_usage_db(db_path: Path | None = None, *, read: bool = False) -> sqlite3.Connection:
     """Open the registry DB with the usage tables ensured (``sqlite3.Row`` rows).
 
     Public entry point for the ADR-0208 P2 admin surfaces
     (``usage_reconcile``, ``usage_export``). The caller owns the connection
-    and must close it.
+    and must close it. With *read*, a registry that does not exist reads as an empty
+    one and is not created.
     """
-    return _get_conn(db_path)
+    return _get_conn(db_path, read=read)
 
 
 def _utcnow() -> datetime:
@@ -253,14 +256,17 @@ def _months_before(period: str, months: int) -> str:
     return f"{index // 12:04d}-{index % 12 + 1:02d}"
 
 
-def _booking_period(conn: sqlite3.Connection, now: datetime) -> str:
+def _booking_period(conn: sqlite3.Connection, now: datetime, not_before: str = "") -> str:
     """The period a write at *now* is booked in: its month, or the first open one.
 
     A finalized month is frozen, so a count added to it would be in no total. A
     write gets there late when it waited for the lock across midnight, or came
     from a server whose clock is behind. Call it with the write lock held.
+
+    *not_before* is the month of the upload a delete reverses. Booked earlier, by
+    a clock that is behind, the delete would be pruned first and forgotten.
     """
-    period = period_for(now)
+    period = max(period_for(now), not_before)
     closed = conn.execute("SELECT MAX(period) FROM usage_rollups").fetchone()[0]
     return period if closed is None or closed < period else _months_before(closed, -1)
 
@@ -522,12 +528,14 @@ def record_entries_in_transaction(
     now: datetime | None = None,
     rollup_retention_months: int = 24,
     ledger_retention_months: int = 3,
+    not_before: str = "",
 ) -> int:
     """:func:`record_entries` inside a transaction the **caller** owns.
 
     For callers that must read and write under one lock (the ADR-0208 P2
     reconciliation: ``BEGIN IMMEDIATE`` → re-measure → append). Neither
-    begins nor commits; *conn* comes from :func:`open_usage_db`.
+    begins nor commits; *conn* comes from :func:`open_usage_db`. *not_before* is
+    the earliest period to book in (see :func:`_booking_period`).
     """
     if not entries:
         return 0
@@ -540,7 +548,7 @@ def record_entries_in_transaction(
         ledger_retention_months=ledger_retention_months,
         now_iso=now_iso,
     )
-    period = _booking_period(conn, now_dt)  # after the finalize, which took the lock
+    period = _booking_period(conn, now_dt, not_before)  # after the finalize, which took the lock
     recorded = 0
     for e in entries:
         # A replay whose ledger row is pruned, perhaps by the prune just above. A
@@ -717,15 +725,17 @@ def record_capsule_delete(
                 return None
             upload_ref = _lifetime_ref(run_id, latest)
             rows = conn.execute(
-                "SELECT metric, amount, workspace, org, attribution FROM usage_ledger"
+                "SELECT metric, amount, workspace, org, attribution, period FROM usage_ledger"
                 " WHERE ref = ? AND metric IN (?, ?) AND amount > 0"
                 " UNION"  # not ALL: with a long ledger retention it is in both
-                " SELECT metric, amount, workspace, org, attribution FROM usage_pruned_uploads"
+                " SELECT metric, amount, workspace, org, attribution, period"
+                " FROM usage_pruned_uploads"
                 " WHERE ref = ?",
                 (upload_ref, METRIC_CAPSULES, METRIC_BYTES, upload_ref),
             ).fetchall()
             if not rows:
                 return None
+            uploaded = str(rows[0]["period"])
             entries = [
                 LedgerEntry(
                     metric=r["metric"],
@@ -744,11 +754,12 @@ def record_capsule_delete(
                 now=now_dt,
                 rollup_retention_months=rollup_retention_months,
                 ledger_retention_months=ledger_retention_months,
+                not_before=uploaded,
             )
             # After the record: its prune may have just moved the upload here.
             conn.execute(
                 "UPDATE usage_pruned_uploads SET deleted_period = ? WHERE ref = ?",
-                (_booking_period(conn, now_dt), upload_ref),
+                (_booking_period(conn, now_dt, uploaded), upload_ref),
             )
     finally:
         conn.close()
@@ -760,21 +771,32 @@ def record_capsule_delete(
 # ---------------------------------------------------------------------------
 
 
-def usage_for_period(period: str, *, db_path: Path | None = None) -> list[dict[str, Any]]:
+class TooManyWorkspacesError(Exception):
+    """More workspaces have usage than one answer holds."""
+
+
+def usage_for_period(
+    period: str,
+    *,
+    db_path: Path | None = None,
+    only: Collection[str] | None = None,
+    most: int | None = None,
+) -> list[dict[str, Any]]:
     """Per-workspace metric totals for *period*, org attached.
 
     Past periods serve from ``usage_rollups``; periods not (yet) finalized —
     the current period, always — serve from ``usage_counters`` (org
     denormalized from the ledger). A period with no rows returns an empty
-    list, never an error (spec).
+    list, never an error (spec). *only* keeps these workspaces.
+
+    Raises:
+        TooManyWorkspacesError: more than *most* workspaces are left.
     """
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         merged: dict[str, dict[str, Any]] = {}
-        for row in conn.execute(
-            "SELECT org, workspace, metric, total FROM usage_rollups WHERE period = ?",
-            (period,),
-        ):
+
+        def entry(row: sqlite3.Row) -> dict[str, Any]:
             ws = merged.setdefault(
                 row["workspace"],
                 {
@@ -783,6 +805,17 @@ def usage_for_period(period: str, *, db_path: Path | None = None) -> list[dict[s
                     "metrics": dict.fromkeys(REPORTED_METRICS, 0),
                 },
             )
+            if most is not None and len(merged) > most:
+                raise TooManyWorkspacesError
+            return ws
+
+        for row in conn.execute(
+            "SELECT org, workspace, metric, total FROM usage_rollups WHERE period = ?",
+            (period,),
+        ):
+            if only is not None and row["workspace"] not in only:
+                continue
+            ws = entry(row)
             if row["metric"] in ws["metrics"]:
                 ws["metrics"][row["metric"]] = int(row["total"])
         for row in conn.execute(
@@ -800,14 +833,9 @@ def usage_for_period(period: str, *, db_path: Path | None = None) -> list[dict[s
             """,
             (period,),
         ):
-            ws = merged.setdefault(
-                row["workspace"],
-                {
-                    "org": row["org"],
-                    "workspace": row["workspace"],
-                    "metrics": dict.fromkeys(REPORTED_METRICS, 0),
-                },
-            )
+            if only is not None and row["workspace"] not in only:
+                continue
+            ws = entry(row)
             if row["metric"] in ws["metrics"]:
                 ws["metrics"][row["metric"]] = int(row["total"])
         return sorted(merged.values(), key=lambda w: (w["org"], w["workspace"]))
@@ -816,7 +844,10 @@ def usage_for_period(period: str, *, db_path: Path | None = None) -> list[dict[s
 
 
 def all_time_totals(
-    *, db_path: Path | None = None, workspace: str | None = None
+    *,
+    db_path: Path | None = None,
+    workspace: str | None = None,
+    only: Collection[str] | None = None,
 ) -> dict[str, dict[str, int]]:
     """All-time metered sums per workspace: rollups + not-yet-finalized counters.
 
@@ -827,11 +858,11 @@ def all_time_totals(
     ``rollup_retention_months`` window (spec D4). While a delete is in the
     window, an upload it reverses that has left is added back; otherwise the
     delete alone would take the figure below what the window holds, and loosen
-    the quota.
+    the quota. *only* keeps these workspaces.
     """
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
-        totals = _all_time_totals(conn, workspace)
+        totals = _all_time_totals(conn, workspace, only)
         for row in conn.execute(
             """
             SELECT u.workspace, u.metric, SUM(u.amount) AS t
@@ -843,7 +874,9 @@ def all_time_totals(
              GROUP BY u.workspace, u.metric
             """
         ):
-            if workspace is None or row["workspace"] == workspace:
+            if (workspace is None or row["workspace"] == workspace) and (
+                only is None or row["workspace"] in only
+            ):
                 ws = totals.setdefault(row["workspace"], {})
                 ws[row["metric"]] = ws.get(row["metric"], 0) + int(row["t"])
         return totals
@@ -851,7 +884,9 @@ def all_time_totals(
         conn.close()
 
 
-def _all_time_totals(conn: sqlite3.Connection, workspace: str | None) -> dict[str, dict[str, int]]:
+def _all_time_totals(
+    conn: sqlite3.Connection, workspace: str | None, only: Collection[str] | None = None
+) -> dict[str, dict[str, int]]:
     totals: dict[str, dict[str, int]] = {}
     clause = " AND workspace = ?" if workspace is not None else ""
     params: tuple[str, ...] = (workspace,) if workspace is not None else ()
@@ -860,6 +895,8 @@ def _all_time_totals(conn: sqlite3.Connection, workspace: str | None) -> dict[st
         f" WHERE 1=1{clause} GROUP BY workspace, metric",  # noqa: S608
         params,
     ):
+        if only is not None and row["workspace"] not in only:
+            continue
         totals.setdefault(row["workspace"], {})[row["metric"]] = int(row["t"] or 0)
     for row in conn.execute(
         f"""
@@ -873,9 +910,39 @@ def _all_time_totals(conn: sqlite3.Connection, workspace: str | None) -> dict[st
         """,  # noqa: S608
         params,
     ):
+        if only is not None and row["workspace"] not in only:
+            continue
         ws = totals.setdefault(row["workspace"], {})
         ws[row["metric"]] = ws.get(row["metric"], 0) + int(row["t"] or 0)
     return totals
+
+
+def lifetime_sums(*, db_path: Path | None = None) -> dict[str, int]:
+    """:func:`lifetime_totals` added up over every workspace, by metric.
+
+    Read in the database, so that it takes no memory per workspace.
+    """
+    conn = _get_conn(db_path, read=True)
+    try:
+        return {
+            row["metric"]: int(row["t"] or 0)
+            for row in conn.execute(
+                """
+                SELECT metric, SUM(total) AS t FROM (
+                    SELECT metric, total FROM usage_rollups
+                    UNION ALL
+                    SELECT metric, total FROM usage_pruned_totals
+                    UNION ALL
+                    SELECT c.metric, c.total FROM usage_counters c
+                     WHERE NOT EXISTS (SELECT 1 FROM usage_rollups r
+                                        WHERE r.workspace = c.workspace
+                                          AND r.period = c.period AND r.metric = c.metric)
+                ) GROUP BY metric
+                """
+            )
+        }
+    finally:
+        conn.close()
 
 
 def lifetime_totals(
@@ -895,7 +962,7 @@ def lifetime_totals(
     read inside a caller-owned transaction.
     """
     own = conn is None
-    c = conn if conn is not None else _get_conn(db_path)
+    c = conn if conn is not None else _get_conn(db_path, read=True)
     try:
         totals = _all_time_totals(c, workspace)
         clause = " WHERE workspace = ?" if workspace is not None else ""
@@ -965,7 +1032,7 @@ def workspace_org_map(db_path: Path | None) -> dict[str, str]:
     workspace table (pre-ADR-0178 registry) yields ``{}``; callers map unknown
     slugs to ``'default'``.
     """
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         rows = conn.execute(
             "SELECT w.slug AS ws, MIN(o.slug) AS org FROM workspaces w"
@@ -1123,7 +1190,7 @@ def org_for_workspace(slug: str, db_path: Path | None) -> str:
     store error resolves to ``'default'``.
     """
     try:
-        conn = _get_conn(db_path)
+        conn = _get_conn(db_path, read=True)
         try:
             row = conn.execute(
                 "SELECT o.slug AS org FROM workspaces w"

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 import networkx as nx  # type: ignore[import-untyped]
 
 from novafabric._oneline import visible
+from novafabric.evidence_fabric._event_fields import MODEL_CALL_EVENT_TYPES
 from novafabric.lineage.analytics._graph import build_nx_graph
 from novafabric.lineage.analytics.centrality import (
     NodeMetric,
@@ -226,18 +227,19 @@ def _cost_from_duckdb(path: Path) -> tuple[list[dict[str, Any]] | None, str]:
                        AS estimated_tokens,
                    {without} AS calls_without_usage
             FROM capsule_events
-            WHERE event_type = 'model_call' AND model IS NOT NULL AND model != ''
+            WHERE event_type IN ({", ".join("?" * len(MODEL_CALL_EVENT_TYPES))})
+              AND model IS NOT NULL AND model != ''
             GROUP BY model
             ORDER BY estimated_tokens DESC, model
             LIMIT ?
             """,
-            [_COST_HOTSPOT_CAP],
+            [*MODEL_CALL_EVENT_TYPES, _COST_HOTSPOT_CAP],
         ).fetchall()
         conn.close()
     except Exception as exc:  # noqa: BLE001 - best-effort source, degrade honestly
         return None, f"cost source {path} unreadable ({type(exc).__name__})"
     if not rows:
-        return None, f"cost source {path} holds no model_call events"
+        return None, f"cost source {path} holds no model calls"
     hotspots = [
         {
             "model": model,

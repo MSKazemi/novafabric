@@ -18,9 +18,10 @@ from logging.config import fileConfig
 from pathlib import Path
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import engine_from_config, pool, text
 
 from novafabric.metadata_store.dsn import to_sqlalchemy_url
+from novafabric.metadata_store.version_table import MIGRATION_LOCK_KEY
 
 config = context.config
 if config.config_file_name is not None:
@@ -72,6 +73,13 @@ def run_migrations_online() -> None:
             target_metadata=None,
         )
         with context.begin_transaction():
+            if connection.dialect.name == "postgresql":
+                # Init containers started together each created `alembic_version` and
+                # all but one failed. The MetadataStore track takes the same lock, as
+                # it reads and moves a stamp in that table.
+                connection.execute(
+                    text("SELECT pg_advisory_xact_lock(:key)"), {"key": MIGRATION_LOCK_KEY}
+                )
             context.run_migrations()
 
 

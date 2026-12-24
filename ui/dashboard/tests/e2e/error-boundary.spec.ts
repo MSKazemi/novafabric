@@ -69,4 +69,23 @@ test.describe('ErrorBoundary (D2a)', () => {
     expect(out.role).toContain('alert');           // a11y
     expect(out.onClick.length).toBeGreaterThan(0); // reload button is wired
   });
+
+  // The texts of Chromium, Firefox, WebKit and Vite for a file the server no longer has.
+  for (const message of [
+    'Failed to fetch dynamically imported module: http://127.0.0.1:4321/_astro/DiffTab.abc.js',
+    'error loading dynamically imported module: http://127.0.0.1:4321/_astro/DiffTab.abc.js',
+    'Importing a module script failed.',
+    'Unable to preload CSS for /_astro/DiffTab.abc.css',
+  ]) {
+    test(`a missing file asks for a page reload: ${message.slice(0, 32)}`, () => {
+      const instance = new (ErrorBoundary as unknown as new (p: object) => BoundaryLike)({ label: 'Diff' });
+      instance.state = { error: new Error(message) };
+      const out = { text: [] as string[], role: [] as string[], onClick: [] as boolean[] };
+      collect(instance.render(), out);
+      const joined = out.text.join(' ').replace(/\s+/g, ' ');
+      expect(joined).toContain('the server was upgraded while this page was open');
+      expect(joined).toContain('Reload page');
+      expect(joined).not.toContain('Reload view'); // would show the same error again
+    });
+  }
 });

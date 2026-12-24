@@ -81,6 +81,11 @@ export function removeEntry(items: CartEntry[], kind: CartKind, ref: string): Ca
   return items.filter(e => !(e.kind === kind && e.ref === ref));
 }
 
+/** Empty the cart from outside a component; an open cart panel follows. */
+export function clearEvidenceCart(): void {
+  writeCart([]);
+}
+
 export function useEvidenceCart() {
   const [items, setItems] = useState<CartEntry[]>(() => readCart());
 

@@ -9,9 +9,9 @@ integration's own source of truth and says plainly what it does **not** cover.
 | [Hugging Face](huggingface.md) | **experimental** (new in v0.109.0) | Capture `smolagents` agent runs and Inference Providers calls; opt-in Hub revision receipts and evaluation receipts. Mocked replay serves recorded Inference Providers calls from their recorded bytes; `smolagents` tools always run live. |
 | [promptfoo and garak test runs](test-run-reports.md) | **experimental** | Turn a result file those tools already wrote into a run capsule with per-case verdicts. Python API; does not run the tools. |
 | [TypeScript agents: Vercel AI SDK](typescript-ai-sdk.md) | **experimental** | Import the OpenTelemetry spans of an AI SDK 7.1.18 agent into a capsule through `nova serve`, and what that import leaves out. Not native capture, no replay. |
-| [MLflow](mlflow.md) | **experimental** | Support matrix: link a run to a capsule, publish offline runs later, look a run ID up, import human feedback, record score provenance, and send or import traces over OTLP. Python API only; no `nova` command; not run against a real MLflow server. |
+| [MLflow](mlflow.md) | **experimental** | Support matrix: link a run to a capsule, publish offline runs later, look a run ID up, import human feedback, record score provenance, and send or import traces over OTLP. Python API only; no `nova` command; checked once against an MLflow 3.19.0 server. |
 | [Offline evidence proof card](proof-card.md) | **experimental** | Summarise one offline verification of a capsule as Markdown, with what stayed unverified and the verify command. Python API only. |
-| [Langfuse export (OTLP/HTTP)](langfuse.md) | **experimental** | Send one capsule's call metadata, never its content, to Langfuse or another OTLP/HTTP JSON receiver. Optional bounded queue, retry and delivery receipt. Python API only; not yet tested against a running Langfuse. |
+| [Langfuse export (OTLP/HTTP)](langfuse.md) | **experimental** | Send one capsule's call metadata, never its content, to Langfuse or another OTLP/HTTP JSON receiver. Optional bounded queue, retry and delivery receipt. Python API only; tested against a self-hosted Langfuse 4.104.0. |
 | [Failing runs to regression datasets](regression-datasets.md) | **experimental** | Promote a reviewed failing run into a local, versioned experiment dataset. Python API only. |
 | [NVIDIA Run:ai](runai.md) | **experimental** (offline only, synthetic data) | Sign a statement about one exported Run:ai workload, bind it to a capsule, and try it with a local reference agent. No connector; never run on Run:ai. |
 | [Ray Core](ray-core.md) | **experimental** | Opt-in decorator that writes one capsule per observed execution of a Ray task or actor method. |
@@ -32,7 +32,7 @@ These are honest gaps rather than an oversight — nothing packaged ships for th
   packaged integration to point you at.
 - **Airflow.** No packaged integration. There is an
   [experimental synthetic DAG example](https://github.com/MSKazemi/novafabric/tree/main/examples/airflow-dag),
-  not yet run on a real Airflow installation.
+  run on Airflow 3.4.1 on one machine.
 - **Prefect, Dagster.** Same shape, same absence.
 - **Slurm and Kubernetes** are *runners*, not integrations — see
   [`examples/hpc-slurm-job/`](https://github.com/MSKazemi/novafabric/tree/main/examples/hpc-slurm-job)

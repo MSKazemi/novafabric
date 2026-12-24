@@ -4,7 +4,10 @@ import hashlib
 import json
 import logging
 import os
+import shlex
 import zipfile
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, Optional  # noqa: UP007
 
@@ -14,7 +17,7 @@ from rich.console import Console
 
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
-from novafabric._safe_path import fsync_dir, fsync_file
+from novafabric._safe_path import replacing_file
 from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
@@ -151,13 +154,6 @@ def _record_artifact(
     entry["sha256"] = _sha256_hex(data)
 
 
-def _publish_bundle(tmp_path: Path, bundle_path: Path) -> None:
-    """Rename a rewritten bundle over the original, durably (fsync, rename, fsync dir)."""
-    fsync_file(tmp_path)
-    os.replace(tmp_path, bundle_path)
-    fsync_dir(bundle_path.parent)
-
-
 def _write_entry(zf_out: zipfile.ZipFile, item: zipfile.ZipInfo, data: bytes) -> None:
     """Write *data* as *item*, without the ZIP64 field and version of its old place.
 
@@ -171,21 +167,41 @@ def _write_entry(zf_out: zipfile.ZipFile, item: zipfile.ZipInfo, data: bytes) ->
 
 def _rewrite_zip_entry(bundle_path: Path, entry_name: str, new_data: bytes) -> None:
     """Replace a single file entry in a ZIP archive (atomic via temp file)."""
-    tmp_path = bundle_path.with_suffix(".tmp.zip")
-    try:
-        with (
-            zipfile.ZipFile(bundle_path, "r") as zf_in,
-            zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf_out,
-        ):
-            for item in zf_in.infolist():
-                if item.filename == entry_name:
-                    _write_entry(zf_out, item, new_data)
-                else:
-                    _write_entry(zf_out, item, zf_in.read(item.filename))
-        _publish_bundle(tmp_path, bundle_path)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    with (
+        replacing_file(bundle_path) as out,
+        zipfile.ZipFile(bundle_path, "r") as zf_in,
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf_out,
+    ):
+        for item in zf_in.infolist():
+            if item.filename == entry_name:
+                _write_entry(zf_out, item, new_data)
+            else:
+                _write_entry(zf_out, item, zf_in.read(item.filename))
+
+
+@contextmanager
+def _staging_folder() -> Iterator[Path | None]:
+    """The server exports' staging folder, or ``None`` when it cannot be used.
+
+    The evidence folder need not be where this command writes, so one that is read-only
+    or belongs to another user does not stop the export: the copy then goes to the
+    system's temporary folder, and the command says so.
+    """
+    from novafabric.capsule._manifest_write import ManifestWriteError  # noqa: PLC0415
+    from novafabric.evidence.workspace import export_workspace  # noqa: PLC0415
+
+    folder = _nf_paths.evidence_dir()
+    with ExitStack() as stack:
+        work: Path | None = None
+        try:
+            work = stack.enter_context(export_workspace(folder))
+        except (OSError, ManifestWriteError) as exc:
+            typer.echo(
+                f"note: the evidence folder {folder} cannot be used for staging ({exc}); "
+                "using the system's temporary folder, where a killed export leaves its copy.",
+                err=True,
+            )
+        yield work
 
 
 def _add_timestamp_to_bundle(
@@ -276,25 +292,20 @@ def _add_timestamp_to_bundle(
     new_manifest_bytes = json.dumps(manifest, indent=2, sort_keys=True).encode()
 
     # Rewrite bundle atomically
-    tmp_path = bundle_path.with_suffix(".tmp.zip")
-    try:
-        with (
-            zipfile.ZipFile(bundle_path, "r") as zf_in,
-            zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf_out,
-        ):
-            for item in zf_in.infolist():
-                if item.filename == "manifest.json":
-                    _write_entry(zf_out, item, new_manifest_bytes)
-                elif item.filename == "README.md":
-                    _write_entry(zf_out, item, new_readme_bytes)
-                else:
-                    _write_entry(zf_out, item, zf_in.read(item.filename))
-            # Add the TSR as a new entry
-            zf_out.writestr("manifest.dsse.tsr", tsr_der)
-        _publish_bundle(tmp_path, bundle_path)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    with (
+        replacing_file(bundle_path) as out,
+        zipfile.ZipFile(bundle_path, "r") as zf_in,
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf_out,
+    ):
+        for item in zf_in.infolist():
+            if item.filename == "manifest.json":
+                _write_entry(zf_out, item, new_manifest_bytes)
+            elif item.filename == "README.md":
+                _write_entry(zf_out, item, new_readme_bytes)
+            else:
+                _write_entry(zf_out, item, zf_in.read(item.filename))
+        # Add the TSR as a new entry
+        zf_out.writestr("manifest.dsse.tsr", tsr_der)
     if signer is not None:
         reseal_bundle_members(bundle_path, signer)
 
@@ -470,7 +481,7 @@ def export_evidence_cmd(
         console.print(
             "[red]✗[/red] --key is required (local Ed25519 signing). Run `nova init` "
             "to generate one, then pass "
-            f"--key {escape(str(default_key))}",
+            f"--key {escape(shlex.quote(str(default_key)))}",
             soft_wrap=True,
             markup=True,
             highlight=False,
@@ -519,16 +530,6 @@ def export_evidence_cmd(
             identity=custodian,
             provenance=custodian_provenance,  # type: ignore[arg-type]
         )
-    builder = EvidenceBundleBuilder(
-        capsule_dir=capsule_dir,
-        signer=signer,
-        output_path=output,
-        allow_unsafe_skips=allow_unsafe_skips,
-        require_seal=require_seal,
-        with_custody=with_custody,
-        custodian=custody_arg,
-        include_derived=include_derived,
-    )
     from novafabric.compliance.export._seal_guard import (
         CapsuleSealInvalidError,
         StrictCoverageError,
@@ -538,7 +539,19 @@ def export_evidence_cmd(
     try:
         if strict:
             refuse_uncovered(capsule_dir)
-        out_path = builder.build()
+        with _staging_folder() as work:
+            builder = EvidenceBundleBuilder(
+                capsule_dir=capsule_dir,
+                signer=signer,
+                output_path=output,
+                allow_unsafe_skips=allow_unsafe_skips,
+                require_seal=require_seal,
+                with_custody=with_custody,
+                custodian=custody_arg,
+                include_derived=include_derived,
+                workspace=work,
+            )
+            out_path = builder.build()
     except CapsuleSealInvalidError as exc:
         # As the compliance exporters do: exit 2, no file written.
         raise typer.BadParameter(str(exc)) from exc

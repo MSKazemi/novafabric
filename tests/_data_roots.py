@@ -10,6 +10,11 @@ from pathlib import Path
 PROCESS_HOME: Path | None = None
 
 
+def _real(path: Path) -> Path:
+    """*path* without links. ``Path.resolve`` raises on a link loop, which a test may set up."""
+    return Path(os.path.realpath(path))
+
+
 def stray_data_roots(allowed: list[Path]) -> list[str]:
     """``"<name> -> <path>"`` for each data root outside *allowed*, or under :data:`PROCESS_HOME`."""
     from novafabric._paths import default_capsule_dir, nova_home
@@ -20,8 +25,8 @@ def stray_data_roots(allowed: list[Path]) -> list[str]:
     return [
         f"{name} -> {path}"
         for name, path in found.items()
-        if not any(path.resolve().is_relative_to(root) for root in allowed)
-        or (PROCESS_HOME is not None and path.resolve().is_relative_to(PROCESS_HOME))
+        if not any(_real(path).is_relative_to(root) for root in allowed)
+        or (PROCESS_HOME is not None and _real(path).is_relative_to(PROCESS_HOME))
     ]
 
 

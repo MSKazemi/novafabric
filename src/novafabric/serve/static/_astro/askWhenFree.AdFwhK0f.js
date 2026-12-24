@@ -1,0 +1,1 @@
+async function e(e,t,n){for(let r=1;;r++)try{return await e()}catch(e){let{status:i,retryAfterS:a}=e??{};if(i!==503||a===void 0||r>=24)throw e;n?.(e);let o=Math.min(Math.max(a,1),30);if(await new Promise(e=>setTimeout(e,o*1e3)),!t())throw e}}export{e as t};

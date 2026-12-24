@@ -62,6 +62,35 @@ nova serve --experimental --db-path /tmp/scale-registry.db
 For correctness at volume rather than latency (real capsules written through the SDK, then
 checked against a seeded plan), see [Synthetic workload and verification oracle](synthetic-workload.md).
 
+## Query and filter routes over many runs (measured, not a latency gate)
+
+*Works today.* `/api/query`, a widget's data and the filter bar read the runs one at a time. One warm
+request over 5,000 synthetic runs with 20 model calls each, on a loaded laptop (2026-12-24):
+
+| Route | Added peak memory before | after | CPU after |
+|---|---|---|---|
+| `POST /api/query` | 169–219 MB | 22 MB | 5.5 s |
+| same, `scope: tree` | 297–306 MB | 6–12 MB | 6.7 s |
+| `GET /api/filter/runs` | 92–99 MB | 8–12 MB | 5.7 s |
+| `GET /api/filter/suggest` | 81–92 MB | under 1 MB | 2.9 s |
+
+CPU time is about what it was and still grows with the runs in the window; a shared server stops at the
+limits in the [API reference](../api-reference.md). Reads of one server go one after another, so they
+can wait for each other.
+
+Listing the runs directory, with one file status per run, is not limited. CPU time of one listing on
+the same loaded laptop (2026-12-24):
+
+| Listing | Runs | CPU before | CPU after |
+|---|---|---|---|
+| Of the query routes, whole store | 50,000 | 0.12 s (4 MB) | unchanged |
+| Of the query routes, last 7 days | 50,000 | 0.46 s (4 MB) | 0.9 s (17 MB) |
+| Of the overview, analytics and reports | 50,000 | 4.0 s | 1.0 s |
+
+With a time window, a shared server reads the start time of each run from its manifest and not from
+the date of the folder, which a copy or a restore can change. It reads each manifest once and again
+when it changes: the first such request after a start took 12 s of CPU for 50,000 runs.
+
 ## Diff of two long runs (measured, not a latency gate)
 
 **Status:** works today; the numbers are one measurement each, not a promise.
@@ -195,8 +224,9 @@ routes listed in the [API reference](../api-reference.md#long-runs-paging-and-th
 and not the size of `outputs/` or `inputs/`. The energy, ledger, safety-case, Annex IV, NIS2, RoPA,
 NIST AI RMF, governance-classify, HIPAA-proof, examiner, suggest-register, evidence-bind and
 topology-seed routes are among them (works today): each file they load whole is held to the limits on
-its own. Their memory has not been measured. The limits are per file, so an ISO 42001 examiner export,
-which keeps the manifest of every run in its period, still grows with the number of runs. `nova server`
+its own. Their memory has not been measured. The limits are per file. An ISO 42001 examiner export keeps
+only the run id and asset name of each run in its period, and those are held to the byte limit
+together. `nova server`
 holds evidence export, replay, score submission and suggest-register to the same limits (works today;
 memory not measured).
 
@@ -307,11 +337,43 @@ A variant marked **NOT_RUN** has no result. It is not a pass.
 | 30 minutes of continuous scrolling, searching and rapid filter changes | **NOT_RUN**. The gate's longest repetition is twelve Runs → Registry → Runs switches (and the same for Lineage) |
 | 1,000,000 synthetic runs, server or browser | **NOT_RUN** |
 | 100,000 rows held by the Runs list | Not reachable: the list stops at 500 rows. The 100,000 is the total the mocked server reports |
-| Latency, interaction or memory against a real `nova serve` | **NOT_RUN** in the browser. `tests/live/` checks that views work, not how fast. The in-process gate above times the server alone |
-| INP, long tasks, frame rate, network bytes | **NOT_RUN** as gates. Single timed diff steps are [above](#diff-of-two-long-runs-measured-not-a-latency-gate) |
+| Latency, interaction or memory against a real `nova serve` | **NOT_RUN** in the browser: [a script measures it](#measure-interaction-delay-frame-rate-bytes-and-memory), no result is recorded yet. The in-process gate above times the server alone |
+| INP, long tasks, frame rate, network bytes | **NOT_RUN**: the same script measures them, no result is recorded yet, and none has a budget. Single timed diff steps are [above](#diff-of-two-long-runs-measured-not-a-latency-gate) |
 | A lineage or topology graph of 100,000 nodes | **NOT_RUN** |
 | Budgets measured at 768 px and 1024 px | **NOT_RUN**. Those widths are checked against the 1440 px and 390 px budgets |
 | Browsers other than Chromium | **NOT_RUN** |
+
+### Measure interaction delay, frame rate, bytes and memory
+
+**Status:** experimental. The script exists; no result of a full run is recorded here yet.
+
+`ui/dashboard/tests/live/dashboard-perf.spec.ts` fills a throwaway home with 100,000 indexed
+runs, two runs of 5,000 calls and 10,000 lineage nodes (`scripts/seed_dashboard_perf_store.py`),
+starts a real `nova serve` on it and drives the dashboard in Chromium with real mouse and
+keyboard input. The topology viewer gets servers of its own, with 1,000 and 10,000 nodes.
+
+```bash
+uv sync --extra serve             # at the repository root
+npm run build:dashboard
+cd ui/dashboard
+npx playwright install chromium
+npm run test:perf                 # on a machine that does nothing else
+```
+
+It prints the machine's facts and a table with the median, the 95th percentile and the worst value of:
+
+| Measured | For |
+|---|---|
+| Interaction delay (the Event Timing API, as INP uses it), longest task, time until the result is shown | Runs search and filter, opening a run, Trace, Diff, Lineage, Topology |
+| Frame rate, 95th percentile and longest frame | Scrolling 500 runs, panning the lineage and topology graphs |
+| Bytes and requests, on a first and a second visit | Home, Runs, a run, Trace, Diff, Lineage, Topology |
+| JS heap, DOM nodes and listeners after a forced garbage collection | 20 view changes |
+
+`test-results/perf/dashboard-perf.json` holds the same numbers. **No number has a pass mark:**
+they are times of one machine. The run fails only when something could not be measured, and lists
+that as NOT_RUN. Headless Chromium draws WebGL in software, so the topology frame rate is not
+that of a machine with a GPU. `NOVA_PERF_RUNS`, `NOVA_PERF_GRAPH_NODES` and `NOVA_PERF_REPEATS`
+change the sizes (`NOVA_PERF_RUNS=1000000` for a million runs).
 
 ## What the gate does NOT cover (honest limits)
 

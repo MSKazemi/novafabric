@@ -324,7 +324,8 @@ runners:
 mount the Docker socket, and does not enable host namespaces (`hostNetwork`,
 `hostPID`, `hostIPC`). These are hard restrictions in the runner code.
 
-The runner only forwards `NOVAFABRIC_*` environment variables and any keys
+The runner only forwards `NOVAFABRIC_*` environment variables, except those named like a
+credential (`NOVAFABRIC_API_KEY`, a `..._PASSPHRASE`), and any keys
 specified in `extra_env` into the container. It does not pass through the
 full host environment, which would risk leaking credentials into the container
 at runtime.
@@ -695,7 +696,8 @@ runners:
 > release), `--runner slurm`, or `--runner local`.
 
 **Environment variables (changed in v0.102.0 — ADR-0270):** the pod receives
-**only** `NOVAFABRIC_*` variables plus anything you name in `extra_env`. The
+**only** `NOVAFABRIC_*` variables, except those named like a credential (a token, password,
+passphrase or key), plus anything you name in `extra_env` or `secret_env`. The
 environment of the shell you ran `nova capture` in is *not* forwarded.
 
 Previously every variable of the submitting shell was written into the
@@ -1248,7 +1250,7 @@ receiver), not by `nova server`. Full walkthrough:
 | Variable | Default | Effect |
 |---|---|---|
 | `NOVA_COLLECTOR_TOKEN` | unset (local mode) | Every `POST /capsule` must send `X-Nova-Token: <token>`, from any address. Unset: only loopback callers with a localhost `Host` and no proxy header are served, everyone else gets `403` |
-| `NOVA_COLLECTOR_TENANT` | `default` | The tenant the caller is authenticated as; every event is stored under it |
+| `NOVA_COLLECTOR_TENANT` | `default` | The tenant the caller is authenticated as; every event is stored under it. The NATS consumer and the DuckDB cost report of `nova serve` read it too: [whose event it is](collector-reference.md#what-the-accumulators-store-of-an-event) |
 
 Each event in a batch needs a string `event_type`; a malformed event (no `event_type`,
 a field of the wrong type, a token count out of range) refuses the whole batch with
@@ -1398,6 +1400,9 @@ Keep nginx's default `proxy_request_buffering on`, so that a body reaches `nova 
 has arrived in full. Clients behind one NAT address share a `limit_conn` count. With several proxies
 or a load balancer in front, limit by the real client address, not the last hop.
 
+Do not let a proxy, ingress or CDN compress `/api` answers: an attacker who can add text to a run could
+read a secret in it from the length of the compressed answer.
+
 Not bounded by these settings: responses that are built and not yet sent.
 
 ### Request bodies in hand (`nova serve`)
@@ -1428,6 +1433,13 @@ together:
 - The check of the credential comes first for a body with no declared length; one whose declared
   length does not fit is refused before the credential is looked at, as for the per-request cap.
 - The total is per server process: with several processes, multiply by their number.
+- **The OTLP routes finish what they started.** When the sender hangs up or its request is cancelled,
+  the ingest still runs to its end, and its body stays counted until then. A sender that keeps
+  hanging up and sending can therefore fill the budget, and others get 503 until the writes end.
+- **What bounds the OTLP routes** (`/api/otlp/v1/traces`, `/api/otlp/v1/logs`): a token, 16 MiB per
+  body, and this budget. They have no rate limit. On a server only this machine reaches the budget is
+  off: only the pool of worker threads limits how many ingests run at once, and nothing limits how
+  many wait. Set `NOVA_SERVE_MAX_INFLIGHT_BODY_BYTES` there if you do not trust every local sender.
 
 **Memory under load: designed bound, not yet measured on a VM.** With the limit, the memory held for
 request bodies is bounded by the larger of the setting and the per-request cap, plus what the framework
@@ -1544,7 +1556,7 @@ goes on.
 |---|---|---|
 | `NOVAFABRIC_SERVER_TOKEN` | — | Pin the local auth token instead of letting the server generate one (see §5d) |
 | `NOVAFABRIC_WEBHOOKS_QUEUE_MAX` | `1000` | Accepted as an alias of `NOVAFABRIC_SERVER_WEBHOOKS_QUEUE_MAX` |
-| `NOVA_NATS_DUPLICATE_WINDOW_S` | `120` | Lineage consumer de-duplication window |
+| `NOVA_NATS_DUPLICATE_WINDOW_S` | `120` | Lineage consumer de-duplication window in seconds; a value that is not a number above 0 is refused |
 | `NOVAFABRIC_TRUTHFUL_QA_OCI_IMAGE` | — | TruthfulQA eval suite image reference. Required, no default (no eval image is published; ADR-0308) |
 | `NOVAFABRIC_TRUTHFUL_QA_OCI_DIGEST` | — | Pins that image to an exact digest. Required, no default (ADR-0308) |
 
@@ -1879,7 +1891,8 @@ The `nova` service uses three mounts. All host paths default to
 | Container path | Default host path | Purpose |
 |---------------|-------------------|---------|
 | `/data/capsules` | `$NOVA_DATA_DIR/capsules` | Run capsule directories (written by `nova capture`, read by all tabs) |
-| `/data/nova` | `$NOVA_DATA_DIR/nova` | `NOVAFABRIC_HOME` inside the container — registry DB, serve token, audit log |
+| `/data/nova` | `$NOVA_DATA_DIR/nova` | `NOVAFABRIC_HOME` inside the container — registry DB, serve token, signing keys; also the audit log (`audit/`), trust keyring (`keyring/`) and saved views (`views/`) |
+| `/data/kuzu` | Docker named volume `kuzu-data` | Empty by default: the dashboard keeps its knowledge graph in `/data/capsules/.nova/kg`. Used only when you point `NOVA_KG_PATH` or `NOVA_KUZU_PATH` at it |
 
 > **Ownership (non-root image):** the container runs as `nova` (uid/gid 1000 —
 > the same uid the Helm chart pins in `podSecurityContext`). Docker creates a
@@ -1888,7 +1901,6 @@ The `nova` service uses three mounts. All host paths default to
 > `$NOVA_DATA_DIR` as a user-owned directory (the default `~/novafabric-data`
 > already is), or `chown -R 1000` a path that was created by an older, root
 > deployment.
-| `/data/kuzu` | Docker named volume `kuzu-data` | KuzuDB knowledge graph store |
 
 **All testbench workloads must write capsules to the host path that maps to
 `/data/capsules`.** Do not use a relative `capsules/` path or a symlink inside
@@ -1903,7 +1915,10 @@ without any error.
 
 | Variable | Value in Docker | Default outside Docker | Effect |
 |----------|----------------|----------------------|--------|
-| `NOVAFABRIC_HOME` | `/data/nova` | `~/.novafabric` | Registry DB, serve token, audit log root |
+| `NOVAFABRIC_HOME` | `/data/nova` | `~/.novafabric` | Registry DB, serve token, signing keys, dashboard audit log |
+| `NOVAFABRIC_AUDIT_LOG_PATH` | `/data/nova/audit/audit.jsonl` | `$XDG_DATA_HOME/novafabric/audit.jsonl`, else `~/.local/share/novafabric/audit.jsonl` | The hash-chained audit log. `NOVAFABRIC_HOME` does not move it |
+| `NOVAFABRIC_KEYRING_DIR` | `/data/nova/keyring` | `~/.config/novafabric/keyring` | Trust keyring. `NOVAFABRIC_HOME` does not move it |
+| `NOVAFABRIC_VIEWS_DIR` | `/data/nova/views` | `./.novafabric/views` | Saved views. `NOVAFABRIC_HOME` does not move it |
 | `NOVAFABRIC_EVIDENCE_DIR` | `/data/capsules/evidence` | `$NOVAFABRIC_HOME/evidence` (`~/.novafabric/evidence`) | Where `nova export-evidence` writes ZIPs; where the Evidence tab reads them |
 | `NOVAFABRIC_SERVE_PATH_ROOTS` | *(unset)* | *(unset)* | Extra absolute directories (`:`-separated) that `nova serve` may read and write when a request names a path. Without it, writes are confined to `$NOVAFABRIC_HOME/exports`, `$NOVAFABRIC_HOME/evidence` and `$NOVAFABRIC_EVIDENCE_DIR`, and reads also to `$NOVAFABRIC_HOME` and the capsule dir. Reads never reach the server's secrets (token stores, `.env`, `dek.db`, ratchet state, `config.yaml`, audit logs, and for source paths key material), even under a listed root. Replaces `NOVAFABRIC_SERVE_ALLOW_ANY_PATH`, which is no longer honoured |
 | `NOVAFABRIC_METADATA_BACKEND` | `postgres` | `sqlite` | MetadataStore backend |
@@ -1969,6 +1984,15 @@ If the dashboard opens but tabs are empty, check:
    required-secret change, follow
    [Upgrading a stack created before this change](installation.md#upgrading-a-stack-created-before-this-change)
    instead: the Postgres volume keeps the password it was initialised with.
+5. **`make dev-up` ends with "does not answer"** — read the last lines of `make dev-logs`:
+   - `password authentication failed for user "nova"`: the password in `deploy/docker/.env` is not
+     the one the Postgres volume was created with. Put the old one back, or follow the
+     link in item 4.
+   - `Read-only file system` or `Permission denied` on `/data/nova`: the container user (uid 1000)
+     must be able to write `~/novafabric-data/nova` and `~/novafabric-data/capsules`.
+6. **The log repeats "database or disk is full"** — the data directory has no space left. The
+   container keeps running and its health check stays green, but new runs are not indexed. Free
+   space, then restart the container.
 
 ### 7.5 Remote access via SSH tunnel
 
@@ -2015,9 +2039,13 @@ postgres --revision ${NOVA_DB_REVISION:-head}`).
 | Variable | Default | Effect |
 |---|---|---|
 | `NOVA_MODE` | `dashboard` | Selects the process above. Exactly `dashboard` or `server` (lower case, no spaces); any other value makes the entrypoint exit `2` with an error naming it, before it waits for Postgres or runs anything |
-| `NOVA_PORT` | `4321` (dashboard) / `7433` (server) | Listen port. The bundled `docker-compose.yml` publishes only `127.0.0.1:4321`, so with `NOVA_MODE=server` also set `NOVA_PORT=4321` or add your own port mapping |
-| `NOVA_WORKERS` | `1` | `nova server start --workers N` — uvicorn worker processes (server mode only; needs Postgres) |
+| `NOVA_PORT` | `4321` (dashboard) / `7433` (server) | Listen port inside the container. The bundled `docker-compose.yml` uses `4321` in both modes and publishes it, whatever its number, as `127.0.0.1:4321` on the host |
+| `NOVA_WORKERS` | `1` | `nova server start --workers N` — uvicorn worker processes (server mode only; needs Postgres). A worker has 60 seconds to start and to answer; one that does not is replaced |
 | `NOVA_DB_REVISION` | `head` | Alembic revision to upgrade to. In server mode it pins the registry track (`p0001`…) and the MetadataStore track goes to its head. The server refuses to start when stamped behind head, so pinning below head breaks a server-mode deploy |
+
+With the bundled `docker-compose.yml`, put these variables in `deploy/docker/.env` and run
+`make dev-up` again; it prints the token of the selected mode. (Up to v0.122.0 that file did not
+pass them on to the container.) The Compose release bundle runs dashboard mode only.
 
 The Helm chart exposes the same switch as `mode: dashboard | server` with
 `server.workers` (see `deploy/helm/novafabric/values.yaml`). Unlike the Compose

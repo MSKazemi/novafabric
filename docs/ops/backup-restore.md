@@ -65,6 +65,12 @@ pg_dump --format=custom --dbname="host=db user=nova dbname=nova" \
 NOVA_DSN="postgresql://nova:…@db/nova" nova backup create --profile pg -o pg-nightly.tar.gz
 ```
 
+**A `pg_dump` alone is not a full backup of a server.** With `--backend postgres` the server
+still keeps its run list, assets, lineage, API keys, service accounts, SCIM users and groups, organizations, workspaces,
+webhooks and usage in the SQLite `registry.db` of its home (the server's `db_path`), and uploaded
+capsules in its capsule directory. The `pg` profile puts both next to the dump; with the raw tool,
+back them up as in §1.1.
+
 The row counts are taken in the dump's own snapshot: one `REPEATABLE READ`
 transaction exports its snapshot, counts, and stays open while `pg_dump --snapshot`
 reads that snapshot, so restoring a correct dump of a busy server verifies (releases
@@ -97,9 +103,11 @@ message and per-step receipts say which) · `2` a manifest-only set whose bucket
 unreachable, or a usage error (`cli/backup.py`). The DSN is treated as a
 secret throughout — never logged, scrubbed from any surfaced stderr.
 
-Home members in the set (registry snapshot, capsules) are restored only when
-you pass `--home PATH` — a pg restore never writes the local
-`~/.novafabric` implicitly.
+A pg set also holds the home it was made from (registry snapshot, capsules), and the
+same command restores that too: into `--home PATH`, else `NOVAFABRIC_HOME`, else
+`~/.novafabric`. A home that is not empty is refused without `--force`. To restore
+the database without touching the home of this machine, pass `--home` with an empty
+directory.
 
 **`--force` over a database that has tables (works today).** `--force` overwrites
 the same database. `pg_restore --clean` cannot drop the inherited constraints of the
@@ -121,10 +129,35 @@ dropping the schema would drop the extension, which the dump may not recreate. R
 such a set into a new, empty database instead. `public` gets back its owner, grants
 and comment.
 
+**From the Compose stack (works today, walked by hand on the source-tree stack; no workflow
+runs it).** From the repository root, with the stack running. The DSN, the home and the
+capsule store are set in the container:
+
+```bash
+C="docker compose -f deploy/docker/docker-compose.yml"
+SET=novafabric-$(date +%F).tar.gz
+mkdir -p ~/novafabric-backups
+$C exec -T nova nova backup create --profile pg -o /data/nova/tmp/"$SET"
+mv "${NOVA_DATA_DIR:-$HOME/novafabric-data}/nova/tmp/$SET" ~/novafabric-backups/
+
+# Restore over the same stack. What is there now is kept in
+# <data directory>/nova/.pre-restore-…/, a dump of the database included.
+$C stop nova
+$C run --rm --no-deps -T -v ~/novafabric-backups:/backup:ro --entrypoint nova nova \
+  restore /backup/"$SET" --force
+$C start nova
+```
+
+The container runs as uid 1000, which must be able to read the set (mode 0600). Up to
+v0.122.0 this restore fails: see the next paragraph.
+
 **Client and server versions (works today).** Restore with a `pg_restore` whose major
-version matches the target server. A newer `pg_restore` can send settings an older
-server rejects — `pg_restore` 17 or later against PostgreSQL 16 fails on
-`SET transaction_timeout`, whatever `pg_dump` wrote the set — and `pg_restore` cannot
+version matches the target server, or with the client in the NovaFabric image: it has
+version 17, and the Compose stack runs PostgreSQL 16. `pg_restore` 17 or later sends
+`SET transaction_timeout`, which a server before 17 rejects, whatever `pg_dump` wrote the
+set. `nova restore` then runs the same restore again without that statement, through `psql`
+(up to v0.122.0 it failed here, `--force` included). A newer `pg_restore` can send other
+settings an older server rejects, and `pg_restore` cannot
 read an archive written by a newer `pg_dump`. The restore is a single transaction, so
 either case leaves the target unchanged, and the failed step names both versions and
 the fix (for example, install `postgresql-client-16`, or run `pg_restore` inside the
@@ -524,7 +557,8 @@ local stores (the ones it does not carry are listed below): `registry.db`, `caps
 `tsa_nonces.db`, `registries/` (legal holds, WORM locks, retention policies;
 restore adds missing files and never overwrites a live one, even with `--force`;
 new in this release), `novaseal-merkle.db` (when local — a Postgres-backed seal
-log is skipped with a signed coverage row and covered by the server backup;
+log is skipped with a signed coverage row: it is in a set only when `--profile pg` dumped
+the database that holds it;
 a home `novaseal.yaml` that cannot be parsed makes the row `skipped` with
 that reason, never `absent`),
 `seal/ratchet/` (sensitive; epoch regression is burned on restore),
@@ -592,12 +626,23 @@ own copy); signing keys unless `--include-keys`; and legal holds kept in the leg
 
 **Also not in a set, and named only when present (works today):** `sessions/`,
 `evidence/` (other than the erasure receipts), `replays/`, `dashboards/`,
-`exports/`, `policy/`, `legal_hold/`, `compliance/`, `object_store/`, `otlp-logs/`
-and `jobs.db`. The `home-stores-not-backed-up` coverage row lists the ones that
+`exports/`, `policy/`, `legal_hold/`, `compliance/`, `object_store/`, `otlp-logs/`,
+`otlp-requests/` (without it, an OTLP request sent again after a restore makes a second
+capsule) and `jobs.db`. The `home-stores-not-backed-up` coverage row lists the ones that
 hold files; back them up yourself. A configured capsule store that is not there
 (an unmounted volume) is named by a `capsule-store-missing` row, and a `--tenant`
 with no run chain is named in the `object-store` row. The command still exits 0,
 so read the coverage table.
+
+**A metadata store in another Postgres database (works today):** `--profile pg` dumps the
+one database that `--dsn`, `NOVA_DSN` or `NOVAFABRIC_POSTGRES_DSN` names. The
+MetadataStore tables are in the database that `NOVAFABRIC_METADATA_DSN` names (`nova server`
+adds no run to them today, see
+[what is stored where](server-deployment.md#what-is-stored-where)). When
+`NOVAFABRIC_METADATA_BACKEND=postgres` and that DSN is not the dumped one, a
+`metadata-postgres` coverage row says that the metadata store is not in the set, with host and
+database name only. Two spellings of one database also give the row. Run the backup with the
+server's environment, or the command cannot know about that database.
 
 **Capsule store outside the home (works today):** `nova backup create` finds
 capsules the way `nova capture` writes them — `$NOVAFABRIC_CAPSULE_DIR` when

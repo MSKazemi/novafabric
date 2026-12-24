@@ -154,7 +154,7 @@ class TestRollbackService:
         promote_asset(NAME, "1.0.0", AssetStatus.archived, actor="owner", db_path=reg.db)
         promote_asset(NAME, "2.0.0", AssetStatus.production, actor="owner", db_path=reg.db)
         _noop(monkeypatch)
-        result = rollback_asset(NAME, None, actor="sre", db_path=reg.db)
+        result = rollback_asset(NAME, "1.0.0", actor="sre", db_path=reg.db)
         assert result["restored_version"] == "1.0.0"
         assert result["gate"] == "previously_production"
         assert reg.status("1.0.0") == "production"
@@ -239,7 +239,6 @@ class TestServeRollback:
     ) -> None:
         monkeypatch.setenv("NOVAFABRIC_DASHBOARD_AUDIT_FILE", str(tmp_path / "dash.jsonl"))
         _allow(monkeypatch)
-        promote_asset(NAME, "1.0.0", AssetStatus.archived, actor="owner", db_path=reg.db)
         promote_asset(NAME, "2.0.0", AssetStatus.production, actor="owner", db_path=reg.db)
         _noop(monkeypatch)
         c = _serve_client(reg)

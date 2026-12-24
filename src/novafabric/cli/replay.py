@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shlex
 import textwrap
 from enum import Enum
 from pathlib import Path
@@ -50,7 +51,7 @@ console = Console()
 
 def replay_cmd(
     capsule: Annotated[
-        Path,
+        str,  # as typed: Path drops the "./" that makes it a path, not a run id
         typer.Argument(
             help="Run capsule directory, or a bare run id (printed by `nova capture`, or "
             "written by a framework adapter)."
@@ -193,9 +194,9 @@ def replay_cmd(
                 "observed (a file a served tool wrote, a capsule with no file record) "
                 "is `not_compared`, exit 4 "
                 "-- and exit 0 when it is, even for a faithful replay of a run "
-                "that failed -- unless network observation coverage is partial (for "
-                "example grpc or uvloop was loaded), which also exits 4. A replay "
-                "refused before it ran keeps its refusal code."
+                "that failed. Network observation coverage that is not complete (for "
+                "example a request made through grpc or uvloop) is `not_compared` too, "
+                "exit 4. A replay refused before it ran keeps its refusal code."
             ),
         ),
     ] = False,
@@ -323,7 +324,8 @@ def replay_cmd(
     datagrams sent with sendto/sendmsg (also on a direct _socket; once per
     socket and destination).
     Not counted: connections native code opens itself (grpcio, uvloop TCP),
-    Unix sockets (named as a gap, coverage partial) and DNS lookups. A
+    Unix sockets (named as a gap, coverage partial) and DNS lookups. With
+    partial coverage the fidelity verdict is never faithful. A
     command that is not Python is not observed itself (only the Python
     processes it starts with the replay's environment report in). A zero
     count never shows that nothing reached the network.
@@ -338,10 +340,12 @@ def replay_cmd(
     Python interpreter or a Python script (not a shell, env or uv run wrapper,
     and not started with -I, -E or -S), that process reported its observers
     installed, and something beyond the exit code was compared (recorded stdout,
-    a file written again, or a served call). Without it the verdict is
-    not_compared. Unknown is never "not applicable": a recorded file the replay
-    did not write, remove or rename again (a served tool's write included), one
-    it opened and did not change, one the run wrote and then deleted, a run
+    a file written again, or a served call), and the network observation
+    coverage is complete: with a gap in it a live call cannot be ruled out.
+    Without it the verdict is not_compared. Unknown is never "not applicable":
+    a recorded file the replay did not write, remove or rename again (a served
+    tool's write included), one it opened and did not change, one the run
+    wrote and then deleted, a run
     that forked or started a shell or other unobserved program (a compiled
     launcher such as mpirun or srun included; a current limitation), and a
     capsule with no usable file-effects record (an older release, a non-Python
@@ -381,8 +385,8 @@ def replay_cmd(
          `allow: false` override names a tool recorded on a transport replay
          cannot intercept (error.type ToolOverrideUnenforceable); --permissive
          starts anyway and reports override_unenforceable
-      4  --require-faithful: the fidelity verdict is not `faithful`, or
-         network observation coverage is partial (it
+      4  --require-faithful: the fidelity verdict is not `faithful` (partial
+         network observation coverage included; it
          replaces the code the replay would otherwise exit with)
       5  --hermetic: the sandbox cannot be set up here (error.type
          HermeticUnavailable, also under --dry-run); nothing ran
@@ -428,13 +432,13 @@ def replay_cmd(
         except ValueError as exc:
             raise typer.BadParameter(str(exc), param_hint="'--environment'") from exc
     try:
-        capsule = resolve_capsule_ref(capsule)
+        capsule_dir = resolve_capsule_ref(capsule)
     except CapsuleRefError as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from exc
     from novafabric._capsule_incomplete import incomplete_capsule_warning  # noqa: PLC0415
 
-    incomplete = incomplete_capsule_warning(capsule, "nova replay")
+    incomplete = incomplete_capsule_warning(capsule_dir, "nova replay")
     if incomplete is not None:
         typer.echo(incomplete, err=True)  # stderr: never mixed into a --json result
     if mode is ReplayMode.intervention and intervention_file is None:
@@ -484,7 +488,7 @@ def replay_cmd(
     )
 
     base = output_dir or default_replays_dir()
-    engine = ReplayEngine(capsule_dir=capsule, flags=flags, base_dir=base)
+    engine = ReplayEngine(capsule_dir=capsule_dir, flags=flags, base_dir=base)
     try:
         result = masked_for_display(engine.run())
     except ReplayEnvironmentMismatchError as exc:
@@ -501,7 +505,7 @@ def replay_cmd(
         dry_report_path = base / result.replay_id / "dry_run_report.txt"
         if dry_report_path.exists():
             console.print(
-                dry_report_path.read_text(),
+                dry_report_path.read_text(encoding="utf-8"),
                 end="",
                 markup=False,
                 highlight=False,
@@ -659,7 +663,6 @@ def replay_cmd(
 
     if result.fidelity is not None:
         _print_fidelity(result.fidelity)
-        _print_native_gaps(result.replay_contract)
 
     if result.intervention is not None and result.intervention.get("output_capsule_removed"):
         console.print(
@@ -677,32 +680,26 @@ def replay_cmd(
             highlight=False,
         )
 
+    if result.replay_capsule_ref is not None and (
+        result_path / result.replay_capsule_ref
+    ).is_file():
+        # The replay by path: `nova diff` looks a bare id up among captured runs only.
+        console.print(
+            f"  compare with the recorded run: nova diff {shlex.quote(capsule)} "
+            f"{shlex.quote(str(result_path))}",
+            markup=False, highlight=False, soft_wrap=True,
+        )
+
     if result.error and (result.status == "aborted" or masking_failed):
         raise typer.Exit(code=_refusal_exit_code(result.error))
     if require_faithful:
-        verdict = (result.fidelity or {}).get("verdict")
+        fidelity = result.fidelity or {}
+        verdict = fidelity.get("verdict")
         if verdict != FIDELITY_FAITHFUL:
+            why = f": {fidelity['reason']}" if fidelity.get("reason") else ""
             console.print(
-                f"  --require-faithful: fidelity verdict is {verdict or 'absent'} (exit "
-                f"{EXIT_NOT_FAITHFUL})",
-                style="red",
-                markup=False,
-            )
-            raise typer.Exit(code=EXIT_NOT_FAITHFUL)
-        # A faithful verdict resting on an incomplete network observation is not something a
-        # strict gate can accept: the live-call count is a lower bound. Whatever made the
-        # coverage partial (a native transport, a child that could not report in) is refused.
-        contract = result.replay_contract or {}
-        if contract.get("network_observation_coverage") == "partial":
-            gaps = contract.get("network_observation_gaps") or []
-            why = (
-                f"{_gap_words(gaps)} and its connections are not observed"
-                if gaps
-                else "live calls cannot be ruled out"
-            )
-            console.print(
-                f"  --require-faithful: network observation coverage is partial, {why} "
-                f"(exit {EXIT_NOT_FAITHFUL})",
+                f"  --require-faithful: fidelity verdict is {verdict or 'absent'}"
+                f"{printable(why)} (exit {EXIT_NOT_FAITHFUL})",
                 style="red",
                 markup=False,
             )
@@ -816,6 +813,13 @@ def _print_network(contract: dict[str, Any], *, blocked: bool = False) -> None:
             line += "; a lower bound (network_observation_coverage: partial)"
         console.print(printable(line), markup=False, highlight=False)
         _print_unserved_network(contract)
+        lookups = int(contract.get("network_name_lookups") or 0)
+        if lookups:
+            console.print(
+                f"  name lookups: {lookups} through Python's socket module (a name server may "
+                "have been asked); not connections, not in the fidelity verdict",
+                markup=False, highlight=False,
+            )
     if not children:
         return
     names = printable(", ".join(contract.get("child_processes_argv0") or []) or "unnamed")
@@ -839,32 +843,6 @@ def _print_network(contract: dict[str, Any], *, blocked: bool = False) -> None:
             "file activity is not observed",
             markup=False, highlight=False,
         )
-
-
-def _gap_words(gaps: list[Any]) -> str:
-    """Name the gaps: a native transport that was loaded, a path that was used."""
-    names = [str(g) for g in gaps]
-    native = [g for g in names if g != "unix_socket"]
-    parts = []
-    if native:
-        parts.append(f"native transport {', '.join(native)} loaded")
-    if "unix_socket" in names:
-        parts.append("a unix_socket connection made")
-    return " and ".join(parts)
-
-
-def _print_native_gaps(contract: dict[str, Any] | None) -> None:
-    """Next to the verdict: a native transport was loaded, so zero counted live calls is not
-    evidence that none were made. Reported only; the verdict is not changed by it."""
-    gaps = (contract or {}).get("network_observation_gaps") or []
-    if not gaps:
-        return
-    console.print(
-        f"    ⚠ {_gap_words(gaps)} in an observed process: "
-        "its connections are not seen by the network observer, so the live-call count is a "
-        "lower bound (network_observation_coverage: partial)",
-        style="yellow", markup=False, highlight=False,
-    )
 
 
 def _print_unserved_network(contract: dict[str, Any]) -> None:

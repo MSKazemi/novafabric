@@ -35,18 +35,20 @@ def run_migrations_online() -> None:
     with engine.connect() as connection:
         # The registry track keeps `alembic_version`; this track keeps its own
         # table. A stamp an earlier build left in `alembic_version` is moved
-        # once, in its own write transaction (BEGIN IMMEDIATE), before migrating;
-        # an ambiguous state is refused.
+        # once; an ambiguous state is refused.
+        # One write transaction (BEGIN IMMEDIATE, taken by the move) holds the move
+        # and every revision: a second run started at the same time waits here, then
+        # reads the new stamp. With a transaction each, both read the old one and the
+        # slower run failed on it.
         with connection.begin():
             moved = move_legacy_metadata_stamp(connection, script_revisions(context.script))
-        log_if_moved(moved)
-        context.configure(
-            connection=connection,
-            target_metadata=None,
-            version_table=METADATA_VERSION_TABLE,
-        )
-        with context.begin_transaction():
+            context.configure(
+                connection=connection,
+                target_metadata=None,
+                version_table=METADATA_VERSION_TABLE,
+            )
             context.run_migrations()
+        log_if_moved(moved)
 
 
 run_migrations_online()

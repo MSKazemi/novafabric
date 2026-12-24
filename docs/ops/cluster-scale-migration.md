@@ -151,9 +151,12 @@ source table with rows this migration does not carry (label protections,
 approvals and comments, for example; listed under `Tables not migrated`, and
 also on `--dry-run`); `2` a connection or driver error, a missing source
 database, or no target DSN. `nova db migrate-to-postgres` exits `1` when a
-Postgres table ends with fewer rows than its SQLite source or Postgres refuses
-a row, and `2` on a
-missing source, a missing `psycopg` or a connection or schema-bootstrap error.
+Postgres table ends with fewer rows than its SQLite source, Postgres refuses
+a row, or the source holds rows with no `tenant_id` (it counts them and copies
+nothing), and `2` on a
+missing source, a missing `psycopg`, a connection or schema-bootstrap error, a connection lost
+part-way (run it again), or existing tables whose ids are text instead of `uuid`, which it names and
+leaves as they are.
 
 Now hand the database to `nova_rt` and point the server at it. The server alters
 the tenant tables when it first uses the MetadataStore, so the role must own them.
@@ -172,7 +175,7 @@ SQL
 
 export NOVAFABRIC_POSTGRES_DSN="postgresql://nova_rt:changeme-rt@localhost:5432/novafabric"
 export NOVAFABRIC_METADATA_DSN="$NOVAFABRIC_POSTGRES_DSN"
-# Without this, `nova server` keeps run metadata in SQLite and no policy applies.
+# Selects the Postgres MetadataStore. `nova server` adds no run to it today (see below).
 export NOVAFABRIC_METADATA_BACKEND=postgres
 ```
 
@@ -194,6 +197,11 @@ nova doctor --check-storage --backend postgres
 nova server start --backend postgres
 # Note: `nova list` always reads the local registry, not the server's Postgres.
 ```
+
+**The server does not read the migrated rows yet.** With `--backend postgres` its `/v0` routes
+still use the SQLite `registry.db` and the capsule directory, and an upload adds no MetadataStore
+row. Keep both, and back them up
+([what is stored where](server-deployment.md#what-is-stored-where)).
 
 ### 1.4 Deploy PgBouncer (production)
 

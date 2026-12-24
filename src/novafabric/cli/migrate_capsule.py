@@ -72,11 +72,11 @@ def migrate_capsule_cmd(
         else:
             console.print(f"[red]Error:[/red] {escape(str(exc))}")
             if exc.field:
-                console.print(f"  [dim]Field:[/dim]        {exc.field}")
+                console.print(f"  [dim]Field:[/dim]        {escape(exc.field)}")
             if exc.rule:
-                console.print(f"  [dim]Rule:[/dim]         {exc.rule}")
+                console.print(f"  [dim]Rule:[/dim]         {escape(exc.rule)}")
             if exc.spec_section:
-                console.print(f"  [dim]Spec section:[/dim] {exc.spec_section}")
+                console.print(f"  [dim]Spec section:[/dim] {escape(exc.spec_section)}")
         raise typer.Exit(code=1) from exc
 
     console.print(

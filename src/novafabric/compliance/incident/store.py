@@ -28,7 +28,11 @@ from pathlib import Path
 from typing import Any
 
 from novafabric._paths import nova_home
-from novafabric._sqlite_util import connect_sqlite, refuse_database_in_sealed_capsule
+from novafabric._sqlite_util import (
+    connect_sqlite,
+    database_is_absent,
+    refuse_database_in_sealed_capsule,
+)
 from novafabric.compliance.incident.models import (
     Incident,
     IncidentNotFoundError,
@@ -63,8 +67,9 @@ def incidents_db_path() -> Path:
 class IncidentStore:
     """Self-contained SQLite persistence for :class:`Incident` records."""
 
-    def __init__(self, db_path: Path | None = None) -> None:
+    def __init__(self, db_path: Path | None = None, *, read: bool = False) -> None:
         self._db_path = db_path if db_path is not None else incidents_db_path()
+        self._absent_reads_empty = read
         self._conn: sqlite3.Connection | None = None
 
     # ------------------------------------------------------------------
@@ -72,10 +77,18 @@ class IncidentStore:
     # ------------------------------------------------------------------
 
     def open(self) -> None:
-        """Open the database and create the schema if needed."""
+        """Open the database and create the schema if needed.
+
+        With ``read=True`` a database that does not exist reads as an empty one and is
+        not created.
+        """
         refuse_database_in_sealed_capsule(self._db_path)
-        self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = connect_sqlite(str(self._db_path), check_same_thread=False)
+        target = str(self._db_path)
+        if self._absent_reads_empty and database_is_absent(self._db_path):
+            target = ":memory:"
+        else:
+            self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = connect_sqlite(target, check_same_thread=False)
         self._conn.executescript(_DDL)
         self._conn.commit()
 

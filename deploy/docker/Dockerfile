@@ -136,22 +136,34 @@ RUN WHL=$(ls dist/novafabric-*.whl) \
 # as a loud permission error on first write, not silent breakage. Named
 # volumes inherit this chown on first use.
 #
-# The home holds what is user-global (~/.config/novafabric: server.yaml, keyring). It is
+# The home holds what is user-global (~/.config/novafabric: server.yaml). It is
 # created here, with that directory, because Docker would create a missing parent of a
 # mounted server.yaml as root.
 #
 # useradd makes the home 0700. A platform that assigns its own UID (OpenShift) runs it with
 # group 0, which then cannot even stat ~/.config/novafabric/server.yaml: the server exits
 # with PermissionError, mounted file or not. Group 0 gets read and traverse, others nothing.
+# The data directories get group 0 with the owner's rights, or that user could write no
+# token, audit log or capsule. A new named volume takes this over; a host directory does not.
 RUN groupadd --gid 1000 nova \
     && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/nova --shell /usr/sbin/nologin nova \
-    && mkdir -p /data/capsules /data/nova /data/kuzu /home/nova/.config/novafabric \
+    && mkdir -p /data/capsules /data/nova/audit /data/nova/keyring /data/nova/views /data/kuzu \
+         /home/nova/.config/novafabric \
     && chown -R nova:nova /data /home/nova \
+    && chgrp -R 0 /data && chmod -R g=u /data \
     && chgrp 0 /home/nova && chmod 0750 /home/nova
 
 # Same value as the Compose files and the chart: without it a plain `docker run` keeps
 # the server token, keys and server-mode capsules in the container layer, not on a volume.
 ENV NOVAFABRIC_HOME=/data/nova
+
+# Three locations do not follow NOVAFABRIC_HOME: the hash-chained audit log
+# (~/.local/share/novafabric), the trust keyring (~/.config/novafabric) and the saved views
+# (the working directory). In the container layer they are gone when the container is
+# replaced. Same values as the Compose files; Compose, the chart and `-e` still win.
+ENV NOVAFABRIC_AUDIT_LOG_PATH=/data/nova/audit/audit.jsonl
+ENV NOVAFABRIC_KEYRING_DIR=/data/nova/keyring
+ENV NOVAFABRIC_VIEWS_DIR=/data/nova/views
 
 COPY deploy/docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh

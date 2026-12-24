@@ -39,17 +39,21 @@
 import { useSyncExternalStore } from 'react';
 import { getConnection } from './api';
 import {
+  CAPABILITY_SINCE,
   FLAG_HINTS,
   PROBE_RETRY_DELAYS_MS,
   capabilityLabel,
+  contractOlder,
   diagnoseContract,
   loadServerVersion,
-  parseContract,
   peekServerVersion,
   refreshServerVersion,
+  resetServerVersionCache,
   type ContractDiagnosis,
   type VersionProbe,
 } from './versionContract';
+
+export { CAPABILITY_SINCE };
 
 export type CapabilityState =
   | { state: 'available' }
@@ -63,49 +67,6 @@ export const ENABLE_FLAG: Readonly<Record<string, string>> = {
   topology: '--topology',
   topology_live: '--tv5',
 };
-
-/**
- * The dashboard API contract (`MAJOR.MINOR`) in which each gated capability
- * NAME first appeared in `/api/version`. A server speaking an older contract
- * cannot have reported the name, so its absence there says nothing: `unknown`.
- * A gated capability with no entry here is never called missing.
- */
-export const CAPABILITY_SINCE: Readonly<Record<string, string>> = {
-  analytics: '1.0',
-  dashboards: '1.0',
-  registry: '1.0',
-  lineage: '1.0',
-  evidence: '1.0',
-  evidence_cart: '1.0',
-  saved_views: '1.0',
-  holds: '1.0',
-  reports: '1.0',
-  incidents: '1.0',
-  alerts: '1.0',
-  knowledge_graph: '1.0',
-  topology: '1.0',
-  topology_live: '1.0',
-  runs: '1.0',
-  query: '1.0',
-  forensics_timeline: '1.0',
-  trust_surfaces: '1.0',
-  replay_workspace: '1.0',
-  backup_status: '1.0',
-  admin_tokens: '1.9',
-  seal_bypass: '1.9',
-  erasure: '1.9',
-  registry_write: '1.9',
-  policy_actions: '1.9',
-  cost_analysis: '1.9',
-};
-
-/** Whether contract `a` is older than contract `b` (both `MAJOR.MINOR`). */
-function contractOlder(a: string | null, b: string): boolean | null {
-  const x = parseContract(a);
-  const y = parseContract(b);
-  if (!x || !y) return null;
-  return x.major < y.major || (x.major === y.major && x.minor < y.minor);
-}
 
 /** Pure: the state of `capability` for one diagnosis (`null` = nothing known). */
 export function capabilityState(
@@ -123,6 +84,20 @@ export function capabilityState(
     return { state: 'not-enabled', flag: ENABLE_FLAG[capability] ?? null };
   }
   return { state: 'not-served', serverVersion: d.serverVersion, dashboardVersion: d.dashboardVersion };
+}
+
+/** A write the server says the connected credential may not call. */
+export interface RouteRefusal {
+  required: string;
+  held: string;
+}
+
+/** Pure: whether the server refuses `route` (`"METHOD /path/{template}"`) to this credential; null = it does not say so. */
+export function routeRefusal(d: ContractDiagnosis | null, route: string | undefined): RouteRefusal | null {
+  const access = d?.access;
+  if (!access || !route || !Object.hasOwn(access.refused, route)) return null;
+  const required = access.refused[route];
+  return required ? { required, held: access.held_scope } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -302,6 +277,17 @@ export function resetCapabilityStore(): void {
 }
 
 /**
+ * Forget what the server said when the connection ends: `access` is about the
+ * credential, and the next sign-in to the same server may hold another scope.
+ * Only the server base keys the caches, and a cookie session can keep its page
+ * key across sign-ins, so neither would notice.
+ */
+export function forgetCapabilities(): void {
+  resetServerVersionCache();
+  resetCapabilityStore();
+}
+
+/**
  * Adopt an answer the version notice already read, without notifying anyone:
  * safe during render, and it lets a view mounted later start from that answer
  * instead of rendering one pending frame.
@@ -331,6 +317,12 @@ export function useCapabilityStale(): boolean {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot).stale;
 }
 
+/** React hook: the server's refusal of one write for this credential, from the shared store. */
+export function useRouteRefusal(route: string | undefined): RouteRefusal | null {
+  adoptSettledAnswer();
+  return routeRefusal(useSyncExternalStore(subscribe, getSnapshot, getSnapshot).diagnosis, route);
+}
+
 /** Whether the view must be replaced by the "not available here" state. */
 export function isUnavailable(s: CapabilityState): s is Extract<CapabilityState, { state: 'not-enabled' | 'not-served' }> {
   return s.state === 'not-enabled' || s.state === 'not-served';
@@ -348,6 +340,13 @@ export interface GatedFeature {
    * UPPERCASE words are placeholders for a value the reader supplies.
    */
   cli?: string;
+  /**
+   * The write behind the control, as `"METHOD /path/{template}"` of the server's
+   * scope table. When the server says this credential may not call it, the
+   * control is disabled and says which scope it needs. Set it only where
+   * ActionGateNote shows the reason.
+   */
+  route?: string;
 }
 
 /**
@@ -371,10 +370,63 @@ export const TAB_CAPABILITY: Readonly<Record<string, GatedFeature>> = {
 export const FEATURE_CAPABILITY = {
   knowledgeGraph: { capability: 'knowledge_graph', feature: 'Capsule Knowledge Graph store', cli: 'nova kg status' },
   liveTopology: { capability: 'topology', feature: 'Live topology' },
+  topologySeed: { capability: 'topology', feature: 'Re-seeding the topology', route: 'POST /api/topology/seed' },
   // Linked from the alert triage panel (#276): Inspect, Events and Integrity all read /api/runs/….
   runExplorer: { capability: 'runs', feature: 'Run Explorer' },
   // "Open incident from this alert" in the alert triage panel (#276).
   incidentOpen: { capability: 'incidents', feature: 'Opening an incident', cli: 'nova incident open' },
+  // Writes gated on the connected credential's scope as well as on the capability.
+  // `cli` is left out where no command makes the same change.
+  incidentCreate: {
+    capability: 'incidents',
+    feature: 'Opening an incident',
+    cli: 'nova incident open',
+    route: 'POST /api/incidents',
+  },
+  incidentTransition: {
+    capability: 'incidents',
+    feature: 'Changing an incident status',
+    route: 'POST /api/incidents/{incident_id}/transition',
+  },
+  holdPlace: { capability: 'holds', feature: 'Placing a legal hold', route: 'POST /api/holds' },
+  holdRelease: { capability: 'holds', feature: 'Releasing a legal hold', route: 'POST /api/holds/{hold_id}/release' },
+  // `runs` stands for the app factory that registers these next to GET /api/runs.
+  jwksFlush: { capability: 'runs', feature: 'Flushing the JWKS cache', route: 'POST /api/admin/flush-jwks-cache' },
+  runsReindex: { capability: 'runs', feature: 'Reindexing the runs cache', route: 'POST /api/admin/reindex-runs' },
+  dbUpgrade: { capability: 'runs', feature: 'Upgrading the metadata database', route: 'POST /api/db/upgrade' },
+  dbRebuild: {
+    capability: 'runs',
+    feature: 'Rebuilding the metadata database',
+    route: 'POST /api/admin/rebuild-metadata-db',
+  },
+  systemCard: {
+    capability: 'runs',
+    feature: 'Signing a system card',
+    route: 'POST /api/runs/{run_id}/export-system-card',
+  },
+  ratchetInit: { capability: 'runs', feature: 'Starting a key ratchet', route: 'POST /api/seal/ratchet/init' },
+  ratchetRotate: { capability: 'runs', feature: 'Rotating a key ratchet', route: 'POST /api/seal/ratchet/rotate' },
+  sigstoreSign: { capability: 'runs', feature: 'Sigstore signing', route: 'POST /api/seal/sigstore/sign' },
+  evalRun: { capability: 'runs', feature: 'Running an eval suite', route: 'POST /api/eval/run' },
+  scoreSubmit: { capability: 'runs', feature: 'Submitting a score', route: 'POST /api/runs/{run_id}/scores' },
+  classifyManual: {
+    capability: 'runs',
+    feature: 'Manual classification',
+    route: 'POST /api/governance/classify-manual',
+  },
+  aibomGenerate: { capability: 'runs', feature: 'Generating an AIBOM', route: 'POST /api/aibom/generate' },
+  evidenceBind: { capability: 'evidence', feature: 'Binding evidence', route: 'POST /api/evidence/{run_id}/bind' },
+  lineageImport: { capability: 'lineage', feature: 'Importing lineage', route: 'POST /api/lineage/import' },
+  kgInit: { capability: 'knowledge_graph', feature: 'Initialising the KG schema', route: 'POST /api/kg/init' },
+  kgIngest: { capability: 'knowledge_graph', feature: 'Ingesting a capsule into the KG', route: 'POST /api/kg/ingest' },
+  kgIngestAll: {
+    capability: 'knowledge_graph',
+    feature: 'Re-ingesting all capsules into the KG',
+    route: 'POST /api/kg/ingest-all',
+  },
+  // SQLite, served without the KG store: gated on scope only, like the panels that hold them.
+  kgAlias: { capability: 'runs', feature: 'Registering an alias', route: 'POST /api/kg/aliases' },
+  kgReview: { capability: 'runs', feature: 'Reviewing an entity', route: 'POST /api/kg/entity-queue/{item_id}/approve' },
   // Per-action gates (lib/capabilityState.ts). Each names the capability whose
   // representative route is mounted by the same server code as the action's
   // own route (serve/routers/version_contract.py CAPABILITY_ROUTES):
@@ -390,6 +442,13 @@ export const FEATURE_CAPABILITY = {
     capability: 'evidence_cart',
     feature: 'Exporting the evidence cart',
     cli: 'nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key KEY_PEM',
+    route: 'POST /api/evidence/cart/export',
+  },
+  dashboardApply: {
+    capability: 'dashboards',
+    feature: 'Saving a dashboard or widget',
+    cli: 'nova dashboard apply SOURCE',
+    route: 'POST /api/dashboards/apply',
   },
   // Saving / deleting a server saved view in the Runs tab (POST /api/views, DELETE /api/views/{id}).
   savedViews: { capability: 'saved_views', feature: 'Saving a server view', cli: 'nova view save NAME' },
@@ -415,15 +474,41 @@ export const FEATURE_CAPABILITY = {
     capability: 'seal_bypass',
     feature: 'Creating a SoD bypass',
     cli: 'nova seal bypass CAPSULE_ID --reason REASON --key KEY_PEM --cert CERT_PEM',
+    route: 'POST /api/seal/{capsule_id}/bypass',
   },
-  erasureRequest: { capability: 'erasure', feature: 'Requesting erasure' },
-  piiErase: { capability: 'erasure', feature: 'Erasing a data key', cli: 'nova pii erase SUBJECT_ID' },
-  assetRegister: { capability: 'registry_write', feature: 'Registering an asset', cli: 'nova register SPEC_FILE' },
+  erasureRequest: {
+    capability: 'erasure',
+    feature: 'Requesting erasure',
+    route: 'POST /api/compliance/erasure/request',
+  },
+  piiErase: {
+    capability: 'erasure',
+    feature: 'Erasing a data key',
+    cli: 'nova pii erase SUBJECT_ID',
+    route: 'POST /api/compliance/pii/erase',
+  },
+  assetRegister: {
+    capability: 'registry_write',
+    feature: 'Registering an asset',
+    cli: 'nova register SPEC_FILE',
+    route: 'POST /api/assets',
+  },
+  assetRegisterSuggested: {
+    capability: 'registry_write',
+    feature: 'Registering a suggested asset',
+    cli: 'nova register SPEC_FILE',
+    route: 'POST /api/assets/register-from-yaml',
+  },
   assetPromote: {
     capability: 'registry_write',
     feature: 'Promoting an asset',
     cli: 'nova promote direct ASSET_REF --to STATUS',
+    route: 'POST /api/assets/{asset_id}/promote',
   },
+  assetEval: { capability: 'registry_write', feature: 'Running asset evals', route: 'POST /api/assets/{asset_id}/eval' },
+  assetApprove: { capability: 'registry_write', feature: 'Recording an approval', route: 'POST /api/assets/{asset_id}/approve' },
+  assetRollback: { capability: 'registry_write', feature: 'Rolling back an asset', route: 'POST /api/assets/{name}/rollback' },
+  assetDelete: { capability: 'registry_write', feature: 'Deleting an asset', route: 'DELETE /api/assets/{name}/{version}' },
   captureLevelSet: {
     capability: 'policy_actions',
     feature: 'Choosing a capture level',
@@ -435,6 +520,7 @@ export const FEATURE_CAPABILITY = {
     capability: 'policy_actions',
     feature: 'Signing a policy',
     cli: 'nova policy sign --key KEY_PEM --cert CERT_PEM',
+    route: 'POST /api/policy/sign',
   },
   costAnalysis: { capability: 'cost_analysis', feature: 'Cost analysis' },
   // Read panels with their own route capability (serve/routers/version_contract.py).

@@ -23,14 +23,16 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Union
 
 from novafabric._capsule_fs import read_capsule_text_or_none
 from novafabric._lines import split_lines
+from novafabric._rfc3339 import is_rfc3339
 from novafabric.capture._locks import CaptureLock
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.event_recorder import get_current_recorder
@@ -51,7 +53,7 @@ from novafabric.collector_cffi.spool import (
     _set_aside_bytes,
     resolve_spool_max_mb,
 )
-from novafabric.cost.pricing_catalog import measured_tokens
+from novafabric.cost.pricing_catalog import measured_tokens, tokens_incomplete
 
 _log = logging.getLogger(__name__)
 
@@ -77,14 +79,37 @@ _FULL_WARNING_INTERVAL_S = 60.0
 
 
 def _recorded_time(value: Any) -> str | None:
-    """*value* when it is an ISO-8601 time with a zone, else ``None``."""
+    """*value* as an RFC 3339 time when it is an ISO 8601 time with a zone, else ``None``.
+
+    ISO 8601 has more forms than RFC 3339 (``20260512T090000+0000``). Python reads them,
+    but the Go reader refuses the whole event, so they are written in UTC.
+    """
     if not isinstance(value, str) or "T" not in value:
         return None
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+        if parsed.tzinfo is None:
+            return None
+        if is_rfc3339(value):
+            return value
+        return parsed.astimezone(timezone.utc).isoformat()
+    except (ValueError, OverflowError):  # Overflow: year 1 or 9999, moved to UTC
         return None
-    return value if parsed.tzinfo is not None else None
+
+
+def _finite(value: Any) -> Any:
+    """*value* with ``NaN`` and infinities as ``None``: JSON has no such numbers.
+
+    ``json.dumps`` writes them as bare words, and then no other reader can parse the
+    event; the forwarder could not even find its ``run_id``.
+    """
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {key: _finite(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite(item) for item in value]
+    return value
 
 
 def _new_trace_id() -> str:
@@ -93,8 +118,8 @@ def _new_trace_id() -> str:
 
 
 def _utc_now() -> str:
-    """Return an RFC 3339 / ISO-8601 UTC timestamp (schema ``date-time``)."""
-    return time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+    """Return an RFC 3339 UTC timestamp with milliseconds, as the envelope spec says."""
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
 class SpoolSink:
@@ -274,7 +299,7 @@ class SpoolSink:
                 "cluster_id": cluster_id,
                 "tenant_id": tenant_id,
                 "started_at": started_at or _utc_now(),
-                "payload": payload,
+                "payload": _finite(payload),
                 "payload_hash": None,
             }
             data = json.dumps(envelope, separators=(",", ":")).encode()
@@ -341,6 +366,9 @@ def emit_call_events_from_capsule(
                 "ModelCallCompleted" if record.get("status") == "success" else "ModelCallFailed"
             )
             input_tokens, output_tokens = measured_tokens(record)
+            # Optional: only a call whose counts are not the whole (a cut stream) has it,
+            # and an event without it says nothing about that.
+            partial = {"usage_incomplete": True} if tokens_incomplete(record) else {}
             sink.emit_event(
                 event_type=event_type,
                 run_id=run_id,
@@ -354,6 +382,7 @@ def emit_call_events_from_capsule(
                     "duration_ms": record.get("duration_ms"),
                     "input_tokens": input_tokens,
                     "output_tokens": output_tokens,
+                    **partial,
                 },
             )
     except OSError:

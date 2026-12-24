@@ -7,6 +7,7 @@ only *offers* it as a next step; nothing configures sealing silently.
 from __future__ import annotations
 
 import os
+import shlex
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -173,7 +174,10 @@ def seal_init_cmd(
         console.print("[bold]Next steps:[/bold]")
         console.print("  nova capture python my_agent.py      # new capsules are sealed")
         console.print("  nova verify <capsule-dir>            # reports identity: self-asserted")
-        console.print(f"  nova verify --ca-bundle {safe(paths.ca_cert)} <capsule-dir>")
+        console.print(
+            f"  nova verify --ca-bundle {safe(shlex.quote(str(paths.ca_cert)))} <capsule-dir>",
+            soft_wrap=True,  # one line, so it can be copied
+        )
 
 
 def _warn_env_override(written: Path) -> None:

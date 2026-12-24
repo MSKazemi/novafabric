@@ -65,12 +65,19 @@ def cap003_enabled() -> bool:
     """True only when an operator explicitly sets ``NOVA_CAP003_ENABLED=true``.
 
     Single source of truth for the flag's parsing and default; any value other
-    than ``true`` (case-insensitive), including unset, means disabled.
+    than ``true`` (case-insensitive), including unset, means disabled. One that does not
+    read as "off" (``1``, ``yes``) is logged, so the split is not believed to be on.
     """
     raw = os.getenv(CAP003_ENV)
     if raw is None:
         return CAP003_DEFAULT
-    return raw.lower() == "true"
+    if raw.lower() == "true":
+        return True
+    if raw.strip().lower() not in {"", "false", "0", "no", "off"}:
+        logging.getLogger(__name__).warning(
+            "%s=%r does not turn the PII split on; only 'true' does", CAP003_ENV, raw
+        )
+    return False
 
 
 def s3_audit_key(run_id: str) -> str:

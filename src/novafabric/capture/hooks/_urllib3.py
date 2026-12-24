@@ -82,6 +82,13 @@ from novafabric.capture.hooks._sdk_streams import (
     ResponseNotRead,
     _StreamState,
 )
+from novafabric.capture.hooks._unlisted_host import (
+    UnlistedCall,
+    answering,
+    attempt_of,
+    call_being_sent,
+    note_unlisted_model_call,
+)
 from novafabric.capture.hooks._url_registry import (
     UrlRegistry,
     load_url_registry,
@@ -121,6 +128,8 @@ class _Chain:
     #: The manager is about to send: the next ``urlopen`` is its own hop, not a
     #: request the workload makes meanwhile.
     sending: bool = True
+    #: The call of the chain that was counted as missing (:mod:`._unlisted_host`).
+    unlisted: UnlistedCall | None = None
 
 
 _chain: ContextVar[_Chain | None] = ContextVar("novafabric_urllib3_chain", default=None)
@@ -273,6 +282,7 @@ class Urllib3Hook:
         self._registry = registry if registry is not None else load_url_registry()
         self._original_urlopen: Any = None
         self._original_manager_urlopen: Any = None
+        self._original_make_request: Any = None
         #: Set by :meth:`uninstall` (see ``CaptureBinding``).
         self._torn_down = False
 
@@ -300,6 +310,7 @@ class Urllib3Hook:
 
             connectionpool.HTTPConnectionPool.urlopen = patched_urlopen  # type: ignore[method-assign, assignment]
             self._patch_manager()
+            self._patch_attempts()
         except (ImportError, AttributeError):
             pass
 
@@ -321,6 +332,39 @@ class Urllib3Hook:
 
         poolmanager.PoolManager.urlopen = patched_manager_urlopen  # type: ignore[method-assign, assignment]
 
+    def _patch_attempts(self) -> None:
+        """See each attempt of a counted call: ``urlopen`` returns only the last answer.
+        This is a private method: without it a retried call is judged by that answer."""
+        from urllib3.connectionpool import HTTPConnectionPool
+        from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
+
+        original = HTTPConnectionPool._make_request
+        self._original_make_request = original
+
+        @functools.wraps(original)
+        def patched_make_request(
+            pool_self: Any, conn: Any, method: str, url: str, *args: Any, **kwargs: Any
+        ) -> Any:
+            call = None
+            with fail_open(_LIBRARY, MODEL_CALLS_STREAM):
+                call = attempt_of(method, url)
+                if call is not None:
+                    call.attempting()
+            if call is None:
+                return original(pool_self, conn, method, url, *args, **kwargs)
+            try:
+                answer = original(pool_self, conn, method, url, *args, **kwargs)
+            except (ConnectTimeoutError, NewConnectionError):
+                raise  # nothing was sent
+            except BaseException as exc:
+                call.attempted(exc)
+                raise
+            with fail_open(_LIBRARY, MODEL_CALLS_STREAM):
+                call.attempted(answer)
+            return answer
+
+        HTTPConnectionPool._make_request = patched_make_request  # type: ignore[method-assign, assignment]
+
     def is_live(self) -> bool:
         """False once :meth:`uninstall` has run (see ``CaptureBinding``)."""
         return not self._torn_down
@@ -336,20 +380,53 @@ class Urllib3Hook:
                 from urllib3 import poolmanager
                 poolmanager.PoolManager.urlopen = self._original_manager_urlopen  # type: ignore[method-assign]
                 self._original_manager_urlopen = None
+            if self._original_make_request is not None:
+                connectionpool.HTTPConnectionPool._make_request = (  # type: ignore[method-assign]
+                    self._original_make_request
+                )
+                self._original_make_request = None
         except (ImportError, AttributeError):
             pass
         finally:
             self._original_urlopen = None
 
-    def _target_url(self, pool_self: Any, url_path: Any) -> str | None:
-        """The URL to record, or ``None`` to pass the call through. Never raises:
-        a classification failure loses the record, never the user's request."""
+    def _target_url(self, pool_self: Any, url_path: Any) -> tuple[str | None, bool]:
+        """The URL to record, or ``None`` to pass the call through, and whether its
+        loss was counted. Never raises: a classification failure loses the record,
+        never the user's request."""
         try:
             full_url = _build_url(pool_self, url_path)
-            return full_url if self._registry.is_known(full_url) else None
+            return (full_url if self._registry.is_known(full_url) else None), False
         except Exception as exc:  # noqa: BLE001 -- capture must never block the workload
             note_capture_failure(_LIBRARY, MODEL_CALLS_STREAM, exc)
-            return None
+            return None, True
+
+    def _count_unlisted(
+        self, pool_self: Any, method: str, url_path: str,
+        args: tuple[Any, ...], kwargs: dict[str, Any], chain: _Chain | None,
+    ) -> UnlistedCall | None:
+        """Count a model call to a host the registry does not list, once: a retry or a
+        redirect of it carries the attempts already made. Never raises."""
+        with fail_open(_LIBRARY, MODEL_CALLS_STREAM):
+            retries = args[2] if len(args) > 2 else kwargs.get("retries")
+            url = _build_url(pool_self, url_path)
+            history = getattr(retries, "history", None)
+            if history:
+                # The pool calls itself back while the call is being sent; the manager
+                # sends the next hop after the answer to the last one.
+                earlier = call_being_sent() or (chain.unlisted if chain is not None else None)
+                if earlier is not None:
+                    redirected = history[-1].redirect_location
+                    return earlier.next_hop(url) if redirected else earlier
+                if chain is not None and chain.asked_url is not None:
+                    return None  # the call is recorded
+            call = note_unlisted_model_call(
+                _LIBRARY, method, url, lambda: _named_arguments(args, kwargs).get("body"),
+            )
+            if chain is not None:
+                chain.unlisted = call
+            return call
+        return None
 
     def _wrapped_urlopen(
         self,
@@ -375,13 +452,21 @@ class Urllib3Hook:
             raise RuntimeError("original urlopen function required")
 
         chain = _take_chain_hop()
-        full_url = self._target_url(pool_self, url_path)
+        full_url, counted = self._target_url(pool_self, url_path)
         if full_url is None:
             if original is not None:
-                if chain is not None and chain.asked_url is not None:
-                    return _send_listed_hop(chain.asked_url, pool_self, method,
-                                            url_path, args, kwargs, original)
-                return original(method, url_path, *args, **kwargs)
+                unlisted = (
+                    None if counted
+                    else self._count_unlisted(
+                        pool_self, method, url_path, args, kwargs, chain)
+                )
+                with answering(unlisted) as sent:
+                    if chain is not None and chain.asked_url is not None:
+                        sent.answer = _send_listed_hop(chain.asked_url, pool_self, method,
+                                                       url_path, args, kwargs, original)
+                    else:
+                        sent.answer = original(method, url_path, *args, **kwargs)
+                    return sent.answer
             raise RuntimeError("original urlopen function required")
 
         if chain is not None and chain.asked_url is None:

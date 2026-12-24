@@ -336,6 +336,16 @@ def _invocation_report(plan: ReexecutionPlan) -> str:
     )
 
 
+def _write_dry_run_report(result_dir: Path, text: str) -> None:
+    """Write the dry-run report as UTF-8, which its readers expect, whatever the locale.
+
+    A recorded tool name can hold a lone surrogate, which UTF-8 cannot; it is escaped.
+    """
+    (result_dir / "dry_run_report.txt").write_text(
+        text, encoding="utf-8", errors="backslashreplace"
+    )
+
+
 def _why_unserved(record: Any) -> str:
     """The dry-run line's reason, when the dispatcher refuses the call's method."""
     surface = refused_surface(record)
@@ -660,7 +670,7 @@ class ReplayEngine:
         )
         result_dir.mkdir(parents=True, exist_ok=True)
         if dry_run:
-            (result_dir / "dry_run_report.txt").write_text(f"REFUSED: {refusal}\n")
+            _write_dry_run_report(result_dir, f"REFUSED: {refusal}\n")
         write_replay_result(result, result_dir)
         return result
 
@@ -1247,7 +1257,7 @@ class ReplayEngine:
             error=refusal,
         )
         result_dir.mkdir(parents=True, exist_ok=True)
-        (result_dir / "dry_run_report.txt").write_text(report)
+        _write_dry_run_report(result_dir, report)
         write_replay_result(result, result_dir)
         return result
 

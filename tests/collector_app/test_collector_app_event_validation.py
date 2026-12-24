@@ -158,3 +158,29 @@ def test_clickhouse_fields_are_typed_too() -> None:
     ):
         resp = client.post("/capsule", json={"capsule_id": "c1", "events": [event]})
         assert resp.status_code == 422, (event, resp.text)
+
+
+_ENVELOPE = {
+    "event_type": "ModelCallCompleted",
+    "tenant_id": None,
+    "started_at": "2026-05-12T09:00:00Z",
+    "payload": {"model_id": "gpt-4o", "input_tokens": 10, "output_tokens": 5},
+}
+
+
+def test_an_envelope_is_stored_with_its_call_for_the_principals_tenant(acc: Any) -> None:
+    resp = _client(acc).post("/capsule", json={"capsule_id": "c1", "events": [_ENVELOPE]})
+    assert resp.status_code == 200, resp.text
+    (row,) = _rows(acc)
+    assert (row["run_id"], row["tenant"], row["model"]) == ("c1", "default", "gpt-4o")
+    assert (row["tokens_in"], row["tokens_out"]) == (10, 5)
+    assert row["ts"].isoformat() == "2026-05-12T09:00:00"
+
+
+def test_an_envelope_token_count_that_cannot_be_stored_is_a_422(acc: Any) -> None:
+    bad = {**_ENVELOPE, "payload": {"model_id": "gpt-4o", "input_tokens": "many"}}
+    resp = _client(acc).post("/capsule", json={"capsule_id": "c1", "events": [_ENVELOPE, bad]})
+    assert resp.status_code == 422, resp.text
+    (error,) = resp.json()["detail"]
+    assert error["loc"] == ["body", "events", 1, "payload", "input_tokens"]
+    assert _rows(acc) == []

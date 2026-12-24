@@ -76,6 +76,11 @@ def _hex(seed: str, n: int) -> str:
     return hashlib.sha256(seed.encode("utf-8")).hexdigest()[:n]
 
 
+def run_span_ids(run_id: str) -> tuple[str, str]:
+    """``(trace_id, span_id)`` of the ``invoke_agent`` span emitted for *run_id*."""
+    return _hex(run_id, 32), _hex(f"{run_id}:agent", 16)
+
+
 def _unix_nano(ts: Any) -> int:
     """ISO-8601 timestamp → Unix nanoseconds; 0 when absent/unparseable."""
     if not ts or not isinstance(ts, str):
@@ -279,8 +284,7 @@ def emit_spans(
             manifest = {}
 
     run_id = str(manifest.get("run_id", capsule_dir.name))
-    trace_id = _hex(run_id, 32)
-    agent_span_id = _hex(f"{run_id}:agent", 16)
+    trace_id, agent_span_id = run_span_ids(run_id)
     agent_name = str(manifest.get("agent_name") or manifest.get("model") or "agent")
 
     spans: list[dict[str, Any]] = [

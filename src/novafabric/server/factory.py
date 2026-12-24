@@ -36,14 +36,16 @@ def resolve_config(config_path: Path | None = None) -> "ServerConfig":
 
     Shared by the single-worker CLI path and the multi-worker factory so both
     resolve the same effective config and enforce the same ADR-0184
-    insecure-bind guard.
+    insecure-bind guard and the check for a protection that is not switched on.
     """
+    from novafabric.server._protections import check_protections
     from novafabric.server.config import check_insecure_bind, load_config
 
     # strict: CONFIG_ENV names the file the parent already validated; if it has
     # vanished, a worker must fail rather than serve built-in defaults.
     cfg = load_config(config_path, strict=True)
     check_insecure_bind(cfg)
+    check_protections(cfg)
     return cfg
 
 

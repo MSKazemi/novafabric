@@ -124,3 +124,10 @@ when it returns. A spool file it has not seen before is read from the start
 The hostPath mount assumes the agent runs as a Pod on the same node. For sidecar
 injection patterns, mount the spool as an emptyDir shared between the agent
 container and the Fluent Bit sidecar.
+
+**No pre-stop drain.** Nothing here drains a spool when a pod ends, and a `preStop` hook for it is
+**out of scope**. Kubernetes runs that hook only when it stops a container itself (a deletion, an
+eviction, a failed liveness probe), not when the container completes or crashes, so an agent that
+simply finishes would never be drained by it. The hostPath spool above does not need one: it
+outlives the pod, and Fluent Bit goes on reading it. An `emptyDir` is deleted with the pod, and
+what a sidecar has not sent by then is lost: use the hostPath for events you must keep.

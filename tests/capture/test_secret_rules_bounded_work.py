@@ -10,6 +10,7 @@ real limits are tested by size, on texts that are cheap to refuse.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import random
@@ -398,14 +399,53 @@ def test_a_refused_word_stops_before_the_next_key_name() -> None:
 
 
 def test_the_pattern_itself_does_not_reach_over_the_bound() -> None:
-    """A match is at most about three bounds long, so the overlap of a cut always holds it."""
+    """A match is at most about two bounds long, so the overlap of a cut always holds it."""
     pattern = re.compile(secrets._AWS_SECRET)
     for filler in (" ", "\n"):
         assert pattern.search(NAME + filler * BOUND + AWS_VALUE) is not None
         assert pattern.search(NAME + filler * (BOUND + 1) + AWS_VALUE) is None
     assert pattern.search(NAME + "=" * (BOUND + 1) + AWS_VALUE) is None
-    assert pattern.search(NAME + " " * BOUND + "=" + " " * BOUND + AWS_VALUE) is not None
-    assert 3 * BOUND + 100 < secrets._SCAN_OVERLAP_CHARS
+    # The bound is on the whole gap: this one is the refusal's (_AWS_LONG_GAP).
+    assert pattern.search(NAME + " " * BOUND + "=" + AWS_VALUE) is None
+    assert pattern.search(NAME + "\\n" * BOUND + AWS_VALUE) is not None  # two characters each
+    assert pattern.search(NAME + "\\n" * (BOUND + 1) + AWS_VALUE) is None
+    assert 2 * BOUND + 100 < secrets._SCAN_OVERLAP_CHARS
+
+
+@pytest.mark.parametrize("escape", ["\\n", "\\r\\n", "\\t", "\\\\n", "\\n  "])
+def test_an_escaped_line_break_or_tab_is_part_of_the_gap(escape: str) -> None:
+    for repeat in (1, 3, LONG):
+        for sign in ("", "=", ":"):
+            text = f"{NAME}{sign}{escape * repeat}{AWS_VALUE} tail"
+            out = redact_secrets_in_text(text)
+            assert AWS_VALUE not in out and out.endswith("] tail"), (repeat, sign)
+
+
+def test_a_value_after_a_backslash_may_start_with_the_letter_of_an_escape() -> None:
+    """It is matched; its first letter reads as the escape's and stays, the 39 others go."""
+    value = "n" + AWS_VALUE[1:]
+    assert redact_secrets_in_text(f"{NAME}=\\{value} tail") == (
+        f"{NAME}=\\n[REDACTED:aws-secret-access-key] tail"
+    )
+
+
+def test_no_mix_of_gap_characters_keeps_the_value() -> None:
+    """Every gap of up to three of them, and longer ones drawn at random around the bound."""
+    chars = " \t\n\r\\\"':=,-"
+    gaps = ["".join(g) for n in (1, 2, 3) for g in itertools.product(chars, repeat=n)]
+    rng = random.Random(12)
+    for size in (10, 100, BOUND - 1, BOUND, BOUND + 1, BOUND + 50):
+        gaps += ["".join(rng.choice(chars) for _ in range(size)) for _ in range(20)]
+    for gap in gaps:
+        text = f"x {NAME}{gap}{AWS_VALUE} tail"
+        out = redact_secrets_in_text(text)
+        if set(gap) == {"-"}:
+            assert out == text, repr(gap)  # one identifier
+        elif len(gap) <= BOUND:
+            assert out == f"x {NAME}{gap}[REDACTED:aws-secret-access-key] tail", repr(gap[:40])
+        else:
+            # A backslash and a newline count as one: such a gap may still be in the bound.
+            assert AWS_VALUE not in out and out.endswith("] tail"), repr(gap[:40])
 
 
 @pytest.mark.parametrize("separator", ["=", ":", '"', "\\", ", ", "- "])
@@ -512,6 +552,12 @@ _AWS_FAMILIES = {
     "space-newline": lambda n: NAME + " \n" * (n // 2),
     "spaces": lambda n: NAME + " " * n,
     "quotes": lambda n: NAME + '"' * n,
+    "hyphens": lambda n: NAME + "-" * n,
+    "hyphens and a word": lambda n: NAME + "-" * n + "x",
+    "mixed": lambda n: NAME + "=, -:" * (n // 5),
+    "escapes": lambda n: NAME + "\\n" * (n // 2),
+    "escapes and words": lambda n: (NAME + "\\n" * 100 + "w" * 39 + " ") * (n // 261),
+    "names and hyphens": lambda n: (NAME + "-" * 200) * (n // 221),
     "many names": lambda n: (NAME + " ") * (n // 22),
 }
 
@@ -545,6 +591,7 @@ _TRIGGER_FAMILIES = {
     "name parts": lambda n: "aws_" + "\x1b[0m" * (n // 4) + "secret_" + "\x1b[0m" * (n // 4) + "zzz",
     "continuations": lambda n: NAME + "\\\n" * (n // 2) + "x",
     "backslashes": lambda n: NAME + "\\" * n + "x",
+    "escapes": lambda n: NAME + "\\n" * (n // 2) + "x",
     "names": lambda n: NAME * (n // len(NAME)),
     "names and gaps": lambda n: (NAME + " " * 4100 + "w ") * (n // 4130),
     "names and sequences": lambda n: ("\x1b[0m" + NAME) * (n // 26),

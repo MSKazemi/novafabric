@@ -125,12 +125,14 @@ def test_two_batches_add_up_to_the_whole() -> None:
     assert sum(len(r.tool_calls) for r in parts) == 1
 
 
-def test_limit_a_span_delivered_twice_is_counted_twice() -> None:
+def test_an_export_whose_spans_are_all_delivered_twice_is_counted_once() -> None:
     payload = _payload()
     scope = payload["resourceSpans"][0]["scopeSpans"][0]
     scope["spans"] = scope["spans"] + copy.deepcopy(scope["spans"])
     result = ingest_otlp_json(payload)
-    assert (len(result.model_calls), len(result.tool_calls)) == (4, 2)
+    assert (len(result.model_calls), len(result.tool_calls)) == (2, 1)
+    assert (result.spans_seen, result.spans_repeated) == (40, 20)
+    assert result.status_reasons == ingest_otlp_json(_payload()).status_reasons
 
 
 def test_limit_the_failed_attempt_is_nowhere_in_the_export() -> None:

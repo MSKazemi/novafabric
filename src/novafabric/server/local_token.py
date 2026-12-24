@@ -13,13 +13,13 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import os
 import secrets
 from pathlib import Path
 from typing import Final
 
 from novafabric._paths import server_token_path
 from novafabric._safe_path import write_private_file
+from novafabric._token_env import read_token_env
 
 _log = logging.getLogger(__name__)
 
@@ -71,7 +71,7 @@ def generate_token() -> str:
     2. Existing .server-token file — survives process restarts.
     3. Fresh cryptographically-random token.
     """
-    env_token = os.environ.get(TOKEN_ENV, "").strip()
+    env_token = read_token_env(TOKEN_ENV)
     if env_token:
         return env_token
     stored = _stored_token(server_token_path())
@@ -127,7 +127,7 @@ def ensure_local_token() -> tuple[str, Path]:
     that exists but cannot be read is left untouched.
     """
     path = server_token_path()
-    env_token = os.environ.get(TOKEN_ENV, "").strip()
+    env_token = read_token_env(TOKEN_ENV)
     if env_token:
         if not path.exists():
             write_token_file(env_token)

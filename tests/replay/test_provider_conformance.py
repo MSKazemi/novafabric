@@ -7,9 +7,6 @@ served / refused / not-tested matrix are in ``tests/fixtures/provider-conformanc
 The provider runs in this process (:mod:`_loopback_provider`), so "nothing went live" is
 what the server saw, not what the replay report says. Every payload is synthetic: passing
 here says nothing about a vendor's production API.
-
-A known gap is kept as a strict ``xfail`` test: it starts to fail the run as soon as the
-product is fixed.
 """
 
 from __future__ import annotations
@@ -19,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,6 +35,7 @@ from _loopback_provider import (
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
+from novafabric.evidence.signing import generate_keypair
 
 runner = CliRunner()
 
@@ -46,6 +45,7 @@ GEMINI_KEY = "AIza" + "FxNotARealKey0000000000000000000000"
 
 WIRE_RESPONSE = "io.novafabric.wire.response"
 WIRE_REQUEST = "io.novafabric.wire.request"
+RECORD_ROLE = "io.novafabric.record_role"
 NOT_RECORDED = "io.novafabric.response_not_recorded"
 
 #: Ambient settings that would change what an SDK sends, or where.
@@ -170,6 +170,10 @@ def _assert_faithful(run: Run, replay: Replay, *, model_calls: int) -> None:
     assert not Path(run.env["AGENT_OUTSIDE"]).exists(), "the workload tried an external host"
 
 
+def _divergences(replay: Replay) -> list[str]:
+    return [d["kind"] for d in replay.result["replay_contract"]["divergences"]]
+
+
 def _assert_no_key_in(key: str, *roots: Path) -> None:
     files = [path for root in roots for path in root.rglob("*") if path.is_file()]
     assert files, "nothing was scanned"
@@ -251,6 +255,124 @@ def test_openai_compatible_replay_serves_every_call_without_reaching_the_provide
     replay = _replay(openai_run, tmp_path / "replays")
     _assert_faithful(openai_run, replay, model_calls=len(OPENAI_PLAN))
     _assert_no_key_in(OPENAI_KEY, openai_run.capsule, tmp_path / "replays")
+
+
+OPENAI_MORE_EXCHANGES = ["async_chat", "async_stream", "async_tool", "server_error", "cut_stream"]
+OPENAI_MORE_PLAN = [
+    {"op": "async_chat", "prompt": "async plain"},
+    {"op": "async_stream", "prompt": "async stream"},
+    {"op": "async_tool", "prompt": "async tool"},
+    {"op": "chat", "prompt": "boom", "catch": True},
+    {"op": "stream", "prompt": "cut", "catch": True},
+]
+ONE_CHAT = [{"op": "chat", "prompt": "plain"}]
+
+
+def _openai(
+    directory: Path, provider: LoopbackProvider, plan: list[dict[str, Any]], exchanges: list[str],
+) -> Run:
+    pytest.importorskip("openai")
+    return _capture(
+        directory, provider, OPENAI_AGENT_SOURCE, "openai-compatible", plan, exchanges,
+        key=OPENAI_KEY,
+    )
+
+
+@pytest.fixture(scope="module")
+def openai_more_run(
+    tmp_path_factory: pytest.TempPathFactory, provider: LoopbackProvider,
+) -> Run:
+    return _openai(
+        tmp_path_factory.mktemp("openai-more"), provider, OPENAI_MORE_PLAN, OPENAI_MORE_EXCHANGES
+    )
+
+
+@pytest.fixture(scope="module")
+def one_chat_run(
+    tmp_path_factory: pytest.TempPathFactory, provider: LoopbackProvider,
+) -> Run:
+    return _openai(tmp_path_factory.mktemp("openai-one"), provider, ONE_CHAT, ["chat"])
+
+
+def test_openai_compatible_async_and_failed_calls_are_recorded_and_served(
+    openai_more_run: Run, tmp_path: Path,
+) -> None:
+    run = openai_more_run
+    assert _sent(run.requests) == _pinned("openai-compatible", OPENAI_MORE_EXCHANGES)
+    chat, stream, tool, failed, cut = run.observed
+    assert chat["text"] == stream["text"] == "Bonjour."
+    assert stream["finish"] == ["stop"]
+    assert tool["tool_calls"] == [["call_fx_1", "get_weather", {"city": "Paris"}]]
+    assert failed == {"error": "InternalServerError", "status": 500}
+    # What arrived before the break, and no finish reason: not a short, complete reply.
+    assert cut["text"] == "Bon" and cut["finish"] == []
+    assert cut["error"] == "APIConnectionError"
+
+    calls = [r for r in run.records if r["extensions"].get(RECORD_ROLE) != "transport"]
+    assert [r["status"] for r in calls] == ["success"] * 3 + ["error"] * 2
+    assert {r["gen_ai.request.model"] for r in calls} == {"mistral-small-latest"}
+
+    replay = _replay(run, tmp_path / "replays")
+    _assert_faithful(run, replay, model_calls=len(OPENAI_MORE_PLAN))
+    _assert_no_key_in(OPENAI_KEY, run.capsule, tmp_path / "replays")
+
+
+def test_openai_compatible_a_changed_request_is_diverged_and_not_sent(
+    one_chat_run: Run, tmp_path: Path,
+) -> None:
+    """The SDK surface serves the recorded reply by position and fails the replay for the
+    changed request; the generic wire surface (Gemini, below) raises instead."""
+    replay = _replay(
+        one_chat_run, tmp_path / "replays",
+        plan=[{"op": "chat", "prompt": "a different question", "catch": True}],
+        healthy=(("openai-compatible", "chat"),),
+    )
+    assert replay.live == []
+    assert replay.exit_code != 0
+    assert replay.result["status"] == "failure"
+    assert replay.observed == one_chat_run.observed
+    assert _divergences(replay) == ["model_request_mismatch"]
+    assert replay.result["fidelity"]["verdict"] == "diverged"
+
+
+def test_openai_compatible_a_duplicate_call_is_refused_not_sent(
+    one_chat_run: Run, tmp_path: Path,
+) -> None:
+    replay = _replay(
+        one_chat_run, tmp_path / "replays",
+        plan=[*ONE_CHAT, {**ONE_CHAT[0], "catch": True}],
+        healthy=(("openai-compatible", "chat"),),
+    )
+    assert replay.live == []
+    assert replay.exit_code != 0
+    assert replay.observed == [
+        *one_chat_run.observed, {"error": "ReplayQueueExhaustedError", "status": None}
+    ]
+    assert _divergences(replay) == ["model_queue_exhausted"]
+    assert replay.result["fidelity"]["verdict"] == "diverged"
+
+
+def test_openai_compatible_an_unsupported_method_is_refused_not_sent(
+    provider: LoopbackProvider, tmp_path: Path,
+) -> None:
+    """``completions.create`` is not a surface replay serves, and on a custom base URL the
+    capsule holds no record of it either. The chat call beside it is still served."""
+    plan = [*ONE_CHAT, {"op": "legacy", "prompt": "legacy", "catch": True}]
+    exchanges = ["chat", "legacy_completion"]
+    run = _openai(tmp_path, provider, plan, exchanges)
+    assert _sent(run.requests) == _pinned("openai-compatible", exchanges)
+    assert run.observed[1] == {"text": "Old shape.", "model": "mistral-small-2506"}
+    replay = _replay(
+        run, tmp_path / "replays", healthy=(("openai-compatible", "legacy_completion"),)
+    )
+    assert len(run.records) == 1
+    assert replay.live == []
+    assert replay.exit_code != 0
+    assert replay.observed == [
+        run.observed[0], {"error": "ReplayUnsupportedSurfaceError", "status": None}
+    ]
+    assert _divergences(replay) == ["unsupported_surface"]
+    assert replay.result["fidelity"]["verdict"] == "diverged"
 
 
 # ── Gemini REST, through the google-genai SDK ────────────────────────────────
@@ -454,6 +576,87 @@ def test_gemini_async_is_served_only_when_captured_at_forensic(
         assert replay.result["error"]["type"] == "ModelSurfaceNotServable"
     else:
         _assert_faithful(run, replay, model_calls=1)
+
+
+def test_gemini_async_stream_and_tool_calls_are_served_at_forensic(
+    provider: LoopbackProvider, tmp_path: Path,
+) -> None:
+    pytest.importorskip("aiohttp")
+    exchanges = ["async_stream", "async_function_call"]
+    run = _gemini(
+        tmp_path, provider,
+        [{"op": "async_stream", "prompt": "async stream"},
+         {"op": "async_tool", "prompt": "async tool"}],
+        exchanges, level="forensic",
+    )
+    assert _sent(run.requests) == _pinned("gemini", exchanges)
+    stream, tool = run.observed
+    assert stream == {"parts": ["Bon", "jour."]}
+    assert tool["function_call"] == ["get_weather", {"city": "Paris"}]
+    replay = _replay(run, tmp_path / "replays")
+    _assert_faithful(run, replay, model_calls=2)
+    _assert_no_key_in(GEMINI_KEY, run.capsule, tmp_path / "replays")
+
+
+# ── the capsule, sealed, exported and altered ────────────────────────────────
+
+
+def _edited_zip(source: Path, target: Path, member: str, old: bytes, new: bytes) -> Path:
+    with zipfile.ZipFile(source) as src, zipfile.ZipFile(target, "w") as dst:
+        for name in src.namelist():
+            data = src.read(name)
+            if name == member:
+                assert old in data, "nothing to alter"
+                data = data.replace(old, new)
+            dst.writestr(name, data)
+    return target
+
+
+@pytest.mark.parametrize("surface", ["openai-compatible", "gemini"])
+def test_a_sealed_provider_capsule_verifies_offline_and_an_altered_one_does_not(
+    provider: LoopbackProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, surface: str,
+) -> None:
+    home = tmp_path / "nova-home"
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(home))
+    init = runner.invoke(app, ["seal", "init", "--home", str(home)])
+    assert init.exit_code == 0, init.output
+    work = tmp_path / "work"
+    work.mkdir()
+    if surface == "gemini":
+        run = _gemini(work, provider, ONE_CALL, ["generate"])
+    else:
+        run = _openai(work, provider, ONE_CHAT, ["chat"])
+    assert (run.capsule / ".seal").is_dir()
+    for command in ("validate", "verify"):
+        done = runner.invoke(app, [command, str(run.capsule)])
+        assert done.exit_code == 0, (command, done.output)
+
+    key, _ = generate_keypair(tmp_path / "keys")
+    bundle = tmp_path / "evidence.zip"
+    done = runner.invoke(app, [
+        "export-evidence", str(run.capsule), "--require-seal",
+        "--key", str(key), "--output", str(bundle),
+    ])
+    assert done.exit_code == 0, done.output
+    done = runner.invoke(app, ["verify", str(bundle)])
+    assert done.exit_code == 0, done.output
+
+    altered = _edited_zip(
+        bundle, tmp_path / "altered.zip", "run-capsule/model-calls.jsonl", b"Bonjour.", b"Bonsoir."
+    )
+    done = runner.invoke(app, ["verify", str(altered)])
+    assert done.exit_code == 1, done.output
+    assert "model-calls.jsonl" in done.output
+
+    # The same edit in the capsule: neither verified, nor replayed as if it were recorded.
+    calls = run.capsule / "model-calls.jsonl"
+    calls.write_bytes(calls.read_bytes().replace(b"Bonjour.", b"Bonsoir."))
+    assert runner.invoke(app, ["verify", str(run.capsule)]).exit_code == 1
+    replay = _replay(run, tmp_path / "replays")
+    assert replay.live == []
+    assert replay.observed is None, "the workload ran on an altered capsule"
+    assert replay.exit_code != 0
+    assert replay.result["error"]["type"] == "CapsuleSealInvalid"
 
 
 # ── the oracle and the matrix ────────────────────────────────────────────────

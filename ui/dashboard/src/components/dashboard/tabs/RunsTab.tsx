@@ -31,6 +31,7 @@ import AggregateStrip from './runs/AggregateStrip';
 import { FailedRunsStrip } from './runs/FailurePanels';
 import { useFilteredRuns } from './runs/useFilteredRuns';
 import { useUrlState, URL_STATE_CHANGED } from '../../../lib/useUrlState';
+import type { DiffPair } from '../../../lib/diffUrlState';
 import { ignoreSingleKeyShortcut, isTypingTarget, modalDialogOpen } from '../../../lib/shortcuts';
 import {
   classifyRunLookupError, parseRunParam, runLookupMessage,
@@ -55,6 +56,7 @@ export default function RunsTab({
   onCountChange,
   onNavigate,
   onCompareTo,
+  onCompareReplay,
   onInvestigate,
 }: {
   onFlash: (tone: 'success' | 'error', text: string) => void;
@@ -62,6 +64,8 @@ export default function RunsTab({
   onCountChange?: (n: number) => void;
   onNavigate?: (tab: Tab) => void;
   onCompareTo?: (ids: string[]) => void;
+  /** Opens the comparison of a run and one of its replays. */
+  onCompareReplay?: (pair: DiffPair) => void;
   /** #255 — open another view (e.g. Lineage) on the same run and event. */
   onInvestigate?: (target: InvestigationTarget, ctx: InvestigationLinkContext) => void;
 }) {
@@ -197,13 +201,13 @@ export default function RunsTab({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runParam]);
 
-  // A deep-linked run starts as a stub; swap in the real summary once listed.
-  useEffect(() => {
-    if (!selected || selected.capsule_path) return;
-    const pool = [...(runs ?? []), ...(filtered.result?.items ?? [])];
-    const full = pool.find(r => r.run_id === selected.run_id);
-    if (full) setSelectedState(full);
-  }, [runs, filtered.result, selected]);
+  // A deep-linked run starts as a stub; swap in the real summary once listed. While
+  // rendering, not after it: the summary's notices are above the trace, and would push
+  // a linked call that was just scrolled into view out of it again.
+  if (selected && !selected.capsule_path) {
+    const full = [...(runs ?? []), ...(filtered.result?.items ?? [])].find(r => r.run_id === selected.run_id);
+    if (full && full !== selected) setSelectedState(full);
+  }
 
   // Keyboard: j/k to move selection in the run list
   useEffect(() => {
@@ -443,6 +447,7 @@ export default function RunsTab({
               onScopeChange={s => setRawScope(s)}
               result={filtered.result}
               loading={filtered.loading}
+              waiting={filtered.waiting}
               error={filtered.error}
             />
           }
@@ -532,6 +537,7 @@ export default function RunsTab({
         )}
         onAction={(run, action) => setActionTarget({ run, action })}
         onCompareTo={onCompareTo}
+        onCompareReplay={onCompareReplay}
         selectedEventKey={eventParam}
         onSelectEvent={setEventParam}
         onInvestigate={onInvestigate}

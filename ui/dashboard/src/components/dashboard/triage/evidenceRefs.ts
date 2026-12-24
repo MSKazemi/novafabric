@@ -7,10 +7,13 @@
  * which id the alert does not carry.
  *
  * Honesty rules this module holds:
- *  - A link is built only from an id the alert row itself carries. Today the
- *    only run id an alert carries is a seal alert's `claimed_run_id`, which is
- *    UNVERIFIED (the failed capsule's own manifest names it), so every link
- *    built from it is marked unverified.
+ *  - A link is built only from an id in the alert row. A seal alert's row has
+ *    two, kept apart: `failed_run`, the run view the server says opens exactly
+ *    the directory that failed, and `claimed_run_id`, which is UNVERIFIED (the
+ *    failed capsule's own manifest names it), so every link built from it is
+ *    marked unverified.
+ *  - When the server did not say which run the failed directory is, that is
+ *    stated with its reason; no run id is taken from the path here.
  *  - Nothing is derived from `subject`: a seal alert's `capsule:<id>` is a
  *    digest of the signed payload, not a run id.
  *  - No alert carries a recorded-event key, an evidence-bundle id or a rule id,
@@ -23,7 +26,7 @@ import type { AlertRow } from '../../../lib/api';
 import { FEATURE_CAPABILITY, type GatedFeature } from '../../../lib/featureGate';
 import { investigationHref, type InvestigationTarget } from '../../../lib/investigationContext';
 
-export type EvidenceKind = 'run' | 'event' | 'evidence' | 'rule';
+export type EvidenceKind = 'failed-run' | 'failed-evidence' | 'run' | 'event' | 'evidence' | 'rule';
 
 export interface EvidenceRef {
   kind: EvidenceKind;
@@ -67,6 +70,65 @@ function hrefFor(target: InvestigationTarget, runId: string | null): string | nu
 /** The in-app target matching `hrefFor` (null exactly when it is null). */
 function openFor(target: InvestigationTarget, runId: string | null): EvidenceRef['open'] {
   return hrefFor(target, runId) && runId ? { target, runId } : null;
+}
+
+/** The run view that opens exactly the directory that failed, or null when the server named none. */
+export function failedRunId(row: AlertRow): string | null {
+  const ref = row.failed_run;
+  return ref?.state === 'held' && hrefFor('run', ref.run_id) ? ref.run_id : null;
+}
+
+/** Why the failed directory has no link, from the server's answer (or the lack of one). */
+function noFailedRunSentence(row: AlertRow, dir: string): string {
+  switch (row.failed_run?.state) {
+    case undefined:
+      return `This server does not report which of its runs ${dir} is, so it is not linked. A newer novafabric on the server does.`;
+    case 'missing':
+      return `No capsule is at ${dir} in this server's store now (it may have been moved or deleted), so there is nothing to open.`;
+    case 'outside_store':
+      return `${dir} is not directly inside this server's capsule store, so the dashboard cannot open it.`;
+    case 'not_linkable':
+      return `${dir} has no run view: it is or contains a link, or its name is not a plain run id.`;
+    case 'unreadable':
+      return `The server could not read its capsule store, so it is unknown whether it holds ${dir}.`;
+    default:
+      return `The server's answer for ${dir} was not understood, so it is not linked.`;
+  }
+}
+
+/** The capsule that failed, by where it is stored: its run view and its Integrity checks. */
+function failedCapsuleRefs(row: AlertRow, claimedRunId: string | null): EvidenceRef[] {
+  const dir = typeof row.capsule_dir === 'string' && row.capsule_dir ? row.capsule_dir : null;
+  if (row.event_type !== SEAL_EVENT || !dir) return [];
+  const runId = failedRunId(row);
+  const base = { id: runId, idLabel: null, unverified: false, gate: runId ? RUN_VIEW_GATE : null };
+  const run: EvidenceRef = {
+    ...base,
+    kind: 'failed-run',
+    label: 'Capsule that failed',
+    href: hrefFor('run', runId),
+    open: openFor('run', runId),
+    linkText: runId ? 'Open the failed capsule' : null,
+    missing: runId ? null : noFailedRunSentence(row, dir),
+    note: runId
+      ? `Opens ${dir} as it is now; it may have changed since the alert.` +
+        (claimedRunId && claimedRunId !== runId
+          ? ` Its capsule.yaml named a different run, ${claimedRunId}: do not treat that run as the one that failed without checking.`
+          : '') +
+        ' The alert records that the seal check failed, not why.'
+      : null,
+  };
+  if (!runId) return [run];
+  return [run, {
+    ...base,
+    kind: 'failed-evidence',
+    label: 'Evidence of the capsule that failed',
+    href: hrefFor('evidence', runId),
+    open: openFor('evidence', runId),
+    linkText: "Open the failed capsule's Integrity checks",
+    missing: null,
+    note: 'Nothing is verified until you press Verify there.',
+  }];
 }
 
 function noRunSentence(row: AlertRow): string {
@@ -140,7 +202,9 @@ export function alertEvidenceRefs(row: AlertRow, claimedRunId: string | null): E
     );
   } else if (dir) {
     evidenceNotes.push(
-      `The directory that failed is ${dir}. The dashboard opens runs by run id, not capsules by directory: use the verify command below.`,
+      failedRunId(row)
+        ? `The directory that failed is ${dir}: its Integrity checks are linked above.`
+        : `The directory that failed is ${dir}. The dashboard opens runs by run id, not capsules by directory: use the verify command below.`,
     );
   }
   if (divergence) evidenceNotes.push(`Recorded with the alert: ${divergence}.`);
@@ -176,5 +240,5 @@ export function alertEvidenceRefs(row: AlertRow, claimedRunId: string | null): E
     gate: null,
   };
 
-  return [run, event, evidence, rule];
+  return [...failedCapsuleRefs(row, runId), run, event, evidence, rule];
 }

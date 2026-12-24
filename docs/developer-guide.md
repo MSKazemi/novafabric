@@ -612,6 +612,26 @@ ports [development CORS](api-reference.md#cross-origin-dashboards-development-co
 (`tests/serve/test_command_parity_classification.py`) in JS, so a navigation
 change fails locally in vitest before it fails in CI.
 
+### Two releases together
+
+`ui/dashboard/tests/live/mixed-version.spec.ts` *(experimental)* opens the published 0.122.0
+dashboard on this checkout's server, and this checkout's dashboard on a 0.122.0 server. It fails on a
+wrong run count, a missing explanation, or a refused call, crash, empty view or value like `NaN` that
+the same dashboard does not have on its own server. CI skips it, because it needs the old release in
+an environment of its own. From the repository root, with Python 3.12 and Node 22.23.4 or later:
+
+```bash
+uv sync --frozen --no-dev --extra serve
+uv venv --python 3.12 /tmp/nova-0.122.0
+uv pip install --python /tmp/nova-0.122.0/bin/python 'novafabric[serve]==0.122.0'
+cd ui/dashboard && npm ci && npm run build:dashboard && npx playwright install --with-deps chromium
+NOVA_E2E_REQUIRED=1 NOVA_E2E_OLD_PYTHON=/tmp/nova-0.122.0/bin/python \
+  npx playwright test -c playwright.live.config.ts mixed-version
+```
+
+Without `NOVA_E2E_OLD_PYTHON` it is skipped. With it, a missing browser or interpreter is a failure.
+`npm run build:dashboard` rewrites `src/novafabric/serve/static/`; do not commit that by accident.
+
 ### Design-system primitives (v0.97.0)
 
 Build UI from `ui/dashboard/src/components/ui/primitives/` rather than raw Tailwind
@@ -1261,10 +1281,12 @@ nova seal log verify --full   # full O(N) re-hash audit
 - `postgresql://` or `postgres://` prefix → `PostgresMerkleLog` (psycopg3)
 
 Tables are self-bootstrapped on first connection (`CREATE TABLE IF NOT EXISTS`).
-No Alembic migration is needed. The one schema change so far is additive and applied by
-the log itself on open (ADR-0313): a nullable `root_version` column on the tree-head
+No Alembic migration is needed. Schema changes are additive and applied by the log itself
+on open. ADR-0313 added a nullable `root_version` column on the tree-head
 table (NULL = v1) and a `log_meta` / `nova_seal_log_meta` table holding the log's root
 version. A log that already has leaves and no recorded version is recorded as v1.
+On Postgres, the triggers in `_PG_GUARDS` (no `TRUNCATE`, no change to a stored tree head)
+are added the same way; a role that does not own the tables gets a warning and goes on.
 Tests for the Postgres backend are in `tests/seal/test_postgres_merkle.py`, gated
 behind `NOVA_INTEGRATION=1` + `NOVA_TEST_POSTGRES_DSN`.
 
@@ -1423,14 +1445,30 @@ Python↔Go interop holds over the same topic):
 | `parent_run_id` / `cluster_id` / `tenant_id` / `emitter_node_id` / `payload_hash` | `novaparentrun` / `novacluster` / `novatenant` / `novaemitter` / `novapayloadhash` (omitted when null) |
 | `nova.batch.signature` / `nova.batch.signing_key_id` | `novabatchsig` / `novabatchkid` |
 | `payload` | `data` |
+| `cloudevents_extensions` | every other extension, and a producer's `subject`, `dataschema`, `datacontenttype` |
+
+Both mappers keep an extension attribute they do not know and send it again (works today). A
+`null` attribute counts as unset, and an entry in `cloudevents_extensions` never sets an attribute
+that has an envelope field. The Go writer returns `ErrInvalidExtension` for a value CloudEvents has
+no type for (a fraction, an object, an integer beyond 32 bits). In JSON, both languages also keep
+top-level envelope fields they do not know; in Go they are in `EventEnvelope.UnknownFields`. The
+inputs both languages are tested on are in
+`collector/pkg/envelope/testdata/envelope_parity_cases.json`. The TypeScript SDK is not part of
+this: it neither writes nor reads envelopes.
 
 Both readers (Python `from_cloudevents()` and Go `FromCloudEvent`) refuse a `specversion`
 other than `1.0`, and Python also one that is absent. Python reads the payload from `data` or
 from `data_base64` (what the Go writer produces; at most 4 MiB of base64 holding a JSON object)
 and refuses an event with both. Both readers refuse an event missing
 `id`, `source`, `type`, `time`, `novarunglobal` or `novarun`, and read `traceparent` only
-when it is a valid W3C version-00 value (lowercase hex ids); a malformed one is ignored. The
+when it is a valid W3C version-00 value (lowercase hex ids). Without a valid one, Python refuses
+the event, because the envelope requires `trace_id`, and Go returns an envelope with empty ids. The
 Go writer emits `traceparent` only for well-formed ids.
+
+`payload_hash` covers the payload's value (sorted keys, no whitespace), not the bytes on the wire, which
+differ between the two writers: see section 2.1 of
+[the envelope specification](../schemas/event-envelope-v1/envelope-v1.md). No component computes or
+checks it today.
 
 Extension attribute names are lowercase `[a-z0-9]` per the CloudEvents naming
 rule (no hyphens or dots). Unknown broker-injected extension attributes are
@@ -1655,7 +1693,7 @@ reachable from two places today: the collector's `novaseal_batch_signer` process
 
 On first use it generates an Ed25519 key at `~/.novafabric/dev-keys/dev-key.pem` (mode 0400)
 and logs a `USING LOCAL DEV KEY — NOT FOR PRODUCTION` warning; it refuses to run when
-`NOVAFABRIC_ENV=production`.
+`NOVAFABRIC_ENV` is `production` or `prod`.
 
 > **Signer wiring in `novafabric-collector`.** The `novaseal_batch_signer` processor builds its
 > signer from its config: `local_wal: true` uses the dev-key keystore; `keystore_endpoint` is
@@ -1900,7 +1938,7 @@ uv run pytest tests/tv5/ -v
 The three TV-5 modules are:
 
 - `snapshot_store_3d.py` — `SnapshotStore3D`: atomic fine/coarse snapshot tiers (msgpack or JSON)
-- `layout_pipeline_3d.py` — `LayoutPipeline3D`: `networkx.spring_layout` 3D layout in `ProcessPoolExecutor`
+- `layout_pipeline_3d.py` — `LayoutPipeline3D`: `networkx.spring_layout` 3D layout in `ProcessPoolExecutor`; from 500 nodes on it lays out the clusters (`cluster_layout.py`, shared with the 2D view)
 - `router_tv5.py` — FastAPI router factory `make_tv5_router()`: `/api/tv5/` REST + WebSocket
 
 To start the server with TV-5 enabled:
@@ -2576,8 +2614,8 @@ trees, and a change to the other universe needs its own revisions.
 **Touching `runs` in the MetadataStore Postgres track?** It is partitioned by `started_at`, so
 any unique constraint must include that column, and its key is
 `(run_id, tenant_id, started_at)` (ADR-0226). `register_run` keeps the documented
-`(run_id, tenant_id)` idempotency with a `WHERE NOT EXISTS` guard rather than an
-`ON CONFLICT` clause — see [architecture](architecture.md#schema-migrations). The registry
+`(run_id, tenant_id)` idempotency with an advisory lock on the pair and a `WHERE NOT EXISTS`
+guard rather than an `ON CONFLICT` clause — see [architecture](architecture.md#schema-migrations). The registry
 universe is also shipped inside the wheel: the repo-root `alembic/` tree is mapped to
 `novafabric/migrations/registry` at build time (`[tool.hatch.build.targets.wheel.force-include]`
 in `pyproject.toml`; there is no such directory under `src/`), so an installed CLI can migrate

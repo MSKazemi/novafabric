@@ -120,14 +120,21 @@ roll back to the first set taken for the upgrade.
 ### Rollback
 
 There is no in-place downgrade. Installing an older `novafabric_version` alone does not
-work: the older release refuses to start on the schema the newer one migrated
-(`E-SKEW-AHEAD`), and no schema downgrade is supported. To roll back:
+work when the newer one added a migration on either track: the older `nova db upgrade`
+stops (`Can't locate revision`) or its server refuses to start (`E-SKEW-AHEAD`), and no
+schema downgrade is supported. To roll back:
 
-1. run `restore.yml` with the pre-upgrade set (`novafabric_restore_force=true`); it is
+1. on the host, stop the service and put the older release into the virtualenv:
+   `sudo systemctl stop novafabric`, then
+   `sudo /opt/novafabric/venv/bin/python -m pip install "novafabric==<older>"`;
+2. run `restore.yml` with the pre-upgrade set (`novafabric_restore_force=true`); it is
    the first `nova-backup-*` set taken for that upgrade, in `/var/backups/novafabric/`;
-2. then set `novafabric_version` back to the older release and run `site.yml`.
+3. set `novafabric_version` back to the older release and run `site.yml`.
 
-Both steps are needed, in that order; any data written after the upgrade is lost.
+The order matters: `restore.yml` migrates the restored data to the release that is
+installed, so with the newer one still there the older one cannot use the result. Any data
+written after the upgrade is lost. The restore and the older release's migrations and start
+were tested without Ansible; these three steps were not run as a playbook.
 
 ### Why two migrations, MetadataStore first
 
@@ -171,6 +178,25 @@ The ones you are most likely to set:
 | `novafabric_backup_profile` | `local`; `pg` with the postgres backend | `pg` dumps the database and needs `pg_dump` on the host; used by the timer and the pre-upgrade backup |
 | `novafabric_no_log` | `true` | hides the results of the secrets template and of the `nova` commands (their output) from Ansible output. Secrets never appear in a task's arguments or environment either way: they reach `nova` only through `secrets.env`, read by systemd |
 
+### Misspelt variables
+
+Ansible ignores a variable no role reads, so a misspelt `novafabric_rate_limits_enabled` would
+leave the rate limits off without a word. `site.yml`, `restore.yml` and `uninstall.yml` therefore
+stop first, before anything changes on the host, when a host has a variable that starts with
+`novafabric_` and that the role does not have. The message gives every such name and the closest
+input. Give your own helper variables, and those of your other roles in the same play, another prefix.
+
+Not covered:
+
+- a name without the exact prefix (`novafrabic_port`, `nova_port`, `NOVAFABRIC_PORT`);
+- a value the role computes itself, in `roles/novafabric/vars/main.yml` (`novafabric_server_config`,
+  `novafabric_unit_properties`): the role knows the name, and Ansible drops your inventory's value.
+  Set the inputs in `defaults/main.yml`, such as `novafabric_server_config_extra`. There is no
+  `novafabric_tls_enabled`: native TLS is on when both `novafabric_tls_*_path` are set.
+
+The expressions are tested without Ansible; `ansible-idempotence.yml` runs the check in a real play
+when it is started.
+
 ### Offline installs
 
 Copy the wheels for `novafabric[server]==<version>` and its dependencies to a directory
@@ -181,8 +207,10 @@ and set `novafabric_pip_find_links` to it. The role then installs with
 ## TLS reverse proxy (opt-in)
 
 **Status: experimental.** Off by default; without it the server listens on loopback only.
-The role's tests render the site and evaluate its input checks, but the site has not yet
-been loaded by a real nginx: try it on a test host first.
+On 2026-12-24 the rendered site passed [a check by hand](#checking-the-proxy-site) in one real
+nginx (the official 1.30 container image) in front of one `nova server` on SQLite. The play
+itself has not been run with the proxy on, nor with a distribution's nginx package: try it on
+a test host first.
 
 Put the certificate chain and key on the target, then:
 
@@ -215,6 +243,15 @@ it is exposed. The role therefore refuses to enable the proxy with `insecure_no_
 other than `127.0.0.1`. Those checks cover `server.yaml`; do not set the matching
 `NOVAFABRIC_SERVER_*` variables on the unit by hand.
 
+Plain HTTP on the proxy port is refused by nginx (`400`). An upload over the server's limit of
+256 MiB gets the server's `413 payload_too_large`; past `novafabric_proxy_max_body_size` (257m)
+nginx answers `413` itself, with an HTML page.
+
+Requests are logged to `/var/log/nginx/access.log` with the path only: no query string, no
+Referer and no `Authorization` header, because a client may put a token there by mistake. The
+nginx **error** log cannot be limited this way: when a request fails in nginx, its line holds
+the whole request line, query string included. Send tokens in the `Authorization` header only.
+
 Not handled by the role:
 
 - **Certificates.** It never requests or renews one. After replacing the files, run
@@ -228,6 +265,22 @@ role's site. If the role installed nginx (it records that in
 `/etc/nginx/novafabric-installed-nginx`), it also stops and disables it, so nothing is left
 listening; delete that file first if you have since added your own sites. An nginx that was
 there before the role is only reloaded. nginx stays installed either way.
+
+### Checking the proxy site
+
+`ci/proxy_check.py` (**experimental**, started by hand, Linux) renders the role's site with its
+defaults, makes a throwaway certificate, and runs a pinned nginx container in front of a real
+`nova server`. From the repository root, with Docker and `openssl`:
+
+```bash
+uv run python deploy/ansible/ci/proxy_check.py
+```
+
+It checks `nginx -t`, TLS versions, health, uploads at and above the limit, replay event
+streams, redirects, that a client cannot choose its own address for rate limits, the audit
+actor, plain HTTP, that the server port answers on loopback only, and that no token is in the
+access log. It needs about 1.5 GB of free disk for a short time and removes what it started.
+`NGINX_IMAGE` selects another image. It does not run the playbook.
 
 ## Backups
 

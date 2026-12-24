@@ -51,6 +51,7 @@ from novafabric.server.errors import (
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.read_limits import hold_run
 from novafabric.server.schemas import (
+    ATTACHMENT_HEADERS,
     BundleSummary,
     EvidenceExportRequest,
     error_responses,
@@ -134,7 +135,7 @@ def _discard_bundle(bundle_id: str) -> None:
             "model": BundleSummary,
             "description": "Bundle accepted; metadata for polling and download.",
         },
-        **error_responses(400, 401, 403, 404, 409, 413),
+        **error_responses(400, 401, 403, 404, 409, 413, 422),
     },
 )
 async def export_evidence(
@@ -202,20 +203,23 @@ def _export_bundle(
             UnsafeSkipsError,
         )
         from novafabric.evidence.signing import LocalSigner, ensure_signing_key
+        from novafabric.evidence.workspace import export_workspace
         from novafabric.policy import PolicyDeniedError
         from novafabric.policy._denial import public_denial
 
         key_pem = ensure_signing_key(_nf_paths.local_key_path())
         out_path.parent.mkdir(parents=True, exist_ok=True)
         signer = LocalSigner(key_pem)
-        builder = EvidenceBundleBuilder(
-            capsule_dir=capsule_path,
-            signer=signer,
-            output_path=out_path,
-            allow_unsafe_skips=allow_unsafe_skips,
-            require_seal=require_seal,
-        )
-        out = builder.build()
+        with export_workspace(out_path.parent) as work:
+            builder = EvidenceBundleBuilder(
+                capsule_dir=capsule_path,
+                signer=signer,
+                output_path=out_path,
+                allow_unsafe_skips=allow_unsafe_skips,
+                require_seal=require_seal,
+                workspace=work,
+            )
+            out = builder.build()
         size = out.stat().st_size if out.exists() else 0
 
         with _BUNDLES_LOCK:
@@ -316,12 +320,14 @@ async def get_evidence_bundle(
 @router.get(
     "/{bundle_id}/download",
     response_model=None,
+    response_class=FileResponse,
     operation_id="downloadEvidenceBundle",
     summary="Download an evidence bundle ZIP",
     responses={
         200: {
             "content": {"application/zip": {}},
             "description": "The bundle archive.",
+            "headers": ATTACHMENT_HEADERS,
         },
         **error_responses(401, 403, 404),
     },

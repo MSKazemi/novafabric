@@ -24,6 +24,7 @@ import type {
 import type { FilterRunsResponse } from './apiTypes.gen';
 import type { SigstoreTrust } from '../components/dashboard/tabs/seal/sigstoreTrust';
 import { isCookieSession, queryString, withBearer } from './bearer';
+import { forgetInputs, forgetWork } from './signOutMemory';
 
 /** The stored connection. The topology viewer reads the same keys (packages/nova-dashboard/src/auth/serveToken.ts). */
 export const TOKEN_KEY = 'novafabric.serve-token';
@@ -83,6 +84,8 @@ export interface QueryPanelResult {
   rows: Array<Record<string, unknown>>;
   row_count: number;
   truncated: boolean;
+  /** Why rows are missing, and what to do about it. Sent only when they are. */
+  truncated_reasons?: string[];
   index: { engine: string; built_at: string; capsule_count: number };
   unusable_capsules?: UnusableCapsules;
   cli_equivalent: string;
@@ -141,6 +144,16 @@ export interface AlertRow {
   claimed_run_id?: string | null;
   /** Issue #276: first evidence file the seal no longer matches (file granularity, #74). */
   first_divergence?: AlertFirstDivergence | null;
+  /** Issue #276: which run of this server's store `capsule_dir` is now. Null when the alert
+   *  records no directory; absent from servers that do not look it up. */
+  failed_run?: AlertFailedRun | null;
+}
+
+export interface AlertFailedRun {
+  /** `held`: `GET /api/runs/{run_id}` serves exactly the directory that failed. */
+  state: 'held' | 'missing' | 'outside_store' | 'not_linkable' | 'unreadable';
+  /** The directory's name; set only for `held`. */
+  run_id: string | null;
 }
 
 export interface AlertFirstDivergence {
@@ -224,6 +237,8 @@ export interface FilterSuggestResult {
   truncated: boolean;
   since: string;
   until: string;
+  /** Why whole runs were left out of `values`. Sent only then. */
+  incomplete_reasons?: string[];
 }
 
 /** The DSL's filterable dimensions (query/model.py DIMENSIONS). */
@@ -269,6 +284,8 @@ export interface FullCapsule {
   outputs: CapsuleFileMeta[];
   /** Record lines the server could not read, per file; absent when all were read. */
   unparsed_lines?: Record<string, number>;
+  /** What the server found wrong with the capsule (a seal that does not verify); absent when nothing. */
+  findings?: Array<{ code: string; message: string }>;
   /** #273: true when the capture stopped before its final manifest (as on RunSummary). */
   capture_incomplete?: boolean;
 }
@@ -362,8 +379,16 @@ export interface RedactionProof {
   chain_hash: string;
 }
 
+/** A version a refused automatic rollback lists as one that can be named. */
+export interface RollbackVersion {
+  version: string;
+  /** null: the status history does not say how it left production. */
+  archived_by_operator: boolean | null;
+}
+
 export class ServeApiError extends Error {
-  constructor(public status: number, message: string, public retryAfterS?: number) {
+  /** `body`: the refusal's JSON body, when a caller needs more of it than the message. */
+  constructor(public status: number, message: string, public retryAfterS?: number, public body?: unknown) {
     super(message);
     this.name = 'ServeApiError';
   }
@@ -450,6 +475,7 @@ export function setConnection(token: string, base: string): void {
 
 export function clearConnection(): void {
   held = null;
+  forgetInputs();
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(BASE_KEY);
 }
@@ -458,7 +484,21 @@ export function getConnection(): { token: string | null; base: string } {
   return getCfg();
 }
 
-type Listener = () => void;
+/** Written and removed at once: tells other tabs a Disconnect from a session that ran out. */
+const DISCONNECT_KEY = 'novafabric.disconnected';
+
+/** Disconnect: forget the connection and what was worked on, here and in other tabs. */
+export function disconnect(): void {
+  forgetWork();
+  try {
+    localStorage.setItem(DISCONNECT_KEY, '1');
+    localStorage.removeItem(DISCONNECT_KEY);
+  } catch { /* other tabs still see the connection go */ }
+  clearConnection();
+}
+
+/** `elsewhere`: another tab ended the connection; otherwise the server refused it. */
+type Listener = (elsewhere: boolean) => void;
 const listeners: Set<Listener> = new Set();
 
 /** Subscribe to auth-state changes (e.g. 401 → cleared). DashboardApp uses this to bounce back to ConnectPanel. */
@@ -467,10 +507,28 @@ export function onAuthChange(fn: Listener): () => void {
   return () => { listeners.delete(fn); };
 }
 
-function emitAuthChange(): void {
+function emitAuthChange(elsewhere = false): void {
   for (const fn of listeners) {
-    try { fn(); } catch { /* ignore */ }
+    try { fn(elsewhere); } catch { /* ignore */ }
   }
+}
+
+/**
+ * End this tab's view when another tab ends the connection both use; until then it
+ * went on showing what it had read. Returns the function that stops following.
+ */
+export function followOtherTabs(): () => void {
+  const onStorage = (e: StorageEvent) => {
+    if (e.storageArea !== localStorage) return;
+    if (e.key === DISCONNECT_KEY && e.newValue !== null) forgetWork();
+    // A null key is `localStorage.clear()`.
+    if ((e.key === BASE_KEY || e.key === null) && localStorage.getItem(BASE_KEY) === null) {
+      clearConnection();
+      emitAuthChange(true);
+    }
+  };
+  window.addEventListener('storage', onStorage);
+  return () => window.removeEventListener('storage', onStorage);
 }
 
 /**
@@ -509,8 +567,9 @@ async function credentialRefused(token: string, base: string): Promise<boolean> 
 /**
  * A request answered 401. One route's 401 does not end the session: the stored
  * connection is cleared, and the app told, only when the probe is refused as well.
+ * Outside this file, call `authedFetch()` (lib/authedFetch.ts) instead.
  */
-async function refused401(token: string, base: string): Promise<ServeApiError> {
+export async function refused401(token: string, base: string): Promise<ServeApiError> {
   const key = `${base} ${token}`;
   let probe = sessionProbes.get(key);
   if (!probe) {
@@ -553,12 +612,14 @@ async function request<T>(
   if (res.status === 401) throw await refused401(token, base);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
+    let refusal: unknown;
     try {
-      message = bodyMessage(await res.json(), message);
+      refusal = await res.json();
+      message = bodyMessage(refusal, message);
     } catch {
       /* ignore */
     }
-    throw new ServeApiError(res.status, message, retryAfterSeconds(res.headers));
+    throw new ServeApiError(res.status, message, retryAfterSeconds(res.headers), refusal);
   }
   return res.json() as Promise<T>;
 }
@@ -575,10 +636,12 @@ async function postJson<T>(path: string, body: unknown, signal?: AbortSignal): P
   if (res.status === 401) throw await refused401(token, base);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
+    let refusal: unknown;
     try {
-      message = bodyMessage(await res.json(), message);
+      refusal = await res.json();
+      message = bodyMessage(refusal, message);
     } catch { /* ignore */ }
-    throw new ServeApiError(res.status, message);
+    throw new ServeApiError(res.status, message, retryAfterSeconds(res.headers), refusal);
   }
   return res.json() as Promise<T>;
 }
@@ -626,14 +689,42 @@ export interface CartExportOk {
   cli_verify: string;
 }
 
+/** What an export of the cart would sign and create (experimental). Nothing is written. */
+export interface CartPreviewOk {
+  ok: true;
+  exportable: boolean;
+  signing_key: { action: 'use' | 'create'; key_id: string | null; path: string; public_key_path: string };
+  creates: Array<{ path: string; what: string }>;
+  appends_to: Array<{ path: string; what: string }>;
+  capsules: Array<{
+    ref: string;
+    run_id: string | null;
+    capsule_hash: string | null;
+    /** Predicate types of the statements signed for this capsule. */
+    statements: string[];
+    /** Files the seal does not cover: named in the bundle, not carried. */
+    left_out: string[];
+    problem: string | null;
+  }>;
+  bundle_statements: string[];
+  unresolved: CartExportFailure['unresolved'];
+  legal_holds: string[];
+  legal_hold_status_unknown_count: number;
+  not_checked: string[];
+  /** Sent back unchanged with the export, which refuses to sign anything else. */
+  expect: Record<string, unknown>;
+}
+
 export interface CartExportFailure {
   ok: false;
   status: number;
-  /** Machine-readable error (`unresolved_items`, `audit_unavailable`) when the server sent one. */
+  /** Machine-readable error (`unresolved_items`, `preview_outdated`, …) when the server sent one. */
   error: string | null;
   message: string;
   remedy: string | null;
   unresolved: Array<{ kind: string; ref: string; unresolved_reason?: string }>;
+  /** `preview_outdated`: what differs from the preview. */
+  changed?: string[];
 }
 
 /**
@@ -641,10 +732,12 @@ export interface CartExportFailure {
  * thrown, because its body carries what the UI must show: the per-item
  * unresolved list (409) or the audit refusal (503).
  */
-async function postCartExport(body: unknown): Promise<CartExportOk | CartExportFailure> {
+async function postCart<T extends { ok: true }>(
+  what: 'export' | 'preview', body: unknown,
+): Promise<T | CartExportFailure> {
   const { token, base } = getCfg();
   if (!token) throw new ServeApiError(401, 'no token configured — connect first');
-  const res = await fetch(`${base}/api/evidence/cart/export`, withBearer(token, {
+  const res = await fetch(`${base}/api/evidence/cart/${what}`, withBearer(token, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -652,7 +745,7 @@ async function postCartExport(body: unknown): Promise<CartExportOk | CartExportF
   if (res.status === 401) throw await refused401(token, base);
   let payload: Record<string, unknown> = {};
   try { payload = (await res.json()) as Record<string, unknown>; } catch { /* empty body */ }
-  if (res.ok) return payload as unknown as CartExportOk;
+  if (res.ok) return { ...payload, ok: true } as unknown as T;
   const detail = payload.detail;
   return {
     ok: false,
@@ -663,6 +756,7 @@ async function postCartExport(body: unknown): Promise<CartExportOk | CartExportF
     unresolved: Array.isArray(payload.unresolved)
       ? (payload.unresolved as CartExportFailure['unresolved'])
       : [],
+    changed: Array.isArray(payload.changed) ? payload.changed.map(String) : [],
   };
 }
 
@@ -695,6 +789,14 @@ export interface ServerVersionInfo {
   api_contract: string;
   capabilities: string[];
   flag_dependent: string[];
+  /** Which writes this credential may not call; absent on servers that predate it. */
+  access?: ServerAccess;
+}
+
+/** `refused`: `"METHOD /path/{template}"` of a mounted write → the scope it needs. */
+export interface ServerAccess {
+  held_scope: string;
+  refused: Record<string, string>;
 }
 
 export async function ping(base: string): Promise<{ ok: boolean; version: string }> {
@@ -1734,6 +1836,13 @@ export interface ReplayFidelity {
   reason?: string;
   [extra: string]: unknown;
 }
+/** Whether `GET /api/diff` can compare a recorded replay with its run, and why not. */
+export interface ReplayComparison {
+  /** `no_capsule`: nothing to compare. `not_openable`: `nova diff` with the path still works. */
+  state: 'available' | 'not_openable' | 'no_capsule';
+  reason: string | null;
+}
+
 export interface RecordedReplay {
   replay_id: string;
   replay_dir: string;
@@ -1745,11 +1854,16 @@ export interface RecordedReplay {
   divergence_reason: string | null;
   /** The recorded verdict block, verbatim; null when the result has none. */
   fidelity: ReplayFidelity | null;
+  /** `complete`, `partial` or `none`, as recorded; absent from an older server. */
+  network_observation_coverage?: string | null;
+  network_observation_gaps?: string[];
   counts: Record<string, number | null>;
   calls: ReplayCallProvenance[];
   calls_state: 'present' | 'absent' | 'invalid' | 'over_limit';
   calls_not_listed: number;
   calls_error: string | null;
+  /** Absent from an older server, which does not say whether it can open the comparison. */
+  comparison?: ReplayComparison | null;
 }
 
 // Trust surfaces (ADR-0173 radar / ADR-0174 redaction x-ray), read-only.
@@ -1927,7 +2041,7 @@ export const api = {
 
   // ADR-0232 D4 saved views (nova view files).
   listSavedViews: () =>
-    request<{ views_dir: string; views: ServerSavedView[]; warnings: string[] }>('/api/views'),
+    request<{ views_dir: string; views: ServerSavedView[]; warnings: string[]; truncated?: boolean }>('/api/views'),
   saveView: (name: string, state: RunsViewState, overwrite = false) =>
     postJson<{ ok: boolean; path: string; view: ServerSavedView }>('/api/views', { name, ...state, overwrite }),
   deleteView: (viewId: string) =>
@@ -2029,8 +2143,14 @@ export const api = {
     ),
   exportEvidenceCart: (
     items: Array<{ kind: string; ref: string; added_at: string; added_from?: string; note?: string }>,
-    opts: { accept_unresolved?: boolean } = {},
-  ) => postCartExport({ items, confirmed: true, accept_unresolved: !!opts.accept_unresolved }),
+    opts: { accept_unresolved?: boolean; expect?: Record<string, unknown> } = {},
+  ) => postCart<CartExportOk>('export', {
+    items, confirmed: true, accept_unresolved: !!opts.accept_unresolved,
+    ...(opts.expect ? { expect: opts.expect } : {}),
+  }),
+  previewEvidenceCart: (
+    items: Array<{ kind: string; ref: string; added_at: string; added_from?: string; note?: string }>,
+  ) => postCart<CartPreviewOk>('preview', { items }),
   exportEvidence: (run_id: string, opts: { output_path?: string; key_path?: string; allow_unsafe_skips?: boolean } = {}, confirmed = true) =>
     postJson<{ ok: boolean; bundle_path: string; size_bytes: number; key_autogenerated?: boolean }>(
       `/api/evidence/${encodeURIComponent(run_id)}`,
@@ -2187,10 +2307,12 @@ export const api = {
     }>('/api/infra/backups'),
 
   // ---------- rollback (DD-3) ----------
-  rollbackAsset: (name: string, reason = '', confirmed = true) =>
+  // Without `toVersion` the server chooses. A 409 body then carries `versions`
+  // (RollbackVersion[]): what can be named instead.
+  rollbackAsset: (name: string, reason = '', toVersion?: string) =>
     postJson<{ ok: boolean; result: { archived_version: string; restored_version: string; rollback_id: string; skipped_archived: boolean } }>(
       `/api/assets/${encodeURIComponent(name)}/rollback`,
-      { reason, actor: 'dashboard', confirmed },
+      { reason, actor: 'dashboard', confirmed: true, ...(toVersion ? { to_version: toVersion } : {}) },
     ),
 
   // ---------- approvals (DD-4) ----------
@@ -2306,6 +2428,8 @@ export const api = {
       models: Array<{ model_id: string; call_count: number; verified_count: number; confidence: number }>;
       tools: Array<{ tool_id: string; call_count: number; verified_count: number; confidence: number }>;
       mcp_servers: Array<{ server_id: string; server_name: string; call_count: number }>;
+      /** Sent only when a list is cut at the server's row limit. */
+      truncated?: boolean;
     }>(`/api/kg/agents/${encodeURIComponent(agent_id)}/edges`),
 
   // ---------- DB-CAP-1: Capture-level policy (v0.18.0 — cap-004) ----------
@@ -2790,6 +2914,8 @@ export const api = {
       rego_files: Array<{ file: string; size_bytes: number }>;
       policy_db: string;
       signed_policies: Array<{ version: number; namespace: string; created_at: string }>;
+      /** Sent only when `signed_policies` is cut at the server's row limit. */
+      truncated?: boolean;
     }>('/api/policy/list', namespace ? { namespace } : {}),
 
   // nova policy sign

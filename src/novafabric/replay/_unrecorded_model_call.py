@@ -16,6 +16,8 @@ that was not already counted above the seam (``handled_upstream``), when either
   ``/model/<modelId>/converse`` or ``invoke`` route), whatever the host --
   so a request sent through a proxy on this machine is judged by the URL it asks for,
   not by the address it connects to; or
+* its body is a JSON object that names a model and holds what to ask it
+  (:func:`is_model_request_body`), whatever the host and path; or
 * it goes to a ``host:port`` the capsule recorded a model call to (its ``endpoint``) or
   names in a network event (a redirect target has only that), or
   to a host a URL-registry entry names for a ``gen_ai.system`` the capsule recorded
@@ -29,7 +31,7 @@ recorded host's paths that are not model-API paths (:func:`json_rpc_exempts`): M
 transport posts its handshake to ``/messages/``, and a client whose POST is refused there
 waits for a reply for good. Every other model-API path is judged whatever the body holds.
 
-Both are the ``unrecorded_model_call`` divergence. Under the strict policy the request
+Each is the ``unrecorded_model_call`` divergence. Under the strict policy the request
 is refused; under ``--permissive`` (``warn``) it runs and is counted in
 ``model_calls_live``. Hosts are compared exactly, as ``host:port`` in one spelling (lower
 case, no trailing dot, punycode, the scheme's default port): never as a substring of the
@@ -38,9 +40,10 @@ query does not count, see :func:`registry_model_system`.
 
 Limits -- none of these is seen, so such a request is still sent:
 
-* another path on a host the capsule recorded no call to and the rule above does not
-  name (Ollama ``/api/embed``, Bedrock ``/async-invoke``, Cohere ``/v1/chat`` and
-  ``/v2/embed``, a rerank or image endpoint), and any ``GET`` or websocket;
+* on another path of a host the capsule recorded no call to, a body the rule above does
+  not recognise: a stream, a file or a form (never consumed to look), a compressed body,
+  one over :data:`MAX_JUDGED_BODY`, and JSON that names no model beside its input (the
+  model is in the URL, or a server default); and any ``GET`` or websocket;
 * a client other than ``httpx`` / ``httpx2``, ``aiohttp``, ``requests`` and ``urllib3``
   (``urllib.request``, ``http.client``, ``urllib3``'s ``HTTPConnection.request`` without a
   pool, ``pycurl``, ``grpcio``), a program that is not Python, and a child process that
@@ -57,26 +60,34 @@ Limits -- none of these is seen, so such a request is still sent:
 from __future__ import annotations
 
 import json
-import posixpath
-import re
 from collections.abc import Callable, Iterable
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
+from novafabric.capture._model_request import (
+    MAX_JUDGED_BODY,
+    MODEL_API_PATHS,
+    is_model_request_body,
+    model_api_path,
+)
 from novafabric.capture.hooks._url_registry import _env_bedrock_match
 
 __all__ = [
+    "MAX_JUDGED_BODY",
     "MODEL_API_PATHS",
     "MODEL_API_SURFACE",
+    "MODEL_BODY_SURFACE",
     "UNRECORDED_MODEL_CALL",
     "UNRECORDED_MODEL_SURFACE",
     "is_json_rpc_message",
+    "is_model_request_body",
     "json_rpc_exempts",
     "model_api_path",
     "model_host",
     "recorded_model_hosts",
     "recorded_model_systems",
     "registry_model_system",
+    "sends_model_request",
     "unrecorded_model_call_divergence",
 ]
 
@@ -89,22 +100,8 @@ UNRECORDED_MODEL_SURFACE = "HTTP request to a recorded model host"
 #: ... and for one recognised by its path only.
 MODEL_API_SURFACE = "HTTP request to a model-API path"
 
-#: A request path ending in one of these asks a model for something, on any host.
-MODEL_API_PATHS = (
-    "/chat/completions", "/completions", "/responses", "/embeddings", "/messages",
-    ":generateContent", ":streamGenerateContent",
-    "/api/chat", "/api/generate",  # Ollama
-    "/v2/chat",  # Cohere
-)
-
-#: AWS Bedrock runtime ``Converse`` / ``InvokeModel``, streamed too. An action alone is
-#: far too common (``/invoke``), so it counts only after ``/model/<modelId>``. A model id
-#: is one segment, except an ARN, whose ``/`` arrives percent-encoded and is decoded here.
-_BEDROCK_PATH = re.compile(
-    r"/model/(?:[^/]+|arn:.+)/"
-    r"(converse|converse-stream|invoke|invoke-with-response-stream"
-    r"|invoke-with-bidirectional-stream)$"
-)
+#: ... and for one recognised by its body only.
+MODEL_BODY_SURFACE = "HTTP request with a model-request body"
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -142,6 +139,15 @@ def json_rpc_exempts(path: str | None, read_body: Callable[[], Any]) -> bool:
         return False
 
 
+def sends_model_request(read_body: Callable[[], Any]) -> bool:
+    """:func:`is_model_request_body` of a request; one whose body cannot be read without
+    consuming it (*read_body* raises) is not recognised."""
+    try:
+        return is_model_request_body(read_body())
+    except Exception:  # noqa: BLE001 -- e.g. a streaming body nobody has read
+        return False
+
+
 def _canonical_host(host: str) -> str:
     """*host* as one spelling: lower case, no trailing dot, IDNA (punycode) labels. An
     IPv6 literal is bracketed. A name the IDNA codec refuses is kept as lowered."""
@@ -152,27 +158,6 @@ def _canonical_host(host: str) -> str:
         return host.encode("idna").decode("ascii").lower()
     except UnicodeError:
         return host
-
-
-def model_api_path(url: Any) -> str | None:
-    """The :data:`MODEL_API_PATHS` entry the path of *url* ends in, or the Bedrock runtime
-    route it ends in, or ``None``. Case, percent-encoding, dot segments, a ``;`` parameter,
-    a trailing slash and a URL ``urlsplit`` refuses do not hide one.
-    Only the route is returned, never the request's own text: a path can hold a token."""
-    if not isinstance(url, str):
-        return None
-    try:
-        path = urlsplit(url).path
-    except ValueError:
-        path = url.split("?", 1)[0].split("#", 1)[0]
-    # Decoded first, then "." and ".." resolved: what a server that normalises routes.
-    segments = (segment.split(";", 1)[0] for segment in unquote(path).split("/"))
-    path = posixpath.normpath("/".join(segments)).lower()
-    for known in MODEL_API_PATHS:
-        if path.endswith(known.lower()):
-            return known
-    bedrock = _BEDROCK_PATH.search(path)
-    return f"/model/{{modelId}}/{bedrock.group(1)}" if bedrock else None
 
 
 def _host_port(url: Any) -> tuple[str, str, int | None] | None:
@@ -292,13 +277,15 @@ def registry_model_system(registry: Any, url: Any) -> str | None:
 
 def unrecorded_model_call_divergence(
     *, divergence_policy: str, host: str, method: str, path: str | None = None,
-    blocked: bool = False,
+    blocked: bool = False, by_body: bool = False,
 ) -> dict[str, Any]:
     """The ``unrecorded_model_call`` divergence for one such request: refused unless
-    *divergence_policy* is ``warn``. *path* is the matched model-API path, if any.
+    *divergence_policy* is ``warn``. *path* is the matched model-API path, if any;
+    *by_body*: neither path nor host matched, only the body (whose text is never quoted).
     *blocked*: the sandbox lets no send out, so a request let through was not sent."""
     what = (
         f"a model-API request ({path})" if path
+        else "whose JSON body names a model and its input" if by_body
         else "to a model host of a provider the capsule recorded calls to"
     )
     if divergence_policy != "warn":

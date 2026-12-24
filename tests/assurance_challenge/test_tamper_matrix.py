@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from assurance_challenge import cases, corpus
@@ -154,6 +155,11 @@ def test_strict_modes_refuse_the_added_file_and_accept_the_intact_capsule(
 ) -> None:
     capsule = _build_capsule(kit, tmp_path / "case")
     monkeypatch.setenv("NOVAFABRIC_HOME", str(kit.signer))
+    # nova verify takes the anchor as an option, nova assure from the signing profile.
+    profile = yaml.safe_load((kit.signer / "novaseal.yaml").read_text())
+    profile["ca_bundle"] = str(kit.signer / "keys" / "novaseal" / "ca.crt.pem")
+    (tmp_path / "pinned.yaml").write_text(yaml.safe_dump(profile))
+    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(tmp_path / "pinned.yaml"))
     for added, code in ((False, 0), (True, 1)):
         if added:
             _alter_capsule(kit, "added_file", capsule, tmp_path)

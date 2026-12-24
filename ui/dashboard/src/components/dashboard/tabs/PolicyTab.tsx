@@ -2,6 +2,8 @@ import { useState, useEffect, useCallback } from 'react';
 import { clsx } from 'clsx';
 import { api, type CaptureLevelInfo, type PolicyInput, type PolicyDecision } from '../../../lib/api';
 import { SuggestInput } from '../../ui/SuggestInput';
+import SuggestionsNotice from '../../ui/SuggestionsNotice';
+import { useRunIdSuggestions, useSuggestions } from '../../../lib/useSuggestions';
 import CopyButton from '../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
@@ -162,13 +164,9 @@ export default function PolicyTab() {
   const [unsafeSkips, setUnsafeSkips] = useState('');
 
   // Suggestion pools loaded from the server
-  const [assetRefs, setAssetRefs] = useState<string[]>([]);
-  const [runIds, setRunIds] = useState<string[]>([]);
-
-  useEffect(() => {
-    api.listAssets({ limit: 500 }).then(r => setAssetRefs(r.assets.map(a => `${a.name}@${a.version}`))).catch(() => {});
-    api.listRuns({ limit: 500 }).then(r => setRunIds(r.runs.map(run => run.run_id))).catch(() => {});
-  }, []);
+  const assetRefs = useSuggestions(async () =>
+    (await api.listAssets({ limit: 500 })).assets.map(a => `${a.name}@${a.version}`));
+  const runs = useRunIdSuggestions(500);
 
   // Rego source linting
   const [policySource, setPolicySource] = useState('');
@@ -318,10 +316,13 @@ export default function PolicyTab() {
               aria-label="Resource ref"
               value={resourceRef}
               onChange={setResourceRef}
-              suggestions={resourceKind === 'asset' ? assetRefs : runIds}
+              suggestions={resourceKind === 'asset' ? assetRefs.values : runs.values}
               placeholder={resourceKind === 'asset' ? 'my-model@v1.2.3' : 'run_id'}
               className={inputClass}
             />
+            {resourceKind === 'asset'
+              ? <SuggestionsNotice what="asset suggestions" suggestions={assetRefs} />
+              : <SuggestionsNotice what="run suggestions" suggestions={runs} />}
           </div>
         </div>
 
@@ -580,14 +581,10 @@ function PolicyTestPanel() {
 
 function PolicyExplainPanel() {
   const [decisionId, setDecisionId] = useState('');
-  const [recentIds, setRecentIds] = useState<string[]>([]);
+  const recent = useSuggestions(async () => (await api.policyRecentDecisions()).decision_ids);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; decision_id: string; entries: Array<Record<string, unknown>>; count: number; truncated?: boolean } | null>(null);
   const [err, setErr] = useState<string | null>(null);
-
-  useEffect(() => {
-    api.policyRecentDecisions().then(r => setRecentIds(r.decision_ids)).catch(() => {});
-  }, []);
 
   // The server bounds the search: it scans the newest part of the audit log and sets
   // `truncated` when it stopped before the oldest entry. "No entries" is only an
@@ -632,7 +629,7 @@ function PolicyExplainPanel() {
           value={decisionId}
           onChange={setDecisionId}
           onEnter={lookup}
-          suggestions={recentIds}
+          suggestions={recent.values}
           placeholder="decision_id (UUID)"
           className={inputClass}
         />
@@ -644,6 +641,7 @@ function PolicyExplainPanel() {
           {loading ? '…' : 'Explain'}
         </button>
       </div>
+      <SuggestionsNotice what="recent decision ids" suggestions={recent} />
       {err && <p className="text-xs text-[var(--color-status-failure)] font-mono">{err}</p>}
       {result && (
         <div className="space-y-1.5">
@@ -676,7 +674,7 @@ function fmtBytes(n: number): string {
 function PolicyInventoryPanel() {
   const [namespace, setNamespace] = useState('');
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; bundle_path: string; rego_files: Array<{ file: string; size_bytes: number }>; policy_db: string; signed_policies: Array<{ version: number; namespace: string; created_at: string }> } | null>(null);
+  const [result, setResult] = useState<{ ok: boolean; bundle_path: string; rego_files: Array<{ file: string; size_bytes: number }>; policy_db: string; signed_policies: Array<{ version: number; namespace: string; created_at: string }>; truncated?: boolean } | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -749,7 +747,7 @@ function PolicyInventoryPanel() {
             )}
           </div>
           <div className="space-y-1.5">
-            <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">Signed promotion policies</p>
+            <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">Signed promotion policies{result.truncated && ' — partial list, more exist'}</p>
             <p className="text-[10px] text-[var(--color-text-faint)] font-mono truncate">{result.policy_db}</p>
             {result.signed_policies.length === 0 ? (
               <p className="text-xs text-[var(--color-text-faint)]">(none)</p>

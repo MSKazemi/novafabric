@@ -26,8 +26,13 @@ reports only what the server has from an authoritative constant; anything else
 is left out, not guessed. The whole body is described by
 ``schemas/dashboard-version.schema.json``.
 
+The ``access`` block (contract 1.9, :func:`version_access`) says which mounted
+writes the request's own credential does not hold the scope for, so a dashboard
+can disable a control with the reason instead of meeting a 403. It is a report:
+the authorization dependency decides every request whatever is read here.
+
 Read-only, no request parameters, no filesystem paths, no
-secrets — the payload is the same for every caller holding ``read``.
+secrets — apart from ``access``, the payload is the same for every caller holding ``read``.
 
 Built by a factory so the caller injects its own auth dependency (ADR-0183 §3).
 """
@@ -42,6 +47,7 @@ from pydantic import BaseModel
 from pydantic.json_schema import SkipJsonSchema
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric.serve.authz import held_credential, required_scope, satisfies
 from novafabric.serve.introspect import iter_routes
 from novafabric.serve.topology import TDP_STREAM_PATH, TDP_SUBPROTOCOL
 
@@ -125,6 +131,17 @@ class VersionIdentity(BaseModel):
     topology_protocols: VersionTopologyProtocols | SkipJsonSchema[None] = None
 
 
+class VersionAccess(BaseModel):
+    """What the credential of this request may not call. A report, not a decision."""
+
+    held_scope: str
+    #: ``"METHOD /path/{template}"`` of each mounted write the held scope does not
+    #: cover, mapped to the scope it needs. A route left out is not promised: it
+    #: may still refuse (a stricter check on the body, or a route with no scope
+    #: in the table).
+    refused: dict[str, str]
+
+
 class VersionContractResponse(BaseModel):
     """``GET /api/version`` — what this server is and what it serves."""
 
@@ -139,6 +156,8 @@ class VersionContractResponse(BaseModel):
     flag_dependent: list[str]
     #: Optional: a server older than contract 1.8 does not send it.
     identity: VersionIdentity | SkipJsonSchema[None] = None
+    #: Absent (never ``null``) when no credential was recorded for the request.
+    access: VersionAccess | SkipJsonSchema[None] = None
 
 
 def served_capabilities(app: Any) -> list[str]:
@@ -163,6 +182,28 @@ def version_identity(app: Any) -> dict[str, Any]:
             "ads_schema_ids": sorted(SCHEMA_IDS.values()),
         }
     return identity
+
+
+#: Methods that only read. Every read a dashboard view makes shows its own refusal.
+_READ_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def version_access(request: Request) -> dict[str, Any] | None:
+    """The ``access`` block for *request*, or ``None`` when nothing was admitted.
+
+    Uses the same table and rule as the authorization dependency, so the two
+    cannot disagree about a scope.
+    """
+    held = held_credential(request)
+    if held is None:
+        return None
+    refused: dict[str, str] = {}
+    for info in iter_routes(request.app):
+        for method in info.methods - _READ_METHODS:
+            required = required_scope(method, info.path)
+            if required is not None and not satisfies(held.scope, required):
+                refused[f"{method} {info.path}"] = required.value
+    return {"held_scope": held.scope.value, "refused": dict(sorted(refused.items()))}
 
 
 def version_payload(
@@ -205,11 +246,15 @@ def build_version_contract_router(
     # afterwards), so FastAPI runs this in the threadpool, off the event loop.
     def get_version(request: Request) -> dict[str, Any]:
         """Server version, dashboard API contract and the capabilities it serves."""
-        return version_payload(
+        payload = version_payload(
             request.app,
             package_version=package_version(),
             build_sha=build_sha(),
             build_sha_source=build_sha_source() if build_sha_source else "unknown",
         )
+        access = version_access(request)
+        if access is not None:
+            payload["access"] = access
+        return payload
 
     return router

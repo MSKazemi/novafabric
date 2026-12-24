@@ -815,12 +815,14 @@ class KGStore:
         result: Any = self._conn.execute(cypher)
         return int(result.get_next()[0])
 
-    def query_agent_models(self, agent_id: str) -> list[dict[str, Any]]:
+    def query_agent_models(
+        self, agent_id: str, limit: int | None = None
+    ) -> list[dict[str, Any]]:
         """Return all Model nodes called by *agent_id*, ordered by call_count desc."""
         result: Any = self._conn.execute(
             "MATCH (a:Agent {id: $id})-[e:CALLS]->(m:Model) "
             "RETURN m.id, m.provider, e.call_count, e.confidence "
-            "ORDER BY e.call_count DESC",
+            "ORDER BY e.call_count DESC" + ("" if limit is None else f" LIMIT {int(limit)}"),
             {"id": agent_id},
         )
         rows: list[dict[str, Any]] = []
@@ -836,12 +838,14 @@ class KGStore:
             )
         return rows
 
-    def query_agent_tools(self, agent_id: str) -> list[dict[str, Any]]:
+    def query_agent_tools(
+        self, agent_id: str, limit: int | None = None
+    ) -> list[dict[str, Any]]:
         """Return all Tool nodes used by *agent_id*, ordered by call_count desc."""
         result: Any = self._conn.execute(
             "MATCH (a:Agent {id: $id})-[e:USES_TOOL]->(t:Tool) "
             "RETURN t.id, t.name, e.call_count, e.confidence "
-            "ORDER BY e.call_count DESC",
+            "ORDER BY e.call_count DESC" + ("" if limit is None else f" LIMIT {int(limit)}"),
             {"id": agent_id},
         )
         rows: list[dict[str, Any]] = []

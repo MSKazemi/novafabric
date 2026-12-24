@@ -22,6 +22,8 @@
  *                     (default: ../../.venv/bin/python, else python3)
  *   NOVA_E2E_REQUIRED "1" turns a skip into a failure (the CI browser-gates job
  *                     sets it, so a missing interpreter cannot pass silently)
+ *   NOVA_E2E_OLD_PYTHON  interpreter with an older release, for mixed-version.spec.ts
+ *                     (which is skipped without it)
  *   PW_CHANNEL        use an installed browser (e.g. "chrome") instead of
  *                     Playwright's bundled Chromium
  */
@@ -77,6 +79,15 @@ export interface StartOptions {
    * cover the capsule. Shorter than `capsules` leaves the rest without a call.
    */
   modelCalls?: Array<string | null>;
+  /** The interpreter to run instead of `pythonBin()`: another installed release. */
+  python?: string;
+  /** How many of the seeded capsules (the last ones) record a failed run. */
+  failing?: number;
+  /**
+   * Fill the throwaway home before anything is captured or served, for a store too
+   * large to capture run by run (dashboard-perf.spec.ts).
+   */
+  prepare?: (seed: { python: string; home: string; env: NodeJS.ProcessEnv }) => void;
 }
 
 /** A recorded model call for `model`, in the shape the topology seed reads. */
@@ -250,7 +261,7 @@ async function waitHealthy(base: string, child: ChildProcess, ms: number): Promi
 }
 
 export async function startServer(capsules = 2, opts: StartOptions = {}): Promise<LiveServer> {
-  const py = pythonBin();
+  const py = opts.python ?? pythonBin();
   const home = mkdtempSync(join(tmpdir(), 'nova-live-e2e-'));
   const env = { ...cleanEnv(home), ...opts.env };
   let child: ChildProcess | null = null;
@@ -289,6 +300,7 @@ export async function startServer(capsules = 2, opts: StartOptions = {}): Promis
     rmSync(home, { recursive: true, force: true });
   };
   try {
+    opts.prepare?.({ python: py, home, env });
     if (opts.alerts) {
       env.NOVA_ALERTS_WEBHOOK = `http://127.0.0.1:${await freePort()}/alerts`;
       env.NOVA_ALERTS_MAX_RETRIES = '0';
@@ -296,6 +308,8 @@ export async function startServer(capsules = 2, opts: StartOptions = {}): Promis
     }
     const job = join(home, 'job.py');
     writeFileSync(job, 'print("live e2e job")\n');
+    const failingJob = join(home, 'failing_job.py');
+    writeFileSync(failingJob, 'raise SystemExit(3)\n');
     if (opts.seal) {
       const init = spawnSync(py, ['-m', 'novafabric.cli.main', 'seal', 'init'], {
         env,
@@ -310,12 +324,14 @@ export async function startServer(capsules = 2, opts: StartOptions = {}): Promis
     const capsuleRoot = env.NOVAFABRIC_CAPSULE_DIR!;
     for (let i = 0; i < capsules; i++) {
       const before = new Set(existsSync(capsuleRoot) ? readdirSync(capsuleRoot) : []);
-      const cap = spawnSync(py, ['-m', 'novafabric.cli.main', 'capture', '--', 'python3', job], {
+      const fails = i >= capsules - (opts.failing ?? 0);
+      const cap = spawnSync(py, ['-m', 'novafabric.cli.main', 'capture', '--', 'python3', fails ? failingJob : job], {
         env,
         encoding: 'utf8',
         timeout: 180_000,
       });
-      if (cap.status !== 0) throw new Error(`seeding capsule failed: ${cap.stdout}\n${cap.stderr}`);
+      // `nova capture` exits with the status of the command it ran.
+      if (cap.status !== (fails ? 3 : 0)) throw new Error(`seeding capsule failed: ${cap.stdout}\n${cap.stderr}`);
       const model = opts.modelCalls?.[i] ?? null;
       if (model !== null) {
         const made = readdirSync(capsuleRoot).filter((n) => !before.has(n));

@@ -41,6 +41,7 @@ from cryptography.hazmat.primitives import serialization
 
 from novafabric import _bounded_yaml, _capsule_fs
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
+from novafabric._safe_path import capsule_ref_path
 from novafabric.capture._ulid import new_ulid
 from novafabric.evidence.intoto import dsse_pae, dsse_sign_payload
 from novafabric.evidence.signing import verify_with_pem
@@ -244,9 +245,7 @@ def select_capsules(
             )
         dirs: list[Path] = []
         for ref in capsule_refs:
-            candidate = Path(ref)
-            if not (candidate.is_dir() and (candidate / "capsule.yaml").is_file()):
-                candidate = resolved_root / ref
+            candidate = capsule_ref_path(ref, resolved_root)
             if not (candidate.is_dir() and (candidate / "capsule.yaml").is_file()):
                 raise ExportSelectionError(
                     f"not a valid capsule (path or id under {resolved_root}): {ref}"

@@ -39,11 +39,11 @@ class LastAdminError(Exception):
     """
 
 
-def _get_conn(db_path: Path | None) -> sqlite3.Connection:
-    from novafabric.registry.store import get_connection, get_db_path
+def _get_conn(db_path: Path | None, *, read: bool = False) -> sqlite3.Connection:
+    from novafabric.registry.store import get_connection, get_db_path, get_read_connection
 
     resolved = db_path or get_db_path()
-    conn = get_connection(resolved)
+    conn = get_read_connection(resolved) if read else get_connection(resolved)
     conn.row_factory = sqlite3.Row
     conn.execute(_DDL)
     conn.commit()
@@ -76,7 +76,7 @@ def assign_role(
 
 def get_roles(subject: str, *, db_path: Path | None = None) -> list[str]:
     """Return the list of roles assigned to *subject* in the DB."""
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         rows = conn.execute(
             "SELECT role FROM role_assignments WHERE subject = ?", (subject,)
@@ -94,7 +94,7 @@ def get_assigned_by(
     Used by SCIM reconcile (ADR-0190) to touch only the rows it owns
     (``assigned_by == "scim:group"``) and never a manual / OIDC grant.
     """
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         row = conn.execute(
             "SELECT assigned_by FROM role_assignments WHERE subject = ? AND role = ?",
@@ -109,7 +109,7 @@ def list_assignments(
     *, db_path: Path | None = None, limit: int | None = None
 ) -> list[dict[str, str]]:
     """Return the role assignments: all of them, or at most *limit*."""
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         rows = conn.execute(
             "SELECT subject, role, assigned_by, assigned_at FROM role_assignments LIMIT ?",
@@ -122,7 +122,7 @@ def list_assignments(
 
 def list_subjects(*, db_path: Path | None = None) -> list[str]:
     """Return the distinct subjects that have at least one role assignment."""
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path, read=True)
     try:
         rows = conn.execute(
             "SELECT DISTINCT subject FROM role_assignments ORDER BY subject"

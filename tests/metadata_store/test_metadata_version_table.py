@@ -62,7 +62,9 @@ def _metadata_head(backend: str) -> str:
     return head
 
 
-def _upgrade_metadata(db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _upgrade_metadata(
+    db: Path, monkeypatch: pytest.MonkeyPatch, revision: str = "head"
+) -> None:
     """Run the MetadataStore SQLite track in-process (its env.py, unmodified)."""
     from alembic import command
     from alembic.config import Config
@@ -70,7 +72,7 @@ def _upgrade_metadata(db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NOVAFABRIC_METADATA_DB_PATH", str(db))
     cfg = Config()
     cfg.set_main_option("script_location", str(_MIGRATIONS / "sqlite"))
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, revision)
 
 
 def _upgrade_registry(db: Path) -> None:
@@ -102,10 +104,13 @@ def _exec(db: Path, *statements: str) -> None:
 
 
 def _legacy_database(db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A database as an earlier build leaves it: MetadataStore stamp in alembic_version."""
-    _upgrade_metadata(db, monkeypatch)
+    """A database as an earlier build leaves it: MetadataStore stamp in alembic_version.
+
+    ``v001`` was the only revision of this track while the version table was shared.
+    """
+    _upgrade_metadata(db, monkeypatch, "v001")
     _exec(db, *REVERSE_MOVE_SQL)
-    assert _stamps(db, SHARED_VERSION_TABLE) == [_metadata_head("sqlite")]
+    assert _stamps(db, SHARED_VERSION_TABLE) == ["v001"]
     assert _stamps(db, METADATA_VERSION_TABLE) is None
 
 
@@ -225,7 +230,7 @@ def test_a_metadata_stamp_next_to_another_row_is_refused(
     with pytest.raises(AmbiguousMetadataStampError, match="expected exactly one"):
         _upgrade_metadata(db, monkeypatch)
     assert _stamps(db, SHARED_VERSION_TABLE) == sorted(
-        [_metadata_head("sqlite"), str(registry_head)]
+        ["v001", str(registry_head)]
     )
     assert _stamps(db, METADATA_VERSION_TABLE) is None
 

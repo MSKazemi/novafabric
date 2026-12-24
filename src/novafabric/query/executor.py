@@ -21,16 +21,17 @@ Aggregation semantics (deterministic, spec-aligned):
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from array import array
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Final
 
-from novafabric.query.cache import scan_capsule_dir_cached
+from novafabric.query.cache import CapsuleScan, Progress, ScanLimits
 from novafabric.query.engine import QueryIndex
 from novafabric.query.errors import QueryExecutionError
-from novafabric.query.indexer import CallRow, ScoreRow, scan_capsule_dir, unusable_field
+from novafabric.query.indexer import CallRow, ScoreRow, unusable_field
 from novafabric.query.model import (
     MAX_GROUPS,
     MAX_SCOPE_EXPANSION,
@@ -70,7 +71,7 @@ def resolve_time_window(
     return since_epoch, until_dt.timestamp(), since_iso, _iso(until_dt)
 
 
-def _percentile(values: list[float], p: int) -> float:
+def _percentile(values: Iterable[float], p: int) -> float:
     """Linear-interpolation percentile over sorted values (numpy 'linear')."""
     ordered = sorted(values)
     if len(ordered) == 1:
@@ -83,7 +84,7 @@ def _percentile(values: list[float], p: int) -> float:
     return ordered[low] + (ordered[high] - ordered[low]) * (rank - low)
 
 
-def _aggregate_values(func: str, values: list[float]) -> float | None:
+def _aggregate_values(func: str, values: Sequence[float]) -> float | None:
     if not values:
         return None
     if func == "sum":
@@ -132,7 +133,9 @@ class _Groups:
 
     def __init__(self, plan: QueryPlan) -> None:
         self._plan = plan
-        self._data: dict[tuple[Any, ...], dict[str, list[float]]] = {}
+        self._data: dict[tuple[Any, ...], dict[str, array[float]]] = {}
+        #: One string per run id, however many rows and groups name it.
+        self._ids: dict[str, str] = {}
         self._run_ids: dict[tuple[Any, ...], set[str]] = {}
         self._currencies: dict[tuple[Any, ...], set[str]] = {}
         #: Cost figures left null by :meth:`rows` because they mix currencies.
@@ -141,7 +144,7 @@ class _Groups:
     def _key(self, row: dict[str, Any]) -> tuple[Any, ...]:
         return tuple(row[dim] for dim in self._plan.group_by)
 
-    def _bucket(self, key: tuple[Any, ...]) -> dict[str, list[float]]:
+    def _bucket(self, key: tuple[Any, ...]) -> dict[str, array[float]]:
         if key not in self._data:
             if len(self._data) >= MAX_GROUPS:
                 raise QueryExecutionError(
@@ -155,14 +158,15 @@ class _Groups:
     def add_call_row(self, row: dict[str, Any], call_aggs: list[Aggregate]) -> None:
         key = self._key(row)
         bucket = self._bucket(key)
-        self._run_ids[key].add(str(row["run_id"]))
+        run_id = str(row["run_id"])
+        self._run_ids[key].add(self._ids.setdefault(run_id, run_id))
         if row.get("cost") is not None:
             # A cost recorded without a currency is read as USD, as `nova cost` does.
             self._currencies.setdefault(key, set()).add(row.get("cost_currency") or "USD")
         for agg in call_aggs:
             value = row.get(agg.metric or "")
             if value is not None:
-                bucket.setdefault(agg.alias, []).append(float(value))
+                bucket.setdefault(agg.alias, array("d")).append(float(value))
 
     def add_score_row(self, row: dict[str, Any], score_aggs: list[Aggregate]) -> None:
         matching = [agg for agg in score_aggs if agg.score_name == row["name"]]
@@ -171,7 +175,7 @@ class _Groups:
         key = self._key(row)
         bucket = self._bucket(key)
         for agg in matching:
-            bucket.setdefault(agg.alias, []).append(float(row["value"]))
+            bucket.setdefault(agg.alias, array("d")).append(float(row["value"]))
 
     def rows(self) -> list[dict[str, Any]]:
         plan = self._plan
@@ -185,7 +189,7 @@ class _Groups:
                 if agg.func == "count":
                     row[agg.alias] = len(self._run_ids[key])
                 else:
-                    row[agg.alias] = _aggregate_values(agg.func, bucket.get(agg.alias, []))
+                    row[agg.alias] = _aggregate_values(agg.func, bucket.get(agg.alias, array("d")))
                 currencies = self._currencies.get(key, set())
                 if agg.metric == "cost" and len(currencies) > 1:
                     # No rate to convert with, so there is no figure (never a sum
@@ -247,33 +251,37 @@ class ScopeExpansion:
 _Completeness = tuple[int | None, int | None, str | None]
 
 
-def _tree_maps(
-    rows: Iterable[Any],
-) -> tuple[dict[str, str | None], dict[str, set[str]], dict[str, _Completeness]]:
-    """Build parent/child maps from indexed rows. One pass, not per matching row.
+class _Tree:
+    """What is kept of every scanned capsule: its parent, children and start time.
 
-    Built from the *whole* row set rather than from the matches, because `tree`
-    scope must return capsules that do **not** match the filter — the siblings
-    are the point of asking for the tree.
+    Of the *whole* scan rather than of the matches, because `tree` scope must return
+    capsules that do **not** match the filter — the siblings are the point of asking
+    for the tree.
     """
-    parent_of: dict[str, str | None] = {}
-    children_of: dict[str, set[str]] = {}
-    completeness: dict[str, _Completeness] = {}
-    for row in rows:
-        run_id = row.run_id
-        parent = getattr(row, "parent_run_id", None)
-        parent_of.setdefault(run_id, parent)
-        completeness.setdefault(
-            run_id,
-            (
-                getattr(row, "children_expected", None),
-                getattr(row, "children_arrived", None),
-                getattr(row, "orphan_reason", None),
-            ),
+
+    def __init__(self) -> None:
+        self.parent_of: dict[str, str | None] = {}
+        self.children_of: dict[str, set[str]] = {}
+        self.completeness: dict[str, _Completeness] = {}
+        self.created: dict[str, float] = {}
+
+    def follow(
+        self, scan: CapsuleScan
+    ) -> Iterator[tuple[list[CallRow], list[ScoreRow]]]:
+        """The capsules of *scan*, each noted here as it passes."""
+        for calls, scores in scan:
+            self._add(calls[0])  # a capsule has a row even without a model call
+            yield calls, scores
+
+    def _add(self, row: CallRow) -> None:
+        self.parent_of.setdefault(row.run_id, row.parent_run_id)
+        self.completeness.setdefault(
+            row.run_id, (row.children_expected, row.children_arrived, row.orphan_reason)
         )
-        if parent:
-            children_of.setdefault(parent, set()).add(run_id)
-    return parent_of, children_of, completeness
+        if row.parent_run_id:
+            self.children_of.setdefault(row.parent_run_id, set()).add(row.run_id)
+        created = float(row.created_at)
+        self.created[row.run_id] = max(self.created.get(row.run_id, 0.0), created)
 
 
 def _root_of(run_id: str, parent_of: dict[str, str | None]) -> str:
@@ -294,12 +302,12 @@ def _root_of(run_id: str, parent_of: dict[str, str | None]) -> str:
     return current
 
 
-def _expand_scope(scope: Scope, all_rows: Iterable[Any], matched: set[str]) -> ScopeExpansion:
+def _expand_scope(scope: Scope, tree: _Tree, matched: set[str]) -> ScopeExpansion:
     """Widen a set of matching run ids to *scope* (ADR-0233 D1/D3/D4)."""
     if scope is Scope.NODE or not matched:
         return ScopeExpansion(frozenset(matched), truncated=False, incomplete_reasons=())
 
-    parent_of, children_of, completeness = _tree_maps(all_rows)
+    parent_of, children_of = tree.parent_of, tree.children_of
     roots = {_root_of(run_id, parent_of) for run_id in matched}
     # A top capsule can still name a parent that has no capsule here: the parent
     # is still running, or was not collected. That tree is not complete, and the
@@ -337,7 +345,7 @@ def _expand_scope(scope: Scope, all_rows: Iterable[Any], matched: set[str]) -> S
         for parent in sorted(absent)
     ]
     for run_id in sorted(selected):
-        expected, arrived, orphan_reason = completeness.get(run_id, (None, None, None))
+        expected, arrived, orphan_reason = tree.completeness.get(run_id, (None, None, None))
         if orphan_reason:
             reasons.append(f"{run_id}: orphan placeholder ({orphan_reason})")
         elif expected is not None and arrived is not None and arrived < expected:
@@ -374,6 +382,8 @@ def run_query(
     now: datetime | None = None,
     use_cache: bool = True,
     rebuild_cache: bool = False,
+    limits: ScanLimits | None = None,
+    progress: Progress | None = None,
 ) -> dict[str, Any]:
     """Execute a parsed query over a local capsule directory, offline.
 
@@ -389,55 +399,67 @@ def run_query(
 
     A capsule that cannot be indexed is left out of every figure and named in
     the optional ``unusable_capsules`` field (``total`` and ``capsule_ids``).
+
+    With *limits* (a server) a query over more than one request may read is refused
+    with :class:`QueryExecutionError`, or :class:`QueryNotReadyError` while the row
+    cache is still being filled: never a figure over some of the runs. *progress* is
+    called with ``(done, total)`` runs while new ones are added to the row cache.
     """
     now = now or datetime.now(timezone.utc)
     since_epoch, until_epoch, since_iso, until_iso = resolve_time_window(
         plan.since, plan.until, now
     )
-    rows = (
-        scan_capsule_dir_cached(capsule_dir, rebuild=rebuild_cache)
-        if use_cache
-        else scan_capsule_dir(capsule_dir)
+    scan = CapsuleScan(
+        capsule_dir,
+        use_cache=use_cache,
+        rebuild=rebuild_cache,
+        limits=limits,
+        progress=progress,
+        # A tree can hold capsules from before the window.
+        since_epoch=since_epoch if plan.scope is Scope.NODE else None,
     )
-    index = QueryIndex.build(rows, engine=engine)
+    tree = _Tree()
+    groups = _Groups(plan)
+    call_aggs = [agg for agg in plan.selects if agg.metric and agg.metric != "score"]
+    score_aggs = [agg for agg in plan.selects if agg.metric == "score"]
+    index = QueryIndex.create(engine=engine)
     expansion = ScopeExpansion(frozenset(), truncated=False, incomplete_reasons=())
+    window = (since_epoch, until_epoch)
     try:
-        call_rows = index.fetch_calls(plan.where, since_epoch, until_epoch)
-        score_aggs = [agg for agg in plan.selects if agg.metric == "score"]
-        score_rows = (
-            index.fetch_scores(
-                plan.where, since_epoch, until_epoch, for_aggregation=True
-            )
-            if score_aggs
-            else []
-        )
-
-        # ADR-0233: widen the matched capsules to the plan's scope, then
-        # re-fetch **without** the predicates — `tree` scope must return the
-        # siblings that did *not* match, which is the whole point of asking for
-        # the tree. `node` short-circuits, so the default path is unchanged.
-        if plan.scope is not Scope.NODE:
-            matched_ids = {str(r["run_id"]) for r in call_rows} | {
-                str(r["run_id"]) for r in score_rows
-            }
-            expansion = _expand_scope(plan.scope, [*rows.calls, *rows.scores], matched_ids)
-            unfiltered_calls = index.fetch_calls((), since_epoch, until_epoch)
-            call_rows = [r for r in unfiltered_calls if r["run_id"] in expansion.run_ids]
+        index.load(tree.follow(scan), *window)
+        if plan.scope is Scope.NODE:
+            for row in index.each_call(plan.where, *window):
+                groups.add_call_row(row, call_aggs)
             if score_aggs:
-                unfiltered_scores = index.fetch_scores((), since_epoch, until_epoch)
-                score_rows = [
-                    r for r in unfiltered_scores if r["run_id"] in expansion.run_ids
-                ]
-            else:
-                score_rows = []
+                for row in index.each_score(plan.where, *window, for_aggregation=True):
+                    groups.add_score_row(row, score_aggs)
+        else:
+            # ADR-0233: widen the matched capsules to the plan's scope, then
+            # re-fetch **without** the predicates — `tree` scope must return the
+            # siblings that did *not* match, which is the whole point of asking for
+            # the tree.
+            matched_ids = {str(r["run_id"]) for r in index.each_call(plan.where, *window)}
+            if score_aggs:
+                matched_ids |= {
+                    str(r["run_id"])
+                    for r in index.each_score(plan.where, *window, for_aggregation=True)
+                }
+            expansion = _expand_scope(plan.scope, tree, matched_ids)
+            present: set[str] = set()
+            for row in index.each_call((), *window):
+                if row["run_id"] in expansion.run_ids:
+                    present.add(row["run_id"])
+                    groups.add_call_row(row, call_aggs)
+            if score_aggs:
+                for row in index.each_score((), *window):
+                    if row["run_id"] in expansion.run_ids:
+                        present.add(row["run_id"])
+                        groups.add_score_row(row, score_aggs)
 
             # A capsule can be in the tree and outside the query's time window.
             # Reporting it is D4's whole point: a tree that renders as complete
             # while some of it was filtered out by `--since` is a wrong answer
             # presented confidently.
-            present = {str(r["run_id"]) for r in call_rows} | {
-                str(r["run_id"]) for r in score_rows
-            }
             outside = sorted(expansion.run_ids - present)
             if outside:
                 expansion = ScopeExpansion(
@@ -452,13 +474,7 @@ def run_query(
     finally:
         index.close()
 
-    expansion = _with_unusable(expansion, plan.scope, len(rows.unusable))
-    call_aggs = [agg for agg in plan.selects if agg.metric and agg.metric != "score"]
-    groups = _Groups(plan)
-    for row in call_rows:
-        groups.add_call_row(row, call_aggs)
-    for row in score_rows:
-        groups.add_score_row(row, score_aggs)
+    expansion = _with_unusable(expansion, plan.scope, len(scan.unusable))
 
     result_rows = _order_rows(groups.rows(), plan)
     truncated = len(result_rows) > plan.limit or expansion.truncated
@@ -490,7 +506,7 @@ def run_query(
         "row_count": len(result_rows),
         "truncated": truncated,
         **({"tree_scope": scope_block} if scope_block is not None else {}),
-        **unusable_field([u.capsule_id for u in rows.unusable]),
+        **unusable_field([u.capsule_id for u in scan.unusable]),
         # Additive: present only when a cost figure was left null for this reason.
         **(
             {"mixed_currency_aggregates": groups.mixed_currency}
@@ -542,43 +558,53 @@ def select_run_ids(
     engine: str | None = None,
     now: datetime | None = None,
     use_cache: bool = True,
+    limits: ScanLimits | None = None,
 ) -> RunSelection:
     """Run ids matching *predicates* inside the time window, widened to *scope*.
 
     Read-only, offline and bounded: ``limit`` caps the returned ids and the
     scope expansion is capped by ``MAX_SCOPE_EXPANSION`` exactly as in
-    :func:`run_query`. Ordering is newest ``created_at`` first.
+    :func:`run_query`. Ordering is newest ``created_at`` first. With *limits* (a
+    server) runs can be left out: the selection is then ``truncated`` and
+    ``incomplete_reasons`` says why.
     """
     if limit < 1:
         raise QueryExecutionError("limit must be at least 1")
     now = now or datetime.now(timezone.utc)
     since_epoch, until_epoch, since_iso, until_iso = resolve_time_window(since, until, now)
-    rows = scan_capsule_dir_cached(capsule_dir) if use_cache else scan_capsule_dir(capsule_dir)
-    index = QueryIndex.build(rows, engine=engine)
+    scan = CapsuleScan(
+        capsule_dir,
+        use_cache=use_cache,
+        limits=limits,
+        since_epoch=since_epoch if scope is Scope.NODE else None,
+        newest_first=True,
+    )
+    tree = _Tree()
+    index = QueryIndex.create(engine=engine)
     try:
-        matched_rows = index.fetch_calls(predicates, since_epoch, until_epoch)
-        matched_rows += index.fetch_scores(predicates, since_epoch, until_epoch)
+        index.load(tree.follow(scan), since_epoch, until_epoch)
+        matched_ids = {
+            str(r["run_id"]) for r in index.each_call(predicates, since_epoch, until_epoch)
+        }
+        matched_ids |= {
+            str(r["run_id"]) for r in index.each_score(predicates, since_epoch, until_epoch)
+        }
     finally:
         index.close()
 
-    matched_ids = {str(r["run_id"]) for r in matched_rows}
-    all_rows: list[CallRow | ScoreRow] = [*rows.calls, *rows.scores]
     expansion = _with_unusable(
-        _expand_scope(scope, all_rows, matched_ids), scope, len(rows.unusable)
+        _expand_scope(scope, tree, matched_ids), scope, len(scan.unusable)
     )
 
-    created: dict[str, float] = {}
-    for row in all_rows:
-        if row.run_id in expansion.run_ids:
-            created[row.run_id] = max(created.get(row.run_id, 0.0), float(row.created_at))
+    created = tree.created
     ordered = sorted(expansion.run_ids, key=lambda rid: (-created.get(rid, 0.0), rid))
     return RunSelection(
         run_ids=tuple(ordered[:limit]),
         matched=len(ordered),
-        truncated=len(ordered) > limit or expansion.truncated,
+        truncated=len(ordered) > limit or expansion.truncated or bool(scan.left_out),
         scope=scope,
-        incomplete_reasons=expansion.incomplete_reasons,
+        incomplete_reasons=(*scan.left_out, *expansion.incomplete_reasons),
         since_iso=since_iso,
         until_iso=until_iso,
-        unusable=tuple(u.capsule_id for u in rows.unusable),
+        unusable=tuple(u.capsule_id for u in scan.unusable),
     )

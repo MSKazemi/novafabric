@@ -19,6 +19,7 @@ import ReplayProvenance from './ReplayProvenance';
 import { REPLAY_MODES, mockedDryRunCommand, replayCommand, startBlockedReason, startableAction } from './modes';
 import CapabilityGate from '../ui/CapabilityGate';
 import { FEATURE_CAPABILITY } from '../../lib/featureGate';
+import type { DiffPair } from '../../lib/diffUrlState';
 import { readFailureText } from '../../lib/capabilityState';
 
 export interface ReplayWorkspaceProps {
@@ -27,6 +28,8 @@ export interface ReplayWorkspaceProps {
   capsulePath: string;
   /** Opens the Runs tab's confirmation dialog for a read-only replay action. */
   onAction: (run: RunSummary, action: RunAction) => void;
+  /** Opens the comparison of the run and one of its replays in the app. */
+  onCompareReplay?: (pair: DiffPair) => void;
   /** Injectable for tests; defaults to the server API. */
   load?: (runId: string) => Promise<ReplayabilityView>;
 }
@@ -43,7 +46,7 @@ export default function ReplayWorkspace(props: ReplayWorkspaceProps) {
   );
 }
 
-function ReplayWorkspaceBody({ run, capsulePath, onAction, load = api.getReplayability }: ReplayWorkspaceProps) {
+function ReplayWorkspaceBody({ run, capsulePath, onAction, onCompareReplay, load = api.getReplayability }: ReplayWorkspaceProps) {
   const headingId = useId();
   const [state, setState] = useState<{ runId: string; view: ReplayabilityView | null; error: string | null } | null>(null);
   const [tick, setTick] = useState(0);
@@ -107,7 +110,7 @@ function ReplayWorkspaceBody({ run, capsulePath, onAction, load = api.getReplaya
         onRetry={() => setTick(t => t + 1)}
       />
 
-      <ReplayProvenance view={view} loading={current === null} capsuleRef={capsulePath} runId={run.run_id} />
+      <ReplayProvenance view={view} loading={current === null} capsuleRef={capsulePath} runId={run.run_id} onCompare={onCompareReplay} />
 
       <ul aria-label="Replay modes" className="grid gap-3 lg:grid-cols-2">
         {REPLAY_MODES.map(mode => {

@@ -53,6 +53,19 @@ def test_only_literal_true_enables(monkeypatch: pytest.MonkeyPatch, value: str) 
     assert cap003_enabled() is False
 
 
+@pytest.mark.parametrize(
+    ("value", "warned"),
+    [("1", True), ("yes", True), ("ture", True), (" true", True), ("false", False), ("0", False), ("", False)],
+)
+def test_a_value_that_reads_as_on_but_is_not_is_logged(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, value: str, warned: bool
+) -> None:
+    """The v0.22.0 release note said ``=1``, which leaves the split off."""
+    monkeypatch.setenv(CAP003_ENV, value)
+    assert DualObjectStore().enabled is False
+    assert (CAP003_ENV in caplog.text) is warned
+
+
 @pytest.mark.parametrize("value", ["true", "TRUE", "True"])
 def test_explicit_true_enables(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     monkeypatch.setenv(CAP003_ENV, value)

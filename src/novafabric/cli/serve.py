@@ -6,6 +6,7 @@ fastapi + uvicorn) and gated behind --experimental (mandatory flag).
 
 from __future__ import annotations
 
+import errno
 import os
 import socket
 import sys
@@ -32,8 +33,8 @@ _EXPERIMENTAL_BANNER = """\
 [bold yellow]nova serve is EXPERIMENTAL.[/bold yellow]
 
 This dashboard:
-  • is opt-in (you ran `--experimental` to enable it),
-  • binds to 127.0.0.1 only (localhost),
+  • is opt-in (it starts only with `--experimental`),
+  • {reach},
   • requires a session token on /api/* routes (reused across restarts),
   • is NOT read-only: that token (scope `admin`, ADR-0228) can delete runs,
     erase PII, bypass a seal and assign roles — guard it like a root password.
@@ -47,11 +48,25 @@ every dashboard view surfaces the equivalent `nova` command.
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
+#: The port ``nova serve`` binds, and ``--new-link`` looks at, without ``--port``.
+DEFAULT_PORT = 4321
+
+
 class LinkScope(str, Enum):
     """What ``--new-link --scope`` can limit a link to (``link_files.LINK_SCOPES``)."""
 
     read = "read"
     operate = "operate"
+
+
+def _reach(host: str) -> str:
+    """Who can connect to *host*, for the start banner."""
+    if host in LOOPBACK_HOSTS:
+        return "answers this machine only (localhost)"
+    return (
+        f"listens on {safe(host)}, not only on localhost: any machine that reaches\n"
+        "    this address can use it with the token"
+    )
 
 
 def _url_host(host: str) -> str:
@@ -92,7 +107,7 @@ def serve_cmd(
             max=65535,
             help="TCP port for the HTTP server.",
         ),
-    ] = 4321,
+    ] = DEFAULT_PORT,
     capsule_dir: Annotated[
         Path | None,
         typer.Option(
@@ -273,7 +288,8 @@ def serve_cmd(
 ) -> None:
     """Start the local dashboard.
 
-    Binds to 127.0.0.1 only. Requires --experimental and the
+    Binds to 127.0.0.1 unless --host names another address, which needs
+    --insecure. Requires --experimental and the
     'novafabric\\[serve]' extra (`pip install 'novafabric\\[serve]'`).
 
     Not read-only: Layer B mutations (register, promote, redact, export)
@@ -393,7 +409,7 @@ def serve_cmd(
             "[bold red]The `serve` extra is not installed.[/bold red]\n\n"
             "Install it with:\n\n"
             f"  [bold]{rich_install_command('serve')}[/bold]\n\n"
-            "(adds fastapi + uvicorn — both Apache-2.0 / MIT, ADR-0024 Tier A).",
+            "(adds the local web server and the DuckDB and PyArrow libraries it uses).",
             title="nova serve",
             border_style="red",
         ))
@@ -453,6 +469,11 @@ def serve_cmd(
 
     token = generate_token()
     token_path = write_token_file(token)
+    # What an export killed with the last server left: a copy of capsule content.
+    from novafabric._paths import evidence_dir  # noqa: PLC0415
+    from novafabric.evidence.workspace import sweep_exports  # noqa: PLC0415
+
+    sweep_exports(evidence_dir())
     # The links below carry a single-use ticket from here, never the token.
     sessions = BrowserSessions(token, link_dir=link_dir())
 
@@ -545,7 +566,7 @@ def serve_cmd(
         token_note = (
             f"\n[dim]Each link works once, within {int(LINK_TICKET_TTL_S // 60)} minutes. "
             "For another, run:[/dim]\n"
-            "    nova serve --new-link\n"
+            f"    nova serve --new-link{_port_option(port)}\n"
             f"[dim]or open {escape(base_url)}/dashboard and paste the token from "
             f"{safe(token_path)} (mode 0600).[/dim]\n"
         )
@@ -555,12 +576,13 @@ def serve_cmd(
         token_note = (
             f"\n[bold]Token:[/bold]     fingerprint {token_fingerprint(token)}, not shown "
             "because stdout is not a terminal.\n"
-            "[dim]Run `nova serve --new-link` for a link, or read the token from "
+            f"[dim]Run `nova serve --new-link{_port_option(port)}` for a link, or read "
+            "the token from "
             f"{safe(token_path)} (mode 0600), open "
             f"{escape(base_url)}/dashboard and paste it there.[/dim]\n"
         )
     console.print(Panel(
-        _EXPERIMENTAL_BANNER + "\n"
+        _EXPERIMENTAL_BANNER.format(reach=_reach(host)) + "\n"
         f"[bold]Listening:[/bold] {escape(base_url)}\n"
         + (
             f"[bold]Also answers:[/bold] {safe(', '.join(allowed_hosts))}\n"
@@ -617,16 +639,56 @@ def serve_cmd(
             access_log=False,
             proxy_headers=bool(trusted_proxies),
             forwarded_allow_ips=trusted_proxies,
+            # The length of a compressed answer can give away a secret in it.
+            ws_per_message_deflate=False,
             ssl_certfile=cert if tls.enabled else None,
             ssl_keyfile=key if tls.enabled else None,
         )
     except KeyboardInterrupt:
         pass
+    except SystemExit:
+        # uvicorn logs the bind error and exits; it does not say what to do about it.
+        if _address_in_use(host, port):
+            console.print(
+                f"\n[red]error:[/red] port {safe(port)} on {safe(host)} is already in use. If that "
+                f"is your dashboard, run `nova serve --new-link{safe(_port_option(port))}` for "
+                "a link to it; otherwise choose another port with --port.",
+                soft_wrap=True,
+            )
+        raise
     finally:
         # Token file intentionally NOT cleared here: generate_token() reuses it on
         # the next start so process restarts (e.g. docker restart) keep the same
         # token. (Cookie sessions opened from a link live in memory and end here.)
         console.print("\n[dim]nova serve stopped.[/dim]")
+
+
+def _port_option(port: int) -> str:
+    """`` --port N`` when the server is not on the port ``--new-link`` looks at."""
+    return "" if port == DEFAULT_PORT else f" --port {port}"
+
+
+def _address_in_use(host: str, port: int) -> bool:
+    """True when another process holds *host*:*port*.
+
+    Any other problem with the address is left for uvicorn to report.
+    """
+    try:
+        infos = socket.getaddrinfo(
+            host, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE
+        )
+    except OSError:
+        return False
+    for family, kind, proto, _name, address in infos:
+        try:
+            with socket.socket(family, kind, proto) as probe:
+                if os.name == "posix":  # as asyncio binds: a port in TIME_WAIT is free
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                probe.bind(address)
+        except OSError as exc:
+            if exc.errno == errno.EADDRINUSE:
+                return True
+    return False
 
 
 def _used_link_dir() -> Path:

@@ -33,11 +33,10 @@ auth dependency and classified ``read`` in :data:`novafabric.serve.authz.ROUTE_S
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -51,11 +50,12 @@ from novafabric.query import (
     parse_filter_bar,
     select_run_ids,
 )
-from novafabric.query.cache import scan_capsule_dir_cached
+from novafabric.query.cache import CapsuleScan, ScanLimits
 from novafabric.query.executor import resolve_time_window
 from novafabric.query.indexer import CallRow, ScoreRow, unusable_field
 from novafabric.query.model import DIMENSIONS, Predicate, Scope
 from novafabric.serve.capsule_loader import run_summaries_for
+from novafabric.serve.query_reads import QueryReads
 from novafabric.serve.safe_errors import client_error_text
 from novafabric.serve.seal_listing import SealListing
 from novafabric.serve.shown_paths import full_paths, shown_fields
@@ -83,6 +83,8 @@ class FilterSuggestResponse(BaseModel):
     truncated: bool
     since: str
     until: str
+    #: Why whole runs were left out. Sent only then.
+    incomplete_reasons: list[str] | None = None
 
 
 class FilterRunsResponse(BaseModel):
@@ -155,6 +157,7 @@ def build_filter_bar_router(
     *,
     capsule_dir: Path,
     seal_listing: SealListing,
+    reads: QueryReads,
 ) -> APIRouter:
     """Build the filter-bar router; ``capsule_dir`` is the store every read uses."""
     router = APIRouter(dependencies=[Depends(verify_token)], tags=["filter"])
@@ -183,6 +186,7 @@ def build_filter_bar_router(
         response_model=None,
     )
     async def suggest_values(
+        request: Request,
         dimension: str = Query(description="One of the DSL's filterable dimensions"),
         since: str = Query(default=DEFAULT_SUGGEST_WINDOW),
         until: str | None = Query(default=None),
@@ -200,22 +204,32 @@ def build_filter_bar_router(
         except QueryParseError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-        def _scan() -> dict[str, Any]:
+        def _scan(limits: ScanLimits | None) -> dict[str, Any]:
             if not capsule_dir.is_dir():
                 return {"dimension": dimension, "values": [], "truncated": False}
-            rows = scan_capsule_dir_cached(capsule_dir)
-            every: list[CallRow | ScoreRow] = [*rows.calls, *rows.scores]
+            scan = CapsuleScan(
+                capsule_dir, limits=limits, since_epoch=since_epoch, newest_first=True
+            )
+            capsules = iter(scan)
             in_window = (
                 r
-                for r in every
+                for calls, scores in capsules
+                for r in cast(tuple[CallRow | ScoreRow, ...], (*calls, *scores))
                 if (since_epoch is None or r.created_at >= since_epoch)
                 and r.created_at <= until_epoch
             )
             found = observed_values(dimension, in_window, limit=limit).as_dict()
-            return {**found, **unusable_field([u.capsule_id for u in rows.unusable])}
+            for _ in capsules:  # to the end, for the unusable ones after the last value
+                pass
+            return {
+                **found,
+                "truncated": found["truncated"] or bool(scan.left_out),
+                **({"incomplete_reasons": scan.left_out} if scan.left_out else {}),
+                **unusable_field([u.capsule_id for u in scan.unusable]),
+            }
 
         try:
-            result = await asyncio.to_thread(_scan)
+            result = await reads.run(request, _scan)
         except QueryIndexError as exc:
             # The index error names absolute capsule paths and OSError text:
             # logged under a reference, never returned.
@@ -242,7 +256,7 @@ def build_filter_bar_router(
         predicates = _parse_or_422(f)
         scope_value = _scope_or_422(scope)
 
-        def _select() -> dict[str, Any]:
+        def _select(limits: ScanLimits | None) -> dict[str, Any]:
             base = {
                 "filter": f,
                 "scope": scope_value.value,
@@ -262,7 +276,7 @@ def build_filter_bar_router(
                 }
             selection = select_run_ids(
                 predicates, capsule_dir, scope=scope_value,
-                since=since, until=until, limit=limit,
+                since=since, until=until, limit=limit, limits=limits,
             )
             items = seal_listing.flag(
                 run_summaries_for(capsule_dir, list(selection.run_ids))
@@ -286,7 +300,7 @@ def build_filter_bar_router(
             }
 
         try:
-            found = await asyncio.to_thread(_select)
+            found = await reads.run(request, _select)
         except (QueryParseError, QueryExecutionError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except QueryIndexError as exc:

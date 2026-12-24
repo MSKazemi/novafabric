@@ -11,6 +11,7 @@ from rich.console import Console
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric._oneline import printable
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 from novafabric.eval.regression_diff import (
     DEFAULT_ALPHA,
@@ -143,8 +144,8 @@ def _variant_group(capsule: Path) -> str:
 
 
 def _capsule_diff(
-    capsule_a: Path,
-    capsule_b: Path,
+    ref_a: str,
+    ref_b: str,
     output_format: DiffOutputFormat,
     assert_no_regressions: bool,
     group_by: str | None = None,
@@ -162,9 +163,9 @@ def _capsule_diff(
     )
 
     resolved: list[Path] = []
-    for p in (capsule_a, capsule_b):
+    for ref in (ref_a, ref_b):
         try:
-            resolved.append(resolve_capsule_ref(p))
+            resolved.append(resolve_capsule_ref(ref))
         except CapsuleRefError as exc:
             # markup=False: the message quotes the user's ref, which may contain "[".
             console.print(str(exc), style="red", markup=False)
@@ -492,7 +493,9 @@ def diff_cmd(
     ] = False,
     hamming_threshold: Annotated[
         int,
-        typer.Option("--hamming", help="Near-duplicate distance for --perceptual."),
+        typer.Option(
+            "--hamming", min=0, max=64, help="Near-duplicate distance for --perceptual."
+        ),
     ] = 10,
     graph_shape: Annotated[
         bool,
@@ -632,7 +635,7 @@ def diff_cmd(
     # Route to capsule diff if neither arg looks like an asset ref (name@version)
     if "@" not in ref_a or "@" not in ref_b:
         _capsule_diff(
-            Path(ref_a), Path(ref_b), output_format, assert_no_regressions,
+            ref_a, ref_b, output_format, assert_no_regressions,
             group_by=group_by,
             graph_shape=graph_shape,
             assert_same_shape=assert_same_shape,
@@ -720,6 +723,11 @@ def _why_incomplete(report: DiffReport) -> str:
         return (
             f"{len(report.assets_not_comparable)} recorded asset(s) have an unresolved "
             "version, so the runs cannot be shown to agree (exit 2)."
+        )
+    if report.withheld_not_compared:
+        return (
+            f"content was withheld ({', '.join(report.withheld_not_compared)}), so the runs "
+            "cannot be shown to agree (exit 2)."
         )
     return (
         f"the content of {report.content_not_comparable_count} call(s) is held as keyed "
@@ -824,7 +832,7 @@ def _run_media_diff(
             pillow_decoder(b"")
         except MediaDiffError as exc:
             if "not installed" in str(exc):
-                console.print(f"[red]--perceptual unavailable:[/red] {exc}")
+                console.print(f"[red]--perceptual unavailable:[/red] {safe(exc)}")
                 raise typer.Exit(2) from exc
             decoder = pillow_decoder  # a decode failure here just means the probe bytes were bad
         else:  # pragma: no cover - the empty probe never decodes successfully
@@ -835,7 +843,7 @@ def _run_media_diff(
             ref_a, ref_b, perceptual=perceptual, decoder=decoder, threshold=threshold
         )
     except MediaDiffError as exc:
-        console.print(f"[red]Could not diff media:[/red] {exc}")
+        console.print(f"[red]Could not diff media:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
     if json_out:

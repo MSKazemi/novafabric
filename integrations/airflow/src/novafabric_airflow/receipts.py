@@ -34,13 +34,15 @@ from novafabric_airflow.evidence import Attempt
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = "0.1.0"
+SCHEMA_VERSION = "0.2.0"
+#: Before ``deployment`` existed.
+_FIRST_VERSION = "0.1.0"
 SELF_REPORTED = "self-reported"
 VERIFIED = "verified"
 MISMATCH = "mismatch"
 UNAVAILABLE = "unavailable"
 
-_MAX_ID_CHARS = 250  # the width of Airflow's identifier columns
+MAX_ID_CHARS = 250  # the width of Airflow's identifier columns
 _MAX_RECEIPT_BYTES = 64 * 1024
 _CHUNK = 1 << 20
 #: Appended to a capsule after sealing; they must not change its digest.
@@ -67,11 +69,14 @@ class Receipt:
     identity_trust: str
     digest_trust: str
     recorded_at: str
+    deployment: str | None = None
+    """None means unknown: it is not equal to any name."""
 
     @property
     def attempt(self) -> Attempt:
         return Attempt(
-            self.dag_id, self.dag_run_id, self.task_id, self.map_index, self.try_number
+            self.dag_id, self.dag_run_id, self.task_id, self.map_index, self.try_number,
+            self.deployment,
         )
 
 
@@ -87,6 +92,9 @@ class Loaded:
     """Tries with more than one capsule. None of them is preferred."""
     shared_capsules: tuple[str, ...] = ()
     """Capsule run ids that a receipt of another task instance also claims."""
+    unknown_deployment: tuple[Receipt, ...] = ()
+    """Receipts with the same ids that may or may not be of this deployment, because
+    only one of the receipt and the caller names one. Not in ``receipts``."""
 
 
 def capsule_digest(capsule_dir: str | Path) -> str:
@@ -138,14 +146,16 @@ def _tree(leaves: list[bytes]) -> bytes:
 
 
 def _receipt_id(attempt: Attempt, run_id: str, digest: str) -> str:
-    encoded = json.dumps([asdict(attempt), run_id, digest], sort_keys=True)
+    encoded = json.dumps([attempt.identity(), run_id, digest], sort_keys=True)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def _valid_attempt(attempt: Attempt) -> bool:
-    ids = (attempt.dag_id, attempt.dag_run_id, attempt.task_id)
+    ids = [attempt.dag_id, attempt.dag_run_id, attempt.task_id]
+    if attempt.deployment is not None:
+        ids.append(attempt.deployment)
     return (
-        all(isinstance(v, str) and 0 < len(v) <= _MAX_ID_CHARS for v in ids)
+        all(isinstance(v, str) and 0 < len(v) <= MAX_ID_CHARS for v in ids)
         and type(attempt.map_index) is int
         and attempt.map_index >= -1
         and type(attempt.try_number) is int
@@ -201,7 +211,7 @@ def _record(
     final = directory / f"{receipt.receipt_id}.json"
     partial = directory / f".{uuid.uuid4().hex}.tmp"
     try:
-        partial.write_text(json.dumps(asdict(receipt), sort_keys=True), encoding="utf-8")
+        partial.write_text(json.dumps(_fields(receipt), sort_keys=True), encoding="utf-8")
         try:
             # Appears complete or not at all, and never replaces an earlier one.
             os.link(partial, final)
@@ -215,6 +225,11 @@ def _record(
     return receipt
 
 
+def _fields(receipt: Receipt) -> dict[str, object]:
+    """What is stored: an unknown deployment is left out."""
+    return {k: v for k, v in asdict(receipt).items() if k != "deployment" or v is not None}
+
+
 def _read(path: Path) -> Receipt | None:
     """The receipt at *path*, or None unless it is exactly what :func:`record` writes."""
     try:
@@ -223,13 +238,17 @@ def _read(path: Path) -> Receipt | None:
             raw = handle.read(_MAX_RECEIPT_BYTES + 1)
         if len(raw) > _MAX_RECEIPT_BYTES:
             return None
-        receipt = Receipt(**json.loads(raw))
+        fields = json.loads(raw)
+        receipt = Receipt(**fields)
         well_formed = (
             all(
                 isinstance(value, int if key in ("map_index", "try_number") else str)
-                for key, value in asdict(receipt).items()
+                for key, value in fields.items()
             )
-            and receipt.schema_version == SCHEMA_VERSION
+            and (
+                receipt.schema_version == SCHEMA_VERSION
+                or (receipt.schema_version == _FIRST_VERSION and "deployment" not in fields)
+            )
             and receipt.identity_trust == receipt.digest_trust == SELF_REPORTED
             and _valid_attempt(receipt.attempt)
             and _RUN_ID_RE.fullmatch(receipt.capsule_run_id)
@@ -259,59 +278,105 @@ def _receipt_files(receipt_root: str) -> Iterator[Path]:
         yield from (path for path in entries if path.suffix == ".json")
 
 
+def _same_deployment(receipt: Receipt, deployment: str | None) -> bool | None:
+    """None if only one side names a deployment. Without any name nothing was asked."""
+    if receipt.deployment == deployment:
+        return True
+    return None if receipt.deployment is None or deployment is None else False
+
+
+def _check_name(deployment: str | None) -> None:
+    if deployment == "":
+        raise ValueError("deployment is empty; pass None if it is not known")
+
+
 def load(
-    receipt_root: str, *, dag_id: str, dag_run_id: str, task_id: str, map_index: int
+    receipt_root: str,
+    *,
+    dag_id: str,
+    dag_run_id: str,
+    task_id: str,
+    map_index: int,
+    deployment: str | None = None,
 ) -> Loaded:
     """Every receipt of one task instance, over all its tries.
 
     The caller supplies the identity it expects, so a receipt of another run,
-    task or map index is never returned.
+    task or map index is never returned. With *deployment*, only receipts that name
+    it are in ``receipts``; without, only those that name none. The ones in between
+    are in ``unknown_deployment``.
 
     Raises:
+        ValueError: *deployment* is empty.
         OSError: *receipt_root*, or a directory in it, cannot be listed, which is
             not "no receipts".
     """
+    _check_name(deployment)
     wanted = (dag_id, dag_run_id, task_id, map_index)
     found: list[Receipt] = []
+    unknown: list[Receipt] = []
     rejected = 0
     claimed_elsewhere: set[str] = set()
     for path in _receipt_files(receipt_root):
         receipt = _read(path)
         if receipt is None:
             rejected += 1
-        elif (
-            receipt.dag_id, receipt.dag_run_id, receipt.task_id, receipt.map_index
-        ) == wanted:
+            continue
+        same = _same_deployment(receipt, deployment)
+        ids = (receipt.dag_id, receipt.dag_run_id, receipt.task_id, receipt.map_index)
+        if ids == wanted and same:
             found.append(receipt)
-        else:
-            claimed_elsewhere.add(receipt.capsule_run_id)
-    found.sort(key=lambda r: (r.try_number, r.receipt_id))
+            continue
+        claimed_elsewhere.add(receipt.capsule_run_id)
+        if ids == wanted and same is None:
+            unknown.append(receipt)
+    for group in (found, unknown):
+        group.sort(key=lambda r: (r.try_number, r.receipt_id))
     per_try = Counter(r.try_number for r in found)
     return Loaded(
         tuple(found),
         rejected,
         tuple(sorted(t for t, n in per_try.items() if n > 1)),
         tuple(sorted(claimed_elsewhere & {r.capsule_run_id for r in found})),
+        tuple(unknown),
     )
 
 
 def load_run(
-    receipt_root: str, *, dag_id: str, dag_run_id: str
+    receipt_root: str, *, dag_id: str, dag_run_id: str, deployment: str | None = None
 ) -> tuple[tuple[Receipt, ...], int]:
     """Every receipt of one DAG run, and the number of rejected files in the store.
 
+    *deployment* works as in :func:`load`, but receipts of an unknown one are only
+    left out here, not reported.
+
     Raises:
+        ValueError: *deployment* is empty.
         OSError: the store, or a directory in it, cannot be listed.
     """
+    found, _, rejected = scan_run(
+        receipt_root, dag_id=dag_id, dag_run_id=dag_run_id, deployment=deployment
+    )
+    return found, rejected
+
+
+def scan_run(
+    receipt_root: str, *, dag_id: str, dag_run_id: str, deployment: str | None
+) -> tuple[tuple[Receipt, ...], tuple[Receipt, ...], int]:
+    """As :func:`load_run`, with the receipts of an unknown deployment in the middle."""
+    _check_name(deployment)
     found: list[Receipt] = []
+    unknown: list[Receipt] = []
     rejected = 0
     for path in _receipt_files(receipt_root):
         receipt = _read(path)
         if receipt is None:
             rejected += 1
         elif (receipt.dag_id, receipt.dag_run_id) == (dag_id, dag_run_id):
-            found.append(receipt)
-    return tuple(found), rejected
+            same = _same_deployment(receipt, deployment)
+            if same is not False:
+                (found if same else unknown).append(receipt)
+    return tuple(found), tuple(unknown), rejected
 
 
 def check_receipt(receipt: Receipt, capsule_root: str) -> str:

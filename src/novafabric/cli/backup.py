@@ -190,7 +190,7 @@ def create(
             wal_db_path=wal_db,
         )
     except BackupCreateError as exc:
-        err_console.print(f"[red]✗[/red] {exc}")
+        err_console.print(f"[red]✗[/red] {escape(exc)}")
         # ADR-0192 wired source: a backup you cannot take is a recoverability
         # guarantee already gone — `critical`.
         from novafabric.events.sources import emit_backup_failed_alert  # noqa: PLC0415
@@ -254,7 +254,7 @@ def _resolve_signer_key_or_exit(value: Optional[str]) -> Optional[str]:
     try:
         return resolve_signer_key(value)
     except SignerKeyError as exc:
-        err_console.print(f"[red]✗[/red] --signer-key: {exc}")
+        err_console.print(f"[red]✗[/red] --signer-key: {escape(exc)}")
         raise typer.Exit(code=2) from exc
 
 
@@ -431,6 +431,7 @@ def restore_cmd(
         int,
         typer.Option(
             "--sample",
+            min=0,
             help="Manifest-only sets: spot-check this many capsule payload "
             "hashes against the live bucket (0 = off).",
         ),

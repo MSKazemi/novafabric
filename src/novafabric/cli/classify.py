@@ -33,6 +33,7 @@ from rich.table import Table
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import read_required_capsule_member
+from novafabric._safe_path import is_safe_path_segment
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
 from novafabric.governance import AISystemRecord, ClassificationResult, RiskTierClassifier
@@ -312,6 +313,8 @@ def _resolve_capsule(capsule_id: str, data_dir: Optional[Path]) -> Path:  # noqa
     as_path = Path(capsule_id).expanduser()
     if data_dir is None and (as_path / "capsule.yaml").is_file():
         return as_path
+    if not is_safe_path_segment(capsule_id):
+        return as_path  # never joined to the store: "./<id>" would be the store's copy
     root = data_dir / "capsules" if data_dir is not None else _nf_paths.default_capsule_dir()
     return root / capsule_id
 

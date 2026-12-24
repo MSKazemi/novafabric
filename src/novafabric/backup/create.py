@@ -290,6 +290,7 @@ def create_backup(
         pg_schema_revision: Optional[str] = None
         pg_table_counts: Optional[dict[str, int]] = None
         pg_client_version: Optional[str] = None
+        resolved_dsn: Optional[str] = None
         if manifest_profile == PROFILE_PG_DUMP:
             resolved_dsn = dsn or _dsn_from_env()
             if resolved_dsn is None:
@@ -309,6 +310,10 @@ def create_backup(
             db_dump_ref = PG_DUMP_MEMBER
             members.append(_member(dump_path, PG_DUMP_MEMBER, kind="db_dump"))
             pg_client_version = _pg_client_version()
+
+        metadata_row = _postgres_metadata_row(resolved_dsn)
+        if metadata_row is not None:
+            coverage.append(metadata_row)
 
         # --- registry.db via the SQLite online-backup API (live-writer safe) ---
         # Required for the local profile; included in the pg profile when present.
@@ -566,6 +571,29 @@ def create_backup(
 # ---------------------------------------------------------------------------
 # Internals
 # ---------------------------------------------------------------------------
+
+def _postgres_metadata_row(dumped_dsn: Optional[str]) -> Optional[CoverageEntry]:
+    """Name the metadata store's Postgres database unless this set is a dump of it.
+
+    The dump takes ``--dsn``, ``NOVA_DSN`` or ``NOVAFABRIC_POSTGRES_DSN``; the server keeps
+    its runs index where ``NOVAFABRIC_METADATA_DSN`` says. Two different spellings may
+    still be one database, so the row says when it is in the set rather than guess.
+    """
+    dsn = os.environ.get("NOVAFABRIC_METADATA_DSN", "")
+    if os.environ.get("NOVAFABRIC_METADATA_BACKEND", "").lower() != "postgres" or not dsn:
+        return None
+    if dsn == dumped_dsn:
+        return None
+    where = f"the metadata store is in Postgres ({_redact_dsn(dsn)})"
+    if dumped_dsn is None:
+        detail = f"{where}: NOT in this set, so back that database up yourself"
+    else:
+        detail = (
+            f"{where} and this set dumps {_redact_dsn(dumped_dsn)}: unless they are the "
+            "same database, the metadata store is NOT in this set, so back it up yourself"
+        )
+    return CoverageEntry(component="metadata-postgres", status="skipped", detail=detail)
+
 
 def _only_copies_left_out(stores: list[Path]) -> Optional[CoverageEntry]:
     """A coverage row naming the failed deletes whose capsule this set does not carry.

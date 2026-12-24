@@ -40,5 +40,9 @@
     "artifact_schemas": {
       "run_capsule": "0.1.0"
     }
+  },
+  "access": {
+    "held_scope": "admin",
+    "refused": {}
   }
 }

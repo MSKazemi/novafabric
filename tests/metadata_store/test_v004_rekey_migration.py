@@ -1,9 +1,9 @@
 """Migration `v004` — widening the `runs` key, and the downgrade back (RFC-0001).
 
 `v004` rebuilds a partitioned table and copies every row. That is the riskiest
-kind of migration to get wrong, and its `downgrade()` is *lossy by construction*:
-the narrower `(run_id, started_at)` key cannot hold two tenants that share a
-`run_id` at the same timestamp. Both directions are exercised here against a real
+kind of migration to get wrong. The narrower `(run_id, started_at)` key cannot hold
+two tenants that share a `run_id` at the same timestamp, so its `downgrade()` then
+refuses and changes nothing. Both directions are exercised here against a real
 Postgres, because a migration verified only by reading it is not verified.
 
 Follows `test_partition_ddl.py`: a **function-scoped** container per test, so DDL
@@ -13,6 +13,8 @@ use.
 
 from __future__ import annotations
 
+import sys
+import types
 import uuid
 from typing import Any
 
@@ -43,8 +45,8 @@ def postgres_url():
 class _Op:
     """Minimal stand-in for Alembic's `op`, so the migration runs unmodified.
 
-    The revision only ever calls `op.execute`, so binding that to psycopg lets
-    the real migration code be tested rather than a paraphrase of it.
+    The revision calls `op.execute`, and reads through `op.get_bind()`. Binding both to
+    psycopg lets the real migration code be tested rather than a paraphrase of it.
     """
 
     def __init__(self, conn: Any) -> None:
@@ -52,6 +54,9 @@ class _Op:
 
     def execute(self, sql: str) -> None:
         self._conn.execute(sql)
+
+    def get_bind(self) -> Any:
+        return types.SimpleNamespace(exec_driver_sql=self._conn.execute)
 
 
 def _load_v004():
@@ -74,6 +79,13 @@ def _swap(v004: Any, conn: Any, **keys: str) -> None:
     """Run the rebuild in one transaction, as Alembic does: it locks the table."""
     with conn.transaction():
         v004._swap(_Op(conn), **keys)
+
+
+def _downgrade(v004: Any, conn: Any) -> None:
+    """The revision's own ``downgrade()``, in one transaction as Alembic runs it."""
+    with pytest.MonkeyPatch.context() as patch, conn.transaction():
+        patch.setitem(sys.modules, "alembic", types.SimpleNamespace(op=_Op(conn)))
+        v004.downgrade()
 
 
 def _seed_v002_shape(conn: Any) -> None:
@@ -137,6 +149,34 @@ def test_v004_upgrade_widens_the_key_and_preserves_rows(postgres_url: str) -> No
         assert kept[0] == 2, "both tenants' rows must survive the rebuild"
 
 
+@pytest.mark.parametrize("twice", [0, 1, 25])
+def test_v004_logs_how_many_rows_it_drops_and_names_the_runs(
+    postgres_url: str, caplog: pytest.LogCaptureFixture, twice: int
+) -> None:
+    v004 = _load_v004()
+    tenant, once = uuid.uuid4(), uuid.uuid4()
+    runs = sorted((uuid.uuid4() for _ in range(twice)), key=str)
+    with psycopg.connect(postgres_url, autocommit=True) as conn:
+        _seed_v002_shape(conn)
+        rows = [(once, "2026-02-01")]
+        rows += [(run, f"2026-02-0{day}") for run in runs for day in (1, 2, 3)]
+        for run, when in rows:
+            conn.execute(
+                "INSERT INTO runs (run_id, tenant_id, started_at) VALUES (%s, %s, %s)",
+                (run, tenant, when),
+            )
+
+        _swap(v004, conn, pkey_columns="run_id, tenant_id, started_at", dedupe_on="run_id, tenant_id")
+
+        assert conn.execute("SELECT count(*) FROM runs").fetchone()[0] == twice + 1
+    if not twice:
+        assert "v004 drops" not in caplog.text
+        return
+    assert f"v004 drops {2 * twice} row(s) from runs" in caplog.text
+    assert [run for run in runs if str(run) in caplog.text] == runs[:20]
+    assert str(once) not in caplog.text
+
+
 def test_v004_adds_a_default_partition(postgres_url: str) -> None:
     """Without it, a timestamp outside the declared quarters is rejected."""
     v004 = _load_v004()
@@ -154,33 +194,40 @@ def test_v004_adds_a_default_partition(postgres_url: str) -> None:
 
 
 def test_v004_downgrade_returns_to_the_narrow_key(postgres_url: str) -> None:
-    """The reverse direction, including its documented lossiness.
+    v004 = _load_v004()
+    with psycopg.connect(postgres_url, autocommit=True) as conn:
+        _seed_v002_shape(conn)
+        _swap(v004, conn, pkey_columns="run_id, tenant_id, started_at", dedupe_on="run_id, tenant_id")
+        for _ in range(2):
+            conn.execute(
+                "INSERT INTO runs (run_id, tenant_id, started_at) VALUES (%s, %s, %s)",
+                (str(uuid.uuid4()), str(uuid.uuid4()), "2026-02-01"),
+            )
 
-    Two tenants sharing a `run_id` *and* a `started_at` cannot both fit the
-    narrower key; `DISTINCT ON` keeps one rather than aborting. Asserting that
-    explicitly is the point — a downgrade whose data loss is a surprise is worse
-    than one that is documented.
-    """
+        _downgrade(v004, conn)
+
+        assert _pkey_columns(conn) == ["run_id", "started_at"]
+        assert conn.execute("SELECT count(*) FROM runs").fetchone()[0] == 2
+
+
+def test_v004_downgrade_names_the_run_that_does_not_fit_and_changes_nothing(
+    postgres_url: str,
+) -> None:
+    """Two tenants sharing a run and a start time: neither row may be dropped."""
     v004 = _load_v004()
     run_id = uuid.uuid4()
 
     with psycopg.connect(postgres_url, autocommit=True) as conn:
         _seed_v002_shape(conn)
         _swap(v004, conn, pkey_columns="run_id, tenant_id, started_at", dedupe_on="run_id, tenant_id")
-
         for tenant in (uuid.uuid4(), uuid.uuid4()):
             conn.execute(
                 "INSERT INTO runs (run_id, tenant_id, started_at) VALUES (%s, %s, %s)",
                 (str(run_id), str(tenant), "2026-02-01"),
             )
-        assert conn.execute(
-            "SELECT count(*) FROM runs WHERE run_id = %s", (str(run_id),)
-        ).fetchone()[0] == 2
 
-        _swap(v004, conn, pkey_columns="run_id, started_at", dedupe_on="run_id, started_at")
+        with pytest.raises(psycopg.errors.UniqueViolation, match=str(run_id)):
+            _downgrade(v004, conn)
 
-        assert _pkey_columns(conn) == ["run_id", "started_at"]
-        survivors = conn.execute(
-            "SELECT count(*) FROM runs WHERE run_id = %s", (str(run_id),)
-        ).fetchone()[0]
-        assert survivors == 1, "the narrower key can only hold one of the two tenants"
+        assert _pkey_columns(conn) == ["run_id", "tenant_id", "started_at"]
+        assert conn.execute("SELECT count(*) FROM runs").fetchone()[0] == 2

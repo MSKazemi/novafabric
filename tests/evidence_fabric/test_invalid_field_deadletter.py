@@ -87,8 +87,8 @@ def test_nats_dead_letters_only_the_invalid_event() -> None:
     raws = [json.dumps(m).encode() for m in (_EVENT, bad, _EDGE)]
 
     assert asyncio.run(consumer._process_raw(raws)) == [True, True, True]
-    acc.ingest_capsule_events.assert_called_once_with([_EVENT])
-    acc.ingest_edges.assert_called_once_with([_EDGE])
+    acc.ingest_capsule_events.assert_called_once_with([{**_EVENT, "tenant": "default"}])
+    acc.ingest_edges.assert_called_once_with([{**_EDGE, "tenant": "default"}])
     assert consumer.stats["processed"] == 2
     assert [d["_error"] for d in consumer._dead_letter] == ["invalid_field:tokens_in"]
     assert json.loads(consumer._dead_letter[0]["_raw"]) == bad
@@ -105,5 +105,5 @@ def test_queue_dead_letters_only_the_invalid_event() -> None:
         return await consumer._process_batch()
 
     assert asyncio.run(scenario()) == 2
-    acc.ingest_capsule_events.assert_called_once_with([_EVENT])
+    acc.ingest_capsule_events.assert_called_once_with([{**_EVENT, "tenant": "default"}])
     assert consumer.dead_letter == [bad]

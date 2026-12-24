@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -89,6 +90,7 @@ class CapsuleWriter:
         # Set as an in-process capsule is finalised; a late callback writes nothing.
         self._appends_sealed = False
         self._sealed = False
+        self._late_streams: set[str] = set()  # those a late record was reported for
         # Internal and experimental (capture/_content_policy.py): fixed for the life
         # of this writer. ``None`` is the legacy policy: records are written as the
         # hooks built them, and nothing below is imported or run.
@@ -110,7 +112,7 @@ class CapsuleWriter:
         return LEGACY_CONTENT_POLICY
 
     def content_omission_counts(self) -> dict[str, int]:
-        """Model-call and tool-call records whose content was omitted, by fixed reason (a copy).
+        """Records whose content was omitted, by fixed reason (a copy).
 
         Internal accounting, logged at DEBUG; not part of ``capture-health.json``.
         """
@@ -169,6 +171,22 @@ class CapsuleWriter:
         """Take no more records; finalisation may still rewrite whole files."""
         with self._lock:
             self._appends_sealed = True
+
+    def _note_late(self, stream: str) -> None:
+        """Say, once per stream, that a record came too late for the finished capsule.
+
+        The capsule cannot say it: its digests, and its seal if it has one, are made.
+        """
+        if stream in self._late_streams:
+            return
+        self._late_streams.add(stream)
+        _log.warning(
+            "capture: a record for %s arrived after run %s was finished; it is not in the "
+            "capsule, and further ones are dropped without a message",
+            stream,
+            self._run_id,
+            extra={"nova_event": "capture.record_dropped", "stream": stream, "reason": "late"},
+        )
 
     def _seal_writes(self) -> None:
         """The capsule is finished: write nothing more through this writer."""
@@ -300,18 +318,25 @@ class CapsuleWriter:
         with self._lock as held:
             if not held:
                 raise CaptureBusy("the capsule was busy; the record was not written")
-            if self._appends_sealed:
-                return
-            with open_capsule_file_for_write(
-                self.capsule_dir, filename, mode="a", operation="the capsule writer"
-            ) as f:
-                # A failed write leaves no partial line (capture/_line_append.py).
-                append_line(f, (line + "\n").encode("utf-8"))
+            late = self._appends_sealed
+            if not late:
+                self._write_line(filename, line)
+        if late:
+            self._note_late(filename)
+
+    def _write_line(self, filename: str, line: str) -> None:
+        """Append *line*; the caller holds the lock."""
+        with open_capsule_file_for_write(
+            self.capsule_dir, filename, mode="a", operation="the capsule writer"
+        ) as f:
+            # A failed write leaves no partial line (capture/_line_append.py).
+            append_line(f, (line + "\n").encode("utf-8"))
 
     def append_model_call(self, record: dict) -> None:  # type: ignore[type-arg]
         # ADR-0127: reject an out-of-domain severity at write; absent fields
         # pass through untouched (absence is preserved, never back-filled).
         if self._appends_sealed:
+            self._note_late("model-calls.jsonl")
             return  # before the media pass below, which writes files of its own
         validate_severity_fields(record)
         if self._content_policy is not None:
@@ -333,6 +358,7 @@ class CapsuleWriter:
 
     def append_tool_call(self, record: dict) -> None:  # type: ignore[type-arg]
         if self._content_policy is not None and self._appends_sealed:
+            self._note_late("tool-calls.jsonl")
             return  # as for a model call: a finished capsule projects nothing
         validate_severity_fields(record)  # ADR-0127 write-time gate
         if self._content_policy is not None:
@@ -349,13 +375,26 @@ class CapsuleWriter:
             pass
         self._append("tool-calls.jsonl", record)
 
-    def append_jsonl(self, filename: str, record: dict) -> None:  # type: ignore[type-arg]
+    def append_jsonl(
+        self, filename: str, record: dict, *, content: Collection[str] = ()  # type: ignore[type-arg]
+    ) -> None:
         """Append *record* to a capsule-root JSONL stream of the caller's own.
 
         For a vendor stream an adapter points at from manifest ``extensions``
         (e.g. ``bedrock-traces.jsonl``); the standard streams have their own
         methods. Opened like every capsule write: no link, no special file.
+
+        *content* names the fields that hold content: a run with a content policy
+        stores them only as that policy allows.
         """
+        if content and not self.content_policy.is_legacy:
+            if self._appends_sealed:
+                self._note_late(filename)
+                return  # as for a model call: a finished capsule projects nothing
+            from novafabric.capture._content_projection import apply_stream_content_policy
+
+            record, omitted = apply_stream_content_policy(record, content, self.content_policy)
+            self._count_omission(omitted, "adapter-stream")
         self._append(filename, record)
 
     def append_trace_span(self, record: dict) -> None:  # type: ignore[type-arg]

@@ -132,3 +132,109 @@ def test_rejected_receipt_files_are_counted(tmp_path: Path) -> None:
     (path,) = (tmp_path / "receipts").rglob("*.json")
     (path.parent / "junk.json").write_text("{", encoding="utf-8")
     assert _correlate(tmp_path, dag_id="other").rejected == 1
+
+
+def test_mapped_tasks_and_retries_keep_their_own_capsule(tmp_path: Path) -> None:
+    nova = _nova()
+    runs = {
+        (0, 1): "01MAHV03GR9WB4G9YZR1YXFR00", (0, 2): "01MAHV03GR9WB4G9YZR1YXFR02",
+        (1, 1): "01MAHV03GR9WB4G9YZR1YXFR10",
+    }
+    for (index, number), run_id in runs.items():
+        _record(tmp_path, _capsule(tmp_path, run_id),
+                evidence.Attempt("d", "r", "run", index, number))
+    for index, tries in ((0, [1, 2]), (1, [1])):
+        rows = _correlate(tmp_path, map_index=index, nova=nova).rows
+        assert [(r.try_number, r.state, r.capsule_run_id) for r in rows] == [
+            (n, lineage.MATCHED, runs[index, n]) for n in tries]
+        for row in rows:
+            facet = row.events[0]["run"]["facets"][lineage.FACET_KEY]
+            assert (facet["mapIndex"], facet["tryNumber"]) == (index, row.try_number)
+
+
+# In two pieces, so that no secret scanner reads this file as a leak.
+_FAKE = "ghp" + "_" + "a1B2" * 9
+
+
+@pytest.mark.parametrize("run_id", [
+    f"rerun {_FAKE}", "sk" + "-" + "a1B2" * 8, "AKIA" + "Z7" * 8,
+    "token=abc", "api_key: abc", "postgres://u:" + "pw@db/x", "Bearer " + "abc",
+])
+def test_a_secret_like_run_id_never_reaches_an_event(tmp_path: Path, run_id: str) -> None:
+    attempt = evidence.Attempt("d", run_id, "run", -1, 1)
+    _record(tmp_path, _capsule(tmp_path), attempt)
+    (row,) = _correlate(tmp_path, dag_run_id=run_id, nova=_nova()).rows
+    assert row.state == lineage.MATCHED and len(row.events) == 2
+    assert run_id not in json.dumps(row.events)
+    for event in row.events:
+        facet = event["run"]["facets"][lineage.FACET_KEY]
+        assert facet["dagRunId"] == "[REDACTED]" and facet["taskId"] == "run"
+
+
+@pytest.mark.parametrize("name", [
+    "manual__2026-12-24T10:00:00+00:00", "scheduled__2026-12-24T00:00:00.123456+00:00_aB3xYz9Q",
+    "refresh_token", "hf_download_model_weights_daily", "task-2026-12-24-nightly-rerun",
+    "sk-learn-training-pipeline",
+])
+def test_ordinary_identifiers_are_kept(name: str) -> None:
+    assert lineage._public(name) == name
+
+
+def test_deployments_do_not_mix_and_an_unknown_one_is_not_joined(tmp_path: Path) -> None:
+    nova = _nova()
+    for name, run_id in (("a", RUN_A), ("b", RUN_B)):
+        _record(tmp_path, _capsule(tmp_path, run_id), replace(ATTEMPT, deployment=name))
+    for name, run_id in (("a", RUN_A), ("b", RUN_B)):
+        (row,) = _correlate(tmp_path, deployment=name, nova=nova).rows
+        assert (row.state, row.capsule_run_id) == (lineage.MATCHED, run_id)
+        assert {e["run"]["facets"][lineage.FACET_KEY]["deployment"] for e in row.events} == {name}
+    (row,) = _correlate(tmp_path, nova=nova).rows
+    assert (row.state, row.events) == (lineage.UNKNOWN, ())
+    assert _correlate(tmp_path, deployment="c", nova=nova).rows == ()
+
+
+PARENT = lineage.ParentRun("0190a5f2-7c1e-7000-8000-000000000001", "airflow-prod", "d")
+
+
+def test_the_events_name_the_parent_run_that_was_passed(tmp_path: Path) -> None:
+    nova = _nova()
+    _record(tmp_path, _capsule(tmp_path))
+    (plain,) = _correlate(tmp_path, nova=nova).rows
+    (row,) = _correlate(tmp_path, parent=PARENT, nova=nova).rows
+    assert (plain.parent_linked, row.parent_linked) == (False, True)
+    for event, before in zip(row.events, plain.events, strict=True):
+        assert "deployment" not in before["run"]["facets"][lineage.FACET_KEY]
+        parent = event["run"]["facets"].pop("parent")
+        assert parent["run"] == {"runId": PARENT.run_id}
+        assert parent["job"] == {"namespace": "airflow-prod", "name": "d"}
+        assert event == before  # nothing else changes, the capsule's run id least of all
+
+
+def test_a_parent_never_replaces_the_capsules_own_or_points_to_itself(tmp_path: Path) -> None:
+    nova = _nova()
+    capsule = _capsule(tmp_path)
+    _record(tmp_path, capsule)
+    (plain,) = _correlate(tmp_path, nova=nova).rows
+    own = replace(PARENT, run_id=str(plain.openlineage_run_id))
+    assert _correlate(tmp_path, parent=own, nova=nova).rows == (plain,)
+
+    replay = _capsule(tmp_path, RUN_B)
+    (replay / "lineage.jsonl").write_text(json.dumps(
+        {"edge_type": "replayed_from", "target": {"run_id": RUN_A}}) + "\n", encoding="utf-8")
+    second = replace(ATTEMPT, try_number=2)
+    _record(tmp_path, replay, second)
+    row = _correlate(tmp_path, parent=PARENT, nova=nova).rows[1]
+    assert (row.state, row.parent_linked) == (lineage.MATCHED, False)
+    # The exporter names a replay's parent on the last event only.
+    parents = [e["run"]["facets"]["parent"]["run"]["runId"]
+               for e in row.events if "parent" in e["run"]["facets"]]
+    assert parents == [plain.openlineage_run_id]
+
+
+@pytest.mark.parametrize("changes", [
+    {"run_id": "manual__2026-12-24T10:00:00+00:00"}, {"run_id": ""}, {"run_id": None},
+    {"run_id": "{0190a5f2-7c1e-7000-8000-000000000001}"}, {"job_namespace": ""}, {"job_name": ""},
+])
+def test_a_parent_that_is_no_openlineage_run_is_refused(changes: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        replace(PARENT, **changes)

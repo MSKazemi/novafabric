@@ -27,7 +27,13 @@ re-apply indexes, RLS and grants — because a rename does not carry policies.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
+
+_log = logging.getLogger(__name__)
+
+#: How many run ids :func:`_log_dropped_runs` names.
+_NAMED_RUNS = 20
 
 revision = "v004"
 down_revision = "v003"
@@ -121,14 +127,39 @@ _COLUMNS = (
 )
 
 
-def _swap(op: Any, *, pkey_columns: str, dedupe_on: str) -> None:
+def _log_dropped_runs(op: Any) -> None:
+    """Say how many rows the dedupe leaves behind, and of which runs.
+
+    Not a refusal: a race in ``register_run`` can store a run twice (ADR-0226), and a
+    normal upgrade would then stop until someone deleted a row by hand. At WARNING it
+    shows without any logging configuration, as ``version_table.log_if_moved`` explains.
+    """
+    rows = (
+        op.get_bind()
+        .exec_driver_sql(
+            "SELECT run_id::text, SUM(COUNT(*) - 1) OVER () FROM runs "
+            "GROUP BY run_id, tenant_id HAVING COUNT(*) > 1 "
+            f"ORDER BY run_id, tenant_id LIMIT {_NAMED_RUNS}"
+        )
+        .fetchall()
+    )
+    if rows:
+        _log.warning(
+            "v004 drops %d row(s) from runs: the same run and tenant is stored under more than "
+            "one start time, and only the earliest is kept. Run ids (at most %d): %s",
+            rows[0][1],
+            _NAMED_RUNS,
+            ", ".join(dict.fromkeys(str(row[0]) for row in rows)),
+        )
+
+
+def _swap(op: Any, *, pkey_columns: str, dedupe_on: str | None = None) -> None:
     """Rebuild ``runs`` with *pkey_columns* as its primary key, preserving rows.
 
-    *dedupe_on* must cover the key being enforced. Getting this wrong is not
-    theoretical: deduping on ``(run_id, tenant_id)`` protects the upgrade but not
-    the downgrade, whose target key is ``(run_id, started_at)`` — two tenants
-    sharing a timestamp then collide and the copy aborts halfway. Caught by
-    ``test_v004_downgrade_returns_to_the_narrow_key``.
+    With *dedupe_on*, only the earliest row per value of those columns is copied, and
+    the others are logged.
+    Without it, a row that does not fit the key fails the copy: Postgres names the
+    key, and the migration rolls back with nothing changed.
     """
     from novafabric.metadata_store.migrations._copy_guard import (  # noqa: PLC0415
         lock_against_writes,
@@ -139,17 +170,21 @@ def _swap(op: Any, *, pkey_columns: str, dedupe_on: str) -> None:
     # tenant's rows with the old table; refuse before changing anything.
     refuse_partial_copy(op, "runs")
     lock_against_writes(op, "runs")
+    if dedupe_on:
+        _log_dropped_runs(op)
     op.execute("DROP TABLE IF EXISTS runs_rekeyed CASCADE")
     _create_runs(op, "runs_rekeyed", pkey_columns=pkey_columns)
 
     # DISTINCT ON collapses any duplicate the looser key allowed to exist,
     # keeping the earliest row rather than aborting the migration.
+    distinct = f"DISTINCT ON ({dedupe_on})" if dedupe_on else ""
+    order = f"ORDER BY {dedupe_on}, started_at" if dedupe_on else ""
     op.execute(
         f"""
         INSERT INTO runs_rekeyed ({_COLUMNS})
-        SELECT DISTINCT ON ({dedupe_on}) {_COLUMNS}
+        SELECT {distinct} {_COLUMNS}
         FROM runs
-        ORDER BY {dedupe_on}, started_at
+        {order}
         """  # noqa: S608
     )
 
@@ -176,14 +211,12 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Return to v002's (run_id, started_at) key.
+    """Return to the (run_id, started_at) key v002 made until 2026-12-24.
 
-    Lossy in principle: two tenants that legitimately share a ``run_id`` at the
-    same ``started_at`` cannot both survive the narrower key. ``DISTINCT ON``
-    keeps one and drops the other rather than aborting, which is the documented
-    behaviour of this downgrade — do not run it on a multi-tenant deployment
-    without checking for that collision first.
+    Two tenants that share a ``run_id`` at the same ``started_at`` do not both fit it.
+    The copy then fails and names the key, and nothing is changed. It used to keep one
+    row and drop the other tenant's.
     """
     from alembic import op  # noqa: PLC0415
 
-    _swap(op, pkey_columns="run_id, started_at", dedupe_on="run_id, started_at")
+    _swap(op, pkey_columns="run_id, started_at")

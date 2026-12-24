@@ -6,6 +6,7 @@ import ActionButton from '../../../ui/ActionButton';
 import { BADGE_COLOR } from './badges';
 import { FEATURE_CAPABILITY, isUnavailable, unavailableProps, useCapabilityState } from '../../../../lib/featureGate';
 import FeatureUnavailable from '../../../ui/FeatureUnavailable';
+import { ActionGateNotes, useActionAvailability } from '../../../ui/ActionGateNote';
 
 export default function MaintenanceCard() {
   // Each action is idempotent and lossless: reindex rebuilds a cache that is
@@ -27,6 +28,10 @@ export default function MaintenanceCard() {
     successMessage: 'Knowledge graph re-ingested',
     failureOf: (r) => (r.failed > 0 ? `KG rebuild: ${r.failed} of ${r.total} capsule(s) failed` : null),
   });
+  const reindexGate = useActionAvailability(FEATURE_CAPABILITY.runsReindex);
+  const kgGate = useActionAvailability(FEATURE_CAPABILITY.kgIngestAll);
+  // The topology capability has its own state below; this adds only the scope.
+  const reseedGate = useActionAvailability(FEATURE_CAPABILITY.topologySeed);
 
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
@@ -45,6 +50,7 @@ export default function MaintenanceCard() {
         <ActionButton
           onClick={() => reindex.run()}
           pending={reindex.pending}
+          disabled={!reindexGate.enabled}
           confirm={{ title: 'Reindex runs cache?', body: 'Rebuilds the runs index from every capsule on disk (INSERT-OR-REPLACE). Lossless and idempotent.', confirmLabel: 'Reindex' }}
         >
           Reindex runs cache
@@ -52,7 +58,7 @@ export default function MaintenanceCard() {
         <ActionButton
           onClick={() => reseed.run()}
           pending={reseed.pending}
-          disabled={isUnavailable(topology) || topology.state === 'pending'}
+          disabled={isUnavailable(topology) || topology.state === 'pending' || reseedGate.status === 'not-permitted'}
           confirm={{ title: 'Re-seed topology?', body: 'Merges capsules on disk into the live topology store. Duplicate nodes are no-ops (idempotent). Requires --topology.', confirmLabel: 'Re-seed' }}
         >
           Re-seed topology
@@ -60,6 +66,7 @@ export default function MaintenanceCard() {
         <ActionButton
           onClick={() => kgRebuild.run()}
           pending={kgRebuild.pending}
+          disabled={!kgGate.enabled}
           confirm={{ title: 'Rebuild knowledge graph?', body: 'Re-ingests all capsules into the KG (nova kg ingest --all). Idempotent merge.', confirmLabel: 'Rebuild' }}
         >
           Rebuild knowledge graph
@@ -70,6 +77,7 @@ export default function MaintenanceCard() {
           {...unavailableProps({ ...FEATURE_CAPABILITY.liveTopology, feature: 'Re-seed topology' }, topology)}
         />
       )}
+      <ActionGateNotes gates={reseedGate.status === 'not-permitted' ? [reindexGate, reseedGate, kgGate] : [reindexGate, kgGate]} />
       {(reindex.result?.error || reseed.result?.errors?.length) && (
         <p className="text-[10px] font-mono text-[var(--color-status-failure)] break-all">
           {reindex.result?.error ?? reseed.result?.errors?.join('; ')}

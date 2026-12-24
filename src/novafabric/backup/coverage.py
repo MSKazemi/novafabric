@@ -128,6 +128,7 @@ UNARCHIVED_STORES: tuple[str, ...] = (
     "legal_hold",
     "object_store",
     "otlp-logs",
+    "otlp-requests",
     "policy",
     "replays",
     "sessions",
@@ -464,8 +465,9 @@ def _collect_merkle(
 ) -> CollectedComponent:
     """Snapshot the seal transparency log when it is local SQLite.
 
-    A Postgres-backed Merkle log (Scale-S4) is server-side state: the local
-    profile skips it honestly — and never records the DSN anywhere.
+    A Postgres-backed Merkle log (Scale-S4) is server-side state: it is in a set only
+    as part of a pg dump of the same database, which cannot be told here. The row says
+    so, and never records the DSN anywhere.
     """
     name = "seal-merkle"
     src = home / MERKLE_DB
@@ -528,8 +530,9 @@ def _collect_merkle(
                     component=name,
                     status="skipped",
                     detail=(
-                        "seal transparency log is Postgres-backed — covered by "
-                        "the server-side backup (pg profile), not the local set"
+                        "seal transparency log is in Postgres: it is NOT in this set "
+                        "unless the pg profile dumped that same database, so back it "
+                        "up yourself"
                     ),
                 ),
             )

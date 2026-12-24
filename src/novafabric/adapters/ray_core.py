@@ -127,8 +127,7 @@ def capture_task(name: str | None = None, *, data_dir: Path | None = None) -> Ca
                 finally:
                     _end(cap, token)
 
-            async_wrapper.__signature__ = signature  # type: ignore[attr-defined]
-            return async_wrapper  # type: ignore[return-value]
+            return _with_signature(async_wrapper, signature)  # type: ignore[return-value]
 
         @functools.wraps(func)
         def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -141,10 +140,25 @@ def capture_task(name: str | None = None, *, data_dir: Path | None = None) -> Ca
             finally:
                 _end(cap, token)
 
-        sync_wrapper.__signature__ = signature  # type: ignore[attr-defined]
-        return sync_wrapper  # type: ignore[return-value]
+        return _with_signature(sync_wrapper, signature)  # type: ignore[return-value]
 
     return decorate
+
+
+def _with_signature(
+    wrapper: Callable[..., Any], signature: inspect.Signature
+) -> Callable[..., Any]:
+    """*wrapper* with *signature*, and as the last link of the ``__wrapped__`` chain.
+
+    For an actor method, Ray (checked: 2.61.0, ``_ActorClassMethodMetadata.create``) follows
+    ``inspect.unwrap`` to its end and reads there the signature that ``.remote()`` is checked
+    against, and the options ``ray.method`` set. With ``functools.wraps``'s ``__wrapped__`` left
+    in place, that end is the undecorated function, which has neither ``nova_context`` nor an
+    option set above this decorator. The other metadata of ``functools.wraps`` stays.
+    """
+    wrapper.__signature__ = signature  # type: ignore[attr-defined]
+    del wrapper.__wrapped__  # type: ignore[attr-defined]
+    return wrapper
 
 
 def _with_context_parameter(signature: inspect.Signature) -> inspect.Signature:

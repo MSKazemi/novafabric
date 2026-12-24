@@ -29,6 +29,12 @@ from novafabric.server.errors import BadRequestError, ConflictError, NotFoundErr
 from novafabric.server.key_binding import enforce_bound_credential
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.read_limits import MAX_LIST_ROWS
+from novafabric.server.resource_schemas import (
+    ServiceAccountCreated,
+    ServiceAccountDisabled,
+    ServiceAccountListResponse,
+)
+from novafabric.server.schemas import answers
 from novafabric.server.step_up import require_step_up
 
 logger = logging.getLogger(__name__)
@@ -81,6 +87,7 @@ def _signing_key_path(request: Request) -> Path:
     "",
     status_code=201,
     dependencies=[Depends(require_step_up("role.assign"))],
+    responses=answers(201, ServiceAccountCreated, 400, 409),
 )
 async def create_service_account(
     body: CreateServiceAccountRequest,
@@ -130,7 +137,7 @@ async def create_service_account(
     }
 
 
-@router.get("")
+@router.get("", responses=answers(200, ServiceAccountListResponse))
 async def list_service_accounts(
     _auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
     db_path: DbPath,
@@ -140,7 +147,9 @@ async def list_service_accounts(
     return {"service_accounts": rows[:MAX_LIST_ROWS], "truncated": len(rows) > MAX_LIST_ROWS}
 
 
-@router.post("/{account_id}/disable")
+@router.post(
+    "/{account_id}/disable", responses=answers(200, ServiceAccountDisabled, 404)
+)
 async def disable_service_account(
     account_id: str,
     request: Request,

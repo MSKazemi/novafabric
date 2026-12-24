@@ -38,7 +38,7 @@ release tag for the `collector/` module yet; you build them from a checkout.
                                 checkpoint.json                              subjects nova.evidence.<run_id>
                                                                                     │
                                     consumers (experimental) ◄──────────────────────┘
-                                    · nova collector rebuild --stream NOVA_EVIDENCE
+                                    · nova collector rebuild --target DIR
                                     · novafabric.evidence_fabric.NATSJetStreamConsumer
 
  OTLP logs ─► novafabric-collector [novaseal_batch_signer] ─► exporter      (cannot run today)
@@ -66,6 +66,14 @@ release tag for the `collector/` module yet; you build them from a checkout.
    JetStream does not redeliver them mid-retry; once the first two retries both fail with
    the same connection error, the rest are redelivered later without being tried, except
    an event on its last allowed delivery.
+
+   An event the consumer cannot use is settled alone, so it never blocks the ones around it:
+   one that is not a JSON object, lacks `run_id` or `event_type`, or has a field of the wrong
+   type goes to the consumer's dead-letter list, with a warning that gives its `event_id` and
+   `run_id` where it has them. A missing `traceparent` (`trace_id`, `span_id`) does not make an event unusable
+   here. The list (`consumer.dead_letter`, counts in `consumer.stats`) is in memory only and
+   holds 1000 entries; more are counted in `dead_letter_dropped`. The event itself stays in the
+   stream, where `nova collector rebuild` still reads it, for as long as the stream keeps it.
 4. **Signing and verification.** The `novaseal_batch_signer` processor signs OTLP batches,
    but the only binary that registers it (`novafabric-collector`) has no receiver or
    exporter to put it in a pipeline. `novafabric-verifier` checks a signed batch offline.
@@ -84,13 +92,147 @@ with an error that names the stream, `NOVA_NATS_STREAM` and the `NOVA_EVIDENCE` 
 server ...` and exits 1, and `NATSJetStreamConsumer.start()` raises
 `EvidenceStreamNotFoundError`. Neither falls back to another stream.
 
+## What the accumulators store of an event
+
+*(Experimental.)* `DuckDBAccumulator` and `ClickHouseAccumulator` read an event the same way, into
+the table `capsule_events`. An event is either flat, as `POST /capsule` takes it, or an Event
+Envelope v1, which `nova capture --emit-spool` writes. A flat field wins when an event has both.
+
+| Stored | Flat event | Envelope |
+|---|---|---|
+| Tenant | `tenant` | `tenant_id` |
+| Time | `ts` | `started_at` |
+| Model | `model_id` or `model` | `payload.model_id` or `payload.model` |
+| Tool | `tool_name` | `payload.tool_name` |
+| Tokens | `tokens_in`, `tokens_out`, `tokens_total` | `payload.input_tokens`, `payload.output_tokens`, or the same two in `payload.usage` |
+
+The payload is read for model calls (`model_call`, `ModelCallCompleted`, `ModelCallFailed`) and
+tool calls (`tool_call`, `ToolCallCompleted`, `ToolCallFailed`) only. A time that cannot be read is
+replaced by the time of ingestion, with a warning. DuckDB has no column for `tokens_total` alone.
+
+A captured model call whose counts are not the whole of what it used, such as a stream that was cut,
+has `payload.usage_incomplete: true`. DuckDB stores its counts and marks the row as incomplete, so
+reports count the call in `calls_without_tokens` and `calls_without_usage`. ClickHouse has no column
+for the mark. An event without the field, which includes every one from an earlier version, is read
+as before.
+
+**Whose event it is.** These can say it, in this order:
+
+1. **The event**, in `tenant` or `tenant_id`. It is a claim by whoever sent it. `nova capture` has no
+   setting for it and writes `tenant_id: null`.
+2. **The identity the collector authenticated.** Only `POST /capsule` has one. It stamps its tenant
+   on every event and refuses an event that names another one with `403`, so a claim never overrides
+   it. A NATS message does not say who published it, so the consumers have no such identity.
+3. **The operator**, with `NOVA_COLLECTOR_TENANT` on the host that runs the consumer: this deployment
+   has one tenant, and this is its name. Nothing is set on the hosts that capture.
+4. **Nothing said, one tenant:** the tenant `default`, which `POST /capsule`, `nova serve` and the
+   cost store use too.
+
+When two of them disagree, the event is not stored for either. `NATSJetStreamConsumer` and
+`EventQueueConsumer` therefore store an event as follows:
+
+| Setting of the consumer | The event names no tenant | The event names `beta` |
+|---|---|---|
+| None | `default` | `beta`, and the assumption of one tenant ends (below) |
+| `NOVA_COLLECTOR_TENANT=acme` | `acme` | `(unknown)` |
+| `NOVAFABRIC_SERVE_TENANCY=multi` | `(unknown)` | `beta` |
+
+- **One tenant:** set nothing, or give it a name with `NOVA_COLLECTOR_TENANT`. Give `nova serve` the
+  same value: its cost report is that of this tenant.
+- **Several tenants on one stream:** set `NOVAFABRIC_SERVE_TENANCY=multi` for the consumer (`nova
+  serve` itself does not start with it). Without it, the consumer stores events without a tenant for
+  `default` until an event names another tenant. It then logs a warning and stores the later ones,
+  and those of the same batch, under `(unknown)`. The earlier ones stay under `default`, and a
+  restarted consumer begins again.
+- **Several tenants, each with its own stream:** run one consumer for each, with its
+  `NOVA_COLLECTOR_TENANT`. This also covers captured events, which name no tenant.
+
+**The tenant `(unknown)`.** An event is stored under it, with a warning that gives the number of such
+events, when it names no tenant and nothing else says it, or when two sources differ. No tenant's
+usage or cost contains it. `store.query_cost_report("(unknown)", start, end)` reports it. Do not give
+a tenant this name. Lineage edges follow the same rules. An accumulator that your own code calls
+directly reads the event only, not the settings.
+
+In its cost report from a DuckDB store, `nova serve` gives the number of model calls left out as
+`unknown_tenant_calls`, and those under `default` as `default_tenant_calls` when
+`NOVA_COLLECTOR_TENANT` names another tenant. `ClickHouseAccumulator.aggregate_cost_report(since, tenant="acme")` reports
+one tenant; without `tenant`, it and `nova insights --cost-db` add all tenants together, `(unknown)`
+included.
+
+**Cost of captured calls.** The envelope has the token counts of a call, but not its cached tokens
+or a cost the provider reported. `query_cost_report` therefore prices all input tokens at the full
+input price. `nova cost estimate` reads the capsule, which has both.
+
+### Events stored up to v0.123.0
+
+Both accumulators read the flat fields only. Each envelope was stored under the tenant `default`,
+at the time of ingestion, without its model, tool or tokens, and without a warning. So its calls
+and cost are missing from every report, `default` holds events of other tenants, and a selection by
+time or tenant (a report, an export, a deletion) takes the wrong rows. The `run_id` and
+`event_type` are right. These rows are not changed for you.
+
+To find them in DuckDB (in ClickHouse, use `model_id IS NULL AND tool_name IS NULL` instead of the
+two comparisons with `''`):
+
+```sql
+SELECT event_type, count(*) AS events, count(DISTINCT run_id) AS runs, min(ts), max(ts)
+FROM capsule_events
+WHERE tenant = 'default' AND model = '' AND tool_name = ''
+  AND event_type IN ('RunStarted', 'RunCompleted', 'RunFailed', 'RunAborted',
+                     'ModelCallCompleted', 'ModelCallFailed',
+                     'ToolCallCompleted', 'ToolCallFailed')
+GROUP BY event_type;
+```
+
+Run it before you store events with a newer version: from then on, a run event (`RunStarted` and
+the others) of a tenant that is really named `default` matches as well.
+
+`nova collector rebuild` does not correct them: it writes files and does not open a database. The
+stream still has the original events, for as long as it keeps them, so you can fill a **new**
+database from those files. Do not fill the old one: its rows stay, and the events would be there
+twice.
+
+```bash
+nova collector rebuild --target ./rebuilt
+```
+
+```python
+import asyncio
+import json
+from pathlib import Path
+
+from novafabric.evidence_fabric import DuckDBAccumulator, EventQueueConsumer
+
+
+async def refill(partitions: Path, database: Path) -> None:
+    store = DuckDBAccumulator(database)
+    consumer = EventQueueConsumer(store)
+    await consumer.start()
+    for partition in sorted(partitions.glob("*.jsonl")):
+        if partition.stem == "_unattributed":  # no run_id: they cannot be stored
+            continue
+        with partition.open(encoding="utf-8") as lines:
+            for line in lines:
+                await consumer.publish(json.loads(line))
+    await consumer.stop()
+    print(consumer.stats)  # "errors" and "dead_letter" must be 0
+
+
+asyncio.run(refill(Path("rebuilt"), Path("evidence-new.duckdb")))
+```
+
+For ClickHouse, create an empty database, name it in `NOVA_CLICKHOUSE_DB`, and use
+`ClickHouseAccumulator()` as the store. The settings above decide the tenant here too.
+When the stream no longer has the events, delete the rows found above, or leave them: no report
+counts them as a call.
+
 ## Building
 
 You need Go 1.27.0 or newer (see `collector/go.mod`).
 
 ```bash
 cd collector
-go build -o bin/novafabric-spool-forwarder ./cmd/novafabric-spool-forwarder
+CGO_ENABLED=0 go build -o bin/novafabric-spool-forwarder ./cmd/novafabric-spool-forwarder
 go build -o bin/novafabric-collector       ./cmd/novafabric-collector
 go build -o bin/novafabric-verifier        ./cmd/novafabric-verifier
 
@@ -129,15 +271,17 @@ Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
 | `--stream NAME` | `NOVA_EVIDENCE` | `NOVAFABRIC_SPOOL_STREAM` | JetStream stream that must acknowledge each event |
 | `--hub-domain D` | `nova-hub` (empty with `--create-stream`) | `NOVAFABRIC_SPOOL_HUB_DOMAIN` | JetStream domain the acknowledgement must name; `nova-hub` is what the HPC hub reference config declares. `--hub-domain=` turns the check off, which is safe only when `--nats` is the server that holds the stream |
 | `--create-stream` | off | `NOVAFABRIC_SPOOL_CREATE_STREAM` | Create `--stream` at start to cover `<subject-prefix>.>`. A stream that already exists keeps its settings (limits, retention, replicas); its subjects gain `<subject-prefix>.>` only when none already covers it. The forwarder never changes an existing stream's limits: set them with your NATS tooling, for example `nats stream edit NOVA --max-age 72h --max-bytes 10GB`, and they survive every forwarder restart. Only for a single NATS server that is the destination. Never on a leaf node: its own stream would acknowledge events the hub never received. The forwarder refuses to start (exit `1`, spool untouched, stream unchanged) on a stream that can acknowledge an event and not keep it: interest retention, a per-subject message limit, or memory storage. It checks this at start only, and only with this flag: without it, confirm the stream yourself with `nats stream info` |
-| `--subject-prefix P` | `nova.evidence` | `NOVAFABRIC_SPOOL_SUBJECT` | Each event goes to `<P>.<run_id>`; an event with no parseable `run_id`, or a `run_id` that is not one NATS subject token (it contains a space, control character, `.`, `*` or `>`, or is over 256 bytes), goes to `<P>.unknown` |
+| `--subject-prefix P` | `nova.evidence` | `NOVAFABRIC_SPOOL_SUBJECT` | Each event goes to `<P>.<run_id>`; an event with no `run_id` (spelled exactly so), or a `run_id` that is not one NATS subject token (it contains a space, control character, `.`, `*` or `>`, or is over 256 bytes), goes to `<P>.unknown` |
 | `--interval D` | `500ms` | — | Pause between drain passes (Go duration: `500ms`, `2s`). Must be positive |
 | `--max-events N` | `1000` | — | Most events read and published in one pass. Must be positive |
-| `--drain-until-empty` | off | — | Job-end mode (experimental): run drain passes until the spool is empty, then exit `0`. It stops early at `--max-passes` or `--drain-timeout`, keeps the events it did not forward and exits `3`. It also exits `3` when the spool holds `*.unreadable` segments, or a complete event its writer was killed before committing (a `*.jsonl.staged` file; a drain started 5 minutes after it was written sends it). It never deletes the spool, and it does not stay resident |
+| `--drain-until-empty` | off | — | Job-end mode (experimental): run drain passes until the spool is empty, then exit `0`. It stops early at `--max-passes`, `--drain-timeout` or `--max-drain-bytes`, keeps the events it did not forward and exits `3`. It also exits `3` when the spool holds `*.unreadable` segments, or a complete event its writer was killed before committing (a `*.jsonl.staged` file; a drain started 5 minutes after it was written sends it). It never deletes the spool, and it does not stay resident |
 | `--max-passes N` | `100` | — | Job-end mode only: most drain passes. Must be positive |
 | `--drain-timeout D` | `60s` | — | Job-end mode only: wall-clock limit for the whole drain (Go duration: `45s`). Checked between passes, so a pass already running finishes first; if something kills it instead, what it committed is kept. Must be positive |
+| `--max-drain-bytes N` | `0` (no limit) | — | Job-end mode only (experimental): stop before the event that would take what this drain sent over `N` bytes of events. At least one event is sent, so repeated drains always empty the spool. Must not be negative. The Slurm epilog sets it to 256 MiB for a job that is not root's |
+| `--run-as UID:GID[,GID...]` | off | — | Linux only, and only when root starts the forwarder (experimental): become this user, with these groups (the primary one first; `id -G` prints them), for good, before the spool is touched. For a spool that belongs to another user. The user's other processes cannot read the NATS password from the forwarder. The user must be able to read the `--nats-ca` file. User `0` is refused. This process writes no core file and takes at most 4 processors and 192 MiB of memory on top of what it starts with (it ends with exit `2` there; Linux 4.7 or newer; in a build with cgo the stacks of new threads count, so keep `ulimit -s` at 8 MB or build with `CGO_ENABLED=0`), and a spool of more than 500,000 files is an error (exit `1`, spool kept) |
 
-The job-end mode is what the Slurm epilog runs before it stops the leaf (see
-[`deploy/hpc/epilog.sh`](../deploy/hpc/epilog.sh)); the epilog bounds it again with `timeout` and
+The job-end mode is what the Slurm epilog runs before it stops the leaf, as the job's user (see
+[`deploy/hpc/README.md`](../deploy/hpc/README.md)); the epilog bounds it again with `timeout` and
 never fails the node over it.
 
 A zero or negative `--interval` or `--max-events` is a usage error: it is refused right after
@@ -185,6 +329,14 @@ never calls that code, so the variable has no effect on it. The same is true of
   stream answered), the process exits `1` without advancing further. After a restart the spool
   resumes from the first unacknowledged event, so delivery is at least once, not exactly
   once, and consumers should deduplicate by `event_id`.
+- **An event over a size limit does not stop the rest.** When the server (`max_payload`) or the
+  stream (`max_msg_size`) says an event is too large, no retry can succeed. The forwarder keeps
+  the event as `refused-<digest>.unreadable` in the spool directory, logs a warning with the file
+  and the reason, advances past it and goes on. Before, it exited `1` at that event on every
+  restart, and nothing behind it was sent. Every other refusal still stops it as above, because it
+  may pass. If the file cannot be written (a full disk), the event stays the next one to send.
+  The forwarder knows the limit of the server it is connected to and what the stream answers;
+  a limit that shows only as a missing acknowledgement still stops it.
 - **One forwarder drains a spool directory at a time.** It holds an exclusive `flock` on
   `forwarder.lock` in that directory until it ends, and a second one exits `4` before it reads
   or sends anything. The kernel releases the lock when the process ends, also on `SIGKILL`.
@@ -202,6 +354,11 @@ never calls that code, so the variable has no effect on it. The same is true of
   steps, so it narrows the race and does not close it. On such a filesystem give each node its
   own spool directory. The NFS and Lustre rows describe the Linux clients; NovaFabric's tests
   run on a local disk only.
+- **What it reads is bounded.** Whoever owns the spool can put anything there. The forwarder opens
+  regular files only, never a symbolic link, a FIFO or a device (the spool directory itself may be
+  reached through a link). It reads events in batches of at most 16 MiB, however large a segment or
+  `--max-events` is, and a `checkpoint.json` over 4 KiB is an error. Of many warnings of one kind it
+  logs the first five and a count.
 - **A full disk.** `checkpoint.json` is replaced through a temporary file, which needs free
   space. If there is none, the forwarder deletes the older segments the stream has already
   acknowledged and tries once more. If that does not help (the acknowledged events are all in
@@ -209,7 +366,7 @@ never calls that code, so the variable has no effect on it. The same is true of
   events again until there is space. No unacknowledged event is deleted. A forwarder that starts
   on a full disk needs no space for its lock, and first deletes the acknowledged segments an
   earlier one left.
-- A segment it cannot open or read (permissions, a failing disk) is left as it is: the
+- A segment it cannot open or read (permissions, a failing disk, not a regular file) is left as it is: the
   forwarder delivers what comes before it and exits `1`, on every restart until the file can be
   read. A segment that cannot be renamed aside stops it the same way.
 - Each publish carries a JetStream message id, the SHA-256 of the event bytes, so the
@@ -229,9 +386,9 @@ never calls that code, so the variable has no effect on it. The same is true of
 | Code | Meaning |
 |---|---|
 | `0` | Stopped cleanly on SIGINT/SIGTERM; also `-h` / `--help` |
-| `1` | The spool could not be opened, NATS was unreachable, the stream could not be created or was refused (`--create-stream`), a spool read failed, or an event was not acknowledged |
-| `2` | Usage error: no spool directory (neither `--spool` nor `NOVAFABRIC_SPOOL_DIR`), a zero or negative `--interval` or `--max-events`, a server URL that is not `tls://`, a credential in `--nats`, or an unknown flag |
-| `3` | Job-end mode only (`--drain-until-empty`): events are left unsent, because a pass or time limit stopped the drain, or the spool holds `*.unreadable` segments or a complete event its writer never committed (`*.jsonl.staged`). They stay in the spool |
+| `1` | The spool could not be opened, NATS was unreachable, the stream could not be created or was refused (`--create-stream`), a spool read failed, an event was not acknowledged, or the forwarder could not become the user of `--run-as` (the spool is then unchanged) |
+| `2` | Usage error: no spool directory (neither `--spool` nor `NOVAFABRIC_SPOOL_DIR`), a zero or negative `--interval` or `--max-events`, a server URL that is not `tls://`, a credential in `--nats`, a malformed `--run-as`, or an unknown flag. Also what the Go runtime exits with when a forwarder with `--run-as` reaches its memory limit |
+| `3` | Job-end mode only (`--drain-until-empty`): events are left unsent, because a pass, time or byte limit stopped the drain, or the spool holds `*.unreadable` files (unreadable segments, and events the destination refused for their size) or a complete event its writer never committed (`*.jsonl.staged`). They stay in the spool |
 | `4` | Another forwarder is draining the spool directory. Nothing was sent, and the spool is unchanged |
 
 **Files** (in the spool directory):
@@ -243,7 +400,8 @@ never calls that code, so the variable has no effect on it. The same is true of
 | `<seq>[.<pid>].jsonl.tmp` | spool writers up to v0.123.0 | The same, under the old name. The forwarder still recovers it |
 | `checkpoint.json` | the forwarder | The last acknowledged sequence and offset |
 | `forwarder.lock` | the forwarder | Empty. The running forwarder holds a lock on it and on the spool directory; it stays when the forwarder ends. If the disk has no room for the file, the lock on the directory is the only one (over NFS that one does not hold between nodes). Do not delete it while one runs: a second one could then start |
-| `<seq>.jsonl.<unix-nanos>.unreadable` | the forwarder | A committed segment whose content it cannot take (unknown header version, unfinished header, a line over 1 MiB). It is renamed aside with a warning that names it, and **its events are not forwarded**. Nothing deletes it, and its bytes count toward the spool's size bound, so enough of them make writers drop new events. To re-send one after fixing it, move it into an **empty** spool directory as `<seq>.jsonl`; renamed back in place after the checkpoint has passed it, it counts as acknowledged and is deleted unsent |
+| `<seq>.jsonl.<unix-nanos>.unreadable` | the forwarder | A committed segment whose content it cannot take (unknown header version, unfinished header, a line over 1 MiB). It is renamed aside with a warning that names it, and **its events are not forwarded** (of a segment with thousands of events, those before the bad line may have been). Nothing deletes it, and its bytes count toward the spool's size bound, so enough of them make writers drop new events. To re-send one after fixing it, move it into an **empty** spool directory as `<seq>.jsonl`; renamed back in place after the checkpoint has passed it, it counts as acknowledged and is deleted unsent |
+| `refused-<digest>.unreadable` | the forwarder | One event the server or the stream refused because it is over a size limit, stored as a segment of its own. **It was not forwarded**, nothing deletes it, and it counts toward the size bound like the file above. To send it, raise the limit and move the file into an **empty** spool directory as `00000000000000000000.jsonl` |
 
 ---
 
@@ -313,7 +471,7 @@ config loads.
 | Option | Default | Effect |
 |---|---|---|
 | `local_wal` | `false` | Sign with the local dev key (see [The dev key](#the-dev-key)). The only signer that works today |
-| `fail_open` | `false` | `false`: with no signer the processor refuses to start, and a batch that fails to sign is dropped. `true`: batches go out unsigned, with a warning at start |
+| `fail_open` | `false` | `false`: with no signer the processor refuses to start, and a batch that fails to sign is refused: the client may retry it, except one that cannot be encoded (a string that is not valid UTF-8), which it must drop. `true`: batches go out unsigned, with a warning at start |
 | `keystore_endpoint` | — | **planned**, not usable: a set value makes the processor refuse to start, because the KMS keystore needs an mTLS client certificate the config has no fields for |
 | `timeout` | `5s` | Deadline for signing one batch. Must be greater than 0: `0` or a negative value fails `validate` (it does not mean "no timeout") |
 | `send_batch_size` | `1000` | Accepted, no effect yet |
@@ -326,8 +484,8 @@ The Go KMS keystore behind `keystore_endpoint` (`novaseal.NewKeystore` in
 (5 minutes, 1 hour). It also refuses an endpoint, or a redirect, that is not `https://`, because
 the KMS answers with the private key; `http://` is accepted only on a loopback address.
 
-The processor drops log records whose JSON body carries an `envelope_version` other than
-`"1"`, then writes the signature into the resource attributes `nova.batch.signature`
+The processor drops log records whose JSON body carries an `envelope_version`, or whose
+attributes carry a `nova.envelope_version`, other than `"1"`, then writes the signature into the resource attributes `nova.batch.signature`
 (base64 Ed25519) and `nova.batch.signing_key_id`.
 
 **Metrics.** The processor records `nova_batch_sign_latency_seconds` and
@@ -337,8 +495,11 @@ one to three digits, else `other`. No binary serves that registry over HTTP toda
 `nova_batch_sign_errors_total` and `nova_collector_forwarded_events_total` are defined
 but not incremented by any binary.
 
-**Environment.** `NOVAFABRIC_ENV=production` (any letter case, surrounding whitespace
-ignored) makes `local_wal: true` fail at start.
+**Environment.** `NOVAFABRIC_ENV` set to `production` or `prod` (any letter case, surrounding
+whitespace ignored) makes `local_wal: true` refuse to start, with `fail_open: true` too. This build
+has no production signer: set `local_wal: false` and `fail_open: true` to forward unsigned. Any other
+value, or none, lets the dev key sign with a warning. `NOVAFABRIC_ENVIRONMENT`, the label
+`nova capture` records, is a different variable and has no effect here.
 `HOME` locates the dev key. `${NAME}` (or `${env:NAME}`) in a config expands from the
 environment when the config loads.
 
@@ -391,7 +552,8 @@ Ordinary key IDs are printed unchanged.
 | `2` | Usage error: `--batch` missing, neither `--pubkey` nor `--local-wal`, `--pubkey` without `--key-id`, an unknown flag, or `-h` / `--help` |
 
 **Environment.** `HOME` locates the dev key for `--local-wal`;
-`NOVAFABRIC_ENV=production` (any letter case) makes `--local-wal` refuse to run (exit `1`).
+`NOVAFABRIC_ENV` set to `production` or `prod` (any letter case) makes `--local-wal` refuse to run
+(exit `1`); use `--pubkey` and `--key-id` there.
 
 ### The dev key
 

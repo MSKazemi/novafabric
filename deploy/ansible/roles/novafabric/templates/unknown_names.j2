@@ -1,0 +1,22 @@
+{# The closest input of each unknown name: the one that shares most letter pairs with it. #}
+The role has no such variable, so its value would be ignored:
+{%- for unknown in novafabric_unknown_names %}
+{%   set word = unknown | replace('novafabric_', '', 1) %}
+{%   set best = namespace(name='', score=0.4) %}
+{%   for known in novafabric_input_names | sort %}
+{%     set other = known | replace('novafabric_', '', 1) %}
+{%     set same = namespace(pairs=0) %}
+{%     for i in range(word | length - 1) %}
+{%       if word[i:i + 2] in other %}
+{%         set same.pairs = same.pairs + 1 %}
+{%       endif %}
+{%     endfor %}
+{%     set score = 2 * same.pairs / (word | length + other | length) %}
+{%     if score > best.score %}
+{%       set best.name = known %}
+{%       set best.score = score %}
+{%     endif %}
+{%   endfor %}
+ {{ unknown }}{{ ' (did you mean ' ~ best.name ~ '?)' if best.name else '' }}{{ ',' if not loop.last else '.' }}
+{%- endfor %}
+ Correct or remove it; the variables are in roles/novafabric/defaults/main.yml.

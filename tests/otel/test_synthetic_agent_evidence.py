@@ -171,12 +171,12 @@ def test_a_missing_end_time_is_unavailable_not_invented() -> None:
     assert event["error"]["type"] == "OTLPOutcomeUnknown"
 
 
-def test_a_duplicated_span_is_counted_twice() -> None:
-    """Known limit, documented: span ids are not stored, so nothing is deduplicated."""
+def test_a_duplicated_span_is_counted_once() -> None:
     payload = trace()
     spans(payload).append(copy.deepcopy(spans(payload)[2]))
 
-    assert counts(ingest_otlp_json(payload)) == (7, 2, 3)
+    result = ingest_otlp_json(payload)
+    assert (counts(result), result.spans_repeated) == ((7, 2, 2), 1)
 
 
 def test_span_order_does_not_change_what_is_recorded(

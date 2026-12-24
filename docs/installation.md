@@ -32,7 +32,7 @@ components to choose; those guides remain the detailed operational references.
 |---|---|---|---|---|
 | **Light (CLI)** | Individual developers, researchers, CI | `pip install novafabric` | Local filesystem + Python's SQLite; **no external service** | **works today** (beta) |
 | **Desktop (CLI + dashboard)** | Local inspection and demonstrations | `pip install 'novafabric[serve]'` | Same local files and SQLite; local web server, no separate DB | Core **works today**; dashboard **experimental** |
-| **Team (shared server)** | A single organization's shared API | `pip install 'novafabric[server]'` | Server filesystem for capsules; SQLite for evaluation, **PostgreSQL recommended** for a shared deployment | **experimental**, single-tenant |
+| **Team (shared server)** | A single organization's shared API | `pip install 'novafabric[server]'` | Server filesystem for capsules and the SQLite registry; PostgreSQL opt-in ([what is stored where](ops/server-deployment.md#what-is-stored-where)) | **experimental**, single-tenant |
 | **Enterprise / regulated** | Teams needing identity, signing, retention and policy checks | `novafabric[server]` plus selected extras | PostgreSQL, authenticated/TLS server, optional signing, WORM store and policy services | **experimental**; not a validated enterprise product |
 | **Factory (HPC / clusters)** | Many independent capture nodes | Core on capture nodes; optional scale/collector integrations | Node spools, separate Go forwarder, NATS JetStream, downstream indexes and optional object storage | **experimental**, partial; no single-command install (see the Factory section below) |
 
@@ -55,7 +55,7 @@ server, object-store bucket, identity provider or message broker.
 | SQLite (in Python) | Default | Default | Local registry/index | Local registry/index | Local indexes as needed |
 | `[serve]` extra / local browser UI | Optional | Required | Optional, separate process | Optional, separate process | Optional |
 | `[server]` extra / REST API | — | — | Required on API host | Required on API host | Optional shared API |
-| PostgreSQL service | — | — | Recommended; SQLite for evaluation | Recommended | If using a shared Postgres API |
+| PostgreSQL service | — | — | Opt-in; needed for more than one worker | Opt-in | If using a shared Postgres API |
 | Authentication and TLS | OS permissions | Local token | Auth required; TLS for remote access | TLS + managed identity recommended | Site-specific; secure every remote hop |
 | Evidence Bundle signing (local ed25519 key) | Optional | Optional | Optional | Select per evidence policy | Select per evidence policy |
 | NovaSeal capsule sealing | Optional | Optional | Optional | Select per evidence policy | Select per evidence policy |
@@ -150,9 +150,9 @@ a capsule marked as failed, and exits 127.
 nova capture python -c "print('hello from nova')"
 ```
 
-Capture prints `✓ Capsule written: <directory>  (run_id=<id>)`. `nova validate`
-and `nova replay` accept either the directory or the run ID. The run ID is easier
-to copy, because a long path can wrap across terminal lines:
+Capture prints `✓ Capsule written: <directory>  (run_id=<id>)`. `nova validate`,
+`nova replay` and `nova verify` accept either the directory or the run ID. The run ID is
+shorter to copy:
 
 ```bash
 RUN=01HXAY7M5JZ8R7K4P9DPBYK2WX   # replace with the run_id capture printed
@@ -217,15 +217,17 @@ nova server start
 
 This launches the experimental API on `127.0.0.1:7433` by default. Without
 a configured identity provider, it uses local bearer-token authentication.
-The default backend can be SQLite for single-host evaluation; **PostgreSQL
-is an opt-in external service**, recommended for a shared team deployment.
+The default backend is SQLite; **PostgreSQL is an opt-in external service**, needed
+for more than one worker process.
 Install `[serve]` separately only if you also need local dashboard inspection.
 The Team server is a REST API, not a replacement for `nova serve`.
 
-**PostgreSQL does not replace all local state.** Even with the Postgres
-MetadataStore selected, the API's runs-cache in `registry.db` is SQLite and
-the capsule bytes remain in a filesystem directory. Keep both the data
-directory and PostgreSQL durable and include them in your recovery plan.
+**PostgreSQL does not replace the local state.** With the Postgres backend, the
+API still keeps runs, assets, lineage, API keys and roles in the SQLite
+`registry.db`, and the capsule bytes in a filesystem directory; an upload adds no
+row to PostgreSQL ([what is stored where](ops/server-deployment.md#what-is-stored-where)).
+Keep the data directory durable and include it in your recovery plan, with
+PostgreSQL if you use it.
 See [Deployment topologies](architecture/deployment-topologies.md#server-mode-experimental).
 
 For PostgreSQL, first provision a database securely and configure the server
@@ -285,16 +287,17 @@ The containers run as uid 1000. Without the two directories, Docker creates them
 owned by root, `nova` restarts with `Permission denied` on `/data/nova`, and
 `make dev-up` fails.
 
-To record a first run that the dashboard shows, write it to the capsule
-directory the dashboard reads:
+To record a first run that the dashboard shows:
 
 ```bash
 docker compose -f deploy/docker/docker-compose.yml exec -T nova \
-  nova capture -o /data/capsules python -c 'print(1)'
+  nova capture python -c 'print(1)'
 ```
 
-Without `-o /data/capsules`, a capture inside the container goes to
-`/data/nova/capsules`, which the dashboard does not list.
+It goes to `/data/capsules`, the store the dashboard reads. Up to v0.122.0, add
+`-o /data/capsules`: without it the capture went to `/data/nova/capsules`, which the
+dashboard does not list. To list runs recorded that way, see the
+[upgrade guide](ops/upgrade-guide.md#53-two-capsule-stores-on-one-data-volume).
 
 What the script does:
 
@@ -713,8 +716,11 @@ v0.111.0.
 one directory with a NovaFabric wheel or sdist, the Compose release bundle
 above, one image archive per image it pins, and a
 [release manifest](release-manifest.md), and check all of it offline before
-you load or install anything. No release publishes such a directory yet; you
-assemble it on a connected machine:
+you load or install anything. No release publishes such a directory yet.
+`scripts/collect_airgap_release.py` makes one from a published release, with the
+dependency wheels
+([Air-gapped installation §9](ops/air-gapped-install.md#9-collect-a-published-release-into-one-directory-experimental)).
+To assemble one by hand on a connected machine:
 
 ```bash
 # V as set by the download commands above; run them first, in this directory.
@@ -814,7 +820,7 @@ HPC/SLURM, Kubernetes and collector components.
 | Component | Role | Required when? |
 |---|---|---|
 | **SQLite** | Local registry, metadata and lineage | **Light and Desktop default**; built into Python |
-| **PostgreSQL** | Shared metadata / registry, role-aware queries | **Optional**, recommended for Team+; separately operated |
+| **PostgreSQL** | Metadata and registry schemas; the server's data stays in SQLite today | **Optional**; separately operated |
 | **DuckDB** | Embedded derived query / analytics accelerator | Included in `[serve]`; optional `[query]` or `[scale]` for other uses; `nova query` can use SQLite instead |
 | **Kuzu** | Optional embedded lineage/graph backend | Optional `[lineage-kuzu]` extra |
 | **ClickHouse** | Higher-volume cost and event analytics | Optional external service + `[clickhouse]` client extra |

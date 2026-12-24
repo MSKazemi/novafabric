@@ -147,6 +147,8 @@ def test_reads_during_a_refresh_succeed_and_see_whole_layers(store: ClusterStore
         finally:
             stop.set()
         assert refreshing.result(timeout=60) > 0
+    assert store.fetch_inter_cluster_edges(limit=1) == store.fetch_inter_cluster_edges()
+    assert store.fetch_inter_cluster_edges(limit=0) == []
 
 
 def test_a_failed_refresh_keeps_the_last_layer(store: ClusterStore) -> None:
