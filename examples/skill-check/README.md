@@ -4,7 +4,7 @@
 version you registered *before* it follows it, and leave a record of that check in the capsule.
 
 **Experimental.** It uses [`record.skill`](../../docs/python-api.md#recordskillref-path), which first
-ships in 0.125.0. Pure stdlib plus NovaFabric: no model, no key, no network, and nothing is uploaded.
+ships in 0.124.0. Pure stdlib plus NovaFabric: no model, no key, no network, and nothing is uploaded.
 The "agent" is a script, so this shows the check and the order of the steps, not how a model treats
 a skill.
 

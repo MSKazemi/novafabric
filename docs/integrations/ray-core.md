@@ -132,7 +132,7 @@ print(report.completeness)
 - A retried task that makes nested calls with `child_invocation()` makes new ones on each attempt,
   so each attempt's children are separate operations.
 - A capsule whose capture records `metadata.finalization_error` is rejected as
-  `incomplete_capture`, so it cannot make a report `complete`. This first ships in 0.125.0.
+  `incomplete_capture`, so it cannot make a report `complete`. This first ships in 0.124.0.
 - `complete` does **not** mean that every attempt was observed or that any attempt succeeded.
 - The digest tells two different copies of one capsule apart. It does not by itself show that a
   single copy is unaltered. A sealed capsule with an invalid seal is rejected.

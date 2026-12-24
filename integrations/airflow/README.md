@@ -273,7 +273,7 @@ for row in result.rows:
 
 ## Join to MLflow runs
 
-*Status: experimental. First ships in NovaFabric 0.125.0.* `mlflow_join.join`
+*Status: experimental. First ships in NovaFabric 0.124.0.* `mlflow_join.join`
 checks, for one task instance, whether each try, its capsule and an MLflow run
 refer to each other. It reads the correlation receipts, the capsules and the
 [MLflow link or publish receipts](../../docs/integrations/mlflow.md) you saved.

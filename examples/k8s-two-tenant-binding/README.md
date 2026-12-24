@@ -9,8 +9,8 @@ NOVA_BINDING_OUT=/tmp/two-tenants scripts/k8s_binding_kind_smoke.sh
 ```
 
 It needs Docker, [kind](https://kind.sigs.k8s.io/) v0.33.0 and `kubectl`, creates a throwaway cluster
-and always deletes it. **Status:** the Python part is tested against a stand-in API server. No run on a
-real cluster has been recorded yet.
+and always deletes it. **Status:** the tests use a stand-in API server. The whole script passed on
+2026-12-24 on one kind cluster with Kubernetes 1.37.0; no other cluster was tried.
 
 ## What happens
 

@@ -121,4 +121,4 @@ swaps on the real audit log:
 scripts/k8s_binding_kind_smoke.sh
 ```
 
-No run on a real cluster has been recorded yet.
+It passed on 2026-12-24 on one kind cluster with Kubernetes 1.37.0. No other cluster was tried.
