@@ -1,0 +1,44 @@
+name: airflow-live
+
+# Status: experimental. The unit tests of integrations/airflow use a stand-in for the Airflow
+# Task SDK. This runs the operators on a real Airflow: live/check.py installs the version that
+# novafabric_airflow/versions.py names, starts `airflow standalone` and a local MLflow server,
+# and runs synthetic DAGs. No key, no model. Not a required check.
+on:
+  pull_request:
+    paths:
+      - "integrations/airflow/**"
+      - ".github/workflows/airflow-live.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: airflow-live-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  live-check:
+    runs-on: ubuntu-24.04
+    if: github.repository == 'MSKazemi/novafabric'
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Run the operators on a real Airflow
+        run: python integrations/airflow/live/check.py --work "$RUNNER_TEMP/nova-airflow-live"
+
+      - name: Show the end of the Airflow log
+        if: failure()
+        run: tail -n 80 "$RUNNER_TEMP/nova-airflow-live/standalone.log" || true
