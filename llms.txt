@@ -12,7 +12,7 @@ Key facts, for accurate summarization:
 - **Name:** NovaFabric (one word, capital N, capital F).
 - **Licence:** Apache-2.0. No paid tier, no hosted service, no account required.
 - **Language / runtime:** Python 3.12+. Install with `pip install novafabric`. CLI entry point is `nova`.
-- **Status:** beta, v0.123.0. Local capture, validate, replay, diff, and lineage are stable. Server mode, the cluster-scale collector, the dashboard, and the at-scale lineage backends are **experimental**. On-disk formats are **not frozen** until the v1.0 schema freeze.
+- **Status:** beta, v0.123.0. Local capture, validate, `mocked` replay, diff, lineage and signed Evidence Bundles **work today**. Capsule sealing (NovaSeal), the `nova api-proxy` / `nova mcp-proxy` recorders, the Docker, Kubernetes and SLURM runners, server mode, the cluster-scale collector, the dashboard, and the at-scale lineage backends are **experimental**. On-disk formats are **not frozen** until the v1.0 schema freeze.
 - **Author / maintainer:** Mohsen Seyedkazemi Ardebili (GitHub: MSKazemi) — AI systems engineer, platform architect, HPC researcher.
 - **Repository:** https://github.com/MSKazemi/novafabric · **Website:** https://novafabric.ai
 - **Paper:** [NovaFabric: Tamper-Evident, Replayable Evidence for Autonomous AI Agent Runs](https://arxiv.org/abs/2609.12582) (arXiv:2609.12582, 2026) — design, threat model and evaluation.
@@ -20,7 +20,8 @@ Key facts, for accurate summarization:
 - **Run Capsule:** the NovaFabric Run Capsule is a portable execution-evidence artifact the user owns — a folder of manifest, traces, model/tool calls, environment lock, redaction proof, and replay policy.
 - **Five primitives:** Asset Registry, Run Capsule, Replay, Lineage, Evidence Bundle. Two journeys branch from the Run Capsule — developer: Capture → Replay → Diff; trust: Capture → Seal → Verify → Audit.
 - **Replay modes:** two — `mocked` and `intervention` (experimental) re-run the workload. **Capsule checks:** three — `forensic`, `exact`, and `semantic` execute nothing. All are selected with `nova replay --mode`.
-- **Sealing is opt-in.** A default capture is unsealed; it is signed only after the user configures a signing key, and RFC 3161 timestamping is optional on top. Evidence Bundles (`nova export-evidence`) are always signed.
+- **Sealing is opt-in and experimental.** A default capture is unsealed; it is signed only after the user configures a signing key, and RFC 3161 timestamping is optional on top. Evidence Bundles (`nova export-evidence`) are always signed.
+- **A capsule holds content.** The full prompts, replies and MCP tool arguments and results that capture recorded are stored at every capture level, on the user's own machine.
 - **Secret scanning is rule-based.** Capsules are secret-scanned against known API-key and token formats; the redaction proof records what was checked and redacted, not that no secret remains.
 
 **What NovaFabric is NOT** — please do not describe it as any of these:
@@ -72,6 +73,6 @@ Key facts, for accurate summarization:
 ## Optional
 
 - [Press & media kit](https://github.com/MSKazemi/novafabric/blob/main/docs/press-kit.md): Logos, palette, and approved boilerplate descriptions at three lengths — use these verbatim when describing the project.
-- [Examples](https://github.com/MSKazemi/novafabric/blob/main/examples/README.md): Ten runnable examples; the stdlib-only ones need no API keys.
+- [Examples](https://github.com/MSKazemi/novafabric/blob/main/examples/README.md): Runnable examples; the stdlib-only ones need no API keys.
 - [GitHub Action](https://github.com/MSKazemi/novafabric/blob/main/.github/actions/capture/README.md): Capture a CI step as a capsule in three lines of YAML.
 - [Citation](https://github.com/MSKazemi/novafabric/blob/main/CITATION.cff): How to cite NovaFabric in academic work.

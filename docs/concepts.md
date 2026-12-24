@@ -1509,7 +1509,7 @@ not a data migration ([Deployment topologies](architecture/deployment-topologies
 |---|---|---|
 | **Local mode** | The `nova` CLI on one machine: capsules under `$NOVAFABRIC_HOME/capsules/`, the SQLite registry and lineage index in `registry.db`. No server, account, database server or network. | works today |
 | **`nova serve`** | A single-user web dashboard over the local capsule directory. Binds to `127.0.0.1`, needs `--experimental` and the `serve` extra. Not read-only: mutations are confirm-gated and audit-logged. | experimental |
-| **`nova server start`** (server mode) | The multi-user REST API (`/v0/...`): SQLite by default or Postgres, bearer-token auth (OIDC, offline tokens, API keys), RBAC. Capsules reach it through `POST /v0/capsules` or directory indexing. Organizations and workspaces scope the registry tier, not capsule bytes. | experimental |
+| **`nova server start`** (server mode) | The multi-user REST API (`/v0/...`): its data is in SQLite and a capsule directory, also with the opt-in Postgres backend ([what is stored where](ops/server-deployment.md#what-is-stored-where)); bearer-token auth (OIDC, offline tokens, API keys), RBAC. Capsules reach it through `POST /v0/capsules` or directory indexing. Organizations and workspaces scope the registry tier, not capsule bytes. | experimental |
 | **Cluster scale** | Compute nodes append to a local spool; a Go forwarder drains it to NATS JetStream; consumers build indexes off-node. It does not feed the server today. | experimental, partial |
 
 Local mode never requires server mode, Postgres or the cluster components.
