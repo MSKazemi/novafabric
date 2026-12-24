@@ -139,6 +139,10 @@ def check(bundle, out):
                        ("signatures", "envelope_path")):
         core[field] = [e for e in core[field] if e[key] not in OWN]
     need(members["manifest_core_sha256"] == "sha256:" + sha(canonical(core)), "manifest fields")
+    # Nothing signs this statement's own entry, so compare it with the entries it signs.
+    need(all(signed[OWN[0]].get(k) == s.get(k) for s in signed.values()
+             for k in ("signer_identity", "issuer", "signature_algorithm")),
+         "the members statement's entry contradicts the signed entries")
 
     # Unpack, and write what sha256sum and openssl need.
     for name, data in files.items():
@@ -246,11 +250,14 @@ list and `openssl` on each signature, without step 2 and without a key from outs
 | Every statement signed again with another key | not found | untrusted signer (exit 3) |
 | The members statement removed | not found | found |
 | Unknown schema version, or an older bundle without a members statement | not found | unknown (exit 2) |
-| `signer_identity` or `signed_at` changed on the members statement's own entry | not found | **not found** |
+| `signer_identity` changed on the members statement's own entry | not found | found |
+| `signed_at` changed on the members statement's own entry | not found | **not found** |
 
 The last row is a limit of the format. The members statement cannot sign its own entries in
-`manifest.json`, so nothing signs the descriptive fields there. Trust the key you compared, not a
-name or time written in `manifest.json`.
+`manifest.json`. The check compares that entry's signer with the signed entries of the same key,
+but a time cannot be compared safely: a corrected clock can put an honest entry before the others.
+That `signed_at` is stated, not signed, and `nova verify` never shows it. Trust the key you
+compared, not a name or time written in `manifest.json`.
 
 ## What a pass does not show
 

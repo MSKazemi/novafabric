@@ -582,7 +582,12 @@ def manifest_core(manifest: dict[str, Any]) -> dict[str, Any]:
             core[key] = [
                 e
                 for e in value
-                if not (isinstance(e, dict) and e.get(field_name) in MEMBERS_STATEMENT_FILES)
+                # A forged list or object here is unhashable: never look it up as it is.
+                if not (
+                    isinstance(e, dict)
+                    and isinstance(e.get(field_name), str)
+                    and e[field_name] in MEMBERS_STATEMENT_FILES
+                )
             ]
     return core
 

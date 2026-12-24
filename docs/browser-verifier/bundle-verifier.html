@@ -977,7 +977,7 @@ source you trust, not from whoever sent you the bundle.</p>
       manifestHashOk: false, checked: 0, unsigned: [], badSignatures: [], badSubjects: [],
       fingerprints: [], notTrusted: [], errors: [], signedMembers: new Set(),
       membersPredicate: null, membersPromised: false, copies: [], carried: new Map(),
-      runIds: [],
+      runIds: [], signers: new Map(),
       records: recordBudget(),
     };
     const once = memo();
@@ -1086,6 +1086,7 @@ source you trust, not from whoever sent you the bundle.</p>
         continue;
       }
       r.checked++;
+      r.signers.set(path, fingerprint);
       if (!r.fingerprints.includes(fingerprint)) r.fingerprints.push(fingerprint);
       const isTrusted = trusted === null || trusted.has(fingerprint);
       if (!isTrusted) r.notTrusted.push(path);
@@ -1139,6 +1140,24 @@ source you trust, not from whoever sent you the bundle.</p>
     return r;
   }
 
+  /** Contradictions in the members statement's own signatures entry, which nothing signs. */
+  function ownEntryProblems(manifest, signers) {
+    const entries = asList(get(manifest, "signatures"))
+      .filter((e) => typeof get(e, "envelope_path") === "string");
+    const own = entries.filter((e) => MEMBERS_FILES.has(get(e, "envelope_path")));
+    if (own.length !== 1) {
+      return [`manifest.json has ${own.length} signature entries for the members statement, not 1`];
+    }
+    const key = signers.get(MEMBERS_ENVELOPE);
+    const signed = entries.filter((e) => e !== own[0] && key !== undefined
+      && signers.get(get(e, "envelope_path")) === key);
+    const said = (e, fact) => get(e, fact) ?? null;
+    return ["signer_identity", "issuer", "signature_algorithm"]
+      .filter((fact) => signed.length && signed.every((e) => said(e, fact) !== said(own[0], fact)))
+      .map((fact) => `the unsigned manifest entry of ${MEMBERS_ENVELOPE} states another ${fact} `
+        + "than the signed entries of the same key");
+  }
+
   async function checkMembers(manifest, report, digestOf, names) {
     const files = [...names].filter((n) => !n.endsWith("/"));
     const predicate = report.membersPredicate;
@@ -1174,6 +1193,7 @@ source you trust, not from whoever sent you the bundle.</p>
     if (await canonicalHash(core) !== predicate.get("manifest_core_sha256")) {
       problems.push("manifest.json fields differ from what the members statement signs");
     }
+    problems.push(...ownEntryProblems(manifest, report.signers));
     return { problems, signed: !problems.length, unsigned: [] };
   }
 

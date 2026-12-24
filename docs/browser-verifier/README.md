@@ -47,7 +47,7 @@ The same recipe as `nova verify <bundle>.zip` without `--tsa-ca-bundle`: artifac
 missing, unlisted and duplicate members, `manifest_hash`, DSSE Ed25519 signatures, the run,
 lineage, redaction and energy subjects against the bundle's own files, the manifest's run
 claims, the `derived/` files a run statement signs as carried, and the signed members
-statement. A bundle needs at least one verified run statement, and each certificate in it must
+statement, whose own manifest entry must not contradict the signed entries of the same key. A bundle needs at least one verified run statement, and each certificate in it must
 be one PEM public key and nothing else.
 
 It also reads `selection.json` (experimental), which

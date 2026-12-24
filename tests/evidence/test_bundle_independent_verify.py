@@ -613,11 +613,12 @@ def test_the_page_commands_do_not_pass_an_unknown_schema(
         _write(tmp_path / "b.zip", files), tmp_path, files["signatures/run.cert"]) == _UNKNOWN
 
 
-@pytest.mark.parametrize("field", ["signer_identity", "signed_at"])
-def test_the_page_states_the_field_nothing_signs(
-    field: str, produced: tuple[Path, str], tmp_path: Path
+@pytest.mark.parametrize(("field", "expected"), [
+    ("signer_identity", _FAIL), ("issuer", _FAIL), ("signed_at", _PASS)])
+def test_the_page_judges_the_entry_nothing_signs(
+    field: str, expected: int, produced: tuple[Path, str], tmp_path: Path
 ) -> None:
-    """A limit of the format that the page names. If this fails, correct the page."""
+    """``signed_at`` is a limit of the format that the page names."""
     files = _read(produced[0])
     manifest = json.loads(files["manifest.json"])
     (entry,) = (s for s in manifest["signatures"] if s["envelope_path"] == _MEMBERS_ENVELOPE)
@@ -625,8 +626,9 @@ def test_the_page_states_the_field_nothing_signs(
     files["manifest.json"] = json.dumps(manifest).encode()
     _edit_manifest(files, rehash=True)
     assert _follow_the_page(
-        _write(tmp_path / "b.zip", files), tmp_path, files["signatures/run.cert"]) == _PASS
-    assert f"`{field}`" in _PAGE.read_text(encoding="utf-8")
+        _write(tmp_path / "b.zip", files), tmp_path, files["signatures/run.cert"]) == expected
+    assert "`signed_at` changed on the members statement's own entry | not found | **not found**" in (
+        _PAGE.read_text(encoding="utf-8"))
 
 
 def test_the_page_commands_accept_a_carried_derived_file(
