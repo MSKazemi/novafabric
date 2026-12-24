@@ -254,6 +254,116 @@ def test_an_ordinary_url_or_code_sample_is_untouched(text: str) -> None:
     assert redact_secrets_in_text(text) == text
 
 
+# A password that starts like a port, and (since pack 0.13.2) one in a web URL. What follows
+# the "@" tells them from a path: a host with a port or a path, or for a web URL a host name.
+@pytest.mark.parametrize(
+    ("before", "password", "after"),
+    [
+        ("redis://:", f"12345/{_PW}", "@h"),  # no user, so nothing the digits could be a port of
+        ("redis://:", f"1/{_PW}", "@cache:6379/0"),
+        ("redis://:", f"12345,{_PW}", "@h"),
+        ("postgres://nova:", f"123/{_PW}", "@db/nova"),
+        ("postgres://nova:", f"1?{_PW}", "@db:5432"),
+        ("postgres://nova:", f"12#{_PW}", "@db/nova?sslmode=require"),
+        ("postgres://nova:", f"12345,{_PW}", "@db/nova"),
+        ("postgres://nova:", f"123/p@ss/{_PW}", "@db/nova"),
+        ("postgres://nova:", f"123/{_PW}", "@db?sslmode=require"),
+        ("mongodb://nova:", f"99/{_PW}", "@h1:27017,h2:27017/db"),
+        ("mongodb://nova:", f"99/{_PW}", "@h1,h2/db"),
+        ("postgres://nova:", f"123/{_PW}", "@[fe80::1]:5432/nova"),
+        ("amqp://nova:", "123/" + "wordsonly", "@mq:5672/vh"),
+        ("redis://nova:", f"12345/{_PW}", "@cache"),  # a digit before a letter: no path name
+        ("redis://nova:", "12345/" + "a+Bc=", "@cache"),
+        ("redis://nova:", "99999/" + "wordsonly", "@cache"),  # not a port
+        ("redis://nova:", "01234/" + "wordsonly", "@cache"),
+        ('{"dsn": "redis://:', f"12345/{_PW}", '@h", "mail": "a@b.example"}'),
+        ("https://alice:", f"ab/{_PW}", "@git.example/org/repo.git"),
+        ("https://alice:", f"ab/{_PW}", "@git.example"),
+        ("https://alice:", f"ab/{_PW}", "@gateway:8443/v1"),
+        ("https://alice:", f"ab/{_PW}", "@gateway/v1"),
+        ("https://alice:", f"ab/{_PW}", "@gateway"),
+        ("https://alice:", f"/{_PW}", "@git.example/r"),
+        ("https://alice:", f"ab?{_PW}", "@git.example/r"),
+        ("https://alice:", f"ab#{_PW}", "@git.example/r"),
+        ("https://alice:", f"12x/{_PW}", "@git.example/r"),
+        ("https://alice:", f"99999/{_PW}", "@git.example/r"),
+        ("https://alice:", "ab/" + "wordsonly", "@git.example/r"),
+        ("https://:", f"ab/{_PW}", "@git.example/r"),
+        ("git+https://me@corp.example:", f"ab/{_PW}", "@git.example/r"),
+        ("WSS://alice:", f"ab/{_PW}", "@feed.example/live"),
+        ("s3n://" + "AKIA:", "ab/cD3" + "fGh+/" + _PW, "@bucket/key"),
+        ("grpc://nova:", "words" + "only", "@svc:50051"),
+        ("grpc://nova:", "words/" + "only", "@svc:50051"),
+        ("postgres://nova:", f"ab/{_PW}", "@v2"),  # a host may be named like a version
+        ("postgres://nova:", f"ab/{_PW}", "@v2.db.example"),
+        ("s3://nova:", f"ab/{_PW}", "@v2.store.example"),
+        ("https://alice:", f"ab/{_PW}", "@v2.gw.example/r"),
+    ],
+)
+def test_a_password_that_reads_like_a_port_or_a_path_is_redacted_whole(
+    before: str, password: str, after: str
+) -> None:
+    expected = f"{before}{_MARK}{after}"
+    assert redact_secrets_in_text(before + password + after) == expected
+    assert redact_secrets_in_text(expected) == expected
+    assert "url-password" not in scan_text_rule_ids(expected)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "s3://bucket:x/a@b",
+        "s3://bucket:x/a@b/c",
+        "gs://bucket:logs/daily/a@b",
+        "docker://registry:latest/img@v1",
+        "docker://registry:v1.2/img2@v1.2.3",
+        "docker://registry.example:5000/org/app@v1",
+        "docker://localhost:5000/llama3.1@latest",
+        "docker://registry:latest/img2@sha256:" + "0f" * 32,
+        "oci://registry:stable/charts/nova@v0.9",
+        "grpc://svc:name/method@v2",
+        "grpc://svc:name/pkg.Service/GetUser@v2",
+        "grpc://svc:50051/pkg.Service@v2/method",
+        "docker://registry:latest/img2@v1.2.3-rc1",
+        "redis://cache:6379/0@x",
+        "npm://registry:4873/pkg@v1.2.3/dist",
+        "postgres://db:65535/nova@archive",
+        "https://gw.example:8443/v1/users/alice@corp.example/messages",
+        "https://registry.example:4873/@scope/pkg",
+        "https://registry.example:4873/@scope/pkg2a/x",
+        "http://:8080/users/a@b.example/x",
+        "https://host:port/@scope/pkg",
+        "https://host:PORT/users/a@b.example/x",
+        "http://svc:http/users/a@b.example/x",
+        "http://localhost:${PORT}/users/a@b.example/x",
+        "http://localhost:{port}/users/a@b.example/x",
+        "http://localhost:$PORT/users/a@b.example/x",
+        "http://localhost:%d/users/a@b.example/x",
+        "http://localhost:xxxx/users/a@b.example/x",
+        "https://github.com:org/repo@v1.0",
+        "https://github.com:org/repo@main",
+        "https://unpkg.example/@scope/pkg@1.2.3/x",
+        "https://gw.example/v1:generate/a@b.example/x",
+        "https://alice:tag?mail=a@b.example/x",
+    ],
+)
+def test_a_reference_that_holds_an_at_sign_stays_readable(text: str) -> None:
+    assert redact_secrets_in_text(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"https://alice:{_PW}@git.example/users/bob@corp.example/x",
+         f"https://alice:{_MARK}@git.example/users/bob@corp.example/x"),
+        (f"https://a:ab/{_PW}@h/r and https://b:ab/{_PW}@h/s",
+         f"https://a:{_MARK}@h/r and https://b:{_MARK}@h/s"),
+    ],
+)
+def test_a_web_url_keeps_what_follows_its_password(text: str, expected: str) -> None:
+    assert redact_secrets_in_text(text) == expected
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -277,11 +387,32 @@ def test_an_ordinary_url_or_code_sample_is_untouched(text: str) -> None:
         "redis://u:" + "a?b#" * 150_000,
         "redis://u:x/" + "p" * 600_000,
         "nats://u:a/b," * 40_000,
+        "redis://u:1/" * 50_000,
+        "redis://u:1/" + "a" * 600_000,
+        "redis://u:1/" + "@a" * 300_000,
+        "redis://u:1/" + "@a.b," * 100_000,
+        "redis://u:1/" + "@a," * 200_000 + "/",
+        "redis://u:1/" + "@v1/" * 150_000,
+        "redis://u:1/" + "\\u00e4" * 100_000,
+        "https://u:a/" * 50_000,
+        "https://u:" + "a/" * 300_000,
+        "https://u:a/" + "@a" * 300_000,
+        "https://u:a/" + "@a.b/" * 120_000 + " ",
+        "https://u:a/x" + "@" * 600_000,
+        "https://u:" + "${A" * 200_000,
+        "https://" + "a@" * 300_000 + ":a/b@c/d",
+        "s3://u:" + "a/" * 300_000,
+        "s3://" + "a:" * 300_000 + "/x@b",
+        "x://u:a@v1" * 60_000,
+        "x://u:/" + "a@v1." * 100_000,
     ],
     ids=["many-urls", "many-slashed", "many-at", "slash-run", "at-run", "x-at-run", "segments",
          "tail-segments", "slash-at", "queries", "long-name", "colon-slash", "escapes", "driver",
          "other-urls", "other-slashed", "other-slash-run", "other-mixed-run", "other-no-at",
-         "url-list"],
+         "url-list", "port-urls", "port-no-at", "port-at-run", "port-hosts", "port-host-list",
+         "port-versions", "port-escapes", "web-urls", "web-slash-run", "web-at-run",
+         "web-hosts", "web-only-at", "web-placeholders", "web-user-run", "ref-slash-run",
+         "ref-colons", "versions", "version-run"],
 )
 def test_a_hostile_database_url_is_scanned_in_linear_time(text: str) -> None:
     (pattern,) = [rule["pattern"] for rule in _RULES if rule["id"] == "url-password"]
