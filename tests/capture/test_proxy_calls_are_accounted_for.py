@@ -27,6 +27,7 @@ from novafabric.capture import workload_health
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.event_recorder import EventRecorder, set_current_recorder
+from novafabric.capture.hooks import _requests as _requests_hook
 from novafabric.capture.hooks._aiohttp import AiohttpHook
 from novafabric.capture.hooks._httpx import HttpxHook
 from novafabric.capture.hooks._requests import RequestsHook
@@ -39,9 +40,13 @@ from novafabric.capture.workload_health import (
     WORKLOAD_HEALTH_PREFIX,
     HeldCall,
     ProxyAccounts,
+    answered_by_own_proxy,
+    flush_workload_drops,
     merge_workload_drops,
 )
+from novafabric.evidence.completeness import compute_coverage
 from novafabric.proxy.api_proxy import ApiProxy
+from novafabric.replay._replayability_summary import assess_capsule, describe
 
 STREAM = "model-calls.jsonl"
 PATH = "/v1/chat/completions"
@@ -530,12 +535,120 @@ def test_hand_off_files_past_the_limit_still_count(
     assert _missing(writer, recorder) == 8
 
 
+def _answer_files(writer: CapsuleWriter) -> set[str]:
+    prefix = f"{WORKLOAD_HEALTH_PREFIX}proxy-answer-"
+    files = writer.capsule_dir.glob(f"{prefix}*")
+    return {f.name.removeprefix(prefix).removesuffix(".json") for f in files}
+
+
+def test_an_answer_is_kept_for_a_client_that_is_busy(writer: CapsuleWriter) -> None:
+    asked = workload_health.now_ms()
+    held = ProxyAccounts(writer.capsule_dir).hold()
+    assert held is not None
+    tokens = [held.vouch() for _ in range(300)]
+    assert all(answered_by_own_proxy(writer.capsule_dir, token, asked) for token in tokens)
+
+
 def test_answers_nobody_used_do_not_pile_up(
     writer: CapsuleWriter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(workload_health, "_MAX_UNUSED_ANSWERS", 3)
     held = ProxyAccounts(writer.capsule_dir).hold()
     assert held is not None
-    tokens = [held.vouch() for _ in range(5)]
-    left = {f.name for f in writer.capsule_dir.glob(f"{WORKLOAD_HEALTH_PREFIX}proxy-answer-*")}
-    assert left == {f"{WORKLOAD_HEALTH_PREFIX}proxy-answer-{token}.json" for token in tokens[2:]}
+    assert held.vouch() and held.vouch()
+    monkeypatch.setattr(workload_health, "_UNUSED_ANSWER_KEPT_S", 0.05)
+    time.sleep(0.1)
+    newest = held.vouch()
+    assert _answer_files(writer) == {newest}
+
+
+@pytest.mark.parametrize(("used", "state"), [(True, "missing"), (False, "unknown")])
+def test_past_the_limit_a_counted_call_is_not_known_to_be_missing(
+    used: bool, state: str, writer: CapsuleWriter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(workload_health, "_MAX_UNUSED_ANSWERS", 3)
+    asked = workload_health.now_ms()
+    held = ProxyAccounts(writer.capsule_dir).hold()
+    assert held is not None
+    tokens = []
+    for _ in range(5):
+        tokens.append(held.vouch())
+        if used:  # its file is gone, so it takes no place
+            assert answered_by_own_proxy(writer.capsule_dir, tokens[-1], asked)
+    held.release()
+    assert _answer_files(writer) == (set() if used else set(tokens[2:]))
+
+    client = EventRecorder(capsule_dir=writer.capsule_dir, run_id="r", capsule_id="r")
+    client.note_drop(STREAM)
+    flush_workload_drops(writer.capsule_dir, client)
+    recorder = EventRecorder(capsule_dir=writer.capsule_dir, run_id="r", capsule_id="r")
+    assert _missing(writer, recorder) == 1
+    recorder.finalize_health()
+
+    report = json.loads((writer.capsule_dir / "capture-health.json").read_text())
+    assert report["dropped_events"] == {STREAM: 1}
+    assert report.get("uncertain_events") == (None if used else {STREAM: 1})
+    streams = {s.stream: s for s in compute_coverage(writer.capsule_dir, "r").streams}
+    assert (streams[STREAM].state, streams[STREAM].missing) == (state, int(used))
+    line = describe(assess_capsule(writer.capsule_dir, {}).as_dict())
+    assert ("up to 1 model call not recorded" in line) is not used
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_a_redirected_request_without_a_hash_is_sent_as_ever(
+    broken: bool, writer: CapsuleWriter, recorder: EventRecorder, start_proxy: Start,
+    serve: Serve, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests = pytest.importorskip("requests")
+
+    class Request(requests.PreparedRequest):  # type: ignore[misc, name-defined]
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, Request) and self.url == other.url
+
+        def copy(self) -> Request:
+            copied = Request()
+            copied.__dict__.update(self.__dict__)
+            return copied
+
+    def fails(*args: Any) -> None:
+        raise RuntimeError("a defect of the hook")
+
+    if broken:
+        monkeypatch.setattr(_requests_hook, "take_hop", fails)
+    proxy = start_proxy(writer, ProxyAccounts(writer.capsule_dir))
+    request = Request()
+    request.prepare("POST", serve(lambda: (307, {"location": proxy + PATH})) + PATH,
+                    headers={}, json=BODY)
+    with requests.Session() as session:
+        assert session.send(request).status_code == 200
+    assert _records(writer) == 1
+    if not broken:
+        assert _missing(writer, recorder) == 0
+
+
+def test_a_plain_urllib_request_without_a_hash_is_no_model_call(
+    writer: CapsuleWriter, recorder: EventRecorder, serve: Serve
+) -> None:
+    class Request(urllib.request.Request):
+        def __eq__(self, other: object) -> bool:
+            return isinstance(other, Request) and self.full_url == other.full_url
+
+    urllib.request.urlopen(Request(serve(lambda: (200, {})) + "/page"), timeout=30).close()
+    assert _missing(writer, recorder) == 0
+
+
+def test_a_server_that_asks_for_credentials_first_answered_no_call(
+    writer: CapsuleWriter, recorder: EventRecorder, start_proxy: Start, serve: Serve
+) -> None:
+    requests = pytest.importorskip("requests")
+    proxy = start_proxy(writer, ProxyAccounts(writer.capsule_dir))
+    challenge = {"www-authenticate": 'Digest realm="r", nonce="n", qop="auth"'}
+    asked = iter([True, False])
+
+    def gateway() -> Answer:
+        if next(asked):
+            return 401, challenge
+        return 200, {PROXY_ACCOUNT_HEADER: _not_hooked(proxy + PATH, BODY)}
+
+    auth = requests.auth.HTTPDigestAuth("user", "word")
+    assert requests.post(serve(gateway) + PATH, json=BODY, auth=auth).status_code == 200
+    assert (_records(writer), _missing(writer, recorder)) == (1, 0)
