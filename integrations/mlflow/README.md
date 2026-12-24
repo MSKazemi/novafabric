@@ -70,7 +70,7 @@ python3 integrations/mlflow/live/demo_from_wheel.py --work ~/nova-mlflow-demo-ch
 ```
 
 Last run on 2026-12-24 on an AWS c7i.8xlarge (32 CPUs, 62 GiB) with Python 3.12.3: the demo and the
-six commands passed. The demo took 26 s there. That is one run, not a benchmark.
+six commands passed.
 
 ## Licences of what it downloads
 
