@@ -9377,6 +9377,10 @@ nova eval evidence-gate <baseline_id> <candidate_id> \
 
 `PASS_CANDIDATE` is not an approval: a person decides whether to promote.
 
+**One metric at a time.** The verdict is about `--metric` only. Other scores in the same capsules, a safety
+score included, are not looked at: a candidate that answers better and does more harm is a `PASS_CANDIDATE`
+for the answers. Run the gate once for each metric that matters, and read every verdict.
+
 Options: `--metric` and `--direction higher-better|lower-better` (both required), `--p0`, `--p1`,
 `--alpha`, `--beta` (as for `experiment compare`), `--experiments-dir`,
 `--accept-unsigned-scores`, `--accept-imported-scores`, `--json`.
