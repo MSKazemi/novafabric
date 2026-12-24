@@ -26,14 +26,9 @@ from novafabric._safe_path import (
 )
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.promote.bundle_store import PromoteBundleStore
-from novafabric.promote.exceptions import BundleNotFoundError, PolicyNotFoundError
+from novafabric.promote.exceptions import PolicyNotFoundError
 from novafabric.promote.policy_store import PolicyStore
-from novafabric.promote.predicates import (
-    PROPOSAL_PAYLOAD_TYPE,
-    EnvelopeError,
-    verify_promote_envelope,
-)
-from novafabric.promote.verifier import stored_decision, verify_sod
+from novafabric.promote.verifier import stored_decision, stored_proposal, verify_sod
 from novafabric.serve.refusal_text import path_refusal
 from novafabric.serve.safe_errors import withheld_text
 from novafabric.server.auth import AuthContext
@@ -212,24 +207,7 @@ async def list_seal_proposals(
     summaries: list[ProposalSummary] = []
 
     for proposal_uuid in proposal_uuids:
-        # Default values if parsing fails
-        proposer_subject = ""
-        justification = ""
-        timestamp = ""
-        policy_version = ""
-
-        try:
-            proposal_bytes = bundle_store.get_proposal(capsule_id, proposal_uuid)
-            payload_bytes, ps = verify_promote_envelope(proposal_bytes, PROPOSAL_PAYLOAD_TYPE)
-            proposer_subject = ps
-            predicate = json.loads(payload_bytes)
-            justification = predicate.get("justification", "")
-            timestamp = predicate.get("timestamp", "")
-            policy_version = str(predicate.get("policy_version", ""))
-        except (BundleNotFoundError, EnvelopeError, json.JSONDecodeError):
-            # Envelope unreadable — still include with defaults
-            pass
-
+        proposal = stored_proposal(capsule_id, proposal_uuid, bundle_store)
         # A signed "rejected" is stored in the same place and is not an approval.
         stored = stored_decision(capsule_id, proposal_uuid, bundle_store)
 
@@ -237,10 +215,10 @@ async def list_seal_proposals(
             ProposalSummary(
                 uuid=proposal_uuid,
                 capsule_id=capsule_id,
-                proposer_subject=proposer_subject,
-                justification=justification,
-                timestamp=timestamp,
-                policy_version=policy_version,
+                proposer_subject=proposal.proposer_subject,
+                justification=proposal.justification,
+                timestamp=proposal.timestamp,
+                policy_version=proposal.policy_version,
                 has_approval=stored.decision == "approved",
                 approver_subject=stored.approver_subject,
                 approval_timestamp=stored.timestamp,

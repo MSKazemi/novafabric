@@ -9003,10 +9003,11 @@ self-signed signer and is meant for local development only. `nova serve`, `nova 
 | 5 | Approval timestamp > Proposal timestamp (ordering) | 7 |
 
 Additional exit codes:
-- `3` — also: no trust root configured, a signer that does not chain to it, or a signed
-  policy whose signature does not verify
+- `3` — also: no trust root configured, a signer that does not chain to it, a signed
+  policy whose signature does not verify, or a signed proposal that is not a JSON object or
+  whose `policy_version` is not a version number (text or a whole number)
 - `2` — the `--ca-bundle` file cannot be read, or the `--db` file is not a SQLite database
-- `8` — no approval: the Approval bundle is missing, or the approver signed `decision: rejected` (releases up to v0.107.0 ignored the signed decision, so a rejection passed)
+- `8` — no approval: the Approval bundle is missing, what the approver signed is not a JSON object, or the approver signed `decision: rejected` (releases up to v0.107.0 ignored the signed decision, so a rejection passed)
 - `9` — Proposal bundle not found for capsule
 - `10` — the capsule does not exist (including a path that names no capsule), or is not the one that was proposed: the proposal's (or a
   bypass's) signed `capsule_digest` is not the SHA-256 of its `capsule.yaml` now — the capsule

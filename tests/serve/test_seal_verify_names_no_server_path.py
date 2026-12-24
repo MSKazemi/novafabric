@@ -1,5 +1,6 @@
 """Seal verification answers name no path or library text of the server, and quote no
-unverified content of a stored envelope.
+unverified content of a stored envelope. Signed content of the wrong type is refused too,
+never a 500.
 
 The approval verifier (``nova serve`` and ``nova server``) and the Sigstore verifier
 (``nova serve``) keep the full reason in the result, for the CLI, and in the server log.
@@ -30,6 +31,7 @@ from novafabric.promote.capsule_digest import capsule_content_digest  # noqa: E4
 from novafabric.promote.policy_store import PolicyStore  # noqa: E402
 from novafabric.promote.predicates import (  # noqa: E402
     APPROVAL_PAYLOAD_TYPE,
+    BYPASS_PAYLOAD_TYPE,
     PROPOSAL_PAYLOAD_TYPE,
     build_approval_predicate,
     build_policy_predicate,
@@ -68,20 +70,25 @@ def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (capsule / "capsule.yaml").write_text(f"run_id: {RUN}\n")
 
 
-def _verify(tmp_path: Path, surface: str, run_id: str = RUN) -> tuple[dict[str, Any], str]:
+def _ask(tmp_path: Path, surface: str, method: str, path: str) -> Any:
     runs = tmp_path / "runs"
     if surface == "serve":
         app = create_app(token=TOKEN, capsule_dir=runs, db_path=tmp_path / "r.db")
-        url = f"/api/seal/{run_id}/verify"
     else:
         app = create_server_app(
             ServerConfig(db_path=str(tmp_path / "server.db"), insecure_no_auth=True)
         )
         app.dependency_overrides[deps.get_capsule_dir] = lambda: runs
-        url = f"/v0/seal/{run_id}/verify"
+    url = f"{'/api' if surface == 'serve' else '/v0'}/seal/{path}"
     headers = HEADERS if surface == "serve" else {}
-    response = TestClient(app, raise_server_exceptions=False).post(url, headers=headers)
+    client = TestClient(app, raise_server_exceptions=False)
+    response = client.request(method, url, headers=headers)
     assert response.status_code == 200, response.text
+    return response
+
+
+def _verify(tmp_path: Path, surface: str, run_id: str = RUN) -> tuple[dict[str, Any], str]:
+    response = _ask(tmp_path, surface, "POST", f"{run_id}/verify")
     return response.json(), response.text
 
 
@@ -246,34 +253,45 @@ def _expired_signer(folder: Path) -> tuple[Path, Path]:
     return key_path, cert_path
 
 
+def _encoded(predicate: dict[str, Any]) -> bytes:
+    return json.dumps(predicate).encode()
+
+
+def _with(**fields: Any) -> Callable[[dict[str, Any]], bytes]:
+    return lambda predicate: _encoded({**predicate, **fields})
+
+
 def _store_chain(
     tmp_path: Path,
     *,
     proposal: Callable[[dict[str, Any]], None] = _same,
     approval: Callable[[dict[str, Any]], None] = _same,
-    policy: dict[str, Any] | None = None,
+    policy: dict[str, Any] | str | None = None,
     proposer: tuple[Path, Path] = (KEYS / "proposer.pem", KEYS / "proposer_cert.pem"),
+    proposes: Callable[[dict[str, Any]], bytes] = _encoded,
+    approves: Callable[[dict[str, Any]], bytes] = _encoded,
 ) -> None:
-    """Store a policy, a proposal and an approval of RUN, changed after they were signed."""
+    """Store a policy, a proposal and an approval of RUN.
+
+    *proposes* and *approves* give the bytes that are signed; *proposal* and *approval*
+    change the envelope afterwards.
+    """
     db = resolve_merkle_db_path()
     db.parent.mkdir(parents=True, exist_ok=True)
     policies = PolicyStore(db)
     try:
-        version = policies.put(
-            json.dumps(policy or build_policy_predicate(["proposer"], ["approver"]))
-        )
+        policy = policy or build_policy_predicate(["proposer"], ["approver"])
+        version = policies.put(policy if isinstance(policy, str) else json.dumps(policy))
     finally:
         policies.close()
 
     def _signed(
-        predicate: dict[str, Any],
+        payload: bytes,
         kind: str,
         signer: tuple[Path, Path],
         change: Callable[[dict[str, Any]], None],
     ) -> bytes:
-        envelope = json.loads(
-            sign_promote_envelope(json.dumps(predicate).encode(), kind, *signer)
-        )
+        envelope = json.loads(sign_promote_envelope(payload, kind, *signer))
         change(envelope)
         return json.dumps(envelope).encode()
 
@@ -285,15 +303,17 @@ def _store_chain(
         proposer_subject="proposer",
         policy_version=str(version),
     )
-    signed = _signed(proposed, PROPOSAL_PAYLOAD_TYPE, proposer, proposal)
-    # An approver signs before the change: some changed proposals have no digest at all.
-    original = _signed(proposed, PROPOSAL_PAYLOAD_TYPE, proposer, _same)
-    approved = build_approval_predicate(original, "approved", "approver")
+    signed = _signed(proposes(proposed), PROPOSAL_PAYLOAD_TYPE, proposer, proposal)
+    try:
+        approved = build_approval_predicate(signed, "approved", "approver")
+    except (ValueError, RecursionError):  # a proposal that has no digest at all
+        original = _signed(proposes(proposed), PROPOSAL_PAYLOAD_TYPE, proposer, _same)
+        approved = build_approval_predicate(original, "approved", "approver")
     bundles = PromoteBundleStore(_paths.seal_data_dir())
     uuid = bundles.put_proposal(RUN, signed)
     approver = (KEYS / "approver.pem", KEYS / "approver_cert.pem")
     bundles.put_approval(
-        RUN, _signed(approved, APPROVAL_PAYLOAD_TYPE, approver, approval), uuid
+        RUN, _signed(approves(approved), APPROVAL_PAYLOAD_TYPE, approver, approval), uuid
     )
 
 
@@ -359,3 +379,129 @@ def test_a_refusal_in_our_own_words_is_answered_as_it_is(
     _store_chain(tmp_path, policy=build_policy_predicate(["someone"], ["approver"]))
     body, _ = _verify(tmp_path, surface)
     assert body["message"] == "proposer key 'proposer' not in policy proposer_key_ids"
+
+
+# --- signed content of the wrong type or shape ---
+
+_NESTED = b"[" * 100_000 + b"]" * 100_000
+_BAD_VERSION = "the proposal's signed policy_version is not a policy version number"
+
+
+def _nested_extra(envelope: dict[str, Any]) -> None:
+    """An unsigned field that is still parsed, but too deep to canonicalize."""
+    value: list[Any] = []
+    for _ in range(3000):
+        value = [value]
+    envelope["extra"] = value
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+@pytest.mark.parametrize(
+    ("chain", "exit_code", "says"),
+    [
+        *(
+            ({"proposes": _with(policy_version=value)}, 3, _BAD_VERSION)
+            for value in (None, [], {}, True, 1.5, float("inf"), "", STORED, "9" * 30)
+        ),
+        *(
+            ({"proposes": lambda _, raw=raw: raw}, 3, "the signed proposal is not a JSON object")
+            for raw in (b"[]", b"null", b"not json", b"\xff", _NESTED)
+        ),
+        *(
+            ({"approves": lambda _, raw=raw: raw}, 8, "the signed approval is not a JSON object")
+            for raw in (b"[]", b"not json", b"\xff", _NESTED)
+        ),
+        *(
+            ({"approves": _with(proposal_digest=value)}, 5, "proposal_digest mismatch")
+            for value in (None, [], STORED, 1, {"sha256": None})
+        ),
+        ({"policy": _NESTED.decode()}, 3, "policy not found"),
+        ({"proposal": _nested_extra}, 5, "not canonicalizable"),
+        ({"proposes": _with(timestamp=None)}, 7, "timestamp missing or unparseable"),
+        ({"approves": _with(timestamp=[])}, 7, "timestamp missing or unparseable"),
+    ],
+)
+def test_signed_content_of_the_wrong_type_is_refused(
+    surface: str,
+    chain: dict[str, Any],
+    exit_code: int,
+    says: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(INSECURE_ENV, "1")
+    _store_chain(tmp_path, **chain)
+
+    body, text = _verify(tmp_path, surface)
+
+    assert body["passed"] is False and body["exit_code"] == exit_code, text
+    assert says in body["message"] and STORED not in text, text
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+@pytest.mark.parametrize(
+    ("signed", "answered"),
+    [("staging", "staging"), (None, None), ([STORED], None), ("a\ud800b", "a?b")],
+)
+def test_a_pass_answers_the_signed_environment_only_as_text(
+    surface: str,
+    signed: Any,
+    answered: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(INSECURE_ENV, "1")
+    _store_chain(tmp_path, proposes=_with(target_environment=signed))
+    body, text = _verify(tmp_path, surface)
+    assert body["passed"] is True, text
+    assert body["target_environment"] == answered
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+@pytest.mark.parametrize(
+    ("proposes", "listed"),
+    [
+        (_with(justification="why", timestamp="t", policy_version=7), ("why", "t", "7")),
+        (_with(justification=None, timestamp=1, policy_version=None), ("", "", "")),
+        (_with(justification=[STORED], timestamp={}, policy_version=[1]), ("", "", "")),
+        (_with(justification="a\ud800b", timestamp="t", policy_version="1"), ("a?b", "t", "1")),
+        (lambda _: b"[]", ("", "", "")),
+        (lambda _: b"\xff", ("", "", "")),
+        (lambda _: _NESTED, ("", "", "")),
+    ],
+)
+def test_the_proposal_list_answers_signed_fields_only_as_text(
+    surface: str,
+    proposes: Callable[[dict[str, Any]], bytes],
+    listed: tuple[str, str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(INSECURE_ENV, "1")
+    _store_chain(
+        tmp_path, proposes=proposes, approves=_with(timestamp="2026-01-01T00:00:00\ud800")
+    )
+    (row,) = _ask(tmp_path, surface, "GET", f"{RUN}/proposals").json()
+    assert (row["justification"], row["timestamp"], row["policy_version"]) == listed
+    assert row["proposer_subject"] == "proposer" and row["decision"] == "approved"
+    assert row["approval_timestamp"] == "2026-01-01T00:00:00?"
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+@pytest.mark.parametrize("payload", [b"[]", b"\xff", _NESTED])
+def test_a_record_that_is_no_json_object_does_not_decide_for_the_others(
+    surface: str, payload: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Next to an approved proposal: a bypass and a second proposal, both signed."""
+    monkeypatch.setenv(INSECURE_ENV, "1")
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    _store_chain(tmp_path)
+    bundles = PromoteBundleStore(_paths.seal_data_dir())
+    approver = (KEYS / "approver.pem", KEYS / "approver_cert.pem")
+    later = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    bundles.put_bypass(
+        RUN, sign_promote_envelope(payload, BYPASS_PAYLOAD_TYPE, *approver), later
+    )
+    bundles.put_proposal(RUN, sign_promote_envelope(payload, PROPOSAL_PAYLOAD_TYPE, *approver))
+    body, text = _verify(tmp_path, surface)
+    assert body["passed"] is True and body["message"] == "SoD verification passed", text
