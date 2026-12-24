@@ -5487,16 +5487,22 @@ The output is a DSSE envelope holding an in-toto Statement
 (`https://novafabric.ai/incident-handover/v0`): the record's id, classification, severity,
 status, times and run ids, marked `operator_asserted`; each bundle's file name, SHA-256,
 run ids, `signer_trust`, `signer_fingerprints` and `seal_notes`; `runs_without_evidence`;
-`runs_with_unanchored_evidence`; `cause: not_stated`; `text_sources`; and `does_not_prove`.
+`runs_with_unanchored_evidence`; `cause`; `text_sources`; and `does_not_prove`.
 The title and history of the record are left out, and none of a bundle's records are copied.
-The classification and run ids are signed as typed, and are not scanned for secrets.
 
-**A handover states no cause.** Some fields still hold words that somebody wrote, and those can
-name one: a classification `caused_by_vendor`, a bundle named `root-cause.zip`, a link, a seal
-note. `text_sources` names each such field and whose words it holds: `operator_asserted` (who
+Before signing, the secret scanner reads the incident id, the classification, the run ids, the
+bundles' file names, run ids and seal notes, the links and the cause. A match exits 1 and writes
+nothing; the error names the field and the rule, never the value. The scanner does not catch every
+secret, so read what you sign. It can also refuse a value that is no secret: a run id or
+classification of exactly 64 hex digits matches the `together-api-key` rule (`sha256:` in front of
+them does not).
+
+**NovaFabric states no cause.** Without `--cause` (below) the field `cause` is `not_stated`. Some
+fields still hold words that somebody wrote, and those can name one: a classification
+`caused_by_vendor`, a bundle named `root-cause.zip`, a link, a seal note. `text_sources` names each such field and whose words it holds: `operator_asserted` (who
 typed the record, named the file or added the link) or `bundle_signer_asserted` (the key in that
 bundle's `signer_fingerprints`). Read a cause found there as that party's claim: nothing checked
-it. `nova verify-envelope` says so for every handover.
+it. `nova verify-envelope` says so for every such handover.
 
 A bundle carries the key that checks its own signature, so verifying it does not show who
 signed it. The command applies the evidence trust list `nova serve` uses
@@ -5528,8 +5534,35 @@ claim, not evidence.** The signature shows that the key holder wrote that text; 
 it, and nothing shows that the target exists, that an approval was given, or that a retest
 passed. `nova verify-envelope` prints the links with that limit. `REF` is one word of at most
 2048 printable ASCII characters; a URL with a query string or a user name, and a value the
-secret scanner matches, are refused (the scanner does not catch every secret). Without
-`--link` there is no `links` field.
+secret scanner matches, are refused. Without `--link` there is no `links` field.
+
+`--cause TEXT` signs a cause in your words, always as your claim, with one of two bases:
+
+```bash
+nova incident handover inc-0123abcd4567 --bundle evidence.zip --key signing_key.pem \
+  --cause "the retry limit was removed" --output handover.json      # a hypothesis
+nova incident handover inc-0123abcd4567 --bundle evidence.zip --key signing_key.pem \
+  --link retest=run-after-fix --cause "the retry limit was removed" --cause-basis supported \
+  --cause-evidence bundle=evidence.zip --cause-evidence link=run-after-fix \
+  --output handover.json
+```
+
+| `--cause-basis` | Meaning |
+|---|---|
+| `hypothesis` (default) | You suspect this cause. `--cause-evidence` is optional |
+| `supported` | You say that evidence supports it. At least one `--cause-evidence` is required |
+
+`--cause-evidence KIND=REF` (repeatable, at most 100) must name something in this handover:
+`bundle=` the file name of one bundle, `run=` a run that one of the bundles holds, or `link=` the
+`REF` of a `--link`. Anything else is refused, and so is a linked run that no bundle covers. The
+text is one printable line of at most 1000 characters.
+
+The handover then holds `cause: operator_asserted` and `stated_cause` with `text`, `basis`,
+`evidence` and `source: operator_asserted`. **`supported` is your word, not a result.** NovaFabric
+checks that the evidence is named here, never that it supports the cause. `nova verify-envelope`
+prints the cause with its basis and "not checked", and never turns one basis into the other. If a
+handover from another tool says `supported` without evidence it holds, it says that too; the exit
+code stays 0, because the signature is valid.
 
 The recipient needs no incident database and no network:
 
@@ -5556,8 +5589,8 @@ says for each file:
 Without `--bundle` it prints `bundle files: not checked` and the exit code says only whether the
 signature is valid. It never looks inside a bundle; `nova verify` does.
 
-`--format report` prints the handover as plain text instead: what is stated and by whom, that no
-cause is stated, what was checked now and what was not, and what all this does not prove. The
+`--format report` prints the handover as plain text instead: what is stated and by whom, the cause
+if one is claimed, what was checked now and what was not, and what all this does not prove. The
 limits are NovaFabric's own text, so a signer cannot leave them out. Both options need an incident
 handover; on another envelope they exit 1.
 

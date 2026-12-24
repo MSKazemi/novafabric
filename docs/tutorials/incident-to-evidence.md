@@ -144,7 +144,8 @@ nova incident handover "$INCIDENT" --bundle native-evidence.zip \
 nova verify-envelope handover.json --key signer.pub.pem
 ```
 
-The handover signs which bundles belong to the incident. It states no cause. If you leave a bundle
+The handover signs which bundles belong to the incident. It states no cause unless you add one with
+`--cause`, which is signed as your claim. If you leave a bundle
 out, the command prints the run under `Linked runs with no bundle here` and signs that fact.
 `signer.pub.pem` must reach the recipient by a route you both trust; a key sent along with the files
 shows only that they agree with each other.
@@ -166,7 +167,7 @@ bundle. It cannot show what was never recorded.
 
 - No automatic trigger from an alert, and no link back to the tool that raised it (you can sign one as
   your own claim with `nova incident handover --link`).
-- No root cause, and no compliance conclusion.
+- No root cause: one that you state with `--cause` is your claim, not a finding. No compliance conclusion.
 - No replay of an imported trace.
 - It was run with one model call and no tool calls; other replay surfaces are described in the
   [user guide](../user-guide.md).
