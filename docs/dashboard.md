@@ -941,9 +941,9 @@ about a system condition, not one run. An incident links runs only when it is op
 (in **Incidents** → **Open incident**, or **Open incident from this alert**, below).
 **Verification status** is what the record says: a seal alert is shown as a *recorded* failure
 with its time; everything else reads **not checked here** — the panel never runs a check.
-API: `GET /api/alerts/recent` rows carry three additive, nullable fields: `capsule_dir`,
-`claimed_run_id` (unverified, as above) and `first_divergence`
-(`{path, reason, stream, divergent_files}`); see
+API: `GET /api/alerts/recent` rows carry four additive, nullable fields: `capsule_dir`,
+`claimed_run_id` (unverified, as above), `first_divergence`
+(`{path, reason, stream, divergent_files}`) and `failed_run` (`{state, run_id}`); see
 [Monitoring](ops/monitoring.md) (§ “Dashboard read endpoint”).
 **Exact or lower-bound counts** *(experimental)*. The **recent alerts**, **critical** and **delivery failures** tiles show a plain number only when the bounded read is provably complete (`truncated: false` and a `total` below the 100 requested); otherwise they read *at least N* (critical and failures say *of the N shown*) and a note names why — never a truncated count as the total.
 
@@ -964,8 +964,16 @@ The Infra **Backups** card lists the backup sets its count covers, and says when
 **The journey on a real server** *(experimental)*. A jump from an alert's triage panel to a run view is a browser history entry: **Back** returns to Alerts, **Forward** opens the view again, and focus moves to the main region. `tests/live/alert-triage-journey.spec.ts` drives this by keyboard only against a real `nova serve`, at 1280 px and 390 px wide: a changed sealed capsule fails `nova verify`, and from that alert the operator opens the run, its Events view and its Integrity checks, runs the verification, and comes back each time.
 
 **What this alert points to** *(experimental, second slice)*. For an alert, the panel lists
-four references, each either a link to another view of this dashboard or a sentence naming
-the id the alert does not carry:
+these references, each either a link to another view of this dashboard or a sentence naming
+what is missing:
+- **Capsule that failed** (seal alerts that record the failed directory) — *Open the failed
+  capsule* and *Open the failed capsule's Integrity checks*. The server says which of its runs
+  that directory is, by its place in the capsule store and never by its `capsule.yaml`, so the
+  link opens the directory that failed, as it is now. When the manifest names a different run,
+  the panel says so. There is no link, and the reason is given, when the capsule was moved or
+  deleted, is outside this server's store, is or contains a link, or the store cannot be read, or
+  when the server is too old to answer. The panel names no cause: the alert records only that
+  the check failed. Covered by `tests/unit/triage-failed-capsule.test.tsx`.
 - **Run** — *Open in the Run Explorer*, only when the alert carries `claimed_run_id`; badged
   **unverified**, for the reason above.
 - **Recorded event** — the same run's **Events** view with nothing selected. No alert names a
@@ -978,8 +986,8 @@ the id the alert does not carry:
 - **Alert rule** — never a link: alerts carry no rule id; each `ops.*` type is raised by a
   built-in source.
 
-Without a run id (every quota, rate-limit, policy, drift and backup alert, and seal alerts
-raised before the field existed) no link is built. Each link is checked against the
+With neither a run id nor a failed directory (every quota, rate-limit, policy, drift and backup
+alert, and seal alerts raised before the fields existed) no link is built. Each link is checked against the
 server's `/api/version` capability list (`runs`): when the server does not serve the view,
 the link is replaced by why and how to enable it. While that answer is pending or unknown,
 the link is shown and the server answers.
