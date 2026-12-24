@@ -276,7 +276,8 @@ restart it; the manifest then says `otlp.content: full`, and each record also li
 digests under `otlp.content_digests`. A request cannot change this. In Python, the level is read
 when `ingest_otlp_json` is called, or pass `content="full"` or `content="digest"` (and
 optionally `digest_key=` with 32 bytes). Span, tool and agent names are kept in both modes, cut
-to 256 characters. Capsules ingested before this default are not changed.
+to 256 characters; one over 4,096 characters is replaced by `[withheld: N characters]`. Capsules
+ingested before this default are not changed.
 
 `nova diff` compares withheld content by digest only when both sides use the same `key_id`;
 otherwise it reports the call's content as **not comparable**, never as unchanged, and
@@ -359,8 +360,8 @@ toolkit exports functions, workflows and tasks all as `CHAIN`, so ingest also re
 sink)*. **Export the `openinference` projection** if refusals matter: it is the only one of the
 three whose guardrail spans ingest can read. A refusal there becomes a `blocked` record named
 after the guardrail, with the refused tool in `details.target_name`. A target that is not
-shaped like a name (up to 256 letters, digits and `_.:/@+-`), or that matches a secret rule, is
-left out and the record says `details.target_name_withheld: true`. What an import does not
+shaped like a name (up to 256 letters, digits and `_.:/@+-`), that matches a secret rule, or that has over 4,096
+characters, is left out and the record says `details.target_name_withheld: true`. What an import does not
 show, and why:
 
 - **A tool that started and never ended** was in none of the three projections. Nothing else in

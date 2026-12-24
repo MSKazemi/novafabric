@@ -79,7 +79,12 @@ from novafabric.capture.log_level import (
     from_otel_severity_text,
     severity_rank,
 )
-from novafabric.otel.content_gate import ContentDigester, _unavailable_reason
+from novafabric.otel.content_gate import (
+    MAX_SCANNED_NAME_CHARS,
+    ContentDigester,
+    _unavailable_reason,
+    bound_name,
+)
 from novafabric.otel.genai_ingest import (
     OTLPIngestError,
     _b64_to_hex,
@@ -326,6 +331,12 @@ class _Redactor:
             self.count += 1
         return cleaned[:limit]
 
+    def name(self, text: str, limit: int) -> str:
+        """*text* redacted and cut; one too long to be a name is withheld unread."""
+        if len(text) > MAX_SCANNED_NAME_CHARS:
+            return bound_name(text)
+        return self(text, limit)
+
 
 def _run_id(record: dict[str, Any]) -> str | None:
     for source in (record["attributes"], record["resource"]):
@@ -366,7 +377,7 @@ def _shape(
     names: dict[str, str] = {}
     taken: set[str] = set()
     for key in keys[:MAX_ATTRIBUTE_KEYS]:
-        masked = redact(key, MAX_ATTRIBUTE_VALUE_CHARS)
+        masked = redact.name(key, MAX_ATTRIBUTE_VALUE_CHARS)
         name, n = masked, 2
         while name in taken:
             name, n = f"{masked}~{n}", n + 1
@@ -405,15 +416,15 @@ def _shape(
         out["severity_number"] = number
     text = record["severity_text"]
     if isinstance(text, str) and text:
-        out["severity_text"] = redact(text, MAX_SEVERITY_TEXT_CHARS)
+        out["severity_text"] = redact.name(text, MAX_SEVERITY_TEXT_CHARS)
     level = _level(record)
     if level is not None:
         out["log_level"] = level
     service = record["resource"].get("service.name")
     if isinstance(service, str) and service:
-        out["service_name"] = redact(service, MAX_ATTRIBUTE_VALUE_CHARS)
+        out["service_name"] = redact.name(service, MAX_ATTRIBUTE_VALUE_CHARS)
     if isinstance(record.get("event_name"), str):
-        out["event_name"] = redact(record["event_name"], MAX_ATTRIBUTE_VALUE_CHARS)
+        out["event_name"] = redact.name(record["event_name"], MAX_ATTRIBUTE_VALUE_CHARS)
     if store_body:
         if body_text:
             out["body"]["text"] = redact(body_text, MAX_BODY_CHARS)
@@ -667,7 +678,10 @@ def register_otlp_logs_route(app: Any, *, capsule_dir: Path, verify_token: Any) 
         """Ingest an OTLP logs export into the sidecar log store (ADR-0293, experimental)."""
         import asyncio  # noqa: PLC0415
 
-        from novafabric.serve.body_limits import read_otlp_body  # noqa: PLC0415
+        from novafabric.serve.body_limits import (  # noqa: PLC0415
+            finish_with_body,
+            read_otlp_body,
+        )
 
         # Bounded read, 413 past the cap: ``await request.body()`` buffered the
         # whole body before the size check in ingest_otlp_logs_body could run.
@@ -675,11 +689,14 @@ def register_otlp_logs_route(app: Any, *, capsule_dir: Path, verify_token: Any) 
         body = await read_otlp_body(request, MAX_REQUEST_BYTES)
         try:
             # Off the event loop: decoding and the sidecar-store appends are sync IO.
-            return await asyncio.to_thread(
-                ingest_otlp_logs_body,
-                body,
-                request.headers.get("content-type", ""),
-                capsule_dir=capsule_dir,
+            return await finish_with_body(
+                request,
+                asyncio.to_thread(
+                    ingest_otlp_logs_body,
+                    body,
+                    request.headers.get("content-type", ""),
+                    capsule_dir=capsule_dir,
+                ),
             )
         except OTLPLogsIngestError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
