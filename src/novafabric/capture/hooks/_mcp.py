@@ -31,6 +31,7 @@ from pydantic import BaseModel
 
 from novafabric.capture._jsonable import json_default
 from novafabric.capture._locks import CaptureLock
+from novafabric.capture._tool_codec import MCP_UNKNOWN_RESULT_TYPE, UNKNOWN_RESULT_TYPE_REASON
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_recorder, get_current_writer
 from novafabric.capture.hooks._fail_open import exception_text
@@ -103,6 +104,9 @@ MCP_INPUT_REQUIRED = "McpInputRequired"
 #: The ``resultType`` of that answer (MCP 2026-07-28, Multi Round-Trip Requests).
 MCP_INPUT_REQUIRED_RESULT_TYPE = INPUT_REQUIRED_RESULT_TYPE
 
+#: Every ``resultType`` that is understood. An absent one means ``complete``.
+_KNOWN_RESULT_TYPES = ("complete", INPUT_REQUIRED_RESULT_TYPE)
+
 #: ``call_tool`` keyword to the ``tools/call`` parameter it becomes on a retry.
 _RETRY_PARAMS = (("input_responses", "inputResponses"), ("request_state", "requestState"))
 
@@ -137,7 +141,12 @@ def _retry_params(kwargs: dict[str, Any]) -> dict[str, Any]:
 def mcp_tool_error(result: Any) -> dict[str, Any] | None:
     """The ``error`` block for a ``tools/call`` result that is not a success.
 
-    MCP reports both cases in the result, not as a JSON-RPC error. ``isError:
+    A ``resultType`` that is present but not understood (another string, or not a
+    string at all) makes the whole answer invalid, whatever else it says. Its
+    message is fixed text: the value is the server's and stays in the recorded
+    result only.
+
+    MCP reports both other cases in the result, not as a JSON-RPC error. ``isError:
     true`` is a failed call (review capture-runners-22); the message is the
     result's text content. ``resultType: "input_required"`` means the tool has
     not completed: the client retries with the input asked for, and that retry is
@@ -147,6 +156,12 @@ def mcp_tool_error(result: Any) -> dict[str, Any] | None:
     """
     if not isinstance(result, dict):
         return None
+    if "resultType" in result and result["resultType"] not in _KNOWN_RESULT_TYPES:
+        return {
+            "type": MCP_UNKNOWN_RESULT_TYPE,
+            "message": UNKNOWN_RESULT_TYPE_REASON,
+            "traceback_ref": None,
+        }
     if result.get("isError") is True:
         texts = [
             item["text"] for item in result.get("content") or []

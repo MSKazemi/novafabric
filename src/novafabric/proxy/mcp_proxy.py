@@ -623,7 +623,8 @@ def _jsonrpc_error(err: Any) -> dict[str, Any]:
 
 
 def _mark_tool_error(record: dict[str, Any], result: dict[str, Any]) -> None:
-    """A failed (``isError``) or unfinished (``input_required``) result is not a success."""
+    """A failed (``isError``), unfinished (``input_required``) or invalid (unrecognised
+    ``resultType``) result is not a success."""
     tool_error = mcp_tool_error(result)
     if tool_error is not None:
         record["status"] = "error"
