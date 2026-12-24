@@ -4930,7 +4930,9 @@ def create_app(
     )
 
     # ---------- recent operational alerts (ADR-0192 D6 read surface) ----------
-    app.include_router(build_alerts_router(verify_token, db_path=db_path))
+    app.include_router(
+        build_alerts_router(verify_token, db_path=db_path, capsule_dir=capsule_dir)
+    )
 
     # ---------- admin API-keys read view (ADR-0193 slice 2) ----------
     # Read-only, secret-free projection for the dashboard admin console.

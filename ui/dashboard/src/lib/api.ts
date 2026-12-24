@@ -142,6 +142,16 @@ export interface AlertRow {
   claimed_run_id?: string | null;
   /** Issue #276: first evidence file the seal no longer matches (file granularity, #74). */
   first_divergence?: AlertFirstDivergence | null;
+  /** Issue #276: which run of this server's store `capsule_dir` is now. Null when the alert
+   *  records no directory; absent from servers that do not look it up. */
+  failed_run?: AlertFailedRun | null;
+}
+
+export interface AlertFailedRun {
+  /** `held`: `GET /api/runs/{run_id}` serves exactly the directory that failed. */
+  state: 'held' | 'missing' | 'outside_store' | 'not_linkable' | 'unreadable';
+  /** The directory's name; set only for `held`. */
+  run_id: string | null;
 }
 
 export interface AlertFirstDivergence {

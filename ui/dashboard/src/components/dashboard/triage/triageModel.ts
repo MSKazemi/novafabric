@@ -12,7 +12,8 @@
  *  - A seal alert's `claimed_run_id` comes from the FAILED capsule's own
  *    capsule.yaml, which the failed seal no longer vouches for: a tampered
  *    capsule can name an innocent run. It is shown labelled unverified, never
- *    loaded as the subject, and commands target the capsule that failed.
+ *    loaded as the subject, and commands target the capsule that failed. That
+ *    capsule's run view is linked only when the server names it (`failed_run`).
  *  - A run id that is not a plain ref (only dots, a slash, …) is never put into
  *    a request path or a link: `/api/runs/..` would resolve to another route.
  *  - Verification status is what the record says (a seal alert *is* a recorded
@@ -22,7 +23,7 @@
  */
 import type { AlertRow, IncidentView } from '../../../lib/api';
 import { shellQuote } from '../../../lib/shell';
-import { alertEvidenceRefs, type EvidenceRef } from './evidenceRefs';
+import { alertEvidenceRefs, failedRunId, type EvidenceRef } from './evidenceRefs';
 
 export interface TimelineEntry {
   /** ISO timestamp, or null when the record holds no time for this step. */
@@ -217,7 +218,7 @@ export function alertTriage(row: AlertRow): TriageModel {
       'records and other audited actions. Read-only.',
   });
 
-  const noRun = !claimedId;
+  const noRun = !claimedId && !failedRunId(row);
   let noRunHint: string | null = null;
   if (noRun) {
     noRunHint = isSeal

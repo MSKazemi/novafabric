@@ -111,8 +111,8 @@ export default function EvidenceLinks({ refs, capabilities, onOpen }: EvidenceLi
         What this alert points to
       </h4>
       <p className="mb-2 text-[var(--color-text-muted)]">
-        Links are built only from ids the alert itself carries; a missing id is named, never guessed. Each link
-        opens another view of this dashboard.
+        Links are built only from ids the alert records and from the run this server says the failed directory
+        is; a missing id is named, never guessed. Each link opens another view of this dashboard.
       </p>
       <ul className="space-y-2">
         {refs.map((r) => (
