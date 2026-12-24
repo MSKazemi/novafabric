@@ -360,7 +360,9 @@ def _unserved_label(record: Any, records: list[Any]) -> str:
     return "LIVE"
 
 
-def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+def _read_jsonl(
+    path: Path, unreadable: dict[str, int] | None = None
+) -> list[dict[str, Any]]:
     # Absent = no recorded calls. Present but unusable (a link, FIFO, directory)
     # raises CapsuleRequiredFileError: a replay never runs on a partial record.
     records = []
@@ -379,6 +381,8 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
                 except (ValueError, RecursionError):
                     skipped.append(number)
         if skipped:
+            if unreadable is not None:
+                unreadable[path.name] = len(skipped)
             _log.warning(
                 "%s: skipped %d line(s) that are not a JSON record (first: line %d); "
                 "they are not part of this replay",
@@ -684,13 +688,21 @@ class ReplayEngine:
         # records are neither served nor counted (model_calls_recorded).
         # ADR-0319 classifies servability over the whole stream: a record's
         # role depends on the records around it.
-        recorded_model_records = _read_jsonl(self._capsule_dir / "model-calls.jsonl")
+        unreadable: dict[str, int] = {}
+        recorded_model_records = _read_jsonl(
+            self._capsule_dir / "model-calls.jsonl", unreadable
+        )
         model_calls = logical_model_calls(recorded_model_records)
         # MCP input-request exchange records share the stream; they are not calls.
+        tool_records = _read_jsonl(self._capsule_dir / "tool-calls.jsonl", unreadable)
         tool_calls = [
-            r for r in _read_jsonl(self._capsule_dir / "tool-calls.jsonl")
-            if not is_exchange_leg(r)
+            r for r in tool_records if isinstance(r, dict) and not is_exchange_leg(r)
         ]
+        # A JSON line that is not an object is no tool call.
+        if not_objects := sum(1 for r in tool_records if not isinstance(r, dict)):
+            unreadable["tool-calls.jsonl"] = (
+                unreadable.get("tool-calls.jsonl", 0) + not_objects
+            )
         if self._flags.mode == "mocked":
             # ADR-0306 r3: a payloads-off tool result the next recorded model
             # request echoes under exactly the recorded digest is servable.
@@ -760,7 +772,7 @@ class ReplayEngine:
 
         if self._flags.dry_run:
             return self._dry_run(
-                run_id, manifest, evaluator, tool_calls, env_warnings,
+                run_id, manifest, evaluator, tool_calls, env_warnings, unreadable=unreadable,
                 recorded_model_records=recorded_model_records,
                 not_servable=not_servable,
             )
@@ -1092,6 +1104,7 @@ class ReplayEngine:
         *,
         recorded_model_records: list[Any] | None = None,
         not_servable: dict[str, dict[str, Any]] | None = None,
+        unreadable: dict[str, int] | None = None,
     ) -> ReplayResult:
         start = _now()
         t0 = time.monotonic()
@@ -1099,7 +1112,7 @@ class ReplayEngine:
         result_dir = self._base_dir / replay_id
         not_servable = not_servable or {}
 
-        report = evaluator.dry_run_report(tool_calls)
+        report = evaluator.dry_run_report(tool_calls, unreadable=unreadable)
         # Say what the real run would do with a capsule that records no
         # command: `mocked` refuses it (same message, same error), and
         # `intervention` emits the counterfactual streams without re-running.

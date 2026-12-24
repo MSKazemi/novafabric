@@ -18,6 +18,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ReplayWorkspace from '@/components/replay/ReplayWorkspace';
 import { servabilityLine } from '@/components/replay/ModeCard';
+import { SummaryBlock } from '@/components/replay/ReplayabilityReport';
 import {
   REPLAY_MODES,
   mockedDryRunCommand,
@@ -123,6 +124,29 @@ describe('mode contracts', () => {
     expect(servabilityLine(strict, null)).toMatch(/^Unknown/);
     const none = { ...refusing, replayable: 'none' as const, reexecution: { reexecutable: false, source: null, guard: null } };
     expect(servabilityLine(permissive, none)).toMatch(/cannot be re-run/);
+  });
+
+  it('never says that every call is served when lines could not be read or nothing was recorded', () => {
+    const base: ReplayabilitySummary = {
+      ...refusing, strict_mocked: 'start', refusal: null, reasons: [],
+      model_calls: { recorded: 0, servable: 0 }, tool_calls: { recorded: 0, servable: 0 },
+    };
+    const detail = '2 lines of tool-calls.jsonl could not be read';
+    const unreadable: ReplayabilitySummary = {
+      ...base, replayable: 'partial',
+      reasons: [{ code: 'record_not_readable', count: 2, refuses_strict: false, summary: detail, detail }],
+    };
+    const empty: ReplayabilitySummary = { ...base, replayable: 'full', nothing_recorded: true };
+    const strict = REPLAY_MODES.find(m => m.cliMode === 'mocked' && !m.flags.includes('--permissive'))!;
+    expect(servabilityLine(strict, unreadable)).toMatch(/not every recorded call is served/);
+    expect(servabilityLine(strict, empty)).toMatch(/Nothing was recorded/);
+
+    const { rerender, container } = render(<SummaryBlock summary={unreadable} />);
+    expect(screen.getByText(detail)).toBeInTheDocument();
+    expect(container.textContent).toMatch(/not every recorded call would be served/);
+    rerender(<SummaryBlock summary={empty} />);
+    expect(container.textContent).toMatch(/no model or tool call was recorded/);
+    expect(container.textContent).not.toMatch(/every recorded call/);
   });
 });
 

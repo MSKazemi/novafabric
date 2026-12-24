@@ -19,12 +19,18 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from novafabric.capture import _tool_codec as codec
 from novafabric.capture.finalize import evidence_digests
 from novafabric.capture.hooks._python_tool import PAYLOADS_OFF_REASON
-from novafabric.cli.capture import REQUIRE_REPLAYABLE_EXIT
+from novafabric.cli.capture import (
+    REQUIRE_REPLAYABLE_EXIT,
+    _omitted_payload_notice,
+    _replayability_line,
+)
 from novafabric.cli.main import app
 from novafabric.replay._replayability_summary import (
     REPLAYABILITY_REF,
+    assess_capsule,
     count_omitted_tool_payloads,
     read_replayability,
 )
@@ -357,6 +363,87 @@ def test_an_unreadable_tool_stream_is_not_counted_as_zero(tmp_path: Path) -> Non
     assert count_omitted_tool_payloads(tmp_path) == 0  # absent: no tool call
     (tmp_path / "tool-calls.jsonl").symlink_to(tmp_path / "elsewhere")
     assert count_omitted_tool_payloads(tmp_path) is None
+
+
+NESTED_AND_ASYNC = '''
+import asyncio
+from novafabric.capture import record
+
+@record.tool(mutation_class="read-only")
+def inner(a):
+    return a * 100
+
+@record.tool(mutation_class="read-only")
+def outer(a):
+    return inner(a)
+
+@record.tool(mutation_class="read-only")
+async def later(a):
+    return a
+
+if __import__("os").environ["STEPS"] == "nested":
+    outer(1)
+else:
+    asyncio.run(later(2))
+'''
+
+
+@pytest.mark.parametrize(("steps", "calls"), [("nested", 2), ("async", 1)])
+def test_nested_and_async_calls_are_each_counted_once(env: Env, steps: str, calls: int) -> None:
+    env.agent.write_text(NESTED_AND_ASYNC)
+    result, capsule = env.capture(steps)
+    assert result.exit_code == 0, result.output
+    assert len((capsule / "tool-calls.jsonl").read_text().splitlines()) == calls
+    text = _flat(result.output)
+    assert text.count(_NOTICE) == 1
+    assert f"! {calls} {_NOTICE}" in text
+
+
+def test_a_result_over_the_size_limit_is_not_a_payload_left_out_by_the_level(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
+    monkeypatch.setenv("NOVAFABRIC_TOOL_RESULT_MAX_BYTES", "0")
+    result, capsule = env.capture("tool")
+    assert result.exit_code == 0, result.output
+    assert _summary(capsule)["tool_calls"]["not_servable"] == 2, "the limit must have applied"
+    assert _NOTICE not in _flat(result.output)
+
+
+def test_a_result_recovered_from_a_model_request_still_gets_the_notice(tmp_path: Path) -> None:
+    """The ``replay:`` line says every call is served; the payload was left out all the same."""
+    digest = codec.encode_result("disk full", keep_value=False).digest
+    tool = {
+        "tool_call_id": "t-1", "tool_name": "read_log", "transport": "python",
+        "mutation_class": "unknown", "arguments": {}, "result": None, "status": "success",
+        "extensions": {
+            codec.TOOL_SURFACE_EXT: codec.TOOL_SURFACE_LANGCHAIN_TOOL,
+            codec.LANGCHAIN_SEAM_EXT: codec.LANGCHAIN_SEAM_OBSERVED,
+            "io.novafabric.langchain_tool_call_id": "call-1",
+            codec.ARGUMENTS_DIGEST_EXT: "abc",
+            codec.RESULT_DIGEST_EXT: digest,
+            codec.RESULT_CODEC_EXT: codec.CODEC_NOT_SERVABLE,
+            codec.NOT_SERVABLE_REASON_EXT: PAYLOADS_OFF_REASON,
+        },
+    }
+    model = {
+        "model_call_id": "m-1", "gen_ai.system": "openai", "status": "success",
+        "gen_ai.request.messages": [
+            {"role": "assistant", "tool_calls": [
+                {"id": "call-1", "type": "function",
+                 "function": {"name": "read_log", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "call-1", "content": "disk full"},
+        ],
+        "gen_ai.response.choices": [{"index": 0, "message": {"content": "ok"}}],
+    }
+    (tmp_path / "tool-calls.jsonl").write_text(json.dumps(tool) + "\n")
+    (tmp_path / "model-calls.jsonl").write_text(json.dumps(model) + "\n")
+    manifest = {"command": ["python", "agent.py"], "capture_mode": "cli-wrapper"}
+    line, full = _replayability_line(assess_capsule(tmp_path, manifest).as_dict())
+    assert full, line
+    notice = _omitted_payload_notice(tmp_path)
+    assert notice is not None and f"1 {_NOTICE}" in notice
+    assert "read_log" not in notice and "disk full" not in notice
 
 
 def test_an_old_capsule_without_the_file_still_replays(env: Env) -> None:

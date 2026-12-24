@@ -19,8 +19,9 @@ servability rule of its own:
   (ADR-0306 r3c): a call recorded inside a tool call certain to be served is
   never made, so it is counted ``covered`` and refuses nothing.
 
-One reason is not about a record: ``model_call_not_recorded`` counts the
-``model-calls.jsonl`` drops of ``capture-health.json``.
+Two reasons are not about a record: ``model_call_not_recorded`` counts the
+``model-calls.jsonl`` drops of ``capture-health.json``, and ``record_not_readable``
+counts what could not be read, which a replay leaves out.
 
 A change to any of those rules changes the summary with it. Refusals are listed
 in the order the engine checks them, so :attr:`ReplayabilitySummary.refusal` is
@@ -34,7 +35,7 @@ surfaces is not bound by it. Pure functions; no import-time IO.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -61,6 +62,13 @@ TOOL_NOT_INTERCEPTED: Final[str] = "tool_not_intercepted"
 MODEL_METADATA_CALL_LIVE: Final[str] = "model_metadata_call_live"
 #: Capture saw or lost a model call that has no record (``capture-health.json``).
 MODEL_CALL_NOT_RECORDED: Final[str] = "model_call_not_recorded"
+#: A line of a call stream that is not a record, or an unreadable ``capture-health.json``:
+#: what the capsule holds is then not known, so it is neither empty nor fully served.
+RECORD_NOT_READABLE: Final[str] = "record_not_readable"
+
+_MODEL_CALLS: Final[str] = "model-calls.jsonl"
+_TOOL_CALLS: Final[str] = "tool-calls.jsonl"
+_HEALTH: Final[str] = "capture-health.json"
 
 #: ``cause`` of a :data:`TOOL_RESULT_NOT_SERVABLE` reason.
 CAUSE_PAYLOAD_NOT_RECORDED: Final[str] = "payload_not_recorded"
@@ -417,9 +425,24 @@ _REFUSAL_ORDER: tuple[str, ...] = (
     TOOL_OVERRIDE_UNENFORCEABLE,
 )
 _REASON_ORDER: tuple[str, ...] = (
-    *_REFUSAL_ORDER, MODEL_CALL_NOT_RECORDED, TOOL_RESULT_NOT_SERVABLE,
+    *_REFUSAL_ORDER, RECORD_NOT_READABLE, MODEL_CALL_NOT_RECORDED, TOOL_RESULT_NOT_SERVABLE,
     TOOL_NOT_INTERCEPTED, MODEL_METADATA_CALL_LIVE,
 )
+
+
+def _unreadable_reason(unreadable: Mapping[str, int]) -> Reason:
+    """The reason for *unreadable*: per capsule file, what could not be read."""
+    parts = [
+        f"{name} could not be read" if name == _HEALTH
+        else f"{_plural(n, 'line')} of {name} could not be read"
+        for name, n in unreadable.items()
+    ]
+    return Reason(
+        RECORD_NOT_READABLE, sum(unreadable.values()), False, ", ".join(parts),
+        f"{', '.join(parts)}: a replay leaves out a line that is not a JSON record, so a "
+        "call may have been recorded that is neither counted nor served here",
+        {"by_file": dict(unreadable)},
+    )
 
 
 def assess(
@@ -430,17 +453,25 @@ def assess(
     replay_policy: Mapping[str, Any] | None = None,
     unrecorded_model_calls: int = 0,
     uncertain_model_calls: int = 0,
+    unreadable: Mapping[str, int] | None = None,
 ) -> ReplayabilitySummary:
     """Classify a capsule's recorded calls as a strict mocked replay would.
 
     *model_records* is the whole ``model-calls.jsonl`` (transport records
     included: ADR-0305 roles depend on the records around them). Of the
     *unrecorded_model_calls*, *uncertain_model_calls* may be recorded after all.
+    *unreadable* counts, per capsule file, the lines that are not in the records
+    (:func:`parse_jsonl`).
     """
     from novafabric.mcp.exchanges import is_exchange_leg
     from novafabric.replay._echo_recovery import recover_tool_results_from_echo
     from novafabric.replay._flags import ReplayFlags
     from novafabric.replay._policy import PolicyEvaluator
+
+    unread = {name: n for name, n in (unreadable or {}).items() if n > 0}
+    # A JSON line that is not an object is no tool call: replay leaves it out too.
+    if not_objects := sum(1 for r in tool_calls if not isinstance(r, dict)):
+        unread[_TOOL_CALLS] = unread.get(_TOOL_CALLS, 0) + not_objects
 
     reexecution, reexec_reason, reexec_refusal = _reexecution(manifest)
     # Same step the engine runs before classifying (ADR-0306 r3): a payloads-off
@@ -458,6 +489,8 @@ def assess(
     tool_counts, tool_reasons, tool_refusals = _tool_part(tool_calls, replay_policy, coverage)
 
     reasons = [*([reexec_reason] if reexec_reason else []), *model_reasons, *tool_reasons]
+    if unread:
+        reasons.append(_unreadable_reason(unread))
     if unrecorded_model_calls > 0:
         n = unrecorded_model_calls
         up_to = "up to " if uncertain_model_calls else ""
@@ -492,7 +525,7 @@ def assess(
         model_calls=model_counts,
         tool_calls=tool_counts,
         classifier_version=_version(),
-        nothing_recorded=_nothing_recorded(
+        nothing_recorded=not unread and _nothing_recorded(
             manifest, model_counts, tool_counts, unrecorded_model_calls
         ),
     )
@@ -547,61 +580,85 @@ def parse_replayability(data: bytes) -> dict[str, Any]:
     return doc
 
 
-def _read_jsonl(capsule_dir: Path, name: str, operation: str) -> list[Any]:
-    """Records of a capsule JSONL stream, as the replay engine reads them: absent =
-    none; an unusable member (a link, FIFO) raises; an undecodable line is skipped."""
+def parse_jsonl(text: str | None) -> tuple[list[Any], int]:
+    """``(records, unreadable)`` of a call stream: its JSON lines, as the replay engine
+    reads them, and how many other non-blank lines it holds."""
+    records: list[Any] = []
+    unreadable = 0
+    for line in (text or "").split("\n"):
+        if line.strip():
+            try:
+                records.append(json.loads(line))
+            except (ValueError, RecursionError):
+                unreadable += 1
+    return records, unreadable
+
+
+def _read_member(capsule_dir: Path, name: str, operation: str) -> str | None:
+    """A capsule member as text: ``None`` when absent; an unusable one (a link, FIFO) and
+    a call stream over the record limit raise."""
     from novafabric._capsule_fs import read_required_capsule_member
     from novafabric._record_limit import check_record_count
 
     text = read_required_capsule_member(capsule_dir / name, operation=operation)
-    records: list[Any] = []
-    lines = (text or "").split("\n")
-    check_record_count(lines, capsule_dir / name)
-    for line in lines:
-        if line.strip():
-            try:
-                records.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-    return records
+    if name in (_MODEL_CALLS, _TOOL_CALLS):
+        check_record_count((text or "").split("\n"), capsule_dir / name)
+    return text
 
 
-def _unrecorded_model_calls(
-    capsule_dir: Path, operation: str, block: str = "dropped_events"
-) -> int:
-    """The ``model-calls.jsonl`` drops of ``capture-health.json``, or its count in another
-    *block*; 0 when there is no report or it is not well formed."""
-    from novafabric._capsule_fs import read_required_capsule_member
+def health_counts(text: str | None) -> tuple[int, int, bool]:
+    """``(dropped, uncertain, readable)`` model calls of a ``capture-health.json``.
 
-    text = read_required_capsule_member(
-        capsule_dir / "capture-health.json", operation=operation
-    )
+    *text* is ``None`` when there is no report: no drop is known. ``readable`` is False
+    for a report that is not a JSON object: the drops are then not known.
+    """
+    if text is None:
+        return 0, 0, True
     try:
-        count = json.loads(text or "{}")[block]["model-calls.jsonl"]
-    except (json.JSONDecodeError, KeyError, TypeError):
-        return 0
-    return count if type(count) is int and count > 0 else 0
+        report = json.loads(text)
+    except (ValueError, RecursionError):
+        return 0, 0, False
+    if not isinstance(report, dict):
+        return 0, 0, False
+
+    def count(block: str) -> int:
+        counts = report.get(block)
+        n = counts.get(_MODEL_CALLS) if isinstance(counts, dict) else None
+        return n if type(n) is int and n > 0 else 0
+
+    return count("dropped_events"), count("uncertain_events"), True
+
+
+def assess_streams(
+    manifest: Mapping[str, Any], read: Callable[[str], str | None]
+) -> ReplayabilitySummary:
+    """:func:`assess` over the capsule members *read* returns (``None``: absent).
+
+    The one place that says which members count, for capture and the server.
+    """
+    from novafabric import _bounded_yaml  # noqa: PLC0415
+
+    policy_text = read("replay.yaml")
+    policy = _bounded_yaml.safe_load(policy_text) if policy_text else None
+    models, bad_models = parse_jsonl(read(_MODEL_CALLS))
+    tools, bad_tools = parse_jsonl(read(_TOOL_CALLS))
+    dropped, uncertain, health_readable = health_counts(read(_HEALTH))
+    return assess(
+        manifest, models, tools,
+        replay_policy=policy if isinstance(policy, dict) else None,
+        unrecorded_model_calls=dropped,
+        uncertain_model_calls=uncertain,
+        unreadable={
+            _MODEL_CALLS: bad_models, _TOOL_CALLS: bad_tools, _HEALTH: int(not health_readable),
+        },
+    )
 
 
 def assess_capsule(
     capsule_dir: Path, manifest: Mapping[str, Any], *, operation: str = "replayability"
 ) -> ReplayabilitySummary:
     """:func:`assess` over the capsule's files (and its in-memory *manifest*)."""
-
-    from novafabric import _bounded_yaml  # noqa: PLC0415
-    from novafabric._capsule_fs import read_required_capsule_member
-
-    policy_text = read_required_capsule_member(capsule_dir / "replay.yaml", operation=operation)
-    policy = _bounded_yaml.safe_load(policy_text) if policy_text else None
-    return assess(
-        manifest,
-        _read_jsonl(capsule_dir, "model-calls.jsonl", operation),
-        _read_jsonl(capsule_dir, "tool-calls.jsonl", operation),
-        replay_policy=policy if isinstance(policy, dict) else None,
-        unrecorded_model_calls=_unrecorded_model_calls(capsule_dir, operation),
-        uncertain_model_calls=_unrecorded_model_calls(
-            capsule_dir, operation, "uncertain_events"),
-    )
+    return assess_streams(manifest, lambda name: _read_member(capsule_dir, name, operation))
 
 
 def count_omitted_tool_payloads(capsule_dir: Path) -> int | None:
@@ -617,7 +674,7 @@ def count_omitted_tool_payloads(capsule_dir: Path) -> int | None:
     from novafabric.capture.hooks._python_tool import PAYLOADS_OFF_REASON
 
     try:
-        records = _read_jsonl(capsule_dir, "tool-calls.jsonl", "tool payload notice")
+        records, _ = parse_jsonl(_read_member(capsule_dir, _TOOL_CALLS, "tool payload notice"))
         return sum(
             1
             for r in records

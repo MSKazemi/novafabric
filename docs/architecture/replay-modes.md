@@ -321,7 +321,7 @@ refusal, the same unservable-model-call count and the same per-tool decision.
 | `reexecution` | `reexecutable`, `source` (`command` or `process_invocation`) and the refusing `guard` |
 | `model_calls` / `tool_calls` | counts: `recorded`, `servable`, `not_servable`, plus `live` (model-host metadata calls), `observed_only` and `not_intercepted` (tools), and `covered` (both; experimental, ADR-0306 r3c): calls recorded inside a tool call a strict replay is certain to serve, never made at replay, counted in no other bucket |
 | `reasons` | one entry per reason, in the order the replay checks them, each with `code`, `count`, `refuses_strict`, a `summary` and a `detail` |
-| `nothing_recorded` | optional, **experimental**, new in v0.117.0: `true` only when the capsule's call inventory is empty and was read completely: no recorded model call, no recorded tool call, no model call `capture-health.json` says was dropped, and not a framework-adapter capsule. Never written as `false`: absent means *not established* (every capsule written before v0.117.0 included), not "something was recorded". Coverage metadata about the recording, not a statement that the workload made no call: a call through a client capture does not recognise is recorded as nothing too. `replayable` and `strict_mocked` do not change |
+| `nothing_recorded` | optional, **experimental**, new in v0.117.0: `true` only when the capsule's call inventory is empty and was read completely: no recorded model call, no recorded tool call, no model call `capture-health.json` says was dropped, no line or report that could not be read, and not a framework-adapter capsule. Never written as `false`: absent means *not established* (every capsule written before v0.117.0 included), not "something was recorded". Coverage metadata about the recording, not a statement that the workload made no call: a call through a client capture does not recognise is recorded as nothing too. `replayable` and `strict_mocked` do not change |
 
 Reason codes: `capsule_not_reexecutable` (with `guard`), `model_surface_not_servable`
 (with `by_system`), `tool_surface_not_served` (LangChain tools observed but not passed
@@ -336,7 +336,10 @@ live), `model_metadata_call_live` (an Ollama `/api/tags`-style or Bedrock contro
 request; it runs live), `model_call_not_recorded` (experimental: the `model-calls.jsonl`
 count of `capture-health.json` — a write that failed, a `urllib.request` `POST` to a
 registry model host, which no hook records, or a model call to a host the registry does
-not list; a strict replay starts).
+not list; a strict replay starts), `record_not_readable` (experimental, with `by_file`: lines
+of `model-calls.jsonl` or `tool-calls.jsonl` that are not a JSON record, or a
+`capture-health.json` that cannot be read; a strict replay leaves those lines out and starts,
+so `replayable` is at most `partial`). `nova replay --dry-run` names the unreadable lines too.
 
 `nova capture` prints one line from it after `Capsule written`. For a capsule with
 `nothing_recorded: true` the line says that nothing was recorded and that a strict mocked

@@ -9,9 +9,12 @@ import type { ReplayabilitySummary, ReplayabilityView } from '../../lib/api';
 
 const VERDICT: Record<ReplayabilitySummary['replayable'], { tone: 'success' | 'pending' | 'danger'; text: string }> = {
   full: { tone: 'success', text: 'a strict mocked replay would serve every recorded call' },
-  partial: { tone: 'pending', text: 'some recorded calls would not be served' },
+  partial: { tone: 'pending', text: 'not every recorded call would be served' },
   none: { tone: 'danger', text: 'the capsule cannot be re-run' },
 };
+
+/** `full` over an empty recording: there is nothing to serve, which is not "every call is served". */
+const NOTHING_RECORDED = 'no model or tool call was recorded, so a replay has none to serve';
 
 /** Count keys in the order they are worth reading; others follow. */
 const COUNT_ORDER = ['recorded', 'servable', 'not_servable', 'covered', 'live', 'observed_only', 'not_intercepted'];
@@ -75,7 +78,9 @@ export function SummaryBlock({ summary }: { summary: ReplayabilitySummary }) {
         <div>
           <dt className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono">Replayable</dt>
           <dd className="mt-1"><Badge tone={verdict.tone}>{summary.replayable}</Badge>{' '}
-            <span className="text-xs text-[var(--color-text-muted)]">{verdict.text}</span>
+            <span className="text-xs text-[var(--color-text-muted)]">
+              {summary.nothing_recorded && summary.replayable === 'full' ? NOTHING_RECORDED : verdict.text}
+            </span>
           </dd>
         </div>
         <div>
@@ -129,7 +134,11 @@ export function SummaryBlock({ summary }: { summary: ReplayabilitySummary }) {
           </ul>
         </div>
       ) : (
-        <p className="text-xs text-[var(--color-text-muted)]">No reasons: every recorded call is servable.</p>
+        <p className="text-xs text-[var(--color-text-muted)]">
+          {summary.nothing_recorded
+            ? 'No reasons: nothing was recorded. A replay does not check that the workload makes no call.'
+            : 'No reasons: every recorded call is servable.'}
+        </p>
       )}
     </div>
   );
