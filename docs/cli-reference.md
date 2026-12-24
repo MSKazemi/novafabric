@@ -1476,6 +1476,7 @@ Print a fresh ULID for use as `NOVAFABRIC_GLOBAL_RUN_ID`. Also available as top-
 
 ```bash
 export NOVAFABRIC_GLOBAL_RUN_ID=$(nova run new-run-id)
+nova capture --emit-spool python agent.py   # its spool events carry the id
 nova run new-run-id   # prints e.g. 01HXAY7MZPQRSTUVWXYZ
 ```
 

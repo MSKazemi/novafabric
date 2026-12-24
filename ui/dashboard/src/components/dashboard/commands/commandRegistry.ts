@@ -807,7 +807,7 @@ const CURATED_COMMANDS: readonly CommandDef[] = [
     id: 'nova-new-run-id',
     name: 'nova new-run-id',
     journey: 'infra',
-    description: 'Print a fresh ULID for use as NOVAFABRIC_GLOBAL_RUN_ID — use this to pre-allocate a run ID before launching a distributed or multi-process capture.',
+    description: 'Print a fresh ULID for use as NOVAFABRIC_GLOBAL_RUN_ID. nova capture puts that ID on its --emit-spool events, not in the capsule.',
     fields: [],
     docsPath: '/docs/cli-reference/',
   },
