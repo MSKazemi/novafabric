@@ -187,7 +187,7 @@ def test_cli_names_the_skipped_capsule_and_control(tmp_path: Path, command: list
 
     result = CliRunner().invoke(
         audit_app, [*command, "--data-dir", str(tmp_path), "--profile", str(profile)],
-        env={"COLUMNS": "200"},
+        env={"COLUMNS": "40"},  # each finding stays on one line on any terminal
     )
 
     assert result.exit_code == 0, result.output
