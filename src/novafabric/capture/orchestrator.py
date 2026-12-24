@@ -50,6 +50,7 @@ from novafabric.capture.finalize import (
     seal_capsule,
     write_redacted_manifest,
 )
+from novafabric.capture.git_context import git_context
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.replay import minimal_replay_policy
 from novafabric.capture.secrets import (
@@ -517,6 +518,9 @@ class CaptureOrchestrator:
 
         # Read before the workload runs: it may remove or rename this directory.
         cwd = Path.cwd()
+        # Opt-in, and None unless it is certain. Here and not at the end, because the
+        # workload can commit or edit; and before this run's own files can count.
+        git = git_context(cwd)
 
         run_id = new_ulid()
         root_span_id = new_span_id()
@@ -853,6 +857,8 @@ class CaptureOrchestrator:
         if deployment_env is not None:
             manifest["deployment_environment"] = deployment_env.value
             manifest["environment_source"] = deployment_env.source
+        if git is not None:
+            manifest["git"] = git
         # ADR-0116: additive optional variant-attribution block (record-only —
         # which experiment/variant an EXTERNAL allocator had active). Absent
         # when no explicit source supplied it — the manifest is byte-compatible

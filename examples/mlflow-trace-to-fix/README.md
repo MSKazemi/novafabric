@@ -48,8 +48,10 @@ capsule imported from a trace has no program to start, so `nova replay` refuses 
 - Capture with `NOVA_CAPTURE_LEVEL=forensic`. Below it, `record.tool` results are not kept and the
   replay refuses the call. This level stores content: read
   [`nova capture`](../../docs/cli-reference.md#nova-capture) first.
-- Print one JSON line with `code` and `output`, as `agent.py` does. A capsule does not record which
-  version of the code ran, so the program has to say it. Write `sha256:` before the digest: 64 bare
+- Print one JSON line with `code` and `output`, as `agent.py` does. The capsule of a replay does not
+  record which version of the code ran, so the program has to say it. `nova capture` can record the
+  [git commit](../../docs/cli-reference.md#recording-the-git-commit-experimental), but `nova replay`
+  does not. Write `sha256:` before the digest: 64 bare
   hex digits are redacted as a possible key. Do not return it from a recorded tool, because a replay
   would answer with the old digest.
 - Run `check.py` yourself, on any machine that has the capsules, the sources and NovaFabric:

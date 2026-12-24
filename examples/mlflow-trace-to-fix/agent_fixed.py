@@ -1,8 +1,8 @@
 """Synthetic refund agent after the fix: it refunds only what is still owed.
 
 No model, network or real data. The one line it prints names the SHA-256 of this file,
-because a capsule does not record which version of the code ran. ``sha256:`` in front
-matters: a bare 64-digit value is redacted as a possible key.
+because the capsule of a replay does not record which version of the code ran.
+``sha256:`` in front matters: a bare 64-digit value is redacted as a possible key.
 """
 
 from __future__ import annotations
