@@ -194,7 +194,10 @@ from novafabric.serve.routers.forensics import build_forensics_router
 from novafabric.serve.routers.holds import build_holds_router
 from novafabric.serve.routers.maintenance import build_maintenance_router
 from novafabric.serve.routers.query_panel import build_query_panel_router
-from novafabric.serve.routers.replay_workspace import build_replay_workspace_router
+from novafabric.serve.routers.replay_workspace import (
+    build_replay_workspace_router,
+    replay_capsule,
+)
 from novafabric.serve.routers.report_export import build_report_export_router
 from novafabric.serve.routers.saved_views import build_saved_views_router
 from novafabric.serve.routers.stream_tickets import build_stream_tickets_router
@@ -3059,7 +3062,8 @@ def create_app(
         offset: int = Query(0, ge=0),
     ) -> dict[str, Any] | StreamingResponse:
         try:
-            cdir = _resolve_capsule(run_id, capsule_dir)
+            # A replay's own records too: the comparison of a run and its replay shows them.
+            cdir = _resolve_run_or_replay(run_id, capsule_dir)
         except HTTPException as exc:
             # Capsule missing on disk — degrade to indexed metadata rather than
             # leaving the dashboard stuck on "Loading…". Only for 404s.
@@ -4776,8 +4780,8 @@ def create_app(
     async def _compare_runs(
         request: Request, run_a: str, run_b: str, limit: int | None, offset: int
     ) -> dict[str, Any] | StreamingResponse:
-        cdir_a = _resolve_capsule(run_a, capsule_dir)
-        cdir_b = _resolve_capsule(run_b, capsule_dir)
+        cdir_a = _resolve_run_or_replay(run_a, capsule_dir)
+        cdir_b = _resolve_run_or_replay(run_b, capsule_dir)
         try:
             from novafabric.diff._engine import (
                 CapsuleFileError,
@@ -5014,7 +5018,10 @@ def create_app(
     # replayability.json) and which modes the dashboard may start. Read-only.
     app.include_router(
         build_replay_workspace_router(
-            verify_token, capsule_dir=capsule_dir, resolve_capsule=_resolve_capsule
+            verify_token,
+            capsule_dir=capsule_dir,
+            resolve_capsule=_resolve_capsule,
+            resolve_run_or_replay=_resolve_run_or_replay,
         )
     )
 
@@ -14296,6 +14303,24 @@ def _resolve_capsule(run_id: str, capsule_dir: Path) -> Path:
     if found is not None:
         return _refuse_top_level_links(found)
     raise HTTPException(status_code=404, detail=f"run not found: {run_id}")
+
+
+def _resolve_run_or_replay(run_id: str, capsule_dir: Path) -> Path:
+    """:func:`_resolve_capsule`, or the capsule of a replay of a run in *capsule_dir*.
+
+    ``nova replay`` writes outside the capsule store by default. For read-only routes
+    alone: a replay is not a run of the store, so it is not deleted, held or exported
+    as one. When the run it was made from is not in the store, that run is the 404.
+    """
+    try:
+        return _resolve_capsule(run_id, capsule_dir)
+    except HTTPException as exc:
+        found = replay_capsule(run_id) if exc.status_code == 404 else None
+        if found is None:
+            raise
+    cdir, source_run_id = found
+    _resolve_capsule(source_run_id, capsule_dir)
+    return _refuse_top_level_links(cdir)
 
 
 _ULID_RE = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")

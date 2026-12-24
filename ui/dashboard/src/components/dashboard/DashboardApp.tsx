@@ -26,7 +26,7 @@ import {
 import { Loading } from './helpers';
 import { usePolling } from '../../lib/usePolling';
 import { useServerReachable } from '../../lib/useServerReachable';
-import { parseRunIds, recallDiffPair } from '../../lib/diffUrlState';
+import { diffHref, parseRunIds, recallDiffPair, type DiffPair } from '../../lib/diffUrlState';
 import { dropStoredInputs } from '../../lib/signOutMemory';
 import { ToastProvider, useToast } from '../../lib/ToastContext';
 import { ignoreSingleKeyShortcut, isTypingTarget, keyboardHelpOpen, singleKeyShortcutsEnabled } from '../../lib/shortcuts';
@@ -433,6 +433,16 @@ function DashboardInner() {
     document.getElementById('main-content')?.focus({ preventScroll: true });
   }, [handleOpenInvestigation]);
 
+  // The comparison of a run and its replay (#269): a history entry, so Back returns to the
+  // replay workspace. The Diff tab reads the pair from the URL when it opens.
+  const handleCompareReplay = useCallback((pair: DiffPair) => {
+    const href = diffHref(pair);
+    if (href === null) return;
+    window.history.pushState({}, '', `${href}${window.location.hash}`);
+    setTab('diff');
+    document.getElementById('main-content')?.focus({ preventScroll: true });
+  }, []);
+
   // Stable per-section callbacks — created once, never recreated, so tabs don't
   // loop when onCountChange is in their useCallback deps.
   const stableCountHandlers = useMemo<Record<Tab, (n: number) => void>>(() => {
@@ -571,6 +581,7 @@ function DashboardInner() {
               onCountChange={handleCountChange('runs')}
               onNavigate={handleTabChange}
               onCompareTo={handleCompareTo}
+              onCompareReplay={handleCompareReplay}
               onInvestigate={handleOpenInvestigation}
             />
           )}

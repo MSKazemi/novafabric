@@ -31,6 +31,7 @@ import AggregateStrip from './runs/AggregateStrip';
 import { FailedRunsStrip } from './runs/FailurePanels';
 import { useFilteredRuns } from './runs/useFilteredRuns';
 import { useUrlState, URL_STATE_CHANGED } from '../../../lib/useUrlState';
+import type { DiffPair } from '../../../lib/diffUrlState';
 import { ignoreSingleKeyShortcut, isTypingTarget, modalDialogOpen } from '../../../lib/shortcuts';
 import {
   classifyRunLookupError, parseRunParam, runLookupMessage,
@@ -55,6 +56,7 @@ export default function RunsTab({
   onCountChange,
   onNavigate,
   onCompareTo,
+  onCompareReplay,
   onInvestigate,
 }: {
   onFlash: (tone: 'success' | 'error', text: string) => void;
@@ -62,6 +64,8 @@ export default function RunsTab({
   onCountChange?: (n: number) => void;
   onNavigate?: (tab: Tab) => void;
   onCompareTo?: (ids: string[]) => void;
+  /** Opens the comparison of a run and one of its replays. */
+  onCompareReplay?: (pair: DiffPair) => void;
   /** #255 — open another view (e.g. Lineage) on the same run and event. */
   onInvestigate?: (target: InvestigationTarget, ctx: InvestigationLinkContext) => void;
 }) {
@@ -532,6 +536,7 @@ export default function RunsTab({
         )}
         onAction={(run, action) => setActionTarget({ run, action })}
         onCompareTo={onCompareTo}
+        onCompareReplay={onCompareReplay}
         selectedEventKey={eventParam}
         onSelectEvent={setEventParam}
         onInvestigate={onInvestigate}

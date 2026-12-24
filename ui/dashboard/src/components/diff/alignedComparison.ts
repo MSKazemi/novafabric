@@ -361,7 +361,20 @@ export function differenceKeys(c: AlignedComparison): string[] {
 
 /** POSIX-shell quoting: bare when safe, else `'…'` (same rule as the Commands tab). */
 export function shellQuote(value: string): string {
+  // "~/..." is how a non-admin is shown a capsule path; quoted, it would not expand.
+  if (value.length > 2 && value.startsWith('~/')) return `~/${shellQuote(value.slice(2))}`;
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * What names a compared run in a `nova diff` command: its id, or for a replay the path of
+ * its capsule, since `nova diff` looks an id up among captured runs only.
+ */
+export function cliRef(runId: string, records: unknown): string {
+  const { manifest, capsule_path: path } = (records ?? {}) as {
+    manifest?: Record<string, unknown> | null; capsule_path?: unknown;
+  };
+  return manifest?.replay_of_run_id && typeof path === 'string' && path !== '' ? path : runId;
 }
 
 /**

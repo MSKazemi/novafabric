@@ -1299,6 +1299,10 @@ components:
           - over_limit
           title: Calls State
           type: string
+        comparison:
+          anyOf:
+          - $ref: '#/components/schemas/ReplayComparison'
+          - type: 'null'
         counts:
           additionalProperties:
             anyOf:
@@ -1402,6 +1406,25 @@ components:
       - name
       - holds
       title: RegistryHolds
+      type: object
+    ReplayComparison:
+      description: Whether ``GET /api/diff`` answers for the run and this replay, and if not, why.
+      properties:
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason
+        state:
+          enum:
+          - available
+          - not_openable
+          - no_capsule
+          title: State
+          type: string
+      required:
+      - state
+      title: ReplayComparison
       type: object
     ReplayabilityResponse:
       description: Body of ``GET /api/runs/{run_id}/replayability``.

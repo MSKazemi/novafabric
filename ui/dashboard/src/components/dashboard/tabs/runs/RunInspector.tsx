@@ -29,6 +29,7 @@ import { callViewsNotDrawn, firstFailureTarget, traceSelection } from './traceSy
 import type { DetailView, ReplayResult, RunAction } from './types';
 import InvestigationLinks from '../../InvestigationLinks';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../../lib/investigationContext';
+import type { DiffPair } from '../../../../lib/diffUrlState';
 import SkippedLineageNote from './SkippedLineageNote';
 import SealInvalidBadge from './SealInvalidBadge';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
@@ -71,6 +72,8 @@ export interface RunInspectorProps {
   onSelectId?: (runId: string) => void;
   onAction: (run: RunSummary, action: RunAction) => void;
   onCompareTo?: (ids: string[]) => void;
+  /** Opens the comparison of the run and one of its replays, as a history entry. */
+  onCompareReplay?: (pair: DiffPair) => void;
   /** The Events view's selected event (`?event=`); '' = the first observed failure. */
   selectedEventKey?: string;
   onSelectEvent?: (key: string) => void;
@@ -94,6 +97,7 @@ export default function RunInspector({
   onSelectId,
   onAction,
   onCompareTo,
+  onCompareReplay,
   selectedEventKey,
   onSelectEvent,
   onInvestigate,
@@ -358,7 +362,7 @@ export default function RunInspector({
             );
           })()}
           {detailView === 'replay-modes' && (
-            <ReplayWorkspace run={selected} capsulePath={capsule.capsule_path} onAction={onAction} />
+            <ReplayWorkspace run={selected} capsulePath={capsule.capsule_path} onAction={onAction} onCompareReplay={onCompareReplay} />
           )}
           {detailView === 'replay' && replayResult?.runId === selected.run_id && (
             <div className="space-y-4">

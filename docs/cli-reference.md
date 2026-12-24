@@ -2050,6 +2050,14 @@ the optional `fidelity.recorded_call_substitution_exercised` key of `replay_resu
     file effects: none (the complete record lists no file effect)
 ```
 
+A `mocked` or `intervention` replay that kept its replay capsule ends with the command that compares
+it with the recorded run. Copy it as printed: the replay is named by its path, because `nova diff`
+looks a run id up among captured runs only.
+
+```
+  compare with the recorded run: nova diff 01HXAY7M5JZ8R7K4P9DPBYK2WX /home/you/.novafabric/replays/01HXBM1Y3K2NGH9V0RD9P0ZDC4
+```
+
 ---
 
 ### nova diff \<capsule-a\> \<capsule-b\>
