@@ -253,7 +253,7 @@ def check_capsule(capsule: Path, scenario: str) -> None:
         _withheld(model_calls),
         f"{scenario}: no withheld content is listed",
     )
-    for path in capsule.rglob("*"):
+    for path in sorted(capsule.rglob("*")):
         if path.is_file():
             data = path.read_bytes()
             leaked = [c.decode() for c in CANARIES if c in data]
