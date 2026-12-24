@@ -26,17 +26,18 @@ the entries in [§6](#6-version-specific-upgrade-notes) between yours and this o
 ### Before
 
 Install this release in a second virtualenv (here `new/`) and run its checks against your current configuration, while
-the old release still serves.
+the old release still serves. If you never run `nova server`, `--check-server` still checks your seal key; without the
+`server` extra it also prints `FAIL server-extra` and exits 1, which you can ignore.
 
 | Do this | Check |
 |---|---|
 | Take a backup with the **old** release. | `nova backup create -o pre-upgrade.tar.gz` (server mode: add `--profile pg`; `pg_dump` alone misses the keys, SCIM users and workspaces in `registry.db`) exits 0 |
-| Copy what that backup leaves out **without saying so**: `registries/` (legal holds, retention policies), `sessions/`, `replays/` and `novaseal.yaml` in `$NOVAFABRIC_HOME`. Private keys are left out too, unless you pass `--include-keys`. A restore over the same directory keeps them; one on another host has **no legal holds**, and `nova restore` of this release warns about it. | `tar tzf pre-upgrade.tar.gz \| grep -c registries/` prints 0 |
+| Copy what that backup leaves out **without saying so**: `registries/` (legal holds, retention policies), `sessions/`, `replays/`, `evidence/` (the signed bundles exported from the dashboard) and `novaseal.yaml` in `$NOVAFABRIC_HOME`. Private keys are left out too, unless you pass `--include-keys`. A restore over the same directory keeps them; one on another host has **no legal holds**, and `nova restore` of this release warns about it. | `tar tzf pre-upgrade.tar.gz \| grep -c registries/` prints 0 |
 | **Look at `NOVA_AI_ACT_RETENTION_MONTHS` before you upgrade.** v0.122.0 read it only for the erasure queue of the server. Now `nova pii erase`, the crypto-shred action of `nova retention apply`, and `POST /api/compliance/pii/erase` of `nova serve` without `retention_months` follow it as well. A value below 6 shortens the wait: with `0` they destroy the key at once, which **cannot be undone**. Remove the variable to keep 6 months. Any value that is not a whole number from 0 to 1200 stops all three. | `env \| grep RETENTION_MONTHS`, also in cron jobs and service files; both commands print the window and its source first, and the route names them in `retention_window` |
 | Correct settings that now stop `nova server start` (exit 2): TLS paths without `tls.enabled`, a step-up age without `step_up.enabled`, an unknown key in a `tls`, `step_up` or `api_keys` block, a second such block, a misspelt TLS, step-up or API-key variable, a switch that is not `1/true/yes/on` or `0/false/no/off`, the `postgres` backend without `NOVAFABRIC_POSTGRES_DSN`. | `new/bin/nova doctor --check-server` prints no FAIL, except `listen-port` while the old server runs |
 | Correct unknown keys in `novaseal.yaml`. Captures still run, but are **not sealed**. | the same command, line `seal-key` |
 | Correct unknown keys in `retention-policy.yaml`. Every delete is refused until then; `--check-server` does not read this file. | `new/bin/nova retention plan -r <registry>` exits 0 |
-| Correct a masking file that cannot be read: `nova capture` now exits 2. | `new/bin/nova capture -- true` in the project directory exits 0 |
+| Correct a masking file that cannot be read: `nova capture` now exits 2. | `env -u NOVAFABRIC_CAPSULE_DIR NOVAFABRIC_HOME="$(mktemp -d)" new/bin/nova capture -- true` in the project directory exits 0; the temporary home keeps this test run out of your store |
 | Set `NOVA_API_KEY_ROTATE_OVERLAP_S` to whole seconds. | `env \| grep ROTATE_OVERLAP` |
 | Server run with `--insecure-no-auth`: list every name clients use in `NOVAFABRIC_SERVER_ALLOWED_HOSTS`. An IP address, `localhost` and the bind host need no entry; other names get 403. | after the start: `curl -i http://<name>:7433/livez` is not 403 |
 | `nova api-proxy` and `nova mcp-proxy --listen`: add `--allowed-host <name>` for each other name. | a request to that name is not 403 |
@@ -63,6 +64,9 @@ One database migration is new: MetadataStore `v006` on Postgres and `v002` on SQ
 **Stop every old server before you migrate**: a server on v0.122.0 cannot store signatures in the migrated table.
 Helm (`Recreate`) and the Ansible role already stop, migrate and start in this order; for Compose, run
 `docker compose down` first.
+
+**Installed without the `server` extra** (plain `pip install novafabric`): skip steps 5 and 6, and step 7 if
+you run no server. `nova db upgrade` exits 2 there and changes nothing; the local SQLite stores need no command.
 
 | Step | Check |
 |---|---|
@@ -139,7 +143,9 @@ Then run the general checks in [§8](#8-post-upgrade-verification).
 ### Going back
 
 `nova db upgrade` of v0.122.0 stops on the migrated database (`Can't locate revision identified by 'v006'`, or `'v002'`
-on SQLite). The image, the chart and the systemd unit run it first, so they do not start.
+on SQLite). The image, the chart and the systemd unit run it first, so they do not start. A local SQLite installation that
+does not run `nova db upgrade` needs only steps 1 and 2, then `pip install 'novafabric==0.122.0'`: v0.122.0 captures,
+lists and verifies on the upgraded home.
 
 | Do this | Check |
 |---|---|
