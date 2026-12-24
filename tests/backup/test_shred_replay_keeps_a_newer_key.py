@@ -13,8 +13,10 @@ from __future__ import annotations
 import json
 import shutil
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -70,7 +72,7 @@ def _key(home: Path) -> str | None:
     return row[0] if row else None
 
 
-def _shred(home: Path, run: str = RUN) -> Path:
+def _shred(home: Path, run: str = RUN, *, key_after: bool = False) -> Path:
     """One retention sweep that destroys the subject's key; the receipt it wrote."""
     created = datetime.now(timezone.utc) - timedelta(days=1)
     item = SweepItem(item_id=run, created_at=created, pii_subject_id=SUBJECT)
@@ -84,7 +86,7 @@ def _shred(home: Path, run: str = RUN) -> Path:
     finally:
         store.close()
     assert (record.outcome, record.reason) == (SweepOutcome.APPLIED, None)
-    assert _key(home) is None
+    assert (_key(home) is not None) is key_after
     return home / "evidence" / "erasure" / f"{run}.receipt.json"
 
 
@@ -199,19 +201,53 @@ def test_a_later_shred_of_another_capsule_decides(home: Path) -> None:
     assert "kept" not in step.detail
 
 
-def test_the_log_shows_a_shred_whose_receipt_is_lost(home: Path) -> None:
-    """The set holds the receipt of the first shred only; the log also has the second."""
+def test_a_key_older_than_the_logged_shred_is_not_called_newer(home: Path) -> None:
+    """The set holds the receipt of the first shred only; the log also has the second.
+
+    The key between them was destroyed, but only the times say so: it is kept, not
+    reported as a newer key, and the restore fails.
+    """
     _shred(home)
-    _capture(home)
+    between = _capture(home)
     archive = _backup(home)
     _shred(home)
     shutil.rmtree(home)
 
     step, key = _restore(archive, home)
 
-    assert key is None, "a key the log records as destroyed came back"
-    assert step.ok is True, step.detail
-    assert "kept" not in step.detail
+    assert (step.ok, key) == (False, between), step.detail
+    assert "newer key(s) kept" not in step.detail
+    assert RUN in step.detail and "cannot be told" in step.detail
+
+
+@pytest.mark.parametrize("fingerprint", [True, False], ids=["fingerprint", "older-receipt"])
+def test_a_key_made_while_the_sweep_finishes_is_not_destroyed(
+    home: Path, monkeypatch: pytest.MonkeyPatch, fingerprint: bool
+) -> None:
+    """A capture may get in after the key is gone and before the record has its time.
+
+    The sweep still has to empty the WAL and write the receipt then; a reader of the key
+    store can make that last seconds.
+    """
+    write_receipt = SweepExecutor._write_receipt
+    made: list[str] = []
+
+    def write_while_a_capture_runs(self: SweepExecutor, *args: Any) -> str | None:
+        capture = threading.Thread(target=lambda: made.append(_capture(home)))
+        capture.start()
+        capture.join(timeout=60)
+        return write_receipt(self, *args)
+
+    monkeypatch.setattr(SweepExecutor, "_write_receipt", write_while_a_capture_runs)
+    receipt = _shred(home, key_after=True)
+    if not fingerprint:
+        _edit(receipt, dek_fingerprint=None)
+
+    step, key = _restore(_backup(home), home)
+
+    assert [key] == made, "the restore destroyed the key of a later capture"
+    assert step.ok is False
+    assert RUN in step.detail and "cannot be told" in step.detail
 
 
 def test_a_record_that_destroyed_nothing_does_not_date_a_shred(home: Path) -> None:

@@ -1395,9 +1395,9 @@ def _replay_crypto_shreds(
       capsules, the later ones name the receipt of the first. It counts as a repeat when
       a shred record in these logs owns that receipt; that record is replayed itself.
     * **The key must be one the shred destroyed**: the receipt carries its fingerprint, or
-      it was made before the time in the receipt or the record. A subject captured again
-      has a new key, which is kept. When neither can be shown, the key is kept and the
-      step fails.
+      it was made before the time in the receipt. A subject captured again has a new key,
+      which is kept. A key made between that time and the later one in the record may be
+      either: it is kept and the step fails, as when a time cannot be read.
     * **Erasures outside the sweep** (``nova pii erase``, the REST routes, the
       erasure queue) are logged as ``erasure.request``; a ``COMPLETED`` one carries
       ``dek_fingerprint``, a fingerprint of the destroyed key that never names the
@@ -1578,6 +1578,7 @@ def _replay_crypto_shreds(
     )
     if repeats:
         detail += f"; {repeats} further record(s) of the same shred"
+    newer.difference_update(unclear)
     if newer:
         detail += f"; {len(newer)} newer key(s) kept, made after the shred"
     if fingerprints or unfingerprinted:
@@ -1616,9 +1617,10 @@ def _replay_crypto_shreds(
             ok=False,
             detail=(
                 f"{detail}; the key found for item(s) {', '.join(unclear.values())} cannot be told "
-                "from one made after the shred (the erasure receipt or the key has no "
-                "usable time) and was kept — it may be the destroyed key, restore failed. "
-                "If it is, destroy it with nova pii erase."
+                "from one made after the shred and was kept, restore failed. It was made between "
+                "the time in the erasure receipt and the time in the log, or a time is missing. "
+                "If the subject was not captured again after its last shred, it is the destroyed "
+                "key: destroy it with nova pii erase."
             ),
         )
     if unresolved:
@@ -3196,8 +3198,12 @@ def _was_shredded(
 
     A subject has one key at a time, so every key made before the shred is gone by then.
     The fingerprint alone does not show the opposite: a second shred of the same item
-    replaces the receipt of the first. And the receipt may be the older one, from the set,
-    when the live one is lost: the record of a real destruction has the time as well.
+    replaces the receipt of the first.
+
+    The record of a real destruction has a time too, but only after the key is gone, the
+    WAL emptied and the receipt written. A key made between the two times is either from
+    a capture in that moment, or was destroyed by a second shred whose receipt is lost
+    (the one here is then the first, from the set). Nothing tells which: unknown.
     """
     from novafabric.pii.dek.store import dek_fingerprint  # noqa: PLC0415
 
@@ -3205,12 +3211,12 @@ def _was_shredded(
     with contextlib.suppress(UnicodeEncodeError):
         if isinstance(dek_hex, str) and dek_fingerprint(dek_hex) == receipt.get("dek_fingerprint"):
             return True
-    created = str(created_at)
-    times = [str(receipt.get("erased_at"))]
+    created, erased = str(created_at), str(receipt.get("erased_at"))
+    if not _not_before(created, erased):
+        return True
+    times = [erased]
     if record.get("reason") != _ALREADY_SHREDDED and "swept_at" in record:
         times.append(str(record["swept_at"]))
-    if any(not _not_before(created, shredded) for shredded in times):
-        return True
     return None if any(_not_before(shredded, created) for shredded in times) else False
 
 
