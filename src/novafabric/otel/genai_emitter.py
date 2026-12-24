@@ -54,8 +54,12 @@ from pathlib import Path
 from typing import Any, BinaryIO, TypeVar
 
 from novafabric import _bounded_yaml
-from novafabric._capsule_fs import open_capsule_member_or_none, read_capsule_member_or_none
-from novafabric._lines import split_lines
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    open_capsule_file,
+    open_capsule_member_or_none,
+    read_capsule_member_or_none,
+)
 from novafabric.capture.log_level import InvalidLogLevelError, to_otel_severity
 from novafabric.capture.record_roles import classify_model_calls, role_projection
 from novafabric.cost.pricing_catalog import measured_tokens
@@ -72,7 +76,7 @@ SEVERITY_TEXT_ATTR = "novafabric.severity_text"
 _MATURITY_STABLE = "stable"
 _MATURITY_DEV = "development"
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
-_DRAIN_BYTES = 64 * 1024
+_READ_BYTES = 64 * 1024
 
 _Kept = TypeVar("_Kept")
 
@@ -102,13 +106,21 @@ def _unix_nano(ts: Any) -> int:
     return (since.days * 86_400 + since.seconds) * 1_000_000_000 + since.microseconds * 1000
 
 
+class StreamUnreadableError(Exception):
+    """A record stream is there, but it cannot be opened or read to its end."""
+
+
 class EmitLimitError(Exception):
     """The spans of a capsule need more than the caller's :class:`EmitLimits`."""
 
 
 @dataclass(frozen=True)
 class EmitLimits:
-    """What :func:`emit_spans` may hold. The streams can have any size."""
+    """What :func:`emit_spans` may hold. The streams can have any size.
+
+    With limits, a stream that is there but cannot be read is an error, not an empty one:
+    who gets the spans has no log to see it in.
+    """
 
     #: Spans emitted, the root included.
     spans: int
@@ -141,16 +153,17 @@ class _Streams:
         runs after the post-workload sweep, so a link or FIFO planted at the name by a
         process the workload left running would otherwise be read into the sealed span
         file (or block the capture forever). A refused stream reads as no records and is
-        logged by :func:`open_capsule_member_or_none`. A line that is not a JSON object
+        logged by :func:`open_capsule_member_or_none`; with limits it raises
+        :class:`StreamUnreadableError`. A line that is not a JSON object
         is skipped like a malformed one: it is not a call record. *skipped* gets the number
         of those lines under the stream's name, when there are any.
         """
-        handle = open_capsule_member_or_none(self._capsule_dir / name, operation="GenAI emitter")
+        handle = self._open(name)
         if handle is None:
             return
         unread = 0
         with handle:
-            for line in _lines(handle, self._limits.line_bytes if self._limits else None):
+            for line in self._lines_of(name, handle):
                 if line is not None and not line.strip():
                     continue
                 try:
@@ -165,6 +178,25 @@ class _Streams:
                     unread += 1
         if unread and self._skipped is not None:
             self._skipped[name] = unread
+
+    def _open(self, name: str) -> BinaryIO | None:
+        if self._limits is None:
+            return open_capsule_member_or_none(self._capsule_dir / name, operation="GenAI emitter")
+        try:
+            return open_capsule_file(self._capsule_dir, name, operation="GenAI emitter")
+        except FileNotFoundError:
+            return None
+        except (OSError, CapsuleEntryError) as exc:
+            raise StreamUnreadableError(f"{name} cannot be opened: {exc}") from exc
+
+    def _lines_of(self, name: str, handle: BinaryIO) -> Iterator[str | None]:
+        if self._limits is None:
+            yield from _lines(handle, None)
+            return
+        try:
+            yield from _lines(handle, self._limits.line_bytes)
+        except OSError as exc:
+            raise StreamUnreadableError(f"{name} cannot be read to its end: {exc}") from exc
 
     def _hold(self, name: str, kept: object) -> None:
         if self._limits is None:
@@ -181,14 +213,27 @@ class _Streams:
 
 
 def _lines(handle: BinaryIO, most: int | None) -> Iterator[str | None]:
-    """The lines of *handle*, one at a time; ``None`` for one over *most* bytes."""
-    while raw := handle.readline(-1 if most is None else most + 1):
-        if most is None or len(raw) <= most or raw.endswith(b"\n"):
-            yield from split_lines(raw.decode("utf-8", errors="replace"))
-            continue
-        while raw and not raw.endswith(b"\n"):  # read past the rest without holding it
-            raw = handle.readline(_DRAIN_BYTES)
-        yield None
+    """The lines of *handle*, one at a time; ``None`` for one over *most* bytes.
+
+    ``\\n``, ``\\r\\n`` and ``\\r`` end a line, as in :func:`novafabric._lines.split_lines`.
+    A ``\\r\\n`` cut by the read size gives an empty line more, which no reader here counts.
+    """
+    line = bytearray()
+    over = False  # the rest of a line over *most* is read past without holding it
+    while piece := handle.readline(_READ_BYTES):
+        *ended, rest = piece.replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n")
+        for text in ended:
+            line += text
+            over = over or (most is not None and len(line) > most)
+            yield None if over else line.decode("utf-8", errors="replace")
+            line.clear()
+            over = False
+        line += rest
+        if over or (most is not None and len(line) > most):
+            over = True
+            line.clear()
+    if line or over:
+        yield None if over else line.decode("utf-8", errors="replace")
 
 
 def _pick(record: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
@@ -386,6 +431,8 @@ def emit_spans(
 
     Raises:
         EmitLimitError: the spans, or what is kept for them, are over *limits*.
+        StreamUnreadableError: *limits* is given, and a stream that is there cannot be opened
+            or read to its end.
     """
     capsule_dir = Path(capsule_dir)
     streams = _Streams(capsule_dir, limits, skipped)
