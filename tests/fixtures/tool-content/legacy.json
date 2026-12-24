@@ -114,9 +114,12 @@
    "mcp_exchange_id": "<ulid>",
    "round": 1,
    "direction": "client_to_server",
-   "payload_digest": "sha256:2a83888f67d7cc1375c4161331c1db8b2ed5b03b3edee60ca73603df355caac6",
+   "payload_digest": "hmac-sha256:<digest>",
    "mutates": false,
-   "mcp_protocol_version": "unknown"
+   "mcp_protocol_version": "unknown",
+   "extensions": {
+    "io.novafabric.mcp_digest_key_id": "<key_id>"
+   }
   },
   {
    "schema_version": "0.1.0",
@@ -872,9 +875,12 @@
    "mcp_exchange_id": "<ulid>",
    "round": 1,
    "direction": "client_to_server",
-   "payload_digest": "sha256:2a83888f67d7cc1375c4161331c1db8b2ed5b03b3edee60ca73603df355caac6",
+   "payload_digest": "hmac-sha256:<digest>",
    "mutates": false,
-   "mcp_protocol_version": "unknown"
+   "mcp_protocol_version": "unknown",
+   "extensions": {
+    "io.novafabric.mcp_digest_key_id": "<key_id>"
+   }
   },
   {
    "schema_version": "0.1.0",
@@ -1630,9 +1636,12 @@
    "mcp_exchange_id": "<ulid>",
    "round": 1,
    "direction": "client_to_server",
-   "payload_digest": "sha256:2a83888f67d7cc1375c4161331c1db8b2ed5b03b3edee60ca73603df355caac6",
+   "payload_digest": "hmac-sha256:<digest>",
    "mutates": false,
-   "mcp_protocol_version": "unknown"
+   "mcp_protocol_version": "unknown",
+   "extensions": {
+    "io.novafabric.mcp_digest_key_id": "<key_id>"
+   }
   },
   {
    "schema_version": "0.1.0",
@@ -2402,9 +2411,12 @@
    "mcp_exchange_id": "<ulid>",
    "round": 1,
    "direction": "client_to_server",
-   "payload_digest": "sha256:2a83888f67d7cc1375c4161331c1db8b2ed5b03b3edee60ca73603df355caac6",
+   "payload_digest": "hmac-sha256:<digest>",
    "mutates": false,
-   "mcp_protocol_version": "unknown"
+   "mcp_protocol_version": "unknown",
+   "extensions": {
+    "io.novafabric.mcp_digest_key_id": "<key_id>"
+   }
   },
   {
    "schema_version": "0.1.0",

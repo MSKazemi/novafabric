@@ -8,11 +8,13 @@ client retries the request with a matching ``inputResponses`` map, possibly seve
 times. Capturing those as opaque blobs would lose the ordering and round structure
 a replay needs (spec §5 rejects exactly that), so each entry of either map becomes
 a first-class, round-indexed record. The record holds a digest; the content stays
-in the messages' own records.
+in the messages' own records, except what a person typed, which is not stored at
+all (:func:`omit_typed_values`).
 
-Pure functions over already-parsed JSON-RPC messages — no I/O, no proxy state
-beyond the tracker you hand it — so the wire behaviour can be tested without a
-live MCP server.
+Functions over already-parsed JSON-RPC messages, with no proxy state beyond the
+tracker you hand it, so the wire behaviour can be tested without a live MCP
+server. The one piece of I/O is reading the content-digest key (creating it on
+first use) to digest a typed response.
 
 Two invariants the tests pin:
 
@@ -30,11 +32,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Final
 
 from novafabric.capture._ulid import new_ulid
+from novafabric.capture.content_digest import (
+    cached_digest_key,
+    digest_key_id,
+    keyed_digest,
+)
 from novafabric.capture.secrets import redact_identifiers, redact_json_strings
 
 #: Newest MCP revision this build understands (spec §1).
@@ -65,6 +73,24 @@ INPUT_METHODS: Final[frozenset[str]] = frozenset(
 #: Which entry of ``inputRequests`` / ``inputResponses`` a record is.
 INPUT_KEY_EXT: Final[str] = "io.novafabric.mcp_input_key"
 
+#: Written in place of what a person typed: the marker withheld content has elsewhere
+#: (``capture._content_projection.WITHHELD_TEXT``).
+WITHHELD_TEXT: Final[str] = "(withheld)"
+
+#: The ``action`` of an elicitation response; anything else there is withheld.
+_ACTIONS: Final[frozenset[str]] = frozenset({"accept", "decline", "cancel"})
+
+#: Responses the client produces itself, so nobody typed them.
+_MACHINE_METHODS: Final[frozenset[str]] = frozenset(
+    {"sampling/createMessage", "roots/list"}
+)
+
+#: Id of the key behind a ``hmac-sha256:`` ``payload_digest``.
+DIGEST_KEY_ID_EXT: Final[str] = "io.novafabric.mcp_digest_key_id"
+_TYPED_DIGEST_DOMAIN: Final[str] = "mcp.input_response.v1"
+
+_log = logging.getLogger(__name__)
+
 #: Requests awaiting an answer, and answers awaiting a retry, kept per tracker.
 _MAX_OPEN: Final[int] = 1000
 _MAX_KEY_CHARS: Final[int] = 200
@@ -74,6 +100,10 @@ _MAX_KEY_CHARS: Final[int] = 200
 TASKS_EXTENSION_KEY: Final[str] = "io.modelcontextprotocol.tasks"
 
 
+def _canonical(payload: Any) -> str:
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
 def payload_digest(payload: Any) -> str:
     """Stable ``sha256:`` digest over a JSON payload.
 
@@ -81,8 +111,29 @@ def payload_digest(payload: Any) -> str:
     identically regardless of wire formatting — otherwise a digest would
     compare unequal for a purely cosmetic difference.
     """
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-    return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    return "sha256:" + hashlib.sha256(_canonical(payload).encode("utf-8")).hexdigest()
+
+
+def _typed_digest_fields(payload: Any) -> tuple[dict[str, str], dict[str, Any]]:
+    """``(record fields, extensions)`` digesting a response a person typed.
+
+    A plain hash of a short value (a password, a PIN) can be guessed by hashing
+    candidates, so the digest is keyed with the installation's content-digest key.
+    With no usable key there is no digest, never an unkeyed one.
+    """
+    try:
+        key = cached_digest_key()
+        digest = keyed_digest(key, _canonical(payload), domain=_TYPED_DIGEST_DOMAIN)
+        key_id = digest_key_id(key)
+    except Exception as exc:  # noqa: BLE001 -- the record is still written
+        _log.warning(
+            "capture: no digest for a typed MCP input response (%s)",
+            type(exc).__name__,
+            extra={"nova_event": "capture.mcp_typed_digest_unavailable",
+                   "error_type": type(exc).__name__},
+        )
+        return {}, {}
+    return {"payload_digest": "hmac-sha256:" + digest}, {DIGEST_KEY_ID_EXT: key_id}
 
 
 def detect_tasks_extension(message: dict[str, Any]) -> dict[str, Any] | None:
@@ -187,6 +238,38 @@ def _response_method(response: Any) -> str | None:
     return None
 
 
+def _without_typed_values(response: Any) -> Any:
+    """One ``inputResponses`` entry as it may be stored.
+
+    Unless it is a sampling or roots answer it may hold what a person typed, so only
+    a valid ``action`` is kept: each other field is marked, an unknown shape included.
+    """
+    if _response_method(response) in _MACHINE_METHODS:
+        return response
+    if not isinstance(response, dict):
+        return WITHHELD_TEXT
+    return {
+        name: value
+        if name == "action" and isinstance(value, str) and value in _ACTIONS
+        else WITHHELD_TEXT
+        for name, value in response.items()
+    }
+
+
+def omit_typed_values(message: dict[str, Any]) -> dict[str, Any]:
+    """*message* as it may be stored: a copy without what a person typed into its
+    ``inputResponses``, or *message* itself when it has none. The input keys stay."""
+    params = message.get("params")
+    if not isinstance(params, dict) or params.get("inputResponses") is None:
+        return message
+    responses = params["inputResponses"]
+    kept = (
+        {key: _without_typed_values(value) for key, value in responses.items()}
+        if isinstance(responses, dict) else WITHHELD_TEXT
+    )
+    return {**message, "params": {**params, "inputResponses": kept}}
+
+
 @dataclass
 class _Exchange:
     exchange_id: str
@@ -202,7 +285,16 @@ def _leg_record(
     direction: str,
     payload: Any,
     protocol_version: str | None,
+    *,
+    typed: bool,
 ) -> dict[str, Any]:
+    # Over the redacted payload, so a detected secret leaves no digest to test
+    # guesses against (as ADR-0306 does for `record.tool`).
+    redacted = redact_json_strings(payload)
+    digest, extensions = (
+        _typed_digest_fields(redacted)
+        if typed else ({"payload_digest": payload_digest(redacted)}, {})
+    )
     record: dict[str, Any] = {
         "tool_call_id": new_ulid(),
         "kind": "mcp",
@@ -210,9 +302,7 @@ def _leg_record(
         "mcp_exchange_id": exchange.exchange_id,
         "round": exchange.round,
         "direction": direction,
-        # Over the redacted payload, so a detected secret leaves no digest to
-        # test guesses against (as ADR-0306 does for `record.tool`).
-        "payload_digest": payload_digest(redact_json_strings(payload)),
+        **digest,
         # An elicitation exchange asks a human for input; it does not act
         # on the world. Marking it mutating would inflate the
         # mutating-tool count the replay-safety gate reads.
@@ -223,7 +313,9 @@ def _leg_record(
 
     tasks = detect_tasks_extension(message)
     if tasks is not None:
-        record["extensions"] = {TASKS_EXTENSION_KEY: tasks}
+        extensions = {TASKS_EXTENSION_KEY: tasks, **extensions}
+    if extensions:
+        record["extensions"] = extensions
     return record
 
 
@@ -359,8 +451,13 @@ class ExchangeTracker:
         payload: Any,
         protocol_version: str | None,
     ) -> dict[str, Any]:
+        typed = direction == "client_to_server" and (
+            method == "elicitation/create"
+            or _response_method(payload) not in _MACHINE_METHODS
+        )
         record = _leg_record(
-            message, method, exchange, direction, payload, protocol_version
+            message, method, exchange, direction, payload, protocol_version,
+            typed=typed,
         )
         record.setdefault("extensions", {})[INPUT_KEY_EXT] = (
             redact_identifiers(key)[:_MAX_KEY_CHARS]
@@ -406,6 +503,7 @@ class ExchangeTracker:
         record = _leg_record(
             message, method, exchange, direction,
             message.get("params", {}), protocol_version,
+            typed=method == INPUT_RESPONSES,
         )
 
         # The response closes this round; the next request increments.

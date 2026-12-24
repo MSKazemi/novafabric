@@ -35,7 +35,12 @@ from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_recorder, get_current_writer
 from novafabric.capture.hooks._fail_open import exception_text
 from novafabric.capture.hooks._lifecycle import TOOL_CALLS, tracked
-from novafabric.mcp.exchanges import INPUT_REQUIRED_RESULT_TYPE, ExchangeTracker
+from novafabric.mcp.exchanges import (
+    INPUT_REQUIRED_RESULT_TYPE,
+    WITHHELD_TEXT,
+    ExchangeTracker,
+    omit_typed_values,
+)
 
 if TYPE_CHECKING:
     from novafabric.capture.capsule import CapsuleWriter
@@ -449,7 +454,7 @@ class MCPHook:
             ),
             "method": "tools/call",
             "request_id": request_id,
-            "envelope": envelope,
+            "envelope": omit_typed_values(envelope),
             "response_envelope": response_envelope,
         }
         get_current_writer(self._writer).append_tool_call(record)
@@ -475,16 +480,21 @@ class MCPHook:
             finished=finished,
             duration_ms=duration_ms,
         )
+        envelope = self._build_envelope(name, arguments, request_id, retry_params)
+        stored = omit_typed_values(envelope)
+        message = exception_text(exc)
+        if message and stored != envelope:
+            # An error can quote what was sent, in forms no search would find.
+            message = WITHHELD_TEXT
         record["status"] = "error"
         record["error"] = {
             "type": type(exc).__name__,
-            "message": exception_text(exc) or (
+            "message": message or (
                 "" if isinstance(exc, Exception)
                 else "the call was interrupted before a response arrived"
             ),
             "traceback_ref": None,
         }
-        envelope = self._build_envelope(name, arguments, request_id, retry_params)
         self._record_exchange_legs(name, envelope, None)
         record["mcp"] = {
             "server_name": self._server_attr(inner_self, "server_name", "unknown"),
@@ -493,7 +503,7 @@ class MCPHook:
             ),
             "method": "tools/call",
             "request_id": request_id,
-            "envelope": envelope,
+            "envelope": stored,
             "response_envelope": None,
         }
         get_current_writer(self._writer).append_tool_call(record)

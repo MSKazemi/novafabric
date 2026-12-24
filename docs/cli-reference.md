@@ -989,6 +989,12 @@ answer or an SSE event (experimental). A larger one is recorded without that con
 call instead of serving an empty result. A JSON answer over the limit is relayed to the
 client as it arrives, chunked when the upstream declared no usable length.
 
+**Works today (from a checkout; not in a release yet):** when a client retries an
+`input_required` call with `inputResponses`, the message is forwarded unchanged, but the
+recorded request keeps only each input key and its `action`; what a person typed reads
+`(withheld)`. What the server sends back is recorded as it is, under secret redaction. See
+[MCP capture](concepts.md) for the digest kept instead and what is not covered.
+
 In HTTP mode an SSE answer (`text/event-stream`) is relayed to the client as it
 arrives, so progress notifications and the response are not held back until the
 server closes the stream; a JSON answer is sent whole. Headers such as

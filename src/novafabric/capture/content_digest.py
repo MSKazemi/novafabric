@@ -5,8 +5,10 @@ storing the content. A plain SHA-256 of a short text can be guessed by hashing
 candidates, so the digest is keyed: HMAC-SHA-256 under a secret that never
 leaves the installation.
 
-OTLP trace ingest writes these digests (:mod:`novafabric.otel.content_gate`);
-native capture is planned to share the same key and format.
+OTLP trace ingest writes these digests (:mod:`novafabric.otel.content_gate`), and
+MCP capture writes one for an input response a person typed
+(:mod:`novafabric.mcp.exchanges`). The rest of native capture is planned to share the
+same key and format.
 
 The digest
 ----------

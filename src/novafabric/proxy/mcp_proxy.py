@@ -60,7 +60,7 @@ from novafabric.capture._tool_codec import RECORD_TRUNCATED_EXT
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.hooks._mcp import mcp_tool_error
-from novafabric.mcp.exchanges import ExchangeTracker
+from novafabric.mcp.exchanges import ExchangeTracker, omit_typed_values
 from novafabric.proxy import _bounded
 from novafabric.proxy._bounded import Answer, BoundedMessage
 from novafabric.proxy._relay import (
@@ -396,7 +396,7 @@ class MCPProxy:
             method=method,
             name=name,
             arguments=arguments,
-            request_envelope=msg,
+            request_envelope=omit_typed_values(msg),
             started_at=_now(),
             t0=time.monotonic(),
             truncated=truncated,
@@ -747,7 +747,7 @@ def _record_from_http_call(
             "server_version": server.version,
             "method": method,
             "request_id": str(request_envelope.get("id", "")),
-            "envelope": request_envelope,
+            "envelope": omit_typed_values(request_envelope),
             "response_envelope": response_envelope,
         },
         "extensions": {
