@@ -606,6 +606,11 @@ it does and does not prove.
 `SBATCH_ARRAY_INX` is set. The LSF runner likewise refuses a `job_name` containing `[` (LSF array
 syntax). To capture an array, run `nova capture` inside each array task.
 
+**Requeue:** for the same reason a job is submitted as not requeueable: `--no-requeue` for `slurm`
+(also when `SBATCH_REQUEUE` is set), `-r n` for `pbs`, `-rn` for `lsf`. A job that is preempted or loses
+its node ends and is recorded as `aborted`; run `nova capture` again for a second attempt. A cluster
+setting such as Slurm's `ForceRequeueOnFail` can still override this.
+
 ### 3.4 Kubernetes (KubernetesRunner)
 
 **Works today.** The workload runs as a Kubernetes `Job`. The runner submits the
@@ -795,7 +800,10 @@ Both follow the SLURM model: build a job script, submit it, poll for completion,
 and read stdout/stderr back. Wire-level capture works — each uses a fixed
 job-script template that puts the hook loader on `PYTHONPATH`. `lsf` pipes its
 script to `bsub` on stdin and never writes it to disk, because it carries the
-`extra_env` values (as for `slurm`, above). With `lsf`, a `PYTHONPATH` in `extra_env`
+`extra_env` values (as for `slurm`, above). LSF itself quotes the script in the job report it
+adds to `stdout.<jobid>.log`; the runner masks the `extra_env` values and secret arguments
+there once the job ends, so until then they are readable in that file by anyone who can read
+`output_dir`. With `lsf`, a `PYTHONPATH` in `extra_env`
 is kept behind the hook loader, and the runner's `NOVAFABRIC_CAPSULE_DIR` and
 `NOVAFABRIC_SPAN_ID` take precedence over `extra_env`. `pbs` treats `extra_env` the same
 way and pipes its script to `qsub` on stdin (works today, unit-tested only). It also keeps
