@@ -166,11 +166,11 @@ Langfuse prompt movie-critic, version 3 (stated by the source, not checked)
 
 ## Read an exported score file
 
-**Status: experimental.** Python API only. It is written against the score shapes in Langfuse's
-published OpenAPI document, for version 4.104.0, and has **not** been tried on a file from a
-running Langfuse. [The live check](../../integrations/langfuse/README.md) has a check for it that
-has not run yet. The file you get from the export button in Langfuse's web page was not tried
-either.
+**Status: experimental.** Python API only. Tested on 2026-12-24 with a file from the public API of a
+self-hosted Langfuse 4.104.0: numeric, categorical and boolean scores, on a trace and on an
+observation ([the live check](../../integrations/langfuse/README.md)). Other score shapes follow
+Langfuse's published OpenAPI document only. The file you get from the export button in Langfuse's
+web page and Langfuse Cloud were not tried.
 
 `read_langfuse_scores` maps a file you already exported (a JSON array, one API page, or JSON
 Lines; CSV is not read) onto NovaFabric score records. It makes no network call, needs no
