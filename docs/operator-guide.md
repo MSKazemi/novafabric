@@ -1461,6 +1461,9 @@ arrays, valid JSON within the per-request cap. An empty array takes about 64 byt
 bytes of JSON, so it should parse to roughly twenty times the bytes received (an estimate from object
 sizes, not a measurement). Other content, and longer runs, are not covered by the script.
 
+The memory of one request about a run with a large file is measured in
+[Dashboard scale](ops/dashboard-scale.md).
+
 #### Connections and clients (`nova serve`)
 
 **A reverse proxy stays the recommended outer limit.** The setting bounds body bytes only.
