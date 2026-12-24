@@ -14778,11 +14778,14 @@ def _evidence_facts(
     than empty.
     """
     import hashlib  # noqa: PLC0415
+    import io  # noqa: PLC0415
 
     from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file  # noqa: PLC0415
     from novafabric._capsule_incomplete import (  # noqa: PLC0415
+        capsule_jsonl_streams,
         incomplete_capsule_kind,
         incomplete_capsule_message,
+        not_json_lines,
     )
     from novafabric.diff._engine import ComparisonTooLargeError, ReadLimits  # noqa: PLC0415
     from novafabric.serve.run_detail_read import read_bounded_file  # noqa: PLC0415
@@ -14817,6 +14820,16 @@ def _evidence_facts(
     for root, _dirs, files in os.walk(cdir / "inputs", followlinks=False):
         inputs += sum(1 for name in files if not os.path.islink(os.path.join(root, name)))
 
+    # None: a stream could not be read, or is over a bound, so nobody looked.
+    not_json = 0
+    all_read = True
+    for stream in capsule_jsonl_streams(cdir):
+        data = _bytes(stream)
+        if data is None:
+            all_read = False
+            break
+        not_json += not_json_lines(io.BytesIO(data), torn_too=True)[0]
+
     kind = incomplete_capsule_kind(cdir)
     return {
         "redaction_proof": {
@@ -14828,6 +14841,7 @@ def _evidence_facts(
         },
         "recorded_inputs": {"input_files": inputs, "asset_records": assets},
         "capture_incomplete": None if kind is None else incomplete_capsule_message(kind, cdir),
+        "unreadable_lines": not_json if all_read else None,
     }
 
 

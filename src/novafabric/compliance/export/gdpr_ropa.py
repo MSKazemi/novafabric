@@ -31,8 +31,9 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from novafabric._capsule_fs import read_capsule_member_or_none, read_required_capsule_member
+from novafabric._capsule_incomplete import record_incomplete_reason
 
-from ._seal_guard import capture_incomplete_reason, seal_is_valid_or_refuse, sealed_export
+from ._seal_guard import seal_is_valid_or_refuse, sealed_export
 
 #: The value of a field only the operator can state, when they have not.
 _REQUIRED = "OPERATOR_DECLARED_REQUIRED"
@@ -176,7 +177,7 @@ class GDPRRoPAExporter:
         if pdc is None:
             missing.append("personal_data_categories")
 
-        incomplete = capture_incomplete_reason(capsule_dir)
+        incomplete = record_incomplete_reason(capsule_dir)
         if incomplete:
             missing.append(incomplete)
 
