@@ -11926,7 +11926,23 @@ runs `VACUUM` on those SQLite databases so deleted text does not stay on free pa
 Those rows are found by the manifest's `run_id` as well as the directory name. While another
 capsule in the same store has that `run_id`, its lineage and metadata-store rows stay; a
 runs-cache entry that showed the deleted capsule goes, with its content-search rows, and the next
-index scan lists the capsule that stays (experimental).
+index scan lists the capsule that stays (experimental). The same holds for the metadata-store rows
+a server delete removes for a tenant. A `run_id` written as a number is matched as its text.
+
+Which capsules "stay" is read from the `capsule.yaml` files of the deleted capsule's own store
+(experimental):
+
+- A **manifest that cannot be read** (permissions, a link, an over-size file) may hold any
+  `run_id`. While such a capsule is in the store, a delete still removes the capsule but keeps the
+  lineage, metadata-store and knowledge-graph rows stored under its `run_id`, and logs a warning
+  that names the unreadable capsule. Repair or remove it **before** you delete for erasure: the
+  kept rows are not removed later.
+- A **damaged manifest** (not a YAML mapping) keeps the rows of its directory name and of any
+  `run_id` its text still shows.
+- **Two stores that share one registry, metadata database or `NOVA_KG_PATH` graph** are not
+  compared. Deleting a capsule from one store removes the rows of its `run_id` even when the other
+  store holds a capsule with the same id. Give each store its own databases, or ingest the
+  remaining capsule again (lineage and graph only).
 
 **Knowledge graph** (experimental). The command, the server and dashboard delete routes and a
 `nova retention apply` purge also remove the run from the local knowledge graph and its ingest
@@ -11945,7 +11961,12 @@ and `./.nova/kg/`. A graph that stays locked or cannot be opened keeps the capsu
 A bulk delete removes its whole batch from the graph in one step before it deletes, and marks
 the batch as ingested until it is done, so a running `nova serve` auto-ingest leaves it out. A
 capsule of the batch that is then refused or fails can be out of the graph while still stored;
-ingest it again (`nova serve` auto-ingest does so).
+ingest it again (`nova serve` auto-ingest does so). An ingest that had already listed the batch
+(auto-ingest, `nova kg ingest --all`) can put it back while the deletes run, so the graph is
+purged a second time after them. If that fails, each deleted item reports `error` with code
+`graph_purge_failed`, and `not_erased` names `knowledge-graph`: the capsule is gone, the graph
+may still hold its run. No command removes one run afterwards: to clear it, move the graph files
+and `ingest_tracker.db` aside, run `nova kg init` and ingest the remaining capsules again.
 
 **What is not erased** (experimental). This command and `nova retention apply` do not clear:
 

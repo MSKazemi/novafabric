@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.kg.capsule_ingest import ingest_capsule_dir  # noqa: E402
 from novafabric.kg.ingest_tracker import IngestTracker  # noqa: E402
+from novafabric.kg.isolated import IsolatedKG, KGBusyError  # noqa: E402
 from novafabric.kg.pipeline import KGIngestionPipeline  # noqa: E402
 from novafabric.kg.store import KGStore  # noqa: E402
 from novafabric.retention import derived  # noqa: E402
@@ -23,6 +24,7 @@ from novafabric.serve.app import create_app as create_dashboard  # noqa: E402
 from novafabric.server import capsule_delete, deps  # noqa: E402
 from novafabric.server.app import create_app as create_server  # noqa: E402
 from novafabric.server.config import ServerConfig  # noqa: E402
+from novafabric.server.routes import capsules as routes  # noqa: E402
 
 RUNS = ("run-one", "run-two")
 TOKEN = "local-token-" + "a" * 32
@@ -113,10 +115,11 @@ def test_a_delete_route_purges_the_graph_in_the_delete_thread(
 
     assert res.status_code == 200, res.text
     gone = RUNS if route == "bulk" else RUNS[:1]
-    assert len(calls) == 1  # one worker call, also for a batch
-    thread, keys = calls[0]
-    assert thread.startswith("nova-delete")
-    assert {k for k in keys if not k.startswith("/")} == set(gone)
+    # One worker call, also for a batch; a batch purges again after its deletes.
+    assert len(calls) == (2 if route == "bulk" else 1)
+    for thread, keys in calls:
+        assert thread.startswith("nova-delete")
+        assert {k for k in keys if not k.startswith("/")} == set(gone)
     assert not any((capsules / run_id).exists() for run_id in gone)
     assert _agents(capsules) == sorted(set(RUNS) - set(gone))
 
@@ -159,3 +162,79 @@ def test_a_bulk_delete_keeps_every_capsule_when_the_graph_cannot_be_written(
     assert all((capsules / run_id / "capsule.yaml").is_file() for run_id in RUNS)
     assert len(calls) == 1
     assert "read-only" not in res.text
+
+
+def _bulk_delete_with_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsules: Path, hook: Any
+) -> Any:
+    """Bulk delete both runs; *hook* gets the route's graph-purge calls, numbered from 1."""
+    real = derived.forget_in_knowledge_graph
+    calls: list[int] = []
+
+    def hooked(entries: Any, *args: Any) -> None:
+        calls.append(1)
+        hook(len(calls), lambda: real(entries, *args))
+
+    monkeypatch.setattr(routes, "forget_in_knowledge_graph", hooked)
+    return _delete(tmp_path, capsules, "server-bulk")
+
+
+def test_an_ingest_between_the_batch_purge_and_the_deletes_leaves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsules = _seed(tmp_path, monkeypatch)
+    # Listed before the batch is marked, as auto-ingest and `nova kg ingest --all` do.
+    pending = [str(capsules / run_id) for run_id in RUNS]
+    kg_path = capsules / ".nova" / "kg" / "nova_kg.kuzu"
+
+    def hook(number: int, purge: Any) -> None:
+        purge()
+        if number == 1:
+            IsolatedKG().call(kg_path, "ingest", {"dirs": pending})
+
+    response = _bulk_delete_with_hook(tmp_path, monkeypatch, capsules, hook)
+
+    assert response.json()["summary"]["deleted"] == 2
+    assert _agents(capsules) == []
+
+
+def test_a_second_purge_that_fails_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsules = _seed(tmp_path, monkeypatch)
+
+    def hook(number: int, purge: Any) -> None:
+        if number > 1:
+            raise KGBusyError("the store is locked by another process")
+        purge()
+
+    body = _bulk_delete_with_hook(tmp_path, monkeypatch, capsules, hook).json()
+
+    assert [(r["outcome"], r["code"]) for r in body["results"]] == [
+        ("error", "graph_purge_failed")
+    ] * 2
+    assert (body["summary"]["deleted"], body["summary"]["errors"]) == (0, 2)
+    assert "knowledge-graph" in body["not_erased"]
+    assert not any((capsules / run_id).exists() for run_id in RUNS)
+
+
+def test_a_batch_reads_the_other_manifests_no_more_than_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsules = _seed(tmp_path, monkeypatch)
+    bystander = capsules / "bystander"
+    bystander.mkdir()
+    (bystander / "capsule.yaml").write_text("run_id: bystander\n")
+    reads: list[Path] = []
+    real = derived.read_capsule_member_or_none
+
+    def counting(path: Path, **kwargs: Any) -> str | None:
+        reads.append(path)
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(derived, "read_capsule_member_or_none", counting)
+    response = _delete(tmp_path, capsules, "server-bulk")
+
+    assert response.json()["summary"]["deleted"] == 2
+    # Once for the batch and once for the purge after the deletes.
+    assert reads.count(bystander / "capsule.yaml") <= 2

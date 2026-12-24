@@ -79,6 +79,7 @@ except ImportError:  # Windows: a running delete cannot be told apart, so nothin
 if TYPE_CHECKING:
     from novafabric.audit import AuditLog
     from novafabric.metadata_store.interface import MetadataStore
+    from novafabric.retention.derived import RunIdDirs
     from novafabric.storage._retention import RetentionPolicy
 
 logger = logging.getLogger(__name__)
@@ -947,12 +948,15 @@ def execute_delete(
     audit_log: AuditLog | None = None,
     drop_rows: Callable[[], None] | None = None,
     reap: bool = True,
+    known: RunIdDirs | None = None,
 ) -> DeleteOutcome:
     """Remove the capsule and both derived indexes, in a recoverable order.
 
     *conn* is the registry-DB connection (None skips runs-cache cleanup — the
     lazy ``sync_index`` prune repairs it). *store* + *tenant_id* (a UUID
-    *run_id* only) additionally drop the MetadataStore rows.
+    *run_id* only) additionally drop the MetadataStore rows, unless another
+    capsule in the store has that run id. *known* is a batch's
+    :class:`~novafabric.retention.derived.RunIdDirs`, to read the manifests once.
 
     Ordering (the capsule directory is the source of truth, so it is never
     destroyed while an index step can still fail):
@@ -1020,7 +1024,7 @@ def execute_delete(
 
     try:
         removed_rows = _remove_index_and_capsule(
-            capsule_dir, run_id, tomb, conn, store, tenant_id, drop_rows
+            capsule_dir, run_id, tomb, conn, store, tenant_id, drop_rows, known
         )
         remove_stored_scores(score_keys)  # the delete stands, whatever the purge leaves
         residue: str | None = None
@@ -1060,6 +1064,7 @@ def _remove_index_and_capsule(
     store: MetadataStore | None,
     tenant_id: UUID | None,
     drop_rows: Callable[[], None] | None,
+    known: RunIdDirs | None,
 ) -> int:
     """Step 2 of :func:`execute_delete`, with its rollback; return store rows removed."""
     src = capsule_dir / run_id
@@ -1083,6 +1088,11 @@ def _remove_index_and_capsule(
                 rid = UUID(run_id)
             except ValueError:
                 pass  # not a UUID run: the store cannot hold it
+        if rid is not None:
+            from novafabric.retention.derived import run_id_stays  # noqa: PLC0415
+
+            if run_id_stays(src, run_id, known):
+                rid = None  # another capsule has this run: its rows stay
         # drop_rows goes last: the steps above can be undone, its rows cannot. It
         # runs inside the store's delete so that its failure keeps the store rows.
         if store is not None and tenant_id is not None and rid is not None:

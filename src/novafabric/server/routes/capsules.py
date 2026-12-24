@@ -47,6 +47,7 @@ from novafabric.eval.score_submission import (
 )
 from novafabric.retention.derived import (
     GraphEntry,
+    RunIdDirs,
     drop_derived_rows,
     forget_in_knowledge_graph,
     graph_entry,
@@ -905,15 +906,20 @@ def _bulk_delete(
     store, tenant_id = _index_store(auth)
     refusals: list[dict[str, Any]] = []
     # One knowledge-graph purge for the whole batch, not one worker per capsule.
-    # It comes first, so a capsule that is then refused or fails can be out of the
-    # graph while still stored; ingest adds it again.
+    # It comes first, so a graph that cannot be written keeps the capsules; a
+    # capsule that is then refused or fails can be out of the graph while still
+    # stored, and ingest adds it again.
     ready = {} if body.dry_run else _deletable_now(capsule_dir, body.run_ids)
     batch = list(ready.values())
+    gone: dict[str, GraphEntry] = {}
+    known: RunIdDirs | None = None
     graph_error: Exception | None = None
     try:
         # The batch is still in the store: keep a running auto-ingest off it.
         set_ingest_tracked(batch, True)
-        forget_in_knowledge_graph(batch)
+        if batch:
+            known = RunIdDirs(batch)  # every manifest, once for the batch
+        forget_in_knowledge_graph(batch, known)
     except Exception as exc:  # noqa: BLE001 — each of these items reports it and is kept
         graph_error = exc
 
@@ -921,7 +927,8 @@ def _bulk_delete(
         if not in_graph and graph_error is not None:
             raise graph_error
         drop_derived_rows(
-            run_id, capsule_dir / run_id, db_path, graph=graph, in_graph=in_graph
+            run_id, capsule_dir / run_id, db_path, graph=graph, in_graph=in_graph,
+            known=known,
         )
 
     conn = capsule_index.open_index(db_path)
@@ -991,6 +998,7 @@ def _bulk_delete(
                     capsule_dir, run_id, conn,
                     store=store, tenant_id=tenant_id, actor=auth.subject,
                     drop_rows=partial(_drop_rows, run_id, graph, run_id not in ready),
+                    known=known,
                 )
             except Exception as exc:  # noqa: BLE001 — per-item report; item itself is rolled back
                 code = getattr(exc, "code", "delete_failed")
@@ -1000,6 +1008,7 @@ def _bulk_delete(
                 })
                 counts["errors"] += 1
                 continue
+            gone[run_id] = graph
             kept = not_erased(metadata_rows_removed=outcome.metadata_rows_removed)
             left.update(dict.fromkeys(kept))
             residue = {"residue": Path(outcome.residue).name} if outcome.residue else {}
@@ -1019,6 +1028,23 @@ def _bulk_delete(
             )
     finally:
         conn.close()
+        try:
+            # An ingest that listed its capsules before the first purge (auto-ingest,
+            # `nova kg ingest --all`) may have put these back while they were stored.
+            forget_in_knowledge_graph(list(gone.values()))
+        except Exception as exc:  # noqa: BLE001 — the capsules are gone: say what is left
+            reason = client_error_text(exc, where="bulk delete: purging the graph again")
+            for item in results:
+                if item["outcome"] == "deleted" and item["run_id"] in gone:
+                    item.update(
+                        outcome="error",
+                        code="graph_purge_failed",
+                        message="the capsule was deleted, but the knowledge graph may "
+                        f"still hold the run: {reason}",
+                    )
+                    counts["deleted"] -= 1
+                    counts["errors"] += 1
+            left["knowledge-graph"] = None
         try:
             set_ingest_tracked(batch, False)
         except Exception:  # noqa: BLE001 — the deletes are done; report them

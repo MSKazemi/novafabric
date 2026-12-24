@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -43,6 +44,7 @@ from novafabric.pii.dek import (
     ErasureReceipt,
 )
 from novafabric.retention.derived import (
+    RunIdDirs,
     drop_derived_rows,
     graph_entry,
     not_erased,
@@ -143,6 +145,9 @@ class SweepExecutor:
         self._shredded_this_pass: dict[str, str] = {}
         self._purged = False
         self._refused = 0
+        #: The plan being applied, and the run ids of its stores, read at the first purge.
+        self._plan: list[PlannedDecision] = []
+        self._run_ids: RunIdDirs | None = None
         #: Databases the last pass could not scrub after a purge (see ``derived.scrub``).
         self.scrub_failures: list[str] = []
 
@@ -202,6 +207,7 @@ class SweepExecutor:
         self._refused = 0
         self._purged = False
         self.scrub_failures = []
+        self._plan, self._run_ids = plan, None
         for decision in plan:
             if decision.decision is Decision.DUE:
                 if limit is not None and applied_count >= limit:
@@ -421,6 +427,7 @@ class SweepExecutor:
                 )
         self._purged = True
         graph = graph_entry(path)  # before the delete moves it
+        known = self._known_run_ids()
         # The other delete paths' core: moved aside first, and a failure to drop the
         # rows puts the capsule back for the next sweep.
         outcome = capsule_delete.execute_delete(
@@ -428,7 +435,9 @@ class SweepExecutor:
             path.name,
             None,
             actor=self._principal,
-            drop_rows=lambda: drop_derived_rows(decision.item.item_id, path, graph=graph),
+            drop_rows=lambda: drop_derived_rows(
+                decision.item.item_id, path, graph=graph, known=known
+            ),
             reap=False,  # no index connection here: it could erase another capsule
         )
         if outcome.residue is not None:
@@ -447,6 +456,19 @@ class SweepExecutor:
             seal_root_digest=seal_digest,
             not_erased=not_erased(),
         )
+
+    def _known_run_ids(self) -> RunIdDirs:
+        """The stores' run ids for every capsule this pass may purge, read once."""
+        if self._run_ids is None:
+            entries = []
+            for d in self._plan:
+                path = d.item.path
+                if d.action is RetentionAction.PURGE and path is not None and path.is_dir():
+                    entry = graph_entry(path)
+                    # ``item_id`` is the id the purge is asked for, too.
+                    entries += [entry, replace(entry, run_id=d.item.item_id)]
+            self._run_ids = RunIdDirs(entries)
+        return self._run_ids
 
     def _apply_crypto_shred(self, decision: PlannedDecision) -> RetentionActionRecord:
         """Destroy the DEK of the capsule's data subject (ADR-0069/ADR-0314, experimental).
