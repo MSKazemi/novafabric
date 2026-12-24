@@ -11,6 +11,7 @@
  * ({@link signInWithToken}), so that it is not stored either.
  */
 import { COOKIE_SESSION, cookieSession, isCookieSession, SESSION_HEADER, withBearer } from './bearer';
+import { CREDENTIAL_PARAMS, shareableHash, shareableSearch } from './shareLink';
 
 /** What the address bar held, and what became of it. */
 export type LinkSignIn =
@@ -41,19 +42,20 @@ const OPENING = cookieSession('new');
 /** How long the exchange of a token may take before the token is only held. */
 export const SESSION_DEADLINE_MS = 10_000;
 
-/** Take `ticket` and `token` out of the address bar; other parameters stay. */
+/**
+ * Take every credential out of the address bar, in the query and the fragment, under
+ * each name a share link drops (`CREDENTIAL_PARAMS`); the rest of the address stays.
+ */
 function takeCredentials(): { ticket: string | null; hadToken: boolean } {
-  const params = new URLSearchParams(window.location.search);
-  const ticket = params.get('ticket');
-  const hadToken = params.has('token');
-  if (params.has('ticket') || hadToken) {
-    params.delete('ticket');
-    params.delete('token');
-    const qs = params.toString();
-    window.history.replaceState(
-      {}, '', `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`,
-    );
-  }
+  const { pathname, search, hash } = window.location;
+  const ticket = new URLSearchParams(search).get('ticket');
+  const cleanSearch = shareableSearch(search);
+  const cleanHash = shareableHash(hash);
+  const removed = cleanSearch !== search || cleanHash !== hash;
+  if (removed) window.history.replaceState({}, '', `${pathname}${cleanSearch}${cleanHash}`);
+  const names = [search, hash.slice(1)].flatMap((part) => [...new URLSearchParams(part).keys()]);
+  const hadToken = removed
+    && names.some((name) => name !== 'ticket' && CREDENTIAL_PARAMS.includes(name.toLowerCase()));
   return { ticket, hadToken };
 }
 
