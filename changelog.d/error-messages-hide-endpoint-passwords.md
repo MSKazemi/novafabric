@@ -19,6 +19,7 @@ section: Security
   `dbname` is itself a DSN (a URL, or `key=value` pairs with a password), also in the path of a URL. The same holds
   for a password inside the value of any other key, as in `port=5432;password=…`: separate the pairs with spaces.
   A `port` that is not a number is refused too, and so is a `;`, `&` or `=` in a key with a fixed form such as `sslmode`,
-  so a misspelled `port=5432;pass=…` is not passed on either.
+  or a `;` followed by another pair in `host` or `user`, so a misspelled `port=5432;pass=…` or `host=db;pass=…` is not
+  passed on either.
   Other secrets, such as the passphrase of a client key (`sslpassword`) and `oauth_client_secret`, are still passed on
   in the arguments, because there is no environment variable for them.

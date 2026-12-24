@@ -88,6 +88,9 @@ _FIXED_FORM_KEYS = frozenset({
 #: Never in such a value: the start of another pair, whatever its key is called.
 _PAIR_MARK = re.compile("[;&=]")
 
+#: The same in a host or a user, which may hold a lone ``;`` or ``=``.
+_PAIR_IN_NAME = re.compile(r";\s*[\w.-]+\s*=")
+
 #: What may stand before ``://`` in a log: a scheme the NATS client accepts, alone or
 #: after the words of an error message. Anything else may be a password.
 _BROKER_SCHEME = re.compile(r"(?:[^@,]*\s)?(?:nats|tls|wss?)", re.IGNORECASE)
@@ -240,7 +243,9 @@ def _check_value(key: str, value: str) -> None:
     # One port for each host; libpq takes the default for an empty one.
     if key == "port" and re.search("[^0-9]", "".join(p.strip() for p in value.split(","))):
         raise ValueError(f"malformed DSN: a port is not a number; {_SEPARATE}")
-    if key in _FIXED_FORM_KEYS and _PAIR_MARK.search(value):
+    if (key in _FIXED_FORM_KEYS and _PAIR_MARK.search(value)) or (
+        key in ("host", "user") and _PAIR_IN_NAME.search(value)
+    ):
         raise ValueError(f"malformed DSN: the value of {key} holds another pair; {_SEPARATE}")
     if key == "password":  # any text, and it never reaches the arguments
         return
