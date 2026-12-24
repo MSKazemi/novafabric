@@ -44,6 +44,13 @@ def evidence_gate_cmd(
             help="Count scores that no seal covers; without it they give UNKNOWN.",
         ),
     ] = False,
+    accept_imported_scores: Annotated[
+        bool,
+        typer.Option(
+            "--accept-imported-scores",
+            help="Count scores imported from another tool; without it they give UNKNOWN.",
+        ),
+    ] = False,
     as_json: Annotated[bool, typer.Option("--json", help="Emit the report as JSON.")] = False,
 ) -> None:
     """Report PASS_CANDIDATE, FAIL or UNKNOWN for a candidate (experimental, report-only).
@@ -67,6 +74,7 @@ def evidence_gate_cmd(
         alpha=alpha,
         beta=beta,
         accept_unsigned_scores=accept_unsigned_scores,
+        accept_imported_scores=accept_imported_scores,
     )
     # A verdict on evidence is a result; no evidence at all is bad input.
     unusable = [f.detail for f in report.findings if f.code in _NOT_EVALUATED]
@@ -74,6 +82,8 @@ def evidence_gate_cmd(
         typer.echo(report.model_dump_json(indent=2))
     else:
         _print_report(report, accept_unsigned_scores)
+        if accept_imported_scores:
+            typer.echo(f"note: {report.imported_scores} imported score(s) were accepted")
     if unusable:
         typer.echo(one_line(f"error: could not evaluate: {'; '.join(unusable)}"), err=True)
         raise typer.Exit(code=2)

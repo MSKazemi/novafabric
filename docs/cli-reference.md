@@ -9146,7 +9146,7 @@ nova eval evidence-gate <baseline_id> <candidate_id> \
 
 Options: `--metric` and `--direction higher-better|lower-better` (both required), `--p0`, `--p1`,
 `--alpha`, `--beta` (as for `experiment compare`), `--experiments-dir`,
-`--accept-unsigned-scores`, `--json`.
+`--accept-unsigned-scores`, `--accept-imported-scores`, `--json`.
 
 **Unsigned scores.** A score added after a capsule was sealed, which includes what
 `nova experiment run` writes for a sealed capsule, is in the [score store](#score-store-experimental),
@@ -9155,6 +9155,14 @@ which no seal covers. It gives `UNKNOWN` (`score_unsigned`) unless you pass
 id of a sealed score, or corrects or withdraws a sealed score for the metric, gives `UNKNOWN` too, also
 when the item does not list that score. So does any store record in a chain of corrections that a score
 for the metric is part of, whatever metric the record is for.
+
+**Imported scores.** A score imported from another tool, such as Langfuse or MLflow, is that tool's
+claim: nothing here shows that the evaluation ran. If an item's result rests on one, the gate
+gives `UNKNOWN` (`score_imported`) unless you pass `--accept-imported-scores`. This includes an imported
+record that corrects or withdraws another score. An imported score that you corrected here yourself
+does not count. A significant regression is still a `FAIL`. The report says how many imported scores
+the results rest on (`imported_scores` in the JSON), accepted or not. The two options are
+independent: an imported score in the score store needs both.
 
 **One score, one result.** A score that counts for more than one item, or for both experiments, gives
 `UNKNOWN` (`score_repeated`). This includes a capsule that is listed twice, a copy of a capsule, and
@@ -9165,6 +9173,7 @@ also have one answer, from its own run. Each of these gives `UNKNOWN`:
 |---|---|
 | `score_ambiguous` | An item lists more than one effective score for the metric, in any order. A score that a later one for the same metric supersedes or withdraws does not count. Also when scores for the metric supersede each other or themselves, listed or not: none of them is the last one. And when the result depends on a correction that goes from one metric to another |
 | `score_unlisted` | The capsule holds another effective score for the metric with a different value, and the item does not list it |
+| `score_imported` | The result rests on a score imported from another tool (see "Imported scores") |
 | `score_of_another_run` | A score names a `run_id` that is not the capsule's |
 | `run_not_identified` | The capsule has no `run_id`, so a repeated run cannot be ruled out |
 | `run_not_successful` | The capsule's `status` is missing or anything but `success`, for example `failure`, `partial` or `aborted`. The run is reported, not failed: a person decides what it means |

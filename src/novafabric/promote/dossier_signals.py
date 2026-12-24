@@ -60,6 +60,7 @@ class EvaluationQuery:
     direction: str
     experiments_dir: Path | None = None
     accept_unsigned_scores: bool = False
+    accept_imported_scores: bool = False
 
 
 @dataclass(frozen=True)
@@ -208,6 +209,7 @@ def evaluation_signal(
             direction=query.direction,
             experiments_dir=query.experiments_dir,
             accept_unsigned_scores=query.accept_unsigned_scores,
+            accept_imported_scores=query.accept_imported_scores,
             verified=verified,
         )
         counts = _item_counts(experiment, query, report)
@@ -222,6 +224,8 @@ def evaluation_signal(
         gaps.append(f"evaluation: {verdict.value}: {', '.join(codes)}")
     if query.accept_unsigned_scores:
         gaps.append("evaluation: scores that no seal covers were accepted")
+    if query.accept_imported_scores and report.imported_scores:
+        gaps.append(f"evaluation: {report.imported_scores} imported score(s) were accepted")
     if baseline is not None:
         try:
             same = _holds(load_experiment(query.baseline, query.experiments_dir), baseline)

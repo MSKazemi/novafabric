@@ -8,6 +8,6 @@ section: Added
   is a `FAIL`; a missing or unverifiable capsule, seal or score, one score, capsule or run
   used for two results, more than one effective score for the metric on an item, scores that
   supersede each other, a score the item leaves out or that belongs to another run, a run that did
-  not succeed, an item without the metric on
-  one side, a judge whose calibration is not known, or too few items, is `UNKNOWN`
+  not succeed, a score imported from another tool (unless you pass `--accept-imported-scores`; the
+  report counts them either way), an item without the metric on one side, a judge whose calibration is not known, or too few items, is `UNKNOWN`
   ([CLI reference](docs/cli-reference.md#nova-eval-evidence-gate-experimental)).
