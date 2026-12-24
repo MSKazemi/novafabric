@@ -795,6 +795,9 @@ Inside the re-spawned process:
   same way when the capsule holds their results (capture level `forensic`;
   experimental, new in v0.109.0, through a private SDK helper checked against
   `openai-agents` 0.24.0).
+- **Experimental (ADR-0306 slice 3):** it also serves **Pydantic AI** function tools of an
+  agent that has `novafabric.adapters.pydantic_ai.make_tool_capability()`, through the
+  library's public `WrapperToolset`, checked with `pydantic-ai-slim` 2.84.0 only.
 - **Experimental (ADR-0306 slice 3, new in v0.109.0):** it also serves
   **LangChain / LangGraph** tools (`@tool`, `StructuredTool`, `BaseTool`
   subclasses, including through LangGraph's `ToolNode`) passed through

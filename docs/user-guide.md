@@ -1020,6 +1020,13 @@ through a separate private SDK helper since v0.109.0 (experimental, see
 capsules from `register()` stay non-replayable (pseudo-command). Details:
 [`cli-reference.md`](cli-reference.md) §Agents SDK tool seam.
 
+**Pydantic AI tools in a mocked replay (experimental).**
+For a Pydantic AI agent captured with `nova capture -- python agent.py`, pass
+`capabilities=[novafabric.adapters.pydantic_ai.make_tool_capability({"tool": "read-only"})]`
+to the `Agent`. Each function-tool call is recorded (payloads at `NOVA_CAPTURE_LEVEL=forensic`);
+under `nova replay` the recorded result is returned and the tool body never runs. Unmatched or
+unservable calls are refused. Limits: [`cli-reference.md`](cli-reference.md) §Pydantic AI adapter.
+
 **LangChain / LangGraph tools in a mocked replay (experimental, new in v0.109.0).**
 For a LangChain or LangGraph workload captured with `nova capture -- python agent.py`,
 pass the tools through `novafabric.adapters.langchain_tools.wrap_tools([...], {"tool": "read-only"})`

@@ -32,6 +32,9 @@ TOOL_SURFACE_OPENAI_AGENTS_TOOL = "openai.agents.tool"
 #: ``langchain_tools.wrap_tools`` (ADR-0306 slice 3, ``adapters/_langchain_tool_seam``)
 #: -- or by the seam's observer, for a tool that was not wrapped.
 TOOL_SURFACE_LANGCHAIN_TOOL = "langchain.tool"
+#: Surface marker of a Pydantic AI tool call recorded through
+#: ``pydantic_ai.make_tool_capability`` (ADR-0306 slice 3, ``adapters/_pydantic_ai_tool_seam``).
+TOOL_SURFACE_PYDANTIC_AI_TOOL = "pydantic_ai.tool"
 #: How a LangChain record was captured: ``"wrap_tools"`` (a declared tool) or
 #: ``"observed"`` (not wrapped: recorded by the seam's observer and, since the
 #: ADR-0306 r3 amendment, served like a wrapped record, gated as mutation class

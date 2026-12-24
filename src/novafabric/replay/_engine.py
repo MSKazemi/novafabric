@@ -1886,6 +1886,9 @@ class ReplayEngine:
             env["NOVAFABRIC_REPLAY_EVENTS_PATH"] = str(events_path)
             env["NOVAFABRIC_REPLAY_DIVERGENCE_POLICY"] = divergence_policy
             env["NOVAFABRIC_REPLAY_MODE"] = "mocked"
+            # Pydantic AI looks for a newer release once a day: a connection no
+            # capsule recorded, which a strict replay fails on.
+            env.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
             env.pop(REQUEST_CHANGES_ENV, None)
             env.pop(LIVE_MODEL_CALLS_ENV, None)  # only this replay's flags decide
             env.pop(SENDS_BLOCKED_ENV, None)

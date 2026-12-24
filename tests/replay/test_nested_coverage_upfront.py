@@ -337,6 +337,7 @@ def test_the_covering_surfaces_are_exactly_the_servers_that_cover_on_serve() -> 
         TOOL_SURFACE_ADK,
         TOOL_SURFACE_LANGCHAIN,
         TOOL_SURFACE_OPENAI_AGENTS,
+        TOOL_SURFACE_PYDANTIC_AI,
         TOOL_SURFACE_PYTHON,
     )
     from novafabric.replay._dispatcher import MockToolDispatcher
@@ -347,6 +348,7 @@ def test_the_covering_surfaces_are_exactly_the_servers_that_cover_on_serve() -> 
         TOOL_SURFACE_ADK: dispatcher._adk,
         TOOL_SURFACE_OPENAI_AGENTS: dispatcher._oai,
         TOOL_SURFACE_LANGCHAIN: dispatcher._langchain,
+        TOOL_SURFACE_PYDANTIC_AI: dispatcher._pydantic_ai,
     }
     covering = {s for s, server in servers.items() if server._on_served is not None}
     assert covering == COVERING_TOOL_SURFACES
