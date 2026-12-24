@@ -252,6 +252,93 @@ def test_nothing_reads_yaml_around_the_shared_loader() -> None:
     assert found == []
 
 
+# ── a text read before is not parsed again ───────────────────────────────────
+
+
+@pytest.fixture()
+def composed(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """One entry for every document that was parsed; nothing is kept from earlier tests."""
+    monkeypatch.setattr(_bounded_yaml, "_kept", type(_bounded_yaml._kept)())
+    monkeypatch.setattr(_bounded_yaml, "_kept_bytes", 0)
+    seen: list[int] = []
+    real = _bounded_yaml.BoundedSafeLoader.compose_document
+
+    def counting(self: _bounded_yaml.BoundedSafeLoader) -> object:
+        seen.append(1)
+        return real(self)
+
+    monkeypatch.setattr(_bounded_yaml.BoundedSafeLoader, "compose_document", counting)
+    return seen
+
+
+def test_the_same_text_is_parsed_once_and_each_caller_has_its_own_copy(
+    composed: list[int],
+) -> None:
+    text = "a: {b: [1, 2]}\nwhen: 2026-07-24T10:00:00Z\n"
+    first = safe_load(text)
+    first["a"]["b"].append("changed")
+    first["new"] = 1
+    assert safe_load(text) == yaml.safe_load(text)
+    assert len(composed) == 1
+
+
+def test_another_text_loader_or_limit_is_parsed(
+    composed: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = "when: 2026-07-24\nl: [[1]]\n"
+    assert not isinstance(safe_load(text)["when"], str)
+    assert isinstance(_bounded_yaml.safe_load_capsule(text)["when"], str)
+    assert safe_load(text + "x: 1\n")["x"] == 1
+    assert len(composed) == 3
+    monkeypatch.setattr(_bounded_yaml, "MAX_DEPTH", 2)
+    with pytest.raises(YamlLimitError):
+        safe_load(text)
+
+
+def test_a_refused_document_is_refused_again(composed: list[int]) -> None:
+    for _ in range(2):
+        with pytest.raises(yaml.YAMLError):
+            safe_load("a: [1\n")
+    assert len(composed) == 2 and not _bounded_yaml._kept
+
+
+def test_what_is_kept_is_bounded(composed: list[int], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_bounded_yaml, "_KEPT_BYTES", 1_000)
+    for n in range(50):
+        safe_load(f"n: {n}\npad: {'x' * 100}\n")
+    kept = _bounded_yaml._kept
+    assert 0 < len(kept) < 50
+    assert _bounded_yaml._kept_bytes == sum(map(len, kept.values())) <= 1_000
+    safe_load(f"pad: {'x' * (_bounded_yaml._KEPT_TEXT_CHARS + 1)}\n")
+    assert _bounded_yaml._kept_bytes <= 1_000  # a long text is not kept
+
+
+def test_a_busy_cache_is_passed_by_never_waited_for(
+    composed: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A child forked while another thread holds the lock never sees it released.
+    class Held:
+        def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+            assert not blocking, "waited for the lock"
+            return False
+
+        def __enter__(self) -> None:
+            raise AssertionError("waited for the lock")
+
+        def __exit__(self, *_: object) -> None: ...
+
+    safe_load("a: 1\n")
+    kept = dict(_bounded_yaml._kept)
+    with monkeypatch.context() as patch:
+        patch.setattr(_bounded_yaml, "_kept_lock", Held())
+        assert safe_load("a: 1\n") == {"a": 1}
+        assert safe_load("b: 2\n") == {"b": 2}
+    assert dict(_bounded_yaml._kept) == kept
+    assert len(composed) == 3
+    assert safe_load("a: 1\n") == {"a": 1}  # and it is used again once it is free
+    assert len(composed) == 3
+
+
 # ── the fast look at a few keys ──────────────────────────────────────────────
 
 _NAMES = frozenset({"at", "end"})

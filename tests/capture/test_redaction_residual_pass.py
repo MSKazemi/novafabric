@@ -148,6 +148,38 @@ def test_clean_rewrite_after_the_scan_is_reconciled_not_hidden(tmp_path: Path) -
     assert entry["findings_count"] == 0
 
 
+def test_only_bytes_the_main_scan_found_clean_are_not_read_by_the_rules_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.capture import secrets
+
+    (tmp_path / "trace.jsonl").write_text('{"span":"root"}\n')
+    (tmp_path / "env.lock").write_text("host: {os: linux}\n")
+    (tmp_path / "model-calls.jsonl").write_text(json.dumps({"m": GITHUB_TOKEN}) + "\n")
+    scanner = SecretScannerV0(tmp_path, RUN_ID)
+    proof = scanner.scan_and_redact()
+    read: list[str] = []
+    real = secrets._matches
+    monkeypatch.setattr(secrets, "_matches", lambda t, r: (read.append(t), real(t, r))[1])
+    # One changed after the scan, one new, one the main scan had to change itself.
+    (tmp_path / "env.lock").write_text(f"host: {{os: {GITHUB_TOKEN}}}\n")
+    (tmp_path / "replay.yaml").write_text("mode: strict\n")
+    proof = scanner.residual_scan(proof)
+
+    assert not any("span" in text for text in read)
+    for part in (GITHUB_TOKEN, "mode: strict", '{"m"'):
+        assert any(part in text for text in read), part
+    _assert_absent(tmp_path, GITHUB_TOKEN)
+    checked = {t["ref"]: t for t in proof["targets"]}
+    trace = _sha((tmp_path / "trace.jsonl").read_bytes())
+    assert checked["trace.jsonl"]["hash_after_redaction"] == trace
+    assert proof["residual_check"]["files_rescanned"] == 4
+    # Another scanner has read nothing yet, whatever this one found clean.
+    read.clear()
+    SecretScannerV0(tmp_path, RUN_ID).residual_scan(proof)
+    assert any("span" in text for text in read)
+
+
 def test_residual_pass_skips_the_manifest_the_proof_and_the_seal(tmp_path: Path) -> None:
     (tmp_path / "capsule.yaml").write_text(f"command: [{ANTHROPIC_KEY}]\n")
     (tmp_path / "redaction-proof.json").write_text("{}")

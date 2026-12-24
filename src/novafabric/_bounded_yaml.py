@@ -22,11 +22,21 @@ A refused document raises :class:`YamlLimitError`, a ``yaml.YAMLError``, so a
 caller that refuses unreadable YAML refuses it too. The depth rule raises the
 subclass :class:`YamlDepthError`, which is also a ``RecursionError``, so a caller
 that already answers for over-deep nesting keeps its own message.
+
+A text of up to :data:`_KEPT_TEXT_CHARS` characters that loaded is kept, parsed, for the
+next time the very same text is read: a server lists the same manifests again and again,
+and parsing them was nearly all of the work. What is kept depends on the text alone, never
+on a file's name or time, so the file is still read each time and a changed file is
+parsed. Each caller gets a copy of its own.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import pickle
+import threading
+from collections import OrderedDict
 from typing import IO, Any
 
 import yaml
@@ -51,6 +61,10 @@ MAX_DEPTH = 100
 
 #: Ceiling for the running size sum, so it stays a machine-sized integer.
 _SIZE_CEILING = 2**62
+
+#: Longest text whose value is kept, and the most bytes kept in all.
+_KEPT_TEXT_CHARS = 65_536
+_KEPT_BYTES = 16_000_000
 
 _log = logging.getLogger(__name__)
 
@@ -147,6 +161,53 @@ class BoundedSafeLoader(yaml.SafeLoader):
         return node
 
 
+_Key = tuple[type[BoundedSafeLoader], type, bytes, int, int]
+#: The pickled values of texts read before, the least recently read first. Pickled, as a
+#: copy is cheap to make and a caller that changes its own cannot reach another's.
+_kept: OrderedDict[_Key, bytes] = OrderedDict()
+_kept_bytes = 0
+#: Only ever tried, never waited for: a child forked while another thread holds it, or a
+#: signal handler that interrupts its holder, would wait forever. Busy means "not kept".
+_kept_lock = threading.Lock()
+
+
+def _load(stream: str | bytes | IO[str] | IO[bytes], loader_class: type[BoundedSafeLoader]) -> Any:
+    global _kept_bytes
+    key: _Key | None = None
+    if isinstance(stream, (str, bytes)) and len(stream) <= _KEPT_TEXT_CHARS:
+        raw = stream if isinstance(stream, bytes) else stream.encode("utf-8", "surrogatepass")
+        # The limits are part of the key: they decide whether a text loads at all.
+        digest = hashlib.sha256(raw).digest()
+        key = (loader_class, type(stream), digest, MAX_DEPTH, MAX_ALIAS_EXPANSION)
+        found = None
+        if _kept_lock.acquire(blocking=False):
+            try:
+                found = _kept.get(key)
+                if found is not None:
+                    _kept.move_to_end(key)
+            finally:
+                _kept_lock.release()
+        if found is not None:
+            return pickle.loads(found)  # noqa: S301 -- written below, never read from a file
+    loader = loader_class(stream)
+    try:
+        value = loader.get_single_data()
+    finally:
+        loader.dispose()
+    if key is not None:
+        kept = pickle.dumps(value, pickle.HIGHEST_PROTOCOL)
+        if _kept_lock.acquire(blocking=False):
+            try:
+                if len(kept) <= _KEPT_BYTES and key not in _kept:
+                    _kept[key] = kept
+                    _kept_bytes += len(kept)
+                    while _kept_bytes > _KEPT_BYTES:
+                        _kept_bytes -= len(_kept.popitem(last=False)[1])
+            finally:
+                _kept_lock.release()
+    return value
+
+
 def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
     """``yaml.safe_load`` with the limits of :class:`BoundedSafeLoader`.
 
@@ -154,11 +215,7 @@ def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
         YamlLimitError: the document exceeds a limit.
         yaml.YAMLError: the document is not valid YAML.
     """
-    loader = BoundedSafeLoader(stream)
-    try:
-        return loader.get_single_data()
-    finally:
-        loader.dispose()
+    return _load(stream, BoundedSafeLoader)
 
 
 class CapsuleManifestLoader(BoundedSafeLoader):
@@ -176,11 +233,7 @@ CapsuleManifestLoader.add_constructor("tag:yaml.org,2002:timestamp", _timestamp_
 
 def safe_load_capsule(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
     """:func:`safe_load` for a capsule manifest: the same limits, dates as text."""
-    loader = CapsuleManifestLoader(stream)
-    try:
-        return loader.get_single_data()
-    finally:
-        loader.dispose()
+    return _load(stream, CapsuleManifestLoader)
 
 
 #: libyaml's parser, about ten times as fast, where PyYAML has it.

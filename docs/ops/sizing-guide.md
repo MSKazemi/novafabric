@@ -187,8 +187,8 @@ ships with NovaFabric, so time your own `nova lineage` queries.
 
 ## 6. Memory and CPU expectations
 
-**Status: estimates — no published memory/CPU benchmarks exist for either
-server process.** What *is* contractual:
+**Status: estimates, except where a line says *measured* — no published memory benchmarks
+exist for either server process.** What *is* contractual:
 
 - **`nova serve` (local dashboard, experimental).** A single FastAPI/uvicorn
   process. The file-serving endpoint has a **bounded-memory contract**: it
@@ -198,6 +198,15 @@ server process.** What *is* contractual:
   capsule files on startup and kept current by a background stats-refresh
   thread. Expect a few hundred MB RSS and one busy core during index build
   on large capsule dirs (*estimate — measure yours*).
+- **One `nova serve` process uses about one core, however many the machine has.** Its requests run
+  in threads of one Python process, which take turns, so OTLP ingest, lineage queries and dashboard
+  reads slow each other down while the machine is mostly idle. *Measured* on 2026-12-24 (32-CPU VM,
+  Xeon 8488C, all of these at once with captures and a spool, before the speed-up below): 0.95 of one
+  core in use, the host 12 % busy, and 2.5 to 2.8 OTLP trace requests of 5 spans per second with 1 to
+  4 clients. More clients did not raise it. Since then the CPU time to write one such trace fell from
+  136 to 90 ms (*measured* by direct call on a busy laptop); the rate on the VM has not been measured
+  again. For more, put several traces into one request (a request is one capsule by default), or run separate
+  `nova serve` processes, each with its own `NOVAFABRIC_HOME` and capsule directory.
 - **`nova server` (multi-user API, experimental).** A single-writer
   FastAPI/uvicorn process in front of Postgres; the DB does the heavy
   lifting. Rate limiting and quotas

@@ -136,19 +136,19 @@ def dump_env_lock(env_lock: Mapping[str, Any]) -> str:
     :func:`capture_environment`). The text is reused only for a section whose ``repr``
     is unchanged.
     """
-    import yaml
+    from novafabric import _fast_yaml  # noqa: PLC0415
 
     global _PYTHON_SECTION_CACHE
     parts: list[str] = []
     for key in sorted(env_lock):
         section = {key: env_lock[key]}
         if key != "python":
-            parts.append(yaml.dump(section, allow_unicode=True))
+            parts.append(_fast_yaml.dump(section))
             continue
         seen = repr(section)
         cached = _PYTHON_SECTION_CACHE
         if cached is None or cached[0] != seen:
-            cached = (seen, yaml.dump(section, allow_unicode=True))
+            cached = (seen, _fast_yaml.dump(section))
             _PYTHON_SECTION_CACHE = cached
         parts.append(cached[1])
     return "".join(parts)
