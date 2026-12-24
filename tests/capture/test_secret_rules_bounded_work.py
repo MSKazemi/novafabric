@@ -747,3 +747,20 @@ def test_a_text_met_too_deep_in_the_stack_is_refused_whole() -> None:
         descend()
     assert pieces == [(0, len(text), True)]
     assert [m.span() for m in secrets._long_gaps(text)] == [(0, len(text))]
+
+
+@pytest.mark.parametrize("unit", ["https://user:pw@h/ ", "x://u:abc%40 "], ids=["plain", "encoded"])
+def test_many_matches_in_one_structure_value_take_linear_time(unit: str) -> None:
+    """A string of a structure was copied whole for each of its matches."""
+
+    def mask(count: int) -> tuple[float, str]:
+        start = time.process_time()
+        masked = secrets._redact_named("arg", unit * count, lambda _id: "mask")
+        return time.process_time() - start, masked
+
+    one = mask(1)[1]
+    assert "[REDACTED:" in one
+    small = min(mask(5_000)[0] for _ in range(3))
+    large, masked = mask(20_000)
+    assert masked == one * 20_000
+    assert large < 10 * small  # 4 times the text; it was about 30 times the work

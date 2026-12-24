@@ -70,6 +70,19 @@ UNDETECTED: dict[str, tuple[str, str]] = {
     "encoded-url-after-a-semicolon": (
         "n=%3Fa%3D1%3Bkey%3D" + "hunter2Correct", "or that follows a `;`"
     ),
+    "url-with-only-the-login-colon-encoded": (
+        "https://nova%3A" + "hunter2Correct" + "@git.example.com/r", "`https://user%3A<password>@host`"
+    ),
+    "url-with-only-the-login-encoded": (
+        "https://nova%3A" + "hunter2Correct" + "%40git.example.com/r", "(also with `%40`)"
+    ),
+    "url-with-only-the-slashes-encoded": (
+        "https:%2F%2Fnova:" + "hunter2Correct" + "@git.example.com/r",
+        "`https:%2F%2Fuser:<password>@host`",
+    ),
+    "url-with-only-the-first-colon-plain": (
+        "https:%2F%2Fnova%3A" + "hunter2Correct" + "%40git.example.com%2Fr", "or fully encoded after it"
+    ),
     "encoded-database-password-with-a-slash": (
         "postgres%3A%2F%2Fnova%3Aab%2F" + "hunter2pw" + "%40db%2Fnova", "before the\n  URL was encoded"
     ),
