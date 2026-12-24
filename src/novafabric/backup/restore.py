@@ -1202,7 +1202,9 @@ def _extract_members(
                 ratchet_dir.mkdir(mode=0o700)
             dst.parent.mkdir(parents=True, exist_ok=True)
             with fh:
-                _write_member_bytes(fh, dst, mode=0o600 if member.sensitive else 0o644)
+                # The registry can hold webhook signing secrets; no set marks it sensitive.
+                private = member.sensitive or member.kind == "registry"
+                _write_member_bytes(fh, dst, mode=0o600 if private else 0o644)
             count += 1
     ratchet_dir = home / "seal" / "ratchet"
     if ratchet_dir.is_dir():

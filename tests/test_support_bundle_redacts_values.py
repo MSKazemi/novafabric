@@ -585,6 +585,15 @@ def test_a_secret_in_a_php_dump_is_redacted(line: str, expected: str) -> None:
     assert redact_line(line.format(s=secret)) == expected.format(r=REDACTED)
 
 
+@pytest.mark.parametrize("arrow", ["=>", "->", ":=", "=="])
+@pytest.mark.parametrize("value", ["\"string 'a1' {}\"", "\"string(2) 'a1' {}\"", "'string \"a1\" {}'"])
+def test_a_quoted_value_that_starts_like_a_php_type_is_redacted_whole(value: str, arrow: str) -> None:
+    """PHP writes the type before the quote, so inside the quotes it is a part of the value."""
+    secret = "Hunter" + "2pw81xy"
+    out = redact_line(f"password {arrow} {value.format(secret)} n=1")
+    assert out == f"password {arrow} {value[0]}{REDACTED}{value[0]} n=1"
+
+
 def test_a_name_in_brackets_and_every_cookie_before_an_arrow_are_redacted() -> None:
     for arrow in ("=>", "->", "→"):
         assert redact_line(f"    [password] {arrow} x9") == f"    [password] {arrow} {REDACTED}"

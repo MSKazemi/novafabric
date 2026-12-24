@@ -491,3 +491,16 @@ def test_a_member_that_cannot_be_read_is_refused(client: TestClient, op: str, va
 
     assert (resp.status_code, resp.json()["scimType"]) == (400, "invalidValue"), resp.text
     assert "writer" in rbac_store.get_roles("alice@example.com")
+
+
+def test_a_null_value_does_not_empty_the_group(client: TestClient) -> None:
+    """Only a ``remove`` without a ``value`` removes them all; ``null`` can be a client's bug."""
+    user = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [user["id"]])
+
+    resp = _patch(client, group["id"], {"op": "remove", "path": "members", "value": None})
+
+    assert (resp.status_code, resp.json()["scimType"]) == (400, "invalidValue"), resp.text
+    stored = client.get(f"/scim/v2/Groups/{group['id']}", headers=_hdrs()).json()
+    assert [m["value"] for m in stored["members"]] == [user["id"]]
+    assert "writer" in rbac_store.get_roles("alice@example.com")

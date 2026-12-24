@@ -915,7 +915,7 @@ to the `/v0/` API, capsules, assets, lineage, or evidence.
 | `POST` | `/scim/v2/Groups` | Provision a group (group→role mapping applied via `nova server scim-map-group`). A group has at most 100,000 members: a create or change over that is a 413. |
 | `GET` | `/scim/v2/Groups/{id}` | Read one group. |
 | `GET` | `/scim/v2/Groups?filter=…` | List; `eq` filter on `displayName`/`externalId`; paged like Users. |
-| `PATCH` | `/scim/v2/Groups/{id}` | Membership change: `add` or `remove` with path `members` and the members in `value` (the Entra ID form), or `remove` with path `members[value eq "<id>"]`. `remove` with path `members` and no `value` empties the group. A member entry without a `value` is a 400, and `replace` is refused: use `PUT`. |
+| `PATCH` | `/scim/v2/Groups/{id}` | Membership change: `add` or `remove` with path `members` and the members in `value` (the Entra ID form), or `remove` with path `members[value eq "<id>"]`. `remove` with path `members` and no `value` empties the group. A `value` of `null`, or a member entry without a `value`, is a 400, and `replace` is refused: use `PUT`. |
 | `PUT` | `/scim/v2/Groups/{id}` | Full-replace update. |
 | `DELETE` | `/scim/v2/Groups/{id}` | Delete a group. |
 | `GET` | `/scim/v2/ServiceProviderConfig`, `/ResourceTypes`, `/Schemas` | SCIM capability discovery. |

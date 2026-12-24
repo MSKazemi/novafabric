@@ -969,9 +969,9 @@ async def patch_group(
             final.update(added)
         elif verb == "remove" and path == "members":
             # Entra ID names the members in ``value``; without one, RFC 7644 §3.5.2.2
-            # removes them all, those added earlier in this request included.
-            value = op.get("value")
-            removed = sorted(final) if value is None else _member_ids(value)
+            # removes them all, those added earlier in this request included. A null
+            # ``value`` is refused: it can be a client's bug, and would revoke every role.
+            removed = _member_ids(op["value"]) if "value" in op else sorted(final)
             changes.extend(("remove", uid) for uid in removed)
             final.difference_update(removed)
         elif verb == "remove" and isinstance(path, str):

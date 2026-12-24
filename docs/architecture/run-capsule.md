@@ -592,6 +592,9 @@ it is a placeholder (`https://user:$PASSWORD@host`).
   in a list (`next_token`, `page_token`, `continuation_token`); and one after any other name (`DB_PASS=…`, `pwd=…`);
 - a value after a name in brackets with a plain `=` (`[password] = …`), or after a colon with a space before it and no
   quotes (`password : …`);
+- a value after a name when that name follows the value of another name with nothing between the two
+  (`token := …password: "…"`): the name can be masked as the end of the first value. After an arrow, `:=` or `==`
+  only about the first 120 characters of a value are searched for a next name, after `=` or `:` none are;
 - the rest of a value after a name when it is split: over two chunks of a streamed answer, two events or two
   lines, each part is read alone, so the part that follows the name is masked only when it is long enough by
   itself, and the part without the name is kept;

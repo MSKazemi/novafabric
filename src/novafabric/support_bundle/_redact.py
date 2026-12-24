@@ -822,7 +822,9 @@ def _arrow_value_spans(text: str, spans: list[tuple[int, int]]) -> list[tuple[in
     out: list[tuple[int, int]] = []
     masked = -1
     for start, end in spans:
-        dumped = _PHP_STRING_RE.match(text, start)
+        # Inside quotes the same words are a part of the value: PHP writes them before the quote.
+        quoted = text[start - 1 : start] in ("'", '"')
+        dumped = None if quoted else _PHP_STRING_RE.match(text, start)
         if dumped is None:
             out.append((start, end))
         elif dumped.end() > masked:
