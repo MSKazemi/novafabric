@@ -114,7 +114,12 @@ def test_another_owner_is_not_determined(
 
     def as_another_owner(self: module._Git, directory: Path) -> None:
         original(self, directory)
-        self._env.update(GIT_TEST_ASSUME_DIFFERENT_OWNER="1", GIT_CONFIG_GLOBAL=os.devnull)
+        # CI runners mark every directory safe in the system config
+        self._env.update(
+            GIT_TEST_ASSUME_DIFFERENT_OWNER="1",
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_CONFIG_NOSYSTEM="1",
+        )
 
     monkeypatch.setattr(module._Git, "__init__", as_another_owner)
     assert git_context(repo) is None
