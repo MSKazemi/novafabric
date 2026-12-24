@@ -149,17 +149,20 @@ line, since v0.124.0 (v0.122.0 and earlier pass it).
   partial record ...` (exit 1), `nova replay` and `nova diff` print one `warning:` line
   on stderr, and `nova serve`'s run detail skips the line and lists it under the
   additive `unparsed_lines` field (`{"model-calls.jsonl": 1}`) instead of failing; the
-  forensics timeline lists skipped lines as a gap. A whole line that is not valid JSON
-  (a record glued onto a partial one by a writer that does not take the lock) fails
+  forensics timeline lists skipped lines as a gap. A whole line that is not a JSON object
+  (a record glued onto a partial one by a writer that does not take the lock, or a bare
+  value such as `null`) fails
   `nova validate` (exit 1) in the strict streams `scores.jsonl`, `comments.jsonl`,
   `attestations.jsonl` and `lineage.jsonl` (the score and comment readers, `nova diff` and
   the query indexer refuse a `scores.jsonl` or `comments.jsonl` holding one;
   `attestations.jsonl` holds evidence records only its append path writes), and so does
-  a strict stream that is present but unreadable. A line that is valid JSON but not a
+  a strict stream that is present but unreadable. A JSON object that is not a
   valid record is not caught by this check. In any
   other capsule-root `*.jsonl` stream it is an advisory warning
-  (`<stream>: N line(s) are not valid JSON (first at line M)`, exit 0) that names the lines
-  and says that the record of the run is not complete.
+  (`<stream>: N line(s) are not valid JSON objects (first at line M)`, exit 0) that names the
+  lines and says that the record of the run is not complete. A stream that cannot be read, and
+  `*.jsonl` files past the 64 that are looked at, are warned about too, and no report calls
+  such a run complete.
   The capsule's other append-only streams are appended to the same way, and opened
   without following links: `assets.jsonl` (also written by the registry's
   asset-consumption record), `scores.jsonl`, `comments.jsonl`, `attestations.jsonl`,

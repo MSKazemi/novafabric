@@ -25,7 +25,11 @@ from pathlib import Path
 from typing import Any
 
 from novafabric import _bounded_yaml
-from novafabric._capsule_fs import is_capsule_regular_file, read_capsule_text
+from novafabric._capsule_fs import (
+    is_capsule_regular_file,
+    read_capsule_text,
+    sha256_required_capsule_file,
+)
 from novafabric._capsule_incomplete import record_incomplete_reason
 
 from ._seal_guard import ReportSeal, report_view
@@ -38,14 +42,20 @@ from .models import (
     AnnexIVDocument,
     AnnexIVElement,
 )
-from .provenance import EvidenceSource, EvidenceSourceRef, build_capsule_ref, mark
+from .provenance import (
+    CAPSULE_REF_FILES,
+    EvidenceSource,
+    EvidenceSourceRef,
+    build_capsule_ref,
+    mark,
+)
 
 logger = logging.getLogger(__name__)
 
 _MAPPING_PATH = Path(__file__).parent / "annex_iv_mapping.yaml"
 
-# Annex IV re-performable references anchor on the manifest (the exporter reads
-# no event streams), so a third party re-hashing capsule.yaml reproduces it.
+# Annex IV re-performable references anchor on the manifest (no element states what an
+# event stream holds), so a third party re-hashing capsule.yaml reproduces it.
 _ANNEX_REF_FILES = ("capsule.yaml",)
 
 
@@ -206,6 +216,11 @@ class AnnexIVExporter:
             A complete :class:`AnnexIVDocument` with all 15 elements. A capsule
             whose seal is broken or does not cover it still yields one, with
             ``seal_status`` set and nothing ``capsule_verified`` on a broken seal.
+
+        Raises:
+            CapsuleRequiredFileError: a record stream is present but unusable (no
+                permission, a link, FIFO or directory), as in the Article 12 and
+                NIS2 reports.
         """
         with report_view(capsule_dir) as (view, seal):
             return self._build(deployment_id, view, operator_overrides, seal)
@@ -222,6 +237,10 @@ class AnnexIVExporter:
         elements: list[AnnexIVElement] = []
         generated_at = datetime.now(timezone.utc).isoformat()
         capsule_ref = _capsule_ref(capsule_dir, generated_at)
+        # The reference digests the manifest only. The streams are read all the same,
+        # so that a file the Article 12 report refuses is refused here too.
+        for name in CAPSULE_REF_FILES:
+            sha256_required_capsule_file(capsule_dir, name, operation="compliance export")
         incomplete = record_incomplete_reason(capsule_dir)
 
         for spec in self._mapping:

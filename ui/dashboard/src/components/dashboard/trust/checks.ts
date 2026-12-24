@@ -565,9 +565,9 @@ function captureCompleteness(r: CapsuleVerifyResult): Check {
   // An older server does not send the count, so nobody looked at the lines.
   if (r.unreadable_lines == null) return open('Whether every line of the record can be read was not checked.');
   if (r.unreadable_lines > 0) {
-    return open(`${r.unreadable_lines} line(s) of the record are not valid JSON and could not be read, so the record of this run is not complete.`);
+    return open(`${r.unreadable_lines} line(s) of the record are not valid JSON objects and could not be read, so the record of this run is not complete.`);
   }
-  return { ...base, status: 'passed', reason: 'Capture wrote its final manifest: no capture_incomplete marker is in it, and every line of the record is valid JSON.' };
+  return { ...base, status: 'passed', reason: 'Capture wrote its final manifest: no capture_incomplete marker is in it, and every line of the record is a valid JSON object.' };
 }
 
 /** Shown in place of a command for a check the CLI does not re-check. */

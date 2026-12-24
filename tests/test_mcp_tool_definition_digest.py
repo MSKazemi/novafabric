@@ -633,3 +633,102 @@ def test_withheld_content_keeps_the_digest() -> None:
     from novafabric.capture._tool_content_projection import STRUCTURAL_EXTENSIONS
 
     assert MCP_TOOL_DEFINITION_EXT in STRUCTURAL_EXTENSIONS
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_event_loop_runs_on_while_a_digest_is_awaited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """The wait for the digest slept on the loop, so every other task stood still."""
+    may_digest = threading.Event()
+
+    def _held(value: Any) -> str:
+        assert may_digest.wait(20)
+        return payload_digest(value)
+
+    monkeypatch.setattr(_mcp_offer, "payload_digest", _held)
+    # Only for the old code: it would wait on the loop for all of this time.
+    monkeypatch.setattr(_mcp_offer, "WAIT_S", 5.0)
+
+    class Session:
+        async def list_tools(self) -> _Result:
+            return _Result.model_validate(_offer(TOOL)["result"])
+
+        async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> _Result:
+            if fails:
+                raise RuntimeError("server unreachable")
+            return _Result()
+
+    async def another_task() -> None:
+        may_digest.set()
+
+    async def drive(session: Any) -> None:
+        await session.list_tools()
+        other = asyncio.create_task(another_task())
+        if fails:
+            with pytest.raises(RuntimeError, match="server unreachable"):
+                await session.call_tool("read", {})
+        else:
+            await session.call_tool("read", {})
+        await other
+
+    _run_hook(tmp_path, Session, drive)
+    assert _digests(_records(tmp_path))[0].startswith("sha256:")
+
+
+def test_a_call_cancelled_while_its_digest_is_awaited_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+
+    def _held(value: Any) -> str:
+        release.wait(20)
+        return payload_digest(value)
+
+    monkeypatch.setattr(_mcp_offer, "payload_digest", _held)
+
+    class Session:
+        async def list_tools(self) -> _Result:
+            return _Result.model_validate(_offer(TOOL)["result"])
+
+        async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> _Result:
+            return _Result()
+
+    async def drive(session: Any) -> None:
+        await session.list_tools()
+        call = asyncio.create_task(session.call_tool("read", {}))
+        await asyncio.sleep(0.05)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+
+    try:
+        _run_hook(tmp_path, Session, drive)
+    finally:
+        release.set()
+    (stored,) = _records(tmp_path)
+    assert stored["status"] == "success"
+    assert _digests([stored]) == ["unknown"]
+
+
+@every_path
+def test_a_long_server_name_is_cut_and_says_so(record: Any, tmp_path: Path) -> None:
+    identity = {"name": "n" * 5000, "version": "v" * 256}
+    meta = {"io.modelcontextprotocol/serverInfo": identity}
+    stored = record(tmp_path, [(CALL, {"result": {**DONE["result"], "_meta": meta}})])[0]
+    assert stored["mcp"]["server_name"] == "n" * 255 + "…"
+    assert stored["tool_provider"] == "mcp://" + "n" * 255 + "…"
+    assert stored["mcp"]["server_version"] == "v" * 256
+
+
+def test_a_long_name_an_sdk_2_session_holds_is_cut_too(tmp_path: Path) -> None:
+    class Session:
+        server_info = types.SimpleNamespace(name="n" * 5000, version="v" * 5000)
+
+        async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> _Result:
+            return _Result()
+
+    _run_hook(tmp_path, Session, lambda session: session.call_tool("read", {}))
+    stored = _records(tmp_path)[0]
+    assert stored["mcp"]["server_name"] == "n" * 255 + "…"
+    assert stored["mcp"]["server_version"] == "v" * 255 + "…"

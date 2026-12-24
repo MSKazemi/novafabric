@@ -43,6 +43,9 @@ _MAX_KEPT_CHARS: Final[int] = 8_000_000
 _TOOL_OVERHEAD_CHARS: Final[int] = 400
 #: A longer name is not kept, so its definition is not known.
 _MAX_NAME_CHARS: Final[int] = 256
+#: Characters kept of a server's name, version or protocol version: every record of a
+#: call repeats them.
+_MAX_IDENTITY_CHARS: Final[int] = 256
 #: A longer definition is not digested: this much is about a quarter of a second of CPU.
 _MAX_DEFINITION_CHARS: Final[int] = 64_000
 #: Definitions waiting for the worker, per server.
@@ -162,30 +165,60 @@ class ToolOffers:
         """The digest of the definition of *name* last asked for ahead of *before*.
 
         Waits up to *wait_s* (:data:`WAIT_S`) for one that is being read or digested.
+        Never on an event loop: :meth:`digest_async` is for that.
         """
+        wait = WAIT_S if wait_s is None else wait_s
         start = time.monotonic()
-        deadline = start + (WAIT_S if wait_s is None else wait_s)
         while True:
-            with self._lock as held:
-                found = self._find(name, before) if held else None
-                if found is None:
-                    return UNKNOWN_DEFINITION
-                if isinstance(found, _Definition):
-                    if found.digest is not None:
-                        return found.digest
-                    self._submit(found)
-                elif time.monotonic() >= deadline and deadline > start:
-                    # Waited for in vain: the next call does not wait for it again.
-                    found.state = "asked"
-            if time.monotonic() >= deadline:
+            spent = time.monotonic() - start
+            found = self._look(name, before, in_vain=0 < wait <= spent)
+            if found is not None:
+                return found
+            if spent >= wait:
                 return UNKNOWN_DEFINITION
             time.sleep(0.001)
+
+    async def digest_async(self, name: Any, *, before: int) -> str:
+        """:meth:`digest` for a coroutine: the event loop runs on while this one waits.
+
+        One that is ready is given at once. A cancellation while it waits is raised;
+        a loop it cannot wait on gives ``unknown``.
+        """
+        start = time.monotonic()
+        while True:
+            spent = time.monotonic() - start
+            found = self._look(name, before, in_vain=spent >= WAIT_S)
+            if found is not None:
+                return found
+            if spent >= WAIT_S:
+                return UNKNOWN_DEFINITION
+            try:
+                import anyio  # noqa: PLC0415 -- the MCP SDK runs on it, on asyncio or trio
+
+                await anyio.sleep(0.001)
+            except Exception:  # noqa: BLE001 -- never the workload's error
+                return UNKNOWN_DEFINITION
 
     def settle(self, names: list[Any], *, before: int) -> None:
         """Wait, :data:`WAIT_S` at most for all of them, for the digests of *names*."""
         deadline = time.monotonic() + WAIT_S
         for name in names:
             self.digest(name, before=before, wait_s=max(0.0, deadline - time.monotonic()))
+
+    def _look(self, name: Any, before: int, *, in_vain: bool) -> str | None:
+        """The digest or ``unknown``; ``None`` while it is still worth waiting for."""
+        with self._lock as held:
+            found = self._find(name, before) if held else None
+            if found is None:
+                return UNKNOWN_DEFINITION
+            if isinstance(found, _Definition):
+                if found.digest is not None:
+                    return found.digest
+                self._submit(found)
+            elif in_vain:
+                # The next call does not wait for this listing again.
+                found.state = "asked"
+        return None
 
     # The rest runs under the lock, but for `_definition` and `_run`.
 
@@ -257,8 +290,20 @@ class ToolOffers:
             self._jobs.discard(definition)
 
 
+def identity_text(value: Any) -> str | None:
+    """A name or version a server gave in a handshake, bounded; ``None`` for none.
+
+    A longer text is cut, and ends in ``…`` to say so.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    if len(value) <= _MAX_IDENTITY_CHARS:
+        return value
+    return value[: _MAX_IDENTITY_CHARS - 1] + "…"
+
+
 def server_identity(result: Any) -> tuple[str | None, str | None]:
-    """The server's own ``(name, version)`` in a *result*, ``None`` where not given."""
+    """The server's own ``(name, version)`` in a *result*, as :func:`identity_text`."""
     if not isinstance(result, dict):
         return None, None
     info = result.get("serverInfo")
@@ -267,8 +312,4 @@ def server_identity(result: Any) -> tuple[str | None, str | None]:
         info = meta.get(SERVER_INFO_META) if isinstance(meta, dict) else None
     if not isinstance(info, dict):
         return None, None
-    name, version = info.get("name"), info.get("version")
-    return (
-        name if isinstance(name, str) and name else None,
-        version if isinstance(version, str) and version else None,
-    )
+    return identity_text(info.get("name")), identity_text(info.get("version"))

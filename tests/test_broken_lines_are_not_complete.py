@@ -1,4 +1,4 @@
-"""No view calls a run complete when a line of its record is not valid JSON.
+"""No view calls a run complete when a line of its record is not a JSON object.
 
 ``nova validate`` exits 0 for such a line in a stream whose readers skip it: that is
 documented. The record the line held is lost all the same, so the warning says where it
@@ -8,17 +8,21 @@ is, and every report that answers "complete" says otherwise for this run.
 from __future__ import annotations
 
 import json
+import os
+import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 import yaml
 from typer.testing import CliRunner
 
+from novafabric._capsule_fs import CapsuleRequiredFileError
 from novafabric._capsule_incomplete import (
     CAPTURE_INCOMPLETE_REASON,
     MAX_LINE_NUMBERS,
     record_incomplete_reason,
-    unparseable_line_numbers,
+    scan_lines,
 )
 from novafabric.cli.main import app
 from novafabric.compliance.export.annex_iv import AnnexIVExporter
@@ -31,7 +35,7 @@ from novafabric.safetycase.models import BackingState, Claim
 
 RUN_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 _REASON = (
-    "unreadable_lines: 1 line(s) in 1 stream file(s) are not valid JSON, "
+    "unreadable_lines: 1 line(s) in 1 stream file(s) are not valid JSON objects, "
     "so the record of this run is not complete"
 )
 
@@ -77,10 +81,11 @@ def test_the_reason_covers_whole_and_torn_lines_and_holds_no_name(tmp_path: Path
 
 def test_line_numbers_are_bounded_and_the_count_is_not(tmp_path: Path) -> None:
     (tmp_path / "trace.jsonl").write_bytes(b"\n" + b"{x\n" * (MAX_LINE_NUMBERS + 3))
-    count, numbers = unparseable_line_numbers(tmp_path, "trace.jsonl")
+    count, numbers, unreadable = scan_lines(tmp_path, "trace.jsonl", torn_too=False)
+    assert unreadable is None
     assert count == MAX_LINE_NUMBERS + 3
     assert numbers == list(range(2, MAX_LINE_NUMBERS + 2))
-    assert unparseable_line_numbers(tmp_path, "absent.jsonl") == (0, [])
+    assert scan_lines(tmp_path, "absent.jsonl", torn_too=False) == (0, [], None)
 
 
 def test_validate_names_the_file_and_lines_and_says_not_complete(tmp_path: Path) -> None:
@@ -97,7 +102,7 @@ def test_validate_names_the_file_and_lines_and_says_not_complete(tmp_path: Path)
 
     assert result.exit_code == 0, result.output  # documented: these readers skip the line
     assert (
-        "⚠ trace.jsonl: 2 line(s) are not valid JSON (first at line 2). "
+        "⚠ trace.jsonl: 2 line(s) are not valid JSON objects (first at line 2). "
         "Not read: line(s) 2, 5. The record of this run is not complete"
     ) in lines
     (valid,) = [x for x in lines if "Valid capsule" in x]
@@ -187,3 +192,73 @@ def test_the_server_counts_the_lines_and_says_when_it_could_not(tmp_path: Path) 
     capsule = _capsule(tmp_path / "bad", broken=True)
     assert _evidence_facts(capsule)["unreadable_lines"] == 1
     assert _evidence_facts(capsule, (1, 1, 1, 1, 1))["unreadable_lines"] is None
+
+
+def _null_line(capsule: Path) -> str:
+    (capsule / "tool-calls.jsonl").write_text('{"tool_name": "a"}\nnull', encoding="utf-8")
+    return "1 line(s) in 1 stream file(s) are not valid JSON objects"
+
+
+def _hidden_behind_64_names(capsule: Path) -> str:
+    with (capsule / "trace.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write("{oops\n")
+    for i in range(64):
+        (capsule / f"a{i:02}.jsonl").write_text("{}\n", encoding="utf-8")
+    return "stream file(s) were not looked at (at most 64 are)"
+
+
+@pytest.mark.parametrize("damage", [_null_line, _hidden_behind_64_names])
+def test_a_line_that_is_no_object_or_was_not_looked_at_is_not_complete(
+    tmp_path: Path, damage: Callable[[Path], str]
+) -> None:
+    from novafabric.capture.orchestrator import CaptureOrchestrator  # noqa: PLC0415
+
+    capsule = _capsule(tmp_path, broken=False)
+    said = damage(capsule)
+
+    reason = record_incomplete_reason(capsule)
+    assert reason is not None
+    assert said in reason
+    art12 = build_art12_report(capsule, deployment_id="d", retention_days=400)
+    rows = {e.field_name: e.status for e in art12.completeness_summary}
+    assert rows["period_of_use"] == "partial"
+    annex = AnnexIVExporter().build_annex_iv_document("d", capsule)
+    assert "complete" not in {e.completeness_flag for e in annex.elements}
+
+    run = CaptureOrchestrator(base_dir=tmp_path / "runs").run(command=["true"]).capsule_dir
+    damage(run)
+    result = CliRunner().invoke(app, ["validate", str(run)], env={"COLUMNS": "40"})
+    assert result.exit_code == 0, result.output
+    (valid,) = [x for x in result.output.splitlines() if "Valid capsule" in x]
+    assert "not complete: 1 line" in valid or "not known to be complete" in valid
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permissions that apply to the test user",
+)
+def test_annex_iv_and_article_12_refuse_the_same_unreadable_stream(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path, broken=True)
+    stream = capsule / "tool-calls.jsonl"
+    stream.chmod(0)
+    try:
+        for build in (
+            lambda: build_art12_report(capsule, deployment_id="d", retention_days=400),
+            lambda: AnnexIVExporter().build_annex_iv_document("d", capsule),
+        ):
+            with pytest.raises(CapsuleRequiredFileError, match="tool-calls.jsonl"):
+                build()
+        reason = record_incomplete_reason(capsule)
+    finally:
+        stream.chmod(0o644)
+    assert reason is not None
+    assert "1 stream file(s) could not be read" in reason
+
+
+def test_the_server_gives_no_count_when_a_stream_was_not_looked_at(tmp_path: Path) -> None:
+    pytest.importorskip("fastapi")
+    from novafabric.serve.app import _evidence_facts  # noqa: PLC0415
+
+    capsule = _capsule(tmp_path, broken=False)
+    _hidden_behind_64_names(capsule)
+    assert _evidence_facts(capsule)["unreadable_lines"] is None
