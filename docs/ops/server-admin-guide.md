@@ -483,7 +483,9 @@ registry schema change with no ROADMAP target).
   at its start or at an earlier delete, and that is gone (storage unmounted) refuses single and
   bulk deletes as `__corrupt__:<registry>` until it is back or the server is restarted. The memory
   is per process: a restart, or another worker process, knows only what it saw itself, so mount
-  the hold storage before you start the server. Unexpired WORM locks refuse with 409 `worm_hold`, and so does a
+  the hold storage before you start the server. Unexpired WORM locks refuse with 409 `worm_hold`: a
+  lock on the capsule's directory name, on the `run_id` in its manifest, or on any run when the
+  manifest does not say which run it has (repair the manifest, then retry). So does a
   `worm.db` row carrying a legal hold (`LocalWormAdapter.lock`) after its retention date. A
   `retention-policy.yaml` that sets `deletion_mode: prohibited` in **any** registry (same
   locations as holds) refuses with 409 `deletion_prohibited` (bulk: per-item `held`), and one
