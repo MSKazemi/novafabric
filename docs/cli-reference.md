@@ -11911,6 +11911,11 @@ filesystem without `flock`, a capsule left by a killed delete is not put back au
 The command also removes the run's lineage, local metadata-store and query-cache rows, then
 runs `VACUUM` on those SQLite databases so deleted text does not stay on free pages.
 
+Those rows are found by the manifest's `run_id` as well as the directory name. While another
+capsule in the same store has that `run_id`, its lineage and metadata-store rows stay; a
+runs-cache entry that showed the deleted capsule goes, with its content-search rows, and the next
+index scan lists the capsule that stays (experimental).
+
 **Knowledge graph** (experimental). The command, the server and dashboard delete routes and a
 `nova retention apply` purge also remove the run from the local knowledge graph and its ingest
 tracker. The graph is looked for at `NOVA_KG_PATH` when set, else at `<capsule-dir>/.nova/kg/`

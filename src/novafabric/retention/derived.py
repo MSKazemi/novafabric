@@ -25,7 +25,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from novafabric._bounded_yaml import YamlLimitError
@@ -218,18 +218,33 @@ def set_ingest_tracked(entries: Sequence[GraphEntry], tracked: bool) -> None:
             conn.close()
 
 
+def _listed_elsewhere(conn: sqlite3.Connection, run_id: str, entry: GraphEntry) -> bool:
+    """Whether the runs-cache row of *run_id* shows a capsule other than *entry*'s."""
+    row = conn.execute(
+        "SELECT capsule_path FROM runs_cache WHERE run_id = ?", (run_id,)
+    ).fetchone()
+    return bool(row and row[0]) and str(Path(row[0]).resolve()) != entry.resolved
+
+
 def drop_derived_rows(
     run_id: str,
     capsule_path: Path,
     registry_path: Path | None = None,
     *,
-    graph: GraphEntry | None,
+    graph: GraphEntry,
+    in_graph: bool = True,
 ) -> None:
     """Remove the run's rows from every local derived store that exists.
 
     *registry_path* is the registry database of a server started on another one.
-    *graph* is :func:`graph_entry` of the capsule, read before it was moved;
-    ``None`` when the caller has already removed it from the knowledge graph.
+    *graph* is :func:`graph_entry` of the capsule, read before it was moved: the
+    rows are found by its manifest ``run_id``, and by *run_id* and the directory
+    name, which some indexers use. *in_graph* is False when the caller has already
+    removed it from the knowledge graph.
+
+    Lineage and metadata rows of an id that another capsule in the same store has
+    stay. So does its runs-cache and content-search entry, unless it shows the
+    purged capsule: the next index scan then lists the one that stays.
 
     Raises on any failure, so the caller keeps the capsule and can retry. Nothing
     is committed until every store has taken its delete, so a store that refuses
@@ -250,15 +265,28 @@ def drop_derived_rows(
 
     try:
         registry, metadata, cache = (_existing(path) for path in paths)
+        ids: list[str] = []
+        kept: set[str] = set()
+        if registry is not None or metadata is not None:
+            ids = sorted({run_id, graph.run_id, graph.capsule_path.name})
+            # Before the first delete: an unlistable store removes nothing.
+            kept = _run_ids_kept_by_other_capsules(
+                [replace(graph, run_id=i) for i in ids]
+            )
         if registry is not None:
             ensure_runs_cache(registry)
-            capsule_index.remove_run(registry, run_id)
-            remove_run_lineage(registry, run_id)
+            for i in ids:
+                if i not in kept or not _listed_elsewhere(registry, i, graph):
+                    capsule_index.remove_run(registry, i)
+                if i not in kept:
+                    remove_run_lineage(registry, i)
         if metadata is not None:
-            remove_run_rows(metadata, run_id)
+            for i in ids:
+                if i not in kept:
+                    remove_run_rows(metadata, i)
         if cache is not None:
             forget_capsule(cache, capsule_path)
-        if graph is not None:
+        if in_graph:
             forget_in_knowledge_graph([graph])
             set_ingest_tracked([graph], False)
         for conn in opened.values():
