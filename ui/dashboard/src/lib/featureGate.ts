@@ -442,6 +442,13 @@ export const FEATURE_CAPABILITY = {
     capability: 'evidence_cart',
     feature: 'Exporting the evidence cart',
     cli: 'nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP --key KEY_PEM',
+    route: 'POST /api/evidence/cart/export',
+  },
+  dashboardApply: {
+    capability: 'dashboards',
+    feature: 'Saving a dashboard or widget',
+    cli: 'nova dashboard apply SOURCE',
+    route: 'POST /api/dashboards/apply',
   },
   // Saving / deleting a server saved view in the Runs tab (POST /api/views, DELETE /api/views/{id}).
   savedViews: { capability: 'saved_views', feature: 'Saving a server view', cli: 'nova view save NAME' },
@@ -485,6 +492,12 @@ export const FEATURE_CAPABILITY = {
     feature: 'Registering an asset',
     cli: 'nova register SPEC_FILE',
     route: 'POST /api/assets',
+  },
+  assetRegisterSuggested: {
+    capability: 'registry_write',
+    feature: 'Registering a suggested asset',
+    cli: 'nova register SPEC_FILE',
+    route: 'POST /api/assets/register-from-yaml',
   },
   assetPromote: {
     capability: 'registry_write',

@@ -11,15 +11,30 @@ they were not changed afterwards, not that they are true.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import logging
+import unicodedata
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar
 
 import yaml
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+)
 
-from novafabric._capsule_fs import CapsuleEntryError, refuse_capsule_links
-from novafabric._capsule_incomplete import incomplete_capsule_kind
+from novafabric._capsule_fs import (
+    CapsuleEntryError,
+    CapsuleFileTooLargeError,
+    CapsuleLinkError,
+    CapsuleSpecialFileError,
+    refuse_capsule_links,
+)
+from novafabric._capsule_incomplete import capture_incomplete_note, incomplete_capsule_kind
 from novafabric._capsule_manifest import CapsuleManifestError, read_capsule_manifest
 from novafabric.compliance.export._seal_guard import (
     CapsuleSealInvalidError,
@@ -30,9 +45,22 @@ from novafabric.compliance.export._seal_guard import (
 logger = logging.getLogger(__name__)
 
 EXTENSION_KEY = "io.novafabric.upgrade_precheck"
+#: The only record format this module reads. A record may name it in ``schema_version``.
+SCHEMA_VERSION = "0.1.0"
+MAX_OBSERVATIONS = 1000
 _OPERATION = "reading upgrade pre-check evidence"
+_INCOMPLETE = "the capsule is an incomplete capture"
+_MAX_NAMED = 5
 
-Text = Annotated[str, Field(min_length=1, max_length=256)]
+
+def _plain(value: str) -> str:
+    """Refuse text that reads as something else: blank, padded, or with invisible characters."""
+    if value != value.strip() or not value.isprintable():
+        raise ValueError("must be printable text without surrounding spaces")
+    return value
+
+
+Text = Annotated[str, Field(min_length=1, max_length=256), AfterValidator(_plain)]
 Digest = Annotated[str, Field(pattern=r"^sha256:[0-9a-f]{64}$")]
 
 
@@ -57,7 +85,8 @@ class Advice(_Strict):
     assessed_at: AwareDatetime | None = None
     from_version: Text
     target_version: Text
-    conditions: tuple[Condition, ...] = Field(default=(), max_length=256)
+    #: ``None`` when nothing was recorded, which is not the same as "no condition found".
+    conditions: Annotated[tuple[Condition, ...], Field(max_length=256)] | None = None
 
 
 class Proof(_Strict):
@@ -88,7 +117,7 @@ class Observation(_Strict):
 
 
 class UpgradePrecheckReport(BaseModel):
-    """Three separate facts. ``reasons`` says why anything is ``unknown``."""
+    """Three separate facts. ``reasons`` says why anything is ``unknown`` or was not recorded."""
 
     seal: Literal["valid", "absent", "unknown"]
     advice: Literal["recorded", "unknown"] = "unknown"
@@ -107,37 +136,76 @@ def plan_digest(plan: bytes) -> str:
 
 def read_upgrade_precheck(capsule_dir: Path) -> UpgradePrecheckReport:
     """Evaluate the pre-check evidence of one capsule directory. Reads local files only."""
+    if not capsule_dir.is_dir():
+        return _unusable("no capsule directory")
     if incomplete_capsule_kind(capsule_dir) is not None:
-        return _unusable("unknown", "the capsule is an incomplete capture")
+        return _unusable(_INCOMPLETE)
     try:
         refuse_capsule_links(capsule_dir, operation=_OPERATION, capsule_name=capsule_dir.name)
         sealed = seal_is_valid_or_refuse(capsule_dir)
         manifest = read_capsule_manifest(capsule_dir, operation=_OPERATION)
-    except CapsuleSealInvalidError:
-        return _unusable("unknown", "the capsule seal is not valid")
     except CapsuleUnredactedError:
-        return _unusable("unknown", "the capsule holds unredacted streams")
-    except (OSError, ValueError, CapsuleEntryError, CapsuleManifestError, yaml.YAMLError) as exc:
+        return _unusable("the capsule holds unredacted streams")
+    except CapsuleSealInvalidError:
+        return _unusable("the capsule seal is not valid")
+    except (OSError, ValueError, CapsuleEntryError, yaml.YAMLError) as exc:
         logger.warning("upgrade_precheck_capsule_unreadable", extra={"error": type(exc).__name__})
-        return _unusable("unknown", "the capsule could not be read")
+        return _unusable(_unreadable_reason(exc))
     if manifest is None:
-        return _unusable("unknown", "no capsule manifest")
+        return _unusable("no capsule manifest")
+    # Again on what was read: the check above skips a large manifest and capsule.json.
+    if capture_incomplete_note(manifest.data) is not None:
+        return _unusable(_INCOMPLETE)
+    if not isinstance(manifest.data.get("run_id"), str):
+        return _unusable("the capsule manifest names no run")
     extensions = manifest.data.get("extensions")
     record = extensions.get(EXTENSION_KEY) if isinstance(extensions, dict) else None
     report = UpgradePrecheckReport(seal="valid" if sealed else "absent")
     if not isinstance(record, dict):
-        report.reasons.append("no upgrade pre-check record")
+        malformed = "the upgrade pre-check record is not a mapping"
+        report.reasons.append("no upgrade pre-check record" if record is None else malformed)
         return report
-    for key in sorted(set(record) - {"advice", "decision", "observations"}, key=str):
-        report.reasons.append(f"unrecognised section ignored: {str(key)[:64]}")
+    if record.get("schema_version", SCHEMA_VERSION) != SCHEMA_VERSION:
+        report.reasons.append(f"unsupported schema_version: only {SCHEMA_VERSION} is read")
+        return report
+    _name_unrecognised(record, report)
     _read_advice(record.get("advice"), report)
     _read_decision(record.get("decision"), report)
     _read_outcome(record.get("observations"), report)
     return report
 
 
-def _unusable(seal: Literal["unknown"], reason: str) -> UpgradePrecheckReport:
-    return UpgradePrecheckReport(seal=seal, reasons=[reason])
+def _unreadable_reason(exc: Exception) -> str:
+    """Which refusal it was, without its message: that can hold paths and file content."""
+    cause = exc.__cause__ if isinstance(exc, CapsuleManifestError) else exc
+    if isinstance(cause, CapsuleLinkError):
+        return "the capsule holds a symbolic link"
+    if isinstance(cause, CapsuleSpecialFileError):
+        return "the capsule manifest is not a regular file"
+    if isinstance(cause, CapsuleFileTooLargeError):
+        return "the capsule manifest is too large"
+    if isinstance(exc, CapsuleManifestError) and not isinstance(cause, OSError):
+        return "the capsule manifest is damaged or truncated"
+    return "the capsule could not be read"
+
+
+def _shown(value: object) -> str:
+    """A name from the capsule as a reason may repeat it: short, and nothing invisible."""
+    return "".join(c if c.isprintable() else "?" for c in str(value)[:64])
+
+
+def _name_unrecognised(record: dict[Any, Any], report: UpgradePrecheckReport) -> None:
+    unknown = {str(key) for key in record} - {
+        "schema_version", "advice", "decision", "observations"
+    }
+    if unknown:
+        named = ", ".join(map(_shown, heapq.nsmallest(_MAX_NAMED, unknown)))
+        more = f" and {len(unknown) - _MAX_NAMED} more" if len(unknown) > _MAX_NAMED else ""
+        report.reasons.append(f"unrecognised sections ignored: {named}{more}")
+
+
+def _unusable(reason: str) -> UpgradePrecheckReport:
+    return UpgradePrecheckReport(seal="unknown", reasons=[reason])
 
 
 _Section = TypeVar("_Section", bound=BaseModel)
@@ -153,8 +221,10 @@ def _parse(
         return model.model_validate(value)
     except ValidationError as exc:
         # Field names only: a rejected value may be something that should not be repeated.
-        where = sorted({".".join(map(str, e["loc"])) or "record" for e in exc.errors()})
-        report.reasons.append(f"{name}: invalid fields: {', '.join(where)[:200]}")
+        where = sorted({".".join(map(_shown, e["loc"])) or "record" for e in exc.errors()})
+        reason = f"{name}: invalid fields: {', '.join(where)[:200]}"
+        if reason not in report.reasons:
+            report.reasons.append(reason)
         return None
 
 
@@ -162,10 +232,15 @@ def _read_advice(value: Any, report: UpgradePrecheckReport) -> None:
     advice = _parse(Advice, value, "advice", report)
     if advice is not None:
         report.advice, report.advice_record = "recorded", advice
+        if advice.conditions is None:
+            report.reasons.append("advice: conditions not recorded, which is not a clean result")
 
 
 def _same_source(left: str, right: str) -> bool:
-    return left.strip().casefold() == right.strip().casefold()
+    # NFKC: a full-width or ligature spelling is the same name.
+    return unicodedata.normalize("NFKC", left).casefold() == (
+        unicodedata.normalize("NFKC", right).casefold()
+    )
 
 
 def _read_decision(value: Any, report: UpgradePrecheckReport) -> None:
@@ -180,15 +255,25 @@ def _read_decision(value: Any, report: UpgradePrecheckReport) -> None:
         report.reasons.append("decision: made on a different plan than the one recorded")
     elif _same_source(decision.proof.source, advice.source):
         report.reasons.append("decision: its proof comes from the advising source")
-    elif advice.assessed_at is not None and decision.decided_at < advice.assessed_at:
+    elif _same_source(decision.decided_by, advice.source):
+        report.reasons.append("decision: made by the advising source itself")
+    elif advice.assessed_at is None:
+        report.reasons.append("decision: the assessment is undated, so the order is not checked")
+    elif decision.decided_at < advice.assessed_at:
         report.reasons.append("decision: dated before the assessment")
     else:
         report.decision = decision.verdict
 
 
 def _read_outcome(value: Any, report: UpgradePrecheckReport) -> None:
-    if not isinstance(value, list) or not value:
+    if value is None or value == []:
         report.reasons.append("outcome: no observation recorded")
+        return
+    if not isinstance(value, list):
+        report.reasons.append("outcome: observations are not a list")
+        return
+    if len(value) > MAX_OBSERVATIONS:
+        report.reasons.append(f"outcome: more than {MAX_OBSERVATIONS} observations")
         return
     parsed = [_parse(Observation, item, "outcome", report) for item in value]
     observations = sorted((o for o in parsed if o is not None), key=lambda o: o.observed_at)

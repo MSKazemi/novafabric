@@ -373,6 +373,8 @@ or written.
     selection (`event=` empty) the Waterfall highlights nothing, even though the Events view
     opens on the first observed failure. A link to an event this capsule does not hold
     says so in both views.
+  - A duration that was not recorded, or that a content policy withheld, reads "unknown" and
+    is left out of the average; spans that cannot be drawn are counted above the bars.
   - The Waterfall now lists a call without a recorded start time last, with no bar and the
     text *start time not recorded*, and counts them above the chart; before, such a call was
     drawn at offset 0, as if it ran first. A call with no recorded status is drawn grey
@@ -1057,7 +1059,7 @@ computable — instead of returning a zero or a partial total.
 |---|---|---|
 | `GET /api/analytics/summary` | no runs index while capsules exist (`source_unavailable`); the index holds fewer runs than the capsules on disk (`truncated_source`); the caller passes a filter-bar text `f`, a status other than `all`, or a search `q` it cannot apply (`unpushable_filter`) | `totals: null`, no buckets |
 | `GET /api/stats` | the runs index is behind the disk, or there is no index and the store is over 2,000 capsules (`truncated_source`) | `run_count`, `failed_run_count`, `passed_run_count`: `null` (asset counts unaffected) |
-| `GET /api/cost/report` | the store did not answer (`source_unavailable`); **every** call in the window is unpriced (`absent_contributor`); a run's `model-calls.jsonl` cannot be read and no other call has a cost (`absent_contributor`; with other costs the total is a stated lower bound with `unreadable_runs`); reading the capsules, more than 2,000 were written in the window (`truncated_source`) | `totals: null`, or `cost_usd: null` with the exact token counts kept |
+| `GET /api/cost/report` | the store did not answer (`source_unavailable`); **every** call in the window is unpriced (`absent_contributor`); a run's `model-calls.jsonl` cannot be read and no other call has a cost (`absent_contributor`; with other costs the total is a stated lower bound with `unreadable_runs`); the only calls are stored under `default` or `(unknown)` and `NOVA_COLLECTOR_TENANT` names another tenant (`absent_contributor`); reading the capsules, more than 2,000 were written in the window (`truncated_source`) | `totals: null`, or `cost_usd: null` with the exact token counts kept |
 | `GET /api/reports/{cost-burn,throughput,executive-summary}` and their `/export` artifacts | the runs index is behind the disk, or there is no index and the store is over 2,000 capsules (`truncated_source`) | JSON: no rows; CSV and HTML/PDF export: **409** with the verdict, so no downloaded file carries the numbers without the refusal |
 | `GET /api/runs/cost-summary` | (unchanged — the first consumer of the rule) | |
 
@@ -1206,7 +1208,8 @@ super-node rather than scattered as visual noise.
 A browser that gives the page no WebGL context does not draw them. This happens when
 WebGL is turned off, the machine has no usable GPU driver, or the driver is
 blocklisted. The page then opens on the **Table** view with a plain notice saying the
-graph views need WebGL. The Table and Treemap views work as usual. The three WebGL
+graph views need WebGL. The Table and Treemap views list the clusters as usual; a cluster
+cannot be opened from them, because there is no graph to open it in. The three WebGL
 views are disabled, and each says why in its title. The page checks this once when
 it opens. If the graph renderer fails to start even though a context was available,
 the page falls back the same way rather than going blank. With WebGL, nothing changes.
@@ -1533,6 +1536,8 @@ the server answers. Disconnecting forgets the list, so the next credential is as
 | Infra → Maintenance | **Re-seed topology**, **Rebuild knowledge graph**; **Reindex runs cache** | `operate`; `admin` |
 | Seal | SoD bypass, Sigstore sign, key ratchet init and rotate | `admin` |
 | Evidence | Bind evidence | `operate` |
+| Evidence cart | **Export cart** (and its preview) | `admin` |
+| Dashboards | The editor's **Save**; **Validate** needs only `read` | `operate` |
 | Storage | Metadata database upgrade and rebuild, system-card signing | `admin` |
 | Eval | Run a suite, submit a score | `operate` |
 | Governance, Compliance | Manual classification, AIBOM generation; GDPR erasure (both buttons) | `operate`; `admin` |
@@ -1541,9 +1546,10 @@ the server answers. Disconnecting forgets the list, so the next credential is as
 | Registry | Register, eval, promote, approve, rollback; delete | `operate`; `admin` |
 | Policy | **Sign & Store** | `admin` |
 
-Not covered: the dashboard editor's **Save**, the evidence cart, and the run explorer's row actions.
-They send the request and show the server's refusal. The Admin tab cannot be read without `admin`,
-so its controls have no separate note.
+Not covered: the run explorer's row actions and saved views. They send the request and show the
+server's refusal. The Admin tab cannot be read without `admin`, so its controls have no separate note.
+`tests/serve/test_dashboard_write_gates.py` fails when a control sends a write that is neither gated
+nor listed there with a reason.
 
 **Stale** *(experimental)*. After a readable answer, the dashboard reads `/api/version` again when
 the page is shown again or the browser comes back online, at most once every 30 seconds and never on
@@ -2523,6 +2529,7 @@ field still holds it, so it never passes for an answer about the value typed aft
 | Home → status bar, recent runs | *Status unknown* with **Retry**; recent runs are called unknown, not "No runs yet." | — |
 | Infra, Seal, Governance, Cost, KG, Policy, Holds, Registry → **Register**, export center: suggestion lists | *Could not load … suggestions (…)* with **Retry**; the field still takes a typed value | — |
 | KG → store status | *Could not load the KG store status (…)* with **Retry**; the badge reads *unknown* | After a good read, the notice says the figures are from the last successful one |
+| Registry → **Trend** | *unknown, retry* in the cell; a blank cell means the asset has no evaluations | After a good read, *not current, retry* beside the earlier trend |
 | Reports → charts | *Could not load the report charts (…)* with **Retry**; a server without the chart list (404) shows none | — |
 | Runs → **Load more** | *Loading runs failed (…)* above the list; cleared by the next successful page | — |
 | Admin → tokens | A failed reload shows *Refresh failed (…)* with a retry button; an open one-time-token dialog stays open | — |

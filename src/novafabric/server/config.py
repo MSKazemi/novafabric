@@ -27,7 +27,7 @@ from pydantic import ValidationError as PydanticValidationError
 from novafabric import _bounded_yaml
 from novafabric._safe_path import require_path_segment
 from novafabric._token_env import read_token_env
-from novafabric.server._protections import duplicate_yaml_keys, near_miss
+from novafabric.server._protections import duplicate_yaml_keys, is_service_link, near_miss
 from novafabric.server.saml import SamlConfig
 
 logger = logging.getLogger(__name__)
@@ -748,7 +748,8 @@ class ServerConfig(BaseModel):
         """Apply NOVAFABRIC_SERVER_* environment variable overrides."""
         if val := os.environ.get("NOVAFABRIC_SERVER_HOST"):
             self.host = val
-        if val := os.environ.get("NOVAFABRIC_SERVER_PORT"):
+        val = os.environ.get("NOVAFABRIC_SERVER_PORT")
+        if val and not is_service_link("NOVAFABRIC_SERVER_PORT", val):
             self.port = int(val)
         if val := os.environ.get("NOVAFABRIC_SERVER_BACKEND"):
             self.backend = val

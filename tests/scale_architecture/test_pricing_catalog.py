@@ -563,7 +563,11 @@ class TestRecordCosting:
             ],
             tmp_path,
         )
-        record = {"gen_ai.request.model": "m", "gen_ai.usage.input_tokens": 1000}
+        record = {
+            "gen_ai.request.model": "m",
+            "gen_ai.usage.input_tokens": 1000,
+            "gen_ai.usage.output_tokens": 0,
+        }
         early = cost_for_model_call_record(record, merged, at=date(2026, 3, 2))
         late = cost_for_model_call_record(record, merged, at=date(2026, 8, 10))
         assert early is not None and late is not None
@@ -741,6 +745,6 @@ class TestPerImagePriceAndImageTokens:
         cost, _ = self._cost(
             tmp_path,
             {"image": {"amount": 0.01, "unit": "per_1k"}},
-            {"image_input_tokens": 2000},
+            {"input_tokens": 2000, "output_tokens": 0, "image_input_tokens": 2000},
         )
         assert cost["amount"] == pytest.approx(0.02)

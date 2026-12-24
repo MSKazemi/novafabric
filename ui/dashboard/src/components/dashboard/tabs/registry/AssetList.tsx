@@ -26,6 +26,9 @@ export interface AssetListProps {
   selectedIds: Set<string>;
   setSelectedIds: React.Dispatch<React.SetStateAction<Set<string>>>;
   sparklineHistory: Record<string, EvalHistoryEntry[]>;
+  /** Why an asset's trend could not be read; a blank cell means no evaluations. */
+  sparklineErrors: Record<string, string>;
+  onRetrySparkline: (assetId: string) => void;
   rowRefCallback: (el: HTMLTableCellElement | null, assetId: string) => void;
   versionsByName: Record<string, string[]>;
   onEval: (a: AssetSummary) => void;
@@ -50,6 +53,8 @@ export default function AssetList({
   selectedIds,
   setSelectedIds,
   sparklineHistory,
+  sparklineErrors,
+  onRetrySparkline,
   rowRefCallback,
   versionsByName,
   onEval,
@@ -151,6 +156,17 @@ export default function AssetList({
                         ref={(el) => rowRefCallback(el, a.id)}
                       >
                         <EvalSparkline history={sparklineHistory[a.id] ?? []} maxBars={10} />
+                        {sparklineErrors[a.id] !== undefined && (
+                          <button
+                            type="button"
+                            onClick={() => onRetrySparkline(a.id)}
+                            title={`Could not load the eval history: ${sparklineErrors[a.id]}`}
+                            aria-label={`Eval trend of ${a.name} ${sparklineHistory[a.id] ? 'may not be current' : 'unknown'}: ${sparklineErrors[a.id]}. Retry`}
+                            className="text-[10px] underline text-[var(--color-status-failure)]"
+                          >
+                            {sparklineHistory[a.id] ? 'not current, retry' : 'unknown, retry'}
+                          </button>
+                        )}
                       </td>
                       <td className="px-4 py-2.5 text-right">
                         <div className="inline-flex items-center gap-1">

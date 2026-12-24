@@ -94,7 +94,7 @@ export default function RegistryTab({
   }, [assetParam, assets, asked, inspected, error, hasMore, loadingMore, loadMore, onFlash, setAssetParam]);
 
   // Lazy sparkline history via IntersectionObserver.
-  const { sparklineHistory, rowRefCallback, refetch: refetchSparkline } = useSparklineHistory();
+  const { sparklineHistory, sparklineErrors, rowRefCallback, refetch: refetchSparkline } = useSparklineHistory();
 
   // C-2 — suggestion engine (empty-state list + register-modal quick-picks)
   const [suggestions, setSuggestions] = useState<RegistrationSuggestion[] | null>(null);
@@ -292,6 +292,8 @@ export default function RegistryTab({
         selectedIds={selectedIds}
         setSelectedIds={setSelectedIds}
         sparklineHistory={sparklineHistory}
+        sparklineErrors={sparklineErrors}
+        onRetrySparkline={refetchSparkline}
         rowRefCallback={rowRefCallback}
         versionsByName={versionsByName}
         onEval={actions.setEvalTarget}

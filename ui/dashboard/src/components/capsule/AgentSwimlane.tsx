@@ -31,6 +31,7 @@ import {
   type NormalizedToolCall,
 } from '../../lib/traceUtils';
 import type { TraceRowEvent, TraceSync } from './TraceWaterfall';
+import { callOutcome, durationText } from './callFacts';
 import { CallSelectionNotes, callRowId, outcomeWords, useCallSelection } from './callSelection';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -51,10 +52,14 @@ const ROOT_LANE = 'root';
 const FALLBACK_COLOR = '#6b7280';
 const MIN_BAR_PX = 4;
 
-function callOk(bar: CallBar): boolean {
-  const status = bar.kind === 'model' ? bar.data.status : bar.data.status;
-  const resultErr = bar.kind === 'tool' ? bar.data.resultError : false;
-  return (status === 'success' || status === 'ok') && !resultErr;
+const OUTCOME_FILL: Record<TraceRowEvent['outcome'], string> = {
+  ok: 'bg-[var(--color-status-success)]',
+  failed: 'bg-[var(--color-status-failure)]',
+  unknown: 'bg-[var(--color-text-muted)]',
+};
+
+function outcomeFill(bar: CallBar): string {
+  return OUTCOME_FILL[callOutcome(bar.data.raw, bar.kind === 'tool' && bar.data.resultError)];
 }
 
 function callLabel(bar: CallBar): string {
@@ -70,10 +75,10 @@ function barTitle(bar: CallBar): string {
     const tokens = m.inputTokens != null
       ? ` | ${m.inputTokens}↑ ${m.outputTokens ?? '?'}↓ tok`
       : '';
-    return `[${m.agent ?? 'root'}] ${m.model} — ${m.durationMs}ms${tokens} — ${m.status}`;
+    return `[${m.agent ?? 'root'}] ${m.model} — ${durationText(m.raw)}${tokens} — ${m.status}`;
   }
   const t = bar.data;
-  return `[${t.agent ?? 'root'}] ${t.toolName} — ${t.durationMs}ms — ${t.status}`;
+  return `[${t.agent ?? 'root'}] ${t.toolName} — ${durationText(t.raw)} — ${t.status}`;
 }
 
 // ─── Build lanes ─────────────────────────────────────────────────────────────
@@ -162,7 +167,6 @@ function Bar({
   const startedMs = bar.kind === 'model' ? bar.data.startedMs : bar.data.startedMs;
   const durationMs = bar.kind === 'model' ? bar.data.durationMs : bar.data.durationMs;
   const offset = startedMs > 0 ? startedMs - t0 : 0;
-  const ok = callOk(bar);
 
   const leftPct = totalMs > 0 ? (offset / totalMs) * 100 : 0;
   const widthPct = totalMs > 0 ? Math.max((durationMs / totalMs) * 100, 0) : 0;
@@ -186,7 +190,7 @@ function Bar({
         className={clsx(
           'absolute top-1/2 -translate-y-1/2 h-5 rounded flex items-center px-1 overflow-hidden hover:brightness-110',
           'focus:outline-none focus-visible:z-20 focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-[var(--color-text)]',
-          ok ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]',
+          outcomeFill(bar),
           isSelected && 'z-10 ring-2 ring-offset-1 ring-[var(--color-accent)]',
         )}
         style={{ left: `${leftPct}%`, width: `${finalWidthPct}%`, minWidth: `${MIN_BAR_PX}px` }}
@@ -201,9 +205,7 @@ function Bar({
     <div
       className={clsx(
         'absolute top-1/2 -translate-y-1/2 h-5 rounded flex items-center px-1 overflow-hidden cursor-default hover:brightness-110',
-        ok
-          ? 'bg-[var(--color-status-success)]'
-          : 'bg-[var(--color-status-failure)]',
+        outcomeFill(bar),
       )}
       style={{ left: `${leftPct}%`, width: `${finalWidthPct}%`, minWidth: `${MIN_BAR_PX}px` }}
       title={barTitle(bar)}

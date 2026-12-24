@@ -8516,6 +8516,15 @@ paths:
         ``partialSuccess.rejectedSpans``. The request is a 500 if none was written.
 
 
+        The same request sent again with the same credential writes no second capsule
+
+        (experimental): the answer names the ones it already made, and
+
+        ``received_again`` says how often it came before. A capsule deleted since is
+
+        not written again; its entry is ``{"capsule_id": null, "deleted": true}``.
+
+
         By default, OTLP ingest keeps span structure and keyed digests and
 
         withholds message content (``content: "digest"``; the withheld fields are

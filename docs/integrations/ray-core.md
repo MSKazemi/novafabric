@@ -117,8 +117,17 @@ print(report.completeness)
 
 - The same capsule `run_id` and digest twice counts once. One `run_id` with two digests is a
   conflict and none of its copies is used.
-- `unknown`: no expected set was given. `complete`: every expected operation has at least one
-  usable capsule, and nothing was rejected or in conflict. `partial`: anything else.
+- `partial`: something is known to be absent or unusable. The report names it: `rejected` (by
+  directory name, which is the run id), `conflicts`, `missing_logical_ids`, or
+  `missing_parent_run_ids`. `unknown`: nothing is known to be absent, but you gave no expected
+  set. `complete`: nothing is known to be absent and every expected operation has a usable capsule.
+- `missing_parent_run_ids` lists each parent that a capsule names and that has no usable capsule in
+  the set. A parent can be another kind of capsule, such as the driver's: pass its directory too.
+- An attempt that did not finish is listed in `rejected` next to the attempt that succeeded. Its
+  directory does not say which operation it belonged to. If it was never collected and no child
+  names it, nothing shows that it existed.
+- A retried task that makes nested calls with `child_invocation()` makes new ones on each attempt,
+  so each attempt's children are separate operations.
 - A capsule whose capture records `metadata.finalization_error` is rejected as
   `incomplete_capture`, so it cannot make a report `complete`. This first ships in 0.125.0.
 - `complete` does **not** mean that every attempt was observed or that any attempt succeeded.

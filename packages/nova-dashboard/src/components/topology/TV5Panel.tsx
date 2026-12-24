@@ -349,9 +349,11 @@ export function TV5Panel({ token }: { token: string }) {
     void loadSnapshot(windowId);
   };
 
-  // Resume live mode: clear pinned window so WS messages auto-advance
+  // Resume live mode: clear the pinned window so WS messages auto-advance, and read the
+  // window list again. Until the next message the old pinned window stayed under "live".
   const handleLiveModeResume = () => {
     setSelectedWindow(null);
+    setAttempt((n) => n + 1);
   };
 
   const drawnNodes = useMemo(() => nodes.slice(0, MAX_DRAWN_NODES), [nodes]);

@@ -30,6 +30,7 @@ def _write(tmp_path: Path, text: str) -> Path:
 #: What reads as on, and the setting the message must name.
 REFUSED = [
     ("tls: {cert_path: /a, key_path: /b}", {}, "tls.enabled"),
+    ("tls: {cert_path: /a, key_path: null}", {}, "tls.enabled"),
     ("", {"NOVA_TLS_CERT_PATH": "/a", "NOVA_TLS_KEY_PATH": "/b"}, "NOVA_TLS_ENABLED"),
     ("step_up: {max_age_seconds: 60}", {}, "step_up.enabled"),
     ("", {"NOVAFABRIC_SERVER_STEP_UP_MAX_AGE_SECONDS": "60"}, "step_up.enabled"),
@@ -69,15 +70,9 @@ def test_start_refuses_a_protection_that_is_not_on(
         ("tls: {enabled: false, cert_path: /a}\nstep_up: {enabled: false, max_age_seconds: 9}", {}),
         ("step_up: {max_age_seconds: 60}", {"NOVAFABRIC_SERVER_STEP_UP_ENABLED": "1"}),
         ("rate_limits: {enabled: false, quota: {max_bytes_hard: 5}}", {}),
-        # Kubernetes sets these for a Service called novafabric-server.
-        (
-            "",
-            {
-                "NOVAFABRIC_SERVER_SERVICE_HOST": "10.0.0.1",
-                "NOVAFABRIC_SERVER_SERVICE_PORT_HTTP": "7433",
-                "NOVAFABRIC_SERVER_PORT_7433_TCP_ADDR": "10.0.0.1",
-            },
-        ),
+        # A null asks for nothing, as a template with empty values writes it.
+        ("tls: {cert_path: null, key_path: null}", {}),
+        ("tls:\n  cert_path:\n  key_path:\n", {}),
     ],
 )
 def test_a_stated_choice_is_accepted_quietly(
@@ -94,6 +89,57 @@ def test_a_stated_choice_is_accepted_quietly(
     assert [r for r in caplog.records if r.name == prot.logger.name] == []
 
 
+@pytest.mark.parametrize("proto", ["tcp", "udp", "sctp"])
+@pytest.mark.parametrize(
+    "service",
+    [
+        "NOVAFABRIC_SERVER",
+        "NOVA_TLS",
+        "NOVA_TLS_ENABLED",
+        "NOVAFABRIC_SERVER_TLS",
+        "NOVAFABRIC_SERVER_STEP_UP",
+        "NOVAFABRIC_SERVER_API_KEYS",
+        "NOVAFABRIC_SERVER_WEBHOOKS",
+    ],
+)
+def test_the_variables_of_a_kubernetes_service_are_not_settings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    service: str,
+    proto: str,
+) -> None:
+    """Kubernetes sets these in every pod of the namespace, from the Service's name."""
+    link = f"{service}_PORT_443_{proto.upper()}"
+    for name, value in {
+        f"{service}_SERVICE_HOST": "10.0.0.1",
+        f"{service}_SERVICE_PORT": "443",
+        f"{service}_SERVICE_PORT_HTTPS": "443",
+        f"{service}_PORT": f"{proto}://10.0.0.1:443",
+        link: f"{proto}://10.0.0.1:443",
+        f"{link}_PROTO": proto,
+        f"{link}_PORT": "443",
+        f"{link}_ADDR": "10.0.0.1",
+    }.items():
+        monkeypatch.setenv(name, value)
+    with caplog.at_level(logging.WARNING):
+        config = factory.resolve_config(_write(tmp_path, "port: 8123"))
+    assert config.port == 8123
+    assert [r for r in caplog.records if r.name == prot.logger.name] == []
+
+
+def test_a_port_variable_that_is_not_a_service_address_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVA_TLS_PORT", "8443")
+    with pytest.raises(prot.UnprotectedStartError, match="NOVA_TLS_PORT"):
+        factory.resolve_config(_write(tmp_path, ""))
+    monkeypatch.delenv("NOVA_TLS_PORT")
+    monkeypatch.setenv("NOVAFABRIC_SERVER_PORT", "http")
+    with pytest.raises(ValueError, match="http"):
+        factory.resolve_config(_write(tmp_path, ""))
+
+
 @pytest.mark.parametrize(
     ("text", "env", "named"),
     [
@@ -101,6 +147,8 @@ def test_a_stated_choice_is_accepted_quietly(
         ("", {"NOVAFABRIC_SERVER_RATE_LIMITS_INGEST_RATE": "5"}, "rate_limits.enabled"),
         ("", {"NOVAFABRIC_SERVER_RATELIMIT_ENABLED": SECRET}, "RATE_LIMITS_ENABLED"),
         ("", {OVERLAP: "5m"}, OVERLAP),
+        ("", {OVERLAP: "99999999999999"}, OVERLAP),
+        ("", {OVERLAP: "9" * 5000}, OVERLAP),
     ],
 )
 def test_a_limit_that_is_not_on_is_said(
@@ -171,7 +219,7 @@ def test_a_secret_file_others_can_read_is_said(
     assert pf.check_secret_files(config).status == "FAIL"
 
 
-@pytest.mark.parametrize("raw", ["5m", "-1", "1.5", "nan"])
+@pytest.mark.parametrize("raw", ["5m", "-1", "1.5", "nan", "99999999999999", "9" * 5000])
 def test_rotation_refuses_an_unusable_window(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw: str
 ) -> None:
@@ -189,6 +237,25 @@ def test_rotation_refuses_an_unusable_window(
     monkeypatch.setenv(OVERLAP, " 300 ")
     result = runner.invoke(app, args)
     assert result.exit_code == 0 and "window of 300s" in result.output
+
+
+def test_the_longest_window_is_a_date_and_one_second_more_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    db = tmp_path / "registry.db"
+    _, record = api_keys.create_key(owner="o", roles=["reader"], actor="t", db_path=db)
+    most = api_keys.MAX_ROTATE_OVERLAP_S
+    args = ["server", "api-key", "rotate", record["key_id"], "--db-path", str(db)]
+
+    result = runner.invoke(app, [*args, "--overlap-seconds", str(most + 1)])
+    assert result.exit_code == 2, result.output
+    assert str(most) in result.output and "No key was rotated" in result.output
+    assert len(api_keys.list_keys(db_path=db)) == 1
+
+    result = runner.invoke(app, [*args, "--overlap-seconds", str(most)])
+    assert result.exit_code == 0, result.output
+    assert len(api_keys.list_keys(db_path=db)) == 2
 
 
 def test_the_known_variables_are_the_ones_the_source_reads() -> None:

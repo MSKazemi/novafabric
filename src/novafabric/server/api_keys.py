@@ -71,6 +71,8 @@ VALID_ROLES = frozenset({"reader", "writer", "admin", "auditor"})
 ROTATE_OVERLAP_ENV = "NOVA_API_KEY_ROTATE_OVERLAP_S"
 LASTUSED_INTERVAL_ENV = "NOVA_API_KEY_LASTUSED_INTERVAL_S"
 _DEFAULT_ROTATE_OVERLAP_S = 86_400  # 24h — a full day for agents to swap
+#: 100 years. The end of the window must be a date, and those stop at the year 9999.
+MAX_ROTATE_OVERLAP_S = 100 * 365 * 86_400
 _DEFAULT_LASTUSED_INTERVAL_S = 86_400  # daily
 
 # Fresh DBs get the full slice-2 column set; deployed pre-slice-2 DBs are
@@ -113,7 +115,7 @@ class UnknownKeyError(KeyError):
 
 
 class RotateOverlapError(ValueError):
-    """``NOVA_API_KEY_ROTATE_OVERLAP_S`` is not a whole number of seconds, 0 or more."""
+    """The overlap window is not a whole number of seconds up to ``MAX_ROTATE_OVERLAP_S``."""
 
 
 class RevokedKeyError(ValueError):
@@ -157,20 +159,31 @@ def rotate_overlap_from_env() -> int:
     ``5m`` would otherwise leave the old key valid for a day.
 
     Raises:
-        RotateOverlapError: the value is not a whole number of 0 or more.
+        RotateOverlapError: the value is not a whole number from 0 to
+            :data:`MAX_ROTATE_OVERLAP_S`.
     """
     raw = os.environ.get(ROTATE_OVERLAP_ENV, "").strip()
     if not raw:
         return _DEFAULT_ROTATE_OVERLAP_S
-    if not (raw.isascii() and raw.isdigit()):
+    # The length first: ``int`` itself refuses a few thousand digits.
+    usable = raw.isascii() and raw.isdigit() and len(raw) <= 20
+    if not usable or int(raw) > MAX_ROTATE_OVERLAP_S:
+        shown = raw if len(raw) <= 40 else f"{raw[:40]}..."
         raise RotateOverlapError(
-            f"{ROTATE_OVERLAP_ENV} must be a whole number of seconds, 0 or more, got {raw!r}"
+            f"{ROTATE_OVERLAP_ENV} must be a whole number of seconds from 0 to "
+            f"{MAX_ROTATE_OVERLAP_S} (100 years), got {shown!r}"
         )
     return int(raw)
 
 
 def _rotate_overlap_seconds(override: int | None) -> int:
-    return rotate_overlap_from_env() if override is None else max(0, override)
+    if override is None:
+        return rotate_overlap_from_env()
+    if override > MAX_ROTATE_OVERLAP_S:
+        raise RotateOverlapError(
+            f"the overlap must be at most {MAX_ROTATE_OVERLAP_S} seconds (100 years)"
+        )
+    return max(0, override)
 
 
 def _lastused_interval_seconds(override: int | None) -> int:
@@ -591,8 +604,8 @@ def rotate_key(
     absent and :class:`RevokedKeyError` if it is already revoked or already
     rotated: a key rotates once, so a retried rotation can neither extend the
     predecessor's window nor orphan a still-valid successor. Raises
-    :class:`RotateOverlapError`, before anything is written, when the window comes
-    from the environment and is not usable.
+    :class:`RotateOverlapError`, before anything is written, when the window is
+    over :data:`MAX_ROTATE_OVERLAP_S` or the one in the environment is not usable.
     """
     overlap = _rotate_overlap_seconds(overlap_seconds)
     now = datetime.now(timezone.utc)
