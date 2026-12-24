@@ -387,8 +387,11 @@ modified fixture (`E_FIXTURE_DIGEST_MISMATCH`), so keep line endings as committe
 ## Exit codes and failure names
 
 `run.py` exits `0` (harness PASS), `2` (a named failure: `evidence_lab: FAIL code=E_…` on
-stderr and in the report), or `77` (**SKIPPED**: the optional `openai` SDK is not
-installed — no evidence was produced). Failures include `E_MOCK_PORT_IN_USE`,
+stderr), or `77` (**SKIPPED**: the optional `openai` SDK is not installed — no evidence was
+produced). A run that stops early also records the code under `error` in the report. A run that
+finishes and is then refused does not: its `error` is `null`, and the reason is in
+`harness_verdict`, `checks` and `missing_checks` (`E_CHECK_UNEXPECTED`) or in
+`proof_requirement_met: false` (`E_PROOF_REQUIRED`). Failures include `E_MOCK_PORT_IN_USE`,
 `E_CAPTURE_TIMEOUT`, `E_CAPTURE_OUTPUT_TOO_LARGE` (a command printed more than 1 MiB and was stopped), `E_CAPTURE_FAILED`, `E_RUN_ID_MISSING`, `E_CAPSULE_MISSING`,
 `E_COUNT_MISMATCH`, `E_TOOL_ORDER_MISMATCH`, `E_PRIVACY_VIOLATION`,
 `E_MODEL_RECORD_MISMATCH`, `E_OBSERVATION_MISMATCH`, `E_UNEXPECTED_OUTCOME`, `E_INTERRUPTED`
