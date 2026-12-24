@@ -39,7 +39,11 @@ section: Fixed
   the stored text. `nova diff` and `nova asset diff` exit 2 for it, because 1 means that the specs differ.
 - **An asset row that is not UTF-8 text no longer breaks what does not need it** (works today). One damaged version made
   every rollback of the asset fail, and `latest` too. A rollback to a healthy version now works, also when the version it
-  withdraws is the damaged one. Reading the damaged asset itself, or a list with it, was a 500 on
+  withdraws is the damaged one. It is refused when the version text of a registration is damaged, or is not what the
+  status history gives for it, because that may be the version in production, and when the status or spec of the version
+  to restore cannot be read, also if that version was in production before. An asset whose type is not UTF-8 text is
+  not archived, because the policy can judge by type, and a promotion is refused when the spec changes after its gates
+  ran. Reading the damaged asset itself, or a list with it, was a 500 on
   `/api/assets`, `/api/assets/{asset_id}`, `/api/assets/{name}/{version}`, `/v0/assets` and `/v0/assets/{asset_id}`, and is
   now a 422 that both API contracts list.
 - **A legal-hold reason with a lone surrogate is refused** (works today). `POST /api/holds` answered 500 but stored the

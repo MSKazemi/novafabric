@@ -1020,9 +1020,10 @@ def promote_asset(
 
     Raises:
         AssetNotFoundError: no such asset.
-        StoredRecordError: its status, or its spec when *to_status* is not
+        StoredRecordError: its status or type, or its spec when *to_status* is not
             ``archived``, cannot be read.
-        InvalidLifecycleTransitionError: *to_status* is not reachable.
+        InvalidLifecycleTransitionError: *to_status* is not reachable, or the asset
+            changed while it was being promoted.
         PromotionBlockedError: a gate refused and *force* is False.
     """
     conn = get_connection(db_path)
@@ -1031,6 +1032,8 @@ def promote_asset(
     try:
         with reading:
             row = _asset_row(conn, name, version)
+        # The policy can judge by type, so a type with replaced characters is refused.
+        _asset_row(conn, name, version, "asset_type")
         if not row:
             raise AssetNotFoundError(f"Asset '{name}@{version}' not found.")
         if expected_asset_id is not None and row["id"] != expected_asset_id:
@@ -1087,6 +1090,14 @@ def promote_asset(
                 f"'{name}@{version}' changed while it was being promoted to "
                 f"{to_status.value}; nothing was written. Check its status and retry."
             )
+        stored_spec = _stored_spec_digest(conn, row["id"])
+        # The history says what was approved, so it may not name a spec the gates never saw.
+        if to_status != AssetStatus.archived and stored_spec != spec_digest(row["spec_json"]):
+            conn.rollback()
+            raise InvalidLifecycleTransitionError(
+                f"The spec of '{name}@{version}' changed while it was being promoted; "
+                "nothing was written. Retry."
+            )
         record_status_change(
             conn,
             asset_name=name,
@@ -1097,7 +1108,7 @@ def promote_asset(
             changed_by=actor,
             via="promote",
             asset_id=row["id"],
-            spec_sha256=_stored_spec_digest(conn, row["id"]),
+            spec_sha256=stored_spec,
         )
         conn.commit()
         return {
@@ -1604,6 +1615,11 @@ def _production_history(
     *unreadable* holds the error of each one whose row is not UTF-8 text. Its content
     cannot be compared with what the history names, so it is no evidence for a restore,
     but it keeps its place: it can be the version that is in production now.
+
+    Raises:
+        StoredRecordError: a version text of *name* cannot be read, or a registration that
+            was in production is not stored under the name and version its history gives.
+            It may be the version in production now, or the one to come back to.
     """
     assets: dict[str, sqlite3.Row | None] = {}
     unreadable: dict[str, StoredRecordError] = {}
@@ -1614,6 +1630,15 @@ def _production_history(
         (name, AssetStatus.production.value),
     ):
         version = str(h["version"])
+        if h["asset_id"] is not None:
+            with _any_text(conn):
+                now = conn.execute(
+                    "SELECT name, version FROM assets WHERE id = ?", (h["asset_id"],)
+                ).fetchone()
+            # No row: it was unregistered.
+            if now is not None and tuple(now) != (name, version):
+                with reading_stored_record("a stored asset", f"{name}@{version}"):
+                    raise ValueError("it is not stored under this name and version")
         if version not in assets:
             columns = "id, spec_json, created_at"
             try:
@@ -1631,6 +1656,9 @@ def _production_history(
             binds = _history_binds(h, asset)
         if binds:
             versions.append(version)
+    # One the history does not lead to: never in production, or before the history had ids.
+    with reading_stored_text("a stored asset", name):
+        conn.execute("SELECT version FROM assets WHERE name = ?", (name,)).fetchall()
     return versions, unreadable
 
 
@@ -1777,10 +1805,15 @@ def _choose_rollback(
                 "'promote_direct' policy allow (ADR-0312) or maker-checker.",
                 nameable,
             )
+    # Production history does not make a damaged record fit to restore.
+    restored = str(target_row["version"])
+    _stored_status(target_row["status"], name, restored)
+    with reading_stored_record("a stored asset spec", f"{name}@{restored}"):
+        stored_json(target_row["spec_json"], dict)
     return (
         in_production[current_version],
         target_row,
-        str(target_row["version"]) in previously_production,
+        restored in previously_production,
     )
 
 
@@ -1832,8 +1865,9 @@ def rollback_asset(
             version (``versions`` lists those that can be named); the target is
             already the current production version; or the versions changed while
             the rollback ran (nothing is written).
-        StoredRecordError: the version to restore cannot be read. Another version that
-            cannot, the one to withdraw included, does not block an explicit target.
+        StoredRecordError: the status or spec of the version to restore, or the version
+            text of any registration of *name*, cannot be read. Other damage to another
+            version, the one to withdraw included, does not block an explicit target.
         DirectPromotionDeniedError: a target with no production history lacks an
             explicit ``promote_direct`` allow.
         InvalidLifecycleTransitionError / PromotionBlockedError: a target with no
@@ -1905,10 +1939,11 @@ def rollback_asset(
             # engine. A version promoted since is now the current one: archiving the
             # older one would leave the newest in production and report a rollback.
             try:
-                prod_now, target_now, _ = _choose_rollback(conn, name, requested)
-                changed = (tuple(prod_now), tuple(target_now)) != (
+                prod_now, target_now, ungated = _choose_rollback(conn, name, requested)
+                changed = (tuple(prod_now), tuple(target_now), ungated) != (
                     tuple(prod_row),
                     tuple(target_row),
+                    was_in_production,
                 )
             except (AssetNotFoundError, RollbackError):
                 changed = True

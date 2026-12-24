@@ -438,10 +438,14 @@ that is not a JSON object, or text that is not UTF-8. These commands then print 
 `error: a stored asset cannot be read (the record is 'my-agent@1.0.0')`, and change nothing:
 
 - `promote direct` and `promote approve`, when the status or the spec cannot be read, also with `--force`.
-  `promote direct --to archived` needs the status only: archiving approves nothing;
+  `promote direct --to archived` needs the status and the asset type only: archiving approves nothing, but the
+  policy can judge by type;
 - `rollback` to a version whose status or spec cannot be read, and `rollback` without `--to` when it would come to a
   version that was in production and is not UTF-8 text: name another one with `--to`. The version that is rolled back,
-  and any other version of the asset, may be damaged;
+  and any other version of the asset, may have a damaged spec;
+- `rollback`, with or without `--to`, when the **version text** of any registration of the asset is not UTF-8, or a
+  registration that was in production is no longer stored under the name and version its status history gives. It may be
+  the one in production now;
 - `unregister`, also with `--force`, when the **status** cannot be read: the asset may be in production;
 - `eval agent`, when the spec cannot be read or the row is not UTF-8 text;
 - `hold release`, for a hold ledger that is not UTF-8 text, when no other ledger has the hold. It names the ledger.

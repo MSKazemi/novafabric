@@ -334,6 +334,113 @@ def test_a_rollback_never_restores_or_silently_passes_over_a_damaged_version(
     assert _rows(released) == before
 
 
+@pytest.mark.parametrize("extra", [[], ["--to", "1.0.0"]])
+@pytest.mark.parametrize("damaged", ["2.0.0", "3.0.0", "4.0.0"])
+def test_a_rollback_refuses_beside_a_version_text_that_cannot_be_read(
+    released: Path, damaged: str, extra: list[str]
+) -> None:
+    """It may be the version in production, or the one to come back to."""
+    _set(released, "status", "production", "2.0.0")
+    _set(released, "version", damaged.encode() + b"\xff", damaged)
+    before = _rows(released)
+
+    result = runner.invoke(app, ["rollback", "damaged-asset", *extra])
+
+    assert result.exit_code == 1, result.output
+    # The status history still knows the version; 4.0.0 has none.
+    record = "damaged-asset" if damaged == "4.0.0" else f"damaged-asset@{damaged}"
+    assert f"error: a stored asset cannot be read (the record is '{record}')\n" in result.stderr
+    assert _rows(released) == before
+
+
+@pytest.mark.parametrize(("column", "value"), [("version", "9.9.9"), ("name", b"damaged-asset\xff")])
+def test_a_rollback_refuses_when_a_registration_is_not_what_its_history_names(
+    released: Path, column: str, value: str | bytes
+) -> None:
+    _set(released, "status", "production", "2.0.0")
+    _set(released, column, value, "3.0.0")
+    before = _rows(released)
+
+    result = runner.invoke(app, ["rollback", "damaged-asset", "--to", "1.0.0"])
+
+    assert result.exit_code == 1, result.output
+    assert "(the record is 'damaged-asset@3.0.0')\n" in result.stderr
+    assert _rows(released) == before
+
+
+def test_a_rollback_passes_over_a_version_that_was_unregistered(released: Path) -> None:
+    from novafabric.registry.service import unregister_asset
+
+    unregister_asset("damaged-asset", "2.0.0", "ops", db_path=released)
+
+    result = runner.invoke(app, ["rollback", "damaged-asset", "--to", "1.0.0"])
+
+    assert result.exit_code == 0, result.output
+    assert _statuses(released) == [b"production", b"archived", b"development"]
+
+
+@pytest.mark.parametrize(
+    ("column", "what"), [("status", "a stored asset"), ("spec_json", "a stored asset spec")]
+)
+def test_a_rollback_to_a_former_production_version_reads_its_status_and_spec(
+    released: Path, column: str, what: str
+) -> None:
+    _set(released, column, _STORED, "2.0.0")
+    if column == "spec_json":  # it was in production with this very text
+        with sqlite3.connect(released) as conn:
+            conn.execute(
+                "INSERT INTO asset_status_history (asset_name, version, from_status, to_status, "
+                "changed_at, changed_by, via, asset_id, spec_sha256) SELECT name, version, "
+                "'staging', 'production', '2020-01-01T00:00:00+00:00', 'ops', 'promote', id, ? "
+                "FROM assets WHERE version = '2.0.0'",
+                (hashlib.sha256(_STORED.encode()).hexdigest(),),
+            )
+        conn.close()
+    before = _rows(released)
+
+    result = runner.invoke(app, ["rollback", "damaged-asset", "--to", "2.0.0"])
+
+    assert result.exit_code == 1, result.output
+    assert f"error: {what} cannot be read (the record is 'damaged-asset@2.0.0')\n" in result.stderr
+    assert _STORED not in result.output
+    assert _rows(released) == before
+
+
+def test_a_spec_that_changes_after_the_gates_is_not_promoted(
+    registry: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.registry import service
+    from novafabric.spec.models import AssetStatus
+
+    gates = service._check_promote_gates
+
+    def then_edited(*args: Any, **kwargs: Any) -> bool:
+        overridden = gates(*args, **kwargs)
+        _set(registry, "spec_json", '{"edited": true}', "1.0.0")
+        return overridden
+
+    monkeypatch.setattr(service, "_check_promote_gates", then_edited)
+    with pytest.raises(service.InvalidLifecycleTransitionError, match="nothing was written"):
+        service.promote_asset(
+            "damaged-asset", "1.0.0", AssetStatus.staging, "ops", db_path=registry
+        )
+    assert _rows(registry)[0][1] == b"development"
+
+
+def test_an_asset_type_that_cannot_be_read_is_not_put_to_the_policy(registry: Path) -> None:
+    """A policy that refuses by type would not know it."""
+    _set(registry, "asset_type", b"tool\xff", "1.0.0")
+    before = _rows(registry)
+
+    result = runner.invoke(
+        app, ["promote", "direct", "damaged-asset@1.0.0", "--to", "archived"]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "(the record is 'damaged-asset@1.0.0')\n" in result.stderr
+    assert _rows(registry) == before
+
+
 def test_a_damaged_older_version_does_not_hide_the_newest_one(registry: Path) -> None:
     from novafabric.registry.service import latest_selector_note
 
