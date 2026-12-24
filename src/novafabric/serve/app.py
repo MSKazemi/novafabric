@@ -10337,10 +10337,10 @@ def create_app(
         return {
             "run_id": run_id,
             "env_var": "NOVAFABRIC_GLOBAL_RUN_ID",
-            "cli_cmd": f"NOVAFABRIC_GLOBAL_RUN_ID={run_id} nova capture ...",
+            "cli_cmd": f"NOVAFABRIC_GLOBAL_RUN_ID={run_id} nova capture --emit-spool ...",
             "note": (
-                "Copy this ID and pass it as NOVAFABRIC_GLOBAL_RUN_ID"
-                " before calling nova capture."
+                "nova capture puts this ID on its --emit-spool events."
+                " It does not record it in the capsule."
             ),
         }
 

@@ -11078,7 +11078,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "id": "nova-new-run-id",
     "name": "nova new-run-id",
     "journey": "debug",
-    "description": "Print a fresh run ID for use as NOVAFABRIC_GLOBAL_RUN_ID.",
+    "description": "Print a fresh run ID for NOVAFABRIC_GLOBAL_RUN_ID. `nova capture` puts that ID on its --emit-spool events, not in the capsule.",
     "fields": [],
     "docsPath": "/docs/cli-reference/",
     "generated": true

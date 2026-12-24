@@ -29,8 +29,9 @@ export default function NewRunIdPanel() {
       <SectionHeading>New Run ID</SectionHeading>
       <div className="space-y-3">
         <p className="text-xs text-[var(--color-text-muted)]">
-          Generate a fresh ULID to use as <code className="font-mono text-[10px]">NOVAFABRIC_GLOBAL_RUN_ID</code> before
-          running a distributed job (cap-007, FR-27).
+          Generate a fresh ULID to use as <code className="font-mono text-[10px]">NOVAFABRIC_GLOBAL_RUN_ID</code>.{' '}
+          <code className="font-mono text-[10px]">nova capture</code> puts it on its{' '}
+          <code className="font-mono text-[10px]">--emit-spool</code> events. It does not record it in the capsule.
         </p>
         <div className="flex items-center gap-2">
           <button
@@ -51,7 +52,7 @@ export default function NewRunIdPanel() {
                 {runId}
               </code>
               <CopyButton text={runId} label="ID" />
-              <CopyButton text={`NOVAFABRIC_GLOBAL_RUN_ID=${runId} nova capture`} label="ENV" />
+              <CopyButton text={`NOVAFABRIC_GLOBAL_RUN_ID=${runId} nova capture --emit-spool`} label="ENV" />
             </div>
           )}
         </div>

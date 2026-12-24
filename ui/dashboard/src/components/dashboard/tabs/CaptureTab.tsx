@@ -123,12 +123,12 @@ COPY . .`}</pre>
       {/* Distributed / Parent-Child */}
       <Section title="Distributed runs — Parent / Child Capsules (Phase 3, v0.12)">
         <p className="text-sm text-[var(--color-text-muted)] leading-relaxed">
-          Multi-process and cluster runs produce a capsule hierarchy: one <strong className="text-[var(--color-text)]">PARENT</strong> capsule per job and one <strong className="text-[var(--color-text)]">WORKER</strong> capsule per rank or process. Typed edge vocabulary links them together (ADR-0044).
+          A program that calls the prototype distributed writer produces a capsule hierarchy: one <strong className="text-[var(--color-text)]">PARENT</strong> capsule per job and one <strong className="text-[var(--color-text)]">WORKER</strong> capsule per rank or process. Typed edge vocabulary links them together (ADR-0044). <code className="font-mono">nova capture</code> does not: it writes one ordinary capsule for the command it starts, without a rank or a shared run ID.
         </p>
         <div className="space-y-2 text-sm">
           <CmdRow
-            cmd="NOVAFABRIC_GLOBAL_RUN_ID=$(nova new-run-id) nova capture torchrun --nproc-per-node 8 train.py"
-            desc="pre-allocate a shared run ID so all ranks write into the same PARENT capsule"
+            cmd="nova capture torchrun --nproc-per-node 8 train.py"
+            desc="one ordinary capsule for the whole launcher command; it does not tell the ranks apart"
           />
           <CmdRow
             cmd="nova run show --with-children &lt;parent-run-id&gt;"
