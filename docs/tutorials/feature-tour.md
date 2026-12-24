@@ -607,8 +607,12 @@ nova kg ingest capsules/01KR9Q2AD…/
 
 # Inspect what's in the graph
 nova kg status
-nova kg query agent-001 --output text
+nova kg query agent-001 --output text   # an agent id, see below
 ```
+
+`nova kg query` takes an agent id, not a model or tool name. The id is the event's `agent_id`; an
+event without one is filed under its parent span id, else its call id (such as `model-0000`), and a
+name that is not in the graph prints `No KG entries found`.
 
 **MCP server auto-detection:** tool names containing `:` (e.g. `filesystem:read_file`,
 `github:search_code`) are automatically split — the left part becomes an `MCPServer`
@@ -627,10 +631,10 @@ Additional KG dashboard panels:
 
 | Panel | CLI equivalent |
 |---|---|
-| **KG Query** | `nova kg query <entity>` — search for agents, models, or tools by name |
+| **KG Query** | `nova kg query <agent-id>` — models, tools and MCP servers one agent used |
 | **KG Audit** | `nova kg audit` — orphaned edges and zero-call-count anomalies |
 | **Entity Queue** | `nova kg entity-queue list/approve/reject` — human review queue for ambiguous entities |
-| **KG Aliases** | `nova kg alias list/register` — alias → canonical entity mapping management |
+| **KG Aliases** | `nova kg alias list <canonical>` / `nova kg alias register` — alias → canonical entity mapping management |
 
 For the human review queue:
 
