@@ -65,13 +65,15 @@ class WormAdapter(ABC):
 
         Implementations MUST set the backend-native checksum header so that
         in-flight corruption is detected (FR-15):
-        - S3/MinIO/Ceph: ``x-amz-checksum-sha256: base64(sha256)``
+        - S3/MinIO/Ceph: ``x-amz-checksum-sha256``, the base64 SHA-256 of *data* alone
         - Azure Blob: ``Content-MD5`` + ``x-ms-meta-sha256``
 
         Args:
             key:            Object store key.
             data:           Raw bytes to upload.
-            sha256_hex:     Pre-computed SHA-256 hex of *data*.
+            sha256_hex:     Content address of *data* (``cas.compute_sha256``). It covers
+                            a header too, so it is NOT the SHA-256 of the body and
+                            must not be sent as the backend's checksum.
             retention_days: WORM retention in calendar days.
             content_type:   MIME type for Content-Type header.
 
