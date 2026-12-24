@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import shlex
 import zipfile
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
@@ -497,7 +498,7 @@ def export_evidence_cmd(
         console.print(
             "[red]✗[/red] --key is required (local Ed25519 signing). Run `nova init` "
             "to generate one, then pass "
-            f"--key {escape(str(default_key))}",
+            f"--key {escape(shlex.quote(str(default_key)))}",
             soft_wrap=True,
             markup=True,
             highlight=False,

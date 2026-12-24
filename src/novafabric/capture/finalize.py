@@ -27,6 +27,7 @@ import hashlib
 import json
 import logging
 import os
+import shlex
 import shutil
 import sys
 from collections.abc import Callable
@@ -49,6 +50,7 @@ from novafabric._capsule_incomplete import (
     CAPTURE_INCOMPLETE_NOTE,
     holds_unredacted_streams,
 )
+from novafabric._paths import unwritable_home_hint
 from novafabric.capture.event_recorder import suppressed_capture
 from novafabric.capture.secrets import (
     ResidualSecretError,
@@ -333,9 +335,11 @@ def _emit_lineage(capsule_dir: Path, run_id: str) -> None:
         lw.write(lineage_edges)
         index_capsule_lineage(capsule_dir, run_id=run_id)
     except Exception as _lineage_exc:
+        hint = unwritable_home_hint(_lineage_exc if isinstance(_lineage_exc, OSError) else None)
         print(
             f"[novafabric] ⚠ Lineage index update failed: {_lineage_exc}\n"
-            f"  Run `nova lineage import {capsule_dir}` to repair.",
+            f"  {hint + ' Then run' if hint else 'Run'} "
+            f"`nova lineage import {shlex.quote(str(capsule_dir))}` to repair.",
             file=sys.stderr,
         )
 

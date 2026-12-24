@@ -9,6 +9,7 @@ that catches the exception still cannot turn the replay into a success.
 
 from __future__ import annotations
 
+import shlex
 from typing import Any
 
 
@@ -158,7 +159,8 @@ class CapsuleSealError(Exception):
         super().__init__(
             f"the capsule's seal does not verify (reason: {reason}"
             + (f"; {detail}" if detail else "")
-            + f"); nothing was replayed -- run `nova verify {capsule_dir}` for the details"
+            + "); nothing was replayed -- run "
+            + f"`nova verify {shlex.quote(str(capsule_dir))}` for the details"
         )
         self.reason = reason
 
