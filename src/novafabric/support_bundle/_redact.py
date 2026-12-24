@@ -177,6 +177,16 @@ _ARROW_SECRET_RE = re.compile(
     _LINE_SECRET.replace("SEPARATOR", rf"{_AFTER_NAME}|(?<=-){_ARROW_HEAD}")
 )
 
+#: v21: a quoted value that starts with a space (``password => " x"``). The quote may also end a
+#: string (``"token => " + x``): then an operator and a space, a comma or a bracket follows.
+_SPACED_SECRET_RE = re.compile(
+    r"(?<![A-Za-z0-9_.\-])(?=[A-Za-z0-9_.\-]*?(?:" + _DENY_FRAGMENTS + r"))[A-Za-z0-9_.\-]*+"
+    rf"""(?:{_AFTER_NAME}|(?:\\*+["'])?\s*[=:]|(?<=-){_ARROW_HEAD})\s*"""
+    r"""(?=["'][ \t]++(?![\r\n,;)\]}"']|[^\w\s]{1,2}(?:\s|\Z)|\Z))"""
+    r"""(?:"((?:[^"\\\r\n]|\\.)++)|'((?:[^'\\\r\n]|\\.)++))""",
+    re.IGNORECASE,
+)
+
 #: v21: what a PHP dump writes between the arrow and the value (``=> string(15) "x"``).
 _PHP_STRING_RE = re.compile(
     r"""(?:\s|\\++[rnt])*+string(?:\([0-9]{1,20}\))?\s(?P<quote>\\*+["'])"""
@@ -846,6 +856,8 @@ def _named_spans(text: str) -> list[tuple[int, int]]:
     # Apart, so that ``abctoken== password: x`` is read both ways and hides no name.
     arrows = [(m.end(2), m.end()) for m in _ARROW_SECRET_RE.finditer(text)]
     spans += _arrow_value_spans(text, arrows)
+    # Apart for the same reason: the quote may end a string, and a name may follow it.
+    spans += [m.span(m.lastindex or 0) for m in _SPACED_SECRET_RE.finditer(text)]
     spans += [m.span(1) for m in _HEADER_ARROW_RE.finditer(text)]
     spans += _secret_structure_spans(text) + _encoded_parameter_spans(text)
     return spans + _encoded_url_password_spans(text) + _url_password_spans(text)

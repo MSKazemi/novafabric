@@ -12430,7 +12430,9 @@ JSON string is read by its keys (`{\"password\": \"[REDACTED]\"}`). A credential
 `Basic` is itself a key name or a flag (`Bearer password: x`), its value is replaced as well. A value after an
 arrow, `:=` or `==` is replaced as one after `=` is (`:password => "x"`, `[password] => x`, `password -> x`), and so is
 one in a PHP dump (`["password"]=> string(15) "x"`) when it stands on the same line, up to its next `"`; a value
-on the line after its name, and a PHP object property (`["password":protected]=>`), stay readable. An
+on the line after its name, and a PHP object property (`["password":protected]=>`), stay readable. A quoted value that starts with a space
+(`password => " x"`) is replaced too, but after a name without quotes not one that starts with a comma or a semicolon, or with a
+space and then a comma, a semicolon, a closing bracket, a quote or a lone operator (`" + x"`): there the quote usually ends a string. An
 apostrophe inside an unquoted value does not end it. A quoted parameter after an unquoted secret is replaced too
 (`token=x&password="y"`), and so is a `code` of 16 characters or more with a digit that opens a quoted form body
 (`b'code=…'`). JSON that a log prints over several lines is read one line at a time, so a list that starts on one
