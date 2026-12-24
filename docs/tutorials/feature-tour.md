@@ -335,7 +335,9 @@ flow into Marquez, Atlan, or OpenMetadata without a NovaFabric-specific integrat
 NovaFabric captures at the HTTP layer, so you do not need to touch agent code at all.
 Under the hood, `nova capture` injects a `sitecustomize.py` over `PYTHONPATH` and
 installs monkey-patches on the HTTP stack; the patches are removed after the run.
-There are four entry points, and **all four produce the same capsule format:**
+There are four entry points, and all four write the same record files (`model-calls.jsonl`,
+`tool-calls.jsonl`). A proxy running on its own writes only those files, with no `capsule.yaml`, so
+`nova validate` calls its directory an incomplete capsule:
 
 **Subprocess wrap** — the default:
 

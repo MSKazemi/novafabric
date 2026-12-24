@@ -91,7 +91,9 @@ OLLAMA_HOST=http://localhost:9900 nova capture python agent_a.py
 Both agents' LLM calls flow through the same proxy, which records them into **its
 own** capsule (`--capsule-dir`, else `$NOVAFABRIC_CAPSULE_DIR`, else an
 auto-allocated `./.novafabric/runs/<ulid>`). Each `nova capture` also writes its
-own capsule for its process — so you get three capsules in all.
+own capsule for its process — so you get three directories in all. The proxy's holds only
+the recorded calls: it has no `capsule.yaml`, so `nova validate` calls it an incomplete
+capsule.
 
 ---
 
