@@ -239,6 +239,26 @@ def test_the_refusal_of_an_unknown_workspace_names_what_helps(
     assert client.get("/v0/version", headers=_auth(new)).status_code == 200
 
 
+def test_the_refusal_of_a_slug_of_two_organizations_names_what_helps(
+    db: Path, spaces: dict[str, str]
+) -> None:
+    """That workspace exists, and a new key for the same slug is refused again."""
+    org = workspace_store.create_org("beta", "Beta", "t", db_path=db)
+    workspace_store.create_workspace(org["id"], "ml", "ML", "t", db_path=db)
+    key, _ = _key(db, "ml")
+    client = _client(db)
+
+    response = client.get("/v0/api-keys", headers=_auth(key))
+
+    assert response.status_code == 403, response.text
+    message = response.json()["error"]["message"]
+    assert "more than one workspace" in message
+    assert "a workspace that exists" not in message
+    assert "a slug that no other organization uses" in message
+    alone, _ = _key(db, "other")
+    assert client.get("/v0/api-keys", headers=_auth(alone)).status_code == 200
+
+
 def test_with_enforcement_off_a_key_with_a_blank_workspace_works_as_before(
     db: Path, spaces: dict[str, str]
 ) -> None:

@@ -426,9 +426,10 @@ Unbound keys and non-key credentials are unaffected. Each refusal is written
 to the audit log as `api_key.binding_refused` (refs only, never the key),
 at most once per (subject, reason, requested workspace, operation) per 60 s.
 
-Before turning it on, run `nova server api-key list` and look for `""` in the
-`workspace` column: such a key is refused everywhere, and so is its successor when
-you rotate it. Create a new key in its place.
+Before turning it on, run `nova server api-key list` and look for a name in
+quotes, such as `""`, in the `workspace` column: such a key is refused
+everywhere, and so is its successor when you rotate it. Create a new key in its
+place.
 
 Also check what your bound keys are used for. A bound key that reads capsules
 back after an upload, exports evidence, runs replays, registers assets or scrapes

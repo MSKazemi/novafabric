@@ -13042,7 +13042,8 @@ writes nothing:
 - `nova export-evidence --dsse` or `--pq-key` when the `.dsse.json` or `.mldsa.json` file beside
   `--output` is already in the capsule: exit `2`, and no bundle;
 - `nova subject-proof --output` when the `.seal.json` file of an earlier report beside it is already
-  in the capsule: exit `2`, and no report;
+  in the capsule: exit `2`, and no report. A link that has this name, or the `.mldsa.json` name above,
+  is kept too, wherever it leads;
 - `nova eval import-inspect` when the capsule already has a dataset facet of that name: exit `2`;
 - `nova ledger anchor` and `nova evidence attest-replay --anchor` when the capsule already has a
   ledger, whose checkpoint they would replace: exit `1`. A first anchor is written.

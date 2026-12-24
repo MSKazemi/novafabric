@@ -65,6 +65,11 @@ def stores_as_spelled(path: Path) -> tuple[Path, ...]:
     return () if capsule is None else (capsule.parent,)
 
 
+def capsule_naming(path: Path) -> Path | None:
+    """The capsule that has the name *path* in it, whatever a link at that name points to."""
+    return _capsule_above(os.path.join(os.path.realpath(path.parent), path.name))
+
+
 def _capsule_above(path: str) -> Path | None:
     for folder in Path(path).parents:
         if any(os.path.lexists(folder / name) for name in MANIFEST_NAMES):
