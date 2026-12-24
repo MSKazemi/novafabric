@@ -168,7 +168,9 @@ def test_a_missing_spool_directory_never_fails_the_node(
     node: dict[str, Path], shell: list[str],
 ) -> None:
     shutil.rmtree(node["spool"] / "4242")
-    result = _run(node, shell)
+    # Not 4242: this machine may have a spool of that name in the old base, /tmp/novafabric,
+    # which the epilog would name.
+    result = _run(node, shell, job="42424242")
     assert result.returncode == 0
     assert not node["argv"].exists()  # the prolog made no spool: there is nothing to record
     assert list(node["spool"].iterdir()) == []

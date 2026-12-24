@@ -24,6 +24,8 @@ def _run(script: str, tmp_path: Path, env_file: Path) -> subprocess.CompletedPro
         "SLURM_JOB_ID": "4242",
         "SLURM_JOB_UID": str(os.getuid()),
         "NOVAFABRIC_ENV_FILE": os.fspath(env_file),
+        # A file that sets the base wins; without one, the default is outside the test.
+        "NOVAFABRIC_SPOOL_BASE": os.fspath(tmp_path / "default"),
     }
     return subprocess.run(
         ["sh", os.fspath(HPC / script)],
