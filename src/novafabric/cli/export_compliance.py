@@ -196,7 +196,7 @@ def iso42001_cmd(
             raise typer.BadParameter(f"{capsule}: {exc}") from exc
         if ref is None:
             raise typer.BadParameter(f"{capsule} is not a capsule directory (no capsule.yaml)")
-        if verdict.reason == "seal_removed":
+        if verdict.reason in ("seal_removed", "seal_config_unusable"):
             refusal = CapsuleSealInvalidError(capsule, verdict.reason, verdict.detail)
             raise typer.BadParameter(str(refusal))
         if seal == "invalid":

@@ -66,13 +66,13 @@ def no_seal_digest_fields(capsule_dir: Path, *, removed: bool) -> dict[str, Any]
 def removed_seal_detail(capsule_dir: Path) -> str | None:
     """Why this capsule, with no ``.seal``, is tampered with; None when it is not.
 
-    The export guard's verdict, so every surface and the exports agree: a seal that was
+    The export guard's finding, so every surface and the exports agree: a seal that was
     renamed away with no record naming it, or one the host's NovaSeal log holds for
     this run, was removed, not "never made". The log is only read.
     """
     if os.path.lexists(capsule_dir / ".seal"):
         return None
-    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+    from novafabric.compliance.export._seal_guard import seal_verdict_for_reading  # noqa: PLC0415
 
-    verdict = seal_verdict(capsule_dir)
+    verdict = seal_verdict_for_reading(capsule_dir)
     return verdict.detail if verdict.reason == "seal_removed" else None

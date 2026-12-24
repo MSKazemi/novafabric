@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric.capsule._manifest_write import is_sealed
-from novafabric.compliance.export._seal_guard import seal_verdict
+from novafabric.compliance.export._seal_guard import seal_verdict_for_reading
 from novafabric.serve.capsule_loader import SEALED_FIELD, UNSEALED_FIELD
 from novafabric.trust.novaseal.config import load_signing_profile
 from novafabric.trust.novaseal.log_location import normalize_location
@@ -98,7 +98,7 @@ def _removed(capsule_dir: Path, log: ConfiguredLog) -> bool:
     """A capsule with no ``.seal`` whose seal was removed. Hashes nothing, so no cap."""
     if is_sealed(capsule_dir):
         return False
-    return seal_verdict(capsule_dir, run_log=log).coverage == "invalid"
+    return seal_verdict_for_reading(capsule_dir, run_log=log).coverage == "invalid"
 
 
 def _mark_invalid(row: dict[str, Any]) -> None:
@@ -207,7 +207,7 @@ class SealListing:
     def _coverage(
         self, capsule_dir: Path, loader: Callable[[], Any], trust: str | None
     ) -> str:
-        """``seal_verdict(...).coverage``, with ``capsule.json`` to be covered.
+        """``seal_verdict_for_reading(...).coverage``, with ``capsule.json`` to be covered.
 
         Only ``"invalid"`` is a broken seal; a valid seal that leaves ``capsule.json``
         out is ``"unbound"``, which the run lists do not flag.
@@ -227,7 +227,7 @@ class SealListing:
                     kept = self._kept.get(key)
                 if kept is not None and kept[0] == digest and self._clock() < kept[1]:
                     return kept[2]
-        coverage: str = seal_verdict(
+        coverage: str = seal_verdict_for_reading(
             capsule_dir, must_cover=(MEMBERSHIP_FILE,), profile_loader=loader
         ).coverage
         with self._lock:

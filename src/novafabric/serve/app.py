@@ -9785,7 +9785,7 @@ def create_app(
         # NovaSeal verification comes from the capsule's own seal, never from the
         # caller: `verified: true` let any token holder mark an unsealed capsule's
         # edges verified (review serve-09).
-        from novafabric.compliance.export._seal_guard import seal_verdict
+        from novafabric.compliance.export._seal_guard import seal_verdict_for_reading
         from novafabric.kg.capsule_ingest import capsule_event_files as _event_files
         from novafabric.kg.capsule_ingest import files_read_whole
         from novafabric.kg.ingest_tracker import note_ingested
@@ -9797,7 +9797,7 @@ def create_app(
         # must_cover: a seal that does not name the streams about to be read cannot
         # vouch for them, so it is not "valid" here (a stream added after sealing, or a
         # seal made before evidence digests).
-        verdict = seal_verdict(target, _event_files(target))
+        verdict = seal_verdict_for_reading(target, _event_files(target))
         seal_status = seal_status_of(verdict)
         novaseal_verified = seal_status == "valid"
         flag_note = (

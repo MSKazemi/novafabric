@@ -310,6 +310,16 @@ def resolve_merkle_db_uri(config_path: Path | None = None) -> str:
     return str(_merkle_location(configured))
 
 
+def previous_merkle_db_uris() -> list[str]:
+    """The ``previous_merkle_dbs`` of the discovered config: the logs this host sealed into before.
+
+    Raises:
+        SealConfigError: the config cannot be used, or a listed file is not there.
+    """
+    _, raw = _discovered_config()
+    return [] if raw is None else _parse_previous_merkle_dbs(raw)
+
+
 def log_place_is_a_guess() -> bool:
     """Whether the default log is used while the config has a key that nothing reads.
 

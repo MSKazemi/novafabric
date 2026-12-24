@@ -27,7 +27,7 @@ from datetime import date
 from pathlib import Path
 from typing import IO, Any
 
-from novafabric.compliance.export._seal_guard import seal_verdict
+from novafabric.compliance.export._seal_guard import seal_verdict_for_reading
 from novafabric.kg.capsule_ingest import capsule_event_files, ingest_capsule_dir
 from novafabric.kg.pipeline import KGIngestionPipeline
 from novafabric.kg.spkg.graph_store import SpkgGraphStore
@@ -54,7 +54,7 @@ def _ingest_dir(pipeline: KGIngestionPipeline, target: Path) -> dict[str, Any]:
     # The seal, not a flag — and a seal that does not name the streams about to be
     # read cannot vouch for them (a stream added after sealing, or a seal made
     # before evidence digests), so it is not "valid" for this ingest.
-    verdict = seal_verdict(target, capsule_event_files(target))
+    verdict = seal_verdict_for_reading(target, capsule_event_files(target))
     seal = seal_status_of(verdict)
     result = ingest_capsule_dir(
         pipeline, target,

@@ -143,7 +143,13 @@ def _capsule_identity(
 
     try:
         # Before the manifest, which a broken seal can make unreadable: this names the cause.
-        seal = seal_status_of(seal_verdict(capsule_dir))
+        verdict = seal_verdict(capsule_dir)
+        seal = seal_status_of(verdict)
+        if verdict.reason == "seal_config_unusable":
+            raise MlflowLinkError(
+                "the capsule seal could not be checked, the NovaSeal configuration failed: "
+                f"{verdict.detail}; not linking it"
+            )
         if seal == "invalid":
             raise MlflowLinkError("the capsule seal does not verify; not linking it")
         manifest = read_capsule_manifest(capsule_dir, operation="mlflow-link")
