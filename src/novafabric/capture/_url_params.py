@@ -13,7 +13,9 @@ __all__ = ["CODE_MIN_CHARS", "CREDENTIAL_PARAMS", "NESTED_CREDENTIAL_PARAMS", "i
 CREDENTIAL_PARAMS: tuple[str, ...] = (
     "key", "api_key", "apikey", "api-key", "x-api-key", "x-goog-api-key", "subscription-key",
     "access_key", "token", "auth_token", "access_token", "client_secret", "password",
-    "refresh_token", "id_token", "secret",
+    "refresh_token", "id_token", "secret", "session_token", "client_assertion",
+    "passwd", "pwd", "passphrase", "password_confirmation", "confirm_password",
+    "current_password", "new_password", "old_password", "private_key", "secret_key",
     "sig", "signature", "x-amz-credential", "x-amz-security-token", "x-amz-signature",
     "x-goog-signature", "code",
 )

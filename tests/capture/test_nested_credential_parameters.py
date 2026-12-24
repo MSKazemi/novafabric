@@ -35,6 +35,7 @@ _SECRET = [
     "user[password]", "user%5Bpassword%5D", "user%5bPassword%5d", "auth[token]", "token[]",
     "token[0]", "token%5B%5D", "a[b][client_secret]", "a[0][secret]", "user[password][]",
     "a%5B0%5D%5Bapi_key%5D%5B1%5D", "oauth[access_token]", "[password]",
+    "user[password_confirmation]", "user%5Bcurrent_password%5D", "session_token[]",
 ]
 _PLAIN = [
     "token_filter[status]", "token_filter%5Bstatus%5D", "filter[key]", "filter%5Bkey%5D",

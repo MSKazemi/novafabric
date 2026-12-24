@@ -58,7 +58,9 @@ PACK_NAME = "gitleaks-core-v0"
 #        of a PostgreSQL, MySQL or MariaDB URL.
 # 0.12.2: no new rule; `url-credential` reads a nested parameter by its innermost name
 #        (`?user[password]=`), also with percent-encoded brackets.
-PACK_VERSION = "0.12.2"
+# 0.12.3: no new rule; `url-credential` reads more password, token and key names
+#        (`passwd`, `password_confirmation`, `session_token`, `secret_key`, ...).
+PACK_VERSION = "0.12.3"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
