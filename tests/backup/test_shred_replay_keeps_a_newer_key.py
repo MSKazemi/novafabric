@@ -172,6 +172,7 @@ def test_a_key_that_cannot_be_told_apart_is_kept_and_fails_the_restore(
     assert key == new, "a key was destroyed on doubt"
     assert step.ok is False
     assert RUN in step.detail and "cannot be told" in step.detail
+    assert "nova pii erase" in step.detail and "keep it" in step.detail  # what to do
     assert SUBJECT not in step.detail.replace("subject", "")
 
 
@@ -218,6 +219,7 @@ def test_a_key_older_than_the_logged_shred_is_not_called_newer(home: Path) -> No
     assert (step.ok, key) == (False, between), step.detail
     assert "newer key(s) kept" not in step.detail
     assert RUN in step.detail and "cannot be told" in step.detail
+    assert "nova pii erase" in step.detail and "keep it" in step.detail  # what to do
 
 
 @pytest.mark.parametrize("fingerprint", [True, False], ids=["fingerprint", "older-receipt"])
@@ -248,6 +250,7 @@ def test_a_key_made_while_the_sweep_finishes_is_not_destroyed(
     assert [key] == made, "the restore destroyed the key of a later capture"
     assert step.ok is False
     assert RUN in step.detail and "cannot be told" in step.detail
+    assert "nova pii erase" in step.detail and "keep it" in step.detail  # what to do
 
 
 def test_a_record_that_destroyed_nothing_does_not_date_a_shred(home: Path) -> None:
