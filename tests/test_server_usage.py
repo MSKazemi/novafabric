@@ -256,6 +256,75 @@ class TestLedgerStore:
         ) == 2
         assert _ledger_rows(db_path, ref="r-1/2")
 
+    def _upload(self, db: Path, run_id: str, size: int, when: datetime) -> int:
+        return usage.record_capsule_upload(
+            run_id=run_id, size_bytes=size, attribution=_ATT, actor="alice", db_path=db, now=when
+        )
+
+    def _delete(self, db: Path, run_id: str, when: datetime) -> str | None:
+        return usage.record_capsule_delete(run_id=run_id, actor="bob", db_path=db, now=when)
+
+    def test_delete_after_ledger_retention_is_metered(self, db_path: Path) -> None:
+        self._upload(db_path, "r-old", 100, _dt(2026, 1))
+        self._upload(db_path, "r-new", 7, _dt(2026, 6))  # prunes the January ledger rows
+        assert _ledger_rows(db_path, period="2026-01") == []
+
+        assert self._delete(db_path, "r-old", _dt(2026, 6, 20)) == "default"
+        for totals in (usage.all_time_totals, usage.lifetime_totals):
+            assert totals(db_path=db_path)["default"] == {METRIC_CAPSULES: 1, METRIC_BYTES: 7}
+        # Once only, and the frozen January total did not move.
+        assert self._delete(db_path, "r-old", _dt(2026, 6, 21)) is None
+        (january,) = usage.usage_for_period("2026-01", db_path=db_path)
+        assert january["metrics"][METRIC_BYTES] == 100
+
+    def test_first_write_after_ledger_retention_can_be_the_delete(self, db_path: Path) -> None:
+        self._upload(db_path, "r-old", 100, _dt(2026, 1))
+        assert self._delete(db_path, "r-old", _dt(2026, 9)) == "default"
+        assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 0
+        assert self._delete(db_path, "r-old", _dt(2026, 9)) is None
+
+    def test_old_capsule_deleted_and_re_uploaded_is_metered_again(self, db_path: Path) -> None:
+        self._upload(db_path, "r-old", 100, _dt(2026, 1))
+        self._upload(db_path, "r-new", 7, _dt(2026, 6))
+        assert self._upload(db_path, "r-old", 100, _dt(2026, 6)) == 0  # a replay
+        self._delete(db_path, "r-old", _dt(2026, 6))
+        self._upload(db_path, "r-old", 40, _dt(2026, 7))
+        assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 47
+        # Also when the row of the delete itself has been pruned.
+        self._upload(db_path, "r-x", 1, _dt(2026, 12))
+        assert self._delete(db_path, "r-old", _dt(2026, 12)) == "default"
+        assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 8
+
+    def test_old_delete_never_takes_the_quota_figure_below_the_window(
+        self, db_path: Path
+    ) -> None:
+        self._upload(db_path, "r-old", 100, _dt(2024, 1))
+        self._upload(db_path, "r-kept", 7, _dt(2025, 11))
+        self._delete(db_path, "r-old", _dt(2025, 12))
+        for when in (_dt(2026, 1), _dt(2026, 2), _dt(2027, 6)):  # January 2024 leaves in Feb.
+            self._upload(db_path, f"r-{when:%Y%m}", 0, when)
+            assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 7
+            assert usage.lifetime_totals(db_path=db_path)["default"][METRIC_BYTES] == 7
+
+        # A capsule whose upload already left the window, deleted now.
+        self._upload(db_path, "r-now", 5, _dt(2028, 6))
+        self._delete(db_path, "r-kept", _dt(2028, 6))
+        assert usage.all_time_totals(db_path=db_path)["default"][METRIC_BYTES] == 5
+        assert usage.lifetime_totals(db_path=db_path)["default"][METRIC_BYTES] == 5
+
+    def test_kept_uploads_hold_no_actor_and_leave_with_the_window(self, db_path: Path) -> None:
+        self._upload(db_path, "r-old", 100, _dt(2024, 1))
+        self._delete(db_path, "r-old", _dt(2024, 9))
+        self._upload(db_path, "r-new", 7, _dt(2026, 10))
+        conn = usage.open_usage_db(db_path)
+        try:
+            kept = conn.execute("SELECT * FROM usage_pruned_uploads").fetchall()
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(usage_pruned_uploads)")}
+        finally:
+            conn.close()
+        assert kept == []
+        assert "actor" not in columns
+
     def test_delete_of_unmetered_capsule_records_nothing(self, db_path: Path) -> None:
         # Pre-metering capsule: attribution would be guesswork — refused.
         assert (
