@@ -196,3 +196,21 @@ def spell_hidden(text: str, *, as_json: bool = False) -> str:
         out += [text[end:at], spelled]
         end = at + 1
     return "".join(out) + text[end:]
+
+
+#: A blank that a reader may miss or that moves the text after it: one beside another, one
+#: at an end, and any other than the ordinary space.
+_UNCLEAR_BLANK = re.compile(r"(?<!\S)\s|\s(?!\S)|[^\S ]")
+
+
+def question_text(value: Any) -> str:
+    """``str(value)`` for a question the user answers, and for the lines above it.
+
+    On one line and never cut, with every character that a reader cannot see spelled as its
+    escape. So is a run of blanks: wrapped at the edge of the terminal, it could put words
+    of the value at the start of a line, where they read like the command's own.
+    """
+    return _UNCLEAR_BLANK.sub(
+        lambda m: f"\\x{ord(m[0]):02x}" if m[0] < "\u0100" else f"\\u{ord(m[0]):04x}",
+        visible(spell_hidden(str(value))),
+    )

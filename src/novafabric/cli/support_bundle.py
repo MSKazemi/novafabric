@@ -9,6 +9,7 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric._oneline import question_text
 from novafabric.cli._markup import safe
 from novafabric.cli._path_arg import require_local_path
 from novafabric.support_bundle import BundleNotWritten, PlannedMember, build_support_bundle
@@ -101,7 +102,9 @@ def support_bundle_cmd(
         if not confirm:
             return True
         try:
-            return typer.confirm(f"Write these files to {output}?", default=False)
+            return typer.confirm(
+                f"Write these files to {question_text(output)}?", default=False
+            )
         except typer.Abort:  # closed or non-interactive input is a "no"
             return False
 
@@ -128,6 +131,6 @@ def _print_planned(planned: list[PlannedMember]) -> None:
     for member in planned:
         replaced = "".join(f", {n} x {p}" for p, n in member.placeholders.items())
         console.print(
-            f"  - {member.name} ({member.size_bytes} bytes{replaced})",
+            f"  - {question_text(member.name)} ({member.size_bytes} bytes{replaced})",
             markup=False, highlight=False, soft_wrap=True,
         )

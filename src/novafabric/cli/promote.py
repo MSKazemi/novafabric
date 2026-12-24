@@ -9,6 +9,7 @@ from typing import Any, Optional
 import typer
 from rich.console import Console
 
+from novafabric._oneline import question_text
 from novafabric._paths import promote_signers_path
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_writable_file
@@ -265,7 +266,9 @@ def promote_direct_cmd(
     name, version = _parse_ref(asset_ref)
 
     if force:
-        confirmed = typer.prompt(f"Type the asset name '{name}' to confirm forced promotion")
+        confirmed = typer.prompt(
+            f"Type the asset name '{question_text(name)}' to confirm forced promotion"
+        )
         if confirmed != name:
             console.print("[red]Confirmation failed. Aborting.[/red]")
             raise typer.Exit(code=1)

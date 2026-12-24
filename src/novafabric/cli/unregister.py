@@ -7,7 +7,7 @@ from typing import Optional
 import typer
 from rich.console import Console
 
-from novafabric._oneline import printable
+from novafabric._oneline import question_text
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
 from novafabric.registry.service import (
@@ -77,13 +77,14 @@ def unregister_cmd(
     if dependents:
         typer.echo(
             f"Warning: {len(dependents)} registered asset(s) depend on "
-            f"{printable(f'{name}@{version}')}: {printable(', '.join(dependents))}",
+            f"{question_text(f'{name}@{version}')}: "
+            f"{', '.join(map(question_text, dependents))}",
             err=True,
         )
 
     if not yes:
         confirmed = typer.confirm(
-            f"Permanently delete {name}@{version} from the registry?"
+            f"Permanently delete {question_text(f'{name}@{version}')} from the registry?"
         )
         if not confirmed:
             console.print("[yellow]Aborted.[/yellow]")

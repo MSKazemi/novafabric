@@ -241,11 +241,7 @@ src/novafabric/cli/session.py:show_cmd:7
 src/novafabric/cli/session.py:verify_bundle_cmd:2
 src/novafabric/cli/settlement.py:_print_walk:11
 src/novafabric/cli/settlement.py:chain_cmd:1
-src/novafabric/cli/suggest_register.py:_open_editor:2
 src/novafabric/cli/suggest_register.py:_print_outcomes:1
-src/novafabric/cli/suggest_register.py:_register_from_file:2
-src/novafabric/cli/suggest_register.py:_write_drafts:2
-src/novafabric/cli/suggest_register.py:suggest_register_cmd:2
 src/novafabric/cli/toolschema.py:conformance:10
 src/novafabric/cli/toolschema.py:deprecations:1
 src/novafabric/cli/toolschema.py:impact:2
