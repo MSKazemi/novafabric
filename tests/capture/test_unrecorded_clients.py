@@ -166,7 +166,6 @@ def test_a_dropped_model_call_makes_the_capsule_partial(tmp_path: Path) -> None:
     [
         None,
         json.dumps({"dropped_events": {"network_events.jsonl": 3}}),
-        json.dumps({"dropped_events": {"model-calls.jsonl": "x"}}),
     ],
 )
 def test_no_dropped_model_call_leaves_the_verdict_alone(
@@ -175,7 +174,9 @@ def test_no_dropped_model_call_leaves_the_verdict_alone(
     assert assess_capsule(_capsule(tmp_path, health), _MANIFEST).replayable == "full"
 
 
-@pytest.mark.parametrize("health", ["not json", "[]"])
+@pytest.mark.parametrize(
+    "health", ["not json", "[]", json.dumps({"dropped_events": {"model-calls.jsonl": "x"}})]
+)
 def test_an_unreadable_health_file_does_not_read_as_nothing_dropped(
     tmp_path: Path, health: str
 ) -> None:

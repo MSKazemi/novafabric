@@ -610,7 +610,8 @@ def health_counts(text: str | None) -> tuple[int, int, bool]:
     """``(dropped, uncertain, readable)`` model calls of a ``capture-health.json``.
 
     *text* is ``None`` when there is no report: no drop is known. ``readable`` is False
-    for a report that is not a JSON object: the drops are then not known.
+    when the drops are not known: the report is not a JSON object, or what it holds as a
+    count of a call stream is not one. An absent count is no drop.
     """
     if text is None:
         return 0, 0, True
@@ -621,12 +622,18 @@ def health_counts(text: str | None) -> tuple[int, int, bool]:
     if not isinstance(report, dict):
         return 0, 0, False
 
-    def count(block: str) -> int:
-        counts = report.get(block)
-        n = counts.get(_MODEL_CALLS) if isinstance(counts, dict) else None
-        return n if type(n) is int and n > 0 else 0
-
-    return count("dropped_events"), count("uncertain_events"), True
+    readable = True
+    model_counts = []
+    for block in ("dropped_events", "uncertain_events"):
+        counts = report.get(block, {})
+        if not isinstance(counts, dict):
+            readable, counts = False, {}
+        by_stream = {name: counts.get(name, 0) for name in (_MODEL_CALLS, _TOOL_CALLS)}
+        for name, n in by_stream.items():
+            if type(n) is not int or n < 0:  # bool is an int
+                readable, by_stream[name] = False, 0
+        model_counts.append(by_stream[_MODEL_CALLS])
+    return model_counts[0], model_counts[1], readable
 
 
 def assess_streams(

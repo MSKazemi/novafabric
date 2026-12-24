@@ -338,7 +338,8 @@ count of `capture-health.json` — a write that failed, a `urllib.request` `POST
 registry model host, which no hook records, or a model call to a host the registry does
 not list; a strict replay starts), `record_not_readable` (experimental, with `by_file`: lines
 of `model-calls.jsonl` or `tool-calls.jsonl` that are not a JSON record, or a
-`capture-health.json` that cannot be read; a strict replay leaves those lines out and starts,
+`capture-health.json` that cannot be read or whose drop count for one of those files is
+not a number of zero or more; a strict replay leaves those lines out and starts,
 so `replayable` is at most `partial`). `nova replay --dry-run` names the unreadable lines too.
 
 `nova capture` prints one line from it after `Capsule written`. For a capsule with

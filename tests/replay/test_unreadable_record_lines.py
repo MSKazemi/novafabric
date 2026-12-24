@@ -115,6 +115,45 @@ def test_an_unreadable_drop_report_does_not_count_as_no_drops(tmp_path: Path, te
     assert "capture-health.json could not be read" in _replayability_line(doc)[0]
 
 
+@pytest.mark.parametrize("count", ["x", -1, True, False, None, 1.5, [2]])
+@pytest.mark.parametrize("stream", [MODELS, TOOLS])
+@pytest.mark.parametrize("block", ["dropped_events", "uncertain_events"])
+def test_a_drop_count_that_is_no_count_does_not_read_as_no_drops(
+    tmp_path: Path, block: str, stream: str, count: object
+) -> None:
+    doc = _both(_capsule(tmp_path, **{HEALTH: json.dumps({block: {stream: count}})}))
+    assert "nothing_recorded" not in doc
+    assert doc["replayable"] == "partial"
+    assert [(r["code"], r["by_file"]) for r in doc["reasons"]] == [
+        (RECORD_NOT_READABLE, {HEALTH: 1})
+    ]
+
+
+@pytest.mark.parametrize("counts", [None, "x", [], 3])
+def test_drop_counts_that_are_no_mapping_do_not_read_as_no_drops(
+    tmp_path: Path, counts: object
+) -> None:
+    doc = _both(_capsule(tmp_path, **{HEALTH: json.dumps({"dropped_events": counts})}))
+    assert doc["replayable"] == "partial"
+    assert doc["reasons"][0]["by_file"] == {HEALTH: 1}
+
+
+def test_a_readable_count_is_kept_beside_one_that_is_not(tmp_path: Path) -> None:
+    health = json.dumps({"dropped_events": {MODELS: 3, TOOLS: "x"}})
+    doc = _both(_capsule(tmp_path, **{HEALTH: health}))
+    assert {r["code"]: r["count"] for r in doc["reasons"]} == {
+        RECORD_NOT_READABLE: 1, "model_call_not_recorded": 3,
+    }
+
+
+@pytest.mark.parametrize("drops", [{MODELS: 0, TOOLS: 0}, {"network_events.jsonl": "x"}, {}])
+def test_zero_and_other_streams_leave_the_verdict_alone(
+    tmp_path: Path, drops: dict[str, object]
+) -> None:
+    doc = _both(_capsule(tmp_path, **{HEALTH: json.dumps({"dropped_events": drops})}))
+    assert (doc["replayable"], doc["reasons"]) == ("full", [])
+
+
 def test_the_server_counts_the_calls_capture_dropped(tmp_path: Path) -> None:
     health = json.dumps({"dropped_events": {MODELS: 3}, "uncertain_events": {MODELS: 1}})
     doc = _both(_capsule(tmp_path, **{HEALTH: health}))
