@@ -8,17 +8,29 @@ A signal that is absent, unreadable or about another capsule is never a good res
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from novafabric.eval.evidence_gate import GateVerdict, evaluate_evidence_gate
-from novafabric.eval.experiment import Experiment, load_experiment
+from novafabric.eval.evidence_gate import (
+    EvidenceGateReport,
+    GateVerdict,
+    evaluate_evidence_gate,
+)
+from novafabric.eval.experiment import (
+    Experiment,
+    ExperimentError,
+    ItemRunStatus,
+    load_experiment,
+)
+from novafabric.eval.experiment_compare import _run_value
 from novafabric.eval.score_store import capsule_scores
-from novafabric.eval.scores import ScoreSource, effective_scores
+from novafabric.eval.scores import ScoreSource, ScoreValueType, effective_scores
 from novafabric.interop.mlflow_link import MlflowLinkError
 from novafabric.interop.mlflow_registry_attest import verify_model_version_attestation
+from novafabric.promote.dossier_records import SignalCounts
 
 
 @dataclass(frozen=True)
@@ -67,6 +79,9 @@ class EvaluationEvidence:
     #: Codes of the gate's findings: ``nova eval evidence-gate`` shows the detail.
     findings: tuple[str, ...] = ()
     message: str = ""
+    #: Items of the candidate experiment by outcome. ``missing`` includes items that only
+    #: the baseline ran, so the sum can exceed ``items``.
+    counts: SignalCounts | None = None
 
 
 @dataclass(frozen=True)
@@ -118,6 +133,50 @@ def _holds(experiment: Experiment, capsule: Path) -> bool:
     return any(Path(run.capsule_ref).resolve() == wanted for run in experiment.runs)
 
 
+def _item_counts(
+    experiment: Experiment,
+    query: EvaluationQuery,
+    report: EvidenceGateReport,
+    candidate: Path,
+    candidate_verified: bool,
+) -> SignalCounts:
+    """Outcome of each candidate item. A score counts only if its capsule bears it out."""
+    doubted = {finding.evidence_ref for finding in report.findings}
+    tally: Counter[str] = Counter()
+    for run in experiment.runs:
+        capsule = Path(run.capsule_ref)
+        if run.status is ItemRunStatus.SKIPPED or not capsule.is_dir():
+            tally["missing"] += 1
+            continue
+        if run.status is not ItemRunStatus.OK:
+            tally["unevaluable"] += 1
+            continue
+        try:
+            value, value_type = _run_value(run, query.metric)
+        except ExperimentError:
+            tally["unevaluable"] += 1
+            continue
+        if value is None:
+            tally["missing"] += 1
+        elif (
+            value_type is not ScoreValueType.BOOLEAN
+            or query.direction != "higher-better"
+            or run.capsule_ref in doubted
+            or (not candidate_verified and capsule.resolve() == candidate.resolve())
+        ):
+            tally["unevaluable"] += 1
+        else:
+            tally["passed" if value else "failed"] += 1
+    try:
+        baseline = load_experiment(query.baseline, query.experiments_dir)
+    except ExperimentError:
+        baseline = None  # the gate already reported it
+    if baseline is not None:
+        ran = {run.item_id for run in experiment.runs}
+        tally["missing"] += len({run.item_id for run in baseline.runs} - ran)
+    return SignalCounts(**tally)
+
+
 def evaluation_signal(
     candidate: Path,
     baseline: Path | None,
@@ -146,6 +205,7 @@ def evaluation_signal(
             experiments_dir=query.experiments_dir,
             accept_unsigned_scores=query.accept_unsigned_scores,
         )
+        counts = _item_counts(experiment, query, report, candidate, candidate_verified)
     except Exception as exc:  # noqa: BLE001 - cannot evaluate is a gap, never a pass
         return unchecked(f"the experiment could not be evaluated ({type(exc).__name__})")
 
@@ -169,7 +229,9 @@ def evaluation_signal(
             same = False
         if not same:
             gaps.append("evaluation: its baseline does not include the baseline capsule")
-    return EvaluationEvidence(verdict.value, query.metric, len(experiment.runs), codes, message)
+    return EvaluationEvidence(
+        verdict.value, query.metric, len(experiment.runs), codes, message, counts
+    )
 
 
 def human_review_signal(
