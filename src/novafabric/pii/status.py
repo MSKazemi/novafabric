@@ -147,6 +147,13 @@ class PIIStatusReport(BaseModel):
         description="All protected fields in manifest order",
     )
     generated_at: datetime = Field(..., description="UTC timestamp this report was built")
+    not_erased: list[str] | None = Field(
+        default=None,
+        description=(
+            "Stores a key destruction leaves as they are, when a subject is erased. "
+            "Left out of the JSON when there is none."
+        ),
+    )
 
     model_config = {"frozen": True}
 

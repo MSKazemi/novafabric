@@ -10,11 +10,11 @@ anything also scrubs those files (:func:`scrub`).
 Not covered: a PostgreSQL metadata store, non-SQLite lineage backends, free
 pages and the write-ahead log of the knowledge graph (KuzuDB), graph counts
 added without a capsule key (NATS, earlier versions), a knowledge graph
-kept at a path this process is not configured with, and
-blocks the filesystem has already released. :func:`not_erased` reports the
-stores this process can tell are configured. None of them is cleared: no lineage
-backend has a delete, and the PostgreSQL metadata store deletes only inside a
-tenant.
+kept at a path this process is not configured with, the NATS JetStream streams,
+OpenLineage output, local spool segments, the DuckDB and ClickHouse evidence
+stores, and blocks the filesystem has already released. :func:`not_erased`
+reports the stores this process can tell are configured or present. None of them
+is cleared here.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from pathlib import Path
 
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import read_capsule_member_or_none
-from novafabric._paths import metadata_db_path, registry_db_path
+from novafabric._paths import metadata_db_path, nova_home, registry_db_path, spool_dir
 from novafabric._sqlite_util import connect_sqlite
 from novafabric.kg.capsule_ingest import capsule_identity
 from novafabric.kg.isolated import IsolatedKG, KGBusyError
@@ -77,6 +77,71 @@ def graph_entry(capsule_path: Path) -> GraphEntry:
     return GraphEntry(capsule_path, resolved, run_id)
 
 
+def _spool_holds_events(directory: Path) -> bool:
+    """Whether *directory* holds spool segments: committed, staged or set aside."""
+    try:
+        with os.scandir(directory) as entries:
+            return any(
+                e.name.endswith((".jsonl", ".jsonl.tmp", ".unreadable")) for e in entries
+            )
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True  # it is there and cannot be listed: do not call it empty
+
+
+def _duckdb_holds_rows(path: Path) -> bool:
+    """Whether the DuckDB file at *path* has a row in any table.
+
+    The file alone says nothing: a cost report creates it, with empty tables, to
+    read from it. One that cannot be read counts as holding rows.
+    """
+    if not path.exists():
+        return False
+    try:
+        import duckdb  # noqa: PLC0415 — an optional extra
+
+        conn = duckdb.connect(str(path), read_only=True)
+        try:
+            tables = conn.execute(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = 'main' AND table_type = 'BASE TABLE'"
+            ).fetchall()
+            for (table,) in tables:
+                quoted = str(table).replace('"', '""')
+                if conn.execute(f'SELECT 1 FROM "{quoted}" LIMIT 1').fetchone():
+                    return True
+            return False
+        finally:
+            conn.close()
+    except Exception as exc:  # noqa: BLE001 — unknown content is not "empty"
+        log.debug("could not read %s: %s", path, type(exc).__name__)
+        return True
+
+
+def _copy_stores() -> list[str]:
+    """Stores that keep a copy of run events beside the capsule and its index."""
+    env = os.environ
+
+    def _set(*names: str) -> bool:
+        return any(env.get(name, "").strip() for name in names)
+
+    left: list[str] = []
+    if _set("NOVA_NATS_URL", "NOVA_NATS_STREAM", "NOVAFABRIC_SPOOL_STREAM"):
+        left.append("nats-jetstream")
+    if _set("OPENLINEAGE_FILE"):
+        left.append("openlineage-file")
+    if _set("OPENLINEAGE_URL"):
+        left.append("openlineage-endpoint")
+    if _spool_holds_events(spool_dir()):
+        left.append("local-spool")
+    if _set("NOVA_EVIDENCE_DUCKDB_PATH") or _duckdb_holds_rows(nova_home() / "evidence.duckdb"):
+        left.append("duckdb-evidence-store")
+    if _set("NOVA_CLICKHOUSE_URL"):
+        left.append("clickhouse-evidence-store")
+    return left
+
+
 def not_erased(*, metadata_rows_removed: int = 0) -> list[str]:
     """Stores this environment is configured to use that a local purge leaves as they are.
 
@@ -112,7 +177,7 @@ def not_erased(*, metadata_rows_removed: int = 0) -> list[str]:
         left.append("janusgraph-lineage")
     if lineage not in ("", "sqlite", "kuzudb", "janusgraph"):
         left.append("non-sqlite-lineage")
-    return left
+    return left + _copy_stores()
 
 
 def _run_ids_kept_by_other_capsules(entries: Sequence[GraphEntry]) -> set[str]:

@@ -129,11 +129,17 @@ def list_cmd(
         err_console.print(f"[red]✗[/red] {escape(str(exc))}", highlight=False, soft_wrap=True)
         raise typer.Exit(code=1) from exc
 
+    left: list[str] = []
+    if any(r.state == eq.STATE_COMPLETED for r in records):
+        from novafabric.retention.derived import not_erased  # noqa: PLC0415
+
+        left = not_erased()
     if json_output:
         sys.stdout.write(json.dumps({
             "queue": "present", "path": str(db_path),
             "count": len(records), "truncated": truncated,
             "requests": [_row(r) for r in records],
+            **({"not_erased": left} if left else {}),
         }, indent=2) + "\n")
         return
 
@@ -156,6 +162,11 @@ def list_cmd(
             escape(r.error_class or ""),
         )
     console.print(table)
+    if left:
+        console.print(
+            f"Erasure is incomplete: copies may remain in {', '.join(left)}.",
+            markup=False, highlight=False, soft_wrap=True,
+        )
     if truncated:
         console.print(
             f"Showing the newest {len(records)}; more requests match. "

@@ -27,6 +27,14 @@ _SETTINGS = (
     "NOVA_KUZU_DB_PATH",
     "NOVA_LINEAGE_BACKEND",
     "NOVA_JANUSGRAPH_URL",
+    "NOVA_NATS_URL",
+    "NOVA_NATS_STREAM",
+    "NOVAFABRIC_SPOOL_STREAM",
+    "NOVAFABRIC_SPOOL_DIR",
+    "OPENLINEAGE_FILE",
+    "OPENLINEAGE_URL",
+    "NOVA_EVIDENCE_DUCKDB_PATH",
+    "NOVA_CLICKHOUSE_URL",
 )
 
 
@@ -120,6 +128,12 @@ def test_capsule_delete_with_the_default_store_exits_zero(
         ("NOVA_LINEAGE_BACKEND", "janusgraph", "janusgraph-lineage"),
         ("NOVA_JANUSGRAPH_URL", "ws://graph:8182/gremlin", "janusgraph-lineage"),
         ("NOVA_LINEAGE_BACKEND", "age", "non-sqlite-lineage"),
+        ("NOVA_NATS_URL", "nats://broker.invalid:4222", "nats-jetstream"),
+        ("NOVA_NATS_STREAM", "NOVA_EVIDENCE", "nats-jetstream"),
+        ("OPENLINEAGE_FILE", "events.jsonl", "openlineage-file"),
+        ("OPENLINEAGE_URL", "http://lineage.invalid/api", "openlineage-endpoint"),
+        ("NOVA_EVIDENCE_DUCKDB_PATH", "evidence.duckdb", "duckdb-evidence-store"),
+        ("NOVA_CLICKHOUSE_URL", "clickhouse://ch.invalid", "clickhouse-evidence-store"),
     ],
 )
 def test_each_configured_backend_is_named(
@@ -155,3 +169,43 @@ def test_a_purge_beside_a_kuzu_lineage_file_is_reported_incomplete(
     assert not capsule.exists()
     assert json.loads(res.stdout)["not_erased"] == ["kuzudb-lineage"]
     assert graph.read_bytes() == b"not opened by the purge"
+
+
+@pytest.mark.parametrize("name", ["00000001.jsonl", "00000002.jsonl.tmp", "3.unreadable"])
+def test_spool_segments_on_disk_are_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    (spool / "checkpoint.json").write_text("{}")
+    monkeypatch.setenv("NOVAFABRIC_SPOOL_DIR", str(spool))
+    assert not_erased() == []
+
+    (spool / name).write_text("{}\n")
+
+    assert not_erased() == ["local-spool"]
+
+
+def test_an_evidence_duckdb_is_named_only_when_it_holds_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    duckdb = pytest.importorskip("duckdb")
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path))
+    path = str(tmp_path / "evidence.duckdb")
+    with duckdb.connect(path) as conn:  # what a cost report leaves behind
+        conn.execute("CREATE TABLE capsule_events (run_id VARCHAR)")
+    assert not_erased() == []
+
+    with duckdb.connect(path) as conn:
+        conn.execute("INSERT INTO capsule_events VALUES ('r1')")
+
+    assert not_erased() == ["duckdb-evidence-store"]
+
+
+def test_an_unreadable_evidence_duckdb_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path))
+    (tmp_path / "evidence.duckdb").write_bytes(b"not a database")
+
+    assert not_erased() == ["duckdb-evidence-store"]

@@ -7045,6 +7045,10 @@ Options:
 Exit codes: `0` (erased or deferred; receipt written), `1` (subject not found or error),
 `3` (held by a legal hold — nothing erased; `ErasureHeldReceipt` written).
 
+When the key was destroyed and a [store that is not cleared](#nova-capsule-delete-capsule-id)
+is configured or present, the receipt carries `not_erased` and a warning names each one
+(experimental). The exit code stays `0`.
+
 The outcome cannot be undone, so its two records never depend on each other. If `--output`
 cannot be written (an existing directory, a read-only location), the receipt goes to stdout
 instead; if the `erasure.request` audit event cannot be appended, an error says so. Either
@@ -7090,6 +7094,10 @@ Options:
   table says so and the JSON carries `"truncated": true`
 - `--json` — `{"queue": "present"|"absent", "path", "count", "truncated", "requests": [...]}`
 
+When a listed request is `COMPLETED` and a
+[store that is not cleared](#nova-capsule-delete-capsule-id) is configured or present, the
+output names it (`not_erased` in the JSON; experimental).
+
 Exit codes: `0` (listed, including no match, and when no queue exists — reported as
 `"queue": "absent"`, nothing created), `1` (`erasure.db` exists but is not a readable queue:
 not a SQLite database, no `erasure_requests` table, or a row that does not parse — never an
@@ -7118,6 +7126,10 @@ Per-subject `dek_state`:
 - `active` — a live DEK exists; ciphertext is still recoverable by the key holder
 - `erased` — no DEK exists (crypto-shredded via `nova pii erase`, or `dek.db` absent)
 - `unknown` — `dek.db` is present but `NOVA_PII_PEPPER` is not set, so manifest HMACs cannot be correlated; **or** `dek.db` holds live DEKs and none of them matches any subject of this capsule — the pepper may be wrong (rotated, mistyped, another deployment's), so absence of a match is not taken as erasure. Releases up to v0.107.0 reported `erased` here, an erasure confirmation for data that was still decryptable.
+
+When a subject is `erased` and a
+[store that is not cleared](#nova-capsule-delete-capsule-id) is configured or present, the
+report names it (`not_erased`; experimental).
 
 Exit codes: `0` (report produced — including capsules with no redaction manifest), `1` (capsule not found or manifest unreadable, including one that is not UTF-8). When a bare ID is resolved by scanning `--capsule-dir`, a `redaction_manifest.json` that is not a UTF-8 JSON object (a workload's own file under `outputs/`, for example) is skipped. Releases up to v0.110.0 stopped with a traceback on either.
 
@@ -11944,10 +11956,20 @@ ingest it again (`nova serve` auto-ingest does so).
   from `lineage_edges` and `lineage_nodes` yourself.
 - **Other non-SQLite lineage backends**: KuzuDB (filled by `nova lineage consume`), Apache
   AGE and JanusGraph. Remove the run there yourself.
+- **NATS JetStream** (experimental). The lineage and evidence streams keep published events
+  until the stream's own limits drop them, so purge or expire them on the NATS server.
+- **OpenLineage output** (experimental). Events appended to `OPENLINEAGE_FILE` or sent to
+  `OPENLINEAGE_URL` stay in that file or receiver, so remove the run there.
+- **Local spool segments** (experimental). Events captured with `--emit-spool` stay in the spool
+  directory until the forwarder or the size limit reclaims them.
+- **DuckDB evidence store** (experimental). Rows in `evidence.duckdb` or
+  `NOVA_EVIDENCE_DUCKDB_PATH` are not deleted, so delete the run's rows there.
+- **ClickHouse evidence store** (experimental). Rows in the database at `NOVA_CLICKHOUSE_URL`
+  are not deleted, so delete the run's rows there.
 
 When one of these is configured, the command names it, records `not_erased` in the audit log
-and exits **4**: deleted, but the erasure is incomplete. Nothing is connected to, so the
-store *may* hold the run's rows. It is detected from:
+and exits **4**: deleted, but the erasure is incomplete. No network connection is made, so the
+store *may* hold the run's data. It is detected from:
 
 | Name under `not_erased` | Detected from |
 |---|---|
@@ -11956,10 +11978,17 @@ store *may* hold the run's rows. It is detected from:
 | `kuzudb-lineage` | a file at `NOVA_KUZU_PATH` (else `./.nova/kg/lineage.kuzu`), or `NOVA_LINEAGE_BACKEND=kuzudb`, or `NOVA_KUZU_DB_PATH` set |
 | `janusgraph-lineage` | `NOVA_LINEAGE_BACKEND=janusgraph` or `NOVA_JANUSGRAPH_URL` set |
 | `non-sqlite-lineage` | any other value of `NOVA_LINEAGE_BACKEND` except `sqlite` |
+| `nats-jetstream` | `NOVA_NATS_URL`, `NOVA_NATS_STREAM` or `NOVAFABRIC_SPOOL_STREAM` set |
+| `openlineage-file` | `OPENLINEAGE_FILE` set |
+| `openlineage-endpoint` | `OPENLINEAGE_URL` set |
+| `local-spool` | a `.jsonl`, `.jsonl.tmp` or `.unreadable` file in `NOVAFABRIC_SPOOL_DIR` (else `$NOVAFABRIC_HOME/spool`) |
+| `duckdb-evidence-store` | `NOVA_EVIDENCE_DUCKDB_PATH` set, or `$NOVAFABRIC_HOME/evidence.duckdb` holds a row or cannot be read |
+| `clickhouse-evidence-store` | `NOVA_CLICKHOUSE_URL` set |
 
 **Exit 0 is not proof of complete erasure.** A store that only your own code uses (Apache
-AGE has no setting at all), a KuzuDB file named with `--kuzu-path`, or a server configured
-on another host cannot be seen from this command's environment.
+AGE has no setting at all), a KuzuDB file named with `--kuzu-path`, a spool directory or
+NATS server given only as an option, or a server configured on another host cannot be seen
+from this command's environment.
 
 The server and dashboard delete routes remove the same local rows. They do not run `VACUUM`,
 so deleted text can remain on free pages of those databases. Their responses carry the same
@@ -11967,7 +11996,8 @@ names in an optional `not_erased` list (experimental): `DELETE /v0/capsules/{run
 `POST /v0/capsules/bulk-delete` (top level, over the items deleted) and the dashboard's
 `DELETE /api/runs/{id}`. The field is absent when no such store is configured and on a bulk
 `dry_run`. `postgresql-metadata-store` is left out when a server delete removed the caller
-tenant's rows from it.
+tenant's rows from it. When a route cannot remove all of the moved-aside capsule, its response
+also carries `residue`, the name of the leftover directory (on the bulk route, on that item).
 
 Those routes and this command apply the **longest** retention window of **any** registry's
 policy (`retention_window_active`, experimental); the refusal names that registry. The routes

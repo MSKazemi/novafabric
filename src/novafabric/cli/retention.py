@@ -682,8 +682,10 @@ def apply_cmd(
     or leftover delete leaves the data on disk.
 
     Exit code 4: something was purged while a store that is not cleared is
-    configured: a PostgreSQL metadata store or registry, or a KuzuDB, JanusGraph
-    or other non-SQLite lineage backend. The erasure is incomplete; the records
+    configured or present: a PostgreSQL metadata store or registry, a KuzuDB,
+    JanusGraph or other non-SQLite lineage backend, NATS JetStream, OpenLineage
+    output, spool segments, or a DuckDB or ClickHouse evidence store. The
+    erasure is incomplete; the records
     name each store under `not_erased`. Exit code 0 does not prove that no other
     host or library code kept rows.
 
