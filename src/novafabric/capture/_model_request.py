@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import posixpath
-import re
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
@@ -36,13 +35,31 @@ MODEL_API_PATHS = (
 )
 
 #: AWS Bedrock runtime ``Converse`` / ``InvokeModel``, streamed too. An action alone is
-#: far too common (``/invoke``), so it counts only after ``/model/<modelId>``. A model id
-#: is one segment, except an ARN, whose ``/`` arrives percent-encoded and is decoded here.
-_BEDROCK_PATH = re.compile(
-    r"/model/(?:[^/]+|arn:.+)/"
-    r"(converse|converse-stream|invoke|invoke-with-response-stream"
-    r"|invoke-with-bidirectional-stream)$"
-)
+#: far too common (``/invoke``), so it counts only after ``/model/<modelId>``.
+_BEDROCK_ACTIONS = frozenset({
+    "converse", "converse-stream", "invoke", "invoke-with-response-stream",
+    "invoke-with-bidirectional-stream",
+})
+_BEDROCK_ARN = "/model/arn:"
+
+
+def _bedrock_action(path: str) -> str | None:
+    """The Bedrock runtime action *path* ends in, after ``/model/<modelId>``.
+
+    A model id is one segment, except an ARN, whose ``/`` arrives percent-encoded and is
+    decoded by now. Plain searches, not a regular expression: one that tries every
+    ``/model/arn:`` as the start of the id takes time quadratic in a path the workload may
+    have been given by someone else.
+    """
+    before, _, action = path.rpartition("/")
+    action = action.removesuffix("\n")  # an encoded line end after the action
+    if action not in _BEDROCK_ACTIONS:
+        return None
+    parent, _, model_id = before.rpartition("/")
+    if model_id and parent.endswith("/model"):
+        return action
+    arn = before.find(_BEDROCK_ARN)
+    return action if 0 <= arn < len(before) - len(_BEDROCK_ARN) else None
 
 
 def is_model_request_body(body: Any) -> bool:
@@ -109,5 +126,5 @@ def model_api_path(url: Any) -> str | None:
     for known in MODEL_API_PATHS:
         if path.endswith(known.lower()):
             return known
-    bedrock = _BEDROCK_PATH.search(path)
-    return f"/model/{{modelId}}/{bedrock.group(1)}" if bedrock else None
+    action = _bedrock_action(path)
+    return f"/model/{{modelId}}/{action}" if action else None
