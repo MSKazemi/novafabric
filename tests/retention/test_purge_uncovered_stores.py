@@ -173,7 +173,9 @@ def test_a_purge_beside_a_file_kuzu_cannot_open_is_reported_incomplete(
     assert graph.read_bytes() == b"not a KuzuDB file"
 
 
-@pytest.mark.parametrize("name", ["00000001.jsonl", "00000002.jsonl.tmp", "3.unreadable"])
+@pytest.mark.parametrize(
+    "name", ["00000001.jsonl", "00000002.jsonl.tmp", "2.7.ab.jsonl.staged", "3.unreadable"]
+)
 def test_spool_segments_on_disk_are_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:

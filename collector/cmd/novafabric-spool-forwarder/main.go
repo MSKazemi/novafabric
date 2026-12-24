@@ -102,7 +102,7 @@ Environment (a flag given on the command line wins):
 Exit codes:
   3  --drain-until-empty only: events are left unsent, because a pass or time limit
      stopped the drain, or the spool holds *.unreadable segments or an event whose writer
-     was killed before committing it (*.jsonl.tmp); they stay in the spool
+     was killed before committing it (*.jsonl.staged); they stay in the spool
   4  another forwarder is draining the spool; nothing was sent
   0  stopped cleanly on SIGINT/SIGTERM (also for -h)
   1  the spool could not be opened, NATS was unreachable, the stream could not be

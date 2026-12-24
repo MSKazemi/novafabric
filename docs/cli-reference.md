@@ -12203,7 +12203,7 @@ opened over the network, so a named store *may* hold the run's data. It is detec
 | `nats-jetstream` | `NOVA_NATS_URL`, `NOVA_NATS_STREAM` or `NOVAFABRIC_SPOOL_STREAM` set |
 | `openlineage-file` | `OPENLINEAGE_FILE` set |
 | `openlineage-endpoint` | `OPENLINEAGE_URL` set |
-| `local-spool` | a `.jsonl`, `.jsonl.tmp` or `.unreadable` file in `NOVAFABRIC_SPOOL_DIR` (else `$NOVAFABRIC_HOME/spool`) |
+| `local-spool` | a `.jsonl`, `.jsonl.staged`, `.jsonl.tmp` or `.unreadable` file in `NOVAFABRIC_SPOOL_DIR` (else `$NOVAFABRIC_HOME/spool`) |
 | `duckdb-evidence-store` | `NOVA_EVIDENCE_DUCKDB_PATH` set, or `$NOVAFABRIC_HOME/evidence.duckdb` holds a row or cannot be read |
 | `clickhouse-evidence-store` | `NOVA_CLICKHOUSE_URL` set |
 | `replay-outputs` | a `replay_result.yaml` of the run beside the capsules or in `$NOVAFABRIC_HOME/replays`, or a replay job that was running |

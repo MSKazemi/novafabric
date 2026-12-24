@@ -9,8 +9,9 @@
 // never calls flock, mmap, fcntl, syscall.Flock, F_SETLK, F_SETLK64,
 // LOCK_EX, or any equivalent kernel lock.
 //
-// Crash recovery: any .jsonl.tmp file found at startup was written by a
-// process that crashed before committing; it is discarded automatically.
+// Crash recovery: a staged file (see StagedName) that is older than tmpGrace at
+// startup was left by a process that crashed before committing. A complete event
+// is committed then; a half-written one is discarded.
 // Fully committed .jsonl segments survive restarts.
 //
 // Backpressure: when an event would take the spool over maxBytes, Write evicts

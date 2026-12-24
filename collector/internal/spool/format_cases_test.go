@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,7 +24,13 @@ type formatCase struct {
 		Seq   uint64
 		Lines []string
 	}
-	Others  []string
+	Others    []string
+	Leftovers []struct {
+		Name       string
+		Seq        uint64
+		Line       string
+		Unfinished bool
+	}
 	Resume  *int64
 	Evicted []uint64
 	Read    []string
@@ -36,6 +45,17 @@ func (c formatCase) plant(t *testing.T) string {
 	}
 	for _, name := range c.Others {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o600))
+	}
+	for _, left := range c.Leftovers {
+		hdr := segmentHeader{PID: 77, Seq: left.Seq, WriteComplete: 1, Version: headerVersion}
+		if left.Unfinished {
+			hdr.WriteComplete = 0
+		}
+		raw := hdr.encode()
+		path := filepath.Join(dir, strings.ReplaceAll(left.Name, "{pid}", strconv.Itoa(os.Getpid())))
+		require.NoError(t, os.WriteFile(path, append(raw[:], left.Line+"\n"...), 0o600))
+		old := time.Now().Add(-2 * tmpGrace)
+		require.NoError(t, os.Chtimes(path, old, old))
 	}
 	if c.Checkpoint != nil {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, checkpointFile), []byte(*c.Checkpoint), 0o600))
@@ -92,7 +112,9 @@ func TestFormatCases(t *testing.T) {
 
 			s, err := NewSpool(c.plant(t), 1<<20, &noopMetrics{})
 			require.NoError(t, err)
-			assert.Equal(t, c.NextSeq, s.seqNum)
+			if len(c.Leftovers) == 0 { // recovery has committed them, under numbers of their own
+				assert.Equal(t, c.NextSeq, s.seqNum)
+			}
 			assert.Equal(t, append([]string(nil), c.Read...), drainAll(t, s))
 		})
 	}

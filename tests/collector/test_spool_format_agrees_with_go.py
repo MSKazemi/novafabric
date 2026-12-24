@@ -7,6 +7,8 @@ together with the events the forwarder had not sent yet.
 from __future__ import annotations
 
 import json
+import os
+import re
 import struct
 from pathlib import Path
 from typing import Any
@@ -29,6 +31,16 @@ def _name(seq: int) -> str:
     return f"{seq:020d}.jsonl"
 
 
+def _leftovers(case: dict[str, Any]) -> dict[str, bytes]:
+    """The files a killed writer staged and did not commit, by name."""
+    return {
+        left["name"].replace("{pid}", str(os.getpid())): struct.pack(
+            "<IQBBH", 77, left["seq"], 0 if left.get("unfinished") else 1, 1, 0
+        ) + left["line"].encode() + b"\n"
+        for left in case.get("leftovers", [])
+    }
+
+
 def _plant(directory: Path, case: dict[str, Any]) -> None:
     for seg in case["segments"]:
         body = "".join(line + "\n" for line in seg["lines"]).encode()
@@ -36,6 +48,8 @@ def _plant(directory: Path, case: dict[str, Any]) -> None:
         (directory / _name(seg["seq"])).write_bytes(header + body)
     for other in case.get("others", []):
         (directory / other).touch()
+    for name, content in _leftovers(case).items():
+        (directory / name).write_bytes(content)
     if case["checkpoint"] is not None:
         (directory / "checkpoint.json").write_text(case["checkpoint"])
 
@@ -45,6 +59,15 @@ def _check_evicted(directory: Path, case: dict[str, Any]) -> None:
         assert (directory / _name(seg["seq"])).exists() == (seg["seq"] not in case["evicted"])
     for other in case.get("others", []):
         assert (directory / other).exists()
+    _check_leftovers(directory, case)
+
+
+def _check_leftovers(directory: Path, case: dict[str, Any]) -> None:
+    """Every leftover is untouched, and the writer under test left none of its own."""
+    want = _leftovers(case)
+    assert {name: (directory / name).read_bytes() for name in want} == want
+    staged = {p.name for p in directory.iterdir() if p.name.endswith((".jsonl.tmp", ".jsonl.staged"))}
+    assert staged - set(case.get("others", [])) == set(want)
 
 
 @_CASES
@@ -86,6 +109,27 @@ def test_the_next_event_gets_the_same_number(tmp_path: Path, case: dict[str, Any
     written = (tmp_path / _name(case["next_seq"])).read_bytes()
     assert written[4:12] == struct.pack("<Q", case["next_seq"])
     assert written[16:] == b'{"e":9}\n'
+    _check_leftovers(tmp_path, case)
+
+
+def test_an_event_is_staged_under_a_name_that_does_not_repeat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Released forwarders delete a leftover *.jsonl.tmp whose number was used again; they
+    # leave a name they do not know alone.
+    real_link = os.link
+    names: list[str] = []
+
+    def record(src: Any, dst: Any) -> None:
+        names.append(Path(src).name)
+        real_link(src, dst)
+
+    monkeypatch.setattr(os, "link", record)
+    writer = _PurePythonSpool(tmp_path)
+    for seq in range(3):
+        writer.write(b"{}")
+        assert re.fullmatch(rf"{seq:020d}\.{os.getpid()}\.[0-9a-f]{{16}}\.jsonl\.staged", names[-1])
+    assert len({name.split(".")[2] for name in names}) == 3
 
 
 @_CASES

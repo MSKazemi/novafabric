@@ -150,7 +150,8 @@ def _spool_holds_events(directory: Path) -> bool:
     try:
         with os.scandir(directory) as entries:
             return any(
-                e.name.endswith((".jsonl", ".jsonl.tmp", ".unreadable")) for e in entries
+                e.name.endswith((".jsonl", ".jsonl.staged", ".jsonl.tmp", ".unreadable"))
+                for e in entries
             )
     except (FileNotFoundError, NotADirectoryError):
         return False
