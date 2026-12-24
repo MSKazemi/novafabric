@@ -462,3 +462,17 @@ def test_each_workspace_has_its_own_times() -> None:
     first, second = _bench().by_workspace(ops, 2)
 
     assert (first["n"], first["errors"], second["n"], second["errors"]) == (2, 0, 0, 1)
+
+
+@pytest.mark.parametrize("client", ["ServerReadClient", "DashboardClient"])
+@pytest.mark.parametrize(
+    ("answer", "outcome"), [((0, "TimeoutError"), "unknown"), ((500, "oops"), "error:500")]
+)
+def test_a_reader_counts_a_request_without_an_answer_and_goes_on(
+    client: str, answer: tuple[int, Any], outcome: str
+) -> None:
+    spec = {"lane": "reads", "number": 0, "seed": 1, "port": 0, "token": ""}
+    reader = getattr(_bench(), client)(spec)
+    reader.http = SimpleNamespace(request=lambda *a: answer)
+
+    assert [op["outcome"] for op in reader.step()] == [outcome]

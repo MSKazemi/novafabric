@@ -568,7 +568,9 @@ class ReadClient(Client):
     def _get(self, kind: str, path: str) -> tuple[Op, Any]:
         begun = time.time()
         status, answer = self.http.request("GET", path)
-        return _op(kind, begun, judge(status, (200,))), answer
+        op = _op(kind, begun, judge(status, (200,)))
+        # Without an answer, `answer` is the name of the error: not something to read rows from.
+        return op, answer if op["outcome"] == "ok" else None
 
     def _run(self, path: str, rows: Any, problem: Callable[[Any], str | None]) -> list[Op]:
         """Read one of the listed runs, and hold it to what was written."""
