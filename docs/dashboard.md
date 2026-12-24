@@ -161,7 +161,7 @@ view is in the URL, so a pasted link reproduces exactly what you were looking at
 | `scope` | ADR-0233 scope for `f`: `node` · `root` · `tree` | `scope=tree` |
 | `run` | the selected run — opens the inspector even if the run is not in the loaded page | `run=01J…` |
 | `view` | inspector view: `inspect` · `trace` · `events` · `integrity` · `lineage` · `secrets` · `forensics` · `children` · `replay-modes` | `view=integrity` |
-| `event` | the selected recorded event in the Events view (`<stream>:<record id>`) | `event=model_calls:mc-1` |
+| `event` | the selected recorded event in the Events view (`<stream>:<record id>`) | `event=model:mc-1` |
 
 Applying a filter, changing scope, status or dates adds a browser-history entry, so **Back
 undoes it**; typing and keyboard selection do not. Unknown values fall back to the default
@@ -292,9 +292,9 @@ already serves (`GET /api/runs/search`, `GET /api/runs/{id}`); nothing is replay
 or written.
 
 - **Failed runs first.** Above the run list, *Failed runs first* lists the newest runs whose
-  status is `failure` or `error`, asked of the server with the list's own search and date
+  status is `failure`, `error` or `aborted`, asked of the server with the list's own search and date
   window, so they show up whatever page of the list is loaded. The counts are the server's
-  `total_approx` and read "about N". Runs with status `aborted` or `partial` are not counted
+  `total_approx` and read "about N". Runs with status `partial` are not counted
   there. The strip is hidden while a status chip or a filter is applied: the list then already
   is the selection. Pick the **failure** or **error** chip to list them all.
 - **Failure reason first.** A run that did not succeed (status `failure`, `error`, `aborted`,
@@ -318,14 +318,25 @@ or written.
 
   The detail pane marks every field **recorded** (verbatim from the record) or **derived**
   (computed by the view: outcome, provenance, masked values, related calls, time offset).
-  Missing values read "not recorded". *Masked values* lists the rule of every
+  Missing values read "not recorded". *Request* and *Response* (*Arguments* and *Result* for a
+  tool call) say what the record holds, never the content itself: how much is stored; "withheld",
+  by the run's content policy or when the trace was ingested, with the counts the record keeps and
+  whether it keeps a digest; "not stored" where only a digest was kept or the message was over the
+  recording size limit; or "none recorded". A withheld duration, status or error message reads as
+  withheld or unknown, not as 0 ms or a failure. *Masked values* lists the rule of every
   `[REDACTED:<rule>]` marker in the record; no marker does not mean the record holds no
   secret. Related calls are joined on the ids the records carry (`agent_call_id`,
   `tool_choice_call_ids`, the logical call id) and open with one click; a join is not a claim
   that one call caused another. **Show record as stored** shows the raw record (its first
   65,536 characters). The view also lists evidence gaps it can see: capsule files missing on disk, a
-  manifest `tool_call_count` that differs from `tool-calls.jsonl`, untimed records, replay
-  calls that ran live.
+  manifest `tool_call_count` that differs from `tool-calls.jsonl`, untimed records, calls whose
+  content was not all stored, replay calls that ran live.
+- **Damaged or altered evidence is said above every view of the run** *(experimental)*. When the
+  server could not read some record lines (`unparsed_lines` of `GET /api/runs/{id}`), the run says
+  how many and in which file, and wherever a view says that no call failed it adds that a failed
+  call may be missing. When the run's seal does not verify (`findings`), an alert says so and links to
+  **Integrity**; the records are still shown. An older server sends neither field: nothing is shown
+  then, which does not mean the evidence was checked.
 - **Not verified here.** The Events view reads the capsule as stored and does not check the
   seal; its header links to **Integrity**, which runs `nova verify`.
 - **Links and keys.** The selected event is in the URL (`event=<stream>:<record id>`), so a

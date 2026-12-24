@@ -282,6 +282,8 @@ export interface FullCapsule {
   outputs: CapsuleFileMeta[];
   /** Record lines the server could not read, per file; absent when all were read. */
   unparsed_lines?: Record<string, number>;
+  /** What the server found wrong with the capsule (a seal that does not verify); absent when nothing. */
+  findings?: Array<{ code: string; message: string }>;
   /** #273: true when the capture stopped before its final manifest (as on RunSummary). */
   capture_incomplete?: boolean;
 }

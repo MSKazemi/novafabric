@@ -29,6 +29,7 @@
  * `success`; it is not a root-cause claim.
  */
 import type { FullCapsule, RunSummary } from '../../../../lib/api';
+import { contentNotStored, durationWithheld, isWithheldText } from './eventContent';
 
 export type EventStream = 'model' | 'transport' | 'tool';
 export type EventProvenance = 'recorded' | 'transport' | 'replay-record' | 'replay-placeholder';
@@ -48,6 +49,10 @@ export interface RunEvent {
   /** Parsed `started_at`, or null when absent or unparseable. */
   startedMs: number | null;
   durationMs: number | null;
+  /** The record's `duration_ms` is a stand-in: the run's content policy withheld the value. */
+  durationWithheld: boolean;
+  /** The record says some of its content exists but was not stored. */
+  contentNotStored: boolean;
   /** The recorded `status`, verbatim (null when the record has none). */
   status: string | null;
   outcome: EventOutcome;
@@ -143,7 +148,8 @@ export function findRedactions(value: unknown): string[] {
 }
 
 function outcomeOf(status: string | null): EventOutcome {
-  if (status === null) return 'unknown';
+  // A withheld status says nothing about the outcome; it is not a failure.
+  if (status === null || isWithheldText(status)) return 'unknown';
   return status.toLowerCase() === 'success' ? 'ok' : 'failed';
 }
 
@@ -179,6 +185,7 @@ function toEvent(
       ? (str(rec.endpoint) ?? str(rec['gen_ai.request.model']) ?? 'HTTP attempt')
       : (str(rec['gen_ai.request.model']) ?? str(rec['gen_ai.system']) ?? 'model call');
   const startedAt = str(rec.started_at);
+  const noDuration = durationWithheld(rec);
   const choices = Array.isArray(rec.tool_choice_call_ids)
     ? (rec.tool_choice_call_ids as unknown[]).filter((x): x is string => typeof x === 'string')
     : [];
@@ -190,7 +197,9 @@ function toEvent(
     label,
     startedAt,
     startedMs: parseMs(startedAt),
-    durationMs: num(rec.duration_ms),
+    durationMs: noDuration ? null : num(rec.duration_ms),
+    durationWithheld: noDuration,
+    contentNotStored: contentNotStored(stream, rec),
     status,
     outcome: outcomeOf(status),
     provenance,
@@ -256,6 +265,13 @@ export function buildRunEvents(capsule: FullCapsule): RunEventsModel {
       + 'listed last, in file order.',
     );
   }
+  const notStored = all.filter(ev => ev.contentNotStored).length;
+  if (notStored > 0) {
+    gaps.push(
+      `${notStored} of ${all.length} event${all.length === 1 ? '' : 's'} did not store all of `
+      + `${notStored === 1 ? 'its' : 'their'} content; the event detail says what and why.`,
+    );
+  }
   const live = all.filter(ev => ev.replayPlaceholder === 'live').length;
   if (live > 0) {
     gaps.push(`${live} call${live === 1 ? '' : 's'} ran live during the replay; the outcome was not observed.`);
@@ -267,6 +283,35 @@ export function buildRunEvents(capsule: FullCapsule): RunEventsModel {
     gaps,
     replay: isReplay ? { of: replayOf as string, mode: str(manifest.replay_mode) } : null,
   };
+}
+
+/** Files whose records are the events; a line lost from another file loses no event. */
+const EVENT_FILES = new Set(['model-calls.jsonl', 'tool-calls.jsonl']);
+
+/**
+ * The record files with lines the server could not read (`unparsed_lines`), and
+ * how many. Empty when the server names none, which an older server also does,
+ * so an empty answer is never shown as "every line was read".
+ */
+export function unreadLines(capsule: FullCapsule): { file: string; lines: number }[] {
+  const raw: unknown = capsule.unparsed_lines;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  return Object.entries(raw)
+    .filter((e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1]) && e[1] > 0)
+    .map(([file, lines]) => ({ file, lines }))
+    .sort((a, b) => a.file.localeCompare(b.file));
+}
+
+/** How many model- and tool-call record lines could not be read. */
+export function unreadCallLines(capsule: FullCapsule): number {
+  return unreadLines(capsule).filter(u => EVENT_FILES.has(u.file)).reduce((n, u) => n + u.lines, 0);
+}
+
+/** Why "no failed call" is not certain for this run, or null. */
+export function unreadCallsCaveat(capsule: FullCapsule): string | null {
+  const n = unreadCallLines(capsule);
+  if (n === 0) return null;
+  return `${n} call record${n === 1 ? '' : 's'} could not be read, so a failed call may be missing.`;
 }
 
 const MODEL_CACHE = new WeakMap<FullCapsule, RunEventsModel>();

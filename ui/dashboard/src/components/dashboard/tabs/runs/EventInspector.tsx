@@ -26,11 +26,12 @@ import StatusPill from '../../../ui/primitives/StatusPill';
 import Button from '../../../ui/primitives/Button';
 import EmptyState from '../../../ui/EmptyState';
 import {
-  PROVENANCE_HELP, PROVENANCE_LABEL, STREAM_LABEL, observedFailures, runEventsFor,
+  PROVENANCE_HELP, PROVENANCE_LABEL, STREAM_LABEL, observedFailures, runEventsFor, unreadCallLines,
   type RunEvent,
 } from './eventModel';
 import { clampWindow, showEarlier, showLater, windowIncluding, type RowWindow } from './eventWindow';
 import { firstFailureTarget, notDrawnReason, traceHasRootSpan } from './traceSync';
+import { contentParts, isWithheldText } from './eventContent';
 
 /** Rows added per "Show more" / "Show earlier"; the first page of a run. */
 export const EVENT_PAGE = 200;
@@ -192,7 +193,9 @@ function EventDetail({ event, byRecordId, onSelect, hasRootSpan, onShowInTrace }
           {event.startedAt && event.startedMs === null && <NotRecorded> (not a readable time)</NotRecorded>}
         </Field>
         <Field label="Duration" source="recorded">
-          {event.durationMs !== null ? `${event.durationMs} ms` : <NotRecorded />}
+          {event.durationMs !== null
+            ? `${event.durationMs} ms`
+            : <NotRecorded>{event.durationWithheld ? "withheld by the run's content policy" : 'not recorded'}</NotRecorded>}
         </Field>
         <Field label="Severity" source="recorded">
           {event.logLevel
@@ -202,9 +205,16 @@ function EventDetail({ event, byRecordId, onSelect, hasRootSpan, onShowInTrace }
         {event.statusMessage && <Field label="Status message" source="recorded">{event.statusMessage}</Field>}
         <Field label="Error" source="recorded">
           {event.error
-            ? <><code className="font-mono">{event.error.type ?? 'error'}</code>{event.error.message ? `: ${event.error.message}` : ''}</>
+            ? <><code className="font-mono">{event.error.type ?? 'error'}</code>{isWithheldText(event.error.message)
+                ? <NotRecorded>: message withheld by the run&apos;s content policy</NotRecorded>
+                : event.error.message ? `: ${event.error.message}` : ''}</>
             : <NotRecorded>{event.outcome === 'failed' ? 'no error detail recorded' : 'none recorded'}</NotRecorded>}
         </Field>
+        {contentParts(event.stream, event.record).map(part => (
+          <Field key={part.label} label={part.label} source="derived">
+            {part.state === 'stored' ? part.text : <NotRecorded>{part.text}</NotRecorded>}
+          </Field>
+        ))}
         <Field label="Masked values" source="derived">
           {event.redactions.length > 0
             ? <>Masked at capture by rule{event.redactions.length === 1 ? '' : 's'}{' '}
@@ -468,7 +478,7 @@ export default function EventInspector({
               <li key={p}><strong>{PROVENANCE_LABEL[p]}</strong> — {PROVENANCE_HELP[p]}</li>
             ))}
             <li><strong>recorded / derived</strong> — a recorded field is read verbatim from the record; a derived one (outcome,
-              provenance, masked values, related calls, the time offset) is computed by this view from recorded fields.</li>
+              provenance, what the request and response fields hold, masked values, related calls, the time offset) is computed by this view from recorded fields.</li>
             <li><strong>First observed failure</strong> — the earliest event by recorded start time whose recorded status is not
               <code className="font-mono"> success</code>. It is where the evidence first shows a failure, not a root cause.</li>
             <li>Keys: ↑/↓ or j/k move between events, Home/End jump to the ends.</li>
@@ -488,7 +498,13 @@ export default function EventInspector({
       {events.length === 0 ? (
         <EmptyState
           variant="inline"
-          message="No model calls, HTTP attempts or tool calls were recorded for this run."
+          message={
+            capsule.capsule_available === false
+              ? 'The capsule files are not on disk, so the events of this run cannot be listed.'
+              : unreadCallLines(capsule) > 0
+                ? 'No event of this run could be read: its call records are damaged.'
+                : 'No model calls, HTTP attempts or tool calls were recorded for this run.'
+          }
           hint="The Inspect view shows the manifest and the trace."
         />
       ) : (
@@ -545,6 +561,11 @@ export default function EventInspector({
                     {ev.redactions.length > 0 && (
                       <span className="shrink-0 text-[9px] text-[var(--color-text-faint)]" title={`Masked: ${ev.redactions.join(', ')}`}>
                         masked
+                      </span>
+                    )}
+                    {ev.contentNotStored && (
+                      <span className="shrink-0 text-[9px] text-[var(--color-text-faint)]" title="The record did not store all of this call's content; the detail says what and why">
+                        content not stored
                       </span>
                     )}
                     <span className="ml-auto"><ProvenanceBadge event={ev} /></span>

@@ -16,7 +16,7 @@
 import type { FullCapsule } from '../../../../lib/api';
 import type { FirstFailureTarget, TraceRowEvent } from '../../../capsule/TraceWaterfall';
 import {
-  STREAM_LABEL, firstObservedFailure, runEventsFor, type RunEvent, type RunEventsModel,
+  STREAM_LABEL, firstObservedFailure, runEventsFor, unreadCallsCaveat, type RunEvent, type RunEventsModel,
 } from './eventModel';
 
 const ROWS_CACHE = new WeakMap<RunEventsModel, Map<object, TraceRowEvent>>();
@@ -122,6 +122,10 @@ export function firstFailureTarget(capsule: FullCapsule): FirstFailureTarget {
   const { events } = runEventsFor(capsule);
   const first = firstObservedFailure(events);
   if (first) return { kind: 'found', key: first.key, label: `${STREAM_LABEL[first.stream]} ${first.label}` };
+  const unread = unreadCallsCaveat(capsule);
+  if (events.length === 0 && unread !== null) {
+    return { kind: 'none', message: `No model or tool call could be read from this run. ${unread}` };
+  }
   if (events.length === 0) {
     return {
       kind: 'none',
@@ -141,5 +145,6 @@ export function firstFailureTarget(capsule: FullCapsule): FirstFailureTarget {
   if (unknown > 0) {
     notes.push(`${plural(unknown, 'event has', 'events have')} no recorded status.`);
   }
+  if (unread !== null) notes.push(unread);
   return { kind: 'none', message: notes.join(' ') };
 }
