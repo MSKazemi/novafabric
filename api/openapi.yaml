@@ -6608,6 +6608,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: The requested resource does not exist.
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request conflicts with the current state of the resource.
         '413':
           content:
             application/json:

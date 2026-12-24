@@ -9,7 +9,7 @@ from __future__ import annotations
 import errno
 import logging
 import sqlite3
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException, Request
 from fastapi.exception_handlers import http_exception_handler
@@ -20,6 +20,9 @@ from novafabric._bounded_yaml import YamlLimitError
 from novafabric._storage_full import is_full_volume
 from novafabric._stored_record import StoredRecordError
 from novafabric.capsule._manifest_write import SEALED_DIRECTORY_REFUSAL, SealedCapsuleError
+
+if TYPE_CHECKING:  # capsule_store imports this module
+    from novafabric.server.capsule_store import CapsuleUnreadableError
 
 _log = logging.getLogger(__name__)
 
@@ -226,6 +229,17 @@ async def capsule_store_busy_handler(request: Request, exc: Exception) -> JSONRe
     answer = error_response(503, "server_busy", "The server is busy; retry.")
     answer.headers["Retry-After"] = "5"
     return answer
+
+
+async def capsule_unreadable_handler(
+    request: Request, exc: CapsuleUnreadableError
+) -> JSONResponse:
+    """The same answer as for a ``capsule.yaml`` that is there and cannot be read."""
+    from novafabric.serve.safe_errors import client_error_text  # noqa: PLC0415
+
+    message = f"capsule.yaml of {exc.run_id} is present but cannot be used"
+    text = client_error_text(exc, where="reading capsule.yaml", message=message)
+    return error_response(409, "capsule_file_unusable", text)
 
 
 async def capsule_integrity_handler(request: Request, exc: Exception) -> JSONResponse:

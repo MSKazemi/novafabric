@@ -1,4 +1,6 @@
-"""An answer of ``nova serve`` or ``nova server`` repeats no text NovaFabric did not write.
+"""An answer of ``nova serve`` or ``nova server`` repeats no error text about the server.
+
+The text of a parser about what the caller sent (its ZIP, JSON, token or spec) may be repeated.
 
 A broad ``except ValueError`` also catches errors of Python, of a library or of a file on
 the server. Their text goes to the server log under a reference; the status is unchanged.

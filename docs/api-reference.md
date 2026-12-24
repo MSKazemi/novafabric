@@ -443,10 +443,15 @@ file contents from it. The log line is redacted with the support-bundle ruleset:
 URL or a libpq `password=`, `token=` and `ticket=` values, and bearer or basic credentials are
 written as `[REDACTED]`. Field names, status codes and the `ok` flag are unchanged.
 
-The same holds for a refusal in the 4xx range, of `nova serve` and of `nova server`: it carries a
-sentence NovaFabric wrote about the request, or a fixed text with an error reference. For example, a
-capsule folder the server may not read is a **409** `capsule_file_unusable` that names the run and not
-the folder.
+The same holds for a refusal in the 4xx range, of `nova serve` and of `nova server`: it says what is
+wrong with the request, or carries a fixed text with an error reference. What is wrong with the request
+is mostly a sentence of NovaFabric. It can also be the words of the library that read what the caller
+sent, such as a damaged ZIP member, invalid JSON, a token or a spec.
+
+For example, on `nova server`, reading, scoring, exporting, replaying or deleting a capsule whose folder
+the server may not read is a **409** `capsule_file_unusable` that names the run and not the folder, and
+so is the upload of a child of that capsule. `GET /v0/capsules/{run_id}` answers the same for a
+`capsule.yaml` that is not valid YAML or not a mapping.
 
 ### Stored records that cannot be read (works today)
 
