@@ -342,6 +342,9 @@ that ([which mounts do](../../docs/collector-reference.md#novafabric-spool-forwa
 - The spool is bounded: for `nova capture --emit-spool`, `NOVAFABRIC_SPOOL_MAX_MB` (256 MiB)
   and, with the pure-Python writer, 10 000 undrained events. When it is full during a long
   outage, **new events are dropped**, with a logged warning; the spooled ones are kept.
+- When the disk under the spool is full, the forwarder deletes segments the hub has already
+  acknowledged to make room for its position file. If other files fill the disk again, it exits
+  `1` and sends the last events again after each restart; free some space there.
 - The spool writers refuse an event over 1 MiB less 4 KiB, which leaves room for the publish
   headers under the default NATS payload limit. A larger event spooled by an earlier version
   is never acknowledged, so the forwarder stops at it and keeps the spool.

@@ -15,3 +15,6 @@ section: Fixed
   position only after a whole pass of up to 1000 events. At 50 ms per acknowledgement a pass takes 50 s, which is
   when the Slurm epilog kills the drain, so every drain sent the same events and none got further. The position is
   now saved about once a second.
+- **The spool forwarder can now drain a spool that filled its disk (experimental).** The position could not be
+  saved, so nothing was deleted and every restart sent the same events again. The forwarder now deletes segments
+  the stream has already acknowledged first, and tries again. If that frees nothing, it still exits `1`.

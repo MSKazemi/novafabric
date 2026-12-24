@@ -202,6 +202,11 @@ never calls that code, so the variable has no effect on it. The same is true of
   steps, so it narrows the race and does not close it. On such a filesystem give each node its
   own spool directory. The NFS and Lustre rows describe the Linux clients; NovaFabric's tests
   run on a local disk only.
+- **A full disk.** `checkpoint.json` is replaced through a temporary file, which needs free
+  space. If there is none, the forwarder deletes the older segments the stream has already
+  acknowledged and tries once more. If that does not help (the acknowledged events are all in
+  one segment, or something else takes the space), it exits `1`, and each restart sends the last
+  events again until there is space. No unacknowledged event is deleted.
 - A segment it cannot open or read (permissions, a failing disk) is left as it is: the
   forwarder delivers what comes before it and exits `1`, on every restart until the file can be
   read. A segment that cannot be renamed aside stops it the same way.

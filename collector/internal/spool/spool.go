@@ -31,6 +31,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -497,7 +498,16 @@ func (s *Spool) Commit(n int) error {
 		return nil
 	}
 	pos := s.pending[n-1]
-	if err := s.checkpoint.Advance(pos.seq, pos.offset); err != nil {
+	err := s.checkpoint.Advance(pos.seq, pos.offset)
+	if diskFull(err) {
+		// The acknowledged segments may be what fills the disk, and they were kept because
+		// the checkpoint could not be written. The destination has their events, so they can
+		// go first. The segment pos is in stays: a writer numbers its next event above the
+		// segments it sees, and one numbered below pos would be skipped.
+		s.reclaimAcknowledgedLocked(position{seq: pos.seq})
+		err = s.checkpoint.Advance(pos.seq, pos.offset)
+	}
+	if err != nil {
 		return err
 	}
 	s.pending = s.pending[n:]
@@ -506,9 +516,15 @@ func (s *Spool) Commit(n int) error {
 	return nil
 }
 
+// diskFull reports whether err is a write refused for lack of space or quota.
+func diskFull(err error) bool {
+	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
+}
+
 // reclaimAcknowledgedLocked unlinks the segments that pos, the checkpoint, covers whole and
-// trims them from the in-memory list. It runs only after Advance has persisted the
-// checkpoint, so a crash between the two leaves an acknowledged file the next start skips.
+// trims them from the in-memory list. It runs after Advance has persisted the checkpoint,
+// so a crash between the two leaves an acknowledged file the next start skips; Commit
+// explains the one exception, a full disk.
 // Without it every acknowledged segment stayed on disk until the directory reached max-bytes,
 // each Write scanned all of them, and the list grew without bound (review
 // go-collector-ts-packages-05). Only segments already consumed (index < readIdx) are
