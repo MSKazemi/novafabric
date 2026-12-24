@@ -32,6 +32,7 @@ from novafabric._oneline import visible
 from novafabric.cli._capsule_ref import (
     AmbiguousCapsuleRefError,
     CapsuleRefError,
+    UnfinishedCapsuleRefError,
     resolve_capsule_ref,
 )
 from novafabric.cli._markup import safe
@@ -583,6 +584,8 @@ def validate_cmd(
             # through to "File not found" would hide which copies collided.
             console.print(str(exc), style="red", markup=False)
             raise typer.Exit(code=1) from exc
+        except UnfinishedCapsuleRefError as exc:
+            target = exc.path  # reported below, as the same run named by its path is
         except CapsuleRefError:
             pass  # not a run id either — report it as a spec path below
 

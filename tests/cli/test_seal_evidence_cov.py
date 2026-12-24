@@ -922,7 +922,7 @@ class TestExportEvidenceKey:
         out = tmp_path / "evidence.zip"
 
         with patch(
-            "novafabric.trust._rfc3161.httpx.post",
+            "httpx.post",
             side_effect=httpx_mod.TransportError("connection refused"),
         ):
             result = runner.invoke(
@@ -955,7 +955,7 @@ class TestExportEvidenceKey:
         out = tmp_path / "evidence.zip"
 
         with patch(
-            "novafabric.trust._rfc3161.httpx.post",
+            "httpx.post",
             side_effect=httpx_mod.TransportError("timeout"),
         ):
             result = runner.invoke(
@@ -993,7 +993,7 @@ class TestExportEvidenceKey:
         mock_resp.content = tsr_der
 
         with patch(
-            "novafabric.trust._rfc3161.httpx.post", return_value=mock_resp
+            "httpx.post", return_value=mock_resp
         ):
             result = runner.invoke(
                 app,

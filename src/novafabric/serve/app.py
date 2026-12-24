@@ -4620,12 +4620,13 @@ def create_app(
 
         # A read answer that sends nothing, so it says so beside the events.
         seal = await asyncio.to_thread(broken_seal, cdir)
+        skipped: dict[str, int] = {}
         try:
             from novafabric.lineage._openlineage import (  # noqa: PLC0415
                 build_events_from_capsule,
                 unexportable_reason,
             )
-            events = build_events_from_capsule(cdir)
+            events = build_events_from_capsule(cdir, skipped=skipped)
             reason = None if events else unexportable_reason(cdir)
         except Exception as exc:  # noqa: BLE001
             return {
@@ -4650,6 +4651,7 @@ def create_app(
             "run_id": run_id,
             "event_count": len(events),
             "events": events,
+            "skipped_lines": sum(skipped.values()),
             **seal.fields(),
         }
 
@@ -5246,6 +5248,7 @@ def create_app(
         )
         from novafabric.spec.validator import SpecValidationError, validate_spec
 
+        warnings: list[str] = []
         # Write the YAML to a tmp file so the existing validator (which expects a Path) can read it.
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as tmp:
             tmp.write(body.spec_yaml)
@@ -5268,7 +5271,11 @@ def create_app(
 
             try:
                 result = register_asset(
-                    spec, tmp_path, db_path=db_path, actor=f"serve:{actor_fp}"
+                    spec,
+                    tmp_path,
+                    db_path=db_path,
+                    actor=f"serve:{actor_fp}",
+                    warn=warnings.append,
                 )
             except (DuplicateAssetError, RegistrationStatusError) as e:
                 # A declared non-development status is refused, never downgraded
@@ -5299,7 +5306,8 @@ def create_app(
             actor_token_fp=actor_fp,
             extra={"asset_id": result.get("id")},
         )
-        return {"ok": True, "asset": _strip_spec(result)}
+        registered: dict[str, Any] = {"ok": True, "asset": _strip_spec(result)}
+        return {**registered, "warnings": warnings} if warnings else registered
 
     @app.post("/api/assets/register-from-yaml")
     async def register_asset_from_yaml_endpoint(
@@ -5342,6 +5350,7 @@ def create_app(
             return result
 
         args: dict[str, Any] = {"spec_yaml_len": len(spec_yaml)}
+        warnings: list[str] = []
         try:
             with _tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
                 f.write(spec_yaml)
@@ -5350,9 +5359,16 @@ def create_app(
                 spec = validate_spec(tmp)
                 args = {"name": spec.name, "version": spec.version}
                 register_asset(
-                    spec, spec_path=tmp, db_path=db_path, actor=f"serve:{actor_fp}"
+                    spec,
+                    spec_path=tmp,
+                    db_path=db_path,
+                    actor=f"serve:{actor_fp}",
+                    warn=warnings.append,
                 )
-                return _audited({"ok": True, "name": spec.name}, args)
+                registered: dict[str, Any] = {"ok": True, "name": spec.name}
+                if warnings:
+                    registered["warnings"] = warnings
+                return _audited(registered, args)
             finally:
                 tmp.unlink(missing_ok=True)
         except SpecValidationError as exc:
@@ -5947,6 +5963,7 @@ def create_app(
             raise refused(404, f"Asset '{asset_id}' not found.", asset_id)
 
         name, version = row["name"], row["version"]
+        warnings: list[str] = []
 
         try:
             result = approve_asset(
@@ -5958,6 +5975,7 @@ def create_app(
                 # body.actor is a label anyone with the token can choose; the
                 # evidence entry names the credential (review serve-07).
                 authenticated_as=f"serve:{actor_fp}",
+                warn=warnings.append,
             )
         except AssetNotFoundError as e:
             raise refused(404, str(e), f"{name}@{version}") from e
@@ -5970,7 +5988,8 @@ def create_app(
             cli_equivalent=f"nova approve {name}@{version} --role {body.role}",
             actor_token_fp=actor_fp,
         )
-        return {"ok": True, "asset_id": asset_id, "role": body.role, "result": result}
+        approved = {"ok": True, "asset_id": asset_id, "role": body.role, "result": result}
+        return {**approved, "warnings": warnings} if warnings else approved
 
     # ---------- Layer B: Forensic replay ----------
 
@@ -8454,7 +8473,8 @@ def create_app(
         not a NovaSeal log.
 
         ``capsule_included`` (with ``capsule_id``): whether a seal entry's
-        ``capsule_id`` equals the given value exactly — never a pattern match.
+        ``capsule_id`` equals the given value exactly — never a pattern match. ``null``
+        when no entry that can be read does and one cannot be read: it may be that one.
         """
         return await asyncio.to_thread(_verify_seal_log_read_only, capsule_id)
 
@@ -8471,6 +8491,7 @@ def create_app(
         )
         from novafabric.trust.novaseal.merkle import (  # noqa: PLC0415
             MerkleError,
+            UnreadableEntryError,
             open_existing_merkle_log,
         )
 
@@ -8515,7 +8536,12 @@ def create_app(
             )
         try:
             result = log.verify_consistency()
-            included = log.has_entry_for_capsule_id(capsule_id) if capsule_id else None
+            included: bool | None = None
+            if capsule_id:
+                try:
+                    included = log.has_entry_for_capsule_id(capsule_id)
+                except UnreadableEntryError as exc:
+                    logger.warning("seal_log_verify_unreadable_entry", extra={"reason": str(exc)})
         except sqlite3.DatabaseError as exc:
             raise HTTPException(
                 status_code=422, detail=withheld_text(

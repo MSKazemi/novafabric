@@ -85,7 +85,7 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         ti = context["ti"]
         attempt = evidence.Attempt(
             ti.dag_id, ti.run_id, ti.task_id, ti.map_index, ti.try_number,
-            self.deployment,
+            self.deployment, evidence.loop_of(ti),
         )
         stopper = self._stopper = evidence.Stopper()
         outcome = evidence.capture(
@@ -128,7 +128,8 @@ class NovaVerifyOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
     The result also says whether the capsule is ``ARCHIVED`` or ``UNKNOWN``; with
     *require_archived*, ``UNKNOWN`` fails the task too.
 
-    A mapped check looks up the same map index of the capture task. Set
+    A mapped check looks up the same map index of the capture task. In a task loop, the
+    check must be in the loop too: it accepts only a capsule of its own iteration. Set
     ``trigger_rule="all_done"`` to also check the capsule of a failed command,
     and then make later tasks depend on the capture task as well.
     """
@@ -171,6 +172,7 @@ class NovaVerifyOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
             task_id=self.capture_task_id,
             map_index=ti.map_index,
             deployment=self.deployment,
+            loop=evidence.loop_of(ti),
             nova=self.nova_executable,
             require_seal=self.require_seal,
             ca_bundle=self.ca_bundle,

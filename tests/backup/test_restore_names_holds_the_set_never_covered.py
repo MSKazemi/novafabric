@@ -70,7 +70,10 @@ def test_a_set_that_never_looked_for_holds_is_named_on_stderr(
     assert result.exit_code == 0, result.output  # said, not refused
     said = " ".join(result.stderr.split())
     assert _WARNING in said
-    for word in ("retention policies", "sessions", "not on hold here"):
+    for word in (
+        "retention policies", "sessions/", "not on hold here", "replays/", "evidence/",
+        "exported from the dashboard", "promote/",
+    ):
         assert word in said
     assert _WARNING not in result.stdout
     assert "Restore complete" in result.stdout

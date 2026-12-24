@@ -10,6 +10,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
+import httpx
 import pytest
 
 from novafabric.events import alerts, sinks
@@ -84,7 +85,7 @@ def test_retries_and_backoff_are_capped(monkeypatch: pytest.MonkeyPatch) -> None
     def fail(*a: Any, **k: Any) -> Any:
         raise OSError("down")
 
-    monkeypatch.setattr(sinks.httpx.Client, "send", fail)
+    monkeypatch.setattr(httpx.Client, "send", fail)
     result = sinks.WebhookSink("https://h.example/x", max_retries=50, backoff_s=0.5).deliver({})
     assert result.ok is False
     assert result.attempts == sinks.MAX_RETRIES_CAP + 1

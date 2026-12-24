@@ -354,7 +354,7 @@ def test_timestamp_flag_adds_tsr_to_bundle(tmp_path: Path) -> None:
     tsr_der = _make_mock_tsr_response(0)  # PKIStatus=granted
 
     with patch(
-        "novafabric.trust._rfc3161.httpx.post",
+        "httpx.post",
         return_value=_mock_tsa_post(tsr_der),
     ):
         result = runner.invoke(
@@ -387,7 +387,7 @@ def test_timestamp_manifest_updated_with_tsr_hash(tmp_path: Path) -> None:
     tsr_der = _make_mock_tsr_response(0)
 
     with patch(
-        "novafabric.trust._rfc3161.httpx.post",
+        "httpx.post",
         return_value=_mock_tsa_post(tsr_der),
     ):
         runner.invoke(
@@ -417,7 +417,7 @@ def test_timestamp_manifest_hash_recomputed(tmp_path: Path) -> None:
     tsr_der = _make_mock_tsr_response(0)
 
     with patch(
-        "novafabric.trust._rfc3161.httpx.post",
+        "httpx.post",
         return_value=_mock_tsa_post(tsr_der),
     ):
         runner.invoke(
@@ -452,7 +452,7 @@ def test_timestamp_readme_updated(tmp_path: Path) -> None:
     tsr_der = _make_mock_tsr_response(0)
 
     with patch(
-        "novafabric.trust._rfc3161.httpx.post",
+        "httpx.post",
         return_value=_mock_tsa_post(tsr_der),
     ):
         runner.invoke(
@@ -527,7 +527,7 @@ def test_timestamped_bundle_passes_its_own_verification_recipe(tmp_path: Path) -
     tsr_der = _make_mock_tsr_response(0)
 
     with patch(
-        "novafabric.trust._rfc3161.httpx.post",
+        "httpx.post",
         return_value=_mock_tsa_post(tsr_der),
     ):
         result = runner.invoke(
@@ -575,7 +575,7 @@ def test_untimestamped_and_failed_timestamp_bundles_pass_the_recipe(tmp_path: Pa
 
     failed = tmp_path / "failed.zip"
     with patch(
-        "novafabric.trust._rfc3161.httpx.post",
+        "httpx.post",
         side_effect=httpx_mod.TransportError("connection refused"),
     ):
         result = runner.invoke(
@@ -604,7 +604,7 @@ def test_timestamp_tsa_fatal_failure_exits_nonzero(tmp_path: Path) -> None:
     out = tmp_path / "evidence.zip"
 
     with patch(
-        "novafabric.trust._rfc3161.httpx.post",
+        "httpx.post",
         side_effect=httpx_mod.TransportError("timeout"),
     ):
         result = runner.invoke(
@@ -631,7 +631,7 @@ def test_timestamp_optional_continues_on_tsa_failure(tmp_path: Path) -> None:
     out = tmp_path / "evidence.zip"
 
     with patch(
-        "novafabric.trust._rfc3161.httpx.post",
+        "httpx.post",
         side_effect=httpx_mod.TransportError("connection refused"),
     ):
         result = runner.invoke(
@@ -675,7 +675,7 @@ def test_timestamp_tsa_url_precedence_env_var(
         captured_urls.append(url)
         return _mock_tsa_post(tsr_der)
 
-    with patch("novafabric.trust._rfc3161.httpx.post", side_effect=capture_post):
+    with patch("httpx.post", side_effect=capture_post):
         result = runner.invoke(
             app,
             [
@@ -696,7 +696,7 @@ def test_no_timestamp_flag_skips_tsa(tmp_path: Path) -> None:
     key_path = _make_keypair(tmp_path)
     out = tmp_path / "evidence.zip"
 
-    with patch("novafabric.trust._rfc3161.httpx.post") as mock_post:
+    with patch("httpx.post") as mock_post:
         result = runner.invoke(
             app,
             ["export-evidence", str(capsule_dir), "--key", str(key_path), "--output", str(out)],

@@ -219,7 +219,7 @@ def unredacted_capsule_message(command: str, capsule_dir: Path) -> str:
     refuse the capsule afterwards.
     """
     recover = "`nova doctor --recover`"
-    if _recovery_needs_legacy(capsule_dir):
+    if recovery_needs_legacy(capsule_dir):
         recover = "`nova doctor --recover --legacy`, once nothing writes to it any more,"
     return (
         f"this capsule's capture stopped before it was finished and its streams are not "
@@ -228,7 +228,8 @@ def unredacted_capsule_message(command: str, capsule_dir: Path) -> str:
     )
 
 
-def _recovery_needs_legacy(capsule_dir: Path) -> bool:
+def recovery_needs_legacy(capsule_dir: Path) -> bool:
+    """True when ``nova doctor --recover`` skips *capsule_dir* unless ``--legacy`` is passed."""
     from novafabric.capture._run_lock import (  # noqa: PLC0415
         group_alive,
         is_detached,

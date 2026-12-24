@@ -141,6 +141,14 @@ class UnreadableLeafError(MerkleError):
     """A stored leaf hash is not a SHA-256 digest, so no root or proof covers it."""
 
 
+class UnreadableEntryError(MerkleError):
+    """A stored entry body is not text holding a JSON object."""
+
+
+class UnreadableHeadError(MerkleError):
+    """A stored tree head is not text."""
+
+
 class UnsupportedRootVersionError(MerkleError):
     """A ``root_version`` that this NovaFabric does not implement."""
 
@@ -165,6 +173,77 @@ _SQLITE_LEAF_HASH = (
     "CASE WHEN typeof(leaf_hash) = 'text' AND length(leaf_hash) = 64"
     " AND leaf_hash NOT GLOB '*[^0-9a-fA-F]*' THEN leaf_hash ELSE '' END"
 )
+
+
+#: The bytes of a SQLite text column, or NULL when the row holds something else there.
+_SQLITE_ENTRY_JSON = "CASE WHEN typeof(entry_json) = 'text' THEN CAST(entry_json AS BLOB) END"
+_SQLITE_ROOT_HASH = "CASE WHEN typeof(root_hash) = 'text' THEN CAST(root_hash AS BLOB) END"
+
+
+def _stored_text(value: object) -> str | None:
+    """The text of a stored entry body or tree head, or None when it is not UTF-8 text."""
+    if isinstance(value, bytes):
+        try:
+            return value.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    return value if isinstance(value, str) else None
+
+
+def _entry_body(value: object, leaf_index: int) -> dict[str, object]:
+    """The parsed entry of a leaf.
+
+    Raises:
+        UnreadableEntryError: when the stored body is not text holding a JSON object.
+    """
+    text = _stored_text(value)
+    if text is None:
+        raise UnreadableEntryError(_unreadable_body_error(leaf_index))
+    entry = next(_parsed_entries([text]))
+    if entry is None:
+        raise UnreadableEntryError(
+            f"entry {leaf_index} has an unreadable body: it is not a JSON object"
+        )
+    return entry
+
+
+def _parsed_entries(entry_jsons: Iterable[str | None]) -> Iterator[dict[str, Any] | None]:
+    """The entry each stored body holds, or None for one that holds no JSON object.
+
+    ``append`` stores nothing else, so None means the body was damaged or replaced.
+    """
+    for entry_json in entry_jsons:
+        try:
+            entry = None if entry_json is None else json.loads(entry_json)
+        except (ValueError, RecursionError):
+            entry = None
+        yield entry if isinstance(entry, dict) else None
+
+
+def _head_hash(value: object) -> str:
+    """The root of a stored tree head.
+
+    Raises:
+        UnreadableHeadError: when it is not text.
+    """
+    text = _stored_text(value)
+    if text is None:
+        raise UnreadableHeadError(
+            "a tree head has an unreadable hash (not text). Run `nova seal log verify`."
+        )
+    return text
+
+
+def _unreadable_body_error(leaf_index: int) -> str:
+    return f"entry {leaf_index} has an unreadable body: it is not text"
+
+
+def _unreadable_head_errors(heads: Mapping[int, str | None]) -> list[str]:
+    return [
+        f"the tree head of size {size} has an unreadable hash: it is not text"
+        for size, root in sorted(heads.items())
+        if root is None
+    ]
 
 
 def _is_leaf_hash(value: object) -> bool:
@@ -226,7 +305,7 @@ def _removed_leaf_errors(largest_head: int | None, leaf_count: int) -> list[str]
 
 
 def _earlier_head_errors(
-    heads: Mapping[int, str], leaf_hashes: list[str], root_version: int
+    heads: Mapping[int, str | None], leaf_hashes: list[str], root_version: int
 ) -> list[str]:
     """Errors for the stored heads of sizes below the current one.
 
@@ -234,7 +313,8 @@ def _earlier_head_errors(
     that is absent or differs was removed, or the leaves below it changed. The one
     other source is the unlocked Postgres append of v0.107.0 and earlier (see
     ``_PG_RACE_NOTE``). Comparing only the newest head misses a rewrite that also
-    replaced that one.
+    replaced that one. A head that is None could not be read: see
+    :func:`_unreadable_head_errors`.
     """
     missing: list[int] = []
     wrong: list[int] = []
@@ -242,7 +322,7 @@ def _earlier_head_errors(
     for size, root in enumerate(roots, start=1):
         if size not in heads:
             missing.append(size)
-        elif heads[size] != root:
+        elif heads[size] not in (None, root):
             wrong.append(size)
     errors: list[str] = []
     if missing:
@@ -874,48 +954,95 @@ def _keyid_pattern(keyid: str) -> str:
     return f'%"keyid":"{keyid}"%'
 
 
-def _entries_where(entry_jsons: Iterable[str], member: str, value: str) -> list[dict[str, Any]]:
-    """Every parsed entry whose *member* equals the non-empty string *value* exactly."""
+#: An unreadable entry may be the one asked for, so no lookup answers "not in the log" over
+#: one: a removed seal would then read as a capsule that was never sealed.
+_CANNOT_LOOK_UP = (
+    "an entry of the Merkle log cannot be read, so it cannot be told that the log does "
+    "not hold this one. Run `nova seal log verify`."
+)
+
+
+def _entries_where(
+    entry_jsons: Iterable[str | None], member: str, value: str
+) -> list[dict[str, Any]]:
+    """Every parsed entry whose *member* equals the non-empty string *value* exactly.
+
+    Raises:
+        UnreadableEntryError: none matched, and an entry could not be read.
+    """
     if not isinstance(value, str) or not value:
         return []
     found: list[dict[str, Any]] = []
-    for entry_json in entry_jsons:
-        try:
-            entry = json.loads(entry_json)
-        except (TypeError, ValueError):
-            continue
-        if isinstance(entry, dict) and entry.get(member) == value:
+    unreadable = False
+    for entry in _parsed_entries(entry_jsons):
+        if entry is None:
+            unreadable = True
+        elif entry.get(member) == value:
             found.append(entry)
+    if unreadable and not found:
+        raise UnreadableEntryError(_CANNOT_LOOK_UP)
     return found
 
 
-def _group_by_run(entry_jsons: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
-    """The parsed entries under each non-empty string ``run_id``; others are left out."""
+@dataclass(frozen=True)
+class RunIndex:
+    """The entries under each non-empty string ``run_id``, from one read of a log."""
+
+    by_run: Mapping[str, list[dict[str, Any]]]
+    #: Whether an entry could not be read, so that a run missing here may be in the log.
+    unreadable: bool = False
+
+    def run_entries(self, run_id: str) -> list[dict[str, Any]]:
+        """The entries of *run_id*.
+
+        Raises:
+            UnreadableEntryError: there is none, and an entry could not be read.
+        """
+        found = self.by_run.get(run_id, [])
+        if self.unreadable and not found:
+            raise UnreadableEntryError(_CANNOT_LOOK_UP)
+        return found
+
+    def names_a_run(self) -> bool:
+        """Whether an entry carries a ``run_id``.
+
+        Raises:
+            UnreadableEntryError: none does, and an entry could not be read.
+        """
+        if self.unreadable and not self.by_run:
+            raise UnreadableEntryError(_CANNOT_LOOK_UP)
+        return bool(self.by_run)
+
+
+def _group_by_run(entry_jsons: Iterable[str | None]) -> RunIndex:
     by_run: dict[str, list[dict[str, Any]]] = {}
-    for entry_json in entry_jsons:
-        try:
-            entry = json.loads(entry_json)
-        except (TypeError, ValueError):
-            continue
-        if isinstance(entry, dict) and isinstance(run_id := entry.get("run_id"), str) and run_id:
+    unreadable = False
+    for entry in _parsed_entries(entry_jsons):
+        if entry is None:
+            unreadable = True
+        elif isinstance(run_id := entry.get("run_id"), str) and run_id:
             by_run.setdefault(run_id, []).append(entry)
-    return by_run
+    return RunIndex(by_run, unreadable)
 
 
-def _any_entry_has(entry_jsons: Iterable[str], member: str, value: str) -> bool:
+def _any_entry_has(entry_jsons: Iterable[str | None], member: str, value: str) -> bool:
     """True when a parsed entry's *member* equals the non-empty string *value*.
 
     A generator passed here stops at the first match.
+
+    Raises:
+        UnreadableEntryError: none matched, and an entry could not be read.
     """
     if not isinstance(value, str) or not value:
         return False
-    for entry_json in entry_jsons:
-        try:
-            entry = json.loads(entry_json)
-        except (TypeError, ValueError):
-            continue
-        if isinstance(entry, dict) and entry.get(member) == value:
+    unreadable = False
+    for entry in _parsed_entries(entry_jsons):
+        if entry is None:
+            unreadable = True
+        elif entry.get(member) == value:
             return True
+    if unreadable:
+        raise UnreadableEntryError(_CANNOT_LOOK_UP)
     return False
 
 
@@ -1115,7 +1242,11 @@ class MerkleLog:
 
         Compared as a parsed JSON value, never as a SQL pattern: a ``LIKE`` over
         ``entry_json`` let ``%``, ``_%`` or a signer's ``keyid`` match (attack A4,
-        2026-10-23). A leaf whose entry is not a JSON object matches nothing.
+        2026-10-23).
+
+        Raises:
+            UnreadableEntryError: none matches, and an entry cannot be read. So do
+                the other lookups by a member of the entry.
         """
         return _any_entry_has(self._entry_jsons(), "capsule_id", capsule_id)
 
@@ -1133,17 +1264,24 @@ class MerkleLog:
         return _entries_where(self._entry_jsons(), "run_id", run_id)
 
     @_one_state
-    def entries_by_run(self) -> dict[str, list[dict[str, Any]]]:
+    def run_index(self) -> RunIndex:
         """:meth:`run_entries` of every run the log names, from one read."""
         return _group_by_run(self._entry_jsons())
 
     def names_a_run(self) -> bool:
         """True when a stored seal entry carries a ``run_id``."""
-        return bool(self.entries_by_run())
+        return self.run_index().names_a_run()
 
-    def _entry_jsons(self) -> Iterator[str]:
-        for (entry_json,) in self._conn.execute("SELECT entry_json FROM leaves"):
-            yield entry_json
+    def _entry_jsons(self) -> Iterator[str | None]:
+        """Every entry body; None for one that is not text."""
+        for (stored,) in self._conn.execute(
+            f"SELECT {_SQLITE_ENTRY_JSON} FROM leaves"  # noqa: S608
+        ):
+            # _stored_text, without a call for each row of a large log.
+            try:
+                yield None if stored is None else stored.decode()
+            except UnicodeDecodeError:
+                yield None
 
     def _init_root_version(self, requested: int | None) -> int:
         with self._conn:
@@ -1266,9 +1404,10 @@ class MerkleLog:
     def current_root(self) -> str | None:
         """Return the current Merkle root hash, or None if the log is empty."""
         row = self._conn.execute(
-            "SELECT root_hash FROM tree_heads ORDER BY tree_size DESC LIMIT 1"
+            f"SELECT {_SQLITE_ROOT_HASH} FROM tree_heads"  # noqa: S608
+            " ORDER BY tree_size DESC LIMIT 1"
         ).fetchone()
-        return row[0] if row else None
+        return _head_hash(row[0]) if row else None
 
     @_one_state
     def tree_size(self) -> int:
@@ -1279,12 +1418,10 @@ class MerkleLog:
     def get_leaf(self, leaf_index: int) -> dict[str, object] | None:
         """Return the stored log entry dict for *leaf_index*, or None."""
         row = self._conn.execute(
-            "SELECT entry_json FROM leaves WHERE leaf_index = ?", (leaf_index,)
+            f"SELECT {_SQLITE_ENTRY_JSON} FROM leaves WHERE leaf_index = ?",  # noqa: S608
+            (leaf_index,),
         ).fetchone()
-        if row is None:
-            return None
-        result: dict[str, object] = json.loads(row[0])
-        return result
+        return None if row is None else _entry_body(row[0], leaf_index)
 
     @_one_state
     def get_leaf_hash(self, leaf_index: int) -> str:
@@ -1329,7 +1466,7 @@ class MerkleLog:
             "SELECT 1 FROM leaves WHERE entry_json LIKE ? LIMIT 1",
             (_keyid_pattern(keyid),),
         ).fetchone()
-        return row is not None
+        return row is not None or _any_entry_has(self._entry_jsons(), "keyid", keyid)
 
     @_one_state
     def get_inclusion_proof(self, leaf_index: int) -> list[str]:
@@ -1397,9 +1534,10 @@ class MerkleLog:
     def root_at_size(self, tree_size: int) -> str | None:
         """Stored tree head at *tree_size*, if recorded."""
         row = self._conn.execute(
-            "SELECT root_hash FROM tree_heads WHERE tree_size = ?", (tree_size,)
+            f"SELECT {_SQLITE_ROOT_HASH} FROM tree_heads WHERE tree_size = ?",  # noqa: S608
+            (tree_size,),
         ).fetchone()
-        return row[0] if row else None
+        return _head_hash(row[0]) if row else None
 
     @_one_state
     def verify_consistency(self) -> ConsistencyResult:
@@ -1414,17 +1552,21 @@ class MerkleLog:
         version = self._root_version
 
         rows = self._conn.execute(
-            f"SELECT leaf_index, {_SQLITE_LEAF_HASH}, entry_json"  # noqa: S608
+            f"SELECT leaf_index, {_SQLITE_LEAF_HASH}, {_SQLITE_ENTRY_JSON}"  # noqa: S608
             " FROM leaves ORDER BY leaf_index"
         ).fetchall()
 
         unreadable: list[tuple[int, int]] = []
         for position, row in enumerate(rows):
+            entry_json = _stored_text(row[2])
+            if entry_json is None:
+                errors.append(_unreadable_body_error(row[0]))
             if not _is_leaf_hash(row[1]):
                 unreadable.append((position, row[0]))
                 continue
-            entry_bytes = row[2].encode("utf-8")
-            expected = _leaf_hash(entry_bytes)
+            if entry_json is None:
+                continue
+            expected = _leaf_hash(entry_json.encode("utf-8"))
             if expected != row[1]:
                 errors.append(
                     f"leaf {row[0]}: stored={row[1][:16]}… "
@@ -1437,20 +1579,22 @@ class MerkleLog:
             leaf_hashes = leaf_hashes[: unreadable[0][0] + 1]
         computed_root = "" if unreadable else compute_root(leaf_hashes, root_version=version)
 
-        heads = dict(self._conn.execute("SELECT tree_size, root_hash FROM tree_heads"))
+        heads = {
+            size: _stored_text(root)
+            for size, root in self._conn.execute(
+                f"SELECT tree_size, {_SQLITE_ROOT_HASH} FROM tree_heads"  # noqa: S608
+            )
+        }
+        errors.extend(_unreadable_head_errors(heads))
         errors.extend(_earlier_head_errors(heads, leaf_hashes, version))
 
-        stored_head = self._conn.execute(
-            "SELECT root_hash FROM tree_heads WHERE tree_size = ?",
-            (len(rows),),
-        ).fetchone()
-
-        if stored_head is None and len(rows) > 0:
+        stored_head = heads.get(len(rows))
+        if len(rows) not in heads and len(rows) > 0:
             errors.append(f"no tree_head found for size {len(rows)}")
-        elif stored_head is not None and not unreadable and stored_head[0] != computed_root:
+        elif stored_head is not None and not unreadable and stored_head != computed_root:
             errors.append(
                 f"root mismatch at size {len(rows)}: "
-                f"stored={stored_head[0][:16]}… "
+                f"stored={stored_head[:16]}… "
                 f"computed={computed_root[:16]}…"
             )
 
@@ -1808,7 +1952,7 @@ class PostgresMerkleLog:
                 "SELECT root_hash FROM nova_seal_tree_heads ORDER BY tree_size DESC LIMIT 1"
             )
             row = cur.fetchone()
-        return row[0] if row else None
+        return _head_hash(row[0]) if row else None
 
     def tree_size(self) -> int:
         self._ensure_connected()
@@ -1825,10 +1969,7 @@ class PostgresMerkleLog:
                 (leaf_index,),
             )
             row = cur.fetchone()
-        if row is None:
-            return None
-        result: dict[str, object] = json.loads(row[0])
-        return result
+        return None if row is None else _entry_body(row[0], leaf_index)
 
     def get_leaf_hash(self, leaf_index: int) -> str:
         """Return the stored leaf_hash for leaf_index (used for inclusion proof verification)."""
@@ -1841,6 +1982,8 @@ class PostgresMerkleLog:
             row = cur.fetchone()
         if row is None:
             raise MerkleError(f"leaf_index {leaf_index} not found")
+        if not _is_leaf_hash(row[0]):
+            raise UnreadableLeafError(f"entry {leaf_index} has an unreadable hash")
         return str(row[0])
 
     def find_leaf_index(self, leaf_hash: str) -> int | None:
@@ -1865,7 +2008,7 @@ class PostgresMerkleLog:
                 (_keyid_pattern(keyid),),
             )
             row = cur.fetchone()
-        return row is not None
+        return row is not None or _any_entry_has(self._entry_jsons(), "keyid", keyid)
 
     def has_entry_for_capsule_id(self, capsule_id: str) -> bool:
         """Exact ``capsule_id`` match over parsed entries, never a pattern (see MerkleLog)."""
@@ -1881,14 +2024,15 @@ class PostgresMerkleLog:
 
     def names_a_run(self) -> bool:
         """True when a stored seal entry carries a ``run_id``."""
-        return bool(_group_by_run(self._entry_jsons()))
+        return _group_by_run(self._entry_jsons()).names_a_run()
 
-    def _entry_jsons(self) -> Iterator[str]:
+    def _entry_jsons(self) -> Iterator[str | None]:
+        """Every entry body; None for one that is not text."""
         self._ensure_connected()
         with self._conn.cursor() as cur:
             cur.execute("SELECT entry_json FROM nova_seal_leaves")
-            for (entry_json,) in cur:
-                yield entry_json
+            for (stored,) in cur:
+                yield _stored_text(stored)
 
     def get_inclusion_proof(self, leaf_index: int) -> list[str]:
         version = self.root_version
@@ -1940,11 +2084,24 @@ class PostgresMerkleLog:
                 (tree_size,),
             )
             row = cur.fetchone()
-        return row[0] if row else None
+        return _head_hash(row[0]) if row else None
 
     # ------------------------------------------------------------------
     # Consistency verification
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _entry_errors(leaf_index: int, leaf_hash: object, stored: object) -> list[str]:
+        """Compare one entry body with its leaf hash. An unreadable hash is reported apart."""
+        entry_json = _stored_text(stored)
+        if entry_json is None:
+            return [_unreadable_body_error(leaf_index)]
+        if not isinstance(leaf_hash, str) or not _is_leaf_hash(leaf_hash):
+            return []
+        expected = _leaf_hash(entry_json.encode("utf-8"))
+        if expected == leaf_hash:
+            return []
+        return [f"leaf {leaf_index}: stored={leaf_hash[:16]}… expected={expected[:16]}…"]
 
     def _every_head_errors(self, leaf_hashes: list[str], version: int) -> list[str]:
         """Compare the stored head of every earlier size: most of the time of a check.
@@ -1953,9 +2110,11 @@ class PostgresMerkleLog:
         """
         with self._conn.cursor() as cur:
             cur.execute("SELECT tree_size, root_hash FROM nova_seal_tree_heads")
-            heads: dict[int, str] = {int(size): str(root) for size, root in cur.fetchall()}
+            heads = {int(size): _stored_text(root) for size, root in cur.fetchall()}
         earlier = _earlier_head_errors(heads, leaf_hashes, version)
-        return [*earlier, _PG_RACE_NOTE] if earlier else []
+        if earlier:
+            earlier.append(_PG_RACE_NOTE)
+        return [*_unreadable_head_errors(heads), *earlier]
 
     def verify_consistency(self, *, full: bool = False) -> ConsistencyResult:
         """Verify Merkle log consistency.
@@ -2021,15 +2180,8 @@ class PostgresMerkleLog:
             )
             sample_rows = cur.fetchall()
 
-        for idx, stored_hash, entry_json in sample_rows:
-            if not _is_leaf_hash(stored_hash):
-                continue  # reported below
-            entry_bytes = entry_json.encode("utf-8")
-            expected = _leaf_hash(entry_bytes)
-            if expected != stored_hash:
-                errors.append(
-                    f"leaf {idx}: stored={stored_hash[:16]}… expected={expected[:16]}…"
-                )
+        for idx, stored_hash, stored in sample_rows:
+            errors.extend(self._entry_errors(idx, stored_hash, stored))
 
         # ------ Full entry re-hash (opt-in) ------
         if full and leaf_count > sample_size:
@@ -2043,15 +2195,9 @@ class PostgresMerkleLog:
                     batch = cur.fetchmany(10_000)
                     if not batch:
                         break
-                    for idx, stored_hash, entry_json in batch:
-                        if idx in sampled or not _is_leaf_hash(stored_hash):
-                            continue  # already checked, or reported below
-                        entry_bytes = entry_json.encode("utf-8")
-                        expected = _leaf_hash(entry_bytes)
-                        if expected != stored_hash:
-                            errors.append(
-                                f"leaf {idx}: stored={stored_hash[:16]}… expected={expected[:16]}…"
-                            )
+                    for idx, stored_hash, stored in batch:
+                        if idx not in sampled:  # else already checked
+                            errors.extend(self._entry_errors(idx, stored_hash, stored))
 
         # ------ Root recomputation from stored leaf_hashes ------
         # Read only leaf_hash (not entry_json) — fast streaming read.
@@ -2079,14 +2225,15 @@ class PostgresMerkleLog:
                 "SELECT root_hash FROM nova_seal_tree_heads WHERE tree_size = %s",
                 (leaf_count,),
             )
-            stored_head = cur.fetchone()
+            head_row = cur.fetchone()
 
-        if stored_head is None:
+        stored_head = None if head_row is None else _stored_text(head_row[0])
+        if head_row is None:
             errors.append(f"no tree_head found for size {leaf_count}")
-        elif not unreadable and stored_head[0] != computed_root:
+        elif stored_head is not None and not unreadable and stored_head != computed_root:
             errors.append(
                 f"root mismatch at size {leaf_count}: "
-                f"stored={stored_head[0][:16]}… computed={computed_root[:16]}…"
+                f"stored={stored_head[:16]}… computed={computed_root[:16]}…"
             )
 
         with self._conn.cursor() as cur:
