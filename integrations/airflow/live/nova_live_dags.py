@@ -6,7 +6,7 @@ import json
 import os
 import urllib.request
 from dataclasses import asdict
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +79,11 @@ with DAG("nova_live_interrupt", schedule=None, catchup=False):
             task_id=name, command=[PYTHON, "-c", SLEEPER, str(ROOT / f"{name}.pid")],
             execution_timeout=limit, **CAPTURE,
         )
+
+# The same task in a run started by hand and in the runs of a backfill.
+with DAG("nova_live_daily", schedule="@daily", start_date=datetime(2026, 1, 1, tzinfo=UTC),
+         catchup=False):
+    NovaCaptureOperator(task_id="daily", command=AGENT, **CAPTURE)
 
 
 def _get(path: str, token: str | None = None) -> Any:

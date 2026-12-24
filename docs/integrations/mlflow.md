@@ -202,7 +202,7 @@ outcome of the job**: the outcome stays in the capsule.
 | `local_only` | No destination given; `tags` is the preview. |
 | `dry_run` | No run exists for this capsule; one would be created. |
 | `published` | Run created and its tags read back. |
-| `already_published` | The experiment already has a run for this capsule, including one tagged by `link_run`. |
+| `already_published` | The experiment already has a run for this capsule, including one tagged by `link_run`. `matching_runs` (since v0.125.0) says how many; with more than one, `mlflow_run_id` is only one of them. |
 | `conflict` | A run has this capsule run id and a different digest. Nothing is written. |
 | `run_deleted` | The run for this capsule was deleted. It is not created again. |
 | `run_unavailable` | The experiment could not be searched, so nothing was created. |
@@ -541,4 +541,5 @@ or the capsule of a run. By hand, for runs that `link_run` or `publish_run` tagg
 
 For captures made by an Airflow task, the experimental
 [Airflow join](../../integrations/airflow/README.md#join-to-mlflow-runs) (first ships in 0.125.0)
-checks offline that saved receipts tie a task try, a capsule and an MLflow run together.
+checks offline that saved receipts tie a task try, a capsule and an MLflow run together, for one
+task or a whole DAG run.
