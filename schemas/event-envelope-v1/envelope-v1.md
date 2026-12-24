@@ -8,7 +8,7 @@
 
 ## 1. Overview
 
-Event Envelope v1 is the canonical wire format for all evidence events in NovaFabric. Every event emitted by an AI agent, captured by a collector, or stored in the evidence fabric is encoded as an `EventEnvelope`. The format is designed to be forward-compatible: unknown fields are tolerated (the JSON Schema sets `additionalProperties: true`), and all downstream consumers are required to ignore fields they do not recognise.
+Event Envelope v1 is the canonical wire format for all evidence events in NovaFabric. Every event emitted by an AI agent, captured by a collector, or stored in the evidence fabric is encoded as an `EventEnvelope`. The format is designed to be forward-compatible: unknown fields are tolerated (the JSON Schema sets `additionalProperties: true`), and all downstream consumers are required to ignore fields they do not recognise. A component that reads an envelope and writes it again keeps them: the Python model and the Go type both do.
 
 The envelope carries both the identity context of the event (who emitted it, in which run, on which cluster) and the observability context (W3C Trace Context IDs) needed to correlate it with OTel spans and logs. Payload content is event-type-specific and intentionally left open: the envelope is a routing and integrity layer, not a data-modelling layer. Downstream case studies — parent/child capsule, object capsule store, metadata database, lineage-at-scale — each extract only the fields they need and ignore the rest.
 
@@ -103,6 +103,12 @@ When events are delivered over CloudEvents (e.g., via NATS CloudEvents bridge), 
 | `started_at` | `time` | CloudEvents `time` attribute (RFC 3339). |
 | `"1.0"` | `specversion` | Always `"1.0"` for CloudEvents v1.0. |
 | `trace_id` + `span_id` | `traceparent` (extension) | W3C traceparent: `00-{trace_id}-{span_id}-01`. Carried as a CloudEvents extension attribute. |
+
+**Attributes without an envelope field.** A reader keeps every other extension attribute, and a producer's `subject`, `dataschema` and `datacontenttype`, in the envelope under `cloudevents_extensions`, and a writer sends them again. CloudEvents 1.0.2 says that an intermediary SHOULD forward optional attributes. An attribute with a `null` value is unset and is not kept. An entry of `cloudevents_extensions` never sets an attribute that comes from an envelope field: with a null `tenant_id`, it cannot name a tenant. `cloudevents_extensions` is not in the JSON Schema, which allows it as an unknown field.
+
+CloudEvents has no type for a fraction, an array, an object or an integer beyond 32 bits, and a name holds only letters and digits. The Go writer refuses such an entry with an error; the Python writer sends it as it is. Send a large integer as a string.
+
+**Not carried.** Neither mapping (OTLP in section 3, CloudEvents here) carries an unknown top-level envelope field, the OTLP mapping does not carry `cloudevents_extensions`, and the flags of `traceparent` always read `01` after a round trip. Only the JSON form of the envelope keeps everything.
 
 ---
 
