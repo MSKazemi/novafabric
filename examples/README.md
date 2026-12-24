@@ -55,7 +55,7 @@ ls examples/replay-and-diff/runs/
 for s in train-v1 eval-v1 promote-v1; do
   uv run nova capture --output-dir examples/lineage-chain/runs python examples/lineage-chain/step.py $s
 done
-nova lineage blast-radius local:datasets/training-set@1.0.0
+uv run nova lineage blast-radius local:datasets/training-set@1.0.0
 
 # hpc-slurm-job and notebook-capture, without a scheduler or Jupyter
 NOVAFABRIC_EXAMPLE_OUT=/tmp/metrics.json \
