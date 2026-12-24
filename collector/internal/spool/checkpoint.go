@@ -68,11 +68,9 @@ func LoadCheckpoint(dir string) (*Checkpoint, error) {
 	if jsonErr := json.Unmarshal(raw, &cp.data); jsonErr != nil {
 		return nil, fmt.Errorf("spool: parse checkpoint %s: %w", path, jsonErr)
 	}
-	if !cp.data.Initialized {
-		// Checkpoint file exists but was written by an older version without the
-		// Initialized field.  Trust the stored LastAckSeq.
-		cp.data.Initialized = true
-	}
+	// An older version wrote no Initialized field, so the stored LastAckSeq decides. A file
+	// without one, or with the sentinel, acknowledges nothing.
+	cp.data.Initialized = cp.data.LastAckSeq != neverAckedSentinel
 	return cp, nil
 }
 
@@ -89,7 +87,6 @@ var ErrCheckpointMoved = errors.New(
 // primitive used in the spool.
 func (cp *Checkpoint) Advance(seq uint64, offset int64) error {
 	if disk, err := LoadCheckpoint(cp.dir); err == nil && disk.HasAcked() &&
-		disk.LastAckSeq() != neverAckedSentinel &&
 		(disk.LastAckSeq() > seq || disk.LastAckSeq() == seq && disk.LastAckOffset() > offset) {
 		return fmt.Errorf("%w (at segment %d, not %d)", ErrCheckpointMoved, disk.LastAckSeq(), seq)
 	}
@@ -153,24 +150,32 @@ func (cp *Checkpoint) LastAckOffset() int64 { return cp.data.LastAckOffset }
 // of this file. An earlier version counted an event that ends in \r one byte short, so its
 // offset can lie inside a line, never past what was sent: reading then resumes at the start
 // of that line, which may send events twice but skips none.
+//
+// A segment that exists but cannot be read counts as partly acknowledged: nobody can tell,
+// so it is kept, and the reader stops at it with the error. The Python writer has the same
+// rule (_partly_acked in novafabric.collector_cffi.spool); testdata/format_cases.json holds
+// the cases both are tested on.
 func partlyAcked(path string, cp *Checkpoint) (resume int64, ok bool) {
 	off := cp.LastAckOffset()
 	if !cp.HasAcked() || seqFromPath(path) != cp.LastAckSeq() || off <= 0 {
 		return 0, false
 	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return off, !errors.Is(err, fs.ErrNotExist)
+	}
+	if info.Size()-headerSize <= off {
+		return 0, false
+	}
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, false
+		return off, !errors.Is(err, fs.ErrNotExist)
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || info.Size()-headerSize <= off {
-		return 0, false
-	}
 	before := make([]byte, min(off, maxLineBytes+1))
 	start := off - int64(len(before))
 	if _, err := f.ReadAt(before, headerSize+start); err != nil {
-		return 0, false
+		return off, true
 	}
 	if nl := bytes.LastIndexByte(before, '\n'); nl >= 0 {
 		return start + int64(nl) + 1, true

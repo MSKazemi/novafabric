@@ -26,7 +26,7 @@ import struct
 import threading
 import time
 from pathlib import Path
-from typing import Any, Union
+from typing import Any, NamedTuple, Union
 
 from novafabric._safe_path import fsync_dir
 
@@ -39,6 +39,8 @@ _HEADER_VERSION: int = 1
 _MIB = 1024 * 1024
 #: ``checkpoint.json`` is a few dozen bytes; anything larger is not one.
 _MAX_CHECKPOINT_BYTES = 64 * 1024
+#: The longest line the forwarder reads (``spool.maxLineBytes``).
+_MAX_LINE_BYTES = 1 << 20
 #: Go's "never acknowledged" sentinel (``math.MaxUint64``) and anything near it.
 _NEVER_ACKED = 2**63
 
@@ -264,11 +266,20 @@ def _set_aside_bytes(spool_dir: Path) -> int:
     return total
 
 
-def _read_acked_seq(spool_dir: Path) -> int | None:
-    """The forwarder's last acknowledged sequence, or ``None`` (none, or unreadable).
+class _Checkpoint(NamedTuple):
+    """What the forwarder has acknowledged: all below *seq*, and *seq* up to *offset*."""
 
-    The same rules as the pure-Python spool writer: an oversized, malformed or
-    sentinel checkpoint acknowledges nothing, so nothing is evicted on its word.
+    seq: int
+    #: Bytes past the segment header; 0 means the whole segment, ``None`` that
+    #: the file holds no usable number.
+    offset: int | None
+
+
+def _read_checkpoint(spool_dir: Path) -> _Checkpoint | None:
+    """The forwarder's checkpoint, or ``None`` (none, or unreadable).
+
+    An oversized, malformed or sentinel checkpoint acknowledges nothing, so
+    nothing is evicted on its word.
     """
     try:
         with open(spool_dir / "checkpoint.json", "rb") as fh:
@@ -276,10 +287,48 @@ def _read_acked_seq(spool_dir: Path) -> int | None:
         doc = json.loads(raw) if len(raw) <= _MAX_CHECKPOINT_BYTES else None
     except (OSError, ValueError):
         return None
-    seq = doc.get("last_ack_seq") if isinstance(doc, dict) else None
+    if not isinstance(doc, dict):
+        return None
+    seq = doc.get("last_ack_seq")
     if isinstance(seq, bool) or not isinstance(seq, int) or not 0 <= seq < _NEVER_ACKED:
         return None
-    return seq
+    offset = doc.get("last_ack_offset")
+    if offset is None:
+        return _Checkpoint(seq, 0)
+    usable = isinstance(offset, int) and not isinstance(offset, bool)
+    return _Checkpoint(seq, offset if usable else None)
+
+
+def _partly_acked(path: Path, seq: int, checkpoint: _Checkpoint) -> int | None:
+    """Where unsent events start in the checkpoint's own segment, else ``None``.
+
+    The rule of Go's ``partlyAcked`` (collector/internal/spool/checkpoint.go),
+    tested on the same cases (its ``testdata/format_cases.json``): the
+    acknowledged offset, or the start of the line it lies in. A segment that
+    exists but cannot be read counts as partly acknowledged.
+    """
+    offset = checkpoint.offset
+    if seq != checkpoint.seq or offset is None or offset <= 0:
+        return None
+    try:
+        if path.stat().st_size - _HEADER_SIZE <= offset:
+            return None
+        start = max(0, offset - _MAX_LINE_BYTES - 1)
+        with open(path, "rb") as fh:
+            fh.seek(_HEADER_SIZE + start)
+            newline = fh.read(offset - start).rfind(b"\n")
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return offset
+    return start + newline + 1 if newline >= 0 else 0
+
+
+def _evictable(path: Path, seq: int, checkpoint: _Checkpoint | None) -> bool:
+    """Whether every event of segment *seq* has been sent, so a full spool may drop it."""
+    if checkpoint is None or checkpoint.offset is None or seq > checkpoint.seq:
+        return False
+    return _partly_acked(path, seq, checkpoint) is None
 
 
 class _ByteBudget:
@@ -315,12 +364,12 @@ class _ByteBudget:
         segments = _scan_segments(self._dir)
         total = sum(n for _, _, n in segments) + _set_aside_bytes(self._dir)
         if total + size > self.max_bytes:
-            acked = _read_acked_seq(self._dir)
+            checkpoint = _read_checkpoint(self._dir)
             for seq, path, seg_size in segments:
                 if total + size <= self.max_bytes - self.max_bytes // 10:
                     break
-                if acked is None or seq > acked:
-                    break  # oldest-first: everything from here on is unforwarded
+                if not _evictable(path, seq, checkpoint):
+                    break  # oldest-first: from here on there are unforwarded events
                 try:
                     path.unlink()
                 except FileNotFoundError:
@@ -390,12 +439,12 @@ class _PurePythonSpool:
 
         with self._lock:
             committed = self._committed()
-            acked = self._acked_seq()
-            self._make_room(committed, acked)
+            checkpoint = _read_checkpoint(self._dir)
+            self._make_room(committed, checkpoint)
             self._budget.reserve(_segment_bytes(data))
             floor = max([self._seq, *(n + 1 for n, _ in committed)])
-            if acked is not None:
-                floor = max(floor, acked + 1)
+            if checkpoint is not None:
+                floor = max(floor, checkpoint.seq + 1)
             self._seq = self._write_segment(floor, data) + 1
 
     def drain(self) -> None:
@@ -423,20 +472,9 @@ class _PurePythonSpool:
                 continue
         return sorted(found)
 
-    def _acked_seq(self) -> int | None:
-        """The forwarder's last acknowledged sequence, or ``None`` (none, or unreadable)."""
-        try:
-            with open(self._dir / "checkpoint.json", "rb") as fh:
-                raw = fh.read(_MAX_CHECKPOINT_BYTES + 1)
-            doc = json.loads(raw) if len(raw) <= _MAX_CHECKPOINT_BYTES else None
-        except (OSError, ValueError):
-            return None
-        seq = doc.get("last_ack_seq") if isinstance(doc, dict) else None
-        if isinstance(seq, bool) or not isinstance(seq, int) or not 0 <= seq < _NEVER_ACKED:
-            return None
-        return seq
-
-    def _make_room(self, committed: list[tuple[int, Path]], acked: int | None) -> None:
+    def _make_room(
+        self, committed: list[tuple[int, Path]], checkpoint: _Checkpoint | None
+    ) -> None:
         """Evict acknowledged segments until one more fits; refuse if none can go."""
         if self._max_files <= 0:
             return
@@ -444,8 +482,8 @@ class _PurePythonSpool:
         for seq, path in committed:
             if excess <= 0:
                 return
-            if acked is None or seq > acked:
-                break  # oldest-first: everything from here on is unforwarded
+            if not _evictable(path, seq, checkpoint):
+                break  # oldest-first: from here on there are unforwarded events
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -481,12 +519,12 @@ class _PurePythonSpool:
                     # forwarder drained it since it was chosen; at or below the
                     # checkpoint it is never read. A forwarder that read this very
                     # segment also lands here: it is then sent twice (at-least-once).
-                    acked = self._acked_seq()
-                    if acked is None or acked < seq:
+                    checkpoint = _read_checkpoint(self._dir)
+                    if checkpoint is None or checkpoint.seq < seq:
                         fsync_dir(self._dir)
                         return seq
                     dst.unlink(missing_ok=True)
-                    seq = acked + 1
+                    seq = checkpoint.seq + 1
                 # The header records the sequence, so rewrite it before the next try.
                 with open(tmp_path, "r+b") as f:
                     f.seek(4)
