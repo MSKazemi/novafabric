@@ -65,22 +65,31 @@ for (const width of WIDTHS) {
 
 // The views whose panels only show with data in them: axe found skipped headings, scroll
 // areas without keyboard access and an unnamed table column there, not on the views above.
+// The tabs and the open run are separate tests, so that neither comes near the time limit.
+const WITH_DATA = [
+  { what: 'the views with data', views: WIDE_VIEWS.filter((v) => !v.query.includes('run=')) },
+  { what: 'each view of an open run', views: WIDE_VIEWS.filter((v) => v.query.includes('run=')) },
+];
+
 for (const [width, theme] of [[390, 'light'], [1440, 'dark']] as const) {
-  test(`a11y: ${width}px ${theme} theme, the views with data have no axe finding`, async ({ page }) => {
-    test.setTimeout(120_000);
-    await page.setViewportSize({ width, height: 900 });
-    await page.emulateMedia({ colorScheme: theme });
-    await page.addInitScript((t) => {
-      try { localStorage.setItem('novafabric.theme', t); } catch { /* storage unavailable */ }
-    }, theme);
-    await mockApi(page, { ...VIEW_ROUTES, ...WIDE_VIEW_ROUTES, ...capsuleRoutes('run-001') });
-    for (const { query, ready } of WIDE_VIEWS) {
-      await gotoDashboard(page, query);
-      await expect(ready(page), `${query} at ${width}px`).toBeVisible();
-      await page.waitForLoadState('networkidle');
-      expect(await viewViolations(page), `${query} at ${width}px ${theme}`).toEqual([]);
-    }
-  });
+  for (const { what, views } of WITH_DATA) {
+    test(`a11y: ${width}px ${theme} theme, no axe finding in ${what}`, async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width, height: 900 });
+      await page.emulateMedia({ colorScheme: theme });
+      await page.addInitScript((t) => {
+        try { localStorage.setItem('novafabric.theme', t); } catch { /* storage unavailable */ }
+      }, theme);
+      await mockApi(page, { ...VIEW_ROUTES, ...WIDE_VIEW_ROUTES, ...capsuleRoutes('run-001') });
+      for (const { query, open, ready } of views) {
+        await gotoDashboard(page, query);
+        await open?.(page);
+        await expect(ready(page), `${query} at ${width}px`).toBeVisible();
+        await page.waitForLoadState('networkidle');
+        expect(await viewViolations(page), `${query} at ${width}px ${theme}`).toEqual([]);
+      }
+    });
+  }
 }
 
 /**
@@ -214,9 +223,11 @@ for (const width of [390, 640] as const) {
     // A screen-reader-only label in a table is positioned against the page unless its scroll
     // box is positioned, and then widens the page.
     test('the views with data do not scroll sideways', async ({ page }) => {
+      test.setTimeout(60_000);
       await mockApi(page, { ...VIEW_ROUTES, ...WIDE_VIEW_ROUTES, ...capsuleRoutes('run-001') });
-      for (const { query, ready } of WIDE_VIEWS) {
+      for (const { query, open, ready } of WIDE_VIEWS) {
         await gotoDashboard(page, query);
+        await open?.(page);
         await expect(ready(page), query).toBeVisible();
         const over = await page.locator('#main-content').evaluate((el) => el.scrollWidth - el.clientWidth);
         expect(over, query).toBeLessThanOrEqual(1);

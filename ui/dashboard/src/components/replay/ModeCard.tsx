@@ -73,7 +73,7 @@ export default function ModeCard({ mode, command, checkCommand, summary, onStart
         )}
       >
         <header className="flex flex-wrap items-center gap-2">
-          <h5 id={titleId} className="text-sm font-medium text-[var(--color-text)]">{mode.title}</h5>
+          <h4 id={titleId} className="text-sm font-medium text-[var(--color-text)]">{mode.title}</h4>
           {mode.sideEffecting
             ? <Badge tone="danger" dot>side-effecting · runs the workload</Badge>
             : <Badge tone="success">executes nothing</Badge>}

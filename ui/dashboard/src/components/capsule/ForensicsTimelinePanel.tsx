@@ -87,9 +87,9 @@ export default function ForensicsTimelinePanel({
 
       {data.gaps.length > 0 && (
         <div>
-          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-[var(--color-text-muted)] mb-1">
+          <h3 className="text-[11px] font-semibold uppercase tracking-wide text-[var(--color-text-muted)] mb-1">
             Gaps ({data.gaps.length})
-          </h4>
+          </h3>
           <ul className="space-y-1">
             {data.gaps.map((gap, i) => (
               <li

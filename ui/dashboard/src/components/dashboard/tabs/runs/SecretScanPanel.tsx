@@ -132,7 +132,7 @@ export default function SecretScanPanel({
 
       {/* Scanner + packs */}
       <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4">
-        <h4 className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono mb-2">Scanner</h4>
+        <h3 className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono mb-2">Scanner</h3>
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs font-mono">
           <dt className="text-[var(--color-text-faint)]">name</dt>
           <dd className="text-[var(--color-text-muted)]">{proof.scanner.name} v{proof.scanner.version}</dd>
@@ -152,10 +152,10 @@ export default function SecretScanPanel({
 
       {/* Targets */}
       <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4">
-        <h4 className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono mb-2">
+        <h3 className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono mb-2">
           Targets ({proof.targets.length})
-        </h4>
-        <div className="overflow-x-auto">
+        </h3>
+        <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Scanned targets">
           <table className="w-full text-[10px] font-mono text-[var(--color-text-muted)]">
             <thead>
               <tr className="text-[var(--color-text-faint)] border-b border-[var(--color-border)]">
@@ -194,9 +194,9 @@ export default function SecretScanPanel({
 
       {/* Findings detail */}
       <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4">
-        <h4 className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono mb-2">
+        <h3 className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono mb-2">
           Findings ({totalFindings})
-        </h4>
+        </h3>
         {totalFindings === 0 ? (
           <p className="text-xs text-[var(--color-text-muted)]">No secrets detected in this capsule.</p>
         ) : (
