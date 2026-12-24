@@ -176,7 +176,9 @@ not a tree over the files of one capsule.
 - Triggers refuse `UPDATE` and `DELETE` on the leaves. On Postgres they also refuse
   `TRUNCATE` on both tables and any change to a stored tree head; a log that an
   earlier release created gets these triggers the next time the owner of its tables
-  opens it. In SQLite the tree heads have no triggers. **Triggers stop mistakes, not
+  opens it. An append that finds a tree head for the size it is about to reach fails with
+  "leaves were removed from the Postgres seal log": the run is captured but not sealed, and
+  `nova seal log verify` reports the log as failed. In SQLite the tree heads have no triggers. **Triggers stop mistakes, not
   the operator:** the owner of the tables, a superuser, or whoever can write the
   SQLite file can disable them and rewrite the log. The protection against that is a
   tree head kept outside the operator's control, witnessed or anchored, and checked

@@ -99,7 +99,8 @@ def migrate_to_postgres_cmd(
 
     Exit code 0 → success (row counts verified).
     Exit code 1 → verification failure (Postgres count < SQLite count, or a
-    sampled primary key is missing), or a row Postgres refused.
+    sampled primary key is missing), a row Postgres refused, or rows in the
+    source with no tenant (nothing is copied).
     Exit code 2 → connection / import error, also when the connection is lost
     part-way, or tables in Postgres whose ids are not UUIDs (nothing is copied).
     """
@@ -161,6 +162,19 @@ def migrate_to_postgres_cmd(
         sqlite_conn.close()
         raise typer.Exit(code=2)
 
+    no_tenant = _rows_without_tenant(sqlite_conn, names)
+    if no_tenant:
+        console.print(
+            f"[red]Error:[/red] rows with no tenant_id, which Postgres cannot hold: "
+            f"{', '.join(f'{table} {count}' for table, count in no_tenant.items())}. Nothing was "
+            "copied or changed. Give each its tenant or delete it in a copy of the SQLite file "
+            "(WHERE tenant_id IS NULL), and run this command on that copy.",
+            highlight=False,
+            soft_wrap=True,
+        )
+        sqlite_conn.close()
+        raise typer.Exit(code=1)
+
     # Written last: naming the source here used to replace it with the report.
     require_writable_file(report, "--report", source=source)
 
@@ -182,7 +196,10 @@ def migrate_to_postgres_cmd(
         if not unusable:
             _ensure_pg_schema(pg_conn)
     except Exception as exc:  # noqa: BLE001
-        console.print(f"[red]Error:[/red] schema bootstrap failed: {exc}")
+        console.print(
+            f"[red]Error:[/red] schema bootstrap failed: {escape(postgres_problem(exc))}",
+            soft_wrap=True,
+        )
         sqlite_conn.close()
         pg_conn.close()
         raise typer.Exit(code=2) from exc
@@ -409,6 +426,8 @@ def run_alembic_upgrade(
         return False, _ALEMBIC_MISSING_HINT
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "no output").strip()
+        # SQLAlchemy ends with the statement, which can fill the whole tail kept below.
+        detail = (detail.rpartition("\n[SQL: ")[0] or detail).strip()
         if scrub:
             detail = detail.replace(scrub, "<dsn redacted>")
         return False, f"alembic exited {proc.returncode}: {detail[-500:]}"
@@ -685,6 +704,23 @@ def _pg_conflict_target(pg_conn: Any, table: str) -> str:
     ).fetchone()
     cols = row[0] if row and row[0] else ""
     return f"({cols})" if cols else ""
+
+
+def _rows_without_tenant(sqlite_conn: sqlite3.Connection, names: set[str]) -> dict[str, int]:
+    """Count the rows with no tenant, per table whose Postgres key needs one."""
+    counts: dict[str, int] = {}
+    for table in ("runs", "signatures", "retention_policies"):
+        if table not in names:
+            continue
+        try:
+            row = sqlite_conn.execute(
+                f"SELECT COUNT(*) FROM {table} WHERE tenant_id IS NULL"  # noqa: S608
+            ).fetchone()
+        except sqlite3.Error:
+            continue  # no such column, or a damaged file: the copy reports it
+        if row[0]:
+            counts[table] = int(row[0])
+    return counts
 
 
 def _tables_with_non_uuid_ids(pg_conn: Any) -> list[str]:

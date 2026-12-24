@@ -63,3 +63,31 @@ def test_an_unknown_id_says_where_it_looked(capsule: Path) -> None:
     result = runner.invoke(app, ["verify", "01NOSUCHRUN", "--json"])
     assert result.exit_code == 1
     assert json.loads(result.stdout)["valid"] is False
+
+
+def test_the_json_report_names_the_copy_that_was_read(capsule: Path) -> None:
+    result = runner.invoke(app, ["verify", capsule.name, "--json"])
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["valid"] is True
+    assert report["capsule"] == capsule.name
+    assert report["capsule_path"] == str(capsule.resolve())
+
+
+@pytest.mark.parametrize("command", [["verify"], ["verify", "--json"], ["validate"], ["replay"]])
+@pytest.mark.parametrize("typed", ["./{}", "{}/"])
+def test_a_path_that_does_not_exist_is_never_a_run_id(
+    capsule: Path, command: list[str], typed: str
+) -> None:
+    """An archive that failed to unpack here must not pass as the copy in the store."""
+    result = runner.invoke(app, [*command, typed.format(capsule.name)])
+    assert result.exit_code == 1, result.output
+    assert str(capsule) not in result.output
+
+
+@pytest.mark.parametrize("command", [["validate"], ["replay", "--dry-run"]])
+def test_validate_and_replay_still_take_the_plain_run_id(
+    capsule: Path, command: list[str]
+) -> None:
+    result = runner.invoke(app, [*command, capsule.name])
+    assert result.exit_code == 0, result.output

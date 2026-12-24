@@ -11,4 +11,5 @@ section: Changed
   version that can be named. The dashboard's rollback dialog lets you pick one, with a warning on a
   version an operator archived. `POST /api/assets/{name}/rollback` takes an optional `to_version`,
   with the gates and audit entry of `nova rollback --to`, and its 409 answer lists the `versions`
-  (experimental).
+  (experimental). A body field the route does not know is now a 422, so a misspelt `toVersion` is
+  not taken for the automatic choice.

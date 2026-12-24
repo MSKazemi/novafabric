@@ -786,6 +786,13 @@ class RedactRequest(BaseModel):
 
 
 class RollbackRequest(BaseModel):
+    """Confirm a rollback. A field the route does not know is refused with 422.
+
+    A misspelt ``to_version`` would otherwise be the automatic choice of a version.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
     reason: str = ""
     #: Version to restore, as ``nova rollback --to``. Absent: chosen automatically.
     #: Never empty: that would silently be the automatic choice.

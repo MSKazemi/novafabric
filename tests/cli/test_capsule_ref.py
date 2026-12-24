@@ -112,6 +112,21 @@ def test_a_multi_segment_ref_is_reported_as_a_path_not_an_id(tmp_path: Path) -> 
     assert "run id" not in msg
 
 
+@pytest.mark.parametrize("ref", [f"./{RUN_ID}", f"{RUN_ID}/", ".", ".."])
+def test_only_a_plain_name_is_looked_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref: str
+) -> None:
+    store = tmp_path / "capsules" / "inner"
+    _make_capsule(store, RUN_ID)
+    (store.parent / "capsule.yaml").write_text("run_id: x\n", encoding="utf-8")  # store/..
+    work = tmp_path / "a" / "work"
+    work.mkdir(parents=True)
+    monkeypatch.chdir(work)
+
+    with pytest.raises(CapsuleRefError, match="No capsule at path"):
+        resolve_capsule_ref(ref, capsule_dir=store)
+
+
 def test_capsule_dir_defaults_to_the_configured_location(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

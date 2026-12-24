@@ -727,8 +727,8 @@ Ansible itself runs on your controller; it is not a NovaFabric dependency. TLS
 certificates, firewalling and where backup sets are kept are also yours. The role can put
 nginx in front of the loopback server with your certificate (opt-in, experimental:
 [TLS reverse proxy](../../deploy/ansible/README.md#tls-reverse-proxy-opt-in)). The README
-lists every variable, the recovery steps and the rollback (restore the pre-upgrade set,
-then install the older release; an older release alone refuses the newer schema).
+lists every variable, the recovery steps and the rollback (install the older release, then
+restore the pre-upgrade set with it; an older release alone refuses the newer schema).
 
 ---
 
