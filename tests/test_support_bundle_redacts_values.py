@@ -625,10 +625,13 @@ def test_a_quote_that_ends_a_string_after_a_name_opens_no_value(line: str) -> No
     assert redact_line(line) == line
 
 
-@pytest.mark.parametrize("after", ['password="{}"', 'password={{"a": "{}"}}', "password: {}", 'x password => "{}"'])
+@pytest.mark.parametrize("after", [
+    'password=" {}"', "password => ' {}'", 'password: " {}', 'x "token= " password=" {}"',
+    'password="{}"', 'password={{"a": "{}"}}', "password: {}", 'x password => "{}"',
+])
 def test_a_quote_read_as_an_opening_one_hides_no_name_after_it(after: str) -> None:
     secret = "Hunter" + "2pw81xy"
-    for before in ('"token= " ', '"token => " if x else '):
+    for before in ('"token= " ', '"token => " if x else ', "'token: ' x "):
         assert secret not in redact_line(before + after.format(secret))
 
 
@@ -644,7 +647,7 @@ def test_a_name_in_brackets_and_every_cookie_before_an_arrow_are_redacted() -> N
     "password => " * 15_000, "password" + "=" * 90_000, "password" + "->" * 45_000, "token-" * 30_000,
     "Bearer password: " * 10_000, "Basic Password1=" * 10_000, "Bearer " + "token=" * 30_000,
     r"\x00" * 40_000, "\x1b[0m" * 40_000, r"\033[1;31m" * 15_000, r"\0" * 60_000,
-    'token=" ' * 20_000, "token => ' a" * 15_000, 'token="' + " " * 150_000,
+    'token=" ' * 20_000, "token => ' a" * 15_000, "token=\" token=' " * 10_000, 'token="' + " " * 150_000,
     '["token"]=> string(5) ' * 7_000, "token=>" + r"\n" * 60_000,
     r"\x00AKIA" * 20_000, r"\nBearer " * 15_000, "\x1b[" + "0;" * 60_000,
 ])

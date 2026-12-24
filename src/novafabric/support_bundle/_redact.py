@@ -183,7 +183,8 @@ _SPACED_SECRET_RE = re.compile(
     r"(?<![A-Za-z0-9_.\-])(?=[A-Za-z0-9_.\-]*?(?:" + _DENY_FRAGMENTS + r"))[A-Za-z0-9_.\-]*+"
     rf"""(?:{_AFTER_NAME}|(?:\\*+["'])?\s*[=:]|(?<=-){_ARROW_HEAD})\s*"""
     r"""(?=["'][ \t]++(?![\r\n,;)\]}"']|[^\w\s]{1,2}(?:\s|\Z)|\Z))"""
-    r"""(?:"((?:[^"\\\r\n]|\\.)++)|'((?:[^'\\\r\n]|\\.)++))""",
+    # Looked at only: when the quote ends a string, the next name may be in this "value".
+    r"""(?="((?:[^"\\\r\n]|\\.)++)|'((?:[^'\\\r\n]|\\.)++))""",
     re.IGNORECASE,
 )
 
