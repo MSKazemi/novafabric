@@ -194,9 +194,13 @@ export default function EvalTab() {
               <div key={m.name} className="flex items-center gap-2">
                 <span className="w-36 truncate">{m.name}</span>
                 <span>{m.baseline_value} → {m.candidate_value}</span>
-                <span className={m.significant ? 'text-[var(--color-status-failure)]' : 'text-[var(--color-text-faint)]'}>
-                  Δ{m.delta.toFixed(3)} {m.p_value != null ? `(p=${m.p_value.toFixed(3)})` : ''}
-                </span>
+                {compare.result?.comparable === false ? (
+                  <span className="text-[var(--color-text-faint)]">Δ{m.delta.toFixed(3)} (not judged)</span>
+                ) : (
+                  <span className={m.significant ? 'text-[var(--color-status-failure)]' : 'text-[var(--color-text-faint)]'}>
+                    Δ{m.delta.toFixed(3)} {m.p_value != null ? `(p=${m.p_value.toFixed(3)})` : ''}
+                  </span>
+                )}
               </div>
             ))}
           </div>

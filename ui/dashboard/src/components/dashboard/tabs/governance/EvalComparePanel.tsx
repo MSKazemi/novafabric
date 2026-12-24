@@ -30,7 +30,7 @@ export default function EvalComparePanel() {
     ok: boolean;
     suite_id?: string;
     regression_detected?: boolean;
-    /** False: different suites, or a baseline metric missing from the candidate. */
+    /** False: different suites, suite versions or images, a missing baseline metric, or a non-finite value. */
     comparable?: boolean;
     missing_metrics?: string[];
     summary?: string;
@@ -196,18 +196,20 @@ export default function EvalComparePanel() {
                       <td className="px-2 py-1.5 text-[var(--color-text-muted)]">{m.candidate_value.toFixed(4)}</td>
                       <td className={clsx(
                         'px-2 py-1.5',
-                        m.delta < 0 ? 'text-[var(--color-status-failure)]' : m.delta > 0 ? 'text-[var(--color-status-success)]' : 'text-[var(--color-text-faint)]',
+                        result.comparable === false ? 'text-[var(--color-text-faint)]' : m.delta < 0 ? 'text-[var(--color-status-failure)]' : m.delta > 0 ? 'text-[var(--color-status-success)]' : 'text-[var(--color-text-faint)]',
                       )}>
                         {m.delta >= 0 ? '+' : ''}{m.delta.toFixed(4)}
                       </td>
                       <td className={clsx(
                         'px-2 py-1.5',
-                        m.relative_delta < 0 ? 'text-[var(--color-status-failure)]' : m.relative_delta > 0 ? 'text-[var(--color-status-success)]' : 'text-[var(--color-text-faint)]',
+                        result.comparable === false ? 'text-[var(--color-text-faint)]' : m.relative_delta < 0 ? 'text-[var(--color-status-failure)]' : m.relative_delta > 0 ? 'text-[var(--color-status-success)]' : 'text-[var(--color-text-faint)]',
                       )}>
                         {isFinite(m.relative_delta) ? `${(m.relative_delta * 100).toFixed(1)}%` : '∞'}
                       </td>
                       <td className="px-2 py-1.5">
-                        {m.significant
+                        {result.comparable === false
+                          ? <span className="text-[var(--color-text-faint)]">not judged</span>
+                          : m.significant
                           ? <span className="text-[var(--color-status-failure)] font-bold">regression</span>
                           : m.improved
                             ? <span className="text-[var(--color-status-success)]">improved</span>

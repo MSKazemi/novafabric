@@ -83,7 +83,7 @@ export default function RunsTab({
   const [detailError, setDetailError] = useState<{ runId: string; message: string } | null>(null);
   const [actionTarget, setActionTarget] = useState<{ run: RunSummary; action: RunAction } | null>(null);
   // Deletes that left data behind, until dismissed; a later delete must not hide an earlier one.
-  const [partialDeletes, setPartialDeletes] = useState<{ runId: string; stores: string[] }[]>([]);
+  const [partialDeletes, setPartialDeletes] = useState<{ runId: string; stores?: string[]; residue?: string }[]>([]);
   const [actionBusy, setActionBusy] = useState(false);
   const [search, setSearch] = useUrlState('q', '');
   const [rawStatus, setRawStatus] = useUrlState('status', 'all', { push: true });
@@ -332,14 +332,14 @@ export default function RunsTab({
         setSecretsReloadTick(t => t + 1);
         onFlash('success', `Redaction proof rewritten — ${res.findings_count} finding${res.findings_count === 1 ? '' : 's'}`);
       } else if (action === 'delete') {
-        const { not_erased: left } = await api.deleteRun(run.run_id);
+        const { not_erased: left, residue } = await api.deleteRun(run.run_id);
         setRuns(prev => prev ? prev.filter(r => r.run_id !== run.run_id) : prev);
         if (selected?.run_id === run.run_id) {
           setSelected(null);
           setCapsule(null);
         }
-        if (left?.length) {
-          setPartialDeletes(prev => [...prev, { runId: run.run_id, stores: left }]);
+        if (left?.length || residue) {
+          setPartialDeletes(prev => [...prev, { runId: run.run_id, stores: left, residue }]);
         } else {
           onFlash('success', `Capsule ${run.run_id} deleted`);
         }
@@ -404,6 +404,7 @@ export default function RunsTab({
               key={d.runId}
               what={`Capsule ${d.runId} deleted`}
               stores={d.stores}
+              residue={d.residue}
               onDismiss={() => setPartialDeletes(prev => prev.filter(p => p.runId !== d.runId))}
             />
           ))}
