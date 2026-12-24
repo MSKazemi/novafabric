@@ -13,6 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/consumer"
+	"go.opentelemetry.io/collector/consumer/consumererror"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/plog/plogotlp"
@@ -99,7 +100,8 @@ func (p *novaSealBatchSignerProcessor) Shutdown(_ context.Context) error {
 //
 // If signing fails:
 //   - fail_open=false → returns an error; the batch is dropped and the next
-//     consumer is NOT called.
+//     consumer is NOT called. The error is permanent only when the batch cannot
+//     be encoded; a failing signer may work on a retry.
 //   - fail_open=true  → logs a warning and forwards the unsigned batch.
 func (p *novaSealBatchSignerProcessor) ConsumeLogs(ctx context.Context, ld plog.Logs) error {
 	if p.signer == nil {
@@ -118,7 +120,9 @@ func (p *novaSealBatchSignerProcessor) ConsumeLogs(ctx context.Context, ld plog.
 	resourceLogs, err := resourceLogsToProto(ld)
 	if err != nil {
 		if !p.cfg.FailOpen {
-			return fmt.Errorf("novaseal_batch_signer: %w", err)
+			// Permanent: the same batch fails the same way every time, and a client
+			// that is told to retry would send it for ever.
+			return consumererror.NewPermanent(fmt.Errorf("novaseal_batch_signer: %w", err))
 		}
 		resourceLogs = encodableResourceLogs(ld)
 	}

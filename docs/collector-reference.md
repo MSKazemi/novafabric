@@ -310,7 +310,7 @@ config loads.
 | Option | Default | Effect |
 |---|---|---|
 | `local_wal` | `false` | Sign with the local dev key (see [The dev key](#the-dev-key)). The only signer that works today |
-| `fail_open` | `false` | `false`: with no signer the processor refuses to start, and a batch that fails to sign is dropped. `true`: batches go out unsigned, with a warning at start |
+| `fail_open` | `false` | `false`: with no signer the processor refuses to start, and a batch that fails to sign is refused: the client may retry it, except one that cannot be encoded (a string that is not valid UTF-8), which it must drop. `true`: batches go out unsigned, with a warning at start |
 | `keystore_endpoint` | — | **planned**, not usable: a set value makes the processor refuse to start, because the KMS keystore needs an mTLS client certificate the config has no fields for |
 | `timeout` | `5s` | Deadline for signing one batch. Must be greater than 0: `0` or a negative value fails `validate` (it does not mean "no timeout") |
 | `send_batch_size` | `1000` | Accepted, no effect yet |

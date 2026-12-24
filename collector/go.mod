@@ -17,6 +17,7 @@ require (
 	go.opentelemetry.io/collector/confmap/provider/fileprovider v1.73.0
 	go.opentelemetry.io/collector/confmap/provider/yamlprovider v1.73.0
 	go.opentelemetry.io/collector/consumer v1.73.0
+	go.opentelemetry.io/collector/consumer/consumererror v0.167.0
 	go.opentelemetry.io/collector/consumer/consumertest v0.167.0
 	go.opentelemetry.io/collector/featuregate v1.73.0
 	go.opentelemetry.io/collector/otelcol v0.167.0
@@ -79,7 +80,6 @@ require (
 	go.opentelemetry.io/collector/connector v0.167.0 // indirect
 	go.opentelemetry.io/collector/connector/connectortest v0.167.0 // indirect
 	go.opentelemetry.io/collector/connector/xconnector v0.167.0 // indirect
-	go.opentelemetry.io/collector/consumer/consumererror v0.167.0 // indirect
 	go.opentelemetry.io/collector/consumer/xconsumer v0.167.0 // indirect
 	go.opentelemetry.io/collector/exporter v1.73.0 // indirect
 	go.opentelemetry.io/collector/exporter/exportertest v0.167.0 // indirect
