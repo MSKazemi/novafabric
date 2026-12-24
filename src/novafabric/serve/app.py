@@ -197,6 +197,7 @@ from novafabric.serve.routers.query_panel import build_query_panel_router
 from novafabric.serve.routers.replay_workspace import (
     build_replay_workspace_router,
     replay_capsule,
+    replay_path,
 )
 from novafabric.serve.routers.report_export import build_report_export_router
 from novafabric.serve.routers.saved_views import build_saved_views_router
@@ -4894,7 +4895,10 @@ def create_app(
             report = await asyncio.to_thread(engine.compare, cdir_a, cdir_b, limits=limits)
         except ComparisonTooLargeError as exc:
             detail = too_large_detail(
-                exc.measure, exc.limit, exc.found, run_a, run_b, exc.file
+                exc.measure, exc.limit, exc.found, run_a, run_b, exc.file,
+                replays=_shown_replays(
+                    (run_a, run_b), capsule_dir, full=full_paths(request)
+                ),
             )
             raise HTTPException(status_code=413, detail=detail) from exc
         except CapsuleFileError as exc:
@@ -4975,7 +4979,10 @@ def create_app(
             logger.warning("refused a comparison: %d are already in progress", bound)
             raise HTTPException(
                 status_code=503,
-                detail=busy_detail(bound, run_a, run_b),
+                detail=busy_detail(
+                    bound, run_a, run_b,
+                    _shown_replays((run_a, run_b), capsule_dir, full=full_paths(request)),
+                ),
                 headers={"Retry-After": str(DIFF_RETRY_AFTER_S)},
             )
         # Released when the report is built; sending it takes no place among these.
@@ -14418,6 +14425,23 @@ def _resolve_capsule(run_id: str, capsule_dir: Path) -> Path:
     if found is not None:
         return _refuse_top_level_links(found)
     raise HTTPException(status_code=404, detail=f"run not found: {run_id}")
+
+
+def _shown_replays(
+    run_ids: Iterable[str], capsule_dir: Path, *, full: bool
+) -> dict[str, str | None]:
+    """Which of *run_ids* are replays outside *capsule_dir*, each with its path if *full*.
+
+    For a refusal's ``nova diff`` command. A shortened path would name another place, so
+    a caller who is not shown the full one gets ``None``. File checks only: a server that
+    refuses because it is busy parses no manifest here.
+    """
+    shown: dict[str, str | None] = {}
+    for run_id in run_ids:
+        replay = replay_path(run_id)
+        if replay is not None and not (capsule_dir / run_id).is_dir():
+            shown[run_id] = str(replay.absolute()) if full else None
+    return shown
 
 
 def _resolve_run_or_replay(run_id: str, capsule_dir: Path) -> Path:

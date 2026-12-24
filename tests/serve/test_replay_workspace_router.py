@@ -11,6 +11,7 @@ See src/novafabric/serve/routers/replay_workspace.py.
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -801,6 +802,42 @@ class TestCompareWithReplay:
         rdir.rename(tmp_path / "moved")
         rdir.symlink_to(tmp_path / "moved")
         assert _authed(client, _DIFF_URL).status_code == 404
+
+    @pytest.mark.parametrize("refusal", ["too large", "busy"])
+    def test_a_refusal_names_a_replay_by_path_to_admin_only(
+        self, capsule_dir: Path, tmp_path: Path, replays_root: Path,
+        monkeypatch: pytest.MonkeyPatch, refusal: str,
+    ) -> None:
+        """``nova diff`` does not find a replay by its id."""
+        from novafabric.serve import token_store
+        from novafabric.serve.diff_slots import DiffSlots
+
+        rdir = _openable_replay(replays_root)
+        secret = "issued-read-" + "token-abcdefghijklmnop"
+        token_store.issue("reader", secret, "read")
+        if refusal == "busy":
+            take = DiffSlots.take  # also limits the reports being sent, by its own number
+            monkeypatch.setattr(
+                DiffSlots, "take", lambda self, limit: None if limit == 1 else take(self, limit)
+            )
+        app = create_app(
+            token=VALID_TOKEN, capsule_dir=capsule_dir, db_path=tmp_path / "r.db",
+            static_dir=None, max_diff_bytes=1, max_diff_concurrency=1,
+        )
+        with TestClient(app) as client:
+            admin = _authed(client, _DIFF_URL)
+            read = client.get(
+                _DIFF_URL, headers={**HEADERS, "Authorization": f"Bearer {secret}"}
+            )
+            two_runs = _authed(client, f"/api/diff?run_a={RUN_ID}&run_b={RUN_ID}")
+        assert admin.status_code == read.status_code == (503 if refusal == "busy" else 413)
+        assert f"`nova diff {RUN_ID} {shlex.quote(str(rdir))}`" in admin.json()["detail"]
+        shown = read.json()["detail"]
+        assert f"`nova diff {RUN_ID} <path of {REPLAY_ID}>`" in shown
+        assert "`replays` under NOVAFABRIC_HOME" in shown
+        assert str(tmp_path) not in shown
+        assert f"`nova diff {RUN_ID} {RUN_ID}`" in two_runs.json()["detail"]
+        assert "replay" not in two_runs.json()["detail"]
 
     def test_a_missing_original_is_the_run_that_is_named(
         self, client: TestClient, replays_root: Path, capsule_dir: Path

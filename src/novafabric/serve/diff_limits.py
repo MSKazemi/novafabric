@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shlex
 import sys
 from collections.abc import Mapping
 
@@ -126,12 +127,42 @@ def concurrency_bound(
     return configured
 
 
-def busy_detail(limit: int, run_a: str, run_b: str) -> str:
+def _diff_command(
+    run_a: str, run_b: str, replays: Mapping[str, str | None] | None
+) -> tuple[str, str]:
+    """The ``nova diff`` command for two runs, and what to add to the message about it.
+
+    ``nova diff`` finds a captured run by its id, and a replay by its path only.
+    *replays* gives the path of each side that is a replay, or ``None`` for a caller
+    who is not shown server paths.
+    """
+    refs, hidden = [], []
+    for run in (run_a, run_b):
+        path = (replays or {}).get(run, run)
+        if path is None:
+            hidden.append(run)
+            path = f"<path of {run}>"
+        elif path != run:
+            path = shlex.quote(path)
+        refs.append(path)
+    note = ""
+    if hidden:
+        note = (
+            " A replay is given by its path: on the server, the directory named by its id "
+            "in `replays` under NOVAFABRIC_HOME (default `~/.novafabric`)."
+        )
+    return f"nova diff {' '.join(refs)}", note
+
+
+def busy_detail(
+    limit: int, run_a: str, run_b: str, replays: Mapping[str, str | None] | None = None
+) -> str:
     """What the 503 says: which limit, how to set it, and what still works."""
+    command, note = _diff_command(run_a, run_b, replays)
     return (
         f"Not compared: the API limit of {limit:,} comparisons at a time is reached "
         f"(nova serve --max-diff-concurrency, or {ENV_MAX_DIFF_CONCURRENCY}). Try again "
-        f"in a few seconds. `nova diff {run_a} {run_b}` compares them without this limit."
+        f"in a few seconds. `{command}` compares them without this limit.{note}"
     )
 
 
@@ -235,11 +266,12 @@ def too_large_detail(
     run_b: str | None = None,
     file: str | None = None,
     paged: bool = False,
+    replays: Mapping[str, str | None] | None = None,
 ) -> str:
     """What a 413 says: which limit, what exceeds it, and what still works.
 
     Without *run_b* it is the detail of one run (``GET /api/runs/{run_id}``),
-    *paged* when that request asked for a page.
+    *paged* when that request asked for a page. *replays*: see :func:`_diff_command`.
     """
     runs = "these two runs" if run_b else "this run"
     size = f"{found:,}" if found is not None else f"more than {limit:,}"
@@ -271,7 +303,7 @@ def too_large_detail(
         what = f"{runs} {'hold' if run_b else 'holds'} {size} {records}"
         setting = ("--max-diff-calls", ENV_MAX_DIFF_CALLS)
     unit = {"manifest_bytes": "bytes", "depth": "levels"}.get(measure, measure)
-    command = f"nova diff {run_a} {run_b}" if run_b else "nova diff"
+    command, note = _diff_command(run_a, run_b, replays) if run_b else ("nova diff", "")
     reads = "compares them" if run_b else "reads runs"
     by = f"nova serve {setting[0]}, or {setting[1]}"
     if measure == "run_bytes":
@@ -288,5 +320,5 @@ def too_large_detail(
     return (
         f"Not {'compared' if run_b else 'shown'}: {what}, above the API limit of "
         f"{limit:,} {unit} ({by}). "
-        f"{paging}`{command}` {reads} without a limit."
+        f"{paging}`{command}` {reads} without a limit.{note}"
     )
