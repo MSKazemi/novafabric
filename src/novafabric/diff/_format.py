@@ -14,6 +14,9 @@ RECORD_FILES = {
     "assets": "assets.jsonl",
 }
 
+#: Tools named in the line on definitions that are not known; the JSON has them all.
+_MAX_LISTED_TOOLS = 10
+
 #: Verdict line when nothing differs but record lines were skipped: "no
 #: differences" is then not established, only "none among what parsed".
 NO_DIFF_INCOMPLETE = (
@@ -69,6 +72,8 @@ def _no_diff_verdict(report: DiffReport) -> str:
             "No differences found in what could be compared; a recorded asset version "
             "is unresolved."
         )
+    if report.tool_definitions.get("changed"):
+        return "No differences found in the runs; an MCP tool definition differs."
     return "No differences found."
 
 
@@ -78,6 +83,28 @@ def asset_not_comparable_messages(report: DiffReport) -> list[str]:
         f"asset {_shown(name)}: version unresolved, not comparable"
         for name in report.assets_not_comparable
     ]
+
+
+def tool_definition_messages(report: DiffReport) -> list[str]:
+    """One sentence per MCP tool whose definition differs, and one for those not known."""
+    found = report.tool_definitions
+    messages = [
+        f"{_shown(entry['tool_name'])} (mcp://{_shown(entry['server'])}): "
+        f"{_digests(entry['before'])} → {_digests(entry['after'])}"
+        for entry in found.get("changed", [])
+    ]
+    unknown = sorted({str(entry["tool_name"]) for entry in found.get("not_known", [])})
+    if unknown:
+        listed = ", ".join(_shown(name) for name in unknown[:_MAX_LISTED_TOOLS])
+        more = len(unknown) - _MAX_LISTED_TOOLS
+        messages.append(
+            f"not known, so not compared: {listed}" + (f" and {more} more" if more > 0 else "")
+        )
+    return messages
+
+
+def _digests(digests: list[str]) -> str:
+    return ", ".join(digest[:19] for digest in digests)
 
 
 def _asset_line(change: dict[str, Any]) -> str:
@@ -228,6 +255,11 @@ def format_text(report: DiffReport) -> str:
         for message in not_comparable:
             lines.append(f"  ? {message}")
 
+    definitions = tool_definition_messages(report)
+    if definitions:
+        lines.append("MCP tool definitions (information, not counted):")
+        lines.extend(f"  i {message}" for message in definitions)
+
     if not report.has_changes:
         lines.append(_no_diff_verdict(report))
 
@@ -310,6 +342,11 @@ def format_github_annotations(report: DiffReport) -> str:
     lines.extend(
         f"::warning title=NovaFabric Diff::{_annotation_data(m)}"
         for m in approximate_alignment_messages(report)
+    )
+    # Information: a notice, whatever the level of the differences.
+    lines.extend(
+        f"::notice title=NovaFabric Diff::{_annotation_data(f'MCP tool definition: {m}')}"
+        for m in tool_definition_messages(report)
     )
 
     if not report.has_changes:

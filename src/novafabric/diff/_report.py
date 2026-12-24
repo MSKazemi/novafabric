@@ -41,6 +41,9 @@ class DiffReport:
     #: What a content policy withheld outside the model and tool calls and is not shown
     #: to be equal -> why (``diff._withheld``). Internal and experimental, as the policy.
     withheld_not_compared: dict[str, str] = field(default_factory=dict)
+    #: The MCP tools both runs called, by what is known of their definitions
+    #: (``diff._definitions``). Information only: no count or verdict reads it.
+    tool_definitions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     @property
     def changed_count(self) -> int:
@@ -194,6 +197,8 @@ class DiffReport:
             document["incomplete_captures"] = list(self.incomplete_captures)
         if self.withheld_not_compared:
             document["withheld_not_compared"] = dict(self.withheld_not_compared)
+        if self.tool_definitions:
+            document["tool_definitions"] = dict(self.tool_definitions)
         return document
 
     def write(self, output_path: Path) -> None:

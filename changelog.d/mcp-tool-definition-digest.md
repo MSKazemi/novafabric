@@ -7,4 +7,6 @@ section: Added
   definition from the last `tools/list` before the call, or `"unknown"` when none offered the tool. A
   description or schema changed under the same name is now visible; its text is not stored. The
   server's name and version are also read from result `_meta` (MCP 2026-07-28, which has no
-  handshake) and from an `mcp` 2.x session, where they read `"unknown"` before.
+  handshake) and from an `mcp` 2.x session, where they read `"unknown"` before. `nova diff` says when
+  the definition of a tool both runs called differs, or is not known (`tool_definitions` in `json`);
+  this is information and changes no count, verdict or exit code.

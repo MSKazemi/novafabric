@@ -64,6 +64,161 @@
       "type": "boolean",
       "description": "Whether the verdict is conclusive. False exactly when nova diff --assert-no-regressions would exit 2 because the comparison establishes no verdict; has_changes false then only means that no change was found. Optional."
     },
+    "tool_definitions": {
+      "type": "object",
+      "description": "The MCP tools both runs called, sorted by the digests recorded for their definitions: 'changed', 'same', or 'not_known' when a run recorded none, or is a replay. Information only: it takes no part in summary, has_changes or complete. Absent when the runs share no MCP tool. Optional.",
+      "required": [
+        "changed",
+        "same",
+        "not_known"
+      ],
+      "properties": {
+        "changed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "server",
+              "tool_name",
+              "unknown_calls"
+            ],
+            "properties": {
+              "server": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "before": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "after": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "unknown_calls": {
+                "type": "object",
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "b": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "same": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "server",
+              "tool_name",
+              "unknown_calls"
+            ],
+            "properties": {
+              "server": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "before": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "after": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "unknown_calls": {
+                "type": "object",
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "b": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "not_known": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "server",
+              "tool_name",
+              "unknown_calls"
+            ],
+            "properties": {
+              "server": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "before": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "after": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "unknown_calls": {
+                "type": "object",
+                "required": [
+                  "a",
+                  "b"
+                ],
+                "properties": {
+                  "a": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "b": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "approximate_alignment": {
       "type": "array",
       "items": {

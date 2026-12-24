@@ -1091,7 +1091,9 @@ changes a tool under the same name changes the digest. It is `"unknown"` when no
 call offered the tool, or when the listing was over the proxy's recording limit. The description and
 schemas are not stored, and secrets are redacted before the digest is taken. In HTTP mode the proxy
 keeps one list for all its clients, so if the server offers them different definitions, the digest
-is that of the last one offered to any of them. `nova diff` and replay do not compare it yet.
+is that of the last one offered to any of them. [`nova diff`](#nova-diff-capsule-a-capsule-b)
+says when it differs between two runs. Replay does not compare it: in a mocked replay `list_tools`
+runs live, and the recorded result is served whatever definition the server offers now.
 
 **Status: experimental.** `resources/read`, `prompts/get`, and
 `sampling/createMessage` are forwarded but not recorded. Multi-upstream routing and
@@ -2119,6 +2121,15 @@ version or content hash, and counts it as a change, so `--assert-no-regressions`
 that used the same version is not a change. An asset whose version is `unknown` on either side is
 listed in `assets_not_comparable`, not reported as equal. This compares what each run recorded; it
 does not show that the recorded text reached the model or that a file was read.
+
+**MCP tool definitions** *(experimental)*. When both runs called the same MCP tool (same server name
+and tool name), the report says whether the
+[definition the server had offered](#nova-mcp-proxy-experimental-v05x) differs. This is information: it is
+not counted, and it changes neither the exit code nor `has_changes` or `complete`. The `json` report adds
+`tool_definitions` with `changed`, `same` and `not_known`. A tool is `not_known`, never `same` or
+`changed`, when a run recorded no digest for it (an older capsule, or no listing before the call), when
+the server gave no name, or when a side is a replay capsule, whose records are copies of the original
+run's. `unknown_calls` counts the calls of a listed tool without a digest.
 
 Environment gating, as run against a temporary `NOVAFABRIC_HOME` (capsule A captured with
 `--environment production`, B with `--environment staging`):
