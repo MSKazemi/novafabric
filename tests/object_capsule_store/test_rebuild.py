@@ -316,25 +316,33 @@ def test_a_store_that_stops_answering_is_not_asked_for_every_run(
 
     monkeypatch.setattr(adapter, "get_object", get_object)
     report = rebuild_metadata_db(adapter, prefix="acme")
-    assert len(asked) == 1
+    assert len(asked) == 2  # one run without an answer can be a damaged object
     assert (report.capsules_found, report.failures) == (1, 4)
-    assert "acme/run-0001" in report.integrity_warnings[0]
+    assert "acme/run-0002" in report.integrity_warnings[0]
     assert "4 run(s) not rebuilt" in report.integrity_warnings[0]
 
 
-def test_one_object_that_the_store_refuses_does_not_stop_the_rebuild(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("fault", ["refused", "checksum", "cut-short", "closed"])
+def test_one_object_that_cannot_be_read_does_not_stop_the_rebuild(
+    fault: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Also when every second run is damaged: only two in a row are a lost store."""
     errors = pytest.importorskip("botocore.exceptions")
+    error = {
+        "refused": errors.ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject"),
+        "checksum": errors.FlexibleChecksumError(error_msg="Expected checksum a, not b"),
+        "cut-short": errors.ResponseStreamingError(error="IncompleteRead"),
+        "closed": errors.ConnectionClosedError(endpoint_url="http://127.0.0.1:1"),
+    }[fault]
     adapter = InMemoryWormAdapter()
-    _populate_chain(adapter, "acme", n_runs=3, capsules_per_run=1)
+    _populate_chain(adapter, "acme", n_runs=5, capsules_per_run=1)
     real = adapter.get_object
 
     def get_object(key: str) -> bytes:
-        if "run-0001" in key:
-            raise errors.ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject")
+        if "run-0001" in key or "run-0003" in key:
+            raise error
         return real(key)
 
     monkeypatch.setattr(adapter, "get_object", get_object)
     report = rebuild_metadata_db(adapter, prefix="acme")
-    assert (report.capsules_found, report.failures) == (2, 1)
+    assert (report.capsules_found, report.failures) == (3, 2)

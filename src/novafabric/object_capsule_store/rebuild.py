@@ -25,7 +25,11 @@ import time
 from collections.abc import Iterator
 
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
-from novafabric.object_capsule_store._failure import store_failure_text, store_gave_no_answer
+from novafabric.object_capsule_store._failure import (
+    NO_ANSWERS_TO_STOP,
+    store_failure_text,
+    store_gave_no_answer,
+)
 from novafabric.object_capsule_store.cas import compute_sha256
 from novafabric.object_capsule_store.checkpoint import CheckpointCompactor
 from novafabric.object_capsule_store.exceptions import ChainIntegrityError
@@ -190,24 +194,29 @@ def rebuild_metadata_db(
     # checkpoint and the verified commits becomes an integrity warning here.
     compactor = CheckpointCompactor(adapter)
     ordered = sorted(pairs)
+    unanswered = 0  # runs in a row
+    store_lost = False
     for number, (tenant, run_id) in enumerate(ordered):
         try:
             commits, problems = compactor.replay_checked(tenant, run_id)
         except Exception as exc:
-            if store_gave_no_answer(exc):
+            unanswered = unanswered + 1 if store_gave_no_answer(exc) else 0
+            if unanswered == NO_ANSWERS_TO_STOP:
                 # Not tried again for each run: every call to a store that is gone waits for
                 # a timeout. First in the list, which callers cut.
+                store_lost = True
                 left = len(ordered) - number
                 warnings.insert(
                     0,
                     f"the object store failed at {tenant}/{run_id}: {store_failure_text(exc)}; "
-                    f"{left} run(s) not rebuilt",
+                    f"{left + unanswered - 1} run(s) not rebuilt",
                 )
                 failures += left
                 break
             warnings.append(f"Replay error for {tenant}/{run_id}: {store_failure_text(exc)}")
             failures += 1
             continue
+        unanswered = 0
         warnings.extend(f"{tenant}/{run_id}: {p}" for p in problems)
 
         # (tenant, run_id) above is a guess from the key path, and the chain
@@ -265,6 +274,7 @@ def rebuild_metadata_db(
         time_to_replay_seconds=elapsed,
         integrity_warnings=warnings,
         failures=failures,
+        store_lost=store_lost,
     )
 
 
@@ -439,6 +449,7 @@ def verify_capsule(
             ok=False,
             expected_sha256=expected_sha256,
             error=f"Failed to download: {store_failure_text(exc)}",
+            no_answer=store_gave_no_answer(exc),
         )
 
     observed = compute_sha256(data)

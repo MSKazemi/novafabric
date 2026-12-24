@@ -19,8 +19,13 @@ _NO_ANSWER = frozenset(
 )
 
 
+#: One read without an answer can be one damaged object, such as a wrong checksum or a body
+#: that is cut short. This many runs in a row are a store that is gone.
+NO_ANSWERS_TO_STOP = 2
+
+
 def store_gave_no_answer(exc: BaseException) -> bool:
-    """Whether the store could not be asked at all, so that the next call would fail too."""
+    """Whether a read got no usable answer. See :data:`NO_ANSWERS_TO_STOP` for what follows."""
     return isinstance(exc, OSError) or any(
         f"{cls.__module__}.{cls.__name__}" in _NO_ANSWER for cls in type(exc).__mro__
     )

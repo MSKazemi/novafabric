@@ -11,6 +11,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -99,8 +100,8 @@ def test_a_store_lost_after_the_probe_fails_its_steps_and_the_others_run(
     assert SECRET not in text
     assert "ConnectionError" in _steps(result)["verify-chains"].detail
     assert "3 chain(s) not checked" in _steps(result)["verify-chains"].detail
-    # A store that is gone is asked once for each step, not once for each run.
-    assert len(calls) == 3
+    # A store that is gone is asked twice by a step that reads runs, not once for each run.
+    assert len(calls) == 5
 
 
 def test_a_store_lost_between_two_chains_says_how_many_were_not_checked(
@@ -109,12 +110,104 @@ def test_a_store_lost_between_two_chains_says_how_many_were_not_checked(
     real = store.list_objects
 
     def listing(prefix: str) -> list[str]:
-        return _lost([])() if "run-2" in prefix else real(prefix)
+        return real(prefix) if "run-1" in prefix else _lost([])()
 
     monkeypatch.setattr(store, "list_objects", listing)
     step = _steps(_restore(archive, store, tmp_path))["verify-chains"]
     assert step.ok is False
     assert "2 chain(s) not checked" in step.detail
+
+
+@pytest.mark.parametrize("error", [ConnectionError("cut short"), RuntimeError("access denied")])
+def test_one_chain_that_cannot_be_read_does_not_stop_the_later_ones(
+    archive: Path, store: InMemoryWormAdapter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    """A damaged or refused object is no lost store: the next chain is read as usual."""
+    real, read = store.get_object, []
+
+    def get_object(key: str) -> bytes:
+        read.append(key)
+        if key.startswith("_capsule_log/acme/run-1/"):
+            raise error
+        return real(key)
+
+    monkeypatch.setattr(store, "get_object", get_object)
+    steps = _steps(_restore(archive, store, tmp_path))
+    chains, sample = steps["verify-chains"], steps["verify-capsule-sample"]
+    assert not chains.ok and "acme/run-1" in chains.detail and "not checked" not in chains.detail
+    assert not sample.ok and "acme/run-1" in sample.detail
+    assert "2 capsule(s) rebuilt" in steps["rebuild-metadata"].detail
+    # Each of the three steps reads both later chains, and the sample both payloads.
+    assert sum(key.startswith(("_capsule_log/acme/run-2/", "_capsule_log/acme/run-3/")) for key in read) == 6
+    assert sum(key.startswith("capsules/") for key in read) == 2
+
+
+@pytest.mark.parametrize("one_run", [True, False])
+def test_the_spot_check_stops_asking_a_lost_store(
+    archive: Path, store: InMemoryWormAdapter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    one_run: bool,
+) -> None:
+    real, asked = store.get_object, []
+    if one_run:  # its payloads are read one after the other, with no chain between them
+        writer = ManifestChainWriter(store)
+        for n in range(3):
+            writer.append("acme", "run-1", capsule_uri=f"capsules/acme/{n}", capsule_sha256="0" * 64)
+
+    def get_object(key: str) -> bytes:  # lost for good at the first payload
+        return _lost(asked)(key) if asked or key.startswith("capsules/") else real(key)
+
+    monkeypatch.setattr(store, "get_object", get_object)
+    step = _steps(_restore(archive, store, tmp_path))["verify-capsule-sample"]
+    assert not step.ok and len(asked) == 2
+    assert "the object store failed" in step.detail and SECRET not in step.detail
+
+
+@pytest.mark.parametrize("listing_too", [True, False])
+def test_a_store_lost_in_one_tenant_is_not_asked_for_the_next(
+    store: InMemoryWormAdapter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing_too: bool
+) -> None:
+    """The number of runs that were not rebuilt stays in the result."""
+    from novafabric.backup.object_store_manifest import ObjectStoreListing
+    from novafabric.backup.restore_manifest import _rebuild_metadata
+
+    writer = ManifestChainWriter(store)
+    writer.append("zeta", "run-9", capsule_uri="capsules/zeta/x", capsule_sha256="0" * 64)
+    listing = ObjectStoreListing.model_construct(
+        tenants=[SimpleNamespace(tenant="acme"), SimpleNamespace(tenant="zeta")]
+    )
+    asked: list[str] = []
+    monkeypatch.setattr(store, "get_object", _lost(asked))
+    if listing_too:
+        real = store.iter_objects
+        monkeypatch.setattr(
+            store, "iter_objects", lambda p: _lost(asked)(p) if "zeta" in p else real(p)
+        )
+    step = _rebuild_metadata(store, listing, tmp_path)
+    assert not step.ok and "3 run(s) not rebuilt" in step.detail
+    assert len(asked) == 2 and not any("zeta" in key for key in asked)
+
+
+def test_a_listing_that_fails_keeps_the_warnings_of_the_tenant_before(
+    store: InMemoryWormAdapter, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.backup.object_store_manifest import ObjectStoreListing
+    from novafabric.backup.restore_manifest import _rebuild_metadata
+
+    listing = ObjectStoreListing.model_construct(
+        tenants=[SimpleNamespace(tenant="acme"), SimpleNamespace(tenant="zeta")]
+    )
+    real_get, real_iter = store.get_object, store.iter_objects
+    monkeypatch.setattr(
+        store, "get_object", lambda k: _lost([])(k) if "run-3" in k else real_get(k)
+    )
+    monkeypatch.setattr(
+        store, "iter_objects", lambda p: _lost([])(p) if "zeta" in p else real_iter(p)
+    )
+    step = _rebuild_metadata(store, listing, tmp_path)
+    assert not step.ok and SECRET not in step.detail
+    assert "cannot list the chain log" in step.detail and "2 capsule(s) rebuilt" in step.detail
+    assert "acme/run-3" in step.detail
 
 
 def test_one_commit_that_cannot_be_parsed_does_not_stop_the_other_checks(

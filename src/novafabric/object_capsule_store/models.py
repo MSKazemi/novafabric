@@ -129,6 +129,8 @@ class IntegrityResult(BaseModel):
     expected_sha256: str | None = None
     observed_sha256: str | None = None
     error: str | None = None
+    #: The store did not answer: nothing is known about the capsule.
+    no_answer: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -146,6 +148,8 @@ class RebuildReport(BaseModel):
     #: Chains that could not be replayed plus commits that could not be written:
     #: each one is capsules missing from the rebuilt database.
     failures: int = 0
+    #: The rebuild stopped because the object store no longer answered.
+    store_lost: bool = False
 
 
 # ---------------------------------------------------------------------------
