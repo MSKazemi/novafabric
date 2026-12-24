@@ -17,6 +17,7 @@ from rich.console import Console
 
 from novafabric import _paths as _nf_paths
 from novafabric._oneline import PATH_LIMIT, one_line, visible
+from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_local_path
@@ -31,8 +32,8 @@ def verify_cmd(
         Path,
         typer.Argument(
             help=(
-                "Path to the capsule directory to verify, or to an "
-                "export-manifest.json (batch export, ADR-0141)"
+                "Path to the capsule directory to verify, its run id, or the path "
+                "of an Evidence Bundle ZIP or an export-manifest.json (batch export, ADR-0141)"
             )
         ),
     ],
@@ -442,11 +443,33 @@ def verify_cmd(
         raise typer.Exit(code=1)
 
     if not capsule_dir.exists():
-        if json_out:
-            _emit_json({"valid": False, "sealed": None, "error": "capsule directory not found"})
+        # The run id `nova capture` prints, as `nova validate` and `nova replay` take it.
+        # lexists: a dangling link here is what the user named, never a run id to look up.
+        found: Path | None = None
+        detail = ""
+        if not os.path.lexists(capsule_dir):
+            try:
+                found = resolve_capsule_ref(capsule_dir)
+            except CapsuleRefError as exc:
+                detail = str(exc)
+        if found is None:
+            if json_out:
+                _emit_json({"valid": False, "sealed": None, "error": "capsule directory not found"})
+            else:
+                console.print(
+                    f"[red]Error:[/red] capsule directory not found: {safe(capsule_dir)}",
+                    soft_wrap=True,
+                )
+                if detail:
+                    console.print(safe(detail), soft_wrap=True)
             raise typer.Exit(code=1)
-        console.print(f"[red]Error:[/red] capsule directory not found: {capsule_dir}")
-        raise typer.Exit(code=1)
+        # Say which copy is checked: an auditor whose archive did not unpack here must
+        # not read a pass on the store's copy as a pass on the archive.
+        err_console.print(
+            f"note: no {safe(capsule_dir)} directory here; verifying {safe(found)}",
+            soft_wrap=True,
+        )
+        capsule_dir = found
 
     seal_dir = capsule_dir / ".seal"
     # lexists: a dangling `.seal` link is verified (and fails), never "not sealed".

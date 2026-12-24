@@ -277,7 +277,7 @@ src/novafabric/cli/trust_radar.py:trust_radar_cmd:2
 src/novafabric/cli/unregister.py:unregister_cmd:5
 src/novafabric/cli/validate.py:_validate_tool_schemas:10
 src/novafabric/cli/validate.py:validate_cmd:2
-src/novafabric/cli/verify.py:_print_capsule_binding:4
+src/novafabric/cli/verify.py:_print_capsule_binding:3
 src/novafabric/cli/verify.py:_print_check:3
 src/novafabric/cli/verify.py:_print_identity:6
 src/novafabric/cli/verify.py:_print_members:2
@@ -285,9 +285,9 @@ src/novafabric/cli/verify.py:_print_strict:3
 src/novafabric/cli/verify.py:_print_timestamp:2
 src/novafabric/cli/verify.py:_print_tsa_check:2
 src/novafabric/cli/verify.py:_verify_capsule_dir:8
-src/novafabric/cli/verify.py:_verify_evidence_bundle:21
+src/novafabric/cli/verify.py:_verify_evidence_bundle:20
 src/novafabric/cli/verify.py:_verify_export_manifest_cli:3
 src/novafabric/cli/verify.py:_verify_redaction_seal:8
 src/novafabric/cli/verify.py:_verify_sigstore:5
-src/novafabric/cli/verify.py:verify_cmd:6
+src/novafabric/cli/verify.py:verify_cmd:5
 src/novafabric/cli/verify_envelope.py:verify_envelope_cmd:2

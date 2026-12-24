@@ -5006,7 +5006,12 @@ shipped v0.10; see [v0.10.0 release notes](releases/v0.10.0.md).
 nova verify ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/
 nova verify <capsule> --seal-config ~/.novafabric/novaseal.yaml
 NOVAFABRIC_SEAL_CONFIG=./novaseal.yaml nova verify <capsule>
+nova verify 01HXAY7M5JZ8R7K4P9DPBYK2WX     # the run id, looked up in your capsule store
 ```
+
+`<capsule>` is a path or a run id, as for `nova validate` and `nova replay`. A path that
+exists always wins. For a run id, a note on stderr names the copy that is verified, so a pass
+on your store's copy is not mistaken for a pass on an archive you meant to check.
 
 Checks (all must pass for exit 0; a check that could not run is printed `⊘ … NOT CHECKED/NOT PRESENT` and does not fail):
 
