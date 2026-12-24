@@ -677,3 +677,63 @@ def test_p1_timestamp_is_capped() -> None:
             at="x" * 65,
             value_digest=digest_value("v"),
         )
+
+
+# ── Names of the shared credential list ───────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"passphrase": "x"},
+        {"db_pwd": "x"},
+        {"accessKey": "x"},
+        {"access_key_id": "x"},
+        {"session_token_ref": "t-1"},  # a credential is not recorded by reference either
+        {"tags": {"passphrase": "x"}},
+        {"tags": [{"X-Amz-Signature": "x"}]},
+    ],
+)
+def test_shared_credential_names_are_refused(extra: dict[str, Any]) -> None:
+    with pytest.raises(ContentCaptureError, match="credential"):
+        guard_payload(extra, known=frozenset())
+    with pytest.raises(ContentCaptureError, match="credential"):
+        AccessRecord.model_validate({**_rows()[0].model_dump(), **extra})
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"token_id": 42},
+        {"token_digest": "sha256:" + "a" * 64},
+        {"session_token_count": 12},
+        {"signature": "MEUCIQ"},
+        {"sig": "MEUCIQ"},
+        {"key": "pb-1"},
+        {"access_keys": ["pb-1", "pb-2"]},
+        {"status_code": "ok"},
+    ],
+)
+def test_ordinary_names_near_the_shared_ones_are_accepted(extra: dict[str, Any]) -> None:
+    guard_payload(extra, known=frozenset())
+
+
+def test_a_stored_block_with_a_later_refused_name_still_reads_and_verifies() -> None:
+    row = AccessRecord.model_validate(
+        {**_rows(0)[0].model_dump(), "pwd": "/srv/agent", "tags": {"access_key": "pb-1"}},
+        context={"stored": True},
+    )
+    block = build_access_block(STORE, [row])
+    capsule = json.loads(json.dumps(attach_access({}, block)))
+    loaded = access_block_from_capsule(capsule)
+    assert loaded is not None
+    assert loaded.accesses[0].model_extra == {"pwd": "/srv/agent", "tags": {"access_key": "pb-1"}}
+    verified = verify_access_block(loaded)
+    assert verified.chain_ok and verified.scope_flags_ok
+
+
+def test_a_stored_block_is_still_held_to_the_first_names() -> None:
+    capsule = attach_access({}, build_access_block(STORE, _rows(0)))
+    capsule["facets"]["memstore_mutation"]["access"]["accesses"][0]["db_password"] = "x"
+    with pytest.raises(ContentCaptureError):
+        access_block_from_capsule(capsule)
