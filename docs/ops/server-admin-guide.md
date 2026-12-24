@@ -594,6 +594,7 @@ run, by default 100,000 records, 60 MB of record files, 2,400,000 values, 100 le
 | `GET /api/filter/runs`, `/api/filter/suggest` ¹ | the same runs and calls, newest first | `truncated`, `incomplete_reasons` |
 | Evaluation, policy and seal reports | newest 500 rows | `truncated`, `notes`, `-partial.csv` |
 | Evidence inventory | newest 10,000 bundles | same |
+| Run history as HTML or PDF | newest 10,000 matching runs | a note in the file; the CSV holds all of them |
 | Alert digest | 1,000 rows; last 8 MiB of each log | same |
 | Dashboard audit report | 5,000 entries; last 8 MiB of the log | same |
 | `GET /api/audit`, one page | 2,000 entries; 8 MiB of the log | `next_cursor` goes on |

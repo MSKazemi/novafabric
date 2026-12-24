@@ -14042,19 +14042,24 @@ def create_app(
             seals=_seal_listing,
         )
         invalid = sum(1 for row in rows if row.get(SEAL_INVALID_FIELD))
+        # Without the index there is no next page to ask for, so what is left out is said.
+        notes = [cut.as_dict()["reason"]] if cut else []
+        if after is None and next_after is None and total is not None and total > len(rows):
+            notes.append(_reports.cut_note(len(rows)))
         payload: dict[str, Any] = {
             **SealCounts(invalid=invalid).fields(),  # of the rows on this page
             "columns": cols,
             "rows": rows,
             "count": len(rows),
-            "total": total,
+            "total": None if cut else total,  # not known when only some runs were read
             "next_cursor": (
                 _encode_cursor(next_after[0], next_after[1]) if next_after else None
             ),
         }
         if cut:
             payload["truncation"] = cut.as_dict()
-            payload["notes"] = [payload["truncation"]["reason"]]  # the dashboard shows these
+        if notes:
+            payload.update(truncated=True, notes=notes)  # the dashboard shows the notes
         return payload
 
     def _runs_index_refusal() -> Any:

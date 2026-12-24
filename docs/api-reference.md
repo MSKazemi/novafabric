@@ -749,7 +749,7 @@ One request reads at most 2,000 of them.
 |---|---|
 | `/api/runs`, `/api/runs/search` | the 2,000 last by directory name (for run ids, the newest) are read. The response adds `truncation: {read, on_disk, reason, remedy}`; `total` and `total_approx` count only what was read, and filters and search do not see the other runs |
 | `/api/stats` | no manifest is read; the run counts are `null` and `aggregate.condition` is `truncated_source` |
-| `/api/reports/run-history` and its export | the report covers only the capsules read and says so: the JSON adds `truncation` and `notes`, and the CSV is named `run-history-partial.csv`, with the headers below |
+| `/api/reports/run-history` and its export | the report covers only the capsules read and says so: the JSON adds `truncated: true`, `truncation` and `notes`, and the CSV is named `run-history-partial.csv`, with the headers below |
 | `/api/reports/{cost-burn,throughput,executive-summary}` and their exports | no total is computed: `aggregate.condition` is `truncated_source` in JSON, and an export answers `409` |
 | `/api/cost/report` | only capsules whose `model-calls.jsonl` was written inside the `days` window are read. If those are still over the limit, `totals` is `null`, `by_model` is empty and `aggregate.condition` is `truncated_source`. A `run_id` query reads that run only |
 
@@ -931,6 +931,9 @@ and adds at most 2,000 new or changed runs, or the byte limit, to the index:
 newest 10,000 bundles: when that leaves any out, the JSON has `truncated: true` and the reason in
 `notes`, the export shows the note and the CSV is named `…-partial.csv`. `/alert-digest` (1,000 rows from the
 last 8 MiB of each log) and `/dashboard-audit` (5,000 entries from the last 8 MiB) say it the same way.
+The run-history HTML and PDF export lists the newest 10,000 matching runs, with a note when there are
+more. `/api/reports/run-history` in JSON has a `next_cursor` for the rest; without the runs index there
+is no next page, so it has `truncated: true` and a note when `limit` left runs out.
 The answer that carries a cut CSV also has the headers `X-Nova-Report-Truncated: true` and
 `X-Nova-Report-Rows: <number of rows in the file>`. The file holds the column line and rows only, so
 every CSV reader can open it. A complete CSV has neither header.
