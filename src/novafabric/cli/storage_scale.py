@@ -104,6 +104,8 @@ def storage_validate_cmd(
       nova storage validate
       nova storage validate --endpoint http://minio:9000 --bucket my-capsules
     """
+    from novafabric.proxy._url import redacted_url
+    from novafabric.storage._s3_errors import s3_failure_text
     from novafabric.storage.nova_object_store import (
         NovaObjectStore,
         ObjectLockNotSupportedError,
@@ -115,10 +117,12 @@ def storage_validate_cmd(
     )
     try:
         info = store.validate()
+        if isinstance(info, dict) and info.get("endpoint"):
+            info = {**info, "endpoint": redacted_url(info["endpoint"])}
         typer.echo(f"S3 backend validated: {info}")
     except ObjectLockNotSupportedError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1)
     except Exception as exc:
-        typer.echo(f"Error connecting to S3: {exc}", err=True)
+        typer.echo(f"Error connecting to S3: {s3_failure_text(exc, endpoint)}", err=True)
         raise typer.Exit(code=1)

@@ -718,6 +718,8 @@ def _revoke_token_on_server(
 
     import httpx
 
+    from novafabric.proxy._url import redacted_url
+
     if not re.fullmatch(_REVOKE_TOKEN_ID_RE, token_id):
         typer.echo(
             "Error: a token ID is 1-128 characters from A-Z a-z 0-9 . _ : - "
@@ -732,6 +734,8 @@ def _revoke_token_on_server(
     if not server_url.startswith(("http://", "https://")):
         typer.echo("Error: --server must be an http:// or https:// URL.", err=True)
         raise typer.Exit(code=2)
+
+    shown = redacted_url(server_url)  # it may hold a password
 
     bearer: str | None = _admin_token(token)
     if not bearer:
@@ -753,8 +757,8 @@ def _revoke_token_on_server(
         typer.echo("Error: --server is not a valid URL.", err=True)
         raise typer.Exit(code=2) from None
     except httpx.HTTPError as exc:
-        typer.echo(f"Could not reach {server_url}: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+        typer.echo(f"Could not reach {shown}: {exc}", err=True)
+        raise typer.Exit(code=1) from None
 
     if resp.status_code != 200:
         hint = ""
@@ -785,9 +789,9 @@ def _revoke_token_on_server(
     if data.get("already_revoked") is True:
         since = data.get("revoked_at")
         suffix = f" (since {since})" if isinstance(since, str) and since else ""
-        typer.echo(f"Token '{token_id}' was already revoked on {server_url}{suffix}.")
+        typer.echo(f"Token '{token_id}' was already revoked on {shown}{suffix}.")
     else:
-        typer.echo(f"Token '{token_id}' revoked on {server_url}.")
+        typer.echo(f"Token '{token_id}' revoked on {shown}.")
 
 
 # ---------------------------------------------------------------------------

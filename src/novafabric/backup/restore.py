@@ -96,9 +96,11 @@ from novafabric.backup.create import (
     PG_DUMP_MEMBER as _PG_DUMP_MEMBER,
 )
 from novafabric.backup.create import (
+    _database_error_text,
     _dsn_from_env,
     _redact_dsn,
     _run_pg_dump,
+    _without_dsn,
     is_denied,
 )
 from novafabric.backup.models import (
@@ -1848,8 +1850,8 @@ def _check_target_db(dsn: str, *, force: bool) -> int:
     except psycopg.Error as exc:
         raise RestoreError(
             "Cannot reach the target database "
-            f"({_redact_dsn(dsn)}): {str(exc).replace(dsn, '<dsn redacted>')}"
-        ) from exc
+            f"({_redact_dsn(dsn)}): {_database_error_text(exc, dsn)}"
+        ) from None
     count = int(row[0]) if row else 0
     if count and not force:
         raise RestoreError(
@@ -1961,7 +1963,7 @@ def _run_pg_restore(
                 proc = retried
                 skew += _TRANSACTION_TIMEOUT_LEFT_OUT
     if proc.returncode != 0:
-        detail = (proc.stderr or "no stderr").replace(dsn, "<dsn redacted>").strip()
+        detail = _without_dsn(proc.stderr or "no stderr", dsn).strip()
         return RestoreStepResult(
             name=name,
             ok=False,
@@ -2191,8 +2193,8 @@ def _schema_state(
     except psycopg.Error as exc:
         raise RestoreError(
             f"cannot read the target database's schemas ({_redact_dsn(dsn)}): "
-            f"{str(exc).replace(dsn, '<dsn redacted>')}"
-        ) from exc
+            f"{_database_error_text(exc, dsn)}"
+        ) from None
     grants: dict[str, list[tuple[str, str, bool]]] = {}
     heads: dict[str, tuple[str, bool, Optional[str]]] = {}
     for nspname, owner, default_acl, comment, grantee, privilege, grantable in rows:
@@ -2288,7 +2290,7 @@ def _prepare_replace(pg_restore: str, dump_path: Path, dsn: str) -> _ReplacePlan
     """
 
     def tool_error(what: str, proc: "subprocess.CompletedProcess[str]") -> RestoreError:
-        text = (proc.stderr or "no stderr").replace(dsn, "<dsn redacted>").strip()
+        text = _without_dsn(proc.stderr or "no stderr", dsn).strip()
         return RestoreError(f"{what} exited {proc.returncode}: {text[:500]}")
 
     listing = subprocess.run(  # noqa: S603 — fixed binary, no shell
@@ -2371,7 +2373,7 @@ def _replace_schemas_and_restore(
     psql = _require_psql()
 
     def failed(text: str) -> RestoreStepResult:
-        detail = text.replace(dsn, "<dsn redacted>").strip()
+        detail = _without_dsn(text, dsn).strip()
         return RestoreStepResult(
             name=name,
             ok=False,
@@ -2562,7 +2564,7 @@ def _verify_pg_counts(dsn: str, manifest: BackupManifest) -> RestoreStepResult:
         return RestoreStepResult(
             name=name,
             ok=False,
-            detail=f"count verification failed: {str(exc).replace(dsn, '<dsn redacted>')}",
+            detail=f"count verification failed: {_database_error_text(exc, dsn)}",
         )
     if mismatches:
         return RestoreStepResult(name=name, ok=False, detail="; ".join(mismatches))
@@ -2621,7 +2623,7 @@ def _verify_pg_rls(dsn: str) -> RestoreStepResult:
         return RestoreStepResult(
             name=name,
             ok=False,
-            detail=f"RLS verification failed: {str(exc).replace(dsn, '<dsn redacted>')}",
+            detail=f"RLS verification failed: {_database_error_text(exc, dsn)}",
         )
     bad = [t for t in _TENANT_TABLES if not forced.get(t) or not policies.get(t)]
     if bad:

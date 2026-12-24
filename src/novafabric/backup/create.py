@@ -76,6 +76,7 @@ if TYPE_CHECKING:  # pragma: no cover
 from novafabric._safe_path import in_store_tombstones
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.secrets import redact_secrets_in_text
+from novafabric.storage._postgres import dsn_secrets
 from novafabric.trust.novaseal.config import SealConfigError, load_signing_profile
 from novafabric.trust.novaseal.envelope import EnvelopeError, create_envelope
 
@@ -686,6 +687,31 @@ def _dsn_from_env() -> Optional[str]:
 _redact_dsn = redact_dsn
 
 
+def _without_dsn(text: str, dsn: str) -> str:
+    """*text* of a client tool or server without *dsn* or any spelling of its password."""
+    hidden = dsn_secrets(dsn)
+    if hidden is None:
+        return "details not shown: the DSN is malformed and they can quote it"
+    text = text.replace(dsn, "<dsn redacted>")
+    for secret in hidden:
+        text = text.replace(secret, "***")
+    return text
+
+
+def _database_error_text(exc: BaseException, dsn: str) -> str:
+    """The text of a database error that may be shown.
+
+    A DSN libpq cannot parse is a ``ProgrammingError`` without an SQLSTATE, and its text
+    quotes the part of the DSN it stopped at, which can be the password.
+    """
+    if type(exc).__name__ == "ProgrammingError" and getattr(exc, "sqlstate", None) is None:
+        return (
+            "the DSN could not be parsed; the error is not shown because it quotes the "
+            "DSN, which may contain the password"
+        )
+    return _without_dsn(str(exc), dsn)
+
+
 def _run_pg_dump(dsn: str, dump_path: Path, *, snapshot: Optional[str] = None) -> None:
     """Run ``pg_dump --format=custom`` into *dump_path*. The DSN is never logged.
 
@@ -722,7 +748,7 @@ def _run_pg_dump(dsn: str, dump_path: Path, *, snapshot: Optional[str] = None) -
     )
     if proc.returncode != 0:
         # Scrub the DSN from anything we surface: it may carry credentials.
-        detail = (proc.stderr or "no stderr").replace(dsn, "<dsn redacted>").strip()
+        detail = _without_dsn(proc.stderr or "no stderr", dsn).strip()
         raise BackupCreateError(
             f"pg_dump failed with exit code {proc.returncode}: {detail}"
         )

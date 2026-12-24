@@ -76,7 +76,7 @@ class PostgresBackend:
         )
 
 
-def _dsn_secrets(dsn: str) -> list[str] | None:
+def dsn_secrets(dsn: str) -> list[str] | None:
     """Every spelling of *dsn*'s password plus the DSN itself, longest first.
 
     ``None`` when the DSN cannot be parsed, so its password cannot be located.
@@ -110,7 +110,7 @@ def connect_failure(psycopg: Any, dsn: str, exc: Exception) -> str:
             f"Postgres DSN for {target} could not be parsed ({kind}); the error is not "
             "shown because it quotes the DSN, which may contain the password"
         )
-    secrets = _dsn_secrets(dsn)
+    secrets = dsn_secrets(dsn)
     if secrets is None:
         return f"cannot connect to Postgres at {target} ({kind}); the DSN is malformed"
     message = str(exc)
@@ -149,7 +149,7 @@ def _read_failure(dsn: str, exc: BaseException) -> str:
     """A message for a failed read that names the target only and never the DSN."""
     target = redact_dsn(dsn)
     kind = type(exc).__name__
-    secrets = _dsn_secrets(dsn)
+    secrets = dsn_secrets(dsn)
     if secrets is None:
         return f"Postgres at {target} could not be read ({kind})"
     message = str(exc)

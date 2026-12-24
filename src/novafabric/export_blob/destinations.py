@@ -38,6 +38,7 @@ from urllib.parse import unquote_to_bytes
 
 from novafabric._safe_path import atomic_write_bytes
 from novafabric.object_capsule_store.cas import compute_sha256
+from novafabric.storage._s3_errors import s3_failure_text
 
 _OBJECTS_PREFIX = "objects/"
 _MISMATCH = "bytes at the destination do not match the member"
@@ -196,6 +197,8 @@ class S3Destination:
         self._bucket = bucket
         self._prefix = prefix
         self._retention_days = worm_retention_days
+        endpoint = endpoint_url or os.environ.get("NOVA_S3_ENDPOINT_URL")
+        self._endpoint = endpoint
         if client is None:  # pragma: no cover — exercised only with boto3 installed
             try:
                 import boto3
@@ -205,7 +208,6 @@ class S3Destination:
                     "boto3 is required for s3:// destinations: "
                     'pip install "novafabric[worm-s3]"'
                 ) from exc
-            endpoint = endpoint_url or os.environ.get("NOVA_S3_ENDPOINT_URL")
             try:
                 # botocore waits 60 s for each attempt; the number of attempts is unchanged.
                 client = boto3.client(
@@ -215,7 +217,9 @@ class S3Destination:
                 # boto3 raises a plain ValueError for an endpoint URL without a scheme.
                 if not (isinstance(exc, ValueError) or _is_botocore_error(exc)):
                     raise
-                raise DestinationError(f"cannot open an S3 client: {exc}") from exc
+                raise DestinationError(
+                    f"cannot open an S3 client: {s3_failure_text(exc, endpoint)}"
+                ) from None
         self._client: Any = client
         # Reuse the shipped WORM adapter for retention writes (ADR-0031/0062).
         from novafabric.storage._s3_worm import S3WormAdapter
@@ -235,7 +239,7 @@ class S3Destination:
         except Exception as exc:
             if _is_not_found(exc):
                 return False
-            _raise_if_store_refused(exc, "check", self._bucket, key)
+            _raise_if_store_refused(exc, "check", self._bucket, key, self._endpoint)
             raise
 
     def put_blob(self, content_hash: str, data: bytes, *, worm: bool = False) -> None:
@@ -254,7 +258,7 @@ class S3Destination:
         except Exception as exc:
             if _is_not_found(exc):
                 return None
-            _raise_if_store_refused(exc, "read", self._bucket, key)
+            _raise_if_store_refused(exc, "read", self._bucket, key, self._endpoint)
             raise
 
     def lock_blob(self, content_hash: str) -> str | None:
@@ -277,7 +281,7 @@ class S3Destination:
                 # COMPLIANCE retention cannot be shortened: a longer one is refused.
                 refused = exc
         except Exception as exc:
-            return f"cannot apply Object Lock retention: {exc}"
+            return f"cannot apply Object Lock retention: {s3_failure_text(exc, self._endpoint)}"
         from novafabric.storage._s3_worm import WormLockUnverifiedError
 
         # An accepted request is not a lock; only what the store then shows is.
@@ -286,7 +290,7 @@ class S3Destination:
         except WormLockUnverifiedError:
             if refused is None:
                 raise
-            return f"cannot apply Object Lock retention: {refused}"
+            return f"cannot apply Object Lock retention: {s3_failure_text(refused, self._endpoint)}"
         return None
 
     def _confirm_lock(self, target: dict[str, str], until: datetime) -> None:
@@ -303,8 +307,9 @@ class S3Destination:
             locked = mode == "COMPLIANCE" and held_until is not None and held_until >= until
         except Exception as exc:
             raise WormLockUnverifiedError(
-                f"could not read back the Object Lock of {name}: {exc}"
-            ) from exc
+                f"could not read back the Object Lock of {name}: "
+                f"{s3_failure_text(exc, self._endpoint)}"
+            ) from None
         if not locked:
             raise WormLockUnverifiedError(
                 f"{name} is not COMPLIANCE-locked until {until.isoformat()} "
@@ -321,7 +326,7 @@ class S3Destination:
             else:
                 self._client.put_object(Bucket=self._bucket, Key=key, Body=data)
         except Exception as exc:
-            _raise_if_store_refused(exc, "write", self._bucket, key)
+            _raise_if_store_refused(exc, "write", self._bucket, key, self._endpoint)
             raise
 
 
@@ -334,7 +339,9 @@ def _is_botocore_error(exc: Exception) -> bool:
     return isinstance(exc, BotoCoreError)
 
 
-def _raise_if_store_refused(exc: Exception, action: str, bucket: str, key: str) -> None:
+def _raise_if_store_refused(
+    exc: Exception, action: str, bucket: str, key: str, endpoint: str | None = None
+) -> None:
     """Turn a store request that failed into :class:`DestinationError`.
 
     Neither a refusal (``ClientError``) nor a request that got no answer
@@ -343,7 +350,10 @@ def _raise_if_store_refused(exc: Exception, action: str, bucket: str, key: str) 
     other exception (a lock that could not be verified, a bug) passes through unchanged.
     """
     if _is_botocore_error(exc):
-        raise DestinationError(f"cannot {action} s3://{bucket}/{key}: {exc}") from exc
+        # ``from None``: the original text can quote the endpoint URL and its password.
+        raise DestinationError(
+            f"cannot {action} s3://{bucket}/{key}: {s3_failure_text(exc, endpoint)}"
+        ) from None
     response = getattr(exc, "response", None)
     if not isinstance(response, dict) or not isinstance(response.get("Error"), dict):
         return
