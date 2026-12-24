@@ -49,7 +49,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     replace_capsule_file,
 )
-from novafabric._lines import split_lines
+from novafabric._lines import parse_jsonl_text
 
 #: Opt-in gate for byte capture (ADR-0125 D2). Set by the orchestrator when
 #: ``nova capture --capture-media`` is passed; read in the workload subprocess
@@ -367,16 +367,7 @@ def iter_media_parts(capsule_dir: Path) -> Iterator[tuple[str | None, dict[str, 
     )
     if text is None:
         return
-    for line in split_lines(text):
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(record, dict):
-            continue
+    for _, record in parse_jsonl_text(text)[0]:
         call_id = record.get("model_call_id")
         call_id = call_id if isinstance(call_id, str) else None
         for media in _iter_record_media(record):

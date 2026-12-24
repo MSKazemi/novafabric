@@ -213,12 +213,13 @@ def unredacted_capsule_message(command: str, capsule_dir: Path) -> str:
     """The one line a command prints when it refuses an unredacted capsule.
 
     It names ``--legacy`` for a run that recovery skips without it: one with no lock file
-    (v0.122.0 and earlier wrote none), or with a lock that cannot prove the run dead. It
+    (v0.122.0 and earlier wrote none), with a lock that cannot prove the run dead, or whose
+    workload outlives its killed capture. A capture that still runs is not one of them. It
     does not say "try again": recovery writes no ``capsule.yaml``, so most commands still
     refuse the capsule afterwards.
     """
     recover = "`nova doctor --recover`"
-    if _recovery_needs_legacy(capsule_dir):
+    if recovery_needs_legacy(capsule_dir):
         recover = "`nova doctor --recover --legacy`, once nothing writes to it any more,"
     return (
         f"this capsule's capture stopped before it was finished and its streams are not "
@@ -227,13 +228,22 @@ def unredacted_capsule_message(command: str, capsule_dir: Path) -> str:
     )
 
 
-def _recovery_needs_legacy(capsule_dir: Path) -> bool:
-    from novafabric.capture._run_lock import is_detached, lock_path  # noqa: PLC0415
+def recovery_needs_legacy(capsule_dir: Path) -> bool:
+    """True when ``nova doctor --recover`` skips *capsule_dir* unless ``--legacy`` is passed."""
+    from novafabric.capture._run_lock import (  # noqa: PLC0415
+        group_alive,
+        is_detached,
+        is_held,
+        lock_path,
+    )
 
     try:
         real = capsule_dir.resolve()
         lock = lock_path(real.parent, real.name)
-        return not os.path.lexists(lock) or is_detached(lock)
+        if not os.path.lexists(lock):
+            return True
+        # A detached run needs it once it has ended, also while its lock is still held.
+        return is_detached(lock) or (not is_held(lock) and group_alive(lock))
     except (OSError, RuntimeError, ValueError):
         return False
 

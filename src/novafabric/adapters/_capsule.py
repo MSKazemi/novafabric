@@ -34,15 +34,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from novafabric import _fast_yaml
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._lines import split_lines
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.adapters._context import leave as leave  # re-exported for the adapters on this core
 from novafabric.capture._content_policy import withholds_content
 from novafabric.capture._content_projection import NOT_RECORDED_TEXT, WITHHELD_TEXT
-from novafabric.capture.env import capture_environment, host_info
+from novafabric.capture.env import capture_environment, dump_env_lock, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.hooks._lifecycle import finaliser_safe
 from novafabric.capture.process_invocation import AdapterRun, attach_facet, begin_adapter_run
@@ -195,12 +194,11 @@ class AdapterCapture:
             "status": "ok" if self.exit_code == 0 else "error",
             "attributes": {"run_name": self.run_name, **tags},
         }))
-        steps.do("env.lock", lambda: self.writer.write_text("env.lock", yaml.dump(
+        steps.do("env.lock", lambda: self.writer.write_text("env.lock", dump_env_lock(
             capture_environment(created_at=self.created_at, run_id=self.run_id, cwd=self.cwd),
-            allow_unicode=True,
         )))
         steps.do("replay.yaml", lambda: self.writer.write_text(
-            "replay.yaml", yaml.dump(minimal_replay_policy(), allow_unicode=True)
+            "replay.yaml", _fast_yaml.dump(minimal_replay_policy())
         ))
         model_call_count = steps.run(
             "model-calls",

@@ -121,7 +121,7 @@ line, since v0.124.0 (v0.122.0 and earlier pass it).
   and its four first streams `0600`, when the workload runs as the same user (the local
   runner); a finished capsule has the usual modes. `nova doctor --recover` redacts it
   (where the run had maskers or `--pii-subject`, it withholds the files instead), and
-  leaves alone a run that may still be alive (see
+  leaves alone a run that may still be alive or that a legal hold or WORM lock covers (see
   the [CLI reference](../cli-reference.md#nova-doctor---recover)). Until then the
   evidence, RO-Crate, C2PA and compliance exports refuse it, and so do `nova graph agent`,
   `nova kg ingest`, `nova cost estimate` and `nova eval offline` when the run's lock file is
@@ -447,7 +447,7 @@ call and event streams (`capture/secrets.py:SCAN_TARGETS`), `env.lock`,
 that carries a key-shaped match is dropped. A final residual pass rescans every
 file in the finished capsule before `evidence_digests` is computed, and the final
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
-0.11.0, which matches known key formats only. Its proof file records:
+0.14.0, which matches known key formats, URL passwords and values after a name such as `password=`. Its proof file records:
 
 - the SHA-256 of each scanned file before redaction and as finally written;
 - for each finding: the rule ID, byte offset, length, redaction strategy, and the
@@ -512,7 +512,8 @@ prefixes), Stripe live keys (`sk_live_`, `rk_live_`), the value of an
 more), in any text such as an exception message, and from pack 0.12.2 (works today) the value
 of a nested one by its innermost name (`?user[password]=`, `user%5Bpassword%5D=`), and from
 pack 0.12.3 (works today) more names, such as `passwd`, `password_confirmation`,
-`session_token`, `secret_key` and `x-goog-credential`; from pack 0.14.0 (works today) a value directly after
+`session_token`, `secret_key` and `x-goog-credential`; from pack 0.14.0 (works today) `auth`, and a name with an
+index (`?key[]=`), percent-encoded letters (`?k%65y=`) or a `;` before it (`?a=1;key=`), and a value directly after
 a name (rule `named-secret-value`, below). Colour,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
@@ -527,7 +528,9 @@ before a `(`, `[` or `{`, which reads as code. When another rule knows the value
 it. Kept, because they are usually no secret: `token=None`, `max_tokens: 100`, a call or an attribute
 (`token=make_token2(x)`), a URL or a path, a digest (`sha256:…`), a reference (`vault:…`, `env:…`), a
 placeholder (`your-…`, `xxxx…`, `${VAR}`, `<token>`), and a Helm `existingSecret`. Something else in this form is masked
-although it is no secret, such as the name of a Kubernetes object in `secret=web-tls-1`. A recorded command
+although it is no secret, such as the name of a Kubernetes object in `secret=web-tls-1`; a replay then
+[cannot tell two such values apart](replay-modes.md#masked-values). A value in quotes is also found in JSON text
+that is itself a JSON string, at any depth. A recorded command
 argument such as `API_KEY=…` is masked too, and a replay that would re-run that command is refused.
 
 **Masked although it is no password:** when a URL can be read both ways, the `url-password`
@@ -559,6 +562,9 @@ it is a placeholder (`https://user:$PASSWORD@host`).
   ` = ` without quotes that reads as code (lower-case words joined by `_` or `.`); one after a quoted name,
   as in JSON (`"password": "…"`); one after a name of a place in a list (`next_token`, `page_token`,
   `continuation_token`); and one after any other name (`DB_PASS=…`, `pwd=…`);
+- the rest of a value after a name when it is split: over two chunks of a streamed answer, two events or two
+  lines, each part is read alone, so the part that follows the name is masked only when it is long enough by
+  itself, and the part without the name is kept;
 - any other password outside a URL, and a user name given as the only credential
   (`https://token@host`); also a nested name with plain brackets and no `?`, `&` or `#`
   before it (`user[password]=…`), which reads as an assignment in code;

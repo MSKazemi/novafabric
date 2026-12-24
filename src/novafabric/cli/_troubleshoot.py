@@ -128,11 +128,18 @@ def check_server(port: int = SERVE_PORT) -> Finding:
 
 def check_seal_config() -> Finding:
     from novafabric._paths import nova_home
+    from novafabric.trust.novaseal.config import SealConfigError, read_seal_config
 
     topic = "sealing"
     named = os.environ.get("NOVAFABRIC_SEAL_CONFIG")
     path = Path(named) if named else nova_home() / "novaseal.yaml"
-    if path.is_file():
+    try:
+        found = read_seal_config(path) is not None
+    except SealConfigError as exc:
+        return Finding(
+            topic, State.FAILED, f"New capsules are not sealed: {exc}.", "Fix the file."
+        )
+    if found:
         return Finding(
             topic,
             State.OK,

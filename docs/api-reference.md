@@ -347,6 +347,9 @@ is checked against the allowed roots keeps its **400**.
 `POST /api/runs/{run_id}/redact` answers **409** and writes nothing when the capsule already holds a
 `redaction-proof.json` that is not a regular file holding a redaction proof with a findings list.
 
+It also answers **409** and writes nothing while a legal hold is active in any registry, a WORM lock is
+on the run, or one of the two cannot be read (experimental).
+
 `POST /api/runs/{run_id}/redact` rewrites the capsule in place, so its body takes `confirmed` and nothing
 else: a field it does not know (`dry_run`, say) is refused with **422** and nothing is redacted. The scan
 runs off the event loop, one at a time per run: a second request for a run whose redaction is still
@@ -1105,7 +1108,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `POST` | `/api/assets/register-from-yaml` | Register an asset from a YAML spec string (used by suggest-register panel). |
 | `GET` | `/api/assets/{asset_id}` | Asset detail with its recent eval history (bounded: `eval_limit` default 50, max 500; adds `eval_results_total`/`eval_results_truncated`). |
 | `GET` | `/api/assets/{asset_id}/approvals` | Return approval records for an asset (by UUID): the 500 newest, oldest first; adds `approvals_total`/`approvals_truncated` (works today). |
-| `POST` | `/api/assets/{asset_id}/approve` | Record an approval sign-off. A refused call (**404**, **409**) is written to the dashboard audit log too, with `result: error`. |
+| `POST` | `/api/assets/{asset_id}/approve` | Record an approval sign-off. **400** for a `note` over 4,000 characters. A refused call (**400** for the note, **404**, **409**) is written to the dashboard audit log too, with `result: error`. |
 | `POST` | `/api/assets/{asset_id}/eval` | Eval by UUID — resolves name+version from the registry then delegates. |
 | `GET` | `/api/assets/{asset_id}/eval-history` | eval history endpoint |
 | `POST` | `/api/assets/{asset_id}/promote` | Promote by UUID — resolves name+version from the registry then delegates (same ADR-0312 gate). |
@@ -1126,12 +1129,12 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 |---|---|---|
 | `GET` | `/api/lineage/blast-radius/{ref:path}` | Nodes that depend on a ref. A bare `name@version` means the local asset. `known` is `false` when the ref is not in the graph, so an empty `descendants` list is not mistaken for "nothing depends on it". |
 | `GET` | `/api/lineage/edges` | Return lineage edges (newest-first). Powers the dashboard's full-DAG view. Keyset `cursor`/`next_cursor` over `(created_at, edge_id)`, plus true `total` and `truncated` (ADR-0199 B2). |
-| `POST` | `/api/lineage/export-prov` | Export W3C PROV-JSON lineage document for a capsule. |
-| `POST` | `/api/lineage/import` | Import capsule lineage events into the store — mirrors `nova lineage import`. A capsule whose lineage cannot be imported gives `"ok": false` and is named in `invalid_runs`; the others are still imported. |
+| `POST` | `/api/lineage/export-prov` | Export W3C PROV-JSON lineage document for a capsule. `skipped_lines` counts the lines of `lineage.jsonl` that could not be read and are not in the document. |
+| `POST` | `/api/lineage/import` | Import capsule lineage events into the store — mirrors `nova lineage import`. A capsule is indexed under the `run_id` of its `capsule.yaml`. One whose lineage cannot be imported gives `"ok": false` and is named, by its folder, in `invalid_runs`; the others are still imported. |
 | `GET` | `/api/lineage/provenance/{ref:path}` | What a ref was derived from. Bare refs and `known` as for blast radius. |
 | `GET` | `/api/lineage/replay-chain/{run_id}` | The runs a run was replayed from. `known` is `false` when the run is not in the graph. |
 | `GET` | `/api/lineage/time-travel/{ref:path}` | Lineage edges near a node as of `at`. A bare `name@version` means the local asset. `known` is `false` when the ref is not in the graph, so an empty `ancestors` list is not mistaken for "no edges". |
-| `GET` | `/api/lineage/{run_id}/emit-openlineage` | Return OpenLineage events for a capsule as JSON (nova lineage emit-openlineage). A capsule that cannot be exported answers `ok: false` with the reason in `error`. |
+| `GET` | `/api/lineage/{run_id}/emit-openlineage` | Return OpenLineage events for a capsule as JSON (nova lineage emit-openlineage). A capsule that cannot be exported answers `ok: false` with the reason in `error`. `skipped_lines` counts the lines of `lineage.jsonl` that could not be read and are not in the events. |
 
 ## Evidence & audit  (9)
 
@@ -1151,7 +1154,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 
 | Method | Path | Summary |
 |---|---|---|
-| `POST` | `/api/aibom/generate` | Generate CycloneDX AI-BOM(s) for one or all capsules — nova aibom generate. A sealed capsule takes no new file: 409, or counted as failed with `"all": true`. |
+| `POST` | `/api/aibom/generate` | Generate CycloneDX AI-BOM(s) for one or all capsules — nova aibom generate. A sealed capsule takes no new file: 409, or counted as failed with `"all": true`. `skipped_lines` counts the lines of `model-calls.jsonl` and `tool-calls.jsonl` that could not be read and are not in the files written. |
 | `GET` | `/api/aibom/status` | Show CRA SBOM compliance status — nova aibom status. |
 | `GET` | `/api/compliance/annex-iv` | Build and return an EU AI Act Annex IV document as JSON-LD. |
 | `POST` | `/api/compliance/audit/bundle` | Export a compliance evidence bundle as base64-encoded ZIP (nova audit bundle). |
@@ -1164,7 +1167,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `POST` | `/api/compliance/euaiact/export` | Export EU AI Act Art.12 structured log records (ADR-0076). |
 | `GET` | `/api/compliance/euaiact/status` | Return EU AI Act Art.12 compliance configuration (ADR-0076). |
 | `POST` | `/api/compliance/examiner/{format}` | Export a capsule in examiner format (bagit / pccp / iso42001). A capsule whose `.seal` fails verification is refused for all three formats (for `pccp`, in the baseline or the proposed capsule; for `iso42001`, among the capsules inside the audit period): HTTP 409, `detail` = `examiner export failed:` plus a message that names the run id and `nova verify`, never a server path (the path goes to the server log), and no document. An unsealed capsule still exports, unsigned. Any other export failure is HTTP 500. An `iso42001` response carries `omitted_capsules` (`{capsule_id, reason}` for every capsule that could not be placed in the audit period) when there is any, and `note` gives the count. |
-| `POST` | `/api/compliance/export/aibom` | Export CycloneDX 1.7 AI-SBOM (ML-BOM) — nova export-aibom. |
+| `POST` | `/api/compliance/export/aibom` | Export CycloneDX 1.7 AI-SBOM (ML-BOM) — nova export-aibom. `skipped_lines` counts the lines of `model-calls.jsonl` and `tool-calls.jsonl` that could not be read and are not in the AI-SBOM. |
 | `POST` | `/api/compliance/export/c2pa` | Export C2PA v2.3 manifest for a capsule (ADR-0074 / EU AI Act Art.50). |
 | `POST` | `/api/compliance/export/hipaa-proof` | Export HIPAA Safe Harbor de-identification proof — nova export-hipaa-proof. |
 | `GET` | `/api/compliance/export/kinds` | The registry catalog the dynamic panel renders (ADR-0200 §2). |
@@ -1243,10 +1246,10 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 | `GET` | `/api/kg/entity-queue/stats` | Return pending/approved/rejected counts for the entity review queue. |
 | `POST` | `/api/kg/entity-queue/{item_id}/approve` | Approve a review item.  Body: {canonical: str}. `resolved_by` is recorded as `serve:<token fingerprint>`; a value in the body is ignored. Answers **404** when no pending item has this id (unknown, or already resolved). |
 | `POST` | `/api/kg/entity-queue/{item_id}/reject` | Reject a review item.  No body is needed. `resolved_by` is recorded as `serve:<token fingerprint>`; a value in the body is ignored. Answers **404** when no pending item has this id (unknown, or already resolved). |
-| `POST` | `/api/kg/ingest` | Ingest a capsule directory into the KG — mirrors `nova kg ingest`. |
-| `POST` | `/api/kg/ingest-all` | Bulk-ingest all capsule directories into the KG. `seal_invalid_runs` names those whose seal does not verify, already ingested ones included; at most the 1,000 most recently changed sealed ones are checked, and `seal_unchecked_count` counts the rest. |
+| `POST` | `/api/kg/ingest` | Ingest a capsule directory into the KG — mirrors `nova kg ingest`. A capsule that ends the worker answers `ok: false` with the cause and is left out of the graph. |
+| `POST` | `/api/kg/ingest-all` | Bulk-ingest all capsule directories into the KG. `seal_invalid_runs` names those whose seal does not verify, already ingested ones included; at most the 1,000 most recently changed sealed ones are checked, and `seal_unchecked_count` counts the rest. A capsule that ended the worker is counted under `failed` and named in `left_out`. |
 | `POST` | `/api/kg/init` | Initialise the KG schema (idempotent) — mirrors `nova kg init`. |
-| `GET` | `/api/kg/status` | Return Capsule KG store health + entity counts (DB-KG-1, ADR-0067). |
+| `GET` | `/api/kg/status` | Return Capsule KG store health + entity counts (DB-KG-1, ADR-0067). When capsules were [left out](cli-reference.md#the-graph-in-nova-serve-isolation-and-recovery) of the graph, `left_out_count` counts them and `left_out` names the first 100. |
 | `GET` | `/api/kg/topology` | Return all KG nodes and edges for multi-layer topology visualization. |
 | `GET` | `/v1/kg/audit` | KG health audit: node/edge counts, zero-call-count edges. |
 | `GET` | `/v1/kg/query` | Query models and tools for an agent.  Mirrors `nova kg query`. |
@@ -1357,7 +1360,7 @@ Mounted only when `nova serve` is started with `--topology`.
 | `POST` | `/api/admin/flush-jwks-cache` | Flush the JWKS cache, forcing a re-fetch from the OIDC provider. |
 | `GET` | `/api/admin/new-run-id` | Generate a fresh ULID for use as NOVAFABRIC_GLOBAL_RUN_ID (cap-007 FR-27). `nova capture` puts that ID on its `--emit-spool` events, as in the answer's `cli_cmd`, and does not record it in the capsule. |
 | `POST` | `/api/admin/rebuild-metadata-db` | Disaster-recovery rebuild of the metadata DB from the chain log. |
-| `POST` | `/api/admin/reindex-runs` | Confirm-gated (`{"confirmed": true}`, else 400), idempotent INSERT-OR-REPLACE rebuild of the `runs_cache` index from the capsule filesystem — never deletes a capsule or a row with a still-existing capsule (ADR-0201 P8). Optional `{"prune": true}` (default false) also drops rows whose capsule directory is gone; response gains `pruned`. |
+| `POST` | `/api/admin/reindex-runs` | Confirm-gated (`{"confirmed": true}`, else 400), idempotent INSERT-OR-REPLACE rebuild of the `runs_cache` index from the capsule filesystem, reading every manifest — never deletes a capsule or a row with a still-existing capsule (ADR-0201 P8). Optional `{"prune": true}` (default false) also drops rows whose capsule directory is gone; response gains `pruned`. |
 | `GET` | `/api/admin/roles` | List role assignments (local mode). |
 | `POST` | `/api/admin/roles` | Assign a role to a subject (idempotent). Local-mode admin shortcut. |
 | `DELETE` | `/api/admin/roles/{subject}/{role}` | Revoke a role from a subject. 404 if not found, 409 if lockout would occur. |

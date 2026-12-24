@@ -130,6 +130,8 @@ OCSF_CLASS_MAP: Final[dict[str, tuple[int, str, int]]] = {
     "hold.create": (_API_ACTIVITY, "API Activity", 1),  # Create
     "hold.release": (_API_ACTIVITY, "API Activity", _ACTIVITY_OTHER),
     "capsule.delete": (_API_ACTIVITY, "API Activity", 4),  # Delete
+    # `nova redact` and other in-place changes of a stored capsule.
+    "capsule.rewrite": (_API_ACTIVITY, "API Activity", 3),  # Update
     # ADR-0206 P2: governed metadata-index run deletion (index-only) and its refusal.
     "run.index_delete": (_API_ACTIVITY, "API Activity", 4),  # Delete
     "run.index_delete_refused": (_API_ACTIVITY, "API Activity", _ACTIVITY_OTHER),
@@ -160,6 +162,10 @@ OCSF_CLASS_MAP: Final[dict[str, tuple[int, str, int]]] = {
     # through the product's API surface — DEK destruction, so Delete; failed
     # and deferred outcomes ride the same event with state in details).
     "erasure.request": (_API_ACTIVITY, "API Activity", 4),  # Delete
+    # ADR-0243: a tenant was revoked and its key-encryption key deleted.
+    "tenant_key.revoke": (_API_ACTIVITY, "API Activity", 4),  # Delete
+    # ADR-0089: a node's signing key advanced one epoch.
+    "seal.ratchet.rotate": (_API_ACTIVITY, "API Activity", 3),  # Update
     # ADR-0205: webhook subscription registry lifecycle + delivery trail
     # (all through the product's /v0/webhooks API surface — API Activity).
     "webhook.create": (_API_ACTIVITY, "API Activity", 1),  # Create

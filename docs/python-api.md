@@ -961,8 +961,9 @@ constructed, and `JanusGraphLineageStore` opens its Gremlin connection on first 
 ### `index_capsule_lineage(capsule_dir, db_path=None, *, run_id=None) → ImportResult`
 
 Index one capsule's `lineage.jsonl` into the graph store. The run is keyed by
-`run_id` when given, else by the directory name (a `nova capture` capsule
-directory is named after its run id). A capsule without `lineage.jsonl` returns
+`run_id` when given, else by the `run_id` of `capsule.yaml`, and by the directory
+name only when the manifest names none (`run_id_from_folder` is then `True`). Rows
+an earlier version stored under the directory name are replaced. A capsule without `lineage.jsonl` returns
 `skipped=True`; a `lineage.jsonl` that is present but unreadable (a symlink,
 FIFO or directory) raises instead of reporting zero edges.
 
@@ -998,6 +999,8 @@ class ImportResult:
     nodes_indexed: int
     skipped: bool
     warning: str | None = None
+    folder: str = ""                  # the capsule's directory name
+    run_id_from_folder: bool = False  # capsule.yaml names no run_id
 ```
 
 > The lineage store also emits **OpenLineage 2.0.2** START/COMPLETE/FAIL events
@@ -1056,7 +1059,7 @@ The registry is a local SQLite store (`$NOVAFABRIC_HOME/registry.db`, overridabl
 assets addressed as `name@version`. Promotion is **governance metadata only** —
 it updates one DB record and does not deploy, restart, or redeploy anything.
 
-### `register_asset(spec, spec_path, db_path=None, *, actor="") → dict`
+### `register_asset(spec, spec_path, db_path=None, *, actor="", warn=log_warning) → dict`
 
 ```python
 from pathlib import Path
@@ -1070,6 +1073,13 @@ print(asset["id"])   # UUID
 
 `actor` is the identity recorded for the registration in the audit trail. A new
 asset is always registered in `development`.
+
+The spec is stored as written. When a field looks like it holds a credential, `warn` is
+called once with a message that names the field and the kind of key, never the value. At most
+65,536 characters of a spec are checked; for a longer one `warn` is called with a message that
+says where the check stopped, so no message means that all of the text was checked. By
+default the message is a `WARNING` log record of `novafabric.capture.key_notice`; pass your
+own function to show it elsewhere.
 
 Raises (all importable from `novafabric.registry.service`):
 - `DuplicateAssetError` — `name@version` is already registered.

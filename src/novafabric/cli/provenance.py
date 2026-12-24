@@ -82,29 +82,24 @@ def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
 
 
 def _write_manifest(
-    capsule_dir: Path, manifest: dict[str, Any], *, force_unseal: bool = False
+    capsule_dir: Path, manifest: dict[str, Any], *, force_unseal: bool, command: str
 ) -> None:
     """Atomically replace ``capsule.yaml`` through the shared safe writer (review cli-b-03).
 
     A raw ``write_text`` followed a symlinked ``capsule.yaml`` — an imported or
     untrusted capsule could make ``--write`` overwrite any file the user can write —
     and silently broke a NovaSeal seal. Now a link is refused, a sealed capsule is
-    refused unless ``--force-unseal``, and the replace is atomic.
+    refused unless ``--force-unseal``, a held one always is, and the replace is atomic.
     """
-    from novafabric.capsule._manifest_write import (
-        UNSEAL_WARNING,
-        ManifestWriteError,
-        write_capsule_manifest,
-    )
+    from novafabric.capsule._manifest_write import ManifestWriteError
+    from novafabric.cli._capsule_rewrite import rewrite_manifest
 
     text = yaml.safe_dump(manifest, sort_keys=False)
     try:
-        result = write_capsule_manifest(capsule_dir, text, force_unseal=force_unseal)
+        rewrite_manifest(capsule_dir, text, force_unseal=force_unseal, command=command)
     except ManifestWriteError as exc:
         err_console.print(f"[red]Error:[/red] {escape(str(exc))}")
         raise typer.Exit(1) from exc
-    if result.was_sealed:
-        err_console.print(f"[bold red]{escape(UNSEAL_WARNING)}[/bold red]", highlight=False)
 
 
 def _load_manifest_documents(paths: list[Path] | None) -> dict[str, Any] | None:
@@ -249,7 +244,12 @@ def bind(
     if write:
         capsule_manifest = _read_manifest(capsule_dir)
         attach_facet(capsule_manifest, facet)
-        _write_manifest(capsule_dir, capsule_manifest, force_unseal=force_unseal)
+        _write_manifest(
+            capsule_dir,
+            capsule_manifest,
+            force_unseal=force_unseal,
+            command="nova provenance bind",
+        )
 
     body = facet.model_dump(mode="json", exclude_none=True)
     if json_out:
@@ -485,7 +485,12 @@ def watermark_show(
         if facet is not None and write:
             capsule_manifest = _read_manifest(capsule_dir)
             attach_facet(capsule_manifest, facet)
-            _write_manifest(capsule_dir, capsule_manifest, force_unseal=force_unseal)
+            _write_manifest(
+                capsule_dir,
+                capsule_manifest,
+                force_unseal=force_unseal,
+                command="nova provenance watermark show",
+            )
     else:
         facet = facet_from_capsule(_read_manifest(capsule_dir))
 

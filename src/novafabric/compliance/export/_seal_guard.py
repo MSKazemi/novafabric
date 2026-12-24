@@ -55,7 +55,6 @@ import inspect
 import tempfile
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
@@ -68,6 +67,9 @@ from novafabric._capsule_incomplete import (
     record_incomplete_reason,
     unredacted_capsule_message,
 )
+from novafabric._export_refusal import CapsuleSealInvalidError as CapsuleSealInvalidError
+from novafabric._export_refusal import add_export_note as add_export_note
+from novafabric._export_refusal import collect_export_notes as collect_export_notes
 from novafabric.trust.ledger._anchor import anchor_outputs_outside_seal
 from novafabric.trust.novaseal.capsule_verify import (
     FILES_NOT_COVERED,
@@ -80,35 +82,12 @@ from novafabric.trust.novaseal.capsule_verify import (
     seal_predates_file_digests,
     uncovered_files,
 )
-from novafabric.trust.novaseal.removed_seal import CANNOT_TELL_SEALED
 
 from .models import CompletenessSummaryEntry
 from .provenance import CAPSULE_REF_FILES, EvidenceSource
 
 if TYPE_CHECKING:
     from novafabric.trust.novaseal.removed_seal import ConfiguredLog
-
-
-class CapsuleSealInvalidError(ValueError):
-    """A capsule carries a ``.seal`` that fails verification; refuse to export it."""
-
-    def __init__(self, capsule_dir: Path, reason: str = "seal_failed", detail: str = "") -> None:
-        self.capsule_dir = capsule_dir
-        self.detail = detail
-        #: A :data:`~novafabric.trust.novaseal.capsule_verify.SEAL_REASONS` code.
-        self.reason = reason
-        if detail == CANNOT_TELL_SEALED:
-            problem = detail.rstrip(".")
-        elif reason == "seal_removed":
-            problem = "the capsule's .seal was removed and no record explains it"
-        else:
-            problem = "the capsule carries a .seal that failed seal verification"
-        super().__init__(
-            f"{capsule_dir}: {problem} "
-            f"(reason: {reason}); refusing to export evidence from it — "
-            f"run `nova verify {capsule_dir}` to list the problem. The capsule's files "
-            "stay readable in that directory."
-        )
 
 
 class CapsuleUnredactedError(CapsuleSealInvalidError):
@@ -254,11 +233,24 @@ def seal_is_valid_or_refuse(
 
     With *require*, a capsule that carries no ``.seal`` raises :class:`CapsuleSealRequiredError`
     instead of answering ``False``. A seal that verifies but does not name every *must_cover*
-    file answers ``False``: it exists, so it is not refused.
+    file answers ``False``: it exists, so it is not refused. A NovaSeal configuration that
+    is there and cannot be used refuses too: neither a seal nor its removal can be checked.
     """
     if holds_unredacted_streams(capsule_dir):
         raise CapsuleUnredactedError(capsule_dir)
+    from novafabric.trust.novaseal.config import seal_config_problem  # noqa: PLC0415
+    from novafabric.trust.novaseal.removed_seal import (  # noqa: PLC0415
+        CONFIG_NOT_USABLE,
+        removed_seal_not_checked,
+    )
+
     verdict = _verdict(capsule_dir, must_cover)
+    if verdict.reason == "verification_error" or (
+        verdict.coverage == "absent" and removed_seal_not_checked(capsule_dir) == CONFIG_NOT_USABLE
+    ):
+        problem = seal_config_problem()
+        if problem is not None:
+            raise CapsuleSealInvalidError(capsule_dir, "seal_config_unusable", problem)
     if verdict.coverage == "invalid":
         raise CapsuleSealInvalidError(capsule_dir, verdict.reason, verdict.detail)
     if require and verdict.coverage == "absent":
@@ -280,26 +272,6 @@ class ExcludedFile:
 #: Why an export left a file out, as recorded beside it.
 EXCLUDED_REASON = "added after sealing; not exported"
 _OPERATION = "an export"
-
-#: What the running command left out or could not cover, for the CLI to say once.
-_NOTES: ContextVar[list[str] | None] = ContextVar("nova_export_notes", default=None)
-
-
-def add_export_note(text: str) -> None:
-    notes = _NOTES.get()
-    if notes is not None and text not in notes:
-        notes.append(text)
-
-
-@contextmanager
-def collect_export_notes() -> Iterator[list[str]]:
-    """The notes exports make while this block runs."""
-    notes: list[str] = []
-    token = _NOTES.set(notes)
-    try:
-        yield notes
-    finally:
-        _NOTES.reset(token)
 
 
 def files_outside_seal(capsule_dir: Path) -> tuple[ExcludedFile, ...]:

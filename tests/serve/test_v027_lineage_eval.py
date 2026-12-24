@@ -262,3 +262,15 @@ def test_lineage_import_of_invalid_lineage_is_not_ok(
     assert body["ok"] is False
     assert body["invalid_runs"] == ["01BADLINEAGE"]
     assert (body["imported"], body["skipped"]) == (0, 1)
+
+
+def test_lineage_import_names_a_renamed_capsule_by_its_folder(
+    client: TestClient, capsule_dir: Path
+) -> None:
+    cap = _make_capsule(capsule_dir, "renamed")
+    (cap / "capsule.yaml").write_text("run_id: 01BADLINEAGE\n")
+    (cap / "lineage.jsonl").write_text("not-json\n")
+
+    r = client.post("/api/lineage/import", headers=AUTH_HEADERS, json={"capsule_path": str(cap)})
+
+    assert r.json()["invalid_runs"] == ["renamed"]

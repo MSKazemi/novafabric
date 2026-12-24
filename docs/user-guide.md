@@ -641,7 +641,9 @@ made: a normal success, with `received_again` saying how often the request came 
   are never told about each other's requests.
 - The manifest holds `metadata.otlp.request_digest`, a keyed digest like the content digests. An
   unsealed capsule also counts the later copies in `metadata.otlp.request_received_again`. A
-  sealed capsule is never changed; the server log names it each time.
+  sealed capsule is never changed; the server log names it each time. The same holds for a capsule
+  that a legal hold or a WORM lock covers, and when the audit log cannot take the
+  `capsule.rewrite` entry that each count leaves. The sender gets the same answer in every case.
 - Copies that arrive together make one capsule: the later ones wait, at most 60 seconds, and then
   get a 503, which exporters retry.
 - If the first attempt failed or the server was killed, the retry writes what is missing. Files a
@@ -753,8 +755,9 @@ capsule: the call and event streams, `env.lock`, `assets.jsonl`,
 `lineage.jsonl`, everything under `inputs/` and `outputs/`, and the manifest. A
 final pass rescans the finished capsule before it is digested and sealed. The
 rule pack matches known key formats (LLM providers, vector stores, AWS, GitHub,
-NovaFabric's own keys); a secret in a format it does not know is not detected —
-for example `password=…` assignments and Azure keys.
+NovaFabric's own keys), URL passwords and a value directly after a name such as
+`password=` when it has 8 characters or more, a digit and a letter; a secret in a
+format it does not know is not detected — for example a password of only letters.
 The full list is in [what the scanner does not detect](architecture/run-capsule.md#what-the-scanner-detects-and-what-it-does-not),
 so read a clean proof as "scanned", not "secret-free". A capsule that lacks this
 proof is invalid to `nova validate` and cannot be exported as an Evidence
@@ -1609,7 +1612,7 @@ What did this run (or asset, or artifact) depend on? Walks ancestors.
 
 ```bash
 nova lineage provenance <run-id>
-nova lineage provenance registry:my-dataset@1.0.0
+nova lineage provenance local:my-dataset@1.0.0
 nova lineage provenance <run-id> --depth 3
 nova lineage provenance <run-id> --output json
 ```
@@ -1662,7 +1665,7 @@ reconstructing what was known at a point in time, for audits or incident reviews
 
 ```bash
 nova lineage time-travel <run-id> --asof 2026-05-01T00:00:00Z
-nova lineage time-travel registry:my-dataset@1.0.0 --asof 2026-04-15T12:00:00Z
+nova lineage time-travel local:my-dataset@1.0.0 --asof 2026-04-15T12:00:00Z
 ```
 
 `--asof` is an ISO-8601 timestamp, compared as an instant: any offset works, and a value without
@@ -1676,7 +1679,8 @@ Options: `--kind`, `--output` (same as `provenance`).
 
 (Re-)index lineage from capsule directories into the local SQLite graph. Use
 this to backfill runs captured before the lineage graph was set up, or to
-rebuild the index after moving the database.
+rebuild the index after moving the database. A capsule is indexed under the
+`run_id` of its `capsule.yaml`, so a renamed folder is still the same run.
 
 ```bash
 nova lineage import ~/.novafabric/capsules/01HX.../    # single capsule
@@ -1717,6 +1721,9 @@ nova lineage emit-openlineage ~/.novafabric/capsules/ --output events.jsonl
 
 If `--output` is omitted, the target is resolved from `OPENLINEAGE_URL` →
 `OPENLINEAGE_FILE` → stdout.
+
+If lines of a capsule's `lineage.jsonl` cannot be read, the command warns on stderr with their
+number and sends the rest. See [what the events hold](concepts.md#openlineage-integration).
 
 You can also trigger automatic emission at capture time by setting
 `OPENLINEAGE_URL` before running `nova capture` — the orchestrator will post
@@ -2135,7 +2142,12 @@ reply text, tool calls, finish reason and token counts. For a Responses call, th
 request's `input` and `instructions` are not yet recorded. A stream that did not run to its end
 (the upstream failed part-way, or the client hung up, which closes the upstream
 stream) keeps what reached the client and is flagged
-`extensions."io.novafabric.stream_complete": false`.
+`extensions."io.novafabric.stream_complete": false`. A stream that delivers an `error`
+event is recorded with `status: error`.
+
+**Stopping the proxy.** SIGINT, SIGTERM and SIGHUP record the calls still open, a call without
+an answer as `NoResponse`. The exit code is 128 plus the signal number, so 143 after SIGTERM; in a
+systemd unit of your own, set `SuccessExitStatus=143`.
 
 The proxy sends every call through one HTTP client, so upstream connections are
 reused; it stores no cookies. On a host whose IPv6 route silently drops packets,

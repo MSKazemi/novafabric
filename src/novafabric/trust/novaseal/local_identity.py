@@ -67,6 +67,10 @@ class OperatorManagedConfigError(LocalIdentityError):
     """
 
 
+class UnusableConfigError(LocalIdentityError):
+    """A ``novaseal.yaml`` is there and holds no usable mapping."""
+
+
 class BrokenManagedConfigError(LocalIdentityError):
     """A ``novaseal.yaml`` written by ``nova seal init`` no longer loads."""
 
@@ -188,6 +192,8 @@ def init_local_identity(
         LocalIdentityError: ``new_ca`` without ``force``.
         OperatorManagedConfigError: ``novaseal.yaml`` exists and was not written by
             ``nova seal init`` — reported with *force* too; never replaced.
+        UnusableConfigError: ``novaseal.yaml`` cannot be read, is not YAML or is not a
+            mapping — with *force* too, and whoever wrote it.
         BrokenManagedConfigError: the managed config does not load and *force* is off.
         MissingCaKeyError: rotation without ``new_ca`` but the CA key is unusable.
         ExpiredCaError: rotation without ``new_ca`` but the local CA has expired
@@ -200,7 +206,18 @@ def init_local_identity(
     paths = LocalIdentityPaths(home)
     when = now or datetime.datetime.now(datetime.timezone.utc)
 
-    if paths.config.exists():
+    from novafabric.trust.novaseal.config import SealConfigError, read_seal_config
+
+    try:
+        configured = read_seal_config(paths.config) is not None
+    except SealConfigError as exc:
+        # With --force too: a rotation would reset merkle_db and split the log.
+        raise UnusableConfigError(
+            f"{exc}. Nothing was changed: the file names the signing key and the log, so "
+            "neither can be told. Fix it, or move it away and run `nova seal init` again "
+            "(then set merkle_db again if it named another log)."
+        ) from None
+    if configured:
         if not is_managed_config(paths.config):
             if force:
                 raise OperatorManagedConfigError(

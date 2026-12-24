@@ -11,4 +11,4 @@ section: Added
   before the run, OpenLineage with a few lines of the author's code does better as a whole (15 of 19
   cases, none wrong, about a seventh of the time per task). NovaFabric answered 15 with one wrong
   beside Airflow, and 12 alone. Only NovaFabric could tell that a record was changed later, and it
-  missed two swapped tries.
+  missed two swapped tries. Its completeness gate should notice those now; the comparison has not been run again.

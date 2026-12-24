@@ -99,7 +99,7 @@ nova capture python my_agent.py
 # 2. Validate it against the capsule schema; a missing redaction proof fails.
 nova validate 01HXAY7M5JZ8R7K4P9DPBYK2WX
 
-# 3. Replay it read-only: no network, no subprocess, no API keys.
+# 3. Check it read-only. Forensic mode runs nothing again: no network, no API keys.
 nova replay 01HXAY7M5JZ8R7K4P9DPBYK2WX --mode forensic
 
 # 4. Capture again and diff the two runs. Gate CI on behavioural change.

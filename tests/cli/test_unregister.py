@@ -318,3 +318,57 @@ class TestUnregisterCLI:
         result = runner.invoke(app, ["unregister", "unreg-tool", "--yes"])
         assert result.exit_code == 1
         assert "name@version" in result.output
+
+
+# ---------------------------------------------------------------------------
+# Dependents, and what the lineage graph says afterwards
+# ---------------------------------------------------------------------------
+
+
+def _register_pair(tmp_path: Path) -> None:
+    user = _TOOL_YAML.replace("unreg-tool", "unreg-user") + (
+        'dependencies: ["unreg-tool@1.0.0"]\n'
+    )
+    for name, text in (("base", _TOOL_YAML), ("user", user)):
+        spec = _write_spec(tmp_path, text, f"{name}.yaml")
+        assert runner.invoke(app, ["register", str(spec)]).exit_code == 0
+
+
+def test_cli_unregister_names_the_dependents(tmp_path: Path) -> None:
+    _register_pair(tmp_path)
+
+    leaf = runner.invoke(app, ["unregister", "unreg-user@1.0.0", "--yes"])
+    again = runner.invoke(app, ["register", str(tmp_path / "user.yaml")])
+    base = runner.invoke(app, ["unregister", "unreg-tool@1.0.0", "--yes"])
+
+    assert again.exit_code == 0
+    assert (leaf.exit_code, base.exit_code) == (0, 0)
+    assert "Warning" not in leaf.output
+    assert "1 registered asset(s) depend on unreg-tool@1.0.0: unreg-user@1.0.0" in base.stderr
+
+
+def test_blast_radius_says_that_an_asset_was_deleted(tmp_path: Path) -> None:
+    _register_pair(tmp_path)
+    args = ["lineage", "blast-radius", "unreg-tool@1.0.0"]
+    before = runner.invoke(app, args)
+    runner.invoke(app, ["unregister", "unreg-tool@1.0.0", "--yes"])
+    after = runner.invoke(app, [*args, "--output", "json"])
+
+    assert "deleted" not in before.output
+    assert after.exit_code == 0
+    assert "local:unreg-tool@1.0.0 was deleted from the registry" in after.stderr
+    assert "deleted" not in after.stdout
+
+
+def test_inspect_shows_description_dependencies_and_external_refs(tmp_path: Path) -> None:
+    text = _TOOL_YAML.replace("tool for unregister tests", '"a [red]bold[/red] tool"') + (
+        'dependencies: ["other@2.0.0"]\nexternal_refs:\n  mlflow: "runs:/[bold]abc"\n'
+    )
+    runner.invoke(app, ["register", str(_write_spec(tmp_path, text))])
+
+    result = runner.invoke(app, ["inspect", "unreg-tool@1.0.0"])
+
+    assert result.exit_code == 0
+    assert "a [red]bold[/red] tool" in result.output
+    assert "other@2.0.0" in result.output
+    assert "runs:/[bold]abc" in result.output

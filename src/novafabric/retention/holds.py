@@ -64,6 +64,7 @@ from novafabric import _paths
 from novafabric._lines import cut_text, split_lines
 from novafabric._safe_path import atomic_write_bytes
 from novafabric.capture._line_append import append_line
+from novafabric.capture.key_notice import Warn, credential_warning, log_warning
 
 logger = logging.getLogger(__name__)
 
@@ -838,8 +839,12 @@ def place_hold(
     duration_days: int | None = None,
     *,
     actor: str,
+    warn: Warn = log_warning,
 ) -> HoldRecord:
     """Append a new active hold to the canonical ledger and audit it (``hold.create``).
+
+    *reason* is stored as written; *warn* gets a message when it looks like it holds a
+    credential.
 
     Raises:
         InvalidRegistryNameError: *registry* is not a single safe path component.
@@ -850,6 +855,9 @@ def place_hold(
         raise ValueError("reason must not be empty")
     if duration_days is not None and duration_days < 0:
         raise ValueError("duration_days must be >= 0")
+    notice = credential_warning(
+        {"reason": reason}, kept_in="the hold ledger and the audit log"
+    )
     record = HoldRecord(
         hold_id=f"hold-{uuid.uuid4().hex[:8]}",
         registry=registry,
@@ -872,6 +880,8 @@ def place_hold(
         registry=registry,
         details={"hold_id": record.hold_id, "reason": reason, "duration_days": duration_days},
     )
+    if notice:
+        warn(notice)
     return record
 
 

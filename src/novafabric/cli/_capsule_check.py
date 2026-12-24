@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import os
 import shlex
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import typer
@@ -28,8 +28,14 @@ from novafabric._capsule_manifest import (
     CapsuleManifestError,
     read_capsule_manifest,
 )
+from novafabric._skipped_lines import count_skipped_lines, skipped_lines_notes
 
-__all__ = ["capsule_problem", "require_readable_capsule"]
+__all__ = [
+    "capsule_problem",
+    "echo_skipped_lines",
+    "require_readable_capsule",
+    "warn_skipped_lines",
+]
 
 
 def require_readable_capsule(
@@ -93,3 +99,19 @@ def capsule_problem(
             return f"the capsule's seal cannot be read; run `nova verify {shown}` for the reasons"
         return f"damaged capsule: {exc.rel} is not a readable manifest: {capsule_dir}"
     return None
+
+
+def warn_skipped_lines(capsule_dir: Path, names: Sequence[str], missing_from: str) -> None:
+    """Warn on stderr about each of *names* with lines that are not in *missing_from*."""
+    echo_skipped_lines(capsule_dir, count_skipped_lines(capsule_dir, *names), missing_from)
+
+
+def echo_skipped_lines(
+    capsule_dir: Path, skipped: Mapping[str, int], missing_from: str
+) -> None:
+    """:func:`warn_skipped_lines` for lines the reader counted itself.
+
+    Never on stdout, which can be the report, and never an exit: the rest was reported.
+    """
+    for note in skipped_lines_notes(skipped, missing_from):
+        typer.echo(f"warning: {capsule_dir}: {note}", err=True)

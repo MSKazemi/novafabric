@@ -37,11 +37,11 @@ No external PROV library is required — the JSON is hand-crafted per the spec.
 from __future__ import annotations
 
 import hashlib
-import json
 from pathlib import Path
 from typing import Any
 
 from novafabric._capsule_fs import read_required_capsule_member
+from novafabric._lines import parse_jsonl_text
 from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.lineage._types import node_ref_from_edge_dict
 
@@ -245,19 +245,7 @@ def export_prov_json(capsule_dir: Path) -> dict[str, Any]:
     if capsule_text is None:
         return doc
 
-    edges = []
-    # "\n" only: the writer keeps U+2028 raw inside a string, and str.splitlines
-    # would cut the record there.
-    for line in capsule_text.split("\n"):
-        line = line.strip()
-        if line:
-            try:
-                edge = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(edge, dict):  # a non-object line is not an edge
-                edges.append(edge)
-
+    edges = [edge for _, edge in parse_jsonl_text(capsule_text)[0]]
     if not edges:
         return doc
 

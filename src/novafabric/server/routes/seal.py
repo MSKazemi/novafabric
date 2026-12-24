@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import tempfile
 from pathlib import Path
 from typing import Annotated, Any
@@ -42,10 +43,17 @@ from novafabric.server.capsule_store import (
     FilesystemCapsuleStore,
 )
 from novafabric.server.deps import get_capsule_dir, get_capsule_store
-from novafabric.server.errors import BadRequestError, NotFoundError, PayloadTooLargeError
+from novafabric.server.errors import (
+    BadRequestError,
+    NotFoundError,
+    PayloadTooLargeError,
+    ValidationError,
+)
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.read_limits import MAX_LIST_ROWS
 from novafabric.server.schemas import error_responses
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/seal", tags=["seal"])
 
@@ -113,8 +121,16 @@ def _fallback_dirs(data_dir: Path) -> tuple[Path, ...]:
 
 def _merkle_db_path() -> Path:
     """Return the NovaSeal Merkle log DB path (used by PolicyStore)."""
-    from novafabric.trust.novaseal.config import resolve_merkle_db_path
-    return resolve_merkle_db_path()
+    from novafabric.trust.novaseal.config import SealConfigError, resolve_merkle_db_path
+
+    try:
+        return resolve_merkle_db_path()
+    except SealConfigError as exc:
+        # The message names a path of the server's: the log has it, the client does not.
+        logger.warning("seal_config_unusable", extra={"error": str(exc)})
+        raise ValidationError(
+            "The server's NovaSeal configuration cannot be used, so no policy was read."
+        ) from None
 
 
 # ---------------------------------------------------------------------------

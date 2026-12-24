@@ -111,7 +111,8 @@ Neither route ever writes into an existing capsule:
 
 - Trace ingest writes records only into a new directory. The route does not accept a run ID
   to append to. A request that is sent again adds a count to the manifest of an *unsealed*
-  capsule; a sealed one is not touched.
+  capsule, with one `capsule.rewrite` audit entry; one that is sealed, or that a legal hold or
+  a WORM lock covers, is not touched.
 - Logs ingest only reads two paths in the capsule directory (`capsule.yaml` and
   `.seal/`) to decide the `capsule_state` label. Every write goes under the
   sidecar root, `$NOVAFABRIC_OTLP_LOG_DIR` (default `$NOVAFABRIC_HOME/otlp-logs`).

@@ -39,6 +39,54 @@ _CHECK_TIMEOUT_S = 120
 _STOP_GRACE_S = 45.0
 _KILL_WAIT_S = 5.0
 _POLL_S = 0.05
+#: A database integer. Airflow sets no limit on the iterations of a loop.
+_MAX_LOOP_NUMBER = 2**31 - 1
+
+
+@dataclass(frozen=True)
+class Loop:
+    """Where in an Airflow task loop an attempt ran, as Airflow's ``ti.loop`` says.
+
+    Every iteration has the same task id and map index, and its tries count from 1.
+    """
+
+    region_id: str
+    """The UUID of the loop execution (trajectory) that holds the iteration."""
+    trajectory: int
+    """1, and one more each time a rerun replaces later iterations."""
+    iteration: int
+    """``loop.index``: counts from 1."""
+
+    def is_valid(self) -> bool:
+        numbers = (self.trajectory, self.iteration)
+        if not isinstance(self.region_id, str) or not all(
+            type(n) is int and 1 <= n <= _MAX_LOOP_NUMBER for n in numbers
+        ):
+            return False
+        try:
+            return str(uuid.UUID(self.region_id)) == self.region_id
+        except ValueError:
+            return False
+
+
+def loop_of(task_instance: object) -> Loop | None:
+    """The loop position of an Airflow task instance, or None outside a loop.
+
+    Never raises: a position that cannot be read is None with a warning, and the gate
+    then finds a receipt without one. Airflow before 3.4 has no ``ti.loop``.
+    """
+    try:
+        position = getattr(task_instance, "loop", None)
+        if position is None:
+            return None
+        loop = Loop(str(position.region_id), position.trajectory, position.index)
+        if loop.is_valid():
+            return loop
+        reason = "ValueError"
+    except Exception as exc:  # noqa: BLE001 — evidence must not fail the task
+        reason = type(exc).__name__
+    log.warning("the loop position of this task is not recorded: %s", reason)
+    return None
 
 
 @dataclass(frozen=True)
@@ -52,15 +100,24 @@ class Attempt:
     try_number: int
     deployment: str | None = None
     """A name the DAG author gives this Airflow deployment; None means unknown."""
+    loop: Loop | None = None
+    """None means outside a loop, or that the position is not known."""
 
     def identity(self) -> dict[str, object]:
-        """The fields. An unknown deployment is left out, as before it existed."""
-        return {k: v for k, v in asdict(self).items() if k != "deployment" or v is not None}
+        """The fields. An unknown deployment or loop is left out, as before it existed."""
+        return without_unknown(asdict(self))
 
     def directory_name(self) -> str:
         """A fixed-length path component. No scheduler string reaches the path."""
         encoded = json.dumps(self.identity(), sort_keys=True).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()[:32]
+
+
+def without_unknown(fields: dict[str, object]) -> dict[str, object]:
+    """*fields* without the optional parts of an identity that are None."""
+    return {
+        k: v for k, v in fields.items() if k not in ("deployment", "loop") or v is not None
+    }
 
 
 @dataclass(frozen=True)
@@ -216,15 +273,17 @@ def check(
     task_id: str,
     map_index: int,
     deployment: str | None = None,
+    loop: Loop | None = None,
     nova: str | None = None,
     require_seal: bool = False,
     ca_bundle: str | None = None,
 ) -> str:
     """State of the capsule a capture task referred to.
 
-    ``MISMATCH`` means the reference belongs to another deployment, DAG run, task or
-    map index. ``UNKNOWN`` means that only one of the reference and *deployment* names
-    a deployment, so it cannot be told whether they are the same. ``INVALID`` also
+    ``MISMATCH`` means the reference belongs to another deployment, DAG run, task,
+    map index or loop iteration. ``UNKNOWN`` means that only one of the reference and
+    the caller names a deployment, or a *loop* position, so it cannot be told whether
+    they are the same. ``INVALID`` also
     covers a capsule directory other than one made for the referenced attempt under
     *capsule_root*. ``VALID`` means ``nova validate`` accepted the structure; it is not
     a tamper check. With *require_seal*, ``nova verify`` must pass too; without
@@ -243,6 +302,9 @@ def check(
         return UNKNOWN if named is None or deployment is None else MISMATCH
     if deployment == "":
         return UNKNOWN  # a lost setting, not a name
+    position = reference.get("loop")
+    if position != (None if loop is None else asdict(loop)):
+        return UNKNOWN if position is None or loop is None else MISMATCH
     capsule_dir = reference.get("capsule_dir")
     if not isinstance(capsule_dir, str) or not capsule_dir:
         return MISSING
@@ -253,7 +315,7 @@ def check(
     try_number = reference.get("try_number")
     if not isinstance(try_number, int):
         return INVALID
-    attempt = Attempt(dag_id, dag_run_id, task_id, map_index, try_number, deployment)
+    attempt = Attempt(dag_id, dag_run_id, task_id, map_index, try_number, deployment, loop)
     own = Path(capsule_root).resolve() / attempt.directory_name()
     try:
         path = Path(capsule_dir).resolve()

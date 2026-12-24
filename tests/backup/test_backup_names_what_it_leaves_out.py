@@ -50,13 +50,14 @@ def test_data_stores_that_are_not_archived_are_named(tmp_path: Path) -> None:
         "replays/r1/capsule.yaml",
         "legal_hold/r1/capsule.yaml",
         "jobs.db",
+        "promote/r1/approval/p1.json",
     ):
         _file(home / rel)
 
     [row] = _rows(_create(tmp_path, home), STORES)
 
     assert row.status == "excluded"
-    for name in ("sessions", "evidence", "dashboards", "replays", "legal_hold", "jobs.db"):
+    for name in ("sessions", "evidence", "dashboards", "replays", "legal_hold", "jobs.db", "promote"):
         assert name in (row.detail or "")
 
 
@@ -162,3 +163,62 @@ def test_a_seal_log_in_postgres_is_not_said_to_be_covered(
 
     assert row.status == "skipped"
     assert "NOT in this set unless the pg profile dumped that same database" in (row.detail or "")
+
+
+OUTSIDE = "stores-outside-home-not-backed-up"
+
+
+@pytest.mark.parametrize(
+    ("variable", "rel"),
+    [
+        ("NOVAFABRIC_EVIDENCE_DIR", "run.zip"),
+        ("NOVAFABRIC_SESSION_DIR", "s1/session.json"),
+        ("NOVAFABRIC_INCIDENTS_DB_PATH", None),
+        ("NOVAFABRIC_DB_PATH", None),
+    ],
+)
+def test_a_store_moved_out_of_the_home_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str, rel: str | None
+) -> None:
+    home = _home(tmp_path / "home")
+    moved = tmp_path / "moved"
+    monkeypatch.setenv(variable, str(moved))
+    assert _rows(_create(tmp_path, home), OUTSIDE) == []  # nothing there yet
+    (tmp_path / "set.tar.gz").unlink()
+    _file(moved / rel if rel else moved)
+
+    [row] = _rows(_create(tmp_path, home), OUTSIDE)
+
+    assert row.status == "excluded"
+    assert str(moved) in (row.detail or "") and variable in (row.detail or "")
+
+
+def test_a_variable_that_names_the_home_s_own_place_gives_no_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = _home(tmp_path / "home")
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(home / "registry.db"))
+    monkeypatch.setenv("NOVAFABRIC_JOBS_DB", f"postgresql://nova:{_PW}@db/jobs")
+
+    result = _create(tmp_path, home)
+
+    assert _rows(result, OUTSIDE) == []
+    assert _PW not in result.manifest.model_dump_json()
+
+
+def test_signed_promotion_bundles_beside_the_default_home_are_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("NOVAFABRIC_HOME", raising=False)
+    data = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    home = _home(tmp_path / ".novafabric")
+    _file(data / "novafabric" / "promote" / "r1" / "approval" / "p1.json")
+
+    [row] = _rows(_create(tmp_path, home), OUTSIDE)
+    assert str(data / "novafabric" / "promote") in (row.detail or "")
+
+    # The bundles belong to the default home: a set of another home does not name them.
+    (tmp_path / "set.tar.gz").unlink()
+    assert _rows(_create(tmp_path, _home(tmp_path / "other")), OUTSIDE) == []

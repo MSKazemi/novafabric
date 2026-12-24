@@ -215,7 +215,7 @@ class TestAddRfc3161Timestamp:
         tsr_der = _make_tsr_der(0)
         mock_resp = self._make_mock_response(200, tsr_der)
 
-        with patch("novafabric.trust._rfc3161.httpx.post", return_value=mock_resp) as mock_post:
+        with patch("httpx.post", return_value=mock_resp) as mock_post:
             result = add_rfc3161_timestamp(b"dsse envelope bytes", "https://tsa.example.com/tsr")
 
         assert result == tsr_der
@@ -229,7 +229,7 @@ class TestAddRfc3161Timestamp:
         tsr_der = _make_tsr_der(1)
         mock_resp = self._make_mock_response(200, tsr_der)
 
-        with patch("novafabric.trust._rfc3161.httpx.post", return_value=mock_resp):
+        with patch("httpx.post", return_value=mock_resp):
             result = add_rfc3161_timestamp(b"data", "https://tsa.example.com/tsr")
 
         assert result == tsr_der
@@ -239,7 +239,7 @@ class TestAddRfc3161Timestamp:
         tsr_der = _make_tsr_der(2)
         mock_resp = self._make_mock_response(200, tsr_der)
 
-        with patch("novafabric.trust._rfc3161.httpx.post", return_value=mock_resp):
+        with patch("httpx.post", return_value=mock_resp):
             with pytest.raises(TimestampError, match="rejection"):
                 add_rfc3161_timestamp(b"data", "https://tsa.example.com/tsr")
 
@@ -248,7 +248,7 @@ class TestAddRfc3161Timestamp:
         tsr_der = _make_tsr_der(3)
         mock_resp = self._make_mock_response(200, tsr_der)
 
-        with patch("novafabric.trust._rfc3161.httpx.post", return_value=mock_resp):
+        with patch("httpx.post", return_value=mock_resp):
             with pytest.raises(TimestampError, match="waiting"):
                 add_rfc3161_timestamp(b"data", "https://tsa.example.com/tsr")
 
@@ -256,14 +256,14 @@ class TestAddRfc3161Timestamp:
         """Non-200 HTTP status → TimestampError raised."""
         mock_resp = self._make_mock_response(503, b"Service Unavailable")
 
-        with patch("novafabric.trust._rfc3161.httpx.post", return_value=mock_resp):
+        with patch("httpx.post", return_value=mock_resp):
             with pytest.raises(TimestampError, match="HTTP 503"):
                 add_rfc3161_timestamp(b"data", "https://tsa.example.com/tsr")
 
     def test_network_error_raises(self) -> None:
         """TransportError (network unreachable) → TimestampError raised."""
         with patch(
-            "novafabric.trust._rfc3161.httpx.post",
+            "httpx.post",
             side_effect=httpx.TransportError("Connection refused"),
         ):
             with pytest.raises(TimestampError, match="unreachable"):
@@ -272,7 +272,7 @@ class TestAddRfc3161Timestamp:
     def test_connect_error_raises(self) -> None:
         """ConnectError (subclass of TransportError) → TimestampError raised."""
         with patch(
-            "novafabric.trust._rfc3161.httpx.post",
+            "httpx.post",
             side_effect=httpx.ConnectError("Name resolution failed"),
         ):
             with pytest.raises(TimestampError, match="unreachable"):
@@ -282,7 +282,7 @@ class TestAddRfc3161Timestamp:
         """Empty response body → TimestampError raised."""
         mock_resp = self._make_mock_response(200, b"")
 
-        with patch("novafabric.trust._rfc3161.httpx.post", return_value=mock_resp):
+        with patch("httpx.post", return_value=mock_resp):
             with pytest.raises(TimestampError, match="empty"):
                 add_rfc3161_timestamp(b"data", "https://tsa.example.com/tsr")
 
@@ -300,7 +300,7 @@ class TestAddRfc3161Timestamp:
             captured_content.append(kwargs["content"])  # type: ignore[arg-type]
             return mock_resp
 
-        with patch("novafabric.trust._rfc3161.httpx.post", side_effect=capture_post):
+        with patch("httpx.post", side_effect=capture_post):
             add_rfc3161_timestamp(payload, "https://tsa.example.com/tsr")
 
         assert len(captured_content) == 1
@@ -316,7 +316,7 @@ class TestAddRfc3161Timestamp:
         The function itself still raises; the CLI wraps it.
         """
         with patch(
-            "novafabric.trust._rfc3161.httpx.post",
+            "httpx.post",
             side_effect=httpx.TransportError("timeout"),
         ):
             with pytest.raises(TimestampError):
@@ -327,7 +327,7 @@ class TestAddRfc3161Timestamp:
         with caplog.at_level(logging_mod.WARNING, logger="novafabric.cli.export_evidence"):
             try:
                 with patch(
-                    "novafabric.trust._rfc3161.httpx.post",
+                    "httpx.post",
                     side_effect=httpx.TransportError("timeout"),
                 ):
                     add_rfc3161_timestamp(b"data", "https://tsa.example.com/tsr")
@@ -345,7 +345,7 @@ class TestAddRfc3161Timestamp:
 def test_http_error_non_transport_raises() -> None:
     """httpx.HTTPError (not TransportError subclass) → TimestampError."""
     with patch(
-        "novafabric.trust._rfc3161.httpx.post",
+        "httpx.post",
         side_effect=httpx.HTTPError("generic http error"),
     ):
         with pytest.raises(TimestampError, match="HTTP error"):
@@ -524,7 +524,7 @@ class TestAddRfc3161TimestampWithFallback:
     def test_first_url_success_never_tries_second(self) -> None:
         tsr_der = _make_tsr_der(0)
         with patch(
-            "novafabric.trust._rfc3161.httpx.post", return_value=self._resp(200, tsr_der)
+            "httpx.post", return_value=self._resp(200, tsr_der)
         ) as mock_post:
             result, used_url = add_rfc3161_timestamp_with_fallback(
                 b"data", ["https://primary.example/tsr", "https://backup.example/tsr"]
@@ -546,7 +546,7 @@ class TestAddRfc3161TimestampWithFallback:
                 raise resp
             return resp
 
-        with patch("novafabric.trust._rfc3161.httpx.post", side_effect=fake_post):
+        with patch("httpx.post", side_effect=fake_post):
             result, used_url = add_rfc3161_timestamp_with_fallback(
                 b"data", ["https://primary.example/tsr", "https://backup.example/tsr"]
             )
@@ -555,7 +555,7 @@ class TestAddRfc3161TimestampWithFallback:
 
     def test_all_urls_fail_raises_last_error(self) -> None:
         with patch(
-            "novafabric.trust._rfc3161.httpx.post",
+            "httpx.post",
             side_effect=httpx.TransportError("unreachable"),
         ):
             with pytest.raises(TimestampError, match="unreachable"):

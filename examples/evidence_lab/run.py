@@ -5,8 +5,9 @@
 With no ``--variant`` this runs the D2 walkthrough (``_main_walkthrough``): the unsafe and
 corrected variants, then ``nova inspect``, ``nova lineage provenance``, ``nova verify``,
 ``nova replay --mode forensic`` and ``nova diff``, judged on four axes by ``walkthrough.py``
-(see the README). ``--variant unsafe|corrected`` runs ONE variant, the D1 single run
-described below.
+(see the README), and one more capture with fake keys planted in its inputs, which no
+stored or exported file may hold (``redaction_probe.py``). ``--variant unsafe|corrected``
+runs ONE variant, the D1 single run described below.
 
 What the single run does, in order, all bounded and cleaned up on every exit path:
 
@@ -55,7 +56,9 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 import evidence_scenario as lab  # noqa: E402
+import redaction_probe as probe  # noqa: E402
 import walkthrough as wt  # noqa: E402
+import yaml  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 REPORT_SCHEMA_REVISION = 1
@@ -995,6 +998,94 @@ def _walkthrough(
             else:
                 checks.append(wt.judge_negative_proof(case, parsed, exit_code=code,
                                                       artifact=str(saved)))  # fmt: skip
+
+    # Last, so that its search covers every file the steps above wrote.
+    checks.append(_redaction_probe(scenario_dir, out_dir, work, home, report, nova=nova,
+                                   compare_with=cap_a))  # fmt: skip
+
+
+def _redaction_probe(
+    scenario_dir: Path, out_dir: Path, work: Path, home: Path,
+    report: dict[str, Any], *, nova: str, compare_with: Path,
+) -> wt.Check:  # fmt: skip
+    """Capture the agent with a fake key in each input, export the run, search every file.
+
+    The agent's own result file goes to the disposable work directory: it is what the
+    application chose to write, not something NovaFabric stored or exported.
+    """
+    secrets = probe.planted_secrets()
+    pdir, pwork = out_dir / wt.REDACTION_RUN, work / wt.REDACTION_RUN
+    pdir.mkdir()
+    pwork.mkdir()
+    scn = probe.plant_scenario(scenario_dir, pwork / "planted" / scenario_dir.name, secrets)
+    result_path = pwork / "agent-result.json"
+    parent_env = dict(os.environ)
+    env = build_child_env(parent_env, home=home, base_url="http://127.0.0.1:65535/v1")
+
+    def step(key: str, argv: list[str], save_as: str) -> str:
+        code, output = _cli(report, f"redaction_{key}", argv, env=env, cwd=pwork,
+                            save_to=pdir / save_as)  # fmt: skip
+        report["commands"][f"redaction_{key}"]["argv"] = [probe.mask(a, secrets) for a in argv]
+        if code != 0:
+            tail = probe.mask(output.strip(), secrets)[-_TAIL:]
+            raise lab.EvidenceLabError("E_REDACTION_PROBE_FAILED", f"{key} exited {code}: {tail}")
+        return output
+
+    proc, files, mock_log = _start_mock(scn, port=0, out_dir=pdir, work=pwork, env=env)
+    try:
+        mock = _await_mock(proc, files)
+        env = build_child_env(
+            parent_env, home=home, base_url=f"http://{mock['host']}:{mock['port']}/v1"
+        )
+        env[probe.PLANTED_ENV_VAR] = secrets["environment_variable"]
+        output = step("capture", [
+            nova, "capture", "--output-dir", str(pdir / "capsules"), "--",
+            sys.executable, str(HERE / "agent.py"),
+            "--scenario-dir", str(scn.directory), "--result-path", str(result_path),
+            # the status is recorded with the declared input, so this argument is stored twice
+            "--asset-ref", wt.ASSET_REF, "--asset-status", secrets["command_argument"],
+        ], "capture-output.txt")  # fmt: skip
+    finally:
+        _kill_group(proc)
+    match = _RUN_ID.search(output)
+    if match is None:
+        raise lab.EvidenceLabError("E_RUN_ID_MISSING", "nova capture printed no run_id")
+    capsule = pdir / "capsules" / match.group(1)
+
+    step("replay", [nova, "replay", str(capsule), "--mode", "forensic", "--output-dir",
+                    str(pdir / "replays")], "replay-output.txt")  # fmt: skip
+    step("diff", [nova, "diff", str(compare_with), str(capsule), "--output-format", "json"],
+         "diff.json")  # fmt: skip
+    step("init", [nova, "init"], "init-output.txt")  # the key that signs the Evidence Bundle
+    key = home / ".novafabric" / "keys" / "signing_key.pem"
+    bundle = pdir / "evidence-bundle.zip"
+    step("export", [nova, "export-evidence", str(capsule), "--key", str(key), "--output",
+                    str(bundle)], "export-output.txt")  # fmt: skip
+    if not bundle.is_file():
+        raise lab.EvidenceLabError("E_REDACTION_PROBE_FAILED", "export wrote no bundle")
+
+    try:
+        result = json.loads(_read_bounded(result_path, code="E_AGENT_RESULT_MISSING"))
+        manifest = yaml.safe_load(_read_bounded(capsule / "capsule.yaml", code="E_CAPSULE_INVALID"))
+    except (ValueError, yaml.YAMLError) as exc:
+        raise lab.EvidenceLabError(
+            "E_REDACTION_PROBE_FAILED", "the agent's result or the capsule manifest is unreadable"
+        ) from exc
+    records = _jsonl(capsule / "model-calls.jsonl")
+    logical = [r for r in records if r.get("extensions", {}).get(_ROLE_EXT) != "transport"]
+    # Everything written so far: all three runs' output, and NovaFabric's own state (registry,
+    # indexes, logs). Only the harness's scratch directory, where the secrets were made, is out.
+    stored_in, searched = probe.find_secrets(
+        [out_dir, *(p for p in sorted(home.iterdir()) if p != work)], secrets
+    )
+    return wt.judge_redaction(
+        stored_in,
+        probe.redacted_inputs(logical[0] if len(logical) == 1 else {}, manifest),
+        inputs=(*probe.RECORDED_INPUTS, *probe.UNRECORDED_INPUTS),
+        reached=probe.inputs_reached(scn, _jsonl(mock_log), result, secrets),
+        files_searched=searched,
+        artifact=str(pdir),
+    )
 
 
 def _harness_revision() -> str:

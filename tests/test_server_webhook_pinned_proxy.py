@@ -14,7 +14,6 @@ from typing import Any
 import httpx
 import pytest
 
-from novafabric.events import sinks
 from novafabric.events.sinks import WebhookSink, env_proxy_for
 
 NAME = "hooks.example.test"
@@ -137,7 +136,7 @@ def test_a_proxied_delivery_goes_by_name(monkeypatch: pytest.MonkeyPatch) -> Non
         calls.append((request, client._transport_for_url(request.url)))
         return httpx.Response(200, request=request)
 
-    monkeypatch.setattr(sinks.httpx.Client, "send", fake_send)
+    monkeypatch.setattr(httpx.Client, "send", fake_send)
     sink = WebhookSink(f"https://{NAME}/hook", max_retries=0, connect_addresses=(ADDRESS,))
     assert sink.deliver({}, body=b"{}").ok is True
     ((request, transport),) = calls
@@ -161,7 +160,7 @@ def test_a_pinned_delivery_ignores_the_environment_proxy(
         built.append(True)
         return _recording_transport(seen)
 
-    monkeypatch.setattr(sinks.httpx, "HTTPTransport", fake_transport)
+    monkeypatch.setattr(httpx, "HTTPTransport", fake_transport)
     sink = WebhookSink(f"https://{NAME}/hook", max_retries=0, connect_addresses=(ADDRESS,))
     assert sink.deliver({}, body=b"{}").ok is True
     assert built == [True]

@@ -8,7 +8,14 @@ Names are lower case; all compare them without regard to case.
 
 from __future__ import annotations
 
-__all__ = ["CODE_MIN_CHARS", "CREDENTIAL_PARAMS", "NESTED_CREDENTIAL_PARAMS", "innermost_name"]
+__all__ = [
+    "CODE_MIN_CHARS",
+    "CREDENTIAL_PARAMS",
+    "NESTED_CREDENTIAL_PARAMS",
+    "RECORDED_CREDENTIAL_PARAMS",
+    "flat_name",
+    "innermost_name",
+]
 
 CREDENTIAL_PARAMS: tuple[str, ...] = (
     "key", "api_key", "apikey", "api-key", "x-api-key", "x-goog-api-key", "subscription-key",
@@ -20,6 +27,10 @@ CREDENTIAL_PARAMS: tuple[str, ...] = (
     "x-goog-credential", "x-goog-signature", "code",
 )
 
+#: What the recorded-URL mask and the scanner rule read: the shared list and ``auth``.
+#: ``auth`` is kept apart because the shared list is part of the replay match key.
+RECORDED_CREDENTIAL_PARAMS: tuple[str, ...] = (*CREDENTIAL_PARAMS, "auth")
+
 #: ``code`` is more often a status, country, language or error code. It is taken for a
 #: credential (an OAuth authorization code, an Azure Functions key) from this length only.
 CODE_MIN_CHARS = 16
@@ -30,6 +41,20 @@ CODE_MIN_CHARS = 16
 NESTED_CREDENTIAL_PARAMS: tuple[str, ...] = tuple(
     name for name in CREDENTIAL_PARAMS if name not in ("key", "code")
 )
+
+
+def flat_name(name: str) -> str:
+    """*name* without its indexes: ``key`` of ``key[]`` and ``key[0]``.
+
+    A repeated parameter is no nested one: ``key[]=`` holds a key, ``filter[key]=`` the
+    name of a field. A name that is nested, or not closed, is returned unchanged.
+    """
+    base, bracket, indexes = name.partition("[")
+    if not bracket or not indexes.endswith("]"):
+        return name
+    if all(not part or part.isdigit() for part in indexes[:-1].split("][")):
+        return base
+    return name
 
 
 def innermost_name(name: str) -> str:

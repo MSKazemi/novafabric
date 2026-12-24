@@ -14,6 +14,7 @@ from novafabric._paths import default_capsule_dir
 from novafabric.adapters.git import get_head_sha
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.capture._line_append import append_line
+from novafabric.capture.key_notice import Warn, credential_warning, log_warning
 from novafabric.policy import (
     NoopEngine,
     PolicyInput,
@@ -112,6 +113,10 @@ class PromotionBlockedError(Exception):
 
 class InvalidLifecycleTransitionError(Exception):
     """The lifecycle state machine does not allow the requested transition."""
+
+
+class ApprovalNoteTooLongError(ValueError):
+    """An approval note is longer than :data:`MAX_NOTE_CHARS`; no approval was recorded."""
 
 
 class DirectPromotionDeniedError(PromotionBlockedError):
@@ -221,6 +226,7 @@ def register_asset(
     db_path: Path | None = None,
     *,
     actor: str = "",
+    warn: Warn = log_warning,
 ) -> dict[str, Any]:
     """Register *spec* as a new asset version, always in ``development``.
 
@@ -228,6 +234,9 @@ def register_asset(
     the new asset id and spec digest, and one ``depends_on`` lineage edge per declared
     dependency, in one transaction. *actor* is recorded as the history row's
     ``changed_by``.
+
+    The spec is stored as written. When a field looks like it holds a credential,
+    *warn* gets one message naming the field and the kind, never the value.
 
     Raises:
         RegistrationStatusError: the spec declares a status other than development.
@@ -238,6 +247,9 @@ def register_asset(
     from novafabric.lineage._store import LineageStore
 
     _require_registration_status(spec)
+    notice = credential_warning(
+        spec.model_dump(mode="json"), kept_in="the registry and every export of the asset"
+    )
     conn = get_connection(db_path)
     init_schema(conn)
     try:
@@ -303,6 +315,8 @@ def register_asset(
         # C-1.3 — record declared dependency lineage edges
         _record_declared_deps(conn, spec.name, spec.version, spec.dependencies)
         conn.commit()
+        if notice:
+            warn(notice)
         row = conn.execute(
             "SELECT * FROM assets WHERE id = ?", (asset_id,)
         ).fetchone()
@@ -1352,6 +1366,10 @@ def _require_direct_allow(
         raise DirectPromotionDeniedError(head + why + tail, public_message=head + public_why + tail)
 
 
+#: The longest approval note, in characters. As long as a legal-hold reason may be.
+MAX_NOTE_CHARS = 4_000
+
+
 def approve_asset(
     name: str,
     version: str,
@@ -1360,6 +1378,7 @@ def approve_asset(
     db_path: Path | None = None,
     *,
     authenticated_as: str | None = None,
+    warn: Warn = log_warning,
 ) -> dict[str, Any]:
     """Record an approval sign-off for an asset pending approval.
 
@@ -1369,10 +1388,23 @@ def approve_asset(
     hash-chained APPROVE entry is then attributed to it and records *approver* as
     ``approver_label`` — a claim, not an identity (review serve-07).
 
+    *note* is stored as written; *warn* gets a message when it looks like it holds a
+    credential.
+
     Returns a dict with keys: asset_name, asset_version, approver,
     approved_at, approval_id.
-    Raises AssetNotFoundError if the asset doesn't exist.
+    Raises AssetNotFoundError if the asset doesn't exist, and ApprovalNoteTooLongError
+    for a *note* over MAX_NOTE_CHARS characters.
     """
+    if len(note) > MAX_NOTE_CHARS:
+        raise ApprovalNoteTooLongError(
+            f"an approval note may be at most {MAX_NOTE_CHARS:,} characters, not "
+            f"{len(note):,}; no approval was recorded. Keep a longer text elsewhere and name "
+            "it here"
+        )
+    notice = credential_warning(
+        {"note": note}, kept_in="the registry and the audit log"
+    )
     conn = get_connection(db_path)
     init_schema(conn)
     try:
@@ -1417,6 +1449,8 @@ def approve_asset(
         resource_id=f"{name}@{version}",
         details=details,
     )
+    if notice:
+        warn(notice)
 
     return {
         "asset_name": name,
@@ -1693,6 +1727,8 @@ def rollback_asset(
     Returns:
         dict with keys: archived_version, restored_version, rollback_id,
         skipped_archived, gate (``previously_production`` or ``promote_direct``).
+        ``skipped_archived`` is True when the restored version was archived until this
+        rollback. The name is historical: no version was skipped.
 
     Raises:
         AssetNotFoundError: *target_version* doesn't exist.
@@ -1891,6 +1927,40 @@ _UNREGISTER_BLOCKED_STATUSES = {
     AssetStatus.production,
     AssetStatus.pending_approval,
 }
+
+
+def registered_dependents(name: str, version: str, db_path: Path | None = None) -> list[str]:
+    """The registered assets whose spec declares *name@version* as a dependency, sorted.
+
+    Empty when *name@version* itself is not registered. Read from the ``depends_on``
+    edges each registration wrote, so a dependency declared without a version is not
+    counted: it does not name this one.
+    """
+    conn = get_connection(db_path)
+    try:
+        init_schema(conn)
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'lineage_edges'"
+        ).fetchone():
+            return []
+        rows = conn.execute(
+            "SELECT DISTINCT a.name || '@' || a.version FROM lineage_edges e "
+            "JOIN lineage_nodes t ON t.node_id = e.target_id "
+            "JOIN assets a ON e.capsule_run_id = 'reg:' || a.name || '@' || a.version "
+            "WHERE e.edge_type = 'depends_on' AND t.kind = 'asset' AND t.ref = :node "
+            "AND a.name || '@' || a.version != :ref "
+            "AND EXISTS (SELECT 1 FROM assets WHERE name = :name AND version = :version) "
+            "ORDER BY 1",
+            {
+                "node": f"local:{name}@{version}",
+                "ref": f"{name}@{version}",
+                "name": name,
+                "version": version,
+            },
+        ).fetchall()
+    finally:
+        conn.close()
+    return [str(row[0]) for row in rows]
 
 
 def unregister_asset(

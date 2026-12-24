@@ -45,6 +45,7 @@ from typing import Any
 
 from novafabric.capture import _tool_codec as codec
 from novafabric.replay._contract import not_servable_reason, tool_result_messages
+from novafabric.replay._recorded_pack import cannot_be_repeated
 
 __all__ = [
     "ECHO_NEVER_SENT",
@@ -205,6 +206,7 @@ def _not_recovered(record: dict[str, Any], marker: str, why: str) -> dict[str, A
 
 def _recover(
     record: dict[str, Any], model_calls: list[dict[str, Any]], has_requests: bool,
+    pack: str | None,
 ) -> dict[str, Any]:
     call_id = _call_id(record)
     if call_id is None:
@@ -218,7 +220,7 @@ def _recover(
     want = record["extensions"][codec.RESULT_DIGEST_EXT]
     for reading in _readings(echo, record):
         try:
-            encoded = codec.encode_result(reading, keep_value=False)
+            encoded = codec.encode_result(reading, keep_value=False, pack=pack)
         except Exception:  # noqa: BLE001 -- an odd reading is simply not a match
             continue
         if encoded.digest is not None and encoded.digest == want:
@@ -231,11 +233,15 @@ def _recover(
             if isinstance(model_call_id, str) and model_call_id:
                 ext[SOURCE_MODEL_CALL_EXT] = model_call_id
             return {**record, "result": {"value": reading}, "extensions": ext}
-    return _not_recovered(record, ECHO_NO_MATCH, ECHO_NO_MATCH_REASON)
+    why = ECHO_NO_MATCH_REASON
+    if (older := cannot_be_repeated(pack)) is not None:
+        why += f". The two may also be equal: {older}"
+    return _not_recovered(record, ECHO_NO_MATCH, why)
 
 
 def recover_tool_results_from_echo(
-    tool_calls: list[dict[str, Any]], model_calls: list[dict[str, Any]]
+    tool_calls: list[dict[str, Any]], model_calls: list[dict[str, Any]],
+    *, pack: str | None = None,
 ) -> list[dict[str, Any]]:
     """*tool_calls*, with each payloads-off record whose result the next model
     request echoes -- under exactly the recorded digest -- made servable, and
@@ -243,7 +249,8 @@ def recover_tool_results_from_echo(
     (:data:`ECHO_RECOVERY_EXT`; still unservable).
 
     Returns new records for those and the same objects for the rest; never
-    modifies its inputs. A call id carried by more than one tool
+    modifies its inputs. *pack* is the version of the secret rules the digests were
+    taken with (``_recorded_pack.recorded_pack``). A call id carried by more than one tool
     record is ambiguous and never recovered.
     """
     counts = Counter(
@@ -257,7 +264,7 @@ def recover_tool_results_from_echo(
             and _eligible(record)
             and counts.get(_call_id(record)) == 1
         ):
-            out.append(_recover(record, model_calls, has_requests))
+            out.append(_recover(record, model_calls, has_requests, pack))
         else:
             out.append(record)
     return out

@@ -27,6 +27,7 @@ from typer.testing import CliRunner
 
 from novafabric.cli.main import app
 from novafabric.evidence.intoto import dsse_pae
+from novafabric.registry.service import get_asset
 from novafabric.trust.keyring import ensure_keypair
 
 runner = CliRunner()
@@ -261,3 +262,35 @@ def test_gate_entry_when_the_gate_ran(promote_env: Path, fixtures_dir: Path) -> 
     output = _promote_with_gate("kube-rca-agent@v1.0.0", out)
     assert "did not run" not in output
     assert _gate_names(out) == {"promotion-gate"}
+
+
+def test_unwritable_slsa_out_is_refused_before_the_promotion(
+    promote_env: Path, fixtures_dir: Path
+) -> None:
+    """The asset moved to staging first, so the command could not be run again."""
+    _register_model(fixtures_dir)
+    out = promote_env / "missing" / "prov.json"
+    result = runner.invoke(
+        app,
+        [
+            "promote", "direct", "fraud-model@1.0.0", "--to", "staging",
+            "--slsa-provenance", "--slsa-out", str(out), "--identity", "tester",
+        ],
+    )
+    assert result.exit_code == 2, result.output
+    assert "Promoted" not in result.output
+    assert get_asset("fraud-model", "1.0.0")["status"] == "development"
+
+
+def test_unwritable_default_slsa_file_is_refused_before_the_promotion(
+    promote_env: Path, fixtures_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _register_model(fixtures_dir)
+    monkeypatch.chdir(promote_env)
+    (promote_env / "fraud-model-1.0.0.slsa.json").mkdir()
+    result = runner.invoke(
+        app,
+        ["promote", "direct", "fraud-model@1.0.0", "--to", "staging", "--slsa-provenance"],
+    )
+    assert result.exit_code == 2, result.output
+    assert get_asset("fraud-model", "1.0.0")["status"] == "development"

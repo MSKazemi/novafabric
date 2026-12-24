@@ -17,6 +17,8 @@ readers that open a directory without the shared guard (``nova query``, ``nova s
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -148,6 +150,38 @@ def test_the_refusal_names_the_command_that_recovers_this_run(
     assert f"recovered {RUN}" in done.output, done.output
     again = runner.invoke(app, [*args, str(tmp_path / "b.zip")])
     assert again.exit_code != 0, again.output  # what the message now says
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no run lock on Windows")
+@pytest.mark.parametrize("held", [False, True], ids=["runner-gone", "still-captured"])
+def test_the_refusal_names_legacy_while_the_workload_outlives_its_capture(
+    killed: Path, tmp_path: Path, held: bool
+) -> None:
+    """``nova capture`` was killed and its workload's process group lives on.
+
+    Recovery then asks for ``--legacy`` too. While the capture itself still runs, it does not:
+    ``--legacy`` changes nothing there.
+    """
+    import fcntl
+
+    lock = killed.parent / f".{killed.name}.capture.lock"
+    lock.write_text(f"pgid {os.getpgid(0)}\n")
+    recover = ["doctor", "--recover", "--capsules", str(killed.parent)]
+    key, _public = generate_keypair(tmp_path / "keys")
+    export = ["export-evidence", str(killed), "--key", str(key), "--output"]
+    with lock.open() as handle:
+        if held:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        refused = runner.invoke(app, [*export, str(tmp_path / "a.zip")], terminal_width=400)
+        skipped = runner.invoke(app, recover)
+        forced = runner.invoke(app, [*recover, "--legacy"])
+
+    said = " ".join(refused.output.replace("\u2502", " ").split())
+    assert refused.exit_code != 0, said
+    assert (f"{COMMAND} --legacy" in said) is not held, said
+    assert COMMAND in said, said
+    assert f"recovered {RUN}" not in skipped.output, skipped.output
+    assert (f"recovered {RUN}" in forced.output) is not held, forced.output
 
 
 def test_export_rocrate_refuses(killed: Path, tmp_path: Path) -> None:

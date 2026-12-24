@@ -878,6 +878,7 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], 
         PolicyEvaluator,
         ReplayPolicyMalformedError,
     )
+    from novafabric.replay._recorded_pack import recorded_pack_of_text  # noqa: PLC0415
     from novafabric.replay._replayability import (  # noqa: PLC0415
         entry_files_unread,
         require_reexecution_plan,
@@ -953,7 +954,13 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], 
     if _withheld_refusal(recorded, tool_calls) is not None:
         block("intervention", "content_withheld")
 
-    served = recover_tool_results_from_echo(tool_calls, recorded)
+    try:
+        proof = _replay_file(directory, "redaction-proof.json")
+    except _ReplayInput:  # as in the engine: a proof that cannot be used states no version
+        proof = None
+    served = recover_tool_results_from_echo(
+        tool_calls, recorded, pack=recorded_pack_of_text(proof, recorded, tool_calls)
+    )
     try:
         evaluator = PolicyEvaluator(policy, ReplayFlags(mode="mocked"))
     except ReplayPolicyMalformedError:

@@ -634,7 +634,8 @@ NOVA_E2E_REQUIRED=1 NOVA_E2E_OLD_PYTHON=/tmp/nova-0.122.0/bin/python \
 ```
 
 Without `NOVA_E2E_OLD_PYTHON` it is skipped. With it, a missing browser or interpreter is a failure.
-`npm run build:dashboard` rewrites `src/novafabric/serve/static/`; do not commit that by accident.
+`npm run build:dashboard` rewrites `src/novafabric/serve/static/`; commit that only together with the
+sources it was built from (a test compares the two, see below).
 
 ### Design-system primitives (v0.97.0)
 
@@ -709,6 +710,9 @@ fails for any route that is neither **annotated** — an `operation_id` starting
 exists to shrink it — so annotate a new route; annotated routes get unique ids), and it fails
 when the committed `api/openapi-dashboard.yaml` differs from
 `uv run python scripts/gen_openapi_dashboard.py` (`--check` reports staleness without writing).
+If the route's models are in `SCHEMAS` of `scripts/gen_dashboard_types.py`, run that script next: it writes the
+dashboard's types to `ui/dashboard/src/lib/apiTypes.gen.ts` from the document, and
+`tests/serve/test_dashboard_types_generated.py` fails while they differ.
 
 ```python
 @app.get("/api/example/{run_id}", dependencies=[Depends(verify_token)])
@@ -988,9 +992,8 @@ from `generate_report` itself.
    format, and a CLI test for the new `--format` value.
 4. Add the value to the `--format` `options` of the hand-curated `nova report` entry in
    `ui/dashboard/src/components/dashboard/commands/commandRegistry.ts`, which is what the
-   CommandsTab shows. That list is maintained by hand: the generated registry records
-   `--format` as free text, and its guard compares command paths only, so nothing catches a
-   stale choice list.
+   CommandsTab shows. That list is maintained by hand: a test fails when it names a choice that
+   the command does not accept, but nothing tells you that a new choice is missing from it.
 
 ## Extending failure attribution (diagnose/, ADR-0084)
 
@@ -1920,6 +1923,13 @@ npm run build      # production build, written straight to src/novafabric/serve/
 production build needs no copy step; `make topology-build` is the same `npm run build` run
 from the repository root.
 
+Both web bundles are build output kept in git. Each build writes a sha256 of its inputs (tracked
+sources, `package.json`, lock file, configuration) into its output: the dashboard into its "About this
+console" chunk, the viewer into `topology/build-inputs.sha256`.
+`tests/packaging_metadata/test_dashboard_bundle_is_current.py` computes it again and fails when a
+bundle is older than its sources. Line endings, file modes and untracked files do not count. After a
+merge that touches either package, run `npm ci` and the build once more.
+
 The SPA talks to the Python server at the same origin. In dev mode, configure
 `vite.config.ts` proxy to point at your running `nova serve` instance.
 
@@ -2247,7 +2257,8 @@ added to one edge — and 4 relationship tables.  To add a new node type:
 2. Add a `merge_<type>()` method on `KGStore` and the corresponding upsert logic.
 3. Register the type in `EntityNormaliser.normalise()` dispatch (`kg/entity_normaliser.py`).
 4. Add extraction logic in `KGIngestionPipeline.ingest_event()` (`kg/pipeline.py`), resolving
-   each raw name through `_resolve_entity()`.
+   each raw name through `_resolve_entity()`. It looks in the alias table only when the pipeline
+   was built with an `alias_resolver`; no `nova` command or server route does that today.
 5. Include the new type in `get_node_counts()` / `get_topology_graph()` in `kg/store.py`.
 6. Add the type to `KGTopology` in `ui/dashboard/src/components/dashboard/tabs/kg/shared.ts` and
    update `TopologyLayerPanel` in `ui/dashboard/src/components/dashboard/tabs/kg/TopologyLayerPanel.tsx`
@@ -2262,7 +2273,8 @@ adding other auto-detection heuristics.
 ### `nova kg alias register --type mcp_server`
 
 The alias table accepts `mcp_server` as an entity type (alongside `model`, `agent`,
-`tool`, `endpoint`).  Register a display-name alias for a raw MCP server prefix:
+`tool`, `endpoint`).  This records a display name for a raw MCP server prefix; ingest does
+not apply it, so the graph keeps the raw name:
 
 ```bash
 nova kg alias register "filesystem" "nova-mcp-filesystem" --type mcp_server
@@ -2278,17 +2290,20 @@ does not cover (ingested by an earlier version), reported as `inferred_call_coun
 
 ### KG auto-ingest configuration
 
-The `nova serve` background loop polls for new capsules.  Two environment variables
+The `nova serve` background loop polls for new capsules.  Three environment variables
 control its behaviour:
 
 | Variable | Default | Description |
 |---|---|---|
 | `NOVA_KG_INGEST_INTERVAL` | `60` | Poll interval in seconds |
 | `NOVA_KG_PATH` | `<capsule_dir>/.nova/kg/nova_kg.kuzu` (under the `nova serve` capsule directory) | KuzuDB file path. The `nova kg` CLI reads the same variable for `--path`, but its own default is `.nova/kg/nova_kg.kuzu` relative to the **working directory** — set `NOVA_KG_PATH` so both open one graph. |
+| `NOVAFABRIC_KG_WORKER_MAX_MB` | `4096` | Most resident memory (MiB) of one worker process; one over it is stopped. An ingest over a quarter of it goes on in a new worker |
 
 The set of already-ingested capsule directories is persisted in a SQLite sidecar
 (`ingest_tracker.db`) so restarts don't re-process the entire history.  The tracker
-is implemented in `src/novafabric/kg/ingest_tracker.py` (`IngestTracker` class).
+is implemented in `src/novafabric/kg/ingest_tracker.py` (`IngestTracker` class).  Its
+`left_out` table names the capsules whose ingest ended the worker; they are not retried by
+themselves ([the rules](cli-reference.md#the-graph-in-nova-serve-isolation-and-recovery)).
 
 ### Topology cache
 

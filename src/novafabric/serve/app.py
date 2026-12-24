@@ -67,6 +67,7 @@ from novafabric._capsule_fs import (
 from novafabric._decode_error import without_document
 from novafabric._lines import split_lines
 from novafabric._safe_path import is_safe_path_segment
+from novafabric._skipped_lines import count_skipped_lines
 from novafabric._sqlite_util import read_database
 from novafabric._time_bounds import lower_bound, upper_bound
 from novafabric.capsule._manifest_write import (
@@ -1370,7 +1371,7 @@ def create_app(
 
         # Scale-S3: delegate startup indexing to CapsuleWatcher.
         try:
-            _indexed = _get_watcher().ingest_all()
+            _indexed = _get_watcher().ingest_all(trust_stamps=True)
             if _indexed:
                 logger.info(
                     "runs index: indexed %d capsule(s) on startup [%s backend].",
@@ -4577,12 +4578,12 @@ def create_app(
             # refused (as `/api/kg/ingest` does).
             single = (cap_dir / "capsule.yaml").is_file()
             invalid = await _seal_invalid_dirs(
-                cap_dir if single else cap_dir / r.capsule_run_id for r in results
+                cap_dir if single else cap_dir / r.folder for r in results
             )
             imported = sum(r.edges_indexed for r in results)
             skipped = sum(1 for r in results if r.skipped)
             # Named, without the parser's text: it can quote the capsule.
-            bad = sorted(r.capsule_run_id for r in results if r.invalid)
+            bad = sorted(r.folder for r in results if r.invalid)
             note = f"Imported {imported} lineage event(s) from {len(results)} capsule(s)"
             if bad:
                 note += f"; {len(bad)} capsule(s) have lineage that could not be imported"
@@ -4620,12 +4621,13 @@ def create_app(
 
         # A read answer that sends nothing, so it says so beside the events.
         seal = await asyncio.to_thread(broken_seal, cdir)
+        skipped: dict[str, int] = {}
         try:
             from novafabric.lineage._openlineage import (  # noqa: PLC0415
                 build_events_from_capsule,
                 unexportable_reason,
             )
-            events = build_events_from_capsule(cdir)
+            events = build_events_from_capsule(cdir, skipped=skipped)
             reason = None if events else unexportable_reason(cdir)
         except Exception as exc:  # noqa: BLE001
             return {
@@ -4650,6 +4652,7 @@ def create_app(
             "run_id": run_id,
             "event_count": len(events),
             "events": events,
+            "skipped_lines": sum(skipped.values()),
             **seal.fields(),
         }
 
@@ -4800,7 +4803,9 @@ def create_app(
                             earlier,
                         )
                         cdir = capsule_dir / earlier
-                        await asyncio.to_thread(otlp_resend.count_in_capsule, cdir)
+                        await asyncio.to_thread(
+                            otlp_resend.count_in_capsule, cdir, actor=f"serve:{actor_fp}"
+                        )
                         manifest = (
                             await asyncio.to_thread(otlp_resend.stored_manifest, cdir) or {}
                         )
@@ -5246,6 +5251,7 @@ def create_app(
         )
         from novafabric.spec.validator import SpecValidationError, validate_spec
 
+        warnings: list[str] = []
         # Write the YAML to a tmp file so the existing validator (which expects a Path) can read it.
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as tmp:
             tmp.write(body.spec_yaml)
@@ -5268,7 +5274,11 @@ def create_app(
 
             try:
                 result = register_asset(
-                    spec, tmp_path, db_path=db_path, actor=f"serve:{actor_fp}"
+                    spec,
+                    tmp_path,
+                    db_path=db_path,
+                    actor=f"serve:{actor_fp}",
+                    warn=warnings.append,
                 )
             except (DuplicateAssetError, RegistrationStatusError) as e:
                 # A declared non-development status is refused, never downgraded
@@ -5299,7 +5309,8 @@ def create_app(
             actor_token_fp=actor_fp,
             extra={"asset_id": result.get("id")},
         )
-        return {"ok": True, "asset": _strip_spec(result)}
+        registered: dict[str, Any] = {"ok": True, "asset": _strip_spec(result)}
+        return {**registered, "warnings": warnings} if warnings else registered
 
     @app.post("/api/assets/register-from-yaml")
     async def register_asset_from_yaml_endpoint(
@@ -5342,6 +5353,7 @@ def create_app(
             return result
 
         args: dict[str, Any] = {"spec_yaml_len": len(spec_yaml)}
+        warnings: list[str] = []
         try:
             with _tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
                 f.write(spec_yaml)
@@ -5350,9 +5362,16 @@ def create_app(
                 spec = validate_spec(tmp)
                 args = {"name": spec.name, "version": spec.version}
                 register_asset(
-                    spec, spec_path=tmp, db_path=db_path, actor=f"serve:{actor_fp}"
+                    spec,
+                    spec_path=tmp,
+                    db_path=db_path,
+                    actor=f"serve:{actor_fp}",
+                    warn=warnings.append,
                 )
-                return _audited({"ok": True, "name": spec.name}, args)
+                registered: dict[str, Any] = {"ok": True, "name": spec.name}
+                if warnings:
+                    registered["warnings"] = warnings
+                return _audited(registered, args)
             finally:
                 tmp.unlink(missing_ok=True)
         except SpecValidationError as exc:
@@ -5916,6 +5935,7 @@ def create_app(
                 detail="confirmation required (set confirmed=true)",
             )
         from novafabric.registry.service import (
+            ApprovalNoteTooLongError,
             AssetNotFoundError,
             InvalidLifecycleTransitionError,
             approve_asset,
@@ -5947,6 +5967,7 @@ def create_app(
             raise refused(404, f"Asset '{asset_id}' not found.", asset_id)
 
         name, version = row["name"], row["version"]
+        warnings: list[str] = []
 
         try:
             result = approve_asset(
@@ -5958,11 +5979,14 @@ def create_app(
                 # body.actor is a label anyone with the token can choose; the
                 # evidence entry names the credential (review serve-07).
                 authenticated_as=f"serve:{actor_fp}",
+                warn=warnings.append,
             )
         except AssetNotFoundError as e:
             raise refused(404, str(e), f"{name}@{version}") from e
         except InvalidLifecycleTransitionError as e:
             raise refused(409, str(e), f"{name}@{version}") from e
+        except ApprovalNoteTooLongError as e:
+            raise refused(400, str(e), f"{name}@{version}") from e
 
         audit.append(
             action="approve_asset",
@@ -5970,7 +5994,8 @@ def create_app(
             cli_equivalent=f"nova approve {name}@{version} --role {body.role}",
             actor_token_fp=actor_fp,
         )
-        return {"ok": True, "asset_id": asset_id, "role": body.role, "result": result}
+        approved = {"ok": True, "asset_id": asset_id, "role": body.role, "result": result}
+        return {**approved, "warnings": warnings} if warnings else approved
 
     # ---------- Layer B: Forensic replay ----------
 
@@ -6310,6 +6335,37 @@ def create_app(
                 error="refused: capsule is sealed",
             )
             raise HTTPException(status_code=409, detail=SEALED_REFUSAL)
+
+        # Holds and WORM locks keep the bytes as they are, as in the delete routes.
+        from novafabric.server.capsule_delete import (  # noqa: PLC0415
+            DeleteBlockedError,
+            check_rewritable,
+        )
+
+        try:
+            await asyncio.to_thread(check_rewritable, cdir, locations=hold_locations)
+        except DeleteBlockedError as e:
+            audit.append(
+                action="redact",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova redact {cdir}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error=f"refused: {e.code}",
+            )
+            # A WORM database is a server path, so its message stays in the log.
+            text = (
+                client_error_text(
+                    e,
+                    where="POST /api/runs/{run_id}/redact",
+                    message="Change blocked: a WORM database cannot be read.",
+                )
+                if e.code == "worm_state_unavailable"
+                else str(e)
+            )
+            raise HTTPException(
+                status_code=409, detail=f"{text} Nothing was changed."
+            ) from e
 
         # Digests of the sealed bytes are still in capsule.yaml; only the CLI
         # finishes that, so nothing is redacted over them here.
@@ -7698,7 +7754,7 @@ def create_app(
         from novafabric.promote.exceptions import PolicyNotFoundError
         from novafabric.promote.policy_store import PolicyStore
 
-        db_path = _seal_db_path()
+        db_path = _default_policy_db_or_http()
         # Inside a sealed capsule the store is read without writing anything.
         policy_store = PolicyStore(
             db_path, read_only=sealed_capsule_containing(db_path) is not None
@@ -8137,7 +8193,7 @@ def create_app(
         bundle_store = PromoteBundleStore(
             data_dir, fallback_dirs=_nf_paths.seal_fallback_data_dirs(data_dir)
         )
-        policy_store = PolicyStore(_seal_db_path(), read_only=True)
+        policy_store = PolicyStore(_default_policy_db_or_http(), read_only=True)
         try:
             result = verify_sod(
                 capsule_id, policy_store, bundle_store,
@@ -8423,7 +8479,8 @@ def create_app(
         not a NovaSeal log.
 
         ``capsule_included`` (with ``capsule_id``): whether a seal entry's
-        ``capsule_id`` equals the given value exactly — never a pattern match.
+        ``capsule_id`` equals the given value exactly — never a pattern match. ``null``
+        when no entry that can be read does and one cannot be read: it may be that one.
         """
         return await asyncio.to_thread(_verify_seal_log_read_only, capsule_id)
 
@@ -8440,6 +8497,7 @@ def create_app(
         )
         from novafabric.trust.novaseal.merkle import (  # noqa: PLC0415
             MerkleError,
+            UnreadableEntryError,
             open_existing_merkle_log,
         )
 
@@ -8484,7 +8542,12 @@ def create_app(
             )
         try:
             result = log.verify_consistency()
-            included = log.has_entry_for_capsule_id(capsule_id) if capsule_id else None
+            included: bool | None = None
+            if capsule_id:
+                try:
+                    included = log.has_entry_for_capsule_id(capsule_id)
+                except UnreadableEntryError as exc:
+                    logger.warning("seal_log_verify_unreadable_entry", extra={"reason": str(exc)})
         except sqlite3.DatabaseError as exc:
             raise HTTPException(
                 status_code=422, detail=withheld_text(
@@ -8544,6 +8607,7 @@ def create_app(
         IsolatedGraphQuery,
         IsolatedKG,
         KGBusyError,
+        KGCapsuleError,
         KGOpError,
         KGUnavailableError,
     )
@@ -8555,6 +8619,8 @@ def create_app(
     app.state.spkg_worker = _spkg
     #: Capsules per worker process, so requests get a turn during a long ingest.
     _KG_INGEST_BATCH = 200
+    #: Capsules left out of the graph that one answer names; it always counts them all.
+    _KG_LEFT_OUT_SHOWN = 100
 
     async def _kg_call(op: str, args: dict[str, Any] | None = None) -> Any:
         return await asyncio.to_thread(_kg.call, _kg_db_path(), op, args)
@@ -8566,6 +8632,31 @@ def create_app(
     app.add_exception_handler(KGUnavailableError, _kg_unavailable)
     app.add_exception_handler(KGBusyError, _kg_unavailable)
 
+    def _kg_leave_out(tracker: Any, cdir: Path, reason: str) -> None:
+        """Record and name a capsule whose ingest ended the worker: it is not tried again."""
+        tracker.leave_out(str(cdir.resolve()), reason)
+        logger.warning(
+            "KG ingest: %s is left out of the graph: %s while ingesting it. The other "
+            "capsules are not affected. To try it again, run `nova kg ingest %s --path %s`, "
+            "which has no memory or time limit.",
+            cdir.name, reason, cdir, _kg_db_path(),
+        )
+
+    def _kg_left_out_fields() -> dict[str, Any]:
+        """The capsules missing from the graph for that reason; empty when there are none."""
+        from novafabric.kg.ingest_tracker import read_left_out  # noqa: PLC0415
+
+        rows = read_left_out(_kg_db_path())
+        if not rows:
+            return {}
+        return {
+            "left_out_count": len(rows),
+            "left_out": [
+                {"capsule": Path(r.capsule_path).name, "reason": r.reason, "since": r.since}
+                for r in rows[:_KG_LEFT_OUT_SHOWN]
+            ],
+        }
+
     async def _kg_ingest_dirs(
         dirs: list[Path],
         tracker: Any,
@@ -8576,14 +8667,18 @@ def create_app(
         Returns False when the worker was told to stop before the end.
 
         A batch is marked in *tracker* only after its worker closed the store
-        cleanly. A failed batch raises with the earlier outcomes kept.
+        cleanly, or a new one could write to it. A failed batch raises with the earlier
+        outcomes kept. A capsule that ended its worker is left out, and the rest goes on.
         """
-        for start in range(0, max(len(dirs), 1), _KG_INGEST_BATCH):
-            batch = {str(d): d for d in dirs[start:start + _KG_INGEST_BATCH]}
+        pending = dirs
+        while True:
+            batch = {str(d): d for d in pending[:_KG_INGEST_BATCH]}
             reply = await _kg_call("ingest", {"dirs": list(batch)})
             for item in reply["items"]:
                 cdir = batch[item["dir"]]
-                if "error" not in item:
+                if item.get("left_out"):
+                    _kg_leave_out(tracker, cdir, item["error"])
+                elif "error" not in item:
                     tracker.mark(str(cdir.resolve()))
                     if item["result"]["tampered"]:
                         # Ingested as unverified (like an unsealed capsule) but not
@@ -8600,10 +8695,15 @@ def create_app(
                 outcomes.append((cdir, item))
             if reply["stopped"]:
                 return False
-        return True
+            # A worker can answer for fewer capsules, to free its memory: a new one goes on.
+            pending = pending[len(reply["items"]) or len(batch):]
+            if not pending:
+                return True
 
     def _log_kg_outcomes(outcomes: list[tuple[Path, dict[str, Any]]]) -> None:
         for cdir, item in outcomes:
+            if item.get("left_out"):
+                continue  # logged when it happened
             if "error" in item:
                 logger.warning(
                     "KG auto-ingest: failed to ingest %s — %s", cdir.name, item["error"]
@@ -8622,7 +8722,10 @@ def create_app(
         from novafabric.kg.capsule_ingest import files_read_whole  # noqa: PLC0415
 
         pending = await asyncio.to_thread(
-            lambda: [d for d in dirs if not tracker.contains(str(d.resolve()))]
+            lambda: [
+                d for d in dirs
+                if not tracker.contains(p := str(d.resolve())) and not tracker.is_left_out(p)
+            ]
         )
         # The limits of a request that no proxy forwarded: none on a local server.
         bounds = read_bounds(diff_configured, shared=diff_shared, headers={})
@@ -8697,7 +8800,7 @@ def create_app(
             }
         try:
             public = _kg_status_public(await _kg_call("status"))
-            return _shown_db_path(public, full=full_paths(request))
+            return {**_shown_db_path(public, full=full_paths(request)), **_kg_left_out_fields()}
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
@@ -9685,6 +9788,7 @@ def create_app(
         from novafabric.compliance.export._seal_guard import seal_verdict
         from novafabric.kg.capsule_ingest import capsule_event_files as _event_files
         from novafabric.kg.capsule_ingest import files_read_whole
+        from novafabric.kg.ingest_tracker import note_ingested
         from novafabric.trust.novaseal.capsule_verify import seal_status_of
 
         await _hold_files_to_limits(
@@ -9726,6 +9830,7 @@ def create_app(
                     "or directory); nothing was ingested",
                     "note": "",
                 }
+            note_ingested(_kg_db_path(), str(target.resolve()))
             notes = [flag_note] if flag_note else []
             if result["tampered"]:
                 notes.append(
@@ -9755,6 +9860,12 @@ def create_app(
             }
         except (KGUnavailableError, KGBusyError):
             raise
+        except KGCapsuleError as exc:
+            _kg_leave_out(_get_kg_ingest_tracker(), target, str(exc))
+            return {
+                "ok": False, "ingested": 0, "written": 0, "error": str(exc),
+                "note": "This capsule is left out of the graph; the others are not affected.",
+            }
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False, "ingested": 0, "written": 0,
@@ -9966,7 +10077,8 @@ def create_app(
 
         Scans *capsule_base* (defaults to the server's capsule_dir) for
         subdirectories and ingests each one.  Already-ingested directories
-        tracked in the IngestTracker are skipped.
+        tracked in the IngestTracker are skipped. One that ended its worker is left out,
+        now and on later calls: it counts as failed, and ``left_out`` names it.
 
         Returns ``{ok, total, newly_ingested, skipped, failed, capsule_base, kg_path}``.
         ``seal_invalid_runs`` names the directories, skipped ones included, whose
@@ -9990,7 +10102,12 @@ def create_app(
         tracker = _get_kg_ingest_tracker()
         # No store: what the tracker lists was ingested into one that is gone.
         new_store = not _kg_db_path().exists()
-        pending = [d for d in dirs if new_store or not tracker.contains(str(d.resolve()))]
+        paths = {d: str(d.resolve()) for d in dirs}
+        left_before = [d for d in dirs if not new_store and tracker.is_left_out(paths[d])]
+        pending = [
+            d for d in dirs
+            if new_store or not (tracker.contains(paths[d]) or tracker.is_left_out(paths[d]))
+        ]
         outcomes: list[tuple[Path, dict[str, Any]]] = []
         failure: dict[str, str] = {}
         readable: list[Path] = []
@@ -10014,11 +10131,13 @@ def create_app(
         except Exception as exc:  # noqa: BLE001
             failure = {"error": client_error_text(exc, where="KG ingest-all")}
 
-        newly_ingested, skipped, failed = 0, len(dirs) - len(pending), 0
+        newly_ingested, failed = 0, len(left_before)
+        skipped = len(dirs) - len(pending) - failed
         tampered: list[str] = []
         for cdir, item in outcomes:
             if "error" in item:
-                logger.warning("kg ingest-all: failed %s — %s", cdir.name, item["error"])
+                if not item.get("left_out"):  # logged when it happened
+                    logger.warning("kg ingest-all: failed %s — %s", cdir.name, item["error"])
                 failed += 1
                 continue
             if item["result"]["tampered"]:
@@ -10029,6 +10148,7 @@ def create_app(
                 skipped += 1
         # Over every directory: a skipped one is not in outcomes.
         seal_fields = await asyncio.to_thread(_seal_run_fields, dirs)
+        left_out_fields = _kg_left_out_fields()
         if failure:
             return {
                 "ok": False,
@@ -10037,6 +10157,7 @@ def create_app(
                 "newly_ingested": newly_ingested,
                 "skipped": len(dirs) - newly_ingested - failed,
                 "failed": failed,
+                **left_out_fields,
                 **seal_fields,
             }
 
@@ -10049,6 +10170,7 @@ def create_app(
             # Additive: capsules whose .seal exists but failed verification (ingested as
             # unverified, like an unsealed one, but not the same thing).
             "tampered_capsules": tampered,
+            **left_out_fields,
             **seal_fields,
             "capsule_base": shown_path(base, full=full_paths(request)),
             "kg_path": shown_path(kg_path, full=full_paths(request)),
@@ -10068,7 +10190,11 @@ def create_app(
             }
         try:
             public = _kg_status_public(await _kg_call("status"))
-            return {"ok": True, **_shown_db_path(public, full=full_paths(request))}
+            return {
+                "ok": True,
+                **_shown_db_path(public, full=full_paths(request)),
+                **_kg_left_out_fields(),
+            }
         except (KGUnavailableError, KGBusyError):
             raise
         except Exception as exc:  # noqa: BLE001
@@ -10791,10 +10917,12 @@ def create_app(
                 status = await _kg_call("status")
                 store_health = status.get("store_health", "unknown")
                 edge_count_kg = status.get("edge_count", 0)
+                left_out = _kg_left_out_fields().get("left_out_count", 0)
                 checks.append({
                     "name": "kg_store",
                     "ok": store_health == "ok",
-                    "detail": f"{store_health} · {edge_count_kg} edges",
+                    "detail": f"{store_health} · {edge_count_kg} edges"
+                    + (f" · {left_out} capsule(s) left out" if left_out else ""),
                 })
             except Exception as exc:  # noqa: BLE001
                 detail = client_error_text(exc, where="the knowledge graph check")
@@ -11762,6 +11890,7 @@ def create_app(
                 "ok": True,
                 "run_id": run_id,
                 "document": doc,
+                "skipped_lines": sum(count_skipped_lines(cap_dir, "lineage.jsonl").values()),
                 "note": "W3C PROV-JSON lineage export",
             }
         except Exception as exc:  # noqa: BLE001
@@ -11886,7 +12015,10 @@ def create_app(
         if not run_id:
             raise HTTPException(status_code=422, detail="run_id is required")
         try:
-            from novafabric.compliance.export.aibom import AIBOMExporter  # noqa: PLC0415
+            from novafabric.compliance.export.aibom import (  # noqa: PLC0415
+                BOM_STREAMS,
+                AIBOMExporter,
+            )
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
@@ -11903,6 +12035,7 @@ def create_app(
                 "bom_format": doc.bom_format,
                 "serial_number": doc.serial_number,
                 "component_count": len(doc.components),
+                "skipped_lines": sum(count_skipped_lines(cap_dir, *BOM_STREAMS).values()),
                 "components": [
                     {
                         "type": c.type,
@@ -12515,7 +12648,10 @@ def create_app(
     ) -> dict[str, Any]:
         """Generate CycloneDX AI-BOM(s) for one or all capsules — nova aibom generate."""
         from novafabric.cli._sealed_output import sealed_default_refusal  # noqa: PLC0415
-        from novafabric.compliance.export.aibom import AIBOMExporter  # noqa: PLC0415
+        from novafabric.compliance.export.aibom import (  # noqa: PLC0415
+            BOM_STREAMS,
+            AIBOMExporter,
+        )
 
         require_types(body, strings=("run_id",), booleans=("all", "force"))
         run_id = body.get("run_id") or None
@@ -12525,8 +12661,10 @@ def create_app(
             raise HTTPException(status_code=400, detail="provide run_id or all=true")
 
         exporter = AIBOMExporter()
+        skipped_lines = 0
 
         def _generate_one(cap: Path) -> bool:
+            nonlocal skipped_lines
             out_path = cap / "aibom.json"
             if out_path.exists() and not force:
                 return False
@@ -12540,6 +12678,7 @@ def create_app(
                 raise HTTPException(status_code=409, detail=reason)
             doc = exporter.build_aibom(cap)
             exporter.export_json(doc, out_path)
+            skipped_lines += sum(count_skipped_lines(cap, *BOM_STREAMS).values())
             return True
 
         if all_capsules:
@@ -12572,6 +12711,7 @@ def create_app(
                 "skipped": skipped,
                 "failed": failed,
                 "errors": errors,
+                "skipped_lines": skipped_lines,
             }
 
         cdir = _resolve_capsule(str(run_id), capsule_dir)
@@ -12590,6 +12730,7 @@ def create_app(
             "skipped": 0 if wrote else 1,
             "failed": 0,
             "path": shown_path(cdir / "aibom.json", full=full_paths(request)),
+            "skipped_lines": skipped_lines,
         }
 
     @app.post("/api/ingest-capsule", dependencies=[Depends(verify_token)])
@@ -13929,7 +14070,9 @@ def create_app(
             }
 
     @app.post("/api/seal/ratchet/rotate", dependencies=[Depends(verify_token)])
-    async def api_ratchet_rotate(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    async def api_ratchet_rotate(
+        body: dict[str, Any] = Body(...), actor_fp: str = Depends(verify_token)
+    ) -> dict[str, Any]:
         """Advance to the next signing epoch; erase the previous chain key."""
         require_types(body, strings=("node_id",))
         node_id = str(body.get("node_id") or "").strip()
@@ -13943,7 +14086,7 @@ def create_app(
         try:
             from novafabric.trust.novaseal.ratchet import rotate
 
-            state = rotate(node_id)
+            state = rotate(node_id, actor=f"serve:{actor_fp}")
             return {"ok": True, "state": _ratchet_state_public(state)}
         except RatchetError as exc:
             # NovaFabric's own message (no state yet, corrupt state by file name).

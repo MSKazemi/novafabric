@@ -42,11 +42,10 @@ from novafabric._safe_path import is_safe_path_segment
 from novafabric.capsule._manifest_write import (
     FORCE_UNSEAL_FLAG,
     FORCE_UNSEAL_HELP,
-    UNSEAL_WARNING,
     ManifestWriteError,
-    write_capsule_manifest,
 )
 from novafabric.cli._capsule_ref import capsule_path_field
+from novafabric.cli._capsule_rewrite import rewrite_manifest
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import check_chosen_output
 from novafabric.cli.hitl import CapsuleLoadError, Manifest, read_manifest
@@ -122,15 +121,15 @@ def _default_consent_id(subject: str, purpose: str, scope: list[str], given_at: 
     return "consent-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
 
 
-def _write_manifest(manifest: Manifest, data: dict[str, Any], *, force_unseal: bool) -> None:
-    """Atomically replace ``capsule.yaml``; refuse a sealed capsule unless forced."""
+def _write_manifest(
+    manifest: Manifest, data: dict[str, Any], *, force_unseal: bool, command: str
+) -> None:
+    """Atomically replace ``capsule.yaml``; a held capsule, or a sealed one not forced, exits 1."""
     text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
     try:
-        result = write_capsule_manifest(manifest.capsule_dir, text, force_unseal=force_unseal)
+        rewrite_manifest(manifest.capsule_dir, text, force_unseal=force_unseal, command=command)
     except ManifestWriteError as exc:
         raise _fail(str(exc)) from exc
-    if result.was_sealed:
-        err_console.print(f"[bold red]{escape(UNSEAL_WARNING)}[/bold red]", highlight=False)
 
 
 @app.command("record")
@@ -202,7 +201,9 @@ def consent_record(
     if not outcome.recorded:
         raise _fail(f"consent receipt not recorded: {outcome.reason}")
     if not dry_run:
-        _write_manifest(manifest, outcome.capsule, force_unseal=force_unseal)
+        _write_manifest(
+            manifest, outcome.capsule, force_unseal=force_unseal, command="nova consent record"
+        )
     body = receipt.model_dump(exclude_none=True)
     if as_json:
         where = capsule_path_field(manifest.capsule_dir)
@@ -265,7 +266,9 @@ def consent_withdraw(
     except ConsentWithdrawalError as exc:
         raise _fail(f"consent withdrawal refused: {exc}") from exc
     if not dry_run:
-        _write_manifest(manifest, outcome.capsule, force_unseal=force_unseal)
+        _write_manifest(
+            manifest, outcome.capsule, force_unseal=force_unseal, command="nova consent withdraw"
+        )
     receipt = outcome.receipt
     if as_json:
         _emit_json(

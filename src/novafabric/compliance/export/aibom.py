@@ -45,7 +45,7 @@ from novafabric._capsule_fs import (
     read_capsule_member_or_none,
     read_required_capsule_member,
 )
-from novafabric._lines import split_lines
+from novafabric._lines import parse_jsonl_text
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.cost.pricing_catalog import measured_tokens, tokens_incomplete
@@ -113,6 +113,10 @@ def _as_strings(value: Any) -> list[str]:
 # ---------------------------------------------------------------------------
 # Exporter
 # ---------------------------------------------------------------------------
+
+#: The capsule streams a BOM is built from.
+BOM_STREAMS = ("model-calls.jsonl", "tool-calls.jsonl")
+
 
 class AIBOMExporter:
     """Generates a CycloneDX 1.7 AI-SBOM (ML-BOM) from a capsule directory.
@@ -394,25 +398,8 @@ class AIBOMExporter:
         :class:`~novafabric._capsule_fs.CapsuleRequiredFileError`, because a BOM
         missing every model the run called is not partial but wrong.
         """
-        records: list[dict[str, Any]] = []
         capsule_text = read_required_capsule_member(path, operation="compliance export")
-        if capsule_text is None:
-            return []
-        lines = split_lines(capsule_text)
-        for line in lines:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-            # ValueError also covers an integer over Python's digit limit;
-            # RecursionError is nesting deeper than the parser follows. Both are
-            # damaged lines, skipped like any other.
-            except (ValueError, RecursionError):
-                continue
-            if isinstance(record, dict):
-                records.append(record)
-        return records
+        return [record for _, record in parse_jsonl_text(capsule_text or "")[0]]
 
     def _model_specs(
         self, manifest: dict[str, Any], capsule_dir: Path

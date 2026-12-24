@@ -28,6 +28,7 @@ pytest.importorskip("fastapi")
 
 import httpx  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from pydantic import BaseModel  # noqa: E402
 
 from novafabric.query import QueryIndexError, parse_filter_bar, run_query  # noqa: E402
 from novafabric.query.parser import validate_query_object  # noqa: E402
@@ -314,3 +315,31 @@ def test_a_parse_error_still_names_its_reason(client: TestClient) -> None:
     resp = client.get("/api/filter/runs", params={"scope": "galaxy"}, headers=HEADERS)
     assert resp.status_code == 422
     assert "galaxy" in resp.json()["detail"]
+
+
+# ---------- declared schema ---------------------------------------------------
+
+
+@pytest.mark.parametrize("unusable", [False, True])
+@pytest.mark.parametrize(
+    ("path", "model"),
+    [
+        ("/api/filter/parse?f=status:error", filter_bar_module.FilterParseResponse),
+        ("/api/filter/runs?scope=tree", filter_bar_module.FilterRunsResponse),
+        ("/api/filter/suggest?dimension=model&since=3650d",
+         filter_bar_module.FilterSuggestResponse),
+    ],
+)
+def test_the_answer_is_the_one_the_schema_declares(
+    client: TestClient, capsule_dir: Path, path: str, model: type[BaseModel], unusable: bool
+) -> None:
+    """The model is not bound to the route, and the dashboard's types come from it."""
+    if unusable:
+        (capsule_dir / "BROKEN").mkdir()
+        (capsule_dir / "BROKEN" / "capsule.yaml").write_text("- not a mapping\n")
+    body = client.get(path, headers=HEADERS).json()
+    assert set(body) <= set(model.model_fields)
+    # Dumped again without the fields not sent, it is the same: no wrong type, no null.
+    assert model.model_validate(body).model_dump(mode="json", exclude_unset=True) == body
+    if unusable and "unusable_capsules" in model.model_fields:
+        assert body["unusable_capsules"] == {"total": 1, "capsule_ids": ["BROKEN"]}

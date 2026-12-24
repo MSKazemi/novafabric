@@ -1996,7 +1996,7 @@ If the dashboard opens but tabs are empty, check:
    docker compose -f deploy/docker/docker-compose.yml exec nova \
      nova ingest-capsule --all --capsule-dir /data/capsules
    ```
-   `nova serve` also re-indexes on startup and every 2 s via `CapsuleWatcher`
+   `nova serve` also adds new and changed capsules on startup, and new ones every 2 s, via `CapsuleWatcher`
    (`NOVA_WATCHER_BACKEND=auto`, `NOVA_WATCHER_INTERVAL=2.0`).
 2. **Evidence tab empty** — `NOVAFABRIC_EVIDENCE_DIR` not set or pointing at the
    wrong path. Verify with:
