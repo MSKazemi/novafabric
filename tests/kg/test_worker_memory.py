@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import logging
-import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -38,6 +38,18 @@ for _ in range(24):
     held.append(b"x" * (10 << 20))
     time.sleep(0.02)
 time.sleep(60)
+"""
+
+#: When told to, maps 64 MiB that only it has and writes to every page.
+_MAPS_64_MIB = """
+import mmap, sys
+print("started", flush=True)
+sys.stdin.readline()
+held = mmap.mmap(-1, 64 << 20, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+for page in range(0, len(held), mmap.PAGESIZE):
+    held[page] = 1
+print("holds", flush=True)
+sys.stdin.readline()
 """
 
 
@@ -158,11 +170,27 @@ def test_where_memory_cannot_be_read_there_is_no_limit(
 
 @needs_proc
 def test_resident_memory_follows_what_a_process_holds() -> None:
-    before = resident_mb(os.getpid())
-    held = b"x" * (64 << 20)
-    after = resident_mb(os.getpid())
+    """Measured on a process that does nothing else.
+
+    In the test process, 64 MiB of bytes can go into memory that earlier tests freed and
+    malloc kept, which is resident already, so nothing grows. A new mapping is always new.
+    """
+    with subprocess.Popen(
+        [sys.executable, "-I", "-c", _MAPS_64_MIB],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    ) as holder:
+        assert holder.stdin is not None and holder.stdout is not None
+        try:
+            assert holder.stdout.readline() == "started\n"
+            before = resident_mb(holder.pid)
+            holder.stdin.write("\n")
+            holder.stdin.flush()
+            assert holder.stdout.readline() == "holds\n"
+            after = resident_mb(holder.pid)
+        finally:
+            holder.kill()
     assert before is not None and after is not None
-    assert 40 < after - before < 100, (before, after, len(held))
+    assert 40 < after - before < 100, (before, after)
     assert resident_mb(2**30) is None  # no such process
 
 
