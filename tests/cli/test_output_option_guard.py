@@ -450,7 +450,7 @@ _CAPSULE_WRITERS: dict[str, tuple[str, ...]] = {
         "replay/_result.py:write_replay_result",
     ),
     "part of recording a run, before the capsule is sealed": (
-        "capture/capsule.py:_append",
+        "capture/capsule.py:_write_line",
         "capture/capsule.py:write_bytes",
         "capture/event_recorder.py:_append",
         "capture/event_recorder.py:finalize_health",

@@ -611,7 +611,7 @@ def collect(
                     "--baseline-run <baseline_run_id>"
                 )
             payload = root_cause_document(
-                LineageStore(lineage_db),
+                LineageStore(lineage_db, read=True),
                 baseline_run=baseline_run,
                 drifted_run=run,
                 kinds=kinds or None,

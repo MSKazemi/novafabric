@@ -990,7 +990,9 @@ acknowledgement flags `insecure_no_auth`, `i_know_this_is_public`,
 `base_url`, `log_level` or `otel_endpoint` keys — worker count is the
 `--workers` flag. An unknown key under `tls`, `step_up` or `api_keys`, or a
 near-miss of one of those names, stops the server; any other unknown key is
-ignored with a warning in the log.
+ignored with a warning in the log. TLS paths or a step-up age without the block's
+`enabled` stop it too: see the
+[server admin guide](server-admin-guide.md).
 
 **Environment overrides** are a fixed list, not one per key. The main ones:
 `NOVAFABRIC_SERVER_HOST`, `NOVAFABRIC_SERVER_PORT`, `NOVAFABRIC_SERVER_BACKEND`,

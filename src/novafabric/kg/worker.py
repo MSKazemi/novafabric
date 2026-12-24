@@ -92,11 +92,17 @@ def run_op(
         )
     if op == "agent_edges":
         agent_id = args["agent_id"]
-        return {
-            "models": store.query_agent_models(agent_id),
-            "tools": store.query_agent_tools(agent_id),
-            "mcp_servers": store.query_agent_mcp_servers(agent_id),
+        most = args.get("limit", 10_000)
+        found = {
+            "models": store.query_agent_models(agent_id, limit=most + 1),
+            "tools": store.query_agent_tools(agent_id, limit=most + 1),
+            # Counted from two sources, so cut here, still outside the server's process.
+            "mcp_servers": store.query_agent_mcp_servers(agent_id)[: most + 1],
         }
+        edges: dict[str, Any] = {kind: rows[:most] for kind, rows in found.items()}
+        if any(len(rows) > most for rows in found.values()):
+            edges["truncated"] = True
+        return edges
     if op == "ingest":
         store.init_schema()
         pipeline = KGIngestionPipeline(store)

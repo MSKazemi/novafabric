@@ -107,9 +107,9 @@ def _load_comments(digest: str, capsule_dir: Path | None) -> list[Comment]:
     """
     if capsule_dir is None:  # asset:// — registry-backed (ADR-0121 P3)
         from novafabric.registry import asset_comments as _asset_comments
-        from novafabric.registry.store import get_connection, init_schema
+        from novafabric.registry.store import get_read_connection, init_schema
 
-        conn = get_connection(_asset_comments.default_db_path())
+        conn = get_read_connection(_asset_comments.default_db_path())
         try:
             init_schema(conn)
             return _asset_comments.read_comments(conn, digest)

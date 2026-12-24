@@ -43,7 +43,23 @@ loader logs a warning naming every such key path (never its value), and one for 
 found in the YAML, and `nova doctor` server preflight reports them as `WARN`. A future release
 may refuse unknown keys. Under `tls`, `step_up` and `api_keys` this is already so: an unknown key
 stops the server and the message names it and the closest valid key. So does a top-level key one
-slip away from one of those three names (`tsl`, `stepup`, `api_key`). See [Server Deployment Guide — Scenario 2](server-deployment.md) for the
+slip away from one of those three names (`tsl`, `stepup`, `api_key`), and one of those blocks, or a
+key in it, given twice (YAML keeps only the last). Any other repeated key is a warning.
+
+**A protection that reads as on but is not** (works today). `nova server start`, its `--workers`
+processes and `nova doctor --check-server` apply the same checks:
+
+| Setting | Result |
+|---|---|
+| `tls.cert_path` / `tls.key_path` (or `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`) without `tls.enabled` | refused, exit `2`: the listener would serve plain HTTP |
+| `step_up.max_age_seconds` without `step_up.enabled` | refused, exit `2` |
+| an unknown variable that starts with `NOVA_TLS_`, `NOVAFABRIC_SERVER_TLS_`, `NOVAFABRIC_SERVER_STEP_UP_` or `NOVAFABRIC_SERVER_API_KEYS_`, or is one slip from a real one (`NOVAFABRIC_SERVER_STEPUP_ENABLED`) | refused, exit `2`, naming the closest variable |
+| any other unknown `NOVAFABRIC_SERVER_*` variable (not the ones Kubernetes sets for a Service) | warning |
+| `rate_limits` settings or quotas without `rate_limits.enabled` | warning |
+| the server token file, the `NOVAFABRIC_OFFLINE_KEY_PATH` private key or the `NOVAFABRIC_WEBHOOKS_KEK_PATH` file open to group or others | warning (`FAIL` in `nova doctor`) |
+| `NOVA_API_KEY_ROTATE_OVERLAP_S` that is not a whole number of 0 or more | warning at start; a rotation is refused, so the old key does not stay valid for the default 24 hours |
+
+Write `enabled: false` to keep a block's settings with the protection off. See [Server Deployment Guide — Scenario 2](server-deployment.md) for the
 Postgres backend and migration from SQLite.
 
 > **Local auth (ADR-0184, experimental — shipped 2026-07-16).** With OIDC

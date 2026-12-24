@@ -192,7 +192,7 @@ def chargeback_rows(
             return []
         conn = ro_conn
     else:
-        conn = usage.open_usage_db(db_path)
+        conn = usage.open_usage_db(db_path, read=True)
     try:
         rows: list[ChargebackRow] = [
             ChargebackRow(

@@ -13,6 +13,7 @@ Exit codes
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import random
@@ -26,7 +27,12 @@ from rich.table import Table
 
 from novafabric import _paths as _nf_paths
 from novafabric._dsn import redact_dsn
-from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric._sqlite_util import (
+    DatabaseUnusableError,
+    connect_sqlite,
+    naming_database,
+    refuse_database_in_sealed_capsule,
+)
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe as escape
@@ -555,6 +561,7 @@ def db_upgrade_cmd(
         note = _legacy_db_path_note()
         if note:
             console.print(f"  [yellow]note:[/yellow] {note}", highlight=False)
+        _prepare_sqlite_target(Path(db_path))
 
     try:
         proc = subprocess.run(  # noqa: S603 — fixed argv, no shell
@@ -589,6 +596,30 @@ def _legacy_db_path_note() -> str | None:
     )
 
 
+def _prepare_sqlite_target(db_path: Path) -> None:
+    """Create the folder of *db_path* and check that alembic can write there.
+
+    Alembic does not create the folder, and it reports a target it cannot open as a
+    traceback or a bare exception name. Exit 2 with one line instead.
+    """
+    try:
+        refuse_database_in_sealed_capsule(db_path)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.closing(connect_sqlite(db_path)) as conn, naming_database(db_path):
+            conn.execute("BEGIN IMMEDIATE")
+            conn.rollback()
+    except DatabaseUnusableError as exc:
+        problem = str(exc)
+    except OSError as exc:
+        problem = f"cannot create {db_path.parent}: {exc.strerror or exc}"
+    except sqlite3.Error:
+        return  # busy, or not a database: alembic says so
+    else:
+        return
+    console.print(f"[red]Error:[/red] {escape(problem)}", highlight=False, soft_wrap=True)
+    raise typer.Exit(code=2)
+
+
 def _upgrade_registry_track(backend: str, revision: str) -> None:
     """``nova db upgrade --track registry`` (ADR-0211 D5, experimental).
 
@@ -615,6 +646,7 @@ def _upgrade_registry_track(backend: str, revision: str) -> None:
         from novafabric.registry.store import get_db_path  # noqa: PLC0415
 
         db_path = get_db_path()
+        _prepare_sqlite_target(db_path)
         url = f"sqlite:///{db_path}"
         target_desc = str(db_path)
 
@@ -784,6 +816,35 @@ class SourceTableError(Exception):
     """A source table does not have the columns this migration needs."""
 
 
+#: Where ``_migrate_table`` collects the runs before it adds them to ``runs``.
+_STAGED_RUNS = "nova_staged_runs"
+
+
+def _add_staged_runs(pg_conn: Any, columns: list[str]) -> int:
+    """Add each staged run that ``runs`` does not hold yet; return how many were added.
+
+    The key of ``runs`` also holds ``started_at``, so ``ON CONFLICT`` would let a run that
+    is there under another start time in a second time. A server can register runs
+    meanwhile: the lock keeps it out until the caller commits, and is released then.
+    """
+    # The column is NOT NULL here, while the SQLite store keeps a run registered without a
+    # start time as NULL: register_run's rule applies, the time of writing.
+    values = ", ".join(
+        "COALESCE(started_at, CURRENT_TIMESTAMP)" if col == "started_at" else col
+        for col in columns
+    )
+    # One id written in two ways is two rows in SQLite and one run here.
+    order = "run_id, tenant_id" + (", started_at" if "started_at" in columns else "")
+    pg_conn.execute("LOCK TABLE runs IN SHARE ROW EXCLUSIVE MODE")
+    added: int = pg_conn.execute(
+        f"INSERT INTO runs ({', '.join(columns)}) "  # noqa: S608
+        f"SELECT DISTINCT ON (run_id, tenant_id) {values} FROM {_STAGED_RUNS} AS staged "
+        "WHERE NOT EXISTS (SELECT 1 FROM runs WHERE runs.run_id = staged.run_id "
+        f"AND runs.tenant_id = staged.tenant_id) ORDER BY {order}"
+    ).rowcount
+    return added
+
+
 def _migrate_table(
     *,
     sqlite_conn: sqlite3.Connection,
@@ -832,7 +893,7 @@ def _migrate_table(
     # migrated by alembic has it range-partitioned on `started_at` (ADR-0051,
     # widened by RFC-0001), which forces the partition column into the key.
     # A map matching one shape is guaranteed wrong against the other; asking the
-    # database is correct against both.
+    # database is correct against both. (`runs` itself is added by _add_staged_runs.)
     conflict_target = _pg_conflict_target(pg_conn, table)
     if conflict_target:
         on_conflict = f"ON CONFLICT {conflict_target} DO NOTHING"
@@ -842,22 +903,15 @@ def _migrate_table(
     sql = (
         f"INSERT INTO {table} ({col_names}) VALUES ({placeholders}) {on_conflict}"  # noqa: S608
     )
-    key_indexes: tuple[int, ...] = ()
     if table == "runs":
         if absent := [col for col in ("run_id", "tenant_id") if col not in columns]:
             raise SourceTableError(f"no such column: {', '.join(absent)}")
-        # The Postgres key also holds started_at, so ON CONFLICT let a run that was already
-        # there under another start time in a second time. And the column is NOT NULL there,
-        # while the SQLite store keeps a run registered without a start time as NULL:
-        # register_run's rule applies, the time of writing.
-        values = ", ".join(
-            "COALESCE(%s, CURRENT_TIMESTAMP)" if col == "started_at" else "%s" for col in columns
+        # Staged first, so that the lock _add_staged_runs takes is held only briefly.
+        pg_conn.execute(
+            f"CREATE TEMP TABLE {_STAGED_RUNS} ON COMMIT DROP AS "  # noqa: S608
+            f"SELECT {col_names} FROM runs WITH NO DATA"
         )
-        sql = (
-            f"INSERT INTO runs ({col_names}) SELECT {values} WHERE NOT EXISTS "  # noqa: S608
-            f"(SELECT 1 FROM runs WHERE run_id = %s AND tenant_id = %s) {on_conflict}"
-        )
-        key_indexes = (columns.index("run_id"), columns.index("tenant_id"))
+        sql = f"INSERT INTO {_STAGED_RUNS} ({col_names}) VALUES ({placeholders})"  # noqa: S608
 
     total_written = 0
     # Batch insert
@@ -872,8 +926,9 @@ def _migrate_table(
         with pg_conn.transaction():
             for row_vals in batch:
                 # 0 when the row was already there and was skipped.
-                params = row_vals + tuple(row_vals[k] for k in key_indexes)
-                total_written += pg_conn.execute(sql, params).rowcount
+                total_written += pg_conn.execute(sql, row_vals).rowcount
+    if table == "runs":
+        total_written = _add_staged_runs(pg_conn, columns)
 
     # Commit explicitly. psycopg3 starts an implicit transaction on the first bare
     # execute() — the `SELECT * FROM {table}` read above does exactly that — after

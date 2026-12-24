@@ -41,6 +41,12 @@ class _FakePostgres:
             )
         if sql.lstrip().startswith("DO $$"):  # re-keys an older table; these are new
             return self.db.execute("SELECT 1 WHERE 0")
+        if sql.startswith("LOCK TABLE"):
+            return self.db.execute("SELECT 1 WHERE 0")
+        if sql.startswith("CREATE TEMP TABLE"):  # SQLite has no ON COMMIT DROP: commit() drops
+            sql = sql.replace(" ON COMMIT DROP", "").replace(" WITH NO DATA", " WHERE 0")
+        # The source's own key already keeps its rows distinct.
+        sql = sql.replace("DISTINCT ON (run_id, tenant_id) ", "")
         return self.db.execute(sql.replace("%s", "?"), params)
 
     @contextmanager
@@ -48,6 +54,7 @@ class _FakePostgres:
         yield
 
     def commit(self) -> None:
+        self.db.execute("DROP TABLE IF EXISTS temp.nova_staged_runs")
         self.db.commit()
 
     def close(self) -> None:

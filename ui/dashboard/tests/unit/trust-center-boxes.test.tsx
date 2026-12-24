@@ -3,14 +3,20 @@
  * each row cannot show, the signer apart from the signature, and what the cart
  * export does before it is confirmed.
  */
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CapsuleVerifyResult } from '@/lib/api';
 import { buildTrustChecks, trustSummary, trustVerdict } from '@/components/dashboard/trust/checks';
 import TrustChecks from '@/components/dashboard/trust/TrustChecks';
 import { verificationExport } from '@/components/dashboard/trust/safeExport';
 
-vi.mock('@/lib/api', () => ({ api: { exportEvidenceCart: vi.fn() } }));
+// A server without the preview route: the confirmation then says it in general words.
+vi.mock('@/lib/api', () => ({
+  api: {
+    exportEvidenceCart: vi.fn(),
+    previewEvidenceCart: vi.fn().mockResolvedValue({ ok: false, status: 404, message: '', unresolved: [] }),
+  },
+}));
 
 import EvidenceCartPanel from '@/components/dashboard/EvidenceCartPanel';
 
@@ -149,11 +155,11 @@ describe('the cart export says what it will do before it is confirmed', () => {
     sessionStorage.setItem('nova.evidenceCart.v1', JSON.stringify([{ kind: 'run', ref: 'R1', added_at: 't' }]));
   });
 
-  it('names the file it writes, the signing key it may create and the audit entry', () => {
+  it('names the file it writes, the signing key it may create and the audit entry', async () => {
     render(<EvidenceCartPanel />);
     fireEvent.click(screen.getByTestId('cart-export'));
     const dialog = screen.getByRole('dialog', { name: 'Confirm cart export' });
-    expect(dialog).toHaveTextContent('writes a new .zip in the server’s evidence directory');
+    await waitFor(() => expect(dialog).toHaveTextContent('writes a new .zip in the server’s evidence directory'));
     expect(dialog).toHaveTextContent('if it has no signing key yet, one is created now and kept');
     expect(dialog).toHaveTextContent('adds an entry to the audit log');
   });

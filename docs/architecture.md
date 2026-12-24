@@ -215,9 +215,13 @@ consequences are worth knowing before you touch that table:
   be structural rather than incidental.
 - **Idempotency on `(run_id, tenant_id)` lives in the application**, not in a
   constraint. No key on a range-partitioned table can enforce uniqueness on that
-  pair alone, so `register_run` guards its insert with `WHERE NOT EXISTS`. If you
+  pair alone, so `register_run` guards its insert with `WHERE NOT EXISTS`, after
+  taking a transaction-scoped advisory lock on the pair so that two writers of one
+  run cannot both pass the guard. The first registration wins. If you
   replace that guard with an `ON CONFLICT`, you silently redefine what "the same
-  run" means — there is a test that fails when you do.
+  run" means — there is a test that fails when you do. Any other code that inserts
+  into `runs` must keep that lock or, as `nova db migrate-to-postgres` does, lock
+  the table for a short time.
 
 The repo-root `alembic/` tree is copied into the wheel at build time as
 `novafabric/migrations/registry` (`[tool.hatch.build.targets.wheel.force-include]`

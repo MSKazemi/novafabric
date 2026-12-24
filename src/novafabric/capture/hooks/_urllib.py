@@ -1,7 +1,8 @@
 """Count model calls made through ``urllib.request``, which no hook records.
 
 This is **not** a capture hook for urllib: nothing about the request or the
-response is stored. A ``POST`` to a URL-registry model host is counted as a
+response is stored. A ``POST`` to a URL-registry model host, or a model call to any
+other host (:mod:`._unlisted_host`), is counted as a
 dropped ``model-calls.jsonl`` record, so ``capture-health.json``, the
 replayability summary and ``nova capture`` say a call is missing instead of
 reading as complete.
@@ -21,6 +22,7 @@ from novafabric.capture.hooks._fail_open import (
     MODEL_CALLS_STREAM,
     fail_open,
 )
+from novafabric.capture.hooks._unlisted_host import note_unlisted_model_call
 from novafabric.capture.hooks._url_registry import UrlRegistry, load_url_registry
 from novafabric.capture.record_roles import current_sdk_call_id
 
@@ -68,6 +70,9 @@ class UrllibHook:
             if current_sdk_call_id() is not None or req.get_method() != "POST":
                 return
             if not self._registry.is_known(req.full_url):
+                note_unlisted_model_call(
+                    _LIBRARY, "POST", req.full_url, lambda: req.data
+                )
                 return
             recorder = get_current_recorder()
             if recorder is not None:

@@ -309,7 +309,9 @@ kubectl get pvc -n <namespace>              # <release>-novafabric-data (and -po
 anything (`helm lint`, `helm template`, `helm install`, `helm upgrade`). It rejects values of the
 wrong type or outside a fixed set, for example `mode: Server`, a quoted `"false"` for a boolean
 (a non-empty string is *true* in a Go template), a malformed `image.digest`, or
-`server.workers: 0`. Unknown keys are allowed. The security posture itself (no plain-HTTP
+`server.workers: 0`. Unknown keys are allowed, except inside `networkPolicy` and
+`externalDatabase` and as a misspelling of `networkPolicy` (`networkpolicy:`): Helm would ignore them
+and leave the protection off. The security posture itself (no plain-HTTP
 dashboard without the acknowledgement, the database password only from a Secret when
 `externalDatabase.requireExistingSecret` is set) is enforced by the render-time guards described
 above, which print how to fix the values.

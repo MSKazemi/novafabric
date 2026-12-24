@@ -78,6 +78,7 @@ describe('every non-streaming request sends the token as a header, never in the 
     ['DELETE deleteRequest()', () => api.deleteView('v1')],
     ['DELETE deleteRequest() with a query', () => api.deleteRun('run-1', true)],
     ['POST evidence-cart export', () => api.exportEvidenceCart([])],
+    ['POST evidence-cart preview', () => api.previewEvidenceCart([])],
     ['blob export', () => api.exportDashboardDocument('dashboard', 'd1')],
     ['report (json)', () => api.reports.fetch('run-history', { days: '7' }, 'json')],
     ['report export (html)', () => api.reports.export('run-history', {}, 'html')],

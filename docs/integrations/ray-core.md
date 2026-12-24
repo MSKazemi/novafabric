@@ -3,6 +3,11 @@
 An opt-in decorator that writes one Run Capsule for each execution of a Ray task or actor method.
 Ray is not a NovaFabric dependency; install it yourself (`pip install "ray>=2.61"`).
 
+**Tested with Ray 2.61.0** on Python 3.12, one local node: tasks, nested tasks, retries, a worker
+crash, and plain, `async def` and inherited actor methods. No other Ray version was tested. In
+NovaFabric 0.123.0 and earlier, passing `nova_context` to an **actor method** fails with a
+`TypeError`; tasks are not affected.
+
 ```python
 import ray
 from novafabric.adapters.ray_core import capture_task, child_invocation, new_invocation
@@ -24,7 +29,27 @@ def fan_out(items: list[str]) -> list[str]:
 ray.get(fan_out.remote(["a", "b"], nova_context=new_invocation()))
 ```
 
-Put `capture_task` **under** `ray.remote`. For an actor, decorate the methods, not the class.
+Put `capture_task` **under** `ray.remote`. For an actor, decorate the methods, not the class, and
+pass the context in the same way:
+
+```python
+@ray.remote
+class Counter:
+    def __init__(self) -> None:
+        self.n = 0
+
+    @capture_task("increment")
+    def increment(self) -> int:
+        self.n += 1
+        return self.n
+
+
+counter = Counter.remote()
+ray.get(counter.increment.remote(nova_context=new_invocation()))
+```
+
+`ray.method(...)` options work above or below `capture_task`. Inherited methods work. A misspelled
+argument name is still refused by Ray with its usual `TypeError`.
 `async def` methods work. Generator tasks are refused. `nova_context` is optional.
 
 ## Where capsules go

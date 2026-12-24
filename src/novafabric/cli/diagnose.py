@@ -187,7 +187,7 @@ def diagnose_cmd(
     try:
         from novafabric.lineage._store import LineageStore
 
-        lineage_store = LineageStore()
+        lineage_store = LineageStore(read=True)
     except Exception:
         lineage_store = None
 

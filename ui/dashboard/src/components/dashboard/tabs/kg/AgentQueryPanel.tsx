@@ -62,6 +62,7 @@ export default function AgentQueryPanel({ runIds }: { runIds: string[] }) {
   // The agent the shown edges came from: "none recorded" is said only after a
   // successful query for the ID still in the field.
   const [resultFor, setResultFor] = useState('');
+  const [partial, setPartial] = useState(false);
 
   const run = useCallback(async () => {
     const id = agentId.trim();
@@ -69,11 +70,13 @@ export default function AgentQueryPanel({ runIds }: { runIds: string[] }) {
     setLoading(true);
     setError(null);
     setResultFor('');
+    setPartial(false);
     try {
       const res = await api.kgAgentEdges(id);
       setModels(res.models);
       setTools(res.tools);
       setMcpServers(res.mcp_servers ?? []);
+      setPartial(res.truncated === true);
       setResultFor(id);
     } catch (e) {
       setError((e as Error).message);
@@ -132,6 +135,11 @@ export default function AgentQueryPanel({ runIds }: { runIds: string[] }) {
 
       {resultFor !== '' && resultFor === agentId.trim() && (
         <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] divide-y divide-[var(--color-border)]">
+          {partial && (
+            <p className="px-3 py-2 text-[10px] text-[var(--color-text-faint)]">
+              Partial list — this agent has more edges than are shown.
+            </p>
+          )}
           <EdgeTable<ModelEdge>
             title="model_id"
             rows={models}

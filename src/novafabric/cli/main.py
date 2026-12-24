@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import sys
 import warnings
 from importlib.metadata import PackageNotFoundError, version
@@ -12,7 +13,8 @@ from typer.core import TyperGroup
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._capsule_manifest import CapsuleManifestError
-from novafabric._paths import looks_like_url
+from novafabric._paths import looks_like_url, nova_home
+from novafabric._sqlite_util import DatabaseUnusableError, is_unusable_database
 from novafabric._token_env import UnusableTokenError
 from novafabric.buildinfo import detect_build
 from novafabric.capsule._manifest_write import SealedCapsuleError
@@ -315,6 +317,19 @@ class _NovaGroup(TyperGroup):
                     raise
                 typer.echo(message, err=True)
                 raise typer.Exit(code=1) from exc
+            except sqlite3.OperationalError as exc:
+                # A store under a home (or at a path) this user may not write to.
+                if not is_unusable_database(exc):
+                    raise
+                text = str(exc)
+                if not isinstance(exc, DatabaseUnusableError):
+                    # Raised past the open, where SQLite no longer names the file.
+                    text = (
+                        f"cannot use a database: {exc}. Check that you may write to "
+                        f"NOVAFABRIC_HOME ({nova_home()}) and to any database path you set."
+                    )
+                typer.echo(f"error: {text}", err=True)
+                raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from exc
             except (OSError, RuntimeError) as exc:
                 if not _is_path_error(exc):
                     raise

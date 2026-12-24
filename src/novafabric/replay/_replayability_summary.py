@@ -464,9 +464,9 @@ def assess(
         reasons.append(Reason(
             MODEL_CALL_NOT_RECORDED, n, False,
             f"{_plural(n, 'model call')} not recorded (see capture-health.json)",
-            f"capture could not record {_plural(n, 'model call')} (a client no hook "
-            "records, such as urllib.request, or a failed write): the capsule holds "
-            "nothing to serve for them",
+            f"capture could not record {_plural(n, 'model call')} (a host the URL "
+            "registry does not list, a client no hook records, such as urllib.request, "
+            "or a failed write): the capsule holds nothing to serve for them",
         ))
     reasons.sort(key=lambda r: _REASON_ORDER.index(r.code))
     refusals: dict[str, Any] = dict(tool_refusals)
