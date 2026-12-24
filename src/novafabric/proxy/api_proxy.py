@@ -54,6 +54,7 @@ import json
 import logging
 import threading
 import time
+import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -95,6 +96,7 @@ from novafabric.cost.usage_types import (
     usage_from_openai,
     usage_from_openai_responses,
 )
+from novafabric.proxy._bounded import unix_newlines
 from novafabric.proxy._relay import HandlerSink as _HandlerSink
 from novafabric.proxy._relay import ResponseSink as _ResponseSink
 from novafabric.proxy._relay import browser_refusal, read_request_body
@@ -131,7 +133,7 @@ def _count_sse_events(body: bytes) -> int:
     """Count blank-line-separated SSE event blocks in a body."""
     count = 0
     has_data = False
-    for line in body.split(b"\n"):
+    for line in unix_newlines(body).split(b"\n"):
         if line.startswith(b"data:"):
             has_data = True
         elif not line.strip():
@@ -151,7 +153,7 @@ def _iter_sse_data_payloads(body: bytes) -> list[bytes]:
     payloads (still bytes); callers parse JSON.
     """
     out: list[bytes] = []
-    for line in body.split(b"\n"):
+    for line in unix_newlines(body).split(b"\n"):
         if line.startswith(b"data:"):
             payload = line[5:].strip()
             if payload:
@@ -265,6 +267,61 @@ def _merge_anthropic_streaming_response(body: bytes) -> dict[str, Any]:
     return response
 
 
+def _stream_error(body: bytes) -> dict[str, Any] | None:
+    """The record's ``error`` for an SSE body with an error event: the ``error`` field of
+    an event, which OpenAI-compatible, Anthropic and Gemini streams all use."""
+    for raw in _iter_sse_data_payloads(body):
+        try:
+            event = json.loads(raw)
+        except (ValueError, RecursionError):
+            continue
+        error = event.get("error") if isinstance(event, dict) else None
+        if not error:
+            continue
+        fields = error if isinstance(error, dict) else {"message": error}
+        return {
+            "type": str(fields.get("code") or fields.get("type") or "error"),
+            "message": str(fields.get("message") or ""),
+            "traceback_ref": None,
+        }
+    return None
+
+
+def _tool_slot(calls: dict[int, Any], delta: dict[str, Any]) -> int:
+    """The position of the tool call *delta* belongs to. Some gateways send no index:
+    then an id not seen before starts a call, and anything else continues the last one."""
+    index = delta.get("index")
+    if isinstance(index, int):
+        return index
+    last = max(calls, default=0)
+    call_id = delta.get("id")
+    if not isinstance(call_id, str) or not call_id or not calls:
+        return last
+    return next((i for i, call in calls.items() if call["id"] == call_id), last + 1)
+
+
+def _iter_stream(response: httpx.Response) -> Iterator[bytes]:
+    """The decoded pieces of a streamed answer. Raises when the upstream closed the
+    connection inside a gzip stream: httpx ends such a stream as if it were whole."""
+    import httpx
+
+    if response.headers.get("content-encoding", "").strip().lower() != "gzip":
+        yield from response.iter_bytes()
+        return
+    decoder = zlib.decompressobj(zlib.MAX_WBITS | 16)
+    received = False
+    for raw in response.iter_raw():
+        received = received or bool(raw)
+        try:
+            piece = decoder.decompress(raw)
+        except zlib.error as exc:
+            raise httpx.DecodingError(str(exc)) from exc
+        if piece:
+            yield piece
+    if received and not decoder.eof:
+        raise httpx.RemoteProtocolError("the upstream closed the connection inside a gzip stream")
+
+
 def _merge_streaming_response(body: bytes, gen_ai_system: str) -> dict[str, Any]:
     """Provider-aware dispatcher for SSE delta merging.
 
@@ -365,9 +422,7 @@ def _merge_openai_streaming_response(body: bytes) -> dict[str, Any]:
                 for tc in tc_deltas:
                     if not isinstance(tc, dict):
                         continue
-                    # Some gateways send ``null``; it must not cost the whole answer.
-                    tc_idx = tc.get("index")
-                    target = tc_acc.setdefault(tc_idx if isinstance(tc_idx, int) else 0, {
+                    target = tc_acc.setdefault(_tool_slot(tc_acc, tc), {
                         "id": "",
                         "type": "function",
                         "function": {"name": "", "arguments": ""},
@@ -820,7 +875,7 @@ class ApiProxy:
                     streaming = flight.streaming = True
                     try:
                         sink.start(status, content_type, relayed_headers + account.headers(), None)
-                        for piece in response.iter_bytes():
+                        for piece in _iter_stream(response):
                             if not flight.pass_on(piece, sink):
                                 return  # stopped, and recorded as far as it got
                     except OSError:
@@ -1033,6 +1088,10 @@ class ApiProxy:
                 merged = _merge_streaming_response(response_body, gen_ai_system)
             except Exception:
                 merged = {}
+            error = _stream_error(response_body)
+            if error is not None:
+                record["status"] = "error"
+                record["error"] = error
         else:
             # Non-streaming: the body already has the shape the stream merge
             # produces. An unreadable body leaves the record without a reply.
