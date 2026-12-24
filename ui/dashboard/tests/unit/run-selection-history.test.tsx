@@ -149,7 +149,7 @@ describe('choosing a run or an event is a history entry', () => {
   it('moves focus to the detail when a run is opened from inside it', async () => {
     await open('&run=B&view=events');
     await waitFor(() => expect(selectedEvent()).toContain('B_T1'));
-    press(screen.getByRole('button', { name: /A… ↑/ }));
+    press(screen.getByRole('button', { name: 'A ↑' }));
     await waitFor(() => expect(selectedEvent()).toContain('A_T1'));
     expect(document.activeElement).toBe(detail());
   });

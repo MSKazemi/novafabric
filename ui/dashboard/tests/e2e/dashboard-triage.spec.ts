@@ -88,7 +88,7 @@ test('a run of another tenant behind an alert is reported refused, never not-fou
   await expect(refusal).toContainText(REASON);
   await expect(page.getByText(/no run with this ID is in the store/)).toHaveCount(0);
   // Nothing of the refused run is rendered: no inspector header names it.
-  await expect(page.getByRole('main').locator('header code').filter({ hasText: /^run-001$/ })).toHaveCount(0);
+  await expect(page.getByRole('main').locator('header h2').filter({ hasText: /^run-001$/ })).toHaveCount(0);
 });
 
 test('incident triage opens from the row, and Open run lands on that run with Back returning', async ({ page }) => {
