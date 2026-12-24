@@ -406,7 +406,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0393` | A receipt binds the scores of an MLflow trace to a capsule digest | accepted | 2026-12-23 |
 | `ADR-0394` | A limit that cannot limit is refused | accepted | 2026-12-24 |
 | `ADR-0395` | Compare two assessment cycles with `nova diff --cycles` | proposed | 2026-12-24 |
-| `ADR-0396` | `nova server --backend postgres` keeps its registry data in Postgres | proposed | 2026-12-24 |
+| `ADR-0396` | `nova server start --backend postgres` keeps its registry data in Postgres | proposed | 2026-12-24 |
 | `ADR-0397` | The MLflow reference demo is isolated, simulated and says what it did not run | proposed | 2026-12-24 |
 | `ADR-0398` | The `git` object of a capsule is opt-in | proposed | 2026-12-24 |
 | `ADR-0399` | An unfinished capture names its call | proposed | 2026-12-24 |
