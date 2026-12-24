@@ -119,6 +119,10 @@ class SignificanceBlock(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
 
 
+#: How the ``evaluator_id`` of every score imported from an Inspect AI log starts.
+INSPECT_EVALUATOR_PREFIX = "inspect-ai:"
+
+
 class Score(BaseModel):
     """A single evidence-grade evaluation score (``scores.jsonl`` line).
 
@@ -161,9 +165,11 @@ class Score(BaseModel):
         """True when the record says it came from another tool.
 
         Its ``source`` is then that tool's word: ``human`` does not show that a person
-        gave the score.
+        gave the score. An Inspect AI import sets no ``external_ref``; its evaluator says it.
         """
-        return self.external_ref is not None
+        return self.external_ref is not None or self.evaluator_id.startswith(
+            INSPECT_EVALUATOR_PREFIX
+        )
 
     @model_validator(mode="after")
     def _check(self) -> Score:

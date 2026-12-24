@@ -159,7 +159,8 @@ def test_run_id_lookup_is_exact(tmp_path: Path) -> None:
 def test_the_postgres_lookup_is_exact_too() -> None:
     # No server here: the rows are what SELECT entry_json returns. The live variant
     # is in test_postgres_merkle.py.
-    rows = [(json.dumps(OLD_ENTRY),), ("not json",), (json.dumps({"run_id": RUN_ID}),)]
+    # An entry that cannot be read: test_an_unreadable_log_entry_is_not_an_absent_one.py.
+    rows = [(json.dumps(OLD_ENTRY),), (json.dumps({"run_id": RUN_ID}),)]
     log = PostgresMerkleLog("postgresql://unused")
     log._conn = MagicMock()
     cursor = log._conn.cursor.return_value.__enter__.return_value

@@ -14,10 +14,18 @@ from typer.testing import CliRunner
 
 from novafabric.cli.main import app
 from novafabric.serve.seal_listing import SealListing
+from novafabric.trust.novaseal.removed_seal import (
+    RUN_NOT_NAMED,
+    ConfiguredLog,
+    removed_seal_finding_here,
+    removed_seal_log_not_read,
+    removed_seal_not_checked,
+)
 
 from .test_removed_seal_tampering import (  # noqa: F401 — home is a fixture
     OTHER,
     RUN,
+    _capsule,
     _seal_into_log,
     home,
 )
@@ -78,3 +86,25 @@ def test_without_a_log_nothing_is_claimed(
     broken = _unsealed(home, "broken", b"run_id: [")
 
     assert SealListing().flag([{"capsule_path": broken}]) == [{"capsule_path": broken}]
+
+
+@pytest.mark.parametrize(
+    "manifest", ["evidence_digests: {}\n", "run_id: ''\n", "run_id: 7\n", None],
+    ids=["no-run-id", "empty", "not-text", "no-manifest"],
+)
+def test_a_capsule_that_names_no_run_was_not_looked_up(
+    home: Path, manifest: str | None  # noqa: F811
+) -> None:
+    """With ``run_id`` taken out the log cannot be searched, so it is not "never sealed"."""
+    capsule = _capsule(home, RUN)
+    if manifest is None:
+        (capsule / "capsule.yaml").unlink()
+    else:
+        (capsule / "capsule.yaml").write_text(manifest)
+    assert removed_seal_not_checked(capsule) is None, "there is no log yet"
+    _seal_into_log(home, RUN)
+
+    for shared in (None, ConfiguredLog()):
+        assert removed_seal_finding_here(capsule, shared) is None
+        assert removed_seal_not_checked(capsule, shared) == RUN_NOT_NAMED
+    assert removed_seal_log_not_read(capsule)
