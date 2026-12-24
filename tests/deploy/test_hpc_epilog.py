@@ -302,6 +302,16 @@ def test_a_failed_drain_is_logged_and_keeps_the_spool(node: dict[str, Path], she
     assert (node["spool"] / "4242").is_dir()
 
 
+def test_a_spool_another_forwarder_drains_is_kept_and_named(
+    node: dict[str, Path], shell: list[str]
+) -> None:
+    fwd_log = _forwarder(node)
+    result = _run(node, shell, FWD_ARGV_LOG=str(fwd_log), FAKE_FWD_RC="4")
+    assert result.returncode == 0
+    assert "another forwarder is draining spool" in _log(node)
+    assert "failed" not in _log(node)
+
+
 def test_without_the_forwarder_the_drain_is_skipped_and_logged(
     node: dict[str, Path], shell: list[str]
 ) -> None:

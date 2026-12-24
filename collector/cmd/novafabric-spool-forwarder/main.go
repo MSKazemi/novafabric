@@ -9,6 +9,8 @@
 // leaf node's port while the leaf is down, so the leaf proves who it is before it
 // is sent the password or an event.
 //
+// One forwarder drains a spool directory at a time (see lockSpool).
+//
 // The checkpoint advances only after the destination stream has acknowledged the
 // event. By default that stream is the HPC hub's, reached through the node's leaf
 // node, and the forwarder creates nothing; --create-stream is for a single NATS
@@ -65,9 +67,12 @@ Usage:
                              [--drain-until-empty [--max-passes N] [--drain-timeout D]]
 
 Each pass reads up to --max-events committed events, publishes each one to
-<subject-prefix>.<run_id> and waits for --stream to acknowledge it, then advances the
-spool checkpoint (DIR/checkpoint.json) and deletes the segment files it has fully
-forwarded. It runs until SIGINT or SIGTERM. Delivery is at least once.
+<subject-prefix>.<run_id> and waits for --stream to acknowledge it. About once a second
+and at the end of the pass it advances the spool checkpoint (DIR/checkpoint.json) and
+deletes the segment files it has fully forwarded. It runs until SIGINT or SIGTERM. Delivery is at least once.
+
+One forwarder drains a spool directory at a time: it holds a lock on DIR/forwarder.lock,
+and a second one exits 4. Where the filesystem has no flock it warns and runs unlocked.
 
 The server must be a tls:// URL, verified against --nats-ca or else the system's CA
 certificates. Put a password in NOVA_NATS_URL: every user of the node can read a
@@ -98,6 +103,7 @@ Exit codes:
   3  --drain-until-empty only: events are left unsent, because a pass or time limit
      stopped the drain, or the spool holds *.unreadable segments or an event whose writer
      was killed before committing it (*.jsonl.tmp); they stay in the spool
+  4  another forwarder is draining the spool; nothing was sent
   0  stopped cleanly on SIGINT/SIGTERM (also for -h)
   1  the spool could not be opened, NATS was unreachable, the stream could not be
      created or was refused (--create-stream), a spool read failed, or an event was not
@@ -263,6 +269,18 @@ func run(args []string, stderr io.Writer) int {
 		return exitUsage
 	}
 
+	unlock, err := lockSpool(opts.spoolDir)
+	if errors.Is(err, errSpoolLocked) {
+		slog.Error("the spool is already being drained; nothing was sent and the spool is unchanged",
+			"spool", opts.spoolDir, "error", err)
+		return exitLocked
+	}
+	if err != nil {
+		slog.Error("open spool", "error", err)
+		return exitFailure
+	}
+	defer unlock()
+
 	store, err := hpc.NewSpoolStore(opts.spoolDir, spoolSizeBound, nil)
 	if err != nil {
 		slog.Error("open spool", "error", err)
@@ -357,6 +375,7 @@ const (
 	exitFailure    = 1 // drain, spool or NATS failure: a restart re-reads the batch
 	exitUsage      = 2 // usage error: a restart cannot help
 	exitIncomplete = 3 // --drain-until-empty left events unsent (a limit, unreadable or uncommitted segments); the spool is kept
+	exitLocked     = 4 // another forwarder holds the spool's lock; nothing was sent
 )
 
 // checkOptions validates the drain options after flag parsing. On a bad value it
