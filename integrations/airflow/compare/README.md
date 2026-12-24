@@ -95,8 +95,8 @@ As `run.py` wrote them. There were three rounds, so "3 correct" means correct ea
 
 ### What was measured
 
-- Commit `2ca3a506a4b`, built from source. It calls itself 0.123.0, a version that had not been
-  released.
+- Commit `2ca3a506a4b`, built from source. It calls itself 0.123.0, a version that was never
+  published.
 - Airflow 3.4.1, Task SDK 1.4.1, OpenLineage provider 2.21.2 and client 1.55.0, Python 3.12.3.
 - One AWS virtual machine: x86_64, 32 processors, 66 GB of memory, Linux 7.0.0-1021-aws.
 - 3 rounds, 10 cost samples per round and store, 20 s between the tries, 591 s in all.
