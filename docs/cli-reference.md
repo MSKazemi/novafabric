@@ -527,8 +527,8 @@ Options:
     `status.imageID`), or `unresolved_reason` when none could be resolved. The
     digest is never taken from the tag. Inside a Slurm job (any runner), or with
     `--runner slurm`, `host.slurm` records the job id, array ids, partition,
-    cluster, node count and a hash of the node list, from an explicit `SLURM_*`
-    allow-list. Field list:
+    cluster, node count, a hash of the node list and, for a requeued job, the
+    restart count, from an explicit `SLURM_*` allow-list. Field list:
     [run-capsule.md](architecture/run-capsule.md#hostrunner-and-hostslurm-experimental-adr-0307).
 - `--runner-option KEY=VALUE` — runner-specific option, repeatable (e.g. `image=myorg/agent:latest` for `docker`, `extra_env=…` for the remote runners, `time=`/`walltime=` for the schedulers). Must contain `=` and a non-empty key, else exit 2. Keys each runner reads are listed in [operator-guide.md](operator-guide.md).
 - `--environment TEXT` — **experimental** ([ADR-0126](./decisions.md)). Deployment-environment tag recorded verbatim on the capsule as the additive optional `deployment_environment` field (with its provenance in `environment_source`): conventionally `production` | `staging` | `development` | `test`, or any custom string (e.g. `prod-eu`, `canary` — a value outside the conventional four warns but is accepted). Precedence: this flag > the `NOVAFABRIC_ENVIRONMENT` env var > the SDK `deployment_environment=` argument; if none is supplied both fields stay absent (read as `unknown`) and the manifest is byte-compatible with earlier capsules. Never inferred from host/branch/namespace. **Distinct from the `env.lock` technical environment** (ADR-0007) — this is a delivery-lifecycle label, not a reproducibility fingerprint. Example: `nova capture --environment production -- python agent.py`

@@ -801,6 +801,11 @@
               "pattern": "^[0-9]+$",
               "description": "SLURM_ARRAY_TASK_ID."
             },
+            "restart_count": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "SLURM_RESTART_COUNT: how many times Slurm had restarted this job when the run began. Every attempt of a requeued job has the same job_id. Slurm sets the variable only after a restart, so absent means not reported (a first attempt, or a capsule that does not record it), never zero."
+            },
             "node_count": {
               "type": "integer",
               "minimum": 1,

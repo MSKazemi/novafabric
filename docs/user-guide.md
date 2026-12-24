@@ -857,8 +857,8 @@ host:
 
 When no digest can be resolved, `image` carries `unresolved_reason` instead; a digest is
 never inferred from the tag. When `nova capture` runs inside a Slurm job, or you use
-`--runner slurm`, `host.slurm` records the job id (plus array ids, partition, cluster and node
-count when Slurm sets them). Node names are recorded only as a hash, the same way the hostname
+`--runner slurm`, `host.slurm` records the job id (plus array ids, partition, cluster, node
+count and restart count when Slurm sets them). Node names are recorded only as a hash, the same way the hostname
 is. The environment lock still describes the machine that ran `nova`, not the container.
 Every field, and what is not recorded:
 [run-capsule.md](architecture/run-capsule.md#hostrunner-and-hostslurm-experimental-adr-0307).

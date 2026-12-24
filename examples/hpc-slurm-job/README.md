@@ -100,7 +100,9 @@ host:
     source: environment
 ```
 
-Array jobs add `array_job_id` and `array_task_id`. Those variables are the whole
+Array jobs add `array_job_id` and `array_task_id`. A job that Slurm restarted, for
+example with `scontrol requeue`, keeps its `job_id` and adds `restart_count`
+(`SLURM_RESTART_COUNT`); the first attempt has no such line. Those variables are the whole
 list: NovaFabric reads them by name, never `SLURM_*` by prefix, so the account,
 the submit directory and anything else your site exports stay out. A value Slurm
 did not set is left out, never guessed.
