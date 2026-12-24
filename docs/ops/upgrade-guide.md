@@ -47,6 +47,13 @@ the old release still serves.
 | Compose: look for `NOVA_MODE`, `NOVA_PORT`, `NOVA_WORKERS` and `NOVA_DB_REVISION` in `.env`. They did not reach the container before; now they do. | `docker compose config \| grep -E 'NOVA_(MODE\|PORT\|WORKERS\|DB_REVISION)'` |
 | Postgres: count signatures without a tenant, as a superuser or a role with `BYPASSRLS`. The migration stops on them and changes nothing ([§4c](#4c-metadatastore-tables-in-server-mode)). | `SELECT count(*) FROM signatures WHERE tenant_id IS NULL;` returns 0 |
 | ClickHouse cost store: the user of `nova serve` must be allowed to create a table and add a column in `nova`. | `SHOW GRANTS` lists `CREATE TABLE` and `ALTER ADD COLUMN` |
+| Correct a misspelt `NOVAFABRIC_FAIL_MODE` (it now means `fail-closed`) or `NOVAFABRIC_CAPTURE_WIRE_RESPONSES` (no wire response body is recorded). | `env \| grep -E 'NOVAFABRIC_(FAIL_MODE\|CAPTURE_WIRE)'` |
+| A Merkle log location written `user:password@host`, without a scheme, is refused. Write `postgresql://user:password@host/dbname`; a file of that name is written `./name`. | `env \| grep SEAL_DB_PATH` and `merkle_db` in `novaseal.yaml` |
+| OpenLineage delivery and the TypeScript SDK no longer follow redirects. Set `OPENLINEAGE_URL` and `baseUrl` to the final URL. | `curl -sI <url>` shows no 301, 302, 303, 307 or 308 |
+| Slurm (experimental): the default spool base is now `/var/spool/novafabric-jobs`, not `/tmp/novafabric`. Change job scripts that name the old path, install the prolog, the epilog and the forwarder together, and keep `EpilogTimeout` above 133 s. Old spools are kept but not drained: read "Moving an existing install out of `/tmp`" in [`deploy/hpc/README.md`](../../deploy/hpc/README.md). | `grep -rn /tmp/novafabric <job scripts>` prints nothing |
+| `--runner pbs` and `--runner lsf`: the job's working directory is no longer on `sys.path`. A job that imports from it needs `--runner-option extra_env=PYTHONPATH=<dir>`. Slurm, PBS and LSF jobs are no longer requeued: submit a preempted run again. | run one job |
+| The `docker`, `kubernetes`, `slurm` and `lsf` runners no longer forward a `NOVAFABRIC_*` variable named like a passphrase, `PWD` or access key. Name it with `extra_env`, or `secret_env` on Kubernetes. | `env \| grep -iE 'NOVAFABRIC_.*(PASSPHRASE\|PWD\|ACCESS_?KEY)'` |
+| The reference policy `budget_gate.rego` now counts cache tokens, and denies a call without usage under `require_measured`. Raise the ceiling if you need to. An asset release process that archives the old version before it promotes the new one: `nova rollback` then needs `--to`. | run the policy on a known good run |
 
 ### During
 
@@ -100,6 +107,23 @@ Helm (`Recreate`) and the Ansible role already stop, migrate and start in this o
 | Redaction knows more secret formats. Make support bundles again before you share them. | `nova support-bundle` |
 | Redaction does not change capsules that exist. An AWS secret key in XML, Markdown or after `=>`, or a private key inside a binary file, can still be in them. Look before you share them, and replace a key you find. `nova scan-secrets` only reads the findings of the capture, so it does not show these. | `grep -raliE 'secret_?access_?key\|PRIVATE KEY-----' <capsule store>` lists files to look at |
 | A new capsule leaves out a binary file that holds such a key. Do not rely on finding that file in `outputs/`. | `redaction-proof.json` lists it with the strategy `drop` |
+| A mocked replay with a gap in its network observation reads `not_compared`, not `faithful`. A script that treats every verdict but `diverged` as a pass must check for `faithful`. | `fidelity.verdict` in `replay_result.yaml` |
+| `nova replay --hermetic` works on a private copy of the directory and discards what the command writes. To keep the outputs, run it without `--hermetic`. | `working_directory_mode` in the result |
+| More commands exit non-zero on a missing, empty or damaged input, where they printed a traceback or an empty result and could exit 0. `nova serve` and `nova server start` exit 3 when the port is in use, and an option that takes a path refuses a URL (exit 2). | run your scripts once and look at the exit codes |
+| `nova asset diff` exits 2 for an unregistered ref, no longer 1. `1` means only that the specs differ. | `nova asset diff <name@version> <missing ref>; echo $?` |
+| A typed path (`./<id>` or `<id>/`) is never taken for a run id, and `nova ingest-capsule ./<path>` is relative to the working directory. | give the run id alone |
+| `nova experiment run` exits 2 when no item was scored, or when any item errored without `--baseline`; `compare` exits 3 when an item of the baseline has no score. | run one experiment |
+| An agent is promoted only when the latest result of **every** eval suite passed. | `nova eval agent <name@version>` |
+| `--runner kubernetes` and `--runner lsf` return the exit code of the workload, not 1. A submission that times out is recorded as `timeout` (exit 124). | run one job that exits 3 |
+| `nova import` reports a member with a broken seal, or without `capsule.yaml`, as `failed` (exit 6). Export it again from an unaltered copy. | `nova import --dry-run` gives the same exit code |
+| `nova seal log verify` fails when entries are missing from the end of the log, `nova ledger verify` exits 9 for a wrong local anchor, and a ledger whose key was rotated accepts only the current key. | run both once on stored evidence |
+| `nova api-proxy` and `nova mcp-proxy` answer 411 to a chunked request body. | the client sends `Content-Length` |
+| `POST /api/evidence/{run_id}` with a `key_path` needs an `admin` token. | leave `key_path` out to use the default key |
+| `nova serve` answers 503 with `Retry-After` while it indexes a shared store, and `nova server` answers 507 or 503 to an upload it cannot store. An unsupported SCIM filter is a 400. | clients retry a 503 |
+| `/readyz` has two new checks, `disk_space` and `storage_writable`. They read `degraded` with status 200. | alert on `nova_readyz_check_status` too |
+| An MCP call answered `input_required`, or with a task handle, is recorded as `error`, not `success`. | filter on `error.type` (`McpInputRequired`, `McpTaskCreated`) |
+| Exported texts changed: the AI-BOM follows CycloneDX 1.7 (`modelCard.considerations`, `externalReferences` for `--citations`), and Annex IV elements 10 to 15 have new titles. | read `element_id`, not `element_title` |
+| Go callers: numbers in `CloudEventsExtensions` decode as `json.Number`, and CloudEvents readers accept version 1.0 only. | your build and tests |
 
 Then run the general checks in [§8](#8-post-upgrade-verification).
 

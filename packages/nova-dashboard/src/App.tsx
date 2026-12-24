@@ -322,6 +322,7 @@ export default function App(): React.ReactElement {
   if (notEnabled) {
     return (
       <main style={{ padding: 24, fontFamily: "monospace", color: "#374151", lineHeight: 1.6 }}>
+        <PageHeading />
         <div role="note">
         <strong>{TOPOLOGY_NOT_ENABLED}</strong>
         <p style={{ margin: "12px 0 4px" }}>To enable it, restart the server on its host with:</p>
@@ -337,6 +338,7 @@ export default function App(): React.ReactElement {
   if (error) {
     return (
       <main style={{ padding: 24, fontFamily: "monospace", color: "#b91c1c" }}>
+        <PageHeading />
         <strong>Nova Dashboard error:</strong> {error}
         {mismatch && <p role="alert">{mismatch}</p>}
       </main>
@@ -374,6 +376,7 @@ export default function App(): React.ReactElement {
         gap: "4px 24px",
         alignItems: "center",
       }}>
+        <PageHeading />
         {metrics && (
           <>
             <span>nodes: {metrics.node_count}</span>
@@ -517,6 +520,11 @@ export default function App(): React.ReactElement {
       </div>
     </main>
   );
+}
+
+/** The page's one h1: a screen reader's heading list names the page whatever the view. */
+function PageHeading(): React.ReactElement {
+  return <h1 style={{ margin: 0, fontSize: 12, fontWeight: 700, lineHeight: "inherit" }}>Live topology</h1>;
 }
 
 function ZoomButton(props: { label: string; title: string; onClick: () => void }): React.ReactElement {

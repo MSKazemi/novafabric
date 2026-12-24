@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/MSKazemi/novafabric/main/integrations/airflow/schemas/0-1-0/NovaFabricAirflowRunFacet.json",
+  "$defs": {
+    "NovaFabricAirflowRunFacet": {
+      "description": "OpenLineage run facet that names the Airflow task attempt behind a NovaFabric Run Capsule (experimental).",
+      "type": "object",
+      "properties": {
+        "_producer": {
+          "description": "URI identifying the producer of this metadata.",
+          "type": "string",
+          "format": "uri"
+        },
+        "_schemaURL": {
+          "description": "JSON Pointer URL to this version of the facet's schema.",
+          "type": "string",
+          "format": "uri"
+        },
+        "deployment": {
+          "description": "Name that the DAG author gave this Airflow deployment. Left out if it is not known; two events without it are not known to be of the same deployment.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 250
+        },
+        "dagId": {
+          "description": "Airflow DAG id, or [REDACTED] if it looks like it holds a credential.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 250
+        },
+        "dagRunId": {
+          "description": "Airflow DAG run id, or [REDACTED]. Not an OpenLineage run id.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 250
+        },
+        "taskId": {
+          "description": "Airflow task id, or [REDACTED].",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 250
+        },
+        "mapIndex": {
+          "description": "Index of a mapped task instance; -1 if the task is not mapped.",
+          "type": "integer",
+          "minimum": -1
+        },
+        "tryNumber": {
+          "description": "Airflow's number of the try that wrote the capsule.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "capsuleDigest": {
+          "description": "NovaFabric's digest of the Run Capsule, as recorded when it was written.",
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "identityTrust": {
+          "description": "The identifiers are what Airflow and the DAG author reported. Nothing signs them.",
+          "const": "self-reported"
+        }
+      },
+      "required": [
+        "_producer",
+        "_schemaURL",
+        "dagId",
+        "dagRunId",
+        "taskId",
+        "mapIndex",
+        "tryNumber",
+        "capsuleDigest",
+        "identityTrust"
+      ],
+      "additionalProperties": true
+    }
+  },
+  "type": "object",
+  "properties": {
+    "novafabric_airflow": {
+      "$ref": "#/$defs/NovaFabricAirflowRunFacet"
+    }
+  }
+}

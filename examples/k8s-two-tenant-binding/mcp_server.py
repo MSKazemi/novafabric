@@ -32,6 +32,13 @@ TOOL = {
 }
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would send the bearer token to wherever the answer points."""
+
+    def redirect_request(self, *_args: Any, **_kwargs: Any) -> None:
+        return None  # the redirect itself is then the answer, as an HTTPError
+
+
 def list_configmaps(
     config: dict[str, Any], namespace: str, audit_id: str | None = None
 ) -> tuple[int, list[str], str]:
@@ -43,7 +50,7 @@ def list_configmaps(
     )
     if audit_id:
         request.add_header("Audit-ID", audit_id)
-    handlers: list[urllib.request.BaseHandler] = [urllib.request.ProxyHandler({})]
+    handlers: list[urllib.request.BaseHandler] = [urllib.request.ProxyHandler({}), _NoRedirect()]
     if config.get("ca_file"):
         context = ssl.create_default_context(cafile=config["ca_file"])
         handlers.append(urllib.request.HTTPSHandler(context=context))
