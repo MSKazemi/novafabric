@@ -6957,14 +6957,14 @@ def create_app(
         rewrites the file, which invalidates outstanding cursors — clients
         should restart from the first page after a mutation.
         """
-        import json as _json
-
         tokens_path = _nf_paths.tokens_path()
         tokens: list[dict[str, Any]] = []
         next_cursor: int | None = None
         for off, raw in audit.tail_lines(tokens_path, before_offset=cursor):
             try:
-                t = _json.loads(raw.decode("utf-8"))
+                t = token_store.record_of(raw.decode("utf-8"))
+                if t is None:
+                    continue
                 # Never return the raw token value — only fingerprint + metadata
                 tokens.append({
                     "label": t.get("label", ""),

@@ -448,7 +448,8 @@ is not JSON, JSON of the wrong type, or a word where a time belongs. A route tha
 answers **422** with a fixed text and an error reference, for example
 `a stored webhook cannot be read (details in the server log, error ref 3f9c2a7d1e04)`. The answer never
 repeats what is stored. The server log has the cause under the same reference and, except for the
-promotion policy and the durations of `GET /api/analytics/summary`, the id of the record. One damaged
+promotion policy, the durations of `GET /api/analytics/summary` and a run whose row is not UTF-8 text, the id of
+the record. One damaged
 record refuses the whole list, so a list never leaves a record out without saying so. The run-history CSV
 checks every run that its filters match before it starts, so it is refused as a whole and not cut off.
 The routes are:
@@ -477,8 +478,8 @@ These writes read a stored record first. When it cannot be read they answer 422 
 | `nova server` | the status of an asset | `PUT /v0/assets/{asset_id}/promote` |
 | `nova server` | the event filter of a webhook | `PATCH /v0/webhooks/{hook_id}` without `event_types` |
 
-A line of the issued-token file that cannot be read, for example because of one byte that is not UTF-8,
-authenticates nothing. The other tokens keep working and can be revoked, the line is kept as it is, and
+A line of the issued-token file that cannot be read, for example because of one byte that is not UTF-8
+or a lone surrogate (`"\ud800"`), authenticates nothing. The other tokens keep working and can be revoked, the line is kept as it is, and
 `nova doctor` reports it.
 
 A damaged record does not block the actions that take access away:

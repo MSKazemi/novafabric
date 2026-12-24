@@ -19,7 +19,8 @@ section: Fixed
   promoting, rolling back, unregistering or evaluating an asset whose stored status or spec cannot be read, and
   `POST /api/compliance/pii/erase` for a key whose creation time cannot be read, answered 500; they now answer 422 and
   change nothing. `GET /api/reports/run-history?format=csv` is refused before it starts, where it broke off after a 200.
-  One byte that is not UTF-8 in the issued-token file refused every issued token, and one in a hold ledger blocked
-  releases in every registry; now only the damaged line or ledger is affected. On `nova server`, `PUT
+  One byte that is not UTF-8, or a lone surrogate, in the issued-token file refused every issued token, and such a byte or
+  a line nested too deeply in a hold ledger blocked releases in every registry; now only the damaged line or ledger is
+  affected. `POST /api/admin/tokens` refuses a label with a lone surrogate, which made the list of tokens a 500. On `nova server`, `PUT
   /v0/assets/{asset_id}/promote` answers 422, `PATCH /v0/webhooks/{hook_id}` no longer stores a change that it then
   refuses, and an API key whose stored digest is damaged gets 401, not a 503 that says to retry.

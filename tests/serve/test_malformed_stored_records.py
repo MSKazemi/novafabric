@@ -339,6 +339,44 @@ def test_a_run_history_csv_is_refused_before_it_starts(stores: Stores, stored: s
     assert left_out.status_code == 200 and RUN_ID not in left_out.text
 
 
+@pytest.mark.parametrize(
+    ("column", "stored"),
+    [
+        ("command_json", "[" + "9" * 5000 + "]"),  # SQLite takes this and the next one for JSON
+        ("command_json", '["a"]\0' + MARKER),
+        ("command_json", b"\xff"),
+        ("status", b"\xff"),
+        ("created_at", b"2026\xff"),
+        ("capsule_path", b"\xff"),
+    ],
+)
+def test_a_run_history_csv_is_not_cut_off_by_a_run_on_its_second_page(
+    stores: Stores, column: str, stored: str | bytes
+) -> None:
+    _run(stores)
+    connection = sqlite3.connect(stores.registry)
+    names = [row[1] for row in connection.execute("PRAGMA table_info(runs_cache)")]
+    row = dict(zip(names, connection.execute("SELECT * FROM runs_cache").fetchone(), strict=True))
+    marks = ",".join("?" * len(names))
+    for number in range(1000):
+        copy = {**row, "run_id": f"02TEST{number:020d}", "created_at": "2026-06-10T00:00:00+00:00"}
+        connection.execute(f"INSERT INTO runs_cache VALUES ({marks})", [copy[n] for n in names])
+    connection.commit()
+    whole = stores.get("/api/reports/run-history?format=csv")
+    assert whole.status_code == 200 and whole.text.count("\r\n") == 1002
+
+    connection.execute(
+        f"UPDATE runs_cache SET {column} = CAST(? AS TEXT) WHERE run_id = ?", (stored, RUN_ID)
+    )
+    connection.commit()
+    connection.close()
+    for query in ("?format=csv", "?limit=2000"):
+        answer = stores.get(f"/api/reports/run-history{query}")
+        _refused_with_a_text(
+            stores, answer, "GET", "/api/reports/run-history", "a run in the runs index"
+        )
+
+
 def test_a_subject_key_with_a_malformed_time_is_kept(stores: Stores, tmp_path: Path) -> None:
     from novafabric.pii.dek import DEKStore
 
@@ -362,8 +400,17 @@ def test_a_subject_key_with_a_malformed_time_is_kept(stores: Stores, tmp_path: P
     connection.close()
 
 
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        b'{"fingerprint": "0123456789abcdef", "label": "\xff"}\n',
+        b'{"fingerprint": "0123456789abcdef", "token_digest": "\\ud800"}\n',
+        b'{"fingerprint": "0123456789abcdef", "token": "\\uDFFF"}\n',
+        b'{"fingerprint": "0123456789abcdef", "token_digest": "a", "label": "\\ud800"}\n',
+    ],
+)
 def test_one_damaged_line_does_not_refuse_the_other_issued_tokens(
-    stores: Stores, tmp_path: Path
+    stores: Stores, tmp_path: Path, damaged: bytes
 ) -> None:
     def issue(label: str) -> dict[str, Any]:
         answer = stores.send("POST", "/api/admin/tokens", {**CONFIRMED, "label": label})
@@ -372,11 +419,12 @@ def test_one_damaged_line_does_not_refuse_the_other_issued_tokens(
 
     first, second = issue("first"), issue("second")
     path = tmp_path / "home" / "tokens.jsonl"
-    damaged = b'{"fingerprint": "0123456789abcdef", "label": "\xff"}\n'
     path.write_bytes(damaged + path.read_bytes())
 
     assert stores.send("GET", "/api/runs", token=first["token"]).status_code == 200
-    assert stores.get("/api/admin/tokens").status_code == 200
+    listed = stores.get("/api/admin/tokens")
+    assert listed.status_code == 200, listed.text
+    assert [entry["label"] for entry in listed.json()["tokens"]] == ["second", "first"]
     gone = stores.send("DELETE", f"/api/admin/tokens/{first['fingerprint']}")
     assert gone.status_code == 200, gone.text
     assert stores.send("GET", "/api/runs", token=first["token"]).status_code == 401
@@ -384,6 +432,41 @@ def test_one_damaged_line_does_not_refuse_the_other_issued_tokens(
     third = issue("third")
     assert stores.send("GET", "/api/runs", token=third["token"]).status_code == 200
     assert path.read_bytes().startswith(damaged), "the damaged line was changed"
+
+
+def test_a_token_label_that_no_answer_can_hold_is_refused(stores: Stores, tmp_path: Path) -> None:
+    """It was stored, and then the list of tokens was a 500 for everybody."""
+    refused = stores.client.post(
+        "/api/admin/tokens",
+        headers={**HEADERS, "Content-Type": "application/json"},
+        content=b'{"confirmed": true, "label": "\\ud800"}',
+    )
+    assert refused.status_code == 422, refused.text
+    assert not (tmp_path / "home" / "tokens.jsonl").exists()
+    emoji = stores.send("POST", "/api/admin/tokens", {**CONFIRMED, "label": "\U0001f511"})
+    assert emoji.status_code == 200, emoji.text
+    listed = stores.get("/api/admin/tokens").json()["tokens"]
+    assert [entry["label"] for entry in listed] == ["\U0001f511"]
+    token = emoji.json()["token"]
+    assert stores.send("GET", "/api/runs", token=token).status_code == 200
+
+
+def test_a_hold_ledger_line_nested_too_deep_blocks_no_release_and_no_list(
+    stores: Stores, tmp_path: Path
+) -> None:
+    placed = [
+        stores.send("POST", "/api/holds", {"registry": name, "reason": "r"}).json()["hold_id"]
+        for name in ("alpha", "beta")
+    ]
+    (ledger,) = (tmp_path / "home").rglob("alpha/holds.jsonl")
+    deep = b"[" * 100_000 + b"\n"
+    ledger.write_bytes(ledger.read_bytes() + deep)
+    assert stores.get("/api/holds").json()["total_active"] == 3, "the damaged line is not a hold"
+    for hold_id in placed:
+        released = stores.send("POST", f"/api/holds/{hold_id}/release")
+        assert released.status_code == 200, released.text
+    assert ledger.read_bytes().endswith(deep), "the damaged line was changed"
+    assert stores.get("/api/holds").json()["total_active"] == 1
 
 
 def test_one_damaged_hold_ledger_does_not_block_a_release_in_another(

@@ -418,9 +418,9 @@ def check_run_history(
     if con is None:
         return
     try:
-        from novafabric.registry.runs_cache import check_commands  # noqa: PLC0415
+        from novafabric.registry.runs_cache import check_rows  # noqa: PLC0415
 
-        check_commands(con, since=from_ts, until=to_ts, status=status, agent=agent)
+        check_rows(con, since=from_ts, until=to_ts, status=status, agent=agent)
     finally:
         con.close()
 

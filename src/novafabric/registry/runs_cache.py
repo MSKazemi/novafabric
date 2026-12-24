@@ -13,11 +13,13 @@ import json
 import logging
 import os
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from novafabric._stored_record import reading_stored_record
+from novafabric._stored_record import StoredRecordError, reading_stored_record
 from novafabric._time_bounds import lower_bound, stored_time, upper_bound
 from novafabric.registry._index_stamp import StampedRead, current_stamp, stamped_size
 
@@ -565,11 +567,12 @@ def query_runs_page(
     where, params = _run_filters(conn, since, until, status, q, agent)
 
     def fetch(seek: str, seek_params: list[Any], limit: int, offset: int = 0) -> list[Any]:
-        return conn.execute(
-            f"SELECT {_COLUMNS} FROM runs_cache WHERE {where}{seek}"
-            " ORDER BY created_at DESC, run_id DESC LIMIT ? OFFSET ?",
-            [*params, *seek_params, limit, offset],
-        ).fetchall()
+        with _reading_rows():
+            return conn.execute(
+                f"SELECT {_COLUMNS} FROM runs_cache WHERE {where}{seek}"
+                " ORDER BY created_at DESC, run_id DESC LIMIT ? OFFSET ?",
+                [*params, *seek_params, limit, offset],
+            ).fetchall()
 
     if after is None:
         rows = fetch("", [], limit, offset)
@@ -589,7 +592,18 @@ def query_runs_page(
     return [_row_summary(row) for row in rows]
 
 
-def check_commands(
+@contextmanager
+def _reading_rows() -> Iterator[None]:
+    """Turn the error for a row that holds text that is not UTF-8 into ``StoredRecordError``."""
+    try:
+        yield
+    except sqlite3.OperationalError as exc:
+        if not str(exc).startswith("Could not decode to UTF-8"):
+            raise
+        raise StoredRecordError("a run in the runs index cannot be read") from exc
+
+
+def check_rows(
     conn: sqlite3.Connection,
     *,
     since: str | None = None,
@@ -597,17 +611,15 @@ def check_commands(
     status: str | None = None,
     agent: str | None = None,
 ) -> None:
-    """Raise ``StoredRecordError`` when a run the filters match holds a command that is not JSON.
+    """Raise ``StoredRecordError`` when :func:`query_runs_page` would, for a run the filters match.
 
-    For a caller that sends its answer page by page, and cannot refuse once it has started.
+    For a caller that sends its answer page by page, and cannot refuse once it has started. Every
+    row is read as a page reads it: SQLite's ``json_valid`` takes texts that Python does not.
     """
     where, params = _run_filters(conn, since, until, status, None, agent)
-    for row in conn.execute(
-        f"SELECT run_id, command_json FROM runs_cache WHERE {where}"
-        " AND command_json <> '' AND NOT json_valid(command_json)",
-        params,
-    ):
-        _row_summary(row)  # json.loads takes a few texts that SQLite does not, as NaN
+    with _reading_rows():
+        for row in conn.execute(f"SELECT {_COLUMNS} FROM runs_cache WHERE {where}", params):
+            _row_summary(row)
 
 
 def _row_summary(row: sqlite3.Row) -> dict[str, Any]:
