@@ -92,7 +92,7 @@ def test_a_changed_definition_is_said_and_fails_nothing(tmp_path: Path) -> None:
 def test_what_was_not_recorded_is_not_known(tmp_path: Path, absent: str, other: str) -> None:
     a, b = _capsule(tmp_path, "A", _call(absent)), _capsule(tmp_path, "B", _call(other))
     for left, right in ((a, b), (b, a)):
-        report = DiffEngine().diff(left, right)
+        report = DiffEngine().compare(left, right)
         found = report.tool_definitions
         assert (found["changed"], found["same"]) == ([], [])
         assert _names(found, "not_known") == ["read"]
@@ -103,7 +103,7 @@ def test_what_was_not_recorded_is_not_known(tmp_path: Path, absent: str, other: 
 def test_the_same_definition_is_only_in_the_json(tmp_path: Path) -> None:
     a = _capsule(tmp_path, "A", _call("unknown"), _call(ONE))
     b = _capsule(tmp_path, "B", _call(ONE))
-    found = DiffEngine().diff(a, b).tool_definitions
+    found = DiffEngine().compare(a, b).tool_definitions
     assert _names(found, "same") == ["read"]
     assert found["same"][0]["unknown_calls"] == {"a": 1, "b": 0}
     output = _nova(a, b).output
@@ -113,15 +113,15 @@ def test_the_same_definition_is_only_in_the_json(tmp_path: Path) -> None:
 def test_a_definition_that_changed_during_one_run_differs(tmp_path: Path) -> None:
     a = _capsule(tmp_path, "A", _call(ONE), _call(ONE))
     b = _capsule(tmp_path, "B", _call(ONE), _call(TWO))
-    changed = DiffEngine().diff(a, b).tool_definitions["changed"]
+    changed = DiffEngine().compare(a, b).tool_definitions["changed"]
     assert [(entry["before"], entry["after"]) for entry in changed] == [([ONE], [ONE, TWO])]
 
 
 def test_only_the_same_tool_of_the_same_server_is_compared(tmp_path: Path) -> None:
     a = _capsule(tmp_path, "A", _call(ONE), _call(ONE, name="only-a"))
     b = _capsule(tmp_path, "B", _call(TWO, server="other"), _call(TWO, name="only-b"))
-    assert DiffEngine().diff(a, b).tool_definitions == {}
-    assert "tool_definitions" not in DiffEngine().diff(a, b).as_dict()
+    assert DiffEngine().compare(a, b).tool_definitions == {}
+    assert "tool_definitions" not in DiffEngine().compare(a, b).as_dict()
 
 
 @pytest.mark.parametrize("servers", [("files", "unknown"), ("unknown", "unknown")])
@@ -130,7 +130,7 @@ def test_a_server_that_gave_no_name_cannot_be_told_apart(
 ) -> None:
     a = _capsule(tmp_path, "A", _call(ONE, server=servers[0]))
     b = _capsule(tmp_path, "B", _call(TWO, server=servers[1]))
-    found = DiffEngine().diff(a, b).tool_definitions
+    found = DiffEngine().compare(a, b).tool_definitions
     assert found["changed"] == found["same"] == []
     assert set(_names(found, "not_known")) == {"read"}
 
@@ -139,7 +139,7 @@ def test_a_replay_capsule_holds_copies_so_nothing_is_known(tmp_path: Path) -> No
     """Its records name what the original run was offered, not what the replay was."""
     a = _capsule(tmp_path, "A", _call(ONE))
     b = _capsule(tmp_path, "B", _call(ONE), replay_mode="mocked", replay_of_run_id="A")
-    found = DiffEngine().diff(a, b).tool_definitions
+    found = DiffEngine().compare(a, b).tool_definitions
     assert _names(found, "not_known") == ["read"]
     assert found["same"] == []
 
@@ -147,7 +147,7 @@ def test_a_replay_capsule_holds_copies_so_nothing_is_known(tmp_path: Path) -> No
 def test_a_tool_that_is_not_mcp_has_no_line(tmp_path: Path) -> None:
     call = {**_call(MISSING), "transport": "python", "tool_provider": "python"}
     a, b = _capsule(tmp_path, "A", call), _capsule(tmp_path, "B", call)
-    assert DiffEngine().diff(a, b).tool_definitions == {}
+    assert DiffEngine().compare(a, b).tool_definitions == {}
     assert "definition" not in _nova(a, b).output
 
 
