@@ -204,10 +204,12 @@ async def list_seal_proposals(
         try:
             approval_bytes = bundle_store.get_approval(capsule_id, proposal_uuid)
             apayload_bytes, as_ = verify_promote_envelope(approval_bytes, APPROVAL_PAYLOAD_TYPE)
-            has_approval = True
-            approver_subject = as_
             apred = json.loads(apayload_bytes)
-            approval_timestamp = apred.get("timestamp")
+            # A signed "rejected" is stored in the same place and is not an approval.
+            if apred.get("decision") == "approved":
+                has_approval = True
+                approver_subject = as_
+                approval_timestamp = apred.get("timestamp")
         except (BundleNotFoundError, EnvelopeError, json.JSONDecodeError):
             has_approval = False
 

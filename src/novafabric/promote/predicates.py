@@ -318,6 +318,20 @@ def verify_promote_envelope(
     return payload, subject
 
 
+def envelope_signer_key(envelope_bytes: bytes) -> bytes:
+    """The signer's public key (DER ``SubjectPublicKeyInfo``) of a promote envelope.
+
+    Call it only on an envelope :func:`verify_promote_envelope` accepted. One key can
+    hold certificates under several names, so the subject alone does not tell two
+    signers apart.
+    """
+    entry = json.loads(envelope_bytes)["signatures"][0]
+    cert = load_pem_x509_certificate(_der_to_pem_cert(_b64_decode(entry["cert"])))
+    return cert.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+
+
 # ---------------------------------------------------------------------------
 # Predicate builders
 # ---------------------------------------------------------------------------

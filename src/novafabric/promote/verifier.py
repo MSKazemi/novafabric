@@ -33,6 +33,7 @@ from novafabric.promote.predicates import (
     PROPOSAL_PAYLOAD_TYPE,
     EnvelopeError,
     PromoteTrust,
+    envelope_signer_key,
     verify_promote_envelope,
 )
 
@@ -77,7 +78,8 @@ def verify_sod(
       1. Proposal signature valid; proposer_subject in policy.proposer_key_ids  → exit 3
       2. Approval signature valid; approver_subject in policy.approver_key_ids  → exit 4
       3. proposal_digest in approval == SHA-256(JCS(proposal_envelope))         → exit 5
-      4. approver_subject != proposer_subject (no self-approval)                → exit 6
+      4. approver_subject != proposer_subject, and the two signing keys differ
+         (no self-approval)                                                     → exit 6
       5. approval.timestamp > proposal.timestamp                                → exit 7
 
     Missing approval, or a signed decision other than ``approved`` → exit 8
@@ -287,6 +289,15 @@ def verify_sod(
     # ------------------------------------------------------------------
     if approver_subject == proposer_subject:
         msg = "self-approval prohibited"
+        log.warning(msg)
+        return VerifyResult(passed=False, exit_code=6, message=msg)
+    if envelope_signer_key(approval_envelope_bytes) == envelope_signer_key(
+        proposal_envelope_bytes
+    ):
+        msg = (
+            f"self-approval prohibited: {proposer_subject!r} and {approver_subject!r} "
+            "signed with the same key"
+        )
         log.warning(msg)
         return VerifyResult(passed=False, exit_code=6, message=msg)
 

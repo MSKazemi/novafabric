@@ -497,7 +497,7 @@ def protect_label(
                 policy_ref,
                 note,
                 created_by or getpass.getuser(),
-                _now(),
+                _labels._now_not_before(current["created_at"] if current else None),
             ),
         )
         conn.commit()
@@ -974,7 +974,8 @@ def approve_protection_change(
             return _refreshed_change(conn, asset_name, change_id), detail
 
         # ---- atomic apply: new protection event + state transition, one commit ----
-        applied_at = _now()
+        assert current is not None  # the superseded check above requires it
+        applied_at = _labels._now_not_before(current["created_at"])
         event_id = new_ulid()
         approvers = ", ".join(sorted(distinct))
         applied_note = (
@@ -1552,8 +1553,8 @@ def approve_move(
             )
 
         # ---- atomic apply: history row + state transition, one commit ----
-        applied_at = _now()
         current = _labels._current_pointer_row(conn, asset_name, label)
+        applied_at = _labels._now_not_before(current["moved_at"] if current else None)
         previous = current["target_version"] if current else None
         if previous != row["proposed_version"]:
             assert target is not None  # checked before the maker was verified

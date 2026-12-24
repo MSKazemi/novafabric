@@ -1,0 +1,277 @@
+"""Promotion and registry state that read as more favourable than it was."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+from novafabric.eval import runner
+from novafabric.promote.bundle_store import PromoteBundleStore
+from novafabric.promote.policy_store import PolicyStore
+from novafabric.promote.predicates import (
+    APPROVAL_PAYLOAD_TYPE,
+    PROPOSAL_PAYLOAD_TYPE,
+    PromoteTrust,
+    build_approval_predicate,
+    build_policy_predicate,
+    build_proposal_predicate,
+    sign_promote_envelope,
+)
+from novafabric.promote.verifier import verify_sod
+from novafabric.registry import labels, protected_labels, service
+from novafabric.registry.store import get_connection
+from novafabric.spec.models import AssetStatus
+from novafabric.spec.validator import validate_spec
+from novafabric.trust import keyring
+
+PAST = "2020-01-01T00:00:00+00:00"
+CAPSULE = "cap-hunt"
+SELF_SIGNED = PromoteTrust((), insecure_self_signed=True)
+
+
+def _write_key(path: Path) -> ec.EllipticCurvePrivateKey:
+    key = ec.generate_private_key(ec.SECP256R1())
+    path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    return key
+
+
+def _write_cert(path: Path, key: ec.EllipticCurvePrivateKey, name: str) -> None:
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+
+
+def _signed_pair(tmp_path: Path, *, same_key: bool, decision: str = "approved") -> PromoteBundleStore:
+    """A proposal by ``alice`` and a decision by ``alice-2``, stored for CAPSULE."""
+    maker = _write_key(tmp_path / "maker.pem")
+    checker = maker if same_key else ec.generate_private_key(ec.SECP256R1())
+    (tmp_path / "checker.pem").write_bytes(
+        checker.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    _write_cert(tmp_path / "maker.crt", maker, "alice")
+    _write_cert(tmp_path / "checker.crt", checker, "alice-2")
+    store = PromoteBundleStore(tmp_path)
+    proposal = sign_promote_envelope(
+        json.dumps(
+            build_proposal_predicate(
+                CAPSULE, "a" * 64, "staging", "a justification long enough", "alice", "1"
+            )
+        ).encode(),
+        PROPOSAL_PAYLOAD_TYPE,
+        tmp_path / "maker.pem",
+        tmp_path / "maker.crt",
+    )
+    approval = sign_promote_envelope(
+        json.dumps(build_approval_predicate(proposal, decision, "alice-2")).encode(),
+        APPROVAL_PAYLOAD_TYPE,
+        tmp_path / "checker.pem",
+        tmp_path / "checker.crt",
+    )
+    store.put_approval(CAPSULE, approval, store.put_proposal(CAPSULE, proposal))
+    return store
+
+
+@pytest.mark.parametrize(("same_key", "exit_code"), [(True, 6), (False, 0)])
+def test_one_key_under_two_names_cannot_approve_itself(
+    tmp_path: Path, same_key: bool, exit_code: int
+) -> None:
+    store = _signed_pair(tmp_path, same_key=same_key)
+    policies = PolicyStore(tmp_path / "policy.db")
+    policies.put(json.dumps(build_policy_predicate(["alice"], ["alice-2"])))
+
+    result = verify_sod(CAPSULE, policies, store, trust=SELF_SIGNED)
+
+    assert (result.exit_code, result.passed) == (exit_code, exit_code == 0)
+
+
+@pytest.mark.parametrize(("decision", "approved"), [("rejected", False), ("approved", True)])
+def test_a_signed_rejection_is_not_listed_as_an_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: str, approved: bool
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from novafabric.serve.app import create_app as create_serve_app
+    from novafabric.server.routes import seal
+
+    monkeypatch.setenv("NOVAFABRIC_PROMOTE_INSECURE_SELF_SIGNED", "1")
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path))
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.log"))
+    _signed_pair(tmp_path, same_key=False, decision=decision)
+
+    [listed] = asyncio.run(seal.list_seal_proposals(CAPSULE))
+    app = create_serve_app(
+        capsule_dir=tmp_path / "capsules", db_path=tmp_path / "reg.db", token="t" * 32
+    )
+    [shown] = TestClient(app).get(
+        f"/api/seal/{CAPSULE}/proposals", headers={"host": "localhost", "Authorization": "Bearer " + "t" * 32}
+    ).json()
+
+    who = "alice-2" if approved else None
+    assert (listed.has_approval, listed.approver_subject) == (approved, who)
+    assert (shown["has_approval"], shown["approver_subject"]) == (approved, who)
+
+
+def _register(tmp_path: Path, db: Path, version: str, *, asset_type: str = "tool") -> None:
+    body = "entrypoint: /x"
+    if asset_type == "agent":
+        body = (
+            "model: {provider: p, name: m}\n  tools: []\n  prompts: {}\n"
+            "  policies: []\n  evals: [suite]"
+        )
+    path = tmp_path / f"{version}.yaml"
+    path.write_text(
+        f'novafabric_spec_version: "1"\nasset_type: {asset_type}\nname: t\n'
+        f"version: {version}\nspec:\n  {body}\n"
+    )
+    service.register_asset(validate_spec(path), path, db_path=db)
+
+
+@pytest.fixture
+def db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.log"))
+    return tmp_path / "reg.db"
+
+
+def test_a_second_rollback_does_not_restore_the_withdrawn_version(
+    tmp_path: Path, db: Path
+) -> None:
+    for version in ("1.0.0", "2.0.0", "3.0.0"):
+        _register(tmp_path, db, version)
+        service.promote_asset("t", version, AssetStatus.production, "ci", db_path=db)
+
+    restored = [
+        service.rollback_asset("t", None, actor="sre", db_path=db)["restored_version"]
+        for _ in range(2)
+    ]
+    assert restored == ["2.0.0", "1.0.0"]
+
+    with pytest.raises(service.RollbackError, match="earlier rollback withdrew"):
+        service.rollback_asset("t", None, actor="sre", db_path=db)
+    assert service.get_asset("t", "1.0.0", db_path=db)["status"] == "production"
+
+    # Naming the version still undoes a rollback, and makes it eligible again.
+    named = service.rollback_asset("t", "3.0.0", actor="sre", db_path=db)
+    assert named["restored_version"] == "3.0.0"
+
+
+@contextmanager
+def _clock_stepped_back() -> Iterator[None]:
+    with (
+        patch.object(labels, "_now", return_value=PAST),
+        patch.object(protected_labels, "_now", return_value=PAST),
+    ):
+        yield
+
+
+def test_label_moves_and_protection_hold_when_the_clock_steps_back(
+    tmp_path: Path, db: Path
+) -> None:
+    _register(tmp_path, db, "1.0.0")
+    _register(tmp_path, db, "2.0.0")
+    labels.set_label("t", "prod", "1.0.0", db_path=db)
+    protected_labels.protect_label("t", "prod", protected=False, db_path=db)
+
+    with _clock_stepped_back():
+        labels.set_label("t", "prod", "2.0.0", db_path=db)
+        config = protected_labels.protect_label("t", "prod", db_path=db)
+
+    assert labels.get_label("t", "prod", db_path=db)["target_version"] == "2.0.0"
+    assert config["protected"] is True
+    with pytest.raises(labels.ProtectedLabelError):
+        labels.set_label("t", "prod", "1.0.0", db_path=db)
+
+
+def test_approved_changes_take_effect_when_the_clock_steps_back(
+    tmp_path: Path, db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(keyring, "_KEYRING_DIR", tmp_path / "keyring")
+    signers = []
+    for who, role in (("alice", "proposer"), ("bob", "approver")):
+        key, _ = keyring.ensure_keypair(who, create=True)
+        raw = key.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+        )
+        signers.append(
+            {"identity": who, "public_key": base64.b64encode(raw).decode(), "roles": [role]}
+        )
+    trust = tmp_path / "promote-signers.yaml"
+    trust.write_text(json.dumps({"signers": signers}))
+    monkeypatch.setenv("NOVAFABRIC_PROMOTE_SIGNERS", str(trust))
+    _register(tmp_path, db, "1.0.0")
+    _register(tmp_path, db, "2.0.0")
+    labels.set_label("t", "prod", "1.0.0", db_path=db)
+    protected_labels.protect_label("t", "prod", db_path=db)
+
+    with _clock_stepped_back():
+        move = protected_labels.propose_move("t", "prod", "2.0.0", identity="alice", db_path=db)
+        _, moved = protected_labels.approve_move(
+            "t", "prod", move["move_id"], identity="bob", db_path=db
+        )
+        change = protected_labels.propose_protection_change(
+            "t", "prod", protected=False, identity="alice", db_path=db
+        )
+        applied, _ = protected_labels.approve_protection_change(
+            "t", "prod", change["change_id"], identity="bob", db_path=db
+        )
+
+    assert (moved, applied["state"]) == ("applied", "applied")
+    assert labels.get_label("t", "prod", db_path=db)["target_version"] == "2.0.0"
+    config = protected_labels.get_protection("t", "prod", db_path=db)
+    assert config is not None and config["protected"] is False
+
+
+def test_a_newer_eval_failure_blocks_when_the_clock_steps_back(
+    tmp_path: Path, db: Path
+) -> None:
+    _register(tmp_path, db, "1.0.0", asset_type="agent")
+
+    def evaluate(passed: bool) -> None:
+        suite = MagicMock()
+        suite.name = "suite"
+        suite.load.return_value = lambda spec: {"passed": passed}
+        with patch.object(runner, "entry_points", return_value=[suite]):
+            runner.run_evals("t", "1.0.0", db_path=db)
+
+    evaluate(True)
+    with patch.object(runner, "_now", return_value=PAST):
+        evaluate(False)
+
+    with pytest.raises(service.PromotionBlockedError, match="most recent evaluation"):
+        service.promote_asset("t", "1.0.0", AssetStatus.staging, "ci", db_path=db)
+    conn = get_connection(db)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM eval_results").fetchone()[0] == 2
+    finally:
+        conn.close()

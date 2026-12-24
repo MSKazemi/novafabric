@@ -1455,6 +1455,22 @@ def _production_history(conn: sqlite3.Connection, name: str) -> list[str]:
     return versions
 
 
+def _withdrawn_by_rollback(conn: sqlite3.Connection, name: str) -> set[str]:
+    """Versions of *name* whose latest status change is a rollback archiving them."""
+    latest: dict[str, sqlite3.Row] = {}
+    for h in conn.execute(
+        "SELECT version, to_status, via FROM asset_status_history "
+        "WHERE asset_name = ? ORDER BY id",
+        (name,),
+    ):
+        latest[str(h["version"])] = h
+    return {
+        version
+        for version, h in latest.items()
+        if h["via"] == "rollback" and h["to_status"] == AssetStatus.archived.value
+    }
+
+
 def rollback_asset(
     name: str,
     target_version: str | None,
@@ -1481,7 +1497,8 @@ def rollback_asset(
         name: Asset name.
         target_version: Explicit version to restore. If ``None``, the most recent
             version with production history, other than the current one, is used;
-            no other version is ever chosen automatically.
+            no other version is ever chosen automatically. A version an earlier
+            rollback withdrew is skipped: only naming it restores it.
         actor: Operator identity written to the audit trail and ``promoted_by``.
         db_path: Override the registry DB path.
         policy_subject: The authenticated identity the policy sees for a gated
@@ -1548,8 +1565,9 @@ def rollback_asset(
                 )
         else:
             target_row = None
+            withdrawn = _withdrawn_by_rollback(conn, name)
             for v in previously_production:
-                if v == current_version:
+                if v == current_version or v in withdrawn:
                     continue
                 target_row = conn.execute(
                     "SELECT * FROM assets WHERE name = ? AND version = ?",
@@ -1560,7 +1578,8 @@ def rollback_asset(
             if target_row is None:
                 raise RollbackError(
                     f"No previous production version found for asset '{name}' in the "
-                    "registry's status history. Specify an explicit target with "
+                    "registry's status history (a version an earlier rollback withdrew "
+                    "is not chosen automatically). Specify an explicit target with "
                     "--to <version>; a version that was never in production needs a "
                     "'promote_direct' policy allow (ADR-0312) or maker-checker."
                 )

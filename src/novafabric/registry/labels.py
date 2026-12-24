@@ -115,6 +115,17 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _now_not_before(previous: str | None) -> str:
+    """Now, or *previous* when this clock is behind the row being replaced.
+
+    The newest timestamp is the row in force, so a row written after the clock
+    stepped back (or by a host whose clock is behind) would be reported as applied
+    and never take effect. Equal timestamps are ordered by rowid.
+    """
+    now = _now()
+    return max(now, previous) if previous else now
+
+
 def _open(db_path: Path | None) -> sqlite3.Connection:
     conn = get_connection(db_path)
     init_schema(conn)
@@ -329,7 +340,7 @@ def set_label(
             previous_version=current["target_version"] if current else None,
             content_hash=_content_hash(target),
             reason=reason,
-            moved_at=_now(),
+            moved_at=_now_not_before(current["moved_at"] if current else None),
             moved_by=moved_by or getpass.getuser(),
             move_id=new_ulid(),
         )
