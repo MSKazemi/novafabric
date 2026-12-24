@@ -151,12 +151,13 @@ def test_a_value_that_goes_on_after_a_known_key_is_hidden_whole() -> None:
         assert PASSWORD not in out["cmd"]
 
 
-@pytest.mark.parametrize("pack", [RELEASED, OLD, "0.14.0", "0.14.1"])
+@pytest.mark.parametrize("pack", [RELEASED, OLD, "0.14.0", "0.14.1", "0.15.0"])
 def test_an_older_pack_keeps_the_name_its_digests_were_taken_with(pack: str) -> None:
+    """Pack 0.15.0 is the first that names the known key and not the URL parameter."""
     url = "/cb?access_token={}&a=1"
     for given in (pack, None):
         out = redact_json_strings({"cmd": url.format(KNOWN["github-token"])}, pack=given)
-        name = "github-token" if given is None else "url-access-token"
+        name = "github-token" if given in (None, "0.15.0") else "url-access-token"
         assert out == {"cmd": url.format(f"[REDACTED:{name}]")}
 
 
@@ -254,22 +255,26 @@ def test_an_equal_digest_is_not_called_other_arguments(pack: str) -> None:
         assert "could not be compared" in str(match.reason) and pack in str(match.reason)
 
 
-def test_a_digest_taken_before_a_rule_read_more_is_not_called_other_arguments() -> None:
-    """Pack 0.14.1 has no new rule, but reads a key after `%2F`: 0.14.0 kept it in the digest."""
-    arguments = {"url": "/x?u=a%2F" + "AKIA" + "QZ7XK2M4PZT3W6RN"}
-    record = _digest_only({}, "0.14.0")
+@pytest.mark.parametrize(("older", "escape"), [("0.14.0", "%2F"), ("0.15.0", r"\0")])
+def test_a_digest_taken_before_a_rule_read_more_is_not_called_other_arguments(
+    older: str, escape: str
+) -> None:
+    """Packs 0.14.1 and 0.15.1 have no new rule, but read a key after more escapes: the pack
+    before kept it in the digest."""
+    arguments = {"url": f"/x?u=a{escape}" + "AKIA" + "QZ7XK2M4PZT3W6RN"}
+    record = _digest_only({}, older)
     record["extensions"][codec.ARGUMENTS_DIGEST_EXT] = normalized_arg_hash(arguments)
-    pack = recorded_pack({"packs": [{"version": "0.14.0"}]})
-    assert pack == "0.14.0"
+    pack = recorded_pack({"packs": [{"version": older}]})
+    assert pack == older
     match = ToolCallMatcher(mark_recorded_pack([record], pack)).match(None, "sh", arguments)
     assert match.record is None
-    assert "could not be compared" in str(match.reason) and "0.14.0" in str(match.reason)
+    assert "could not be compared" in str(match.reason) and older in str(match.reason)
     other = ToolCallMatcher(mark_recorded_pack([record], pack)).match(None, "sh", {"cmd": "ls"})
     assert other.reason == "the tool was recorded, but not with these arguments"
 
 
 def test_an_encoded_credential_in_an_older_capsule_is_compared_in_full() -> None:
-    """Pack 0.15.0 only adds rules, so those of 0.14.1 are repeated exactly."""
+    """The rules pack 0.15.0 added are left out for a capsule of 0.14.1."""
     arguments = {"url": "/go?next=%2Fcb%3Ftoken%3D" + PASSWORD}
     record = _digest_only(arguments, "0.14.1")
     assert record["extensions"][codec.ARGUMENTS_DIGEST_EXT] == normalized_arg_hash(arguments)
@@ -283,7 +288,7 @@ def test_an_encoded_credential_in_an_older_capsule_is_compared_in_full() -> None
 
 
 def test_masked_output_of_a_pack_that_read_less_is_not_called_different() -> None:
-    """The ids of the rules can be equal in two packs that read differently (0.14.0, 0.14.1)."""
+    """The ids of the rules can be equal in two packs that read differently (0.15.0, 0.15.1)."""
     def equal(recorded: str, one: str, other: str) -> bool | None:
         proofs = [
             {"packs": [{"version": version, "rules_hash": "sha256:a"}]}
@@ -292,8 +297,9 @@ def test_masked_output_of_a_pack_that_read_less_is_not_called_different() -> Non
         digests = [StreamDigest(digest, redacted=True) for digest in (one, other)]
         return _stream_check("stdout_sha256", *digests, *proofs).equal
 
-    assert equal("0.14.0", "x", "y") is None
-    assert equal("0.14.0", "x", "x") is True
+    for older in ("0.14.0", "0.15.0"):
+        assert equal(older, "x", "y") is None
+        assert equal(older, "x", "x") is True
     assert equal(PACK_VERSION, "x", "y") is False
 
 

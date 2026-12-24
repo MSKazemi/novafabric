@@ -80,7 +80,9 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: knows a credential shape, ``Bearer`` or ``Basic`` right after an escape (``%2FAKIA…``,
 #: ``\\nAKIA…``, ``\\x00AKIA…``) or a terminal colour code, and takes an apostrophe inside an
 #: unquoted value (``?token=it's-x``) as part of it.
-REDACTION_RULESET_VERSION = "v20"
+#: v21 adds the AWS key ids that start with ``ABIA``, ``ACCA`` or ``A3T``, and knows a colour
+#: code written as ``\\33[0m``.
+REDACTION_RULESET_VERSION = "v21"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -362,7 +364,7 @@ _AFTER_ESCAPE = "|".join(
         *(rf"\\[0-7]{{{digits}}}" for digits in (1, 2, 3)),
         *(
             rf"{esc}\[[0-9;?]{{{width}}}[A-Za-z]"
-            for esc in (r"\x1b", r"\\u001[bB]", r"\\x1[bB]", r"\\033", r"\\e")
+            for esc in (r"\x1b", r"\\u001[bB]", r"\\x1[bB]", r"\\033", r"\\33", r"\\e")
             for width in range(12)
         ),
     )
@@ -467,7 +469,8 @@ _VALUE_SECRET_PATTERNS: tuple[tuple[str, str], ...] = (
     ("github-fine-grained-pat", r"github_pat_[A-Za-z0-9_]{22,}"),
     (
         "aws-access-key-id",
-        _unjoined("A[KS]IA", "[A-Za-z0-9]") + r"(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])",
+        _unjoined("A[3KSBC]", "[A-Za-z0-9]")
+        + r"(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:A3T[0-9A-Z]|ABIA|ACCA)[A-Z2-7]{16})(?![A-Za-z0-9])",
     ),
     (
         "aws-secret-access-key",

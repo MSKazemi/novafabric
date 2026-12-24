@@ -254,7 +254,7 @@ def test_manifest_text_names_the_redaction_classes(fake_home: Path, tmp_path: Pa
     out = tmp_path / "bundle.tar.gz"
     build_support_bundle(out)
     text = _read(out)[0][MANIFEST_TEXT_MEMBER].decode()
-    assert "redaction ruleset v20" in text
+    assert "redaction ruleset v21" in text
     assert "a token alone in an http(s) URL" in text
     assert "ticket parameters in a URL query" in text
     assert "Authorization or Cookie header" in text
