@@ -344,7 +344,8 @@ def test_an_approver_removed_from_the_policy_cannot_approve_an_old_proposal(
 
     verified = _verify(policy_db)
     assert verified.exit_code != 0
-    assert "revoked since the proposal was made" in verified.output, verified.output
+    output = " ".join(verified.output.split())  # the reason wraps under itself
+    assert "revoked since the proposal was made" in output, verified.output
 
 
 def test_a_newer_proposal_in_the_old_directory_governs(home: Path, policy_db: Path) -> None:

@@ -13,12 +13,17 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from novafabric.promote.bundle_store import PromoteBundleStore
+from novafabric.promote.policy_store import PolicyStore
 from novafabric.promote.predicates import (
+    APPROVAL_PAYLOAD_TYPE,
     PROPOSAL_PAYLOAD_TYPE,
     PromoteTrust,
+    build_approval_predicate,
+    build_policy_predicate,
+    build_proposal_predicate,
     sign_promote_envelope,
 )
-from novafabric.promote.verifier import governing_proposal
+from novafabric.promote.verifier import VerifyResult, governing_proposal, verify_sod
 
 _TRUST = PromoteTrust(insecure_self_signed=True)
 
@@ -118,3 +123,115 @@ def test_a_signed_proposal_that_cannot_be_read_is_not_passed_over(
     chosen = governing_proposal("cap", store.list_proposals("cap"), store, trust=_TRUST)
 
     assert chosen == "a-unreadable"
+
+
+class _Signers:
+    """A bundle store and a policy, with the two fixture identities that sign for them."""
+
+    def __init__(self, root: Path, proposer: tuple[Path, Path], approver: tuple[Path, Path]):
+        self.store = PromoteBundleStore(root)
+        self._policies = PolicyStore(root / "merkle.db")
+        policy = json.dumps(build_policy_predicate(["proposer"], ["approver"]))
+        self._version = str(self._policies.put(policy))
+        self._proposer, self._approver = proposer, approver
+
+    def put(
+        self,
+        uuid: str,
+        proposed_at: object,
+        *,
+        decision: str | None = "approved",
+        approved_at: object = "2026-03-01T00:00:00+00:00",
+    ) -> None:
+        """Store a proposal, and its approval unless *decision* is None."""
+        proposal = build_proposal_predicate(
+            "cap", "a" * 64, "staging", "a justification that is long enough", "proposer",
+            self._version,
+        )
+        self.put_payload(uuid, json.dumps(proposal | {"timestamp": proposed_at}).encode())
+        if decision is None:
+            return
+        approval = build_approval_predicate(
+            self.store.get_proposal("cap", uuid), decision, "approver"
+        )
+        envelope = sign_promote_envelope(
+            json.dumps(approval | {"timestamp": approved_at}).encode(),
+            APPROVAL_PAYLOAD_TYPE,
+            *self._approver,
+        )
+        self.store.put_approval("cap", envelope, uuid)
+
+    def put_payload(self, uuid: str, payload: bytes) -> None:
+        envelope = sign_promote_envelope(payload, PROPOSAL_PAYLOAD_TYPE, *self._proposer)
+        _put(self.store, uuid, envelope.decode(), approved=False)
+
+    def verify(self) -> VerifyResult:
+        return verify_sod("cap", self._policies, self.store, trust=_TRUST)
+
+
+@pytest.fixture
+def signers(
+    tmp_path: Path,
+    proposer_key_path: Path,
+    proposer_cert_path: Path,
+    approver_key_path: Path,
+    approver_cert_path: Path,
+) -> _Signers:
+    return _Signers(
+        tmp_path,
+        (proposer_key_path, proposer_cert_path),
+        (approver_key_path, approver_cert_path),
+    )
+
+
+def test_the_refusal_names_the_proposal_that_is_not_an_object(signers: _Signers) -> None:
+    signers.put_payload("m-unreadable", b"[]")
+    signers.put("z-newer", "2026-02-01T00:00:00+00:00")
+
+    result = signers.verify()
+
+    assert (result.passed, result.exit_code) == (False, 3)
+    assert "the signed proposal is not a JSON object" in result.message
+    assert "'m-unreadable'" in result.message
+
+
+@pytest.mark.parametrize(
+    ("proposed_at", "approved_at", "names"),
+    [
+        ("soon", "2026-03-01T00:00:00+00:00", "in proposal 'm-unreadable'"),
+        ("2026-02-01T00:00:00+00:00", "soon", "in the approval of proposal 'm-unreadable'"),
+        (None, None, "in proposal 'm-unreadable'"),
+    ],
+    ids=["proposal", "approval", "both"],
+)
+def test_the_refusal_names_the_record_without_a_readable_time(
+    signers: _Signers, proposed_at: object, approved_at: object, names: str
+) -> None:
+    signers.put("m-unreadable", proposed_at, approved_at=approved_at)
+    signers.put("z-older", "2026-01-01T00:00:00+00:00")
+
+    result = signers.verify()
+
+    assert (result.passed, result.exit_code) == (False, 7)
+    assert result.message == f"timestamp missing or unparseable {names}"
+
+
+@pytest.mark.parametrize("decision", [None, "rejected"])
+@pytest.mark.parametrize(("approved", "other"), [("a", "z"), ("z", "a")])
+def test_of_two_proposals_with_the_same_time_the_unapproved_one_decides(
+    signers: _Signers, approved: str, other: str, decision: str | None
+) -> None:
+    signers.put(approved, "2026-02-01T00:00:00+00:00")
+    assert signers.verify().passed
+
+    signers.put(other, "2026-02-01T01:00:00+01:00", decision=decision)  # the same moment
+
+    result = signers.verify()
+    assert (result.passed, result.exit_code) == (False, 8), result.message
+
+
+def test_two_approved_proposals_with_the_same_time_still_pass(signers: _Signers) -> None:
+    signers.put("a", "2026-02-01T00:00:00+00:00")
+    signers.put("z", "2026-02-01T00:00:00+00:00")
+
+    assert signers.verify().passed
