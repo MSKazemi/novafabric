@@ -51,7 +51,8 @@ def rebuild_metadata_db(
     backend: Annotated[
         str,
         typer.Option(
-            help="Storage backend: local | s3 | minio | ceph_rgw | azure_blob | gcs.",
+            help="Storage backend: s3 | minio | ceph_rgw. azure_blob and gcs have no "
+            "bucket setting yet; local is refused.",
             envvar="NOVA_OCS_BACKEND",
         ),
     ] = "local",
@@ -75,7 +76,8 @@ def rebuild_metadata_db(
     The source must be the WORM store that holds the chain log; the default
     `local` backend is an in-memory test adapter and is refused (exit 2).
     NOVA_S3_BUCKET names the bucket; minio and ceph_rgw also need
-    NOVA_S3_ENDPOINT_URL. The gcs backend has no bucket setting yet.
+    NOVA_S3_ENDPOINT_URL. The gcs and azure_blob backends have no
+    bucket or container setting yet.
 
     \b
     Examples:

@@ -73,7 +73,8 @@ def create(
         typer.Option(
             "--backend",
             help="Object-store backend for --profile manifest: "
-            "local | s3 | minio | ceph_rgw | azure_blob | gcs.",
+            "s3 | minio | ceph_rgw, with the bucket in NOVA_S3_BUCKET. "
+            "azure_blob and gcs have no bucket setting yet.",
             envvar="NOVA_OCS_BACKEND",
             show_default=False,
         ),
@@ -422,7 +423,8 @@ def restore_cmd(
         typer.Option(
             "--backend",
             help="Object-store backend when restoring a manifest-only set: "
-            "local | s3 | minio | ceph_rgw | azure_blob | gcs.",
+            "s3 | minio | ceph_rgw, with the bucket in NOVA_S3_BUCKET. "
+            "azure_blob and gcs have no bucket setting yet.",
             envvar="NOVA_OCS_BACKEND",
             show_default=False,
         ),

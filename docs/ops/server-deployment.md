@@ -877,7 +877,7 @@ separation-of-duties and SCIM group mapping (`nova server scim-map-group`).
 
 ## SCIM provisioning (experimental)
 
-**Status: experimental** (ADR-0139, first slice: discovery + Users). Lets an
+**Status: experimental** (ADR-0139: discovery, Users and Groups). Lets an
 enterprise IdP (Okta, Entra ID, OneLogin, Keycloak) push the user lifecycle —
 create, deactivate, delete — into the server over standard SCIM 2.0
 (RFC 7643/7644). Server-mode only; local mode is structurally unaffected.
@@ -903,7 +903,7 @@ The IdP authenticates with `Authorization: Bearer $NOVAFABRIC_SCIM_TOKEN`.
 This token is provisioning-scoped: it is not a JWT and grants **no** access
 to the `/v0/` API, capsules, assets, lineage, or evidence.
 
-### Endpoints (first slice)
+### Endpoints
 
 | Method | Path | Purpose |
 |---|---|---|
