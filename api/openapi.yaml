@@ -122,8 +122,8 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorEnvelope'
       description: 'The server cannot answer now: it is busy, or the registry or the
-        capsule store did not answer. `Retry-After` is present when the server knows
-        how long to wait.'
+        capsule store did not answer or cannot be written. `Retry-After` is present
+        when the server knows how long to wait.'
       headers:
         Retry-After:
           description: Seconds to wait before a retry.
@@ -5003,7 +5003,9 @@ paths:
 
         directory, and published atomically via rename — a failed request never
 
-        leaves a partial ``capsule_dir/<run_id>``.'
+        leaves a partial ``capsule_dir/<run_id>``. A full store answers 507
+
+        ``storage_full``, a read-only one 503 ``storage_not_writable``.'
       operationId: uploadCapsule
       parameters:
       - $ref: '#/components/parameters/X-NovaFabric-Workspace'
@@ -5080,6 +5082,12 @@ paths:
           $ref: '#/components/responses/CapsuleIntegrity'
         '503':
           $ref: '#/components/responses/Unavailable'
+        '507':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The server's storage is full; nothing was stored.
       security:
       - bearer: []
       summary: Upload a run capsule archive

@@ -29,7 +29,7 @@ v1.0 freeze.
 | Endpoint | App | Auth | Purpose |
 |---|---|---|---|
 | `/livez` | both | none | Process liveness only — never checks dependencies |
-| `/readyz` | both | none | Itemized dependency readiness; 503 when any check fails |
+| `/readyz` | both | none | Itemized dependency readiness; 503 when any check fails, 200 with `"status": "degraded"` when only storing is impaired |
 | `/metrics` | both | server: `reader` role (exemptable); serve: dashboard token | Prometheus text exposition |
 | `/v0/version` | server only | `reader` role | Structured build/deployment identity |
 | `/health` (server), `/api/health` (serve) | both | none | Compatibility aliases. `/api/health` without a token says only `ok` and `version` |
@@ -60,6 +60,7 @@ Per-check status vocabulary:
 |---|---|---|
 | `ok` | Check passed | no |
 | `fail` | Check failed (or raised) | **yes — 503, `"status": "degraded"`** |
+| `degraded` | Storing is impaired, stored capsules are still served (`disk_space`, `storage_writable`) | no — 200, but `"status": "degraded"` |
 | `skipped` | Dependency not configured (e.g. no object store) | no |
 | `unknown` | Not determinable cheaply — honest degradation, never a fake `ok` | no |
 | `not_created` | A local store that does not exist yet; it is created on first write (the SQLite registry) | no |
@@ -89,15 +90,19 @@ The compiled-in checks today:
 
 The `/readyz` body carries **only check names and statuses** — never DSNs,
 hostnames, or error strings (normative privacy rule). Failure details go to
-the server log. `disk_space` and `storage_writable` log the path once when they start to fail
-and once when they recover, not at every probe.
+the server log. `disk_space` and `storage_writable` log the path once when they degrade
+(`storage degraded: …`) and once when they recover, not at every probe.
 
-**A full volume and Kubernetes.** The pod turns not ready and is not restarted: only
-`/livez` drives restarts, and a restart frees no space. The chart runs one replica, so its
-Service then has no endpoint and reads through it stop too, until there is space again.
-Reach the pod with `kubectl port-forward` or `kubectl exec` meanwhile. The Compose files'
-healthcheck uses `/livez`, so there the container stays healthy and keeps answering: watch
-`/readyz` or `nova_readyz_check_status` yourself.
+**A full volume does not stop reads.** The probe stays 200, so Kubernetes keeps sending
+requests to the pod (the chart runs one replica) and stored capsules can be read. No probe turns red:
+alert on `nova_readyz_check_status{check=~"disk_space|storage_writable"} == 0`, which is
+updated at each `/readyz` probe, or on `"status": "degraded"` in the body. An upload to
+`nova server` is refused meanwhile with 507 `storage_full`, or 503 `storage_not_writable`
+on a read-only volume, and leaves nothing behind.
+
+The exception is a SQLite registry that SQLite cannot open: on a **read-only** volume, or when
+the volume was already full before the server started. Then `db` fails and the answer is 503, because
+API keys cannot be checked, or the server does not start. Stored capsules are not affected.
 
 ## 3. `/v0/version`
 
@@ -135,7 +140,7 @@ verify against a running server:
 | `nova_http_request_duration_seconds` | histogram | `app`, `route`, `method` | request latency |
 | `nova_ingest_events_total` | counter | `app`, `encoding`, `outcome` | ingest write routes; `outcome` is `accepted` (2xx/3xx) or `rejected`. On the server app the classified routes are the capsule ZIP upload (`encoding=zip`) and the external score submission (`encoding=json`) |
 | `nova_query_token_requests_total` | counter | `app`, `route` | `nova serve` only (`app="serve"`): plain HTTP requests refused because the `?token=` query parameter was their only credential (since v0.111.0), by route template (bounded). Refusals on the WebSockets are not counted; a request with an `Authorization: Bearer` header is never counted. See the [API reference](../api-reference.md#token-is-refused-on-plain-http-routes) |
-| `nova_readyz_check_status` | gauge | `app`, `check` | 1 = passing (`ok`/`skipped`/`unknown`), 0 = failing; updated on each `/readyz` probe of the server app (`app="server"`) and of `nova serve` (`app="serve"`) |
+| `nova_readyz_check_status` | gauge | `app`, `check` | 1 = passing (`ok`/`skipped`/`unknown`), 0 = failing or `degraded`; updated on each `/readyz` probe of the server app (`app="server"`) and of `nova serve` (`app="serve"`) |
 | `nova_db_pool_in_use`, `nova_db_pool_size` | gauge | `app`, `pool` | **Sampled since v0.98.0 — but only when a pool exists.** Set `NOVAFABRIC_METADATA_DB_POOL=1` (ADR-0221, experimental, opt-in, Postgres only) and the metadata store's pool is read **at `/metrics` scrape time** (pull-based, no background sampler) into `pool="metadata"`. Without the opt-in — and always on SQLite, which has no pool — the store exposes no stats and the gauges stay unsampled rather than reporting a fabricated zero |
 
 The spec also names a `nova_queue_depth` gauge; it is **planned** and not

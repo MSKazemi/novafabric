@@ -1,11 +1,13 @@
-"""``/readyz`` says not ready when the store or the audit log cannot be written.
+"""``/readyz`` says degraded when the store or the audit log cannot be written.
 
-A container on a full volume answered 200 on every probe while each write failed. ``/livez``
-stays a pure liveness answer: a restart frees no space.
+A container on a full volume answered ``ok`` on every probe while each write failed. The
+status stays 200: a 503 would take the reads away too, with the only replica of a chart.
+Only a database or schema failure gives 503. ``/livez`` stays a pure liveness answer.
 """
 
 from __future__ import annotations
 
+import errno
 import inspect
 import logging
 import os
@@ -69,7 +71,7 @@ def test_a_volume_with_room_is_ready(
 @pytest.mark.parametrize(
     "full", [{"f_bavail": 3, "f_bfree": 3}, {"f_favail": 0, "f_ffree": 0}], ids=["bytes", "inodes"]
 )
-def test_a_full_volume_is_not_ready_and_still_alive(
+def test_a_full_volume_is_degraded_and_still_serves(
     probe: Callable[[str], Any],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -79,32 +81,57 @@ def test_a_full_volume_is_not_ready_and_still_alive(
     _volume(monkeypatch, **full)
     with caplog.at_level(logging.INFO):
         answers = [probe("/readyz") for _ in range(3)]
-        assert [a.status_code for a in answers] == [503, 503, 503]
-        assert answers[0].json()["checks"]["disk_space"] == "fail"
+        assert [a.status_code for a in answers] == [200, 200, 200]
+        assert answers[0].json()["status"] == "degraded"
+        assert answers[0].json()["checks"]["disk_space"] == "degraded"
         assert str(tmp_path) not in answers[0].text  # the path is for the log only
         assert probe("/livez").status_code == 200
         _volume(monkeypatch)
-        assert probe("/readyz").status_code == 200
+        assert probe("/readyz").json()["status"] == "ok"
     said = [r.getMessage() for r in caplog.records if "disk_space" in r.getMessage()]
     assert len(said) == 2  # once per change, not once per probe
-    assert str(tmp_path) in said[0] and said[1] == "ready again: disk_space"
+    assert str(tmp_path) in said[0] and said[1] == "storage recovered: disk_space"
 
 
 @pytest.mark.skipif(
     not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root ignores the mode"
 )
-def test_an_audit_log_that_cannot_be_written_is_not_ready(
+def test_an_audit_log_that_cannot_be_written_is_degraded(
     probe: Callable[[str], Any], tmp_path: Path
 ) -> None:
     (tmp_path / "audit").chmod(0o555)
     try:
         answer = probe("/readyz")
-        assert answer.status_code == 503
-        assert answer.json()["checks"]["storage_writable"] == "fail"
+        assert (answer.status_code, answer.json()["status"]) == (200, "degraded")
+        assert answer.json()["checks"]["storage_writable"] == "degraded"
         assert probe("/livez").status_code == 200
     finally:
         (tmp_path / "audit").chmod(0o755)
-    assert probe("/readyz").status_code == 200
+    assert probe("/readyz").json()["status"] == "ok"
+
+
+def test_a_volume_that_does_not_answer_is_degraded(
+    probe: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def gone(_path: object) -> None:
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(observability.os, "statvfs", gone)
+    answer = probe("/readyz")
+    assert (answer.status_code, answer.json()["checks"]["disk_space"]) == (200, "degraded")
+
+
+def test_a_database_failure_is_a_503_whatever_the_volume_says() -> None:
+    checks = {"db": lambda: "fail", "disk_space": lambda: "degraded"}
+    assert observability.readiness_response(checks).status_code == 503
+
+
+def test_a_degraded_check_is_zero_in_the_gauge() -> None:
+    seen: dict[str, bool] = {}
+    gauge = SimpleNamespace(set_readyz_check=seen.__setitem__)
+    checks = {"db": lambda: "ok", "disk_space": lambda: "degraded"}
+    observability.readiness_response(checks, metrics=gauge)  # type: ignore[arg-type]
+    assert seen == {"db": True, "disk_space": False}
 
 
 @pytest.mark.skipif(
@@ -119,7 +146,7 @@ def test_a_dashboard_may_serve_a_store_it_only_reads(
     store.chmod(0o555)
     try:
         client = TestClient(_app("dashboard", tmp_path), raise_server_exceptions=False)
-        assert client.get("/readyz", headers=LOCALHOST).status_code == 200
+        assert client.get("/readyz", headers=LOCALHOST).json()["status"] == "ok"
     finally:
         store.chmod(0o755)
 

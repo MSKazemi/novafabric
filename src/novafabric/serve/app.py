@@ -1416,8 +1416,12 @@ def create_app(
             daemon=True, name="nova-serve-stats-refresh",
         )
         _refresh_thread.start()
+        from novafabric.registry.store import registry_held_open  # noqa: PLC0415
+
         try:
-            yield
+            # Reads must go on when the volume fills up.
+            with registry_held_open(_db_path):
+                yield
         finally:
             # Stop the stats thread first so it is not mid-poll on the watcher.
             _stats_stop.set()

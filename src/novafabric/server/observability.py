@@ -5,7 +5,8 @@ Implements the contract in ``the private design/spec/ops-observability-surface-v
 - ``/livez``   — process liveness only; never checks dependencies.
 - ``/readyz``  — itemized dependency readiness (db, migrations, disk_space,
   storage_writable, object_store);
-  503 when any required check fails, each check named in the JSON body.
+  503 when any required check fails, each check named in the JSON body. The two
+  storage checks only degrade the answer (200): stored capsules stay readable.
 - ``/v0/version`` — structured build/deployment identity, role-gated (reader).
 - ``/metrics`` — Prometheus text exposition; gated by default on the server app
   (operator may exempt via config), behind the existing token on the serve app.
@@ -81,6 +82,9 @@ logger = logging.getLogger(__name__)
 
 CHECK_OK = "ok"
 CHECK_FAIL = "fail"
+#: Something an operator must fix, while requests are still answered (reads, on a full
+#: volume). Named in the body and 0 in the gauge, but never a 503.
+CHECK_DEGRADED = "degraded"
 CHECK_SKIPPED = "skipped"
 CHECK_UNKNOWN = "unknown"
 #: A local store that does not exist yet and is created on first write
@@ -656,12 +660,13 @@ def readiness_response(
     """Run itemized readiness *checks* and build the /readyz response.
 
     200 ``{"status": "ok"}`` when no check fails; 503 ``{"status": "degraded"}``
-    when any check reports ``"fail"``. ``"skipped"``, ``"unknown"`` and ``"not_created"`` never
+    when any check reports ``"fail"``; 200 ``{"status": "degraded"}`` when one reports
+    ``"degraded"`` and none fails. ``"skipped"``, ``"unknown"`` and ``"not_created"`` never
     fail readiness. The body contains only check names and statuses — never
     DSNs, hostnames, or error strings (spec normative rule).
 
     When *metrics* is given, each check also sets its
-    ``nova_readyz_check_status`` gauge (1 = passing, 0 = failing).
+    ``nova_readyz_check_status`` gauge (1 = passing, 0 = failing or degraded).
     """
     results: dict[str, str] = {}
     for name, check in checks.items():
@@ -673,12 +678,13 @@ def readiness_response(
     if metrics is not None:
         try:
             for name, status in results.items():
-                metrics.set_readyz_check(name, status != CHECK_FAIL)
+                metrics.set_readyz_check(name, status not in (CHECK_FAIL, CHECK_DEGRADED))
         except Exception:  # noqa: BLE001 — metrics must never break the probe
             logger.debug("readyz gauge update failed", exc_info=True)
-    degraded = any(v == CHECK_FAIL for v in results.values())
+    failed = CHECK_FAIL in results.values()
+    degraded = failed or CHECK_DEGRADED in results.values()
     return JSONResponse(
-        status_code=503 if degraded else 200,
+        status_code=503 if failed else 200,
         content={"status": "degraded" if degraded else "ok", "checks": results},
     )
 
@@ -754,22 +760,27 @@ def _not_writable_problem(path: Path) -> str | None:
 def storage_checks(paths: Callable[[], Iterable[Path]]) -> dict[str, ReadinessCheck]:
     """Readiness checks for the local places the process must write to.
 
-    ``disk_space`` fails when one of their volumes is full, ``storage_writable`` when one
-    is read-only or forbids writing. The check name is the reason in the public body; the
-    path goes to the log only, once per change and not once per probe. Like the other
-    checks they write nothing, so a quota that ``statvfs`` does not show is not seen.
+    ``disk_space`` is degraded when one of their volumes is full, ``storage_writable`` when
+    one is read-only or forbids writing. Never ``fail``: what is stored can still be read,
+    and a 503 would take that away with the only replica of a chart. The check name is the
+    reason in the public body; the path goes to the log only, once per change and not once
+    per probe. Like the other checks they write nothing, so a quota that ``statvfs`` does
+    not show is not seen.
     """
     reported: dict[str, list[str]] = {}
 
     def check(name: str, problem: Callable[[Path], str | None]) -> str:
-        found = [p for p in map(problem, paths()) if p]
+        try:
+            found = [p for p in map(problem, paths()) if p]
+        except OSError as exc:  # a volume that answers no question is no reason to stop reads
+            found = [str(exc)]
         if found != reported.get(name, []):
             reported[name] = found
             if found:
-                logger.warning("not ready: %s: %s", name, "; ".join(found))
+                logger.warning("storage degraded: %s: %s", name, "; ".join(found))
             else:
-                logger.info("ready again: %s", name)
-        return CHECK_FAIL if found else CHECK_OK
+                logger.info("storage recovered: %s", name)
+        return CHECK_DEGRADED if found else CHECK_OK
 
     return {
         "disk_space": lambda: check("disk_space", _no_space_problem),

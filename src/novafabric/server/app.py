@@ -183,7 +183,12 @@ def create_app(config: ServerConfig) -> FastAPI:
         # Startup: initialise SQLite schema eagerly so the first request is fast.
         from pathlib import Path
 
-        from novafabric.registry.store import get_connection, get_db_path, init_schema
+        from novafabric.registry.store import (
+            get_connection,
+            get_db_path,
+            init_schema,
+            registry_held_open,
+        )
 
         db_path = Path(config.db_path) if config.db_path else get_db_path()
 
@@ -317,7 +322,9 @@ def create_app(config: ServerConfig) -> FastAPI:
             )
             dispatcher.start()
             app.state.webhook_dispatcher = dispatcher
-        yield
+        # Reads must go on when the volume fills up.
+        with registry_held_open(db_path):
+            yield
         # Shutdown: stop the webhook dispatcher (if any); nothing for SQLite.
         if dispatcher is not None:
             dispatcher.stop()

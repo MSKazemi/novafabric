@@ -408,7 +408,7 @@ async def list_capsules(
     summary="Upload a run capsule archive",
     responses={
         201: {"model": CapsuleSummary, "description": "The stored capsule."},
-        **error_responses(400, 401, 403, 409, 413, 422),
+        **error_responses(400, 401, 403, 409, 413, 422, 507),
     },
 )
 async def upload_capsule(
@@ -428,7 +428,8 @@ async def upload_capsule(
     guarded against zip bombs and ``..``-traversal members (422
     ``zip_guard_violation``), extracted member-by-member into a temp
     directory, and published atomically via rename — a failed request never
-    leaves a partial ``capsule_dir/<run_id>``.
+    leaves a partial ``capsule_dir/<run_id>``. A full store answers 507
+    ``storage_full``, a read-only one 503 ``storage_not_writable``.
     """
     limits = config.ingest
 
@@ -437,7 +438,8 @@ async def upload_capsule(
 
     # Step 2 — chunked spool to disk; authoritative size enforcement.
     spool_dir = store.staging_dir
-    spool_path, received = await ingest.spool_upload(capsule, spool_dir, limits)
+    with ingest.storage_refusals():
+        spool_path, received = await ingest.spool_upload(capsule, spool_dir, limits)
     if received == 0:
         spool_path.unlink(missing_ok=True)
         raise BadRequestError("Capsule file is empty.")
@@ -454,9 +456,10 @@ async def upload_capsule(
     # how many it may unpack at once so this cannot become unbounded concurrent
     # extraction.
     async with _unpack_slot(request, limits):
-        run_id, manifest, dest = await run_in_threadpool(
-            _unpack_and_publish, spool_path, spool_dir, store, limits
-        )
+        with ingest.storage_refusals():
+            run_id, manifest, dest = await run_in_threadpool(
+                _unpack_and_publish, spool_path, spool_dir, store, limits
+            )
 
     return await run_in_threadpool(
         _index_and_meter, request, run_id, manifest, dest, db_path, store, _auth

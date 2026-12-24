@@ -66,6 +66,7 @@ _ERROR_DESCRIPTIONS: dict[int, str] = {
     422: "The request does not match its schema (`detail`), or its content is refused.",
     500: "The operation failed on the server.",
     501: "Not supported by this server's configuration.",
+    507: "The server's storage is full; nothing was stored.",
 }
 
 #: On the answer of a listing that still serves legacy offset cursors.

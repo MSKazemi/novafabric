@@ -367,8 +367,8 @@ server never gains an organization it would refuse to restart with.
   switch off (the default), plan capacity accordingly.
 - **Health and self-observability** (**experimental**,
   [ADR-0182](../decisions.md)): `GET /health` and `GET /livez` (unauthenticated
-  liveness), `GET /readyz` (database, migration-head, disk-space and
-  writable-storage checks; its
+  liveness), `GET /readyz` (database and migration-head checks, which give 503, and disk-space and
+  writable-storage checks, which only report `degraded`; its
   `object_store` check always reports `skipped`, because the server has no
   object-store configuration surface yet), `GET /v0/version` (`reader` role) and
   Prometheus `GET /metrics` (`reader` role unless `observability.metrics_exempt:

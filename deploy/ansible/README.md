@@ -21,7 +21,7 @@ deploys Slurm prolog/epilog scripts and is unchanged.
 | Migrations | On every run, before the server is (re)started: `nova db upgrade --backend <backend>` (MetadataStore), then `nova db upgrade --track registry --backend <backend>` (the registry the server opens). At head they change nothing |
 | Secrets | Only in `secrets.env`. The service, the backup unit and every `nova` command that needs a secret (migrations, restore, the pre-upgrade backup) read it through systemd: those commands run as transient units (`systemd-run --wait --pipe`) as the service user, under the service's sandbox. No secret is in an Ansible task's arguments or environment |
 | Service | `novafabric.service`: `NoNewPrivileges`, `ProtectSystem=strict`, `ReadWritePaths=` the data dir only, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, an empty capability set, `@system-service` syscall filter, `Restart=on-failure` |
-| Health | Waits for `GET /readyz` to answer 200 (database reachable, schema at head, storage writable and not full) |
+| Health | Waits for `GET /readyz` to answer 200 (database reachable, schema at head). A full or read-only volume still answers 200, with `"status": "degraded"` |
 | TLS reverse proxy (opt-in, experimental) | nginx on the same host, terminating TLS with your certificate in front of the loopback server ([below](#tls-reverse-proxy-opt-in)) |
 | Backups (opt-in) | `novafabric-backup.timer` runs `nova backup create --home … -o <backup dir>/` daily |
 | Restore | `restore.yml`: `nova backup verify` → stop → `nova restore` → both migrations → start → `/readyz` |
