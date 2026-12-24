@@ -77,8 +77,9 @@ from novafabric.capture.secrets import _NAMED_SECRET
 #: the password of a URL whose own punctuation is percent-encoded
 #: (``postgresql%3A%2F%2Fu%3Ax%40h``). It masks a list or an object under a secret-like key
 #: in a line of text whole, reads JSON inside a JSON string (``{\\"password\\": \\"x\\"}``),
-#: knows a credential shape right after an escape (``%2FAKIA…``, ``\\nAKIA…``), and takes an
-#: apostrophe inside an unquoted value (``?token=it's-x``) as part of it.
+#: knows a credential shape, ``Bearer`` or ``Basic`` right after an escape (``%2FAKIA…``,
+#: ``\\nAKIA…``, ``\\x00AKIA…``) or a terminal colour code, and takes an apostrophe inside an
+#: unquoted value (``?token=it's-x``) as part of it.
 REDACTION_RULESET_VERSION = "v20"
 
 #: Placeholder written in place of any redacted value.
@@ -322,32 +323,55 @@ _WEBHOOK_URL_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: Ruleset v20 — what may stand right before a credential although it ends in a letter or a
+#: digit: a percent escape, encoded up to three times, an escape of a JSON, Python, C or shell
+#: string (``\\n``, ``\\x00``, ``\\033``), or a terminal sequence (``ESC[32m``), raw or as such a
+#: string writes it. A look-behind has a fixed width, hence one per length.
+_AFTER_ESCAPE = "|".join(
+    rf"(?<={escape})"
+    for escape in (
+        *(rf"{percent}[0-9A-Fa-f]{{2}}" for percent in ("%", "%25", "%2525", r"\\x")),
+        r"\\[abfnrtv]",
+        r"\\u[0-9A-Fa-f]{4}",
+        r"\\U[0-9A-Fa-f]{8}",
+        *(rf"\\[0-7]{{{digits}}}" for digits in (1, 2, 3)),
+        *(
+            rf"{esc}\[[0-9;?]{{{width}}}[A-Za-z]"
+            for esc in (r"\x1b", r"\\u001[bB]", r"\\x1[bB]", r"\\033", r"\\e")
+            for width in range(12)
+        ),
+    )
+)
+
+
+def _unjoined(start: str, token_class: str) -> str:
+    """The left boundary of a credential that begins with *start*: no *token_class* before it,
+    unless that is the end of an escape. *start* comes first, so that the look-behinds are not
+    tried at every position of a line."""
+    return rf"(?={start})(?:(?<!{token_class})|{_AFTER_ESCAPE})"
+
+
 #: Ruleset v5 — ``Bearer <token>`` outside a header (``curl -H``, an error message).
-_BEARER_RE = re.compile(r"(?<![A-Za-z0-9_])(bearer\s+)[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE)
+_BEARER_RE = re.compile(
+    _unjoined("bearer", "[A-Za-z0-9_]") + r"(bearer\s+)[A-Za-z0-9._~+/=\-]{8,}", re.IGNORECASE
+)
 
 #: Ruleset v5 — ``Basic <base64>`` outside a recognised header (an escaped or
 #: tuple-shaped header dump, a list of header pairs). The credential must hold a
 #: digit, ``+``, ``/``, ``=`` or an upper-case letter after its first character, so
 #: prose such as "basic authentication" is left alone.
 _BASIC_RE = re.compile(
-    r"(?<![A-Za-z0-9_])((?i:basic)\s+)"
+    _unjoined("(?i:basic)", "[A-Za-z0-9_]") + r"((?i:basic)\s+)"
     r"(?=[A-Za-z0-9+/][A-Za-z0-9+/]*[0-9+/=A-Z])"
     r"[A-Za-z0-9+/]{8,}={0,2}(?![A-Za-z0-9+/=])"
-)
-
-#: Ruleset v20 — what may stand right before a credential shape although it ends in a letter
-#: or a digit: a percent escape, encoded up to three times, or an escape of a JSON string.
-_AFTER_ESCAPE = (
-    r"(?<=%[0-9A-Fa-f]{2})|(?<=%25[0-9A-Fa-f]{2})|(?<=%2525[0-9A-Fa-f]{2})"
-    r"|(?<=\\[bfnrt])|(?<=\\u[0-9A-Fa-f]{4})"
 )
 
 #: Ruleset v5 — a JSON Web Token: three base64url segments, the first two of
 #: which start with ``eyJ`` (an encoded ``{"``). The double prefix keeps a
 #: false positive on hashes or ids out of reach.
 _JWT_RE = re.compile(
-    rf"(?:(?<![A-Za-z0-9_-])|{_AFTER_ESCAPE})"
-    r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+    _unjoined("eyJ", "[A-Za-z0-9_-]")
+    + r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
 )
 
 #: Ruleset v5 — a PEM private-key block in one string (a config value, a
@@ -418,7 +442,7 @@ _VALUE_SECRET_PATTERNS: tuple[tuple[str, str], ...] = (
     ("github-fine-grained-pat", r"github_pat_[A-Za-z0-9_]{22,}"),
     (
         "aws-access-key-id",
-        rf"(?:(?<![A-Za-z0-9])|{_AFTER_ESCAPE})" r"(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])",
+        _unjoined("A[KS]IA", "[A-Za-z0-9]") + r"(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])",
     ),
     (
         "aws-secret-access-key",
@@ -428,16 +452,16 @@ _VALUE_SECRET_PATTERNS: tuple[tuple[str, str], ...] = (
     ("slack-token", r"xox[baprs]-[A-Za-z0-9\-]{10,80}"),
     (
         "google-api-key",
-        rf"(?:(?<![A-Za-z0-9_\-])|{_AFTER_ESCAPE})" r"AIza[A-Za-z0-9_\-]{35}(?![A-Za-z0-9_\-])",
+        _unjoined("AIza", r"[A-Za-z0-9_\-]") + r"AIza[A-Za-z0-9_\-]{35}(?![A-Za-z0-9_\-])",
     ),
     (
         "gitlab-token",
-        rf"(?:(?<![A-Za-z0-9])|{_AFTER_ESCAPE})"
-        r"gl(?:pat|dt|rt|ptt|ft|soat|cbt|imt|oas|agent)-[A-Za-z0-9_\-]{20,}",
+        _unjoined("gl[a-z]", "[A-Za-z0-9]")
+        + r"gl(?:pat|dt|rt|ptt|ft|soat|cbt|imt|oas|agent)-[A-Za-z0-9_\-]{20,}",
     ),
     (
         "stripe-live-key",
-        rf"(?:(?<![A-Za-z0-9_])|{_AFTER_ESCAPE})" r"(?:sk|rk)_live_[A-Za-z0-9]{16,}",
+        _unjoined("[sr]k_live_", "[A-Za-z0-9_]") + r"(?:sk|rk)_live_[A-Za-z0-9]{16,}",
     ),
 )
 
