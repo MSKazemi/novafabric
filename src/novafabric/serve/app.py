@@ -13946,13 +13946,11 @@ def create_app(
         columns: list[str], rows: list[dict[str, Any]], name: str, *, cut: bool = False
     ) -> StreamingResponse:
         """``<name>.csv``; when *cut*, ``<name>-partial.csv`` with the headers that say so."""
-        content = _reports.rows_to_csv(columns, rows)
-        filename = f"{name}-partial.csv" if cut else f"{name}.csv"
-        headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
-        if cut:
-            headers[_reports.CSV_TRUNCATED_HEADER] = "true"
-            headers[_reports.CSV_ROWS_HEADER] = str(len(rows))
-        return StreamingResponse(iter([content]), media_type="text/csv", headers=headers)
+        return StreamingResponse(
+            iter([_reports.rows_to_csv(columns, rows)]),
+            media_type="text/csv",
+            headers=_reports.csv_headers(name, len(rows), cut=cut),
+        )
 
     @app.get("/api/reports/run-history", dependencies=[Depends(verify_token)])
     async def report_run_history(
@@ -13984,7 +13982,7 @@ def create_app(
                     db_path=db_path, seals=_seal_listing,
                 ),
                 media_type="text/csv",
-                headers={"Content-Disposition": 'attachment; filename="run-history.csv"'},
+                headers=_reports.csv_headers("run-history", 0, cut=False),
             )
         after = _decode_cursor(cursor) if cursor else None
         cols, rows, next_after, total = await asyncio.to_thread(
@@ -14000,19 +13998,24 @@ def create_app(
             seals=_seal_listing,
         )
         invalid = sum(1 for row in rows if row.get(SEAL_INVALID_FIELD))
+        # Without the index there is no next page to ask for, so what is left out is said.
+        notes = [cut.as_dict()["reason"]] if cut else []
+        if after is None and next_after is None and total is not None and total > len(rows):
+            notes.append(_reports.cut_note(len(rows)))
         payload: dict[str, Any] = {
             **SealCounts(invalid=invalid).fields(),  # of the rows on this page
             "columns": cols,
             "rows": rows,
             "count": len(rows),
-            "total": total,
+            "total": None if cut else total,  # not known when only some runs were read
             "next_cursor": (
                 _encode_cursor(next_after[0], next_after[1]) if next_after else None
             ),
         }
         if cut:
             payload["truncation"] = cut.as_dict()
-            payload["notes"] = [payload["truncation"]["reason"]]  # the dashboard shows these
+        if notes:
+            payload.update(truncated=True, notes=notes)  # the dashboard shows the notes
         return payload
 
     def _runs_index_refusal() -> Any:

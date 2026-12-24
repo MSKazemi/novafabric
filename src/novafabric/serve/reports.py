@@ -49,15 +49,30 @@ CSV_TRUNCATED_HEADER = "X-Nova-Report-Truncated"
 CSV_ROWS_HEADER = "X-Nova-Report-Rows"
 
 
+def csv_headers(name: str, rows: int, *, cut: bool) -> dict[str, str]:
+    """The answer headers of ``<name>.csv``; those of a *cut* one say so, and how long it is."""
+    filename = f"{name}-partial.csv" if cut else f"{name}.csv"
+    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    if cut:
+        headers.update({CSV_TRUNCATED_HEADER: "true", CSV_ROWS_HEADER: str(rows)})
+    return headers
+
+
+def cut_note(most: int) -> str:
+    """What a list that holds only its newest *most* rows says."""
+    return (
+        f"Only the newest {most:,} rows are listed; more match. "
+        "Narrow the filters to see the rest."
+    )
+
+
 def cut_rows(
     rows: list[dict[str, Any]], most: int | None
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """The first *most* of *rows*, and the note that says so when there were more."""
     if most is None or len(rows) <= most:
         return rows, []
-    return rows[:most], [
-        f"Only the newest {most:,} rows are listed; more match. Narrow the filters to see the rest."
-    ]
+    return rows[:most], [cut_note(most)]
 
 
 class ReportTooLargeError(HTTPException):
@@ -132,13 +147,14 @@ def _summaries_from_cache(
     from_ts: str | None,
     to_ts: str | None,
     status: str | None = None,
+    agent: str | None = None,
     limit: int = MAX_REPORT_ROWS,
 ) -> list[dict[str, Any]] | None:
     """Return run summaries from the runs_cache index, or ``None`` to fall back.
 
     The cache stores exactly the columns ``list_run_summaries`` produces, so the
-    returned dicts are field-compatible with the disk-scan path.  Date and
-    status filters are applied at the SQL layer via ``query_runs``.  Bounded to
+    returned dicts are field-compatible with the disk-scan path.  Date, status and
+    agent filters are applied at the SQL layer via ``query_runs``.  Bounded to
     ``limit`` newest rows (ADR-0199) — aggregate reports must not use this
     helper; they call the SQL aggregate functions in ``runs_cache`` instead.
     """
@@ -155,6 +171,7 @@ def _summaries_from_cache(
             since=from_ts,
             until=to_ts,
             status=status,
+            agent=agent,
         )
         return rows
     except Exception:  # noqa: BLE001
@@ -256,19 +273,19 @@ def _run_history_raw(
     status: str | None = None,
     agent: str | None = None,
     db_path: Path | None = None,
+    limit: int = MAX_REPORT_ROWS,
 ) -> list[dict[str, Any]]:
     cached = (
-        _summaries_from_cache(db_path, from_ts, to_ts, status)
+        _summaries_from_cache(db_path, from_ts, to_ts, status, agent, limit)
         if db_path is not None
         else None
     )
     if cached is not None:
-        rows = cached  # date + status already filtered in SQL
-    else:
-        rows, _cut = list_run_summaries_bounded(capsule_dir)
-        rows = _filter_by_date(rows, from_ts, to_ts)
-        if status and status != "all":
-            rows = [r for r in rows if r.get("status") == status]
+        return cached  # filtered in SQL, before the limit
+    rows, _cut = list_run_summaries_bounded(capsule_dir)
+    rows = _filter_by_date(rows, from_ts, to_ts)
+    if status and status != "all":
+        rows = [r for r in rows if r.get("status") == status]
     if agent:
         rows = [
             r for r in rows
@@ -285,8 +302,10 @@ def report_run_history(
     agent: str | None = None,
     db_path: Path | None = None,
     seals: SealListing | None = None,
+    limit: int = MAX_REPORT_ROWS,
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    raw = _run_history_raw(capsule_dir, from_ts, to_ts, status, agent, db_path)
+    """Run history; the newest *limit* matching runs when the runs index answers."""
+    raw = _run_history_raw(capsule_dir, from_ts, to_ts, status, agent, db_path, limit)
     return _run_history_table(raw, seals)
 
 
@@ -332,13 +351,14 @@ def report_run_history_page(
     Returns ``(columns, rows, next_after, total)``. ``next_after`` is the
     ``(created_at, run_id)`` position of the last returned row when a further
     page may exist, else ``None``. Falls back to the (bounded) filesystem path
-    with ``total=None`` when the cache is unavailable — offset-free, one page.
+    when the cache is unavailable: offset-free, one page, so ``next_after`` is
+    ``None`` there even when ``total``, of the runs read, is larger than the page.
     """
     con = _cache_conn(db_path) if db_path is not None else None
     if con is None:
         found = _run_history_raw(capsule_dir, from_ts, to_ts, status, agent)
         cols, rows = _run_history_table(found[:limit], seals)
-        return cols, rows, None, None
+        return cols, rows, None, len(found)
     try:
         from novafabric.registry.runs_cache import query_runs
 
@@ -990,6 +1010,28 @@ def report_alert_digest(
     to_ts: str | None = None,
     limit: int = ALERT_DIGEST_LIMIT,
 ) -> tuple[list[str], list[dict[str, Any]]]:
+    """:func:`read_alert_digest` without its note."""
+    columns, rows, _cut = read_alert_digest(from_ts, to_ts, limit)
+    return columns, rows
+
+
+def _newest_of(
+    rows: list[dict[str, Any]], limit: int, from_ts: str | None
+) -> tuple[list[dict[str, Any]], bool]:
+    """The first *limit* of a log's *rows*, newest first, and whether the report misses one.
+
+    A log is in the order it was written, so when the newest row left out is
+    before *from_ts*, every other one is too and nothing is missing.
+    """
+    missed = _filter_by_date(rows[limit : limit + 1], from_ts, None, ts_field="timestamp")
+    return rows[:limit], bool(missed)
+
+
+def read_alert_digest(
+    from_ts: str | None = None,
+    to_ts: str | None = None,
+    limit: int = ALERT_DIGEST_LIMIT,
+) -> tuple[list[str], list[dict[str, Any]], list[str]]:
     """Alert delivery outcomes + emitted ops.* events, newest first.
 
     Reads the same two sources as ``GET /api/alerts/recent`` via the shared
@@ -1003,6 +1045,10 @@ def report_alert_digest(
     (so the logs cannot be located), raises :class:`ReportSourceUnreadableError`
     (503) — never an empty digest, the same rule as ``GET /api/alerts/recent``.
     Malformed lines inside a readable log are still skipped one by one.
+
+    The third value is the note that says rows are missing, or empty. The newest
+    *limit* entries of each log are read before the dates filter them, so a short
+    or empty digest of an older period can be a cut one.
     """
     try:
         from novafabric.audit import resolve_audit_log_path
@@ -1022,17 +1068,18 @@ def report_alert_digest(
 
     # A missing file yields no rows (tail_lines); any exception is a log that
     # exists and was not read.
-    merged: list[dict[str, Any]] = []
-    covered: set[str] = set()
     try:
-        merged, covered = delivery_rows(audit_path, limit)
+        found, covered = delivery_rows(audit_path, limit + 1)
     except Exception as exc:  # noqa: BLE001 — any read failure is reported
         raise ReportSourceUnreadableError("alert audit log", exc) from exc
+    merged, cut = _newest_of(found, limit, from_ts)
     if events_cfg.log_path is not None:
         try:
-            merged.extend(emitted_rows(events_cfg.log_path, covered, limit))
+            found = emitted_rows(events_cfg.log_path, covered, limit + 1)
         except Exception as exc:  # noqa: BLE001 — any read failure is reported
             raise ReportSourceUnreadableError("events log", exc) from exc
+        emitted, missed = _newest_of(found, limit, from_ts)
+        merged, cut = merged + emitted, cut or missed
     merged.sort(key=lambda r: parse_alert_ts(str(r.get("timestamp", ""))), reverse=True)
 
     out: list[dict[str, Any]] = []
@@ -1058,7 +1105,11 @@ def report_alert_digest(
             "detail": detail,
         })
     out = _filter_by_date(out, from_ts, to_ts, ts_field="ts")
-    return ALERT_DIGEST_COLS, out[:limit]
+    notes = [
+        f"Only the newest {limit:,} entries of each alert log were read, and at most "
+        f"{limit:,} are listed; older ones are not in this report, whatever its dates."
+    ]
+    return ALERT_DIGEST_COLS, out[:limit], notes if cut or len(out) > limit else []
 
 
 # ── 12. API Key Inventory (R4) ────────────────────────────────────────────────
@@ -1103,7 +1154,7 @@ def report_api_key_inventory(
 
 DASHBOARD_AUDIT_COLS = ["ts", "action", "cli_equivalent", "actor_token_fp", "result"]
 
-#: Hard cap for the report (bounded tail read, ADR-0199 rule 1).
+#: Newest entries the report lists (bounded tail read, ADR-0199 rule 1).
 DASHBOARD_AUDIT_LIMIT = 5000
 
 
@@ -1121,7 +1172,7 @@ def report_dashboard_audit(
 
     try:
         entries, _cursor = read_recent_tail(
-            limit=min(limit, DASHBOARD_AUDIT_LIMIT), action=action or None
+            limit=limit, action=action or None
         )
     except Exception:  # noqa: BLE001
         return DASHBOARD_AUDIT_COLS, []

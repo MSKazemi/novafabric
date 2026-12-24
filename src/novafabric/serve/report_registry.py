@@ -27,7 +27,9 @@ from novafabric.viz.svg import (
 ChartKind = Literal["line", "bar", "stacked-bar", "multi-line"]
 
 Rows = list[dict[str, Any]]
-Builder = Callable[[Path, Path | None, dict[str, str]], tuple[list[str], Rows]]
+#: A builder that cuts its own rows returns the note that says so as a third value.
+Built = tuple[list[str], Rows] | tuple[list[str], Rows, list[str]]
+Builder = Callable[[Path, Path | None, dict[str, str]], Built]
 
 
 @dataclass(frozen=True)
@@ -117,11 +119,13 @@ class ReportSpec:
 
     def rows_and_notes(
         self, capsule_dir: Path, db_path: Path | None, filters: dict[str, str]
-    ) -> tuple[list[str], Rows, list[str]]:
-        """The report's columns, rows and caveats, a cut list of rows among them."""
-        columns, rows = self.run(capsule_dir, db_path, filters)
-        rows, cut = _reports.cut_rows(rows, self.max_rows)
-        return columns, rows, [*(self.notes() if self.notes else []), *cut]
+    ) -> tuple[list[str], Rows, list[str], bool]:
+        """The report's columns, rows and caveats, and whether a caveat says rows are cut."""
+        built = self.run(capsule_dir, db_path, filters)
+        rows, cut = _reports.cut_rows(built[1], self.max_rows)
+        if len(built) == 3:
+            cut = [*built[2], *cut]
+        return built[0], rows, [*(self.notes() if self.notes else []), *cut], bool(cut)
 
     def catalog_entry(self) -> dict[str, Any]:
         return {
@@ -168,7 +172,9 @@ REPORTS: dict[str, ReportSpec] = {
                 _f(f, "status"),
                 _f(f, "agent"),
                 db_path=db,
+                limit=_reports.MAX_REPORT_ROWS + 1,
             ),
+            max_rows=_reports.MAX_REPORT_ROWS,
         ),
         ReportSpec(
             report_id="cost-burn",
@@ -292,7 +298,7 @@ REPORTS: dict[str, ReportSpec] = {
             title="Alert Digest",
             audience="Ops",
             filter_keys=("from", "to"),
-            run=lambda cd, db, f: _reports.report_alert_digest(
+            run=lambda cd, db, f: _reports.read_alert_digest(
                 _f(f, "from"), _f(f, "to")
             ),
             notes=_reports.alert_digest_notes,
@@ -324,8 +330,9 @@ REPORTS: dict[str, ReportSpec] = {
             audience="Compliance",
             filter_keys=("action",),
             run=lambda cd, db, f: _reports.report_dashboard_audit(
-                _f(f, "action")
+                _f(f, "action"), limit=_reports.DASHBOARD_AUDIT_LIMIT + 1
             ),
+            max_rows=_reports.DASHBOARD_AUDIT_LIMIT,
             chart=ReportChartSpec(
                 kind="bar",
                 x="ts",
