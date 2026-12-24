@@ -34,6 +34,7 @@ from novafabric.interop.mlflow_scores import ScoreReceipt, check_score_receipt, 
 from novafabric.interop.mlflow_sync import publish_run
 from novafabric.interop.otlp_delivery import deliver_capsule
 from novafabric.interop.otlp_export import build_trace_request
+from novafabric.interop.proof_card import build_proof_card, render_markdown
 from novafabric.provenance import RegisteredModelRef
 
 
@@ -66,6 +67,16 @@ def _check_model(model: dict[str, Any], registry_uri: str) -> object:
     )
 
 
+def _log_card(capsule: str, run_id: str, name: str, tracking_uri: str) -> object:
+    """As in the guide: NovaFabric writes the text, the user's own client logs it."""
+    from mlflow.tracking import MlflowClient  # noqa: PLC0415 -- as in the guide, optional
+
+    card = build_proof_card(capsule)
+    text = render_markdown(card)
+    MlflowClient(tracking_uri).log_text(run_id, text, name)
+    return {"verdict": card.verdict, "text": text}
+
+
 def _record_model(capsule: str, model: dict[str, Any]) -> object:
     return {"added": record_registered_model(capsule, RegisteredModelRef.model_validate(model))}
 
@@ -80,6 +91,7 @@ ACTIONS: dict[str, Callable[..., object]] = {
     "export": export_to_mlflow,
     "feedback": import_feedback,
     "link": link_run,
+    "log_card": _log_card,
     "lookup": lookup_run,
     "publish": publish_run,
     "read_model": read_registered_model,
