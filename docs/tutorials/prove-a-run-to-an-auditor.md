@@ -268,8 +268,8 @@ Hand over the file.
 
 Being precise here matters more than in most docs, because someone may rely on it.
 
-- **It does not prove the decision was correct.** It proves what the system did,
-  not that it should have.
+- **It does not prove the decision was correct.** It shows what capture recorded the
+  system doing, not that it should have done it.
 - **It does not make you compliant** with the EU AI Act, ISO 42001, GDPR, or
   anything else. It produces evidence that *supports* those workflows. The
   exporters map captured facts into a required shape; they do not certify.

@@ -1,7 +1,7 @@
 # Python API Reference
 
-NovaFabric is a CLI-first toolkit, but every capability the `nova` command
-exposes is also reachable as a typed Python API. This reference documents the
+NovaFabric is a CLI-first toolkit whose main capabilities are also reachable as a
+typed Python API. This reference documents the
 public symbols for programmatic **capture, replay, diff, lineage, registry,
 spec validation, reporting, and signing** — so you can embed NovaFabric in a
 test harness, a CI script, an internal tool, or a notebook without shelling out.
@@ -363,6 +363,10 @@ written, at every capture level; the asset's content is not.
 - A reference that does not resolve (no such asset or label, or no registry) is
   recorded with `resolved_version: "unknown"`, gets no lineage edge, and the
   call returns `None`. A string that is not a reference is not recorded.
+- A credential in the name, label or version is redacted in the capsule by the secret scan at
+  finalization, and in the log line for a reference that does not resolve. Personal data, such
+  as an email address, is masked only if you configure a masker. The registry itself is not
+  scanned: do not put a secret in a prompt's name, label or text.
 - Outside capture it does nothing. It never raises.
 - The registry is only read: no schema init or migration, and no file is created
   beside it. One that cannot be read that way counts as unresolved.

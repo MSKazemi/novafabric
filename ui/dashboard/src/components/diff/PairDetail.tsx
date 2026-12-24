@@ -30,6 +30,8 @@ import {
 export interface StreamRecords {
   model_calls: readonly unknown[];
   tool_calls: readonly unknown[];
+  /** Set when these are only the first records of the run: `totals` says how many it has. */
+  page?: { totals: Record<string, number> };
 }
 
 function SideNote({ side, lookup }: { side: 'A' | 'B'; lookup: RecordLookup }) {
@@ -110,8 +112,8 @@ export default function PairDetail({
   onClose: () => void;
 }) {
   const headingId = useId();
-  const lookupA = findRecord(recordsA?.[row.stream], row.stream, row.idA, row.verdict !== 'added');
-  const lookupB = findRecord(recordsB?.[row.stream], row.stream, row.idB, row.verdict !== 'removed');
+  const lookupA = findRecord(recordsA?.[row.stream], row.stream, row.idA, row.verdict !== 'added', recordsA?.page?.totals[row.stream]);
+  const lookupB = findRecord(recordsB?.[row.stream], row.stream, row.idB, row.verdict !== 'removed', recordsB?.page?.totals[row.stream]);
   const recA = lookupA.kind === 'found' ? lookupA.record : null;
   const recB = lookupB.kind === 'found' ? lookupB.record : null;
   const fields = useMemo(() => pairFieldRows(row.stream, recA, recB), [row.stream, recA, recB]);

@@ -16,7 +16,7 @@
 import type { FullCapsule } from '../../../../lib/api';
 import type { FirstFailureTarget, TraceRowEvent } from '../../../capsule/TraceWaterfall';
 import {
-  STREAM_LABEL, firstObservedFailure, runEventsFor, unreadCallsCaveat, type RunEvent, type RunEventsModel,
+  STREAM_LABEL, firstObservedFailure, notHeldReason, runEventsFor, unreadCallsCaveat, type RunEvent, type RunEventsModel,
 } from './eventModel';
 
 const ROWS_CACHE = new WeakMap<RunEventsModel, Map<object, TraceRowEvent>>();
@@ -81,7 +81,7 @@ export function traceSelection(capsule: FullCapsule, selectedKey: string): Trace
   if (!selected) {
     return {
       rows, selected: null, selectedParentSpanId: null,
-      notDrawn: `Event ${selectedKey} is not in this run's capsule.`,
+      notDrawn: `Event ${selectedKey} is ${notHeldReason(capsule)}.`,
     };
   }
   return {

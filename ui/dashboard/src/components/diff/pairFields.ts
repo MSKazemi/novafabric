@@ -40,6 +40,8 @@ export function findRecord(
   stream: StreamKey,
   id: string | null,
   hasCall: boolean,
+  /** How many records the run has, when `records` is only the first part of them. */
+  total: number = records?.length ?? 0,
 ): RecordLookup {
   if (!hasCall) return { kind: 'no_call' };
   if (records == null) return { kind: 'unavailable', why: 'The run could not be loaded, so its record is not shown.' };
@@ -47,6 +49,10 @@ export function findRecord(
   const field = ID_FIELD[stream];
   const hits = records.filter((r): r is Obj => isObj(r) && r[field] === id);
   if (hits.length === 1) return { kind: 'found', record: hits[0] };
+  if (hits.length === 0 && total > records.length) {
+    const name = stream === 'model_calls' ? 'model calls' : 'tool calls';
+    return { kind: 'unavailable', why: `Record ${id} is not in the part of the run that is loaded (first ${records.length.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} ${name}).` };
+  }
   if (hits.length === 0) return { kind: 'unavailable', why: `Record ${id} is not in the loaded capsule.` };
   return { kind: 'unavailable', why: `${hits.length} records share the id ${id}, so the record cannot be identified.` };
 }

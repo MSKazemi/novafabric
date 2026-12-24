@@ -11,6 +11,7 @@ import type { LiveTracker } from '../../../../lib/freshness';
 import type { Tab } from '../../Sidebar';
 import type { StatusFilter, RunSort } from './types';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import { endUrlBrowse } from '../../../../lib/useUrlState';
 
 /** Typing is applied to the query after this long without a keystroke (ms). */
 const SEARCH_DEBOUNCE_MS = 250;
@@ -189,6 +190,7 @@ export default function RunFilters({
           type="date"
           value={since}
           onChange={e => setSince(e.target.value)}
+          onBlur={endUrlBrowse}
           className={`${FIELD_EDGE} rounded bg-[var(--color-bg-sunken)] px-1 py-0.5 font-mono focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--color-accent)]`}
         />
         <label htmlFor="runs-until" className="text-[var(--color-text-faint)]">To</label>
@@ -197,6 +199,7 @@ export default function RunFilters({
           type="date"
           value={until}
           onChange={e => setUntil(e.target.value)}
+          onBlur={endUrlBrowse}
           className={`${FIELD_EDGE} rounded bg-[var(--color-bg-sunken)] px-1 py-0.5 font-mono focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--color-accent)]`}
         />
         {(since || until) && (

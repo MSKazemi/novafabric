@@ -266,6 +266,8 @@ def _capsule_diff(
                 payload["graph_shape"] = shape.to_document()
             if environment is not None:
                 payload["environment_filter"] = environment
+            if assert_no_regressions:
+                payload["assert_no_regressions"] = _gate_document(report)
             typer.echo(json.dumps(payload, indent=2))
         else:
             doc = {**report.as_dict(), **trust}
@@ -273,6 +275,8 @@ def _capsule_diff(
                 doc["graph_shape"] = shape.to_document()
             if environment is not None:
                 doc["environment_filter"] = environment
+            if assert_no_regressions:
+                doc["assert_no_regressions"] = _gate_document(report)
             typer.echo(json.dumps(doc, indent=2))
     elif output_format == "github-annotation":
         typer.echo(format_github_annotations(report))
@@ -320,6 +324,7 @@ def _capsule_diff(
             )
             raise typer.Exit(code=EXIT_CANNOT_COMPARE)
         if report.has_changes:
+            _say_gate_failed(report.differing_sections, output_format)
             raise typer.Exit(code=EXIT_DIFFERENCES)
     if assert_same_shape and shape is not None:
         # Checked before the verdict, as for --assert-no-regressions: a shape
@@ -736,6 +741,32 @@ def _why_incomplete(report: DiffReport) -> str:
     )
 
 
+def _gate_document(report: DiffReport) -> dict[str, Any]:
+    """``--assert-no-regressions`` in the ``json`` output: its result, and why."""
+    if not report.is_complete:
+        return {
+            "result": "cannot_compare",
+            "failed_on": [],
+            "reason": _why_incomplete(report),
+        }
+    failed_on = report.differing_sections
+    return {"result": "fail" if failed_on else "pass", "failed_on": failed_on}
+
+
+def _say_gate_failed(failed_on: list[dict[str, Any]], output_format: DiffOutputFormat) -> None:
+    """Name the differences that made the gate exit 1; ``json`` carries them itself."""
+    if output_format == DiffOutputFormat.json:
+        return
+    parts = []
+    for row in failed_on:
+        counts = [f"{row[kind]} {kind}" for kind in ("changed", "added", "removed") if row[kind]]
+        parts.append(f"{row['section'].replace('_', ' ')} ({', '.join(counts)})")
+    typer.echo(
+        f"--assert-no-regressions: failed: the two sides differ in {'; '.join(parts)} (exit 1).",
+        err=True,
+    )
+
+
 def _asset_diff(
     ref_a: str, ref_b: str, output_format: DiffOutputFormat, assert_no_regressions: bool
 ) -> None:
@@ -774,6 +805,16 @@ def _asset_diff(
         json.loads(asset_b.get("spec_json") or "{}"),
     )
     messages = _asset_diff_messages(doc)
+    failed_on = (
+        [{"section": "spec"} | {k: len(doc[k]) for k in ("changed", "added", "removed")}]
+        if doc["has_changes"]
+        else []
+    )
+    if assert_no_regressions:
+        doc["assert_no_regressions"] = {
+            "result": "fail" if failed_on else "pass",
+            "failed_on": failed_on,
+        }
 
     if output_format == DiffOutputFormat.json:
         typer.echo(json.dumps(doc, indent=2))
@@ -798,6 +839,7 @@ def _asset_diff(
             _plain(f"  {message}")
 
     if assert_no_regressions and doc["has_changes"]:
+        _say_gate_failed(failed_on, output_format)
         raise typer.Exit(code=EXIT_DIFFERENCES)
 
 

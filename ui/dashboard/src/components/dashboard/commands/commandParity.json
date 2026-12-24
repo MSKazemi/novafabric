@@ -1493,6 +1493,9 @@
   "nova eval evidence-gate": {
     "status": "builder-only"
   },
+  "nova evidence export-selection": {
+    "status": "builder-only"
+  },
   "nova evidence sample-index": {
     "status": "builder-only"
   },

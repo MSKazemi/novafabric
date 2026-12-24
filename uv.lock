@@ -5984,16 +5984,17 @@ wheels = [
 
 [[package]]
 name = "signxml"
-version = "5.5.2"
+version = "5.6.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
     { name = "cryptography" },
     { name = "lxml" },
+    { name = "tsp-client" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/75/4d/235862931a84ee46a0361c261429a954544ee3a9edf2683e91adab32f1db/signxml-5.5.2.tar.gz", hash = "sha256:03b0dab2262bd9e5f0d80c246d1d8499c538fe9efa267ea43aa636f9bec1edb1", size = 1782982, upload-time = "2026-12-19T20:19:09.727Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/38/79/69da9190fd3cba6c295a76993d66587d1aea80c57e4750491352c8a432fe/signxml-5.6.1.tar.gz", hash = "sha256:3d30bacdd226d48ad098d5026ddd84a9a389f8116291f4bd4a0cce1ea0a2a415", size = 1799674, upload-time = "2026-12-21T00:36:27.552Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0a/97/d580eebd9a2f36e222c892d21c85a19707e139f48e735f8a420f7a78375b/signxml-5.5.2-py3-none-any.whl", hash = "sha256:6f991a9fdabdb392753198347ab72028bac44dfb1e68b151fbe3a55d5b67f103", size = 78452, upload-time = "2026-12-19T20:19:08.288Z" },
+    { url = "https://files.pythonhosted.org/packages/68/7f/6e8b93dd4c4768cd8e0f6eb22c628e79aad242b0962e3bb36d3521a7b7a3/signxml-5.6.1-py3-none-any.whl", hash = "sha256:e98018b6f6d32ee16b7092ee4987c0fa512d1553e0841affd041373effb2e522", size = 85649, upload-time = "2026-12-21T00:36:25.961Z" },
 ]
 
 [[package]]
@@ -6498,6 +6499,20 @@ wheels = [
 ]
 
 [[package]]
+name = "tsp-client"
+version = "1.3.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "certifi" },
+    { name = "cryptography" },
+    { name = "requests" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/be/08/18652a2c32caea21dd5d61bd2c5f11c4a26ba6373556a492e6ed84c3180a/tsp_client-1.3.0.tar.gz", hash = "sha256:0edc56f01a533cb5bf3f62658ea9c3daf9015936232f63eceacaf546eea5527f", size = 31826, upload-time = "2026-12-20T23:25:23.321Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6d/ff/445c1ea601b60578a15429ecfdfd8a2a611911e263f209a1a6b38852b6eb/tsp_client-1.3.0-py3-none-any.whl", hash = "sha256:7538fb46d7c948c4ae0f6e6f82b3c981c9eb2012072013309aecd3895be10f0c", size = 24730, upload-time = "2026-12-20T23:25:22.035Z" },
+]
+
+[[package]]
 name = "tuf"
 version = "7.0.1"
 source = { registry = "https://pypi.org/simple" }
@@ -6528,11 +6543,11 @@ wheels = [
 
 [[package]]
 name = "types-pyyaml"
-version = "6.0.12.20261217"
+version = "6.0.12.20261220"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/9a/37/1e224390143c8abdfba444586e5f393b237aea10ae2811316d02ee108b7d/types_pyyaml-6.0.12.20261217.tar.gz", hash = "sha256:34474947c7dde601b2afef65857add97b9abd5a3f22b84b57202aa5449db892f", size = 19390, upload-time = "2026-12-17T07:51:55.656Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a8/15/2448ba21f33c8a1b1eef7fdc2626dee3064bf46c0d285def28b110db4b8e/types_pyyaml-6.0.12.20261220.tar.gz", hash = "sha256:3b04312cb013424b07765f8ab386cd26b5e2b7f22026afe2ea74e3992726067e", size = 19436, upload-time = "2026-12-20T07:17:30.204Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/94/59/bbfe6fc3205ac9bdd33ccf4814ad076e756aedd603bb9bf3454db4c32cfe/types_pyyaml-6.0.12.20261217-py3-none-any.whl", hash = "sha256:046572601c2bbc19561b8dbc9f9c1fdc3e8c560230f9b36f10c1dcc00e50731d", size = 21488, upload-time = "2026-12-17T07:51:54.898Z" },
+    { url = "https://files.pythonhosted.org/packages/36/78/3c3a46c49bddee9391e86f327088e5a052f188d47f92b5e1b91a7f82ab3f/types_pyyaml-6.0.12.20261220-py3-none-any.whl", hash = "sha256:d64bf06d1c034cfbf3c9abebefdb3df3432511e21703a2225322b1d7f973feee", size = 21498, upload-time = "2026-12-20T07:17:29.359Z" },
 ]
 
 [[package]]

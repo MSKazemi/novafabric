@@ -5,7 +5,7 @@
  * first, so a position means something else in every comparison. A call with no
  * id of its own is counted, never placed by guess.
  */
-import type { AlignedComparison, AlignedRow, StreamKey } from './alignedComparison';
+import { isPart, type AlignedComparison, type AlignedRow, type StreamKey } from './alignedComparison';
 
 export interface MultiRow {
   /** The baseline record id. */
@@ -63,7 +63,21 @@ export function alignRuns(stream: StreamKey, comparisons: ReadonlyArray<AlignedC
   return { rows: [...byId.values()], unplaced, added };
 }
 
-/** True unless every answered run has this call unchanged. */
-export function rowDiffers(row: MultiRow, comparisons: ReadonlyArray<AlignedComparison | null>): boolean {
-  return row.cells.some((cell, column) => comparisons[column] !== null && cell?.verdict !== 'unchanged');
+/** True when the run's pair for a call may be on a page that is not loaded. */
+export function mayBeUnloaded(comparison: AlignedComparison | null, stream: StreamKey): boolean {
+  return comparison?.part != null && isPart(comparison.part[stream]);
+}
+
+/** True unless every answered run has this call unchanged, as far as its pairs are loaded. */
+export function rowDiffers(row: MultiRow, comparisons: ReadonlyArray<AlignedComparison | null>, stream: StreamKey): boolean {
+  return row.cells.some((cell, column) => {
+    const comparison = comparisons[column];
+    if (comparison === null || (cell === null && mayBeUnloaded(comparison, stream))) return false;
+    return cell?.verdict !== 'unchanged';
+  });
+}
+
+/** How many calls only this run has: the server's count when not every pair is loaded. */
+export function addedCount(comparison: AlignedComparison, stream: StreamKey, listed: readonly AlignedRow[]): number {
+  return comparison.part?.[stream].added ?? listed.length;
 }

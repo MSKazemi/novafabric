@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { api } from '../../lib/api';
 import { downloadEvidenceBundle } from '../../lib/evidenceDownload';
 import type { EvidenceDetail } from '../../lib/api';
@@ -47,6 +47,16 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
       .finally(() => setLoading(false));
   }, [bundleId]);
 
+  // The row that opened this view and the Verify button both leave when their work is
+  // done. If one had the focus, it goes to what came in its place, not to the page.
+  const backRef = useRef<HTMLButtonElement>(null);
+  const verdictRef = useRef<HTMLDivElement>(null);
+  const answered = verify.status === 'pass' || verify.status === 'warn' || verify.status === 'fail';
+  useEffect(() => {
+    if (!detail || document.activeElement !== document.body) return;
+    (answered ? verdictRef : backRef).current?.focus({ preventScroll: true });
+  }, [detail, answered]);
+
   async function handleDownload() {
     setDownloading(true);
     setDownloadError(null);
@@ -77,6 +87,15 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
           status: 'warn',
           message: `Signed content verifies, but ${unsigned.length} member(s) are not covered by any signature (legacy bundle).`,
           details: unsigned,
+        });
+      } else if (r.scope_note) {
+        // Before every other note: a selection must never read as the whole.
+        setVerify({
+          status: 'warn',
+          message:
+            `Signed content verifies. ${r.scope_note}.` +
+            (r.signer_trust === 'anchored' ? '' : ' The signer is not pinned.'),
+          details: notes,
         });
       } else if (notes.length > 0) {
         setVerify({
@@ -125,6 +144,7 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
       {/* Header */}
       <div className="flex items-center gap-3 px-4 py-2 border-b border-[var(--color-border)] shrink-0">
         <button
+          ref={backRef}
           onClick={onBack}
           className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
         >
@@ -156,7 +176,7 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
         <div className="grid grid-cols-3 gap-3 text-xs">
           <div>
             <div className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] mb-1">Run ID</div>
-            <code className="font-mono text-[var(--color-text)]" title={detail.run_id}>
+            <code className="font-mono break-all text-[var(--color-text)]" title={detail.run_id}>
               {detail.run_id.length > 24 ? `${detail.run_id.slice(0, 24)}…` : detail.run_id}
             </code>
           </div>
@@ -181,7 +201,7 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
             <div className="flex items-center gap-2 text-xs">
               <span className="text-[var(--color-text-faint)]">Signer key:</span>
               <code
-                className="font-mono bg-[var(--color-bg-raised)] px-1.5 py-0.5 rounded text-[var(--color-text)]"
+                className="min-w-0 break-all font-mono bg-[var(--color-bg-raised)] px-1.5 py-0.5 rounded text-[var(--color-text)]"
                 title="SHA-256 of the public key whose signature verified"
               >
                 {detail.signing_key_fingerprint}
@@ -198,6 +218,8 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
             <p className="text-xs text-[var(--color-text-faint)]">No signature verified for this bundle.</p>
           )}
 
+          {/* Always there, so that the verdict is announced when it arrives. */}
+          <div ref={verdictRef} role="status" tabIndex={-1} className="space-y-2">
           {verify.status === 'pass' && (
             <div className="rounded p-2 bg-[color-mix(in_oklab,var(--color-status-success)_12%,transparent)] text-[var(--color-status-success)] text-xs">
               ✓ {verify.message}
@@ -214,10 +236,11 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
             </div>
           )}
           {verify.details.length > 0 && (
-            <ul className="text-[11px] font-mono text-[var(--color-text-muted)] list-disc pl-5 max-h-32 overflow-auto">
+            <ul className="text-[11px] font-mono text-[var(--color-text-muted)] list-disc pl-5 max-h-32 overflow-auto [overflow-wrap:anywhere]">
               {verify.details.map((d) => <li key={d}>{d}</li>)}
             </ul>
           )}
+          </div>
 
           {(verify.status === 'idle' || verify.status === 'running') && (
             <button

@@ -131,6 +131,39 @@ call open longer.
 A header value with leading or trailing spaces or tabs is refused, so strip a key you read from a
 file.
 
+## Which Langfuse prompt a run used
+
+**Status: experimental; ships in the next release.** Tested with spans recorded from Langfuse's
+Python SDK 5.3.0. [The live check](../../integrations/langfuse/README.md) passed for it on
+2026-12-24, with that SDK and a self-hosted Langfuse 4.104.0. Langfuse Cloud was not tried.
+
+When a model span sent to the [OTLP import](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental)
+carries Langfuse's
+[prompt attributes](https://langfuse.com/integrations/native/opentelemetry#observation-level-attributes)
+(`langfuse.observation.prompt.name` and `.version`, or `langfuse.prompt.name` and `.version`),
+the capsule keeps them on that model call, under `otlp.unmapped`. The dashboard shows them on the
+call in the trace's Thread tab and in the capsule inspector:
+
+```text
+Langfuse prompt movie-critic, version 3 (stated by the source, not checked)
+```
+
+- It is what the sender wrote. NovaFabric does not ask Langfuse whether the version exists, what
+  its text is, or which label pointed at it, so there is no content hash.
+- It is not a recorded asset: `assets.jsonl` and `lineage.jsonl` do not get it, and `nova diff`
+  does not compare it. To pin a version with its hash, register the prompt and call
+  [`record.asset`](../python-api.md#recordassetref).
+- Only a span that is imported as a model call can carry it: one with `gen_ai.*` or OpenInference
+  attributes, or a `generation` or `embedding` of the Langfuse SDK. On any other span the prompt is
+  not kept.
+- From the SDK's own spans the import takes the type (`generation`, `embedding` or `tool`), the
+  model, the input and output token counts and the outcome. Input and output are withheld like any
+  message content. Model parameters, cost and other usage counts are not imported, and spans that
+  only group calls are skipped.
+- A run captured with `nova capture` does not get it: capture does not read Langfuse's objects.
+- A name over 256 characters is withheld like message content. A credential in the name is
+  redacted by the [usual scan](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental).
+
 ## Read an exported score file
 
 **Status: experimental.** Python API only. It is written against the score shapes in Langfuse's

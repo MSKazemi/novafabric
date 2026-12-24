@@ -52,13 +52,22 @@ client = openai.OpenAI(
     api_key="sk-test-not-a-key", base_url=os.environ["AGENT_URL"], max_retries=0
 )
 seen = []
+# The arguments are the output and no function runs: the one tool is forced.
+function = {"name": "get_weather", "parameters": {"type": "object"}}
 if os.environ["AGENT_KIND"] == "chat":
     messages = [{"role": "user", "content": "q"}]
-    for chunk in client.chat.completions.create(model="m", messages=messages, stream=True):
+    for chunk in client.chat.completions.create(
+        model="m", messages=messages, stream=True,
+        tools=[{"type": "function", "function": function}],
+        tool_choice={"type": "function", "function": {"name": "get_weather"}},
+    ):
         for choice in chunk.choices:
             seen.append([choice.delta.model_dump(exclude_none=True), choice.finish_reason])
 else:
-    for event in client.responses.create(model="m", input="q", stream=True):
+    for event in client.responses.create(
+        model="m", input="q", stream=True, tools=[{"type": "function", **function}],
+        tool_choice={"type": "function", "name": "get_weather"},
+    ):
         seen.append(event.type)
 with open(os.environ["AGENT_OUT"], "w") as handle:
     json.dump(seen, handle)

@@ -33,6 +33,7 @@ interface SupportHandoffProps {
  */
 export default function SupportHandoff({ context, missingExtras = [], focusOnMount = false, onDismiss }: SupportHandoffProps) {
   const [copyMessage, setCopyMessage] = useState('');
+  const copies = useRef(0);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -40,11 +41,14 @@ export default function SupportHandoff({ context, missingExtras = [], focusOnMou
   }, [focusOnMount]);
 
   const copyCommand = async (command: string) => {
+    // Every other message ends with a no-break space, so that copying the same
+    // command twice changes the region's text and is announced again (as CopyButton does).
+    const again = ++copies.current % 2 === 0 ? '\u00a0' : '';
     try {
       await navigator.clipboard.writeText(command);
-      setCopyMessage(`${command} copied.`);
+      setCopyMessage(`${command} copied.${again}`);
     } catch {
-      setCopyMessage('Clipboard unavailable. Select the command text and copy it manually.');
+      setCopyMessage(`Clipboard unavailable. Select the command text and copy it manually.${again}`);
     }
   };
 

@@ -469,6 +469,7 @@ class _WrappedGraph:
         writer = open_capsule_writer(self._data_dir, run_id, hook="adapter-langgraph")
         if writer is None:
             return None
+        writer.record_identity({"framework": "langgraph"})
         return writer, run_id, root_span_id, writer.capsule_dir
 
     def _start_invoke(

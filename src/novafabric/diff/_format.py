@@ -6,6 +6,7 @@ from typing import Any
 from novafabric._oneline import DEFAULT_LIMIT, PATH_LIMIT, one_line
 from novafabric.diff._first_divergence import format_first_divergence
 from novafabric.diff._report import DiffReport
+from novafabric.diff._withheld import NOT_RECORDED
 
 #: Record file each ``skipped_malformed_lines`` key counts lines of.
 RECORD_FILES = {
@@ -45,6 +46,16 @@ def content_not_comparable_messages(report: DiffReport) -> list[str]:
         for name, reason in report.withheld_not_compared.items()
     )
     return messages
+
+
+def not_recorded_messages(report: DiffReport) -> list[str]:
+    """One sentence per stream or message a run left out at its capture level."""
+    return [
+        f"{name}: content not recorded, not compared ({reason})"
+        if reason != NOT_RECORDED
+        else f"{name}: {reason}, not compared"
+        for name, reason in report.not_recorded.items()
+    ]
 
 
 def _no_diff_verdict(report: DiffReport) -> str:
@@ -282,6 +293,9 @@ def format_text(report: DiffReport) -> str:
         lines.append("Content not compared (keyed digests):")
         for message in not_comparable:
             lines.append(f"  ? {message}")
+    if report.not_recorded:
+        lines.append("Note (does not change the exit code):")
+        lines.extend(f"  ? {message}" for message in not_recorded_messages(report))
 
     definitions = tool_definition_messages(report)
     if definitions:
@@ -384,6 +398,10 @@ def format_github_annotations(report: DiffReport) -> str:
     lines.extend(
         f"::notice title=NovaFabric Diff::{_annotation_data(f'Skill file: {m}')}"
         for m in skill_file_messages(report)
+    )
+    lines.extend(
+        f"::notice title=NovaFabric Diff::{_annotation_data(m)}"
+        for m in not_recorded_messages(report)
     )
 
     if not report.has_changes:

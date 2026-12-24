@@ -32,8 +32,17 @@ describe('commands that take a whole command line', () => {
       );
     }
     expect(GENERATED_COMMANDS.filter((c) => c.fields.some((f) => f.argv)).map((c) => c.name).sort()).toEqual([
-      'nova capture', 'nova experiment run', 'nova mcp-proxy',
+      'nova capture', 'nova evidence export-selection', 'nova experiment run', 'nova mcp-proxy',
     ]);
+  });
+
+  it('writes each capsule of a partial evidence export as its own argument, after the options', () => {
+    const built = buildCommandString(byName('nova evidence export-selection'), {
+      capsule: "runs/run-1 'runs/run 2'", population: 'runs.txt', key: 'k.pem', output: 'handover.zip',
+    });
+    expect(built).toBe(
+      "nova evidence export-selection --population runs.txt --key k.pem --output handover.zip -- runs/run-1 'runs/run 2'",
+    );
   });
 
   it('shows why a shell expression cannot be copied, and disables Copy', () => {

@@ -214,8 +214,52 @@ def unredacted_capsule_message(command: str) -> str:
     )
 
 
-def incomplete_capsule_message(kind: IncompleteKind) -> str:
-    """The one-line explanation every command prints for *kind*."""
+#: The key of ``recovered.json`` that keeps what the run's lock said about its call.
+RECOVERED_IDENTITY_KEY = "call"
+_MAX_RECOVERED_BYTES = 64 * 1024
+
+
+def unfinished_call(capsule_dir: Path) -> dict[str, str] | None:
+    """Which call an unfinished capsule belongs to (experimental); None: not known.
+
+    Read from the lock beside it, or from ``recovered.json`` once it was recovered. The keys
+    are those of ``_run_lock.IDENTITY_KEYS``. It is what the recording process claimed, and
+    is never derived from anything else in the capsule. Never raises.
+    """
+    from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file  # noqa: PLC0415
+    from novafabric.capture._run_lock import checked_identity, identity_of  # noqa: PLC0415
+
+    try:
+        real = capsule_dir.resolve()
+        found = identity_of(real.parent, real.name)
+        if found is not None or not os.path.lexists(real / RECOVERED_NAME):
+            return found
+        note = json.loads(
+            read_capsule_file(
+                real, RECOVERED_NAME, operation="incomplete-capsule check",
+                max_bytes=_MAX_RECOVERED_BYTES,
+            )
+        )
+    except (OSError, CapsuleEntryError, ValueError, RecursionError, RuntimeError):
+        return None
+    call = note.get(RECOVERED_IDENTITY_KEY) if isinstance(note, dict) else None
+    return checked_identity(call) if isinstance(call, dict) else None
+
+
+def unfinished_call_text(capsule_dir: Path) -> str | None:
+    """:func:`unfinished_call` in one line, or None when it is not known."""
+    call = unfinished_call(capsule_dir)
+    return None if call is None else ", ".join(f"{k} {v}" for k, v in call.items())
+
+
+def incomplete_capsule_message(kind: IncompleteKind, capsule_dir: Path | None = None) -> str:
+    """The one-line explanation every command prints for *kind*.
+
+    With *capsule_dir* it also names the call, when the capture recorded which it was.
+    """
+    call = None if capsule_dir is None else unfinished_call_text(capsule_dir)
+    if call is not None:
+        return f"{incomplete_capsule_message(kind)}; the call recorded at its start: {call}"
     if kind == "no-manifest":
         return (
             "incomplete capsule: no capsule.yaml — the capture stopped before it "
@@ -239,7 +283,7 @@ def incomplete_capsule_warning(capsule_dir: Path, command: str) -> str | None:
     """
     kind = incomplete_capsule_kind(capsule_dir)
     if kind is not None:
-        reason = incomplete_capsule_message(kind)
+        reason = incomplete_capsule_message(kind, capsule_dir)
     else:
         torn = torn_jsonl_streams(capsule_dir)
         if not torn:

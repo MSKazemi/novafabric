@@ -5,6 +5,7 @@ Prints ``PASS`` or ``FAIL`` per check and exits 1 on any ``FAIL``. Run it on a
 throwaway machine with Docker: it starts Langfuse's own compose file, pinned by
 commit and digest, with made-up credentials, on loopback only. It captures
 synthetic runs, exports them and reads them back through Langfuse's public API.
+One check goes the other way: it imports what Langfuse's own SDK sends.
 
 The containers and their volumes are removed at the end. Standard library only.
 """
@@ -12,6 +13,7 @@ The containers and their volumes are removed at the end. Standard library only.
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import http.client
 import json
@@ -58,6 +60,7 @@ IMAGES = {
 }
 PROJECT = "nova-langfuse-live"
 OPENAI_VERSION = "3.76.1"
+SDK_VERSION = "5.3.0"
 TRACES = "/api/public/otel/v1/traces"
 MODEL = "nova-live-model-2026"  # what the stand-in model says it is
 TOKENS = (120, 30)
@@ -148,6 +151,27 @@ class LostAnswer(_Quiet):
         self.answer(reply.status, answer)
 
 
+class Recorder(_Quiet):
+    """Passes the SDK's requests on to Langfuse and keeps the trace exports."""
+
+    upstream_port = 0
+    exports: list[bytes] = []
+
+    def _pass_on(self) -> None:
+        body = self.read_body()
+        if self.command == "POST" and self.path == TRACES:
+            zipped = self.headers.get("content-encoding") == "gzip"
+            self.exports.append(gzip.decompress(body) if zipped else body)
+        upstream = http.client.HTTPConnection("127.0.0.1", self.upstream_port, timeout=30)
+        dropped = ("host", "connection", "accept-encoding")
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in dropped}
+        upstream.request(self.command, self.path, body, headers)
+        reply = upstream.getresponse()
+        self.answer(reply.status, reply.read())
+
+    do_GET = do_POST = _pass_on  # noqa: N815 -- http.server's names
+
+
 def _serve(handler: type[BaseHTTPRequestHandler]) -> str:
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -169,9 +193,11 @@ class Live:
         self.work = work
         self.python = str(work / "nova-venv" / "bin" / "python")
         self.nova = str(work / "nova-venv" / "bin" / "nova")
+        self.sdk_python = str(work / "sdk-venv" / "bin" / "python")
         self.port = _free_port()
         self.url = f"http://127.0.0.1:{self.port}"
         self.secret_key = "sk-" + "lf-" + secrets.token_hex(16)
+        self.public_key = "pk-" + "lf-" + secrets.token_hex(16)
         self.project_id = "nova-live-project"
         self.capsules: dict[str, Path] = {}
         self.requests: dict[str, dict[str, Any]] = {}
@@ -197,7 +223,12 @@ class Live:
                   "--wheel-dir", str(self.work / "dist"), str(REPO)])
             (built,) = (self.work / "dist").glob("novafabric-*.whl")
             nova_wheel = str(built)
-        _run([*pip, nova_wheel, f"openai=={OPENAI_VERSION}"])
+        # The extra reads the protobuf that Langfuse's SDK sends.
+        _run([*pip, f"{nova_wheel}[otlp]", f"openai=={OPENAI_VERSION}"])
+        # Apart, so that the SDK's requirements do not change NovaFabric's.
+        _run([sys.executable, "-m", "venv", str(self.work / "sdk-venv")])
+        _run([self.sdk_python, "-m", "pip", "install", "--quiet",
+              f"langfuse=={SDK_VERSION}", f"openai=={OPENAI_VERSION}"])
 
     def configure(self) -> None:
         """Write the pinned compose file, the pins on top of it and the credentials."""
@@ -241,7 +272,7 @@ class Live:
             "LANGFUSE_INIT_ORG_NAME": "nova-live",
             "LANGFUSE_INIT_PROJECT_ID": self.project_id,
             "LANGFUSE_INIT_PROJECT_NAME": "nova-live",
-            "LANGFUSE_INIT_PROJECT_PUBLIC_KEY": "pk-" + "lf-" + secrets.token_hex(16),
+            "LANGFUSE_INIT_PROJECT_PUBLIC_KEY": self.public_key,
             "LANGFUSE_INIT_PROJECT_SECRET_KEY": self.secret_key,
         }
 
@@ -292,7 +323,7 @@ class Live:
         """Every row the public API lists, for one trace or for the whole project."""
         query = {
             "limit": "100",
-            "fields": "core,basic,time,io,metadata,model,usage,metrics,trace_context",
+            "fields": "core,basic,time,io,metadata,model,usage,prompt,metrics,trace_context",
             "expandMetadata": "attributes,resourceAttributes,scope",
         }
         if trace_id:
@@ -632,6 +663,50 @@ def _(live: Live) -> None:
     for file in files:
         text = file.read_text(encoding="utf-8")
         expect([s for s in (*LEAKS, live.secret_key) if s in text], [], f"secrets in {file.name}")
+
+
+# -- check: the way back ---------------------------------------------------------
+
+
+# Last, because it adds a trace with content to the project.
+@check("prompt-link", "a run of Langfuse's own SDK, imported, states the prompt version it used")
+def _(live: Live) -> None:
+    Recorder.upstream_port = live.port
+    env = {**live.env, **CONTENT, "NOVA_LIVE_MODEL_URL": _serve(ModelStandIn),
+           "LANGFUSE_BASE_URL": _serve(Recorder), "LANGFUSE_PUBLIC_KEY": live.public_key,
+           "LANGFUSE_SECRET_KEY": live.secret_key}
+    used = json.loads(_run([live.sdk_python, str(HERE / "prompt.py")], env=env))
+    expect(used["version"], 2, "the version the label gave when the run started")
+    linked = [(used["name"], 2)] * 2
+
+    def in_langfuse() -> list[tuple[str, int]]:
+        return [(row["promptName"], row["promptVersion"])
+                for row in live.observations(used["trace_id"]) if row["type"] == "GENERATION"]
+
+    _until(lambda: len(in_langfuse()) == 2, ARRIVAL_TIMEOUT_S, "the SDK's generations")
+    expect(in_langfuse(), linked, "the prompt Langfuse links to them")
+
+    files = []
+    for number, body in enumerate(Recorder.exports):
+        files.append(live.work / f"sdk-export-{number}.pb")
+        files[-1].write_bytes(body)
+    runs = json.loads(_run(
+        [live.python, str(HERE / "ingest.py"), str(live.work / "imported"), *map(str, files)],
+        env=live.env))
+    for run in runs:
+        expect(run["producers"], [f"langfuse-sdk@{SDK_VERSION}"], "the sender in the export")
+    calls = [call for run in runs for call in run["calls"]]
+    prefix = "langfuse.observation.prompt"
+    stated = [call.get("otlp.unmapped", {}) for call in calls]
+    expect([(s.get(f"{prefix}.name"), s.get(f"{prefix}.version")) for s in stated], linked,
+           "the prompt the imported calls state")
+    expect([(c.get("gen_ai.usage.input_tokens"), c.get("gen_ai.usage.output_tokens"))
+            for c in calls], [TOKENS] * 2, "tokens of the imported calls")
+    for path in (live.work / "imported").rglob("*"):
+        data = path.read_bytes() if path.is_file() else b""
+        expect([leak for leak in LEAKS if leak.encode() in data], [], f"content in {path.name}")
+        if path.name in ("assets.jsonl", "lineage.jsonl"):
+            expect(used["name"].encode() in data, False, f"the stated prompt is in {path.name}")
 
 
 # ------------------------------------------------------------------------------

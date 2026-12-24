@@ -39,9 +39,11 @@ from seal.test_verify_bundle_incomplete import _MARKER, _sealed_capture
 from seal.test_verify_evidence_bundle import _files, _make_bundle
 
 from novafabric.evidence.bundle import (
+    MEMBERS_STATEMENT_FILES,
     CapsuleSetBundleBuilder,
     EvidenceBundleBuilder,
     _canonical_manifest_hash,
+    sign_members_statement,
 )
 from novafabric.evidence.bundle_verify import verify_bundle_archive
 from novafabric.evidence.intoto import dsse_sign, dsse_sign_payload
@@ -102,7 +104,19 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
             "unsafe": EvidenceBundleBuilder(unsafe, signer, root / "unsafe.zip").build(),
             "corrected": EvidenceBundleBuilder(corrected, signer, root / "corrected.zip").build(),
             "set": CapsuleSetBundleBuilder([unsafe, corrected], signer, root / "set.zip").build(),
+            "curated": CapsuleSetBundleBuilder(
+                [unsafe, corrected], signer, root / "curated.zip", curation={"items": []}
+            ).build(),
         }
+        for name, left_out in (("partial", ["run-left-1", "run-left-2"]), ("whole", [])):
+            ids = [
+                yaml.safe_load((c / "capsule.yaml").read_text())["run_id"]
+                for c in (unsafe, corrected)
+            ]
+            bundles[name] = CapsuleSetBundleBuilder(
+                [unsafe, corrected], signer, root / f"{name}.zip", population=[*ids, *left_out],
+                exported_by="<b>A. Tester</b>" if name == "partial" else None,
+            ).build()  # fmt: skip
         mp.setattr(EvidenceBundleBuilder, "_SIGN_MEMBERS", False)
         bundles["legacy"] = EvidenceBundleBuilder(corrected, signer, root / "legacy.zip").build()
     finally:
@@ -142,6 +156,12 @@ def _same(built: dict[str, Any], bundle: Path, key: Path | None) -> dict[str, An
     verdict, trust, unsigned = _python(bundle, key)
     assert (result["verdict"], result["signerTrust"]) == (verdict, trust), result["problems"]
     assert sorted(result["unsignedMembers"]) == sorted(unsigned)
+    with zipfile.ZipFile(bundle) as zf:
+        outcome = verify_bundle_archive(
+            zf, trusted_public_pems=[key.read_bytes()] if key is not None else []
+        )
+    left_out = outcome.selection.left_out_run_ids if outcome.selection is not None else []
+    assert (result["scopeNote"], result["leftOut"]) == (outcome.scope_note, left_out)
     return result
 
 
@@ -221,6 +241,66 @@ def test_golden_bundles_get_the_python_verdict(
         assert result["verdict"] == "passed_signed_content_only"
         assert statuses["Every file is covered by the signed members statement"] == "not_checked"
     assert result["notChecked"]
+
+
+@pytest.mark.parametrize("name", ["partial", "whole", "curated", "set"])
+def test_the_page_says_what_a_selection_leaves_out(built: dict[str, Any], name: str) -> None:
+    result = _same(built, built[name], built["key"])
+
+    assert result["verdict"] == "passed"
+    assert result["partial"] is (name == "partial")
+    assert result["leftOut"] == (["run-left-1", "run-left-2"] if name == "partial" else [])
+    note = {"partial": "holds 2 of the 4 runs", "whole": "holds all 2 runs", "curated": "Curated"}
+    assert note[name] in result["scopeNote"] if name in note else result["scopeNote"] is None
+    who = {"partial": "<b>A. Tester</b>", "whole": "not stated"}.get(name)
+    assert result["stated"] == ([f"Exported by: {who}", "Authority: not stated"] if who else [])
+
+
+def _resign(built: dict[str, Any], members: dict[str, bytes]) -> None:
+    """The members statement again, by its own signer, over *members* as they now are."""
+    _refresh_manifest(members)
+    manifest = json.loads(members.pop("manifest.json"))
+    covered = {
+        n: "sha256:" + hashlib.sha256(d).hexdigest()
+        for n, d in members.items()
+        if n not in MEMBERS_STATEMENT_FILES
+    }
+    members.update(sign_members_statement(manifest, covered, LocalSigner(built["private"])))
+    members["manifest.json"] = json.dumps(manifest).encode()
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        ({"left_out_run_ids": ["run-left-1"]}, "do not match its lists"),
+        ({"left_out_run_ids": ["run-left-1", "run-left-1"]}, "lists a run twice"),
+        ({"held_run_ids": ["run-x", "run-y"]}, "are not the runs the bundle signs"),
+        ({"note": "nothing is missing"}, "not a declaration this version reads"),
+        (
+            {"export_statement": {"exported_by": "A", "authority": "B", "basis": "checked"}},
+            "not a declaration this version reads",
+        ),
+        (None, ""),
+    ],
+    ids=["count", "repeated", "other-runs", "unknown-field", "claims-a-check", "unsigned-edit"],
+)
+def test_a_wrong_declaration_fails_in_both(
+    built: dict[str, Any], change: dict[str, Any] | None, why: str, request: Any
+) -> None:
+    def edit(members: dict[str, bytes]) -> None:
+        declared = json.loads(members["selection.json"])
+        declared.update(change or {"left_out_run_ids": []})
+        members["selection.json"] = json.dumps(declared).encode()
+        if change is None:
+            _refresh_manifest(members)
+        else:
+            _resign(built, members)
+
+    name = "selection-" + str(request.node.callspec.id)
+    result = _same(built, _rewrite(built, name, edit, source="partial"), built["key"])
+
+    assert result["verdict"] == "failed"
+    assert any(why in p for p in result["problems"]), result["problems"]
 
 
 @pytest.mark.parametrize(

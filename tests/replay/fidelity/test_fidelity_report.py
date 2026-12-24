@@ -241,7 +241,7 @@ def _registered(sid: str) -> dict[str, Any]:
     if sid == "S6":
         counters = {"fidelity_verdict": "diverged"}
         return _summary(sid, counters=counters, outside_writes=["ledger.txt"])
-    if sid == "S25":
+    if SCENARIOS[sid].expected == {"not-compared"}:
         return _summary(sid, counters={"fidelity_verdict": "not_compared"})
     if sid == "S14":
         return _summary(

@@ -45,6 +45,18 @@ describe('local support handoff', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Select the command text'));
   });
 
+  it('announces the same command again when it is copied a second time', async () => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn().mockResolvedValue(undefined) } });
+    render(<SupportHandoff context="disconnected" />);
+    const status = screen.getByRole('status');
+    fireEvent.click(screen.getByRole('button', { name: 'Copy nova doctor' }));
+    await waitFor(() => expect(status).toHaveTextContent('nova doctor copied.'));
+    const first = status.textContent;
+    fireEvent.click(screen.getByRole('button', { name: 'Copy nova doctor' }));
+    await waitFor(() => expect(status.textContent).not.toBe(first));
+    expect(status).toHaveTextContent('nova doctor copied.');
+  });
+
   it('shows offline guidance when the connection panel has an error', () => {
     render(<ConnectPanel bootError={{ message: 'Server is unreachable', kind: null }} setBootError={vi.fn()} onConnected={vi.fn()} />);
     expect(screen.getByRole('region', { name: 'Local troubleshooting' })).toBeInTheDocument();
@@ -85,7 +97,12 @@ describe('local support handoff', () => {
     expect(await screen.findByRole('region', { name: 'Local troubleshooting' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'nova doctor' }));
-    expect(screen.getByRole('button', { name: 'running…' })).toBeDisabled();
+    // Not `disabled`, which would drop the keyboard focus; a second press asks nothing.
+    const running = screen.getByRole('button', { name: 'running…' });
+    expect(running).toBeEnabled();
+    expect(running).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(running);
+    expect(doctorMock).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('region', { name: 'Local troubleshooting' })).not.toBeInTheDocument();
     resolveRecheck(recovered);
     await screen.findByText('ready');
@@ -236,6 +253,17 @@ describe('support handoff focus (#312)', () => {
     expect(screen.getByRole('button', { name: 'nova doctor' })).toHaveFocus();
     // The guidance stays on screen; Escape only moves focus.
     expect(screen.getByRole('region', { name: 'Local troubleshooting' })).toBeInTheDocument();
+  });
+
+  it('keeps focus on the trigger and announces the result when every check is ok', async () => {
+    doctorMock.mockResolvedValue({ ok: true, checks: [{ name: 'registry', ok: true, detail: 'ready' }] });
+    render(<DoctorPanel />);
+    const trigger = screen.getByRole('button', { name: 'nova doctor' });
+    trigger.focus();
+    fireEvent.click(trigger);
+    expect(screen.getByText('Running diagnostics.')).toHaveAttribute('aria-live', 'polite');
+    expect(await screen.findByText('Diagnostics finished: 1 of 1 checks ok.')).toHaveAttribute('aria-live', 'polite');
+    expect(screen.getByRole('button', { name: 'nova doctor' })).toHaveFocus();
   });
 
   it('does not take focus or offer Escape unless the caller asks', () => {

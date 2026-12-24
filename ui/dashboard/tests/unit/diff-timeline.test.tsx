@@ -140,7 +140,7 @@ describe('several runs in time order', () => {
     open();
     await waitFor(() => expect(callIds()).toEqual(['MC-1', 'TC-1', 'MC-2']));
 
-    expect(getRunMock.mock.calls).toEqual([['BASE']]);
+    expect(getRunMock.mock.calls.map(c => c[0])).toEqual(['BASE']);
     const [, one, two] = within(rowOf('MC-2')).getAllByRole('cell');
     expect(one).toHaveTextContent('Changed');
     expect(two).toHaveTextContent('no comparison');

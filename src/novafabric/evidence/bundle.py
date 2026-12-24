@@ -38,6 +38,12 @@ from novafabric.capture._ulid import new_ulid
 from novafabric.evidence.admissibility import Custodian, admissibility_block
 from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
 from novafabric.evidence.merkle import capsule_merkle_root, capsule_root
+from novafabric.evidence.selection import (
+    SELECTION_FILENAME,
+    BundleSelection,
+    declare_selection,
+    readme_section,
+)
 from novafabric.evidence.signing import LocalSigner
 from novafabric.policy import (
     PolicyDeniedError,
@@ -1494,11 +1500,21 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
         require_seal: bool = False,
         expected_roots: Mapping[Path, str] | None = None,
         workspace: Path | None = None,
+        population: Sequence[str] | None = None,
+        exported_by: str | None = None,
+        authority: str | None = None,
     ) -> None:
         """*expected_roots*: the Merkle root each capsule had when the caller resolved it.
 
         A copy with another root raises :class:`CapsuleChangedError` before anything is
         signed, so a digest in *curation* always names what the bundle carries.
+
+        *population*: every run ID in scope. The bundle then carries ``selection.json``,
+        which names the runs it holds and the ones it leaves out
+        (:mod:`novafabric.evidence.selection`). :meth:`build` raises
+        :class:`~novafabric.evidence.selection.SelectionError` before anything is signed
+        when a capsule is not in it. *exported_by* and *authority* are recorded there as
+        the exporter's unchecked words. Experimental.
         """
         ordered = self._normalize(capsule_dirs)
         super().__init__(
@@ -1512,6 +1528,10 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
         )
         self._capsule_dirs = ordered
         self._curation = curation
+        self._population = None if population is None else tuple(population)
+        self._stated = {"exported_by": exported_by, "authority": authority}
+        #: What ``selection.json`` says, once built. ``None`` without a *population*.
+        self.selection: BundleSelection | None = None
         self._expected_roots = {
             Path(d).resolve(): root for d, root in (expected_roots or {}).items()
         }
@@ -1550,7 +1570,8 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
     def build(self) -> Path:
         # One capsule is not a set — the schema's array form begins at two, and
         # an ordinary bundle is the correct artifact for a single capsule.
-        if len(self._capsule_dirs) == 1 and self._curation is None:
+        extras = (self._curation, self._population)
+        if len(self._capsule_dirs) == 1 and extras == (None, None):
             return super().build()
 
         # Validate EVERY capsule before writing anything. A half-written
@@ -1559,6 +1580,8 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
         for capsule_dir in self._capsule_dirs:
             self._validate_capsule(capsule_dir)
         run_ids = _set_member_run_ids(self._capsule_dirs)
+        if self._population is not None:
+            self.selection = declare_selection(self._population, run_ids, **self._stated)
 
         self._run_policy_gate(self._capsule_dirs)
 
@@ -1592,6 +1615,13 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
             if self._curation is not None:
                 (staging / CURATION_FILENAME).write_text(
                     json.dumps(self._curation, indent=2, sort_keys=True)
+                )
+            if self.selection is not None:
+                (staging / SELECTION_FILENAME).write_text(
+                    self.selection.to_json(), encoding="utf-8"
+                )
+                (staging / "README.md").write_text(
+                    readme_section(self.selection) + VERIFIER_INSTRUCTIONS
                 )
 
             manifest = self._build_set_manifest(staging, subjects, attestations, signatures)
