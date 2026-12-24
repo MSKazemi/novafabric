@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from novafabric.capture.hooks._anthropic import AnthropicHook
-from novafabric.capture.hooks._mcp import McpHook
+from novafabric.capture.hooks._mcp import MCPHook
 from novafabric.capture.hooks._ollama import OllamaAccumulator, apply_response
 from novafabric.capture.hooks._openai import OpenAIHook
 from novafabric.capture.hooks._sdk_errors import SDK_ERROR_EXT
@@ -64,7 +64,7 @@ def test_sdk_hooks_record_the_error(
 @pytest.mark.parametrize(("error", "message"), ERRORS)
 def test_mcp_hook_records_the_error(error: Exception, message: str) -> None:
     writer = _ListWriter()
-    McpHook(writer, SPAN)._record_error(  # type: ignore[arg-type]
+    MCPHook(writer, SPAN)._record_error(  # type: ignore[arg-type]
         inner_self=object(), name="t", arguments=None, exc=error,
         request_id="1", started=AT, finished=AT, duration_ms=1,
     )
