@@ -33,7 +33,7 @@ _EXPERIMENTAL_BANNER = """\
 [bold yellow]nova serve is EXPERIMENTAL.[/bold yellow]
 
 This dashboard:
-  • is opt-in (you ran `--experimental` to enable it),
+  • is opt-in (it starts only with `--experimental`),
   • binds to 127.0.0.1 only (localhost),
   • requires a session token on /api/* routes (reused across restarts),
   • is NOT read-only: that token (scope `admin`, ADR-0228) can delete runs,
@@ -398,7 +398,7 @@ def serve_cmd(
             "[bold red]The `serve` extra is not installed.[/bold red]\n\n"
             "Install it with:\n\n"
             f"  [bold]{rich_install_command('serve')}[/bold]\n\n"
-            "(adds fastapi + uvicorn — both Apache-2.0 / MIT, ADR-0024 Tier A).",
+            "(adds the local web server and the DuckDB and PyArrow libraries it uses).",
             title="nova serve",
             border_style="red",
         ))

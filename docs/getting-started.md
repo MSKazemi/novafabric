@@ -113,7 +113,7 @@ Confirm the install:
 
 ```bash
 nova --version
-# novafabric 0.123.0
+# novafabric 0.123.0 (build <commit>)
 ```
 
 Both `nova` and `novafabric` are the same binary. The examples throughout this
@@ -132,13 +132,8 @@ guide use `nova`.
 > complete or incomplete and prints the exact install command for the ones you are missing.
 > Commands that need an extra also name it when it is absent.
 
-> **Changed in v0.99.0 — the default install is much smaller (412 MB → 113 MB).**
-> `duckdb`, `pyarrow`, `python-louvain` and `clickhouse-connect` are no longer
-> installed by default; they moved to the extras that actually use them
-> (ADR-0222). Everything in this guide still works unchanged. If you relied on
-> importing any of them after a plain `pip install novafabric`, use
-> `pip install 'novafabric[all]'` or the narrower extra you need — see
-> [docs/operator-guide.md](operator-guide.md#package-installation).
+> **To uninstall:** `pip uninstall novafabric` (or `uv tool uninstall`, `pipx uninstall`). Your
+> capsules and keys stay in `~/.novafabric`; delete that directory only if you no longer need them.
 
 > **Optional one-time setup.** `nova init` pre-creates the data directories
 > (`capsules/`, `keys/`, `replays/`) under `~/.novafabric` and generates a local
@@ -227,13 +222,13 @@ RUN=~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX
 RUN=~/.novafabric/capsules/$(ls -t ~/.novafabric/capsules/ | head -1)
 
 # The manifest — run id, status, timing, command
-cat $RUN/capsule.yaml
+cat "$RUN"/capsule.yaml
 
 # What was printed
-cat $RUN/outputs/stdout.txt
+cat "$RUN"/outputs/stdout.txt
 
 # Environment snapshot — Python version, installed packages, OS, hardware
-cat $RUN/env.lock
+cat "$RUN"/env.lock
 ```
 
 Capsules are written under `~/.novafabric/capsules/` by default. Set
@@ -253,7 +248,7 @@ machine.
 confirms all required files are present:
 
 ```bash
-nova validate $RUN
+nova validate "$RUN"
 # ✓ Valid capsule: 01HXAY7M5JZ8R7K4P9DPBYK2WX  status=success
 ```
 
@@ -370,7 +365,7 @@ Every capsule includes a record of its secret scan: which files were scanned,
 with which rules, and what was redacted:
 
 ```bash
-nova scan-secrets $RUN
+nova scan-secrets "$RUN"
 ```
 
 A clean run prints:
@@ -402,7 +397,7 @@ workload with external calls controlled. The three **capsule checks**, `forensic
 safest, **forensic**, which reads the capsule without re-executing anything:
 
 ```bash
-nova replay $RUN --mode forensic
+nova replay "$RUN" --mode forensic
 ```
 
 Forensic mode reads and returns the manifest, traces, and model calls directly
@@ -553,7 +548,7 @@ an archive, or an auditor — export the capsule as a signed **Evidence Bundle**
 
 ```bash
 nova init   # creates the signing key; safe to re-run, an existing key is kept
-nova export-evidence $RUN --output bundle.zip --key ~/.novafabric/keys/signing_key.pem
+nova export-evidence "$RUN" --output bundle.zip --key ~/.novafabric/keys/signing_key.pem
 ```
 
 `--key` is required (the CLI errors with a clear message if it's omitted) — it

@@ -2497,7 +2497,8 @@ dashboard does is invisible to the CLI-first audit trail.
 pip install 'novafabric[serve]'
 ```
 
-This adds FastAPI and uvicorn (both Apache-2.0 / MIT licensed).
+This adds FastAPI and uvicorn, and the DuckDB, PyArrow and python-louvain libraries the
+dashboard uses.
 
 **Start the server:**
 
