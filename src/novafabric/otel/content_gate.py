@@ -83,6 +83,7 @@ __all__ = [
     "DIGEST_ALG",
     "MAX_LABEL_CHARS",
     "MAX_NAME_CHARS",
+    "MAX_SCANNED_NAME_CHARS",
     "MAX_SUMMARY_ITEMS",
     "STATUS_MESSAGE_FIELD",
     "STRUCTURAL_KEYS",
@@ -115,6 +116,10 @@ class ContentMode(str, Enum):
 
 #: Longest span, tool or agent name kept; a longer one is cut to this length.
 MAX_NAME_CHARS: Final[int] = 256
+
+#: Longest name searched for secrets. The search takes seconds on a megabyte, so a
+#: longer name is withheld unread.
+MAX_SCANNED_NAME_CHARS: Final[int] = 4096
 
 #: Longest role, finish reason, part type, tool-call id or name kept in a summary.
 MAX_LABEL_CHARS: Final[int] = 64
@@ -303,8 +308,11 @@ def resolve_digester(key: bytes | None = None) -> ContentDigester:
 def bound_name(name: str) -> str:
     """*name* cut to :data:`MAX_NAME_CHARS` characters (the last one becomes ``…``).
 
-    A longer name is redacted whole before the cut.
+    A longer name is redacted whole before the cut. One over
+    :data:`MAX_SCANNED_NAME_CHARS` is replaced by its length.
     """
+    if len(name) > MAX_SCANNED_NAME_CHARS:
+        return f"[withheld: {len(name)} characters]"
     if len(name) > MAX_NAME_CHARS:
         name = redact_text(name)
     if len(name) <= MAX_NAME_CHARS:

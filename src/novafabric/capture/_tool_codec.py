@@ -18,7 +18,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from novafabric.capture._tool_scope import WITHIN_TOOL_CALL_EXT as WITHIN_TOOL_CALL_EXT
-from novafabric.capture.hooks._fail_open import exception_text
 
 #: Surface marker written into a python-surface record's ``extensions``.
 TOOL_SURFACE_EXT = "io.novafabric.tool_surface"
@@ -167,29 +166,36 @@ def json_native(value: Any, where: str) -> Any:
     tuple, set, bytes, enum, non-``str`` key, non-finite float or any other
     object raises: JSON would change its type or cannot hold it, so serving it
     back would not be the recorded value.
+
+    The error is stored and shown at every capture level. It holds *where* and the
+    type found, never the path to it: a key is content.
     """
+    why = _not_native(value, "is")
+    if why is not None:
+        raise NotJSONRepresentable(where, why)
+    return value
+
+
+def _not_native(value: Any, verb: str) -> str | None:
+    """What in *value* is not JSON-native, else ``None``; *verb* is ``holds`` inside it."""
     kind = type(value)
     if value is None or kind in (bool, str, int):
-        return value
+        return None
     if kind is float:
-        if not math.isfinite(value):
-            raise NotJSONRepresentable(where, f"is the non-finite float {value!r}")
-        return value
-    if kind is list:
-        for i, item in enumerate(value):
-            json_native(item, f"{where}[{i}]")
-        return value
-    if kind is dict:
-        for key, item in value.items():
-            if type(key) is not str:
-                raise NotJSONRepresentable(
-                    where, f"has a non-str key of type {type(key).__name__}"
-                )
-            json_native(item, f"{where}[{key!r}]")
-        return value
+        return None if math.isfinite(value) else f"{verb} the non-finite float {value!r}"
+    if kind is list or kind is dict:
+        if kind is dict:
+            for key in value:
+                if type(key) is not str:
+                    return f"has a non-str key of type {type(key).__name__}"
+        for item in value.values() if kind is dict else value:
+            why = _not_native(item, "holds")
+            if why is not None:
+                return why
+        return None
     if isinstance(value, tuple):
-        raise NotJSONRepresentable(where, "is a tuple, which JSON would turn into a list")
-    raise NotJSONRepresentable(where, f"is a {type(value).__name__}, not a JSON value")
+        return f"{verb} a tuple, which JSON would turn into a list"
+    return f"{verb} a {kind.__name__}, not a JSON value"
 
 
 def _argument_value(value: Any, where: str) -> Any:
@@ -203,7 +209,8 @@ def _argument_value(value: Any, where: str) -> Any:
         except NotJSONRepresentable:
             raise
         except Exception as exc:  # noqa: BLE001 -- an odd model_dump is a refusal
-            why = f"could not be dumped: {exception_text(exc)}"
+            # The type only: the text can quote the argument.
+            why = f"could not be dumped ({type(exc).__name__})"
             raise NotJSONRepresentable(where, why) from exc
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return json_native(dataclasses.asdict(value), where)
@@ -367,12 +374,10 @@ def canonical_call(
         kind = signature.parameters[name].kind
         try:
             if kind is inspect.Parameter.VAR_POSITIONAL:
-                out[name] = [
-                    _argument_value(v, f"argument `{name}[{i}]`") for i, v in enumerate(value)
-                ]
+                out[name] = [_argument_value(v, f"argument `{name}`") for v in value]
             elif kind is inspect.Parameter.VAR_KEYWORD:
                 out[name] = {
-                    str(k): _argument_value(v, f"argument `{name}[{k!r}]`")
+                    str(k): _argument_value(v, f"argument `{name}`")
                     for k, v in value.items()
                 }
             else:

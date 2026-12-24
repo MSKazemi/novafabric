@@ -128,6 +128,7 @@ from novafabric.otel.content_bridge import redact_text
 from novafabric.otel.content_gate import (
     DIGESTS_RECORD_KEY,
     MAX_NAME_CHARS,
+    MAX_SCANNED_NAME_CHARS,
     STATUS_MESSAGE_FIELD,
     WITHHELD_ERROR_MESSAGE,
     WITHHELD_RECORD_KEY,
@@ -892,7 +893,7 @@ def _guardrail_record(
     target = attrs.get(_RELAY_TARGET_KEY)
     if isinstance(target, str) and target:
         # Never cut before redacting: part of a secret matches no rule.
-        safe = redact_text(target)
+        safe = redact_text(target) if len(target) <= MAX_SCANNED_NAME_CHARS else ""
         if len(safe) <= MAX_NAME_CHARS and _NAME_SHAPE.fullmatch(safe):
             details["target_name"] = safe
         else:
@@ -1374,10 +1375,16 @@ def _producers(spans: list[dict[str, Any]]) -> tuple[list[str], str | None]:
         else:
             support.add("untested")
     label = next((x for x in ("unidentified", "untested", "tested") if x in support), None)
+    kept = sorted(names)
+    if len(kept) > MAX_PRODUCERS:
+        kept = kept[: MAX_PRODUCERS - 1]
     # Redacted before the cut: part of a secret matches no rule.
-    listed = [bound_name(redact_text(name)) for name in sorted(names)]
-    if len(listed) > MAX_PRODUCERS:
-        listed = [*listed[: MAX_PRODUCERS - 1], f"and {len(listed) - MAX_PRODUCERS + 1} more"]
+    listed = [
+        bound_name(name if len(name) > MAX_SCANNED_NAME_CHARS else redact_text(name))
+        for name in kept
+    ]
+    if len(names) > len(kept):
+        listed.append(f"and {len(names) - len(kept)} more")
     return listed, label
 
 

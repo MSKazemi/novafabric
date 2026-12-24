@@ -44,6 +44,7 @@ the old release still serves.
 | Helm: remove unknown keys from `networkPolicy` and `externalDatabase`, and keep `upgradeAcknowledged: true`. | `helm upgrade nova <chart> -f <values> --dry-run` renders |
 | Ansible: remove or rename every `novafabric_` variable the role does not have, your own helpers included. The play stops on them before it changes the host. | compare your inventory with `roles/novafabric/defaults/main.yml` |
 | Docker: move a volume mounted on `/home/nova/.novafabric` to `/data/nova`, and use the compose file of this release. A backup made inside an older container may hold no capsules, so copy the data volume too. | `docker compose config \| grep -E '/data\|CAPSULE_DIR'` |
+| Compose: look for `NOVA_MODE`, `NOVA_PORT`, `NOVA_WORKERS` and `NOVA_DB_REVISION` in `.env`. They did not reach the container before; now they do. | `docker compose config \| grep -E 'NOVA_(MODE\|PORT\|WORKERS\|DB_REVISION)'` |
 | Postgres: count signatures without a tenant, as a superuser or a role with `BYPASSRLS`. The migration stops on them and changes nothing ([§4c](#4c-metadatastore-tables-in-server-mode)). | `SELECT count(*) FROM signatures WHERE tenant_id IS NULL;` returns 0 |
 | ClickHouse cost store: the user of `nova serve` must be allowed to create a table and add a column in `nova`. | `SHOW GRANTS` lists `CREATE TABLE` and `ALTER ADD COLUMN` |
 
@@ -529,17 +530,59 @@ rollback of this step. Note the capsule format overall is **experimental**
 (not frozen until the v1.0 schema freeze) — newer minors read older capsules;
 `migrate-schema` exists for the v0-era layout specifically.
 
-### 5.3 Switching a Compose or Helm deployment from dashboard to server mode
+### 5.3 Two capsule stores on one data volume
 
-**Status: works today** (both modes are experimental). The two modes keep capsules in different
-directories of the same data volume: dashboard mode (`NOVA_MODE=dashboard`, Helm
-`mode: dashboard`) passes `--capsule-dir /data/capsules`, while server mode leaves
-`NOVAFABRIC_CAPSULE_DIR` unset and uses `$NOVAFABRIC_HOME/capsules` (`/data/nova/capsules`).
-When you switch to server mode, set `NOVAFABRIC_CAPSULE_DIR=/data/capsules` (Compose: the
-`nova` service's `environment:`; Helm: `extraEnv`) so the server keeps using the capsules
-recorded so far. Nothing moves or re-points them for you. If capsules sit in the store the
-server does not use, `nova server start` logs a warning naming both paths, and
-`nova doctor --check-server` reports it as the `capsule-store` check (WARN).
+**Status: works today** (both modes are experimental). A data volume can hold capsules in
+`/data/capsules` and in `/data/nova/capsules` (`$NOVAFABRIC_HOME/capsules`). A running container
+uses one of them, and nothing moves or re-points the other for you:
+
+- **Dashboard mode** always reads `/data/capsules`. Up to v0.122.0, a capture run inside the
+  Compose container without `-o` went to `/data/nova/capsules`. At start, the container says so
+  when it finds capsules there (`[nova] notice:` in its log).
+- **Server mode** reads `NOVAFABRIC_CAPSULE_DIR`. The Compose files set it to `/data/capsules`. A
+  plain `docker run` and the Helm chart do not set it in server mode, so the server uses
+  `/data/nova/capsules`: when you switch such a deployment from dashboard to server mode, set
+  `NOVAFABRIC_CAPSULE_DIR=/data/capsules` (Helm: `extraEnv`) so it keeps using the capsules
+  recorded so far. If capsules sit in the store the server does not use, `nova server start` logs
+  a warning naming both paths, and `nova doctor --check-server` reports it as the `capsule-store`
+  check (WARN).
+
+To have the capsules of `/data/nova/capsules` listed too, stop the container and move their
+directories, each with everything in it, into `/data/capsules`. Do not overwrite a directory that is
+already there.
+
+### 5.4 A container started with `docker run`: home, audit log and keyring
+
+**Status: works today.** Only for a plain `docker run`. The Compose files, the release bundle
+and the Helm chart set these paths themselves, and nothing changes for them.
+
+The image now keeps everything on the data volume. Images up to v0.122.0 used `/home/nova`,
+which they did not create, so server mode did not start unless you mounted that directory or
+set the paths yourself:
+
+| What | Up to v0.122.0 | Now | Variable |
+|---|---|---|---|
+| Home (token, keys, capsules, legal holds) | `/home/nova/.novafabric` | `/data/nova` | `NOVAFABRIC_HOME` |
+| Hash-chained audit log | `/home/nova/.local/share/novafabric/audit.jsonl` | `/data/nova/audit/audit.jsonl` | `NOVAFABRIC_AUDIT_LOG_PATH` |
+| Trust keyring | `/home/nova/.config/novafabric/keyring` | `/data/nova/keyring` | `NOVAFABRIC_KEYRING_DIR` |
+
+If you mounted the old location, the new image uses the new one and leaves yours alone: it
+starts with a new token, new keys, no legal holds and a new audit log. At every start it
+prints which path is in use and where the older one is; look for `[nova] notice:` in
+`docker logs`. NovaFabric never moves, merges or deletes the older files. Choose one:
+
+- **Keep the old location** (nothing to copy): start the new container with the same mount and
+
+  ```
+  -e NOVAFABRIC_HOME=/home/nova/.novafabric
+  -e NOVAFABRIC_AUDIT_LOG_PATH=/home/nova/.local/share/novafabric/audit.jsonl
+  -e NOVAFABRIC_KEYRING_DIR=/home/nova/.config/novafabric/keyring
+  ```
+
+- **Move to the data volume:** with the container stopped, copy the older files to the new
+  paths, owned by uid 1000, before the new image first starts. Once the new image has written
+  its own audit log, do not merge the two: each is a hash chain of its own. Keep the older
+  file and verify it on its own.
 
 ---
 

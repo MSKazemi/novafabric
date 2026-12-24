@@ -27,6 +27,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import shlex
 import shutil
 import stat
 from dataclasses import dataclass
@@ -634,7 +635,7 @@ def _write_config(paths: LocalIdentityPaths, *, merkle_db: Optional[str] = None)
         "# Local sealing identity (ADR-0301). SELF-ASSERTED: a seal made with this key\n"
         "# proves the holder of the key signed; it does not identify a person or an\n"
         "# organisation. Rotate with `nova seal init --force`. Pin the local CA with\n"
-        f"#   nova verify --ca-bundle {paths.ca_cert} <capsule>\n"
+        f"#   nova verify --ca-bundle {shlex.quote(str(paths.ca_cert))} <capsule>\n"
         "# No tsa_url: sealing makes no network call (ADR-0292).\n"
         "profile: local\n"
         # json.dumps: a YAML double-quoted scalar, safe for any path or DSN. A
