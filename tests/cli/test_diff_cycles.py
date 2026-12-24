@@ -44,6 +44,7 @@ class _Files:
         self.b1, self.b2 = root / "b1", root / "b2"
         self.key = root / "signer.pub.pem"
         self.key.write_bytes(world.signer.public_pem)
+        self.bundle_key = self.key  # one signer for both, named for each use
         for folder, bundle in ((self.b1, world.q1_path), (self.b2, world.q2_path)):
             folder.mkdir()
             (folder / bundle.name).write_bytes(bundle.read_bytes())
@@ -62,6 +63,7 @@ class _Files:
                 "--previous-bundles", str(used["b1"]),
                 "--current-bundles", str(used["b2"]),
                 "--public-key", str(used["key"]),
+                "--bundle-key", str(used["bundle_key"]),
                 *extra,
             ],
         )
@@ -189,7 +191,7 @@ def test_another_signer_is_refused(files: _Files, tmp_path: Path, option: str) -
     if option == "--public-key":
         _refused(files.run(key=pem), "not signed by a trusted cycle signer")
     else:
-        _refused(files.run(option, str(pem)), "failed verification")
+        _refused(files.run(bundle_key=pem), "failed verification")
 
 
 def test_a_key_file_without_a_key_is_refused(files: _Files) -> None:
@@ -309,6 +311,16 @@ def test_a_name_cannot_forge_a_line_or_drive_the_terminal(
     assert "Changes: 0" not in lines
 
 
+def test_json_escapes_control_characters_and_reads_back_the_same(
+    files: _Files, world: _World
+) -> None:
+    name = "x\u0085\u009b2J\u2028\u202e\U000e0001"
+    files.sign(world.q1(), world.q2(tools={"search": None, name: None}))
+    printed = files.run("--json").stdout
+    assert all(ch == "\n" or ch.isprintable() for ch in printed)
+    assert name in [change["item"] for change in json.loads(printed)["changes"]]
+
+
 @pytest.mark.parametrize(
     "other",
     [
@@ -338,16 +350,20 @@ def test_another_mode_is_a_usage_error(files: _Files, other: tuple[str, ...]) ->
     assert other[0] in result.stderr
 
 
-@pytest.mark.parametrize("option", ["--previous-bundles", "--current-bundles", "--public-key"])
-def test_the_bundles_and_the_key_are_required(files: _Files, option: str) -> None:
+@pytest.mark.parametrize(
+    "option", ["--previous-bundles", "--current-bundles", "--public-key", "--bundle-key"]
+)
+def test_the_bundles_and_the_keys_are_required(files: _Files, option: str) -> None:
     given = {
-        "--previous-bundles": files.b1, "--current-bundles": files.b2, "--public-key": files.key
+        "--previous-bundles": files.b1, "--current-bundles": files.b2,
+        "--public-key": files.key, "--bundle-key": files.key,
     }
     del given[option]
     args = [part for name, path in given.items() for part in (name, str(path))]
     result = runner.invoke(app, ["diff", "--cycles", str(files.q1), str(files.q2), *args])
     assert result.exit_code == 2
     assert result.stdout == ""
+    assert "--bundle-key" in result.stderr
 
 
 @pytest.mark.parametrize(

@@ -595,7 +595,7 @@ def diff_cmd(
         typer.Option(
             "--bundle-key",
             help="PEM public key allowed to sign a bundle (--cycles; repeatable). "
-            "Default: the --public-key keys.",
+            "Required: the --public-key keys do not count here.",
         ),
     ] = None,
 ) -> None:
@@ -643,7 +643,7 @@ def diff_cmd(
 
       # Compare two signed assessment cycles after verifying both (experimental)
       nova diff --cycles q1.json q2.json --previous-bundles q1/ \\
-        --current-bundles q2/ --public-key signer.pub.pem
+        --current-bundles q2/ --public-key signer.pub.pem --bundle-key bundles.pub.pem
 
     \b
     Exit codes (capsule and asset diffs):
@@ -683,9 +683,10 @@ def diff_cmd(
             )
         if ref_a is None or ref_b is None:
             raise typer.BadParameter("--cycles needs two signed cycle files")
-        if not (previous_bundles and current_bundles and public_key):
+        if not (previous_bundles and current_bundles and public_key and bundle_key):
             raise typer.BadParameter(
-                "--cycles needs --previous-bundles, --current-bundles and --public-key",
+                "--cycles needs --previous-bundles, --current-bundles, --public-key "
+                "and --bundle-key",
                 param_hint="'--cycles'",
             )
         raise typer.Exit(
@@ -695,7 +696,7 @@ def diff_cmd(
                 previous_bundles=previous_bundles,
                 current_bundles=current_bundles,
                 public_keys=public_key,
-                bundle_keys=bundle_key or [],
+                bundle_keys=bundle_key,
                 as_json=output_format == DiffOutputFormat.json,
                 gate=assert_no_regressions,
             )

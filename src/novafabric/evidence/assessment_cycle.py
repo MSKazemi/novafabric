@@ -3,14 +3,15 @@
 A *cycle manifest* is what an operator declares about one assessment period: scope,
 the pinned standard version and control-map revision, inventories, evaluation
 results, and the digests of the Evidence Bundles behind them. :func:`sign_cycle`
-signs it; :func:`diff_cycles` verifies **both** cycles (signature, then every
-referenced bundle) before it compares anything, and raises instead of returning a
-partial comparison.
+signs it; :func:`diff_cycles` verifies **both** cycles (every signature, then every
+referenced bundle and that its runs fall inside the cycle's period) before it compares
+anything, and raises instead of returning a partial comparison.
 
 The comparison is internal. It is not an audit, a test by a third party or a
 certification, and the inventories are the signer's declarations: they are not
 derived from the bundles. Only an evaluation result's ``run_id`` is checked
-against the runs the bundles sign.
+against the runs the bundles sign. A bundle signs no system identifier, so that it
+belongs to ``system_id`` is the signer's declaration too.
 
 ``None`` means "not known" throughout and is reported as an uncertainty, never as
 "unchanged". Controls appear as identifiers only.
@@ -23,17 +24,24 @@ import hashlib
 import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
 
+import yaml
 from cryptography.exceptions import UnsupportedAlgorithm
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from novafabric._bounded_yaml import safe_load_capsule
+from novafabric._oneline import visible
 from novafabric.evidence.bundle_verify import (
     ARCHIVE_OPEN_ERRORS,
     DEFAULT_MAX_MEMBERS,
     DEFAULT_MAX_UNCOMPRESSED_BYTES,
+    MAX_MANIFEST_BYTES,
+    MEMBER_READ_ERRORS,
     BundleArchiveError,
+    read_member,
     verify_bundle_archive,
 )
 from novafabric.evidence.intoto import (
@@ -47,6 +55,8 @@ from novafabric.evidence.signing import LocalSigner, verify_with_pem
 PREDICATE_ASSESSMENT_CYCLE = "https://novafabric.io/assessment-cycle/v0"
 #: Upper bound on the base64 payload of a signed cycle manifest.
 MAX_PAYLOAD_CHARS = 16 * 1024 * 1024
+#: Upper bound on the signatures of one cycle envelope; each one is checked.
+MAX_SIGNATURES = 16
 
 Name = Annotated[str, Field(min_length=1, max_length=200, pattern=r"^[^\x00-\x1f\x7f]+$")]
 #: Identifier shape only, so criteria prose cannot be pasted where an ID belongs.
@@ -159,11 +169,29 @@ class CycleDiff(_Strict):
                 f"  {f.section} {f.item}: {f.kind}" + (f" ({f.detail})" if f.detail else "")
                 for f in found
             ]
-        return "\n".join(lines) + "\n"
+        # Names are the signer's text: none may start a line or drive the terminal.
+        return "".join(visible(line) + "\n" for line in lines)
 
 
 def sign_cycle(manifest: CycleManifest, signer: LocalSigner) -> dict[str, Any]:
-    """The manifest as a signed DSSE in-toto envelope whose subjects are its bundles."""
+    """The manifest as a signed DSSE in-toto envelope whose subjects are its bundles.
+
+    A field with no value is left out, so that a reader which refuses unknown fields
+    can read a cycle that uses none of the fields it lacks.
+
+    Raises:
+        AssessmentCycleError: the manifest is over the size a reader accepts.
+    """
+    predicate = manifest.model_dump(mode="json")
+    records = [
+        predicate,
+        *(predicate["agents"] or {}).values(),
+        *(predicate["evaluations"] or {}).values(),
+    ]
+    # Fields only: a null inside a mapping such as ``tools`` says "digest not known".
+    for record in records:
+        for name in [name for name, value in record.items() if value is None]:
+            del record[name]
     statement = {
         "_type": INTOTO_STATEMENT_TYPE,
         "subject": [
@@ -171,9 +199,12 @@ def sign_cycle(manifest: CycleManifest, signer: LocalSigner) -> dict[str, Any]:
             for d in manifest.bundles
         ],
         "predicateType": PREDICATE_ASSESSMENT_CYCLE,
-        "predicate": manifest.model_dump(mode="json"),
+        "predicate": predicate,
     }
-    return dsse_sign(statement, signer)
+    envelope = dsse_sign(statement, signer)
+    if len(envelope["payload"]) > MAX_PAYLOAD_CHARS:
+        raise AssessmentCycleError("the cycle manifest is too large for a reader to open")
+    return envelope
 
 
 @dataclass(frozen=True)
@@ -193,6 +224,24 @@ def _check_keys(pems: Sequence[bytes], label: str) -> None:
             ) from exc
 
 
+def _verified_statement(
+    envelope: Mapping[str, Any], signature: object, trusted: Sequence[bytes]
+) -> object:
+    """The payload, parsed, when *signature* verifies under a trusted key; else None."""
+    for pem in trusted:
+        try:
+            return dsse_verify(
+                {**envelope, "signatures": [signature]},
+                lambda pae, sig, pem=pem: verify_with_pem(pem, pae, sig),
+            )
+        except (
+            ValueError, KeyError, IndexError, TypeError, RecursionError,
+            binascii.Error, UnsupportedAlgorithm,
+        ):
+            continue
+    return None
+
+
 def _open_envelope(
     envelope: Mapping[str, Any], trusted_cycle_signers: Sequence[bytes], label: str
 ) -> CycleManifest:
@@ -201,22 +250,19 @@ def _open_envelope(
         raise AssessmentCycleError(f"{label} cycle: not a signed in-toto envelope")
     if len(payload) > MAX_PAYLOAD_CHARS:
         raise AssessmentCycleError(f"{label} cycle: manifest is too large")
+    refused = f"{label} cycle: unsigned, altered, or not signed by a trusted cycle signer"
+    signatures = envelope.get("signatures")
+    if not isinstance(signatures, list) or not 0 < len(signatures) <= MAX_SIGNATURES:
+        raise AssessmentCycleError(refused)
+    # Every one, not the first: an envelope with a signature nobody can vouch for is refused.
     statement: object = None
-    for pem in trusted_cycle_signers:
-        try:
-            statement = dsse_verify(
-                dict(envelope), lambda pae, sig, pem=pem: verify_with_pem(pem, pae, sig)
-            )
-            break
-        except (
-            ValueError, KeyError, IndexError, TypeError, RecursionError,
-            binascii.Error, UnsupportedAlgorithm,
-        ):
-            continue
-    if not isinstance(statement, dict):
-        raise AssessmentCycleError(
-            f"{label} cycle: unsigned, altered, or not signed by a trusted cycle signer"
-        )
+    for signature in signatures:
+        statement = _verified_statement(envelope, signature, trusted_cycle_signers)
+        if not isinstance(statement, dict):
+            raise AssessmentCycleError(refused)
+    assert isinstance(statement, dict)  # the list is not empty
+    if statement.get("_type") != INTOTO_STATEMENT_TYPE:
+        raise AssessmentCycleError(f"{label} cycle: wrong statement type")
     if statement.get("predicateType") != PREDICATE_ASSESSMENT_CYCLE:
         raise AssessmentCycleError(f"{label} cycle: wrong predicate type")
     try:
@@ -239,6 +285,44 @@ _CANNOT_VERIFY: Final[tuple[type[BaseException], ...]] = (
     *ARCHIVE_OPEN_ERRORS,
     BundleArchiveError,
 )
+
+
+#: A signed capsule that raises one of these names no time that can be checked.
+_UNDATED: Final[tuple[type[BaseException], ...]] = (
+    KeyError,
+    TypeError,
+    ValueError,
+    yaml.YAMLError,
+    *MEMBER_READ_ERRORS,
+)
+
+
+def _check_period(
+    zf: zipfile.ZipFile, copies: Sequence[str], manifest: CycleManifest, where: str
+) -> None:
+    """Refuse a bundle unless each run it signs started and ended inside the period.
+
+    The times are read from the signed ``capsule.yaml`` of each capsule copy, so call
+    this only on a bundle that verified.
+    """
+    undated = f"{where} does not date its run, so it cannot be placed in the period"
+    if not copies:
+        raise AssessmentCycleError(undated)
+    for copy in copies:
+        try:
+            info = zf.getinfo(f"{copy}capsule.yaml")
+            if info.file_size > MAX_MANIFEST_BYTES:
+                raise AssessmentCycleError(undated)
+            record = safe_load_capsule(read_member(zf, info))
+            started, finished = (
+                datetime.fromisoformat(record[key]) for key in ("created_at", "finished_at")
+            )
+        except _UNDATED as exc:
+            raise AssessmentCycleError(undated) from exc
+        if started.tzinfo is None or finished.tzinfo is None:
+            raise AssessmentCycleError(undated)
+        if not manifest.period_start <= started <= finished <= manifest.period_end:
+            raise AssessmentCycleError(f"{where} holds a run outside the cycle's period")
 
 
 def _verify_cycle(
@@ -268,15 +352,21 @@ def _verify_cycle(
                         max_uncompressed_bytes=DEFAULT_MAX_UNCOMPRESSED_BYTES,
                         max_members=DEFAULT_MAX_MEMBERS,
                     )
+                    if not result.fully_verified:
+                        raise AssessmentCycleError(
+                            f"{label} cycle: {path.name} failed verification: "
+                            + "; ".join(result.problems()[:3] or ["not every member is signed"])
+                        )
+                    _check_period(
+                        zf,
+                        result.signatures.capsule_copies,
+                        manifest,
+                        f"{label} cycle: {path.name}",
+                    )
         except _CANNOT_VERIFY as exc:
             raise AssessmentCycleError(
                 f"{label} cycle: cannot verify {path.name} ({type(exc).__name__})"
             ) from exc
-        if not result.fully_verified:
-            raise AssessmentCycleError(
-                f"{label} cycle: {path.name} failed verification: "
-                + "; ".join(result.problems()[:3] or ["not every member is signed"])
-            )
         seen.add(digest)
         run_ids.update(result.signatures.signed_run_ids)
     missing = len(set(manifest.bundles) - seen)
@@ -432,7 +522,9 @@ def _compare(old: _Verified, new: _Verified) -> CycleDiff:
         if state != "covered":
             report.gap("controls", item, f"coverage_{state}")
 
-    for item in sorted(set(b.expected_third_party_reports) - set(b.third_party_reports or {})):
+    # A report named without a digest is not evidence that it exists.
+    supplied = {name for name, digest in (b.third_party_reports or {}).items() if digest}
+    for item in sorted(set(b.expected_third_party_reports) - supplied):
         report.gap("third_party_reports", item, "missing_report")
     for label, cycle in (("previous", old), ("current", new)):
         for item, result in sorted((cycle.manifest.evaluations or {}).items()):

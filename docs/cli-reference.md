@@ -10072,7 +10072,7 @@ with no decoder available). An absent `model-calls.jsonl` is a capsule with no m
 ```bash
 nova diff --cycles q1.json q2.json \
   --previous-bundles q1-bundles/ --current-bundles q2-bundles/ \
-  --public-key signer.pub.pem [--json]
+  --public-key signer.pub.pem --bundle-key bundles.pub.pem [--json]
 ```
 
 The first argument is the earlier cycle. Options:
@@ -10081,8 +10081,9 @@ The first argument is the earlier cycle. Options:
   repeatable. Give every bundle the cycle lists and no other. A `note:` line on stderr names what
   else is in the directory and was not read, for example `X.ZIP` (at most 10 names, then a count).
 - `--public-key PEM` — a public key allowed to sign a cycle file. Required, repeatable.
-- `--bundle-key PEM` — a public key allowed to sign a bundle. Repeatable; without it the
-  `--public-key` keys are used. Give one Ed25519 key per file. Every key file is loaded first, and
+- `--bundle-key PEM` — a public key allowed to sign a bundle. Required, repeatable. A
+  `--public-key` key does not count here: if one signer signed both, give it twice. Give one
+  Ed25519 key per file. Every key file is loaded first, and
   one that holds no such key is refused even if another key verifies.
 - `--json` (or `--output-format json`) — the comparison as JSON, with `equivalent`: `true` only when
   there is no change, no gap and nothing unknown.
@@ -10100,7 +10101,7 @@ Exit codes:
 |---|---|
 | `0` | The cycles were compared. With `--assert-no-regressions`: they are equivalent |
 | `1` | `--assert-no-regressions` only: a change or a gap is listed |
-| `2` | Nothing was compared: a file cannot be read, a key is not an Ed25519 public key, a signature, signer or bundle does not verify, a bundle is missing or not listed, the systems differ, the order is wrong, or a usage error. One `error:` line is on stderr and nothing on stdout. Or, with `--assert-no-regressions`, no change or gap is listed but something is unknown or not comparable |
+| `2` | Nothing was compared: a file cannot be read, a key is not an Ed25519 public key, a signature, signer or bundle does not verify, a bundle is missing or not listed or holds a run outside the cycle's period, the systems differ, the order is wrong, or a usage error. One `error:` line is on stderr and nothing on stdout. Or, with `--assert-no-regressions`, no change or gap is listed but something is unknown or not comparable |
 
 ### nova diff --significance (experimental)
 

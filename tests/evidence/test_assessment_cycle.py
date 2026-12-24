@@ -6,8 +6,10 @@ remediation. Every ID and standard name here is made up. No network.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
+import json
 import random
 import struct
 import sys
@@ -20,6 +22,7 @@ import pytest
 import yaml
 from seal.test_verify_unreadable_members import DAMAGE
 
+from novafabric.capture import orchestrator
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.evidence.assessment_cycle import (
     AssessmentCycleError,
@@ -34,6 +37,11 @@ from novafabric.evidence.bundle_verify import (
     BundleArchiveError,
     verify_bundle_archive,
 )
+from novafabric.evidence.intoto import (
+    DSSE_PAYLOAD_TYPE,
+    dsse_sign,
+    dsse_sign_payload,
+)
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 
 
@@ -41,12 +49,22 @@ def _digest(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
 
-def _bundle(root: Path, name: str, signer: LocalSigner) -> tuple[Path, str, str]:
-    capsule = (
-        CaptureOrchestrator(base_dir=root / f"runs-{name}")
-        .run(command=[sys.executable, "-c", "print('hi')"])
-        .capsule_dir
-    )
+def _bundle(
+    root: Path,
+    name: str,
+    signer: LocalSigner,
+    started: str = "2026-02-01T10:00:00Z",
+    finished: str | None = None,
+) -> tuple[Path, str, str]:
+    """A signed bundle of one captured run, whose recorded times are the ones given."""
+    times = iter([started])
+    with pytest.MonkeyPatch.context() as clock:
+        clock.setattr(orchestrator, "_now", lambda: next(times, finished or started))
+        capsule = (
+            CaptureOrchestrator(base_dir=root / f"runs-{name}")
+            .run(command=[sys.executable, "-c", "print('hi')"])
+            .capsule_dir
+        )
     run_id = yaml.safe_load((capsule / "capsule.yaml").read_text())["run_id"]
     path = EvidenceBundleBuilder(capsule, signer, root / f"{name}.zip").build()
     return path, "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(), run_id
@@ -57,7 +75,9 @@ class _World:
         key, _ = generate_keypair(root / "key")
         self.signer = LocalSigner(key)
         self.q1_path, self.q1_digest, self.q1_run = _bundle(root, "q1", self.signer)
-        self.q2_path, self.q2_digest, self.q2_run = _bundle(root, "q2", self.signer)
+        self.q2_path, self.q2_digest, self.q2_run = _bundle(
+            root, "q2", self.signer, "2026-05-01T10:00:00Z"
+        )
 
     def q1(self, **changes: Any) -> CycleManifest:
         data: dict[str, Any] = {
@@ -364,3 +384,103 @@ def test_other_system_and_reversed_order_are_refused(world: _World) -> None:
 def test_prose_is_not_accepted_as_a_control_id(world: _World) -> None:
     with pytest.raises(ValueError):
         world.q1(controls={"a sentence of criteria text": "covered"})
+
+
+def test_an_expected_report_without_a_digest_is_missing(world: _World) -> None:
+    missing = ("third_party_reports", "pentest", "missing_report")
+    for digest, is_missing in ((None, True), (_digest("report"), False)):
+        diff = world.diff(
+            world.q1(),
+            world.q2(
+                third_party_reports={"pentest": digest},
+                expected_third_party_reports=("pentest",),
+            ),
+        )
+        assert (missing in _kinds(diff.gaps)) is is_missing
+
+
+@pytest.mark.parametrize(
+    ("started", "finished"),
+    [
+        ("2025-12-31T23:59:59Z", None),
+        ("2026-04-01T00:00:00Z", None),
+        ("2026-03-30T00:00:00Z", "2026-04-01T00:00:00Z"),
+        ("2026-02-01T10:00:00", None),  # no time zone, so not a moment in the period
+    ],
+)
+def test_a_bundle_of_a_run_outside_the_period_is_refused(
+    world: _World, tmp_path: Path, started: str, finished: str | None
+) -> None:
+    path, digest, _ = _bundle(tmp_path, "other", world.signer, started, finished)
+    with pytest.raises(AssessmentCycleError, match="previous cycle: other.zip .* period"):
+        world.diff(world.q1(bundles=(digest,)), world.q2(), previous_bundles=[path])
+
+
+def test_a_run_on_the_edges_of_the_period_is_inside_it(world: _World, tmp_path: Path) -> None:
+    path, digest, _ = _bundle(
+        tmp_path, "edges", world.signer, "2026-01-01T00:00:00Z", "2026-03-31T00:00:00Z"
+    )
+    assert world.diff(world.q1(bundles=(digest,)), world.q2(), previous_bundles=[path])
+
+
+def test_no_control_character_leaves_render_text(world: _World) -> None:
+    name = "x\u0085\u009b2J\u2028\u202e"
+    diff = world.diff(world.q1(), world.q2(tools={"search": None, name: None}))
+    text = diff.render_text()
+    assert "  tools x\\x85\\x9b2J\\u2028\\u202e: added\n" in text
+    assert all(ch == "\n" or ch.isprintable() for ch in text)
+
+
+def test_every_signature_is_checked(world: _World, tmp_path: Path) -> None:
+    envelope = sign_cycle(world.q2(), world.signer)
+    good = envelope["signatures"][0]
+    key, _ = generate_keypair(tmp_path / "second")
+    second = LocalSigner(key)
+    payload = base64.b64decode(envelope["payload"])
+    cosigned = dsse_sign_payload(payload, DSSE_PAYLOAD_TYPE, second)["signatures"][0]
+    zeros = {"sig": base64.b64encode(bytes(64)).decode()}
+    for signatures in (
+        [good, zeros], [good, {}], [good, "x"], [good, cosigned], [good] * 17, [], "x", None,
+    ):
+        with pytest.raises(AssessmentCycleError):
+            world.diff(world.q1(), world.q2(), current=dict(envelope, signatures=signatures))
+    assert world.diff(
+        world.q1(),
+        world.q2(),
+        current=dict(envelope, signatures=[good, cosigned]),
+        trusted_cycle_signers=[world.signer.public_pem, second.public_pem],
+    )
+
+
+@pytest.mark.parametrize("kind", ["https://in-toto.io/Statement/v0.1", None])
+def test_a_statement_of_another_type_is_refused(world: _World, kind: str | None) -> None:
+    signed = sign_cycle(world.q2(), world.signer)
+    statement = json.loads(base64.b64decode(signed["payload"]))
+    other = dsse_sign(dict(statement, _type=kind), world.signer)
+    with pytest.raises(AssessmentCycleError, match="statement type"):
+        world.diff(world.q1(), world.q2(), current=other)
+
+
+def test_sign_cycle_writes_no_null_for_an_unset_field(world: _World) -> None:
+    manifest = world.q2(
+        agents={"planner": {}},
+        tools={"search": None},
+        policies=None,
+        evaluations={"case-1": {"suite_revision": "s1", "outcome": "pass"}},
+    )
+    signed = sign_cycle(manifest, world.signer)
+    predicate = json.loads(base64.b64decode(signed["payload"]))["predicate"]
+    assert "policies" not in predicate
+    assert predicate["agents"] == {"planner": {}}
+    assert predicate["evaluations"]["case-1"] == {
+        "suite_revision": "s1", "outcome": "pass", "source": "internal"
+    }
+    # A null inside a mapping is a value, "digest not known", and has to stay.
+    assert predicate["tools"] == {"search": None}
+    assert CycleManifest.model_validate(predicate) == manifest
+
+
+def test_sign_cycle_refuses_what_no_reader_would_open(world: _World) -> None:
+    names = tuple(f"{number:0200d}" for number in range(65_000))
+    with pytest.raises(AssessmentCycleError, match="too large"):
+        sign_cycle(world.q2(declared_unknown=names), world.signer)

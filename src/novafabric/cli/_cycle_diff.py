@@ -16,7 +16,6 @@ from typing import Any
 import typer
 
 from novafabric._oneline import visible
-from novafabric.cli._output import emit_json
 
 #: A signed cycle file: the largest payload the library accepts, plus its signatures.
 _MAX_CYCLE_FILE_BYTES = 17 * 1024 * 1024
@@ -56,6 +55,19 @@ def _envelope(path: Path) -> dict[str, Any]:
     if not isinstance(document, dict):
         raise ValueError(f"cycle file {path}: not a signed cycle (not a JSON object)")
     return document
+
+
+def _json_text(document: dict[str, Any]) -> str:
+    """Indented JSON with each character :func:`visible` would escape written as ``\\uXXXX``.
+
+    The values read back unchanged. ``json.dumps`` alone leaves DEL, the C1 controls
+    and the bidi overrides raw, and a terminal may act on them.
+    """
+    text = json.dumps(document, indent=2, ensure_ascii=False)
+    return "".join(
+        char if char == "\n" or visible(char) == char else json.dumps(char)[1:-1]
+        for char in text
+    )
 
 
 def _bundle_files(paths: Sequence[Path]) -> list[Path]:
@@ -112,21 +124,16 @@ def run_cycle_diff(
             _envelope(current),
             _bundle_files(current_bundles),
             trusted_cycle_signers=cycle_pems,
-            trusted_bundle_signers=bundle_pems or cycle_pems,
+            trusted_bundle_signers=bundle_pems,
         )
     except (OSError, ValueError) as exc:  # AssessmentCycleError is a ValueError
         typer.echo(f"error: cycles not compared: {visible(exc)}", err=True)
         return 2
 
     if as_json:
-        document = {**diff.model_dump(mode="json"), "equivalent": diff.equivalent}
-        emit_json(json.dumps(document))
+        typer.echo(_json_text({**diff.model_dump(mode="json"), "equivalent": diff.equivalent}))
     else:
-        # Names in a manifest are the signer's text, so a control character in one is
-        # printed as its escape. Split at "\n" only, which no name can hold: a name may
-        # hold U+0085 or U+2028, where splitlines() would let it start a line of its own.
-        for line in diff.render_text().rstrip("\n").split("\n"):
-            typer.echo(visible(line))
+        typer.echo(diff.render_text(), nl=False)  # names in it are already escaped
     if not gate:
         return 0
     if diff.changes or diff.gaps:
