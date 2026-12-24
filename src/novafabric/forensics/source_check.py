@@ -103,7 +103,7 @@ def _check_one(root: Path, name: str, verifier: Verifier, log: ConfiguredLog) ->
             )
         if removed is not None:
             return SourceCheck(capsule=name, status="failed", detail=visible(removed))
-        not_checked = removed_seal_not_checked(directory)
+        not_checked = removed_seal_not_checked(directory, log)
         return SourceCheck(
             capsule=name,
             status="unsealed",

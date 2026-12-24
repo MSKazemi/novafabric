@@ -52,6 +52,7 @@ from novafabric.trust.novaseal.merkle import (  # noqa: F401
     MerkleError,
     MerkleLog,
     PostgresMerkleLog,
+    UnreadableLeafError,
     UnsupportedRootVersionError,
     _leaf_hash,
     inclusion_proof_length,
@@ -113,7 +114,8 @@ SEALER_LOG_NOT_SEALERS = "not-sealer-log"
 #: from the newer log cannot be told apart from a forged v1 record: *unverified*,
 #: not passed. ``nova verify --strict`` fails on it.
 SEALER_LOG_OTHER_VERSION = "unverifiable-other-version"
-#: The sealer's log does not hold the entry (``log_inclusion`` is ``failed``).
+#: The sealer's log does not hold the entry, or the entry at its place cannot be read
+#: (``log_inclusion`` is ``failed``).
 SEALER_LOG_MISSING = "missing"
 #: Inclusion failed on the capsule's own log metadata before any log was consulted.
 SEALER_LOG_NOT_CONSULTED = "not-consulted"
@@ -1142,6 +1144,8 @@ def _check_entry_in_log(
         elsewhere = merkle_log.find_leaf_index(record.leaf_hash)
         if elsewhere is None:
             return None
+        if _unreadable_at(merkle_log, record.leaf_index):
+            return _failed(_own_entry_unreadable(record.leaf_index), found)
         return _failed(
             f"log-entry.json says leaf_index={record.leaf_index} but the local log "
             f"holds this entry at leaf_index={elsewhere}, not at {record.leaf_index}",
@@ -1182,10 +1186,14 @@ def _sealer_log_verdict(
     takes the notes and ``sealer_log``).
     """
     signer_logs: list[tuple[str, int]] = []
+    damaged = False
     for lg in logs:
         keyid = _sealer_log_keyid(lg, record.keyids)
         if keyid is not None:
             signer_logs.append((keyid, lg.root_version))
+            damaged = damaged or (
+                lg.root_version == record.root_version and _unreadable_at(lg, record.leaf_index)
+            )
     rv = record.root_version
     if not signer_logs:
         return _Inclusion(
@@ -1197,6 +1205,8 @@ def _sealer_log_verdict(
             SEALER_LOG_NOT_SEALERS,
         )
     same = [k for k, v in signer_logs if v == rv]
+    if damaged:
+        return _failed(_own_entry_unreadable(record.leaf_index), SEALER_LOG_MISSING)
     if same:
         return _failed(
             "this capsule's entry is not in the local Merkle log, yet that log "
@@ -1236,11 +1246,29 @@ def _sealer_log_verdict(
 def _leaf_hash_at(
     merkle_log: "MerkleLog | PostgresMerkleLog", leaf_index: int
 ) -> str | None:
-    """The leaf hash the log stores at *leaf_index*, or None when it holds none."""
+    """The leaf hash the log stores at *leaf_index*, or None when it holds none it can read."""
     try:
         return merkle_log.get_leaf_hash(leaf_index)
     except MerkleError:
         return None
+
+
+def _own_entry_unreadable(leaf_index: int) -> str:
+    return (
+        f"entry {leaf_index} of the sealer's local Merkle log, where this capsule's entry was "
+        "recorded, has an unreadable hash (not 64 hex digits), so the log cannot show that it "
+        "holds this capsule there: the log is damaged. Run `nova seal log verify`."
+    )
+
+
+def _unreadable_at(merkle_log: "MerkleLog | PostgresMerkleLog", leaf_index: int) -> bool:
+    try:
+        merkle_log.get_leaf_hash(leaf_index)
+    except UnreadableLeafError:
+        return True
+    except MerkleError:
+        pass
+    return False
 
 
 def _sealer_log_keyid(
