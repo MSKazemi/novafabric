@@ -86,7 +86,8 @@ class SampleResult:
     bundle: str | None
     status: SampleStatus
     reason: str
-    #: What the index says the run's signed capsule records; ``None`` when it says nothing.
+    #: What the run's signed capsule records, when the index repeats it and the run is VALID;
+    #: otherwise ``None``: for any other status nothing compared it with the capsule.
     recorded: dict[str, str] | None = None
 
 
@@ -391,12 +392,12 @@ def verify_sample_index(
         predicate = statement["predicate"]
         problems = _selection_problems(predicate)
         keys = list(bundle_pems) or [public_pem]
-        results = [
-            SampleResult(
-                e["run_id"], e["bundle"], *_sample_status(e, bundle_dir, keys), e.get("recorded")
-            )
-            for e in predicate["samples"]
-        ]
+        results = []
+        for e in predicate["samples"]:
+            status, reason = _sample_status(e, bundle_dir, keys)
+            # Only a VALID run's fields were compared with its signed capsule.
+            recorded = e.get("recorded") if status is SampleStatus.VALID else None
+            results.append(SampleResult(e["run_id"], e["bundle"], status, reason, recorded))
     except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
         raise SampleIndexError(f"the sample index is not valid: {exc}") from exc
     return SampleReport(index=predicate, results=results, problems=problems)

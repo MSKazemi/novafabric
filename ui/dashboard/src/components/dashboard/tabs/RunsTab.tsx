@@ -201,13 +201,13 @@ export default function RunsTab({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runParam]);
 
-  // A deep-linked run starts as a stub; swap in the real summary once listed.
-  useEffect(() => {
-    if (!selected || selected.capsule_path) return;
-    const pool = [...(runs ?? []), ...(filtered.result?.items ?? [])];
-    const full = pool.find(r => r.run_id === selected.run_id);
-    if (full) setSelectedState(full);
-  }, [runs, filtered.result, selected]);
+  // A deep-linked run starts as a stub; swap in the real summary once listed. While
+  // rendering, not after it: the summary's notices are above the trace, and would push
+  // a linked call that was just scrolled into view out of it again.
+  if (selected && !selected.capsule_path) {
+    const full = [...(runs ?? []), ...(filtered.result?.items ?? [])].find(r => r.run_id === selected.run_id);
+    if (full && full !== selected) setSelectedState(full);
+  }
 
   // Keyboard: j/k to move selection in the run list
   useEffect(() => {

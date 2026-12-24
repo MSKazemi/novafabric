@@ -279,15 +279,15 @@ function LineageGraphInner({
             position="top-right"
             nodeColor={(node) => {
               const d = node.data as LineageNodeData;
-              if (d.kind === 'run') return '#6366f1';
-              if (d.status === 'promoted') return '#22c55e';
-              return '#64748b';
+              if (d.kind === 'run') return 'var(--color-edge-attested-by)';
+              if (d.status === 'promoted') return 'var(--color-status-success)';
+              return 'var(--color-text-faint)';
             }}
             nodeStrokeWidth={0}
-            maskColor="rgba(0,0,0,0.55)"
+            maskColor="color-mix(in srgb, var(--color-bg-sunken) 60%, transparent)"
             style={{
-              background: 'hsl(220 13% 10%)',
-              border: '1px solid hsl(220 13% 22%)',
+              background: 'var(--color-bg-raised)',
+              border: '1px solid var(--color-border-strong)',
               borderRadius: '8px',
             }}
             zoomable

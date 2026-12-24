@@ -34,6 +34,7 @@ import { firstFailureTarget, notDrawnReason, traceHasRootSpan } from './traceSyn
 import { contentParts, isWithheldText } from './eventContent';
 import { unloadedCalls } from './runPages';
 import { EVENT_LIST_ID } from './useRunFocus';
+import { QUIET_TEXT_ON_TINT } from '../../../../lib/quietText';
 
 /** Rows added per "Show more" / "Show earlier"; the first page of a run. */
 export const EVENT_PAGE = 200;
@@ -557,6 +558,7 @@ export default function EventInspector({
                     onClick={() => select(ev.key)}
                     className={clsx(
                       'flex max-lg:flex-wrap items-center gap-2 px-2 py-1.5 text-xs cursor-pointer min-w-0',
+                      selected?.key === ev.key && QUIET_TEXT_ON_TINT,
                       selected?.key === ev.key
                         ? 'bg-[color-mix(in_oklab,var(--color-accent)_12%,transparent)]'
                         : 'hover:bg-[var(--color-surface-hover)]',

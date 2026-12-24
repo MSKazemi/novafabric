@@ -23,7 +23,7 @@ def completeness_gaps(capsule_dir: Path, results: list[AssuranceResult]) -> list
     gaps: list[str] = []
     kind = incomplete_capsule_kind(capsule_dir)
     if kind is not None:
-        gaps.append(incomplete_capsule_message(kind))
+        gaps.append(incomplete_capsule_message(kind, capsule_dir))
     for path in sorted(capsule_dir.glob("*.jsonl")):
         gap = _stream_gap(capsule_dir, path.name)
         if gap is not None:

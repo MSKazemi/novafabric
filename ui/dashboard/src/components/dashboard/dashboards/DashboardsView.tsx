@@ -29,6 +29,7 @@ import { ErrorBox, Loading } from '../helpers';
 import DashboardEditor from './DashboardEditor';
 import WidgetCard, { UnavailableWidget } from './WidgetCard';
 import { downloadBlob, orderedRefs, spanOf } from './model';
+import { QUIET_TEXT_ON_TINT } from '../../../lib/quietText';
 
 type Selection = { kind: 'dashboard'; id: string } | { kind: 'widget'; id: string } | null;
 
@@ -54,7 +55,7 @@ function NavButton({
       aria-current={selected ? 'true' : undefined}
       className={`w-full text-left rounded px-2 py-1.5 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-accent)] ${
         selected
-          ? 'bg-[var(--color-accent-tint)] text-[var(--color-text)]'
+          ? `${QUIET_TEXT_ON_TINT} bg-[var(--color-accent-tint)] text-[var(--color-text)]`
           : 'text-[var(--color-text-muted)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text)]'
       }`}
     >

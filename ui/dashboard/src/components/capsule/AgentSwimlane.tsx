@@ -24,6 +24,7 @@ import {
   normalizeModelCall,
   normalizeToolCall,
   propagateAgents,
+  agentTextColor,
   buildAgentColors,
   agentInitial,
   minOf,
@@ -239,13 +240,13 @@ function SwimlaneRow({
       >
         <div
           className="w-5 h-5 rounded-full flex items-center justify-center text-[9px] font-bold shrink-0"
-          style={{ background: `${lane.color}25`, color: lane.color }}
+          style={{ background: `${lane.color}25`, color: agentTextColor(lane.color) }}
         >
           {agentInitial(lane.agent)}
         </div>
         <span
           className="text-[10px] font-mono truncate"
-          style={{ color: lane.color }}
+          style={{ color: agentTextColor(lane.color) }}
           title={lane.agent}
         >
           {lane.agent}

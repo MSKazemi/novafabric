@@ -91,6 +91,8 @@ def capture_train_worker(
         spec = _Spec(name or func.__qualname__, data_dir)
 
         # functools.wraps keeps the signature Ray inspects to decide whether to pass a config.
+        # The wrapper uses only module-level functions: Ray pickles it by value, together with
+        # every global it names, and a ContextVar cannot be pickled.
         @functools.wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             cap, token = _begin(spec)
@@ -100,8 +102,7 @@ def capture_train_worker(
                 _record_failure(cap, exc)
                 raise
             finally:
-                leave(_CURRENT, token)
-                cap.finish()
+                _end(cap, token)
 
         return wrapper  # type: ignore[return-value]
 
@@ -124,6 +125,13 @@ def _begin(
     except Exception as exc:  # noqa: BLE001 -- capture never fails training
         logger.warning("novafabric: Ray Train capture not started: %s", type(exc).__name__)
     return cap, _CURRENT.set(facet)
+
+
+def _end(
+    cap: AdapterCapture | UncapturedRun, token: contextvars.Token[dict[str, Any] | None]
+) -> None:
+    leave(_CURRENT, token)
+    cap.finish()
 
 
 def _record_failure(cap: AdapterCapture | UncapturedRun, exc: BaseException) -> None:

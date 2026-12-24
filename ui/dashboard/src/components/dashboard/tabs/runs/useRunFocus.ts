@@ -9,6 +9,7 @@
  * search box for instance, keeps it.
  */
 import { useCallback, useEffect, useRef } from 'react';
+import { useBeforeHistoryMove } from '../../../../lib/useUrlState';
 
 export const RUN_DETAIL_ID = 'run-detail';
 export const EVENT_LIST_ID = 'run-event-list';
@@ -128,20 +129,16 @@ export function useRunFocus(input: RunFocusInput): {
     }
   });
 
-  useEffect(() => {
-    const onPop = () => {
-      stopWaiting();
-      const { run, event } = urlSelection();
-      const was = now.current;
-      if (run === was.run && event === was.event) return;
-      const onRow = !!document.activeElement?.closest('[data-run-row]');
-      const to = run === '' ? 'closed' : onRow && run !== was.run && !oneStepAtATime() ? 'row' : 'detail';
-      pending.current = { run, event, to, closed: was.run, events: true };
-    };
-    // Capture: before the listeners that make React replace the focused element.
-    window.addEventListener('popstate', onPop, true);
-    return () => { window.removeEventListener('popstate', onPop, true); stopWaiting(); };
-  }, [stopWaiting]);
+  useBeforeHistoryMove(() => {
+    stopWaiting();
+    const { run, event } = urlSelection();
+    const was = now.current;
+    if (run === was.run && event === was.event) return;
+    const onRow = !!document.activeElement?.closest('[data-run-row]');
+    const to = run === '' ? 'closed' : onRow && run !== was.run && !oneStepAtATime() ? 'row' : 'detail';
+    pending.current = { run, event, to, closed: was.run, events: true };
+  });
+  useEffect(() => stopWaiting, [stopWaiting]);
 
   const opening = useCallback((runId: string) => {
     stopWaiting();

@@ -332,6 +332,7 @@ def _guard_abandonment(coroutine: Coroutine[Any, Any, Any]) -> Generator[Any, An
     try:
         item = steps.send(None)
         while True:
+            thrown: list[BaseException] = []
             try:
                 sent = yield item
             except GeneratorExit:
@@ -345,9 +346,12 @@ def _guard_abandonment(coroutine: Coroutine[Any, Any, Any]) -> Generator[Any, An
                     _abandoned.reset(token)
                 raise
             except BaseException as exc:  # noqa: BLE001 -- cancellation included: pass it in
-                item = steps.throw(exc)
-            else:
-                item = steps.send(sent)
+                thrown.append(exc)
+            # Thrown in after the handler above has ended. Inside it, whatever the call raises
+            # next would get *exc* as its context, and anyio then takes the workload's own
+            # cancellation for one of its scopes' and swallows it. Popped: a name that keeps
+            # the exception would keep this frame alive with it.
+            item = steps.throw(thrown.pop()) if thrown else steps.send(sent)
     except StopIteration as stop:
         return stop.value
 

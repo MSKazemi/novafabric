@@ -41,13 +41,15 @@ import json
 import logging
 import math
 import os
-import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
 
+import yaml
+
+from novafabric._bounded_yaml import top_level_texts
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file, read_capsule_text
 from novafabric._capsule_manifest import (
     MANIFEST_NAMES,
@@ -221,18 +223,9 @@ def _to_epoch(value: Any, *, source: Path) -> float:
     return parsed.timestamp()
 
 
-#: A manifest above this size is not looked into for its date alone.
+#: A manifest above this size is not looked into for its dates alone.
 _MAX_DATED_MANIFEST_BYTES = 1024 * 1024
-#: The ``created_at`` line as the capsule writers write it.
-_CREATED_LINE = re.compile(rb"created_at: (['\"])([0-9T:.+Z-]{10,40})\1 *")
-#: A line that starts in the first column and is not a plain ``key:``, a list item, a comment
-#: or empty, or a line break other than ``\n``: another way to write a key may be in it.
-_UNUSUAL_YAML = re.compile(
-    rb"^(?![\w.-]+:(?: |$)|[ #]|- |-$|$)|[\r\t]|\xc2\x85|\xe2\x80[\xa8\xa9]", re.MULTILINE
-)
-
-#: The first key is indented. A ``created_at:`` in the first column is then part of a value.
-_INDENTED_YAML = re.compile(rb"(?: *(?:#.*)?\n)* +[^ #\n]")
+_DATE_FIELDS = frozenset({"created_at", "finished_at"})
 
 
 class ManifestStamp(NamedTuple):
@@ -259,30 +252,40 @@ def manifest_stamp(capsule_dir: str) -> ManifestStamp | None:
     return None
 
 
-def created_at_of(capsule_dir: Path, stamp: ManifestStamp) -> float | None:
-    """The ``created_at`` its rows would have, without parsing a YAML manifest.
+class RunDates(NamedTuple):
+    """When a run started and, if its manifest says so, ended (epoch seconds, UTC)."""
 
-    A parse takes milliseconds, which is too long for each run of a large store. ``None``
-    when the date is not certain: the capsule then has to be read to know it.
+    created: float
+    finished: float | None
+
+
+def run_dates_of(capsule_dir: Path, stamp: ManifestStamp) -> RunDates | None:
+    """The dates in the manifest; ``created`` is the ``created_at`` its rows would have.
+
+    A usual YAML manifest is checked but not built, which takes milliseconds: too long
+    for each run of a large store. ``None`` when the manifest is too large for this or
+    cannot be read: the capsule then has to be scanned, which says what is wrong with it.
     """
     if stamp.size > _MAX_DATED_MANIFEST_BYTES:
         return None
     try:
-        if not stamp.name.endswith(".yaml"):  # JSON, or the signed payload of a sealed one
-            manifest = _load_manifest(capsule_dir)
-            value = None if manifest is None else manifest.get("created_at")
-        else:
-            raw = read_capsule_file(
-                capsule_dir, stamp.name, max_bytes=_MAX_DATED_MANIFEST_BYTES
+        found: Mapping[str, Any] | None = None
+        if stamp.name.endswith(".yaml"):  # not JSON, or the signed payload of a sealed one
+            found = top_level_texts(
+                read_capsule_file(
+                    capsule_dir, stamp.name, max_bytes=_MAX_DATED_MANIFEST_BYTES
+                ).decode("utf-8"),
+                _DATE_FIELDS,
             )
-            lines = re.findall(rb"^created_at:.*$", raw, re.MULTILINE)
-            line = _CREATED_LINE.fullmatch(lines[0]) if len(lines) == 1 else None
-            if line is None or _UNUSUAL_YAML.search(raw) or _INDENTED_YAML.match(raw):
-                return None
-            value = line[2].decode("ascii")
-        return _to_epoch(value, source=capsule_dir)
-    except UNUSABLE_CAPSULE_ERRORS:
+        if found is None:
+            found = _load_manifest(capsule_dir) or {}
+        created = _to_epoch(found.get("created_at"), source=capsule_dir)
+    except (*UNUSABLE_CAPSULE_ERRORS, yaml.YAMLError):
         return None
+    try:
+        return RunDates(created, _to_epoch(found.get("finished_at"), source=capsule_dir))
+    except QueryIndexError:
+        return RunDates(created, None)
 
 
 def _opt_str(value: Any) -> str | None:

@@ -56,6 +56,7 @@ from novafabric.capture._url_params import NESTED_CREDENTIAL_PARAMS, innermost_n
 #: (``\u0026``) too, and a nested one with percent-encoded brackets wherever it stands.
 #: v16 masks a URL password holding an unescaped ``/``, ``?`` or ``#`` whatever the scheme,
 #: and one holding a space or a quote in any URL but an http(s) or ws(s) one.
+#: It also adds Together project and organization keys (``tgp_v1_``, ``tgo_v1_``).
 REDACTION_RULESET_VERSION = "v16"
 
 #: Placeholder written in place of any redacted value.
@@ -280,6 +281,7 @@ _VALUE_SECRET_PATTERNS: tuple[tuple[str, str], ...] = (
     ("replicate-api-key", r"r8_[A-Za-z0-9]{37}"),
     ("groq-api-key", r"gsk_[A-Za-z0-9]{40,}"),
     ("perplexity-api-key", r"pplx-[A-Za-z0-9]{40,}"),
+    ("together-prefixed-key", r"tg[po]_v1_[A-Za-z0-9_\-]{40,}"),
     ("langfuse-key", r"[ps]k-lf-[A-Za-z0-9\-]{30,50}"),
     ("langsmith-key", r"ls__[A-Za-z0-9]{40,60}"),
     ("weaviate-api-key", r"wcs_[A-Za-z0-9]{30,50}"),

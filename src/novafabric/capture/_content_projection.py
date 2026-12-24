@@ -73,6 +73,7 @@ Pure functions over the record: no IO, no logging.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 from collections.abc import Callable, Collection, Mapping
@@ -82,6 +83,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from novafabric.capture._content_policy import ContentRetention, RunContentPolicy
 from novafabric.capture._jsonable import json_default
+from novafabric.capture._record_names import OTHER_NAME, extension_name, field_name
 from novafabric.capture._tool_codec import CONTENT_EXT
 
 __all__ = [
@@ -125,8 +127,6 @@ STREAM_DOMAIN: Final[str] = "native.adapter_stream.content.v1"
 WITHHELD_TEXT: Final[str] = "(withheld)"
 #: What a run without a content policy writes for an error message below ``forensic``.
 NOT_RECORDED_TEXT: Final[str] = "(not recorded at this capture level)"
-#: Listed for a withheld field whose name is itself not NovaFabric's.
-OTHER_NAME: Final[str] = "(other)"
 REASON_PROJECTION_FAILED: Final[str] = "projection failed"
 
 #: Longest model name, id or URL kept; a longer one is withheld.
@@ -221,6 +221,9 @@ ROUTE_WORDS: Final[frozenset[str]] = frozenset({
 })
 _VERSION_SEGMENT: Final = re.compile(r"v\d{1,2}((alpha|beta)\d{0,2})?", re.ASCII)
 _IDENTIFIER: Final = re.compile(r"[A-Za-z_][\w.\-]*", re.ASCII)
+#: A letter may be of any alphabet: an internationalised name is recorded as it was written.
+_HOST_NAME: Final = re.compile(r"[\w-]+(\.[\w-]+)*\.?")
+_JSON_POINTER: Final = re.compile(r"(/[\w$.~-]+)+", re.ASCII)
 _USAGE_KEY: Final = re.compile(r"[a-z][a-z0-9_]*")
 
 
@@ -258,15 +261,6 @@ def _error_type(value: Any) -> str | None:
     """An exception's class name or a provider's error code; ``None`` for any other text."""
     label = _label(value)
     return label if label is not None and _IDENTIFIER.fullmatch(label) else None
-
-
-def _field_name(name: Any) -> str:
-    return name if _error_type(name) is not None else OTHER_NAME
-
-
-def _extension_name(name: Any) -> str:
-    ours = isinstance(name, str) and name.startswith("io.novafabric.")
-    return f"extensions.{_field_name(name) if ours else OTHER_NAME}"
 
 
 def _usage(value: Mapping[str, Any]) -> dict[str, Any]:
@@ -315,6 +309,44 @@ def _route_segment(segment: str) -> str:
     )
 
 
+def _is_address(text: str) -> bool:
+    address, separator, zone = text.partition("%")
+    try:
+        ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    return not separator or _HOST_NAME.fullmatch(zone) is not None
+
+
+def _host(value: Any) -> str | None:
+    """The host name or address in *value*, without user info and port; ``None`` when there
+    is none, or when it is not shaped like one (a URL parser accepts any text there)."""
+    if not isinstance(value, str) or len(value) > MAX_NAME_CHARS:
+        return None
+    if _HOST_NAME.fullmatch(value) or _is_address(value):
+        return value
+    authority = re.split(r"[/?#]", value, maxsplit=1)[0].rpartition("@")[2]
+    if authority.count(":") > 1 and not authority.startswith("["):
+        return None  # an address with a bad zone, which the parser would cut at a colon
+    try:
+        host = urlsplit(f"//{value}").hostname or ""
+    except ValueError:
+        return None
+    return host if _HOST_NAME.fullmatch(host) or _is_address(host) else None
+
+
+def _without_parameters(value: str) -> str:
+    """*value*, a reference or a name, without its query and with any user info replaced. A
+    fragment stays when it is a JSON pointer."""
+    base, _, fragment = value.partition("#")
+    scheme, separator, rest = base.partition("?")[0].rpartition("://")
+    head, slash, tail = rest.partition("/")
+    if "@" in head[1:]:  # not the "@scope" of a package name
+        head = f"{WITHHELD_TEXT}@{head.rpartition('@')[2]}"
+    pointer = f"#{fragment}" if _JSON_POINTER.fullmatch(fragment) else ""
+    return f"{scheme}{separator}{head}{slash}{tail}{pointer}"
+
+
 def _endpoint(value: Any) -> str | None:
     """Scheme, host, port and route (:data:`ROUTE_WORDS`) of a URL; ``None`` when there is
     no scheme and host (free text is content, not an endpoint) or the result is not short."""
@@ -325,7 +357,7 @@ def _endpoint(value: Any) -> str | None:
         host, port = parts.hostname or "", parts.port
     except ValueError:
         return None
-    if not parts.scheme or not host:
+    if not parts.scheme or _host(host) is None:
         return None
     if ":" in host:  # IPv6 literal
         host = f"[{host}]"
@@ -504,7 +536,7 @@ def _minimized(
             }
             withhold("error.message", value)
         elif key != "extensions":
-            withhold(key, value, committed=key not in DELIVERY_FIELDS, listed=_field_name(key))
+            withhold(key, value, committed=key not in DELIVERY_FIELDS, listed=field_name(key))
     extensions: dict[str, Any] = {}
     raw_extensions = record.get("extensions")
     if isinstance(raw_extensions, dict):
@@ -514,7 +546,7 @@ def _minimized(
             else:
                 withhold(
                     f"extensions.{name}", value, committed=name not in DELIVERY_EXTENSIONS,
-                    listed=_extension_name(name),
+                    listed=extension_name(name),
                 )
     elif raw_extensions is not None:
         withhold("extensions", raw_extensions)

@@ -9,7 +9,13 @@ import pytest
 import yaml
 
 from novafabric import _bounded_yaml
-from novafabric._bounded_yaml import MAX_DEPTH, YamlLimitError, safe_load
+from novafabric._bounded_yaml import (
+    MAX_DEPTH,
+    YamlLimitError,
+    safe_load,
+    safe_load_capsule,
+    top_level_texts,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -244,3 +250,50 @@ def test_nothing_reads_yaml_around_the_shared_loader() -> None:
             if path != "src/novafabric/_bounded_yaml.py":
                 found += _direct_yaml_reads(file.read_text(encoding="utf-8"), path)
     assert found == []
+
+
+# ── the fast look at a few keys ──────────────────────────────────────────────
+
+_NAMES = frozenset({"at", "end"})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "at: '1'\nb: [1, {c: d}]\nend: \"2\"\n",
+        "  at: '1'\n  b: |\n    at: '2'\n",
+        "b: {at: '1'}\nc: x\n",
+        "at: '1'\nat: '2'\n",
+        "b: 1\n",
+    ],
+)
+def test_top_level_texts_are_what_the_loader_reads(text: str) -> None:
+    loaded = safe_load_capsule(text)
+    assert top_level_texts(text, _NAMES) == {k: loaded[k] for k in _NAMES if k in loaded}
+
+
+@pytest.mark.parametrize(
+    "rest",
+    [
+        "b: &x 1\n", "b: !!str 1\n", "<<: {at: '2'}\n", "? [at]\n: 1\n", "at: 1\n",
+        "b: 2026-13-45\n", "b: 0x_\n", "b:\tc\n", "b: [c?]\n", "b: |#\n  c\n", "at: [x]\n",
+        "---\nb: 1\n", "b: " + "[" * MAX_DEPTH + "]" * MAX_DEPTH + "\n",
+    ],
+)
+def test_top_level_texts_leaves_what_is_unusual_to_the_loader(rest: str) -> None:
+    assert top_level_texts("at: '1'\n" + rest, _NAMES) is None
+
+
+@pytest.mark.parametrize("text", ["", "- at\n", "at\n"])
+def test_top_level_texts_of_no_mapping(text: str) -> None:
+    assert top_level_texts(text, _NAMES) is None
+
+
+@pytest.mark.parametrize("rest", ["b: [1\nc: 2\n", "b: *nowhere\n", "b: 'x\n"])
+def test_top_level_texts_does_not_pass_a_broken_document(rest: str) -> None:
+    try:
+        assert top_level_texts("at: '1'\n" + rest, _NAMES) is None
+    except yaml.YAMLError:
+        pass
+    with pytest.raises(yaml.YAMLError):
+        safe_load_capsule("at: '1'\n" + rest)

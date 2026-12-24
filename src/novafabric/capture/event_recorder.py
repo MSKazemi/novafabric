@@ -545,9 +545,14 @@ def bind_capture(
     its model calls into somebody else's capsule, which is precisely the defect
     this function was added to close. A half passed as ``None`` resolves to the
     enclosing binding's, exactly as if this capture had not bound it.
+
+    A recorder follows the content policy of the writer it is bound with. Bound again with
+    another writer, it keeps the stricter of the two policies, also after a release: its
+    events go to one capsule, whose reader must be able to rely on one policy.
     """
-    if recorder is not None and recorder.content_policy is None:
-        recorder.content_policy = getattr(writer, "content_policy", None)
+    from novafabric.capture._content_policy import stricter_policy
+
+    policy = getattr(writer, "content_policy", None)
     handle = secrets.token_urlsafe(16)
     scope = _CaptureScope(
         handle=handle,
@@ -558,6 +563,8 @@ def bind_capture(
         parent=_first_live(_scope_var.get()),
     )
     with _binding_lock:
+        if recorder is not None:
+            recorder.content_policy = stricter_policy(recorder.content_policy, policy)
         _bindings[handle] = scope
     _scope_var.set(scope)
     return handle
@@ -778,7 +785,7 @@ class EventRecorder:
         *, content_policy: RunContentPolicy | None = None,
     ) -> None:
         #: What of an event's content is stored: the policy of the capsule's writer, which
-        #: :func:`bind_capture` fills in when it is ``None``. Without one, all of it.
+        #: :func:`bind_capture` fills in, or a stricter one. Without one, all of it.
         self.content_policy = content_policy
         self._capsule_dir = capsule_dir
         self._run_id = run_id
