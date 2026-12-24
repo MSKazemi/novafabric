@@ -205,16 +205,37 @@ def is_unfinished_capture(capsule_dir: Path) -> bool:
 class UnredactedCapsuleError(ValueError):
     """A reader was handed a capsule :func:`is_unfinished_capture` is true for."""
 
-    def __init__(self, command: str) -> None:
-        super().__init__(unredacted_capsule_message(command))
+    def __init__(self, command: str, capsule_dir: Path) -> None:
+        super().__init__(unredacted_capsule_message(command, capsule_dir))
 
 
-def unredacted_capsule_message(command: str) -> str:
-    """The one line a command prints when it refuses an unredacted capsule."""
+def unredacted_capsule_message(command: str, capsule_dir: Path) -> str:
+    """The one line a command prints when it refuses an unredacted capsule.
+
+    It names ``--legacy`` for a run that recovery skips without it: one with no lock file
+    (v0.122.0 and earlier wrote none), or with a lock that cannot prove the run dead. It
+    does not say "try again": recovery writes no ``capsule.yaml``, so most commands still
+    refuse the capsule afterwards.
+    """
+    recover = "`nova doctor --recover`"
+    if _recovery_needs_legacy(capsule_dir):
+        recover = "`nova doctor --recover --legacy`, once nothing writes to it any more,"
     return (
         f"this capsule's capture stopped before it was finished and its streams are not "
-        f"redacted, so `{command}` will not read it. Run `nova doctor --recover`, then try again."
+        f"redacted, so `{command}` will not read it. {recover} redacts them; the capsule "
+        "stays incomplete, and a command that needs a finished one still refuses it."
     )
+
+
+def _recovery_needs_legacy(capsule_dir: Path) -> bool:
+    from novafabric.capture._run_lock import is_detached, lock_path  # noqa: PLC0415
+
+    try:
+        real = capsule_dir.resolve()
+        lock = lock_path(real.parent, real.name)
+        return not os.path.lexists(lock) or is_detached(lock)
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 #: The key of ``recovered.json`` that keeps what the run's lock said about its call.

@@ -68,7 +68,7 @@ def capsule_problem(
         if manifest_optional or any(os.path.lexists(capsule_dir / n) for n in records):
             return None
         if holds_unredacted_streams(capsule_dir):
-            return unredacted_capsule_message(command)
+            return unredacted_capsule_message(command, capsule_dir)
         return f"not a capsule directory (no capsule.yaml): {capsule_dir}"
     path = capsule_dir / present[0]
     if path.is_symlink() or not path.is_file():

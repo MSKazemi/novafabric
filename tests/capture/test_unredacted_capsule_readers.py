@@ -122,6 +122,34 @@ def test_export_evidence_refuses(killed: Path, tmp_path: Path) -> None:
     assert not out.exists()
 
 
+@pytest.mark.parametrize(
+    ("lock", "legacy"),
+    [(None, True), ("", False), ("detached\n", True)],
+    ids=["no-lock-as-v0.122.0", "killed-here", "detached"],
+)
+def test_the_refusal_names_the_command_that_recovers_this_run(
+    killed: Path, tmp_path: Path, lock: str | None, legacy: bool
+) -> None:
+    """Without ``--legacy`` recovery skips a run it cannot prove dead."""
+    if lock is not None:
+        (killed.parent / f".{killed.name}.capture.lock").write_text(lock)
+    key, _public = generate_keypair(tmp_path / "keys")
+    args = ["export-evidence", str(killed), "--key", str(key), "--output"]
+
+    refused = runner.invoke(app, [*args, str(tmp_path / "a.zip")], terminal_width=400)
+    said = " ".join(refused.output.replace("\u2502", " ").split())
+    assert refused.exit_code != 0, said
+    assert (f"{COMMAND} --legacy" in said) is legacy, said
+    assert "try again" not in said, said
+    assert "stays incomplete" in said, said
+
+    recover = ["doctor", "--recover", "--capsules", str(killed.parent)]
+    done = runner.invoke(app, [*recover, "--legacy"] if legacy else recover)
+    assert f"recovered {RUN}" in done.output, done.output
+    again = runner.invoke(app, [*args, str(tmp_path / "b.zip")])
+    assert again.exit_code != 0, again.output  # what the message now says
+
+
 def test_export_rocrate_refuses(killed: Path, tmp_path: Path) -> None:
     out = tmp_path / "crate.zip"
     result = runner.invoke(app, ["export-rocrate", str(killed), "--output", str(out)])
