@@ -753,8 +753,9 @@ def _parse_patch_operations(payload: Any) -> dict[str, Any]:
 async def patch_user(
     user_id: str, request: Request, actor: _Actor, db_path: DbPath
 ) -> JSONResponse:
-    user = _get_user_or_404(user_id, need_emails=False, db_path=db_path)
     payload = await _json_body(request)
+    # Read after the body: while it arrives, another request can change the user.
+    user = _get_user_or_404(user_id, need_emails=False, db_path=db_path)
     changes = _parse_patch_operations(payload)
 
     store_changes: dict[str, Any] = {}
@@ -782,8 +783,9 @@ async def put_user(
     `userName` cannot change: another one is a 400, except with `active: false`, which counts
     and keeps the stored name. Upper and lower case in it are the same.
     """
-    user = _get_user_or_404(user_id, need_emails=False, db_path=db_path)
     payload = await _json_body(request)
+    # Read after the body: while it arrives, another request can change the user.
+    user = _get_user_or_404(user_id, need_emails=False, db_path=db_path)
     # RFC 7644 lets the server choose what an absent attribute becomes. True would give an
     # inactive user access again. It is not written at all, so that a deactivation that
     # arrives at the same time stays.
@@ -811,18 +813,22 @@ def _change_user(
     *,
     db_path: Path | None,
 ) -> JSONResponse:
-    """Store *changes* (by column); ``active`` revokes or restores the roles of *user*."""
-    deactivating = changes.get("active") is False and user.active
+    """Store *changes* (by column); ``active`` revokes or restores the roles of *user*.
+
+    ``active: false`` revokes for a user who is already inactive too: a role can have been
+    given since. No ``await`` between the caller's read of *user* and the write.
+    """
     reactivating = changes.get("active") is True and not user.active
     operation = "user.update"
-    if deactivating:
+    if changes.get("active") is False:
         # Revoke first: if the last-admin guard refuses, nothing has mutated
         # (neither role assignments nor the stored user).
         roles_before, roles_after = _revoke_all_roles(
             user.user_name, oidc_configured=_oidc_configured(request), db_path=db_path
         )
         _remove_memberships(user.user_name, actor, db_path=db_path)
-        operation = "user.deactivate"
+        if user.active or roles_before:
+            operation = "user.deactivate"
     else:
         roles_before = sorted(rbac_store.get_roles(user.user_name, db_path=db_path))
         roles_after = roles_before
@@ -1011,7 +1017,7 @@ def _refuse_stranding_the_last_admin(
         raise _ScimError(
             409,
             f"refusing the group change: it would revoke the last admin role, from "
-            f"{subject!r}, and no other admin assignment remains and no OIDC issuer "
+            f"{subject!r}, and no other active admin assignment remains and no OIDC issuer "
             "is configured",
             "mutability",
         )
