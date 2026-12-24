@@ -60,13 +60,20 @@ _KEYS_WITH_AT = _SECRET_KEYS | {
 }
 
 #: A host or database name that is a whole DSN, or the user info of one. libpq takes it
-#: for the name as it is, password included. In a keyword DSN only a secret counts: a
-#: database may be called ``region=eu``.
-_DSN_AS_NAME = re.compile(
-    r"://|:.*@"
-    r"|(?:passw(?:or)?d|pwd|oauth_client_secret|scram_(?:client|server)_key)\s*=",
-    re.DOTALL | re.IGNORECASE,
+#: for the name as it is, password included.
+_DSN_AS_NAME = re.compile(r"://|:.*@", re.DOTALL)
+
+#: A secret inside the value of another key, as in ``port=5432;password=…``: libpq takes
+#: all of it for the value, and its errors repeat it. Only a secret counts: a database may
+#: be called ``region=eu``.
+_SECRET_IN_VALUE = re.compile(
+    r"(?:passw(?:or)?d|pwd|oauth_client_secret|scram_(?:client|server)_key)\s*=",
+    re.IGNORECASE,
 )
+
+#: The same for a value that may hold any text, or server settings such as
+#: ``-c app.password=…``: here the secret has to follow a separator.
+_SECRET_AFTER_SEPARATOR = re.compile(r"[;&,\s]" + _SECRET_IN_VALUE.pattern, re.IGNORECASE)
 
 #: What may stand before ``://`` in a log: a scheme the NATS client accepts, alone or
 #: after the words of an error message. Anything else may be a password.
@@ -182,12 +189,13 @@ def _split_url(dsn: str, scheme: re.Pattern[str]) -> _Url:
         rest = rest[at + 1 :]
         if "?" in user:
             raise _misplaced("@")
+        _check_value("user", unquote(user))
     before, mark, query = rest.partition("?")
     hosts, slash, path = before.partition("/")
     _check_hosts(hosts)
     if "@" in path:
         raise _misplaced("@")
-    _check_name("dbname", unquote(path))
+    _check_value("dbname", unquote(path))
     params = []
     for item in query.split("&") if mark else []:
         key, equals, value = item.partition("=")
@@ -198,7 +206,7 @@ def _split_url(dsn: str, scheme: re.Pattern[str]) -> _Url:
             raise ValueError("malformed DSN: expected key=value, in lower case, after the '?'")
         if "@" in value and key not in _KEYS_WITH_AT:
             raise _misplaced("@")
-        _check_name(key, unquote(value))
+        _check_value(key, unquote(value))
         params.append((key, value))
     return _Url(match[0], user, password, hosts, slash + path, params)
 
@@ -209,10 +217,18 @@ def _misplaced(mark: str) -> ValueError:
     )
 
 
-def _check_name(key: str, value: str) -> None:
-    """Refuse a host or database name that may hold a password."""
+def _check_value(key: str, value: str) -> None:
+    """Refuse a value that may hold the password of the DSN."""
     if key in ("host", "dbname") and _DSN_AS_NAME.search(value):
         raise ValueError(f"malformed DSN: the value of {key} is a DSN, not a name")
+    if key == "password":  # any text, and it never reaches the arguments
+        return
+    free_text = key == "options" or key in _SECRET_KEYS
+    if (_SECRET_AFTER_SEPARATOR if free_text else _SECRET_IN_VALUE).search(value):
+        raise ValueError(
+            "malformed DSN: a password is inside the value of another key; separate "
+            "key=value pairs with spaces, or with '&' after the '?' of a URL"
+        )
 
 
 def _check_hosts(hosts: str) -> None:
@@ -229,7 +245,7 @@ def _check_hosts(hosts: str) -> None:
         # An "@" in front is the name of an abstract socket.
         if "@" in unquote(name)[1:]:
             raise _misplaced("@")
-        _check_name("host", unquote(name))
+        _check_value("host", unquote(name))
 
 
 def _host_name(hosts: str) -> str:
@@ -300,7 +316,7 @@ def _parse_keywords(dsn: str) -> list[tuple[str, str]]:
                 else:
                     value.append(dsn[i])
                     i += 1
-        _check_name(key, "".join(value))
+        _check_value(key, "".join(value))
         pairs.append((key, "".join(value)))
 
 
