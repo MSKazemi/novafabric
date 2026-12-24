@@ -390,3 +390,158 @@ def test_the_delete_command_and_a_sweep_say_the_erasure_is_incomplete(home: Path
     assert "local-lineage, local-metadata-store" in deleted.output
     assert records[0].outcome is SweepOutcome.APPLIED
     assert records[0].not_erased == ["local-lineage", "local-metadata-store"]
+
+
+#: Manifests of the deleted capsule that do not say which run it has.
+UNCLEAR_OWN_MANIFESTS = {
+    "states the id, does not parse": 'run_id: run1\ncommand: "C:\\q"\n',
+    "cut off in the id": "run_id: [run1\n",
+    "not a mapping": "- run1\n",
+    "empty": "",
+    "no run_id": "status: success\n",
+    "undecodable id": b"run_id: run\xff1\n",
+    "missing": None,
+}
+
+
+def _unclear(home: Path, manifest: str | bytes | None) -> Path:
+    """The capsule of ``run1`` in the directory ``dir1``, its manifest replaced."""
+    capsule = _capsule(home, "dir1", "run1")
+    _seed(home, "run1", capsule)
+    if manifest is None:
+        (capsule / "capsule.yaml").unlink()
+    else:
+        raw = manifest.encode() if isinstance(manifest, str) else manifest
+        (capsule / "capsule.yaml").write_bytes(raw)
+    return capsule
+
+
+@pytest.mark.parametrize(
+    "manifest", UNCLEAR_OWN_MANIFESTS.values(), ids=UNCLEAR_OWN_MANIFESTS.keys()
+)
+def test_a_capsule_whose_own_run_is_unclear_is_not_reported_erased(
+    home: Path, manifest: str | bytes | None
+) -> None:
+    capsule = _unclear(home, manifest)
+    left: list[str] = []
+
+    drop_derived_rows(capsule.name, capsule, graph=graph_entry(capsule), left=left)
+
+    assert _runs(home) == (["run1"], ["run1"], ["run1"])  # not removed on a guess
+    assert left == ["local-lineage", "local-metadata-store"]
+
+
+def test_an_unclear_run_is_named_once_beside_a_doubtful_neighbour(home: Path) -> None:
+    capsule = _unclear(home, UNKNOWN_MANIFESTS[0])
+    _seed(home, "dir1", capsule)
+    _bad_neighbour(home, UNKNOWN_MANIFESTS[1])
+    left: list[str] = []
+
+    drop_derived_rows(capsule.name, capsule, graph=graph_entry(capsule), left=left)
+
+    assert left == ["local-lineage", "local-metadata-store"]
+
+
+def test_an_unclear_run_without_rows_left_is_not_reported(home: Path) -> None:
+    capsule = _capsule(home, "dir1", "run1")
+    _seed(home, "dir1", capsule)
+    (capsule / "capsule.yaml").write_text("- run1\n")
+    left: list[str] = []
+
+    drop_derived_rows(capsule.name, capsule, graph=graph_entry(capsule), left=left)
+
+    assert _runs(home) == ([], [], [])
+    assert left == []
+
+
+def test_a_graph_that_may_hold_an_unclear_run_is_reported(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _capsule(home, "dir1", "run1")
+    (capsule / "capsule.yaml").write_text("- run1\n")
+    graph_file = home / "capsules" / ".nova" / "kg" / "nova_kg.kuzu"
+    graph_file.parent.mkdir(parents=True)
+    graph_file.touch()
+    purges: list[list[str]] = []
+    monkeypatch.setattr(derived, "_forget_keys", lambda _path, keys: purges.append(keys))
+    left: list[str] = []
+
+    drop_derived_rows(capsule.name, capsule, graph=graph_entry(capsule), left=left)
+
+    assert purges == [sorted([str(capsule.resolve()), "dir1"])]  # never "run1"
+    assert left == ["knowledge-graph"]
+
+
+def test_a_postgres_store_is_named_for_an_unclear_run_even_when_rows_went(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_METADATA_BACKEND", "postgres")
+    capsule = _unclear(home, "- run1\n")
+    left: list[str] = []
+
+    drop_derived_rows(capsule.name, capsule, graph=graph_entry(capsule), left=left)
+
+    for removed in (0, 1):
+        named = derived.not_erased(metadata_rows_removed=removed, kept=left)
+        assert named.count("postgresql-metadata-store") == 1
+
+
+def test_a_legacy_json_manifest_that_gives_the_run_is_complete(home: Path) -> None:
+    capsule = _capsule(home, "run1", "run1")
+    other = _capsule(home, "run-other", "run-other")
+    _seed(home, "run1", capsule)
+    _seed(home, "run-other", other)
+    (capsule / "capsule.yaml").unlink()
+    (capsule / "capsule.json").write_text('{"run_id": "run1"}')
+    left: list[str] = []
+
+    drop_derived_rows(capsule.name, capsule, graph=graph_entry(capsule), left=left)
+
+    assert _runs(home) == (["run-other"], ["run-other"], ["run-other"])
+    assert left == []
+
+
+def test_the_delete_command_says_an_unclear_run_may_remain(home: Path) -> None:
+    capsule = _unclear(home, UNCLEAR_OWN_MANIFESTS["states the id, does not parse"])
+
+    deleted = CliRunner().invoke(app, ["capsule", "delete", "dir1", "--registry", "r", "--force"])
+
+    assert deleted.exit_code == 4, deleted.output
+    assert "local-lineage, local-metadata-store" in deleted.output
+    assert not capsule.exists()
+    assert "local-lineage" in (home.parent / "audit.jsonl").read_text()
+
+
+def test_the_delete_command_reports_a_healthy_capsule_complete(home: Path) -> None:
+    _seed(home, "run1", _capsule(home, "dir1", "run1"))
+    _seed(home, "run-other", _capsule(home, "run-other", "run-other"))
+
+    deleted = CliRunner().invoke(app, ["capsule", "delete", "dir1", "--registry", "r", "--force"])
+
+    assert deleted.exit_code == 0, deleted.output
+    assert "incomplete" not in deleted.output
+    assert _runs(home) == (["run-other"], ["run-other"], ["run-other"])
+
+
+def test_a_sweep_says_an_unclear_run_may_remain(home: Path) -> None:
+    _unclear(home, UNCLEAR_OWN_MANIFESTS["no run_id"])
+
+    records = SweepExecutor(registry="r", principal="p", audit_log=None).execute(
+        [_due(home, "dir1")], dry_run=False
+    )
+
+    assert records[0].outcome is SweepOutcome.APPLIED
+    assert records[0].not_erased == ["local-lineage", "local-metadata-store"]
+
+
+def test_a_legal_hold_protects_a_capsule_whose_run_is_unclear(home: Path) -> None:
+    capsule = _unclear(home, UNCLEAR_OWN_MANIFESTS["states the id, does not parse"])
+    held = CliRunner().invoke(app, ["hold", "create", "r", "--reason", "run1"])
+    assert held.exit_code == 0, held.output
+
+    deleted = CliRunner().invoke(app, ["capsule", "delete", "dir1", "--registry", "x", "--force"])
+
+    assert deleted.exit_code == 1, deleted.output
+    assert "legal hold" in deleted.output
+    assert capsule.is_dir()
+    assert _runs(home) == (["run1"], ["run1"], ["run1"])
