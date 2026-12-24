@@ -480,8 +480,8 @@ edge and the context of a review item read as empty, an erasure receipt reads as
 `{"kind": "unparseable_receipt"}`, and an evaluation score reads as `null`. `GET /api/admin/api-keys`
 reports a key store it cannot read in its `error` field.
 
-An API key whose stored roles are not a JSON list of strings grants nothing: a request that uses it gets
-**401**, and the server log names the key id.
+An API key whose stored roles are not a JSON list of strings, or whose stored expiry is not a time with a
+time zone, grants nothing: a request that uses it gets **401**, and the server log names the key id.
 
 ## Aggregates and the honest-degradation rule (ADR-0234, experimental)
 

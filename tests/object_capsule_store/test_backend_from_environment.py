@@ -176,3 +176,118 @@ def test_rebuild_reports_a_store_it_cannot_list(
     assert isinstance(result.exception, SystemExit), repr(result.exception)
     assert "Could not connect to the endpoint" in result.output
     assert not (tmp_path / "out.db").exists()
+
+
+SECRET = "hidden-" + "word"
+ENDPOINTS_WITH_A_SECRET = [
+    f"http://nova:{SECRET}@127.0.0.1:1",
+    f"http://127.0.0.1:1/?key={SECRET}",
+    f"http://127.0.0.1:1/#{SECRET}",
+    f"nova:{SECRET}@127.0.0.1",
+]
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS_WITH_A_SECRET)
+@pytest.mark.parametrize("backend", ["s3", "minio"])
+@pytest.mark.parametrize("command", ["rebuild", "backup"])
+def test_a_store_error_does_not_quote_a_password_of_the_endpoint_url(
+    command: str, backend: str, endpoint: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.registry.store import get_connection, init_schema
+
+    home = tmp_path / "home"
+    home.mkdir()
+    conn = get_connection(home / "registry.db")
+    init_schema(conn)
+    conn.close()
+    args = {
+        "rebuild": ["rebuild-metadata-db", "--target-db", "out.db"],
+        "backup": ["backup", "create", "--profile", "manifest", "--home", str(home),
+                   "--output", "b.tar.gz"],
+    }[command]
+    monkeypatch.setenv("AWS_MAX_ATTEMPTS", "1")
+    monkeypatch.setenv("NOVA_S3_BUCKET", BUCKET)
+    monkeypatch.setenv("NOVA_S3_ENDPOINT_URL", endpoint)
+    result = runner.invoke(app, [*args, "--backend", backend])
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert SECRET not in result.output
+    assert "details not shown" in " ".join(result.output.split())
+
+
+@pytest.mark.parametrize("endpoint", ENDPOINTS_WITH_A_SECRET)
+def test_restore_does_not_quote_a_password_of_the_endpoint_url(
+    bucket: None, endpoint: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.backup.restore import RestoreError, restore_backup
+    from novafabric.registry.store import get_connection, init_schema
+
+    home = tmp_path / "home"
+    home.mkdir()
+    conn = get_connection(home / "registry.db")
+    init_schema(conn)
+    conn.close()
+    made = runner.invoke(
+        app,
+        ["backup", "create", "--profile", "manifest", "--backend", "s3",
+         "--home", str(home), "--output", str(tmp_path / "b.tar.gz")],
+    )
+    assert made.exit_code == 0, made.output
+    monkeypatch.setenv("AWS_MAX_ATTEMPTS", "1")
+    monkeypatch.setenv("NOVA_S3_ENDPOINT_URL", endpoint)
+
+    def refused(*_args: Any, **_kwargs: Any) -> Any:
+        from botocore.exceptions import EndpointConnectionError
+
+        raise EndpointConnectionError(endpoint_url=endpoint)
+
+    monkeypatch.setattr(S3WormAdapter, "object_exists", refused)
+    with pytest.raises(RestoreError) as caught:
+        restore_backup(
+            tmp_path / "b.tar.gz", home=tmp_path / "restored", backend="s3",
+            audit_log_path=tmp_path / "audit/audit.jsonl",
+        )
+    assert SECRET not in str(caught.value)
+    assert "details not shown" in str(caught.value)
+
+
+def test_a_run_that_cannot_be_read_does_not_quote_the_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store lists its keys and then fails: a warning of the rebuild, not its end."""
+    from novafabric.object_capsule_store.checkpoint import CheckpointCompactor
+    from novafabric.object_capsule_store.rebuild import rebuild_metadata_db, verify_capsule
+
+    endpoint = ENDPOINTS_WITH_A_SECRET[0]
+    monkeypatch.setenv("NOVA_S3_ENDPOINT_URL", endpoint)
+    store = InMemoryWormAdapter()
+    ManifestChainWriter(store).append(
+        "acme", "run-1", capsule_uri="capsules/acme/x", capsule_sha256="0" * 64
+    )
+
+    def lost(*_args: Any, **_kwargs: Any) -> Any:
+        raise ConnectionError(f'Could not connect to the endpoint URL: "{endpoint}/x"')
+
+    monkeypatch.setattr(store, "get_object", lost)
+    assert SECRET not in str(verify_capsule(store, "capsules/acme/x", "0" * 64).error)
+    monkeypatch.setattr(CheckpointCompactor, "replay_checked", lost)
+    report = rebuild_metadata_db(store, "", target_db=str(tmp_path / "o.db"))
+    assert report.failures == 1
+    assert SECRET not in "".join(report.integrity_warnings)
+    assert "details not shown" in "".join(report.integrity_warnings)
+
+
+def test_novafabric_own_error_is_kept_with_a_secret_in_the_endpoint_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from novafabric.object_capsule_store._failure import store_failure_text
+    from novafabric.object_capsule_store.exceptions import ChainIntegrityError
+
+    own = ChainIntegrityError(tenant="a@example.org", run_id="r", reason="commit 2 is missing")
+    assert store_failure_text(own) == str(own)
+    monkeypatch.setenv("NOVA_S3_ENDPOINT_URL", ENDPOINTS_WITH_A_SECRET[1])
+    assert store_failure_text(own) == str(own)
+    quoting = ChainIntegrityError(
+        tenant="t", run_id="r", reason=f"cannot read: {ENDPOINTS_WITH_A_SECRET[0]}"
+    )
+    assert SECRET not in store_failure_text(quoting)

@@ -815,13 +815,15 @@ def _collect_object_store(
                 "manifest profile requires an object-store backend — pass "
                 "--backend (or set NOVA_OCS_BACKEND)"
             )
+        from novafabric.object_capsule_store._failure import store_failure_text
         from novafabric.object_capsule_store.backend_router import make_adapter
 
         try:
             resolved_adapter = make_adapter(backend=resolved_backend)
         except Exception as exc:  # noqa: BLE001 — surface a legible create error
             raise BackupCreateError(
-                f"Cannot initialise object-store backend {resolved_backend!r}: {exc}"
+                f"Cannot initialise object-store backend {resolved_backend!r}: "
+                f"{store_failure_text(exc)}"
             ) from exc
     backend_tag = resolved_backend or (
         type(resolved_adapter).__name__.replace("WormAdapter", "").lower() or "unknown"

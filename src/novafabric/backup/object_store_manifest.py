@@ -19,6 +19,7 @@ from typing import Optional
 
 from pydantic import BaseModel, ConfigDict
 
+from novafabric.object_capsule_store._failure import store_failure_text
 from novafabric.object_capsule_store.manifest_chain import (
     ManifestChainWriter,
     _version_key,
@@ -180,7 +181,8 @@ def collect_object_store_listing(
             bucket[kind].append(int(stem))
     except Exception as exc:  # noqa: BLE001 — any backend failure (network, auth)
         raise ObjectStoreListingError(
-            f"cannot enumerate {_CHAIN_ROOT}: {type(exc).__name__}: {exc}"
+            f"cannot enumerate {_CHAIN_ROOT}: {type(exc).__name__}: "
+            f"{store_failure_text(exc)}"
         ) from exc
 
     entries: list[TenantEntry] = []
@@ -218,7 +220,7 @@ def collect_object_store_listing(
             except Exception as exc:  # noqa: BLE001 — backend, parse and integrity errors
                 raise ObjectStoreListingError(
                     f"run {tenant}/{run_id} (head v{head_version}): "
-                    f"{type(exc).__name__}: {exc}"
+                    f"{type(exc).__name__}: {store_failure_text(exc)}"
                 ) from exc
             heads.append(
                 RunChainHead(

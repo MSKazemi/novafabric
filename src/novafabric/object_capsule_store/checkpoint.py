@@ -37,6 +37,7 @@ import logging
 import time
 from dataclasses import dataclass
 
+from novafabric.object_capsule_store._failure import store_failure_text
 from novafabric.object_capsule_store.manifest_chain import ManifestChainWriter, _chain_prefix
 from novafabric.object_capsule_store.models import ManifestCommit
 from novafabric.object_capsule_store.worm.base import WormAdapter
@@ -189,7 +190,9 @@ class CheckpointCompactor:
                 ManifestCommit.model_validate_json(line) for line in lines[1:] if line.strip()
             ]
         except Exception as exc:  # noqa: BLE001 — a corrupt checkpoint is reported, not fatal
-            problems.append(f"checkpoint {key} is unreadable and was ignored: {exc}")
+            problems.append(
+                f"checkpoint {key} is unreadable and was ignored: {store_failure_text(exc)}"
+            )
             return chain, problems
 
         by_version = {c.version: c for c in chain}
