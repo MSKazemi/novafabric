@@ -38,6 +38,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from typer.testing import CliRunner
 
+from novafabric.audit import AuditEventType, AuditLog
 from novafabric.cli.main import app
 from novafabric.promote.bundle_store import PromoteBundleStore
 from novafabric.promote.bypass_notify import (
@@ -289,6 +290,106 @@ def test_serve_bypass_is_refused_with_503_when_the_audit_log_is_unwritable(
 
     assert res.status_code == 503, res.text  # type: ignore[attr-defined]
     assert "audit" in res.text.lower()  # type: ignore[attr-defined]
+    assert PromoteBundleStore(_paths.nova_home()).list_bypasses("run-r6") == []
+    records = [r for r in dashboard_audit.read_recent(50) if r["action"] == "seal_bypass"]
+    assert [r["result"] for r in records] == ["error"]
+
+
+# ---------------------------------------------------------------------------
+# (b2) a log that does not verify: the bypass would never count, so it is refused
+# ---------------------------------------------------------------------------
+
+
+def _damage_audit_log(line: bytes) -> bytes:
+    """One good entry, then *line*; return the log's bytes."""
+    path = Path(os.environ["NOVAFABRIC_AUDIT_LOG_PATH"])
+    AuditLog(path).append(AuditEventType.CAPSULE_IMPORT, "tester", "imp-1", {})
+    with path.open("ab") as fh:
+        fh.write(line)
+    return path.read_bytes()
+
+
+#: What a crash leaves (no newline), one nested past the JSON decoder's limit, one that
+#: is no object, one that is not UTF-8, and an entry whose chain does not match.
+DAMAGED = [
+    b'{"entry_id": "x-secret',
+    b"[" * 100_000 + b"\n",
+    b"[1, 2]\n",
+    b"\xff\xfe\n",
+    b'{"entry_id": "x", "prev_hash": null, "entry_hash": "0"}\n',
+]
+
+
+@pytest.mark.parametrize("line", DAMAGED, ids=["torn", "deep", "list", "not-utf8", "chain"])
+def test_store_refuses_a_bypass_that_a_damaged_log_would_never_let_count(
+    tmp_path: Path, line: bytes
+) -> None:
+    before = _damage_audit_log(line)
+    sent: list[BypassEvent] = []
+
+    class _Recorder:
+        def notify(self, event: BypassEvent) -> None:
+            sent.append(event)
+
+    store = PromoteBundleStore(tmp_path / "data", notifier=_Recorder())
+    with pytest.raises(BypassAuditError) as excinfo:
+        store.put_bypass("cap-x", ENVELOPE, "2099-01-01T00:00:00+00:00", actor="tester")
+
+    message = str(excinfo.value)
+    assert "the first on line 2" in message
+    assert "nothing was stored" in message
+    assert "x-secret" not in message, "the refusal quotes the log"
+    assert Path(os.environ["NOVAFABRIC_AUDIT_LOG_PATH"]).read_bytes() == before
+    assert sent == []
+    assert not (tmp_path / "data" / "promote" / "cap-x").exists()
+
+
+def test_a_bypass_counts_again_once_the_damaged_log_is_set_aside(tmp_path: Path) -> None:
+    from novafabric.promote.verifier import _bypass_audit_record
+
+    before = _damage_audit_log(DAMAGED[0])
+    store = PromoteBundleStore(tmp_path / "data", notifier=NullBypassNotifier())
+    with pytest.raises(BypassAuditError):
+        store.put_bypass("cap-x", ENVELOPE, "2099-01-01T00:00:00+00:00", actor="tester")
+
+    log = Path(os.environ["NOVAFABRIC_AUDIT_LOG_PATH"])
+    kept = log.with_name("audit.damaged.jsonl")
+    log.rename(kept)
+    bypass_uuid = store.put_bypass(
+        "cap-x", ENVELOPE, "2099-01-01T00:00:00+00:00", actor="tester"
+    )
+
+    assert store.list_bypasses("cap-x") == [bypass_uuid]
+    problem, _created_at = _bypass_audit_record("cap-x", bypass_uuid, ENVELOPE)
+    assert problem is None
+    assert kept.read_bytes() == before
+
+
+def test_cli_bypass_names_the_damaged_line_and_the_way_out(tmp_path: Path) -> None:
+    _damage_audit_log(DAMAGED[0])
+
+    result = _cli_bypass(tmp_path)
+
+    assert result.exit_code == 1, result.output  # type: ignore[attr-defined]
+    text = " ".join(result.output.split())  # type: ignore[attr-defined]
+    assert "the first on line 2" in text
+    assert "Keep the damaged log" in text
+    assert PromoteBundleStore(tmp_path / "data").list_bypasses("cap-r6") == []
+
+
+def test_serve_bypass_is_refused_with_503_when_the_audit_log_is_damaged(
+    tmp_path: Path, serve_client: tuple[object, str]
+) -> None:
+    from novafabric import _paths
+    from novafabric.serve import audit as dashboard_audit
+
+    client, token = serve_client
+    _damage_audit_log(DAMAGED[0])
+
+    res = _serve_bypass(client, token, tmp_path)
+
+    assert res.status_code == 503, res.text  # type: ignore[attr-defined]
+    assert "the first on line 2" in res.text  # type: ignore[attr-defined]
     assert PromoteBundleStore(_paths.nova_home()).list_bypasses("run-r6") == []
     records = [r for r in dashboard_audit.read_recent(50) if r["action"] == "seal_bypass"]
     assert [r["result"] for r in records] == ["error"]

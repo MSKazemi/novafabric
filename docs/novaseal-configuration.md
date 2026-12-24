@@ -641,6 +641,27 @@ nothing, and neither does one with an unreadable line or a broken chain: the dam
 or missing entry may have been the `seal.bypass.abort`. `nova audit-log export` then
 exits 3 and names the lines. Entries cut off the end of the log leave no such trace.
 
+<a id="recover-from-a-damaged-audit-log"></a>
+**With a damaged audit log no bypass can be created (works today).** A crash during a
+write can leave a torn line, and later entries do not repair the log. `nova seal bypass`
+then exits 1 and the route answers `503`; both name the first damaged line, and nothing
+is stored, audited or announced. To get a working bypass:
+
+1. Find out what happened. `nova audit-log export --source audit` names the damaged
+   lines. A torn line after a crash and a deliberate edit look the same to the chain.
+2. Keep the damaged log. It is evidence: do not delete it and do not repair it in place.
+   Move it aside under a new name in a safe place, for example
+   `mv audit.jsonl audit.damaged-2026-12-24.jsonl`. The next entry starts a new log.
+   Or point `NOVAFABRIC_AUDIT_LOG_PATH` at a new file, for every process that writes or
+   verifies.
+3. Create the bypass again. Bypasses recorded only in the old log no longer count, so
+   create again each one you still need.
+
+The new log does not hold the old entries. `nova restore` replays logged erasures and
+crypto-shreds only from the logs it reads, so note where the old log is, and after a later
+restore re-apply by hand what only the old log records
+([a broken decision log](ops/backup-restore.md#decision-log-chain-breaks)).
+
 | Variable | Effect |
 |---|---|
 | `NOVAFABRIC_PROMOTE_BYPASS_AUDIT_OPTIONAL=1` | skip the audit-entry check, for verifying a bundle store copied without the audit log it was written to. Not the default; the message then says `audit entry not checked` |

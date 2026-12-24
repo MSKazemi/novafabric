@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from novafabric.promote.bundle_store import PromoteBundleStore
+from novafabric.promote.bundle_store import PromoteBundleStore, audit_log_damage
 from novafabric.promote.capsule_digest import (
     CapsuleDigestError,
     capsule_content_digest,
@@ -589,15 +589,11 @@ def _bypass_audit_record(
     audit_log = AuditLog(resolve_audit_log_path())
     try:
         entries = audit_log.select(("seal.bypass.create", "seal.bypass.abort"))
-        errors = audit_log.verify()
+        damage = audit_log_damage(audit_log)
     except (OSError, ValueError, RecursionError) as exc:
         return f"audit log unreadable ({type(exc).__name__})", None
-    if errors:
-        where = errors[0].partition(":")[0]  # the rest can quote the entry
-        return (
-            f"the audit log does not verify ({len(errors)} problem(s), the first on {where})",
-            None,
-        )
+    if damage is not None:
+        return damage, None
     created = False
     created_at: datetime | None = None
     for entry in entries:

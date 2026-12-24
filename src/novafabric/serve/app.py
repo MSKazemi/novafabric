@@ -8418,7 +8418,7 @@ def create_app(
                 authorized_by=authorized_by,
             )
         except BypassRefusedError as exc:
-            # Audit log unwritable, or the bundle could not be stored (then a
+            # Audit log unwritable or damaged, or the bundle could not be stored (then a
             # seal.bypass.abort entry withdraws the create, review r8). Either way
             # nothing was stored: record the attempt and answer 503.
             _record_bypass_attempt(audit_args, cli_equivalent, actor_fp, error=str(exc))
