@@ -15,7 +15,7 @@ Both now read through :func:`analytic_fields`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -221,7 +221,7 @@ def analytic_fields(event: Mapping[str, Any]) -> AnalyticFields:
     )
 
 
-def unknown_tenant_warning(store: str, tenants: list[str], what: str) -> str | None:
+def unknown_tenant_warning(store: str, tenants: Sequence[object], what: str) -> str | None:
     """The warning for the rows of one batch kept apart as unknown, ``None`` when none is."""
     count = tenants.count(UNKNOWN_TENANT)
     if not count:
