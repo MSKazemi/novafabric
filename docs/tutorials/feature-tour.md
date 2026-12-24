@@ -2407,7 +2407,8 @@ You have now exercised every shipped NovaFabric surface, from a bare capture to
 signed evidence, and previewed the experimental graph, policy, and dashboard tiers. The
 through-line is the **Capture → Seal → Replay → Diff → Audit** verb chain, with the
 **Run Capsule** as the source of truth and the lineage, runs and KG indexes derived
-from it. The asset registry is not derived from capsules: back up `registry.db`.
+from it. The asset registry is not derived from capsules: back it up with
+`nova backup create`, or [stop the server before you copy `registry.db`](../ops/backup-restore.md#copy-or-replace-the-registry-file).
 
 Where to go next:
 

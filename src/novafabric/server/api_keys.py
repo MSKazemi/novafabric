@@ -426,17 +426,27 @@ def _maybe_touch_last_used(
 ) -> None:
     """Coarsely update ``last_used_at`` at most once per interval (ADR-0193 D4).
 
-    A no-op inside the interval keeps verification read-mostly on the hot path.
+    A no-op inside the interval keeps verification read-mostly on the hot path. The
+    time is informational, so a registry that takes no write (a full or read-only
+    volume, a long lock) must not refuse a valid key: reads would stop with it. Nor does
+    it wait for a lock: keys are checked on the event loop, where a wait holds up every
+    request and ``/livez``. The next request tries again.
     """
     if stored_last_used is not None:
         last = datetime.fromisoformat(stored_last_used)
         if (now - last).total_seconds() < interval_seconds:
             return
-    conn.execute(
-        "UPDATE api_keys SET last_used_at = ? WHERE key_id = ?",
-        (now.isoformat(), key_id),
-    )
-    conn.commit()
+    try:
+        conn.execute("PRAGMA busy_timeout = 0")
+        conn.execute(
+            "UPDATE api_keys SET last_used_at = ? WHERE key_id = ?",
+            (now.isoformat(), key_id),
+        )
+        conn.commit()
+    except sqlite3.OperationalError as exc:
+        conn.rollback()
+        # Not a warning: it would repeat at every request, and /readyz reports the volume.
+        logger.debug("last_used_at not updated: %s", exc)
 
 
 def verify_key(

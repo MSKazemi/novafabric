@@ -6,11 +6,15 @@ All error responses follow the ADR-0017 envelope:
 
 from __future__ import annotations
 
+import errno
 import logging
+import sqlite3
 from typing import Any
 
-from fastapi import Request
-from fastapi.responses import JSONResponse
+from fastapi import HTTPException, Request
+from fastapi.exception_handlers import http_exception_handler
+from fastapi.responses import JSONResponse, Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric.capsule._manifest_write import SEALED_DIRECTORY_REFUSAL, SealedCapsuleError
@@ -90,6 +94,57 @@ class PayloadTooLargeError(Exception):
         self.details = details
 
 
+class StorageWriteError(Exception):
+    """The server's own storage did not take the data: it is full, or read-only.
+
+    507 when it is full, 503 when it forbids writing. Never the client's fault, and
+    nothing of the request was stored.
+    """
+
+    def __init__(self, *, full: bool, deleting: bool = False) -> None:
+        if deleting:
+            text = (
+                "The server's storage is full, and a delete first needs a little space "
+                "itself. Nothing was deleted; free some space on the server and retry."
+                if full
+                else "The server's storage cannot be written. Nothing was deleted; retry later."
+            )
+        else:
+            text = (
+                "The server's storage is full. Nothing was stored; retry when there is "
+                "space again."
+                if full
+                else "The server's storage cannot be written. Nothing was stored; retry later."
+            )
+        super().__init__(text)
+        self.status_code = 507 if full else 503
+        self.code = "storage_full" if full else "storage_not_writable"
+
+    @classmethod
+    def of(
+        cls, exc: BaseException | None, *, deleting: bool = False
+    ) -> StorageWriteError | None:
+        """The refusal for *exc*, or ``None`` when it is not a full or read-only store."""
+        number = exc.errno if isinstance(exc, OSError) else None
+        # The low byte is the primary code, the rest says more about it.
+        database = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+        if number in (errno.ENOSPC, errno.EDQUOT) or database == sqlite3.SQLITE_FULL:
+            return cls(full=True, deleting=deleting)
+        if (
+            number in (errno.EROFS, errno.EACCES, errno.EPERM)
+            or database == sqlite3.SQLITE_READONLY
+        ):
+            return cls(full=False, deleting=deleting)
+        return None
+
+    @classmethod
+    def of_delete(cls, exc: Exception) -> StorageWriteError | None:
+        """The refusal for a ``DeleteFailedError`` that left the capsule as it was."""
+        if getattr(exc, "code", None) != "delete_failed":
+            return None  # the rollback failed too: that needs an operator, not a retry
+        return cls.of(exc.__cause__, deleting=True)
+
+
 class PreconditionFailedError(Exception):
     """Promotion gate blocked (agent missing passing eval)."""
 
@@ -141,6 +196,27 @@ async def capsule_store_unavailable_handler(request: Request, exc: Exception) ->
         "The capsule store did not answer or did not confirm the operation; retry.",
     )
     answer.headers["Retry-After"] = "5"
+    return answer
+
+
+async def http_error_handler(request: Request, exc: HTTPException) -> Response:
+    """FastAPI's own answer, except when the server had no room for the request body.
+
+    A large upload is first kept in the temporary directory. When that is full, the
+    framework reports the body as unparseable: a 400 that blames the client.
+    """
+    refused = StorageWriteError.of(exc.__cause__) if exc.status_code == 400 else None
+    if refused is None:
+        return await http_exception_handler(request, exc)
+    _log.warning("request body refused, it cannot be kept: %s", exc.__cause__)
+    return await storage_write_handler(request, refused)
+
+
+async def storage_write_handler(request: Request, exc: StorageWriteError) -> JSONResponse:
+    # The path is in the log line written where this is raised, not in the answer.
+    answer = error_response(exc.status_code, exc.code, str(exc))
+    # The Python client retries a 503 after this long, and never a 507.
+    answer.headers["Retry-After"] = "60" if exc.status_code == 507 else "5"
     return answer
 
 
@@ -207,6 +283,8 @@ def register_handlers(app: Any) -> None:
     app.add_exception_handler(ConflictError, conflict_handler)
     app.add_exception_handler(ValidationError, validation_error_handler)
     app.add_exception_handler(PayloadTooLargeError, payload_too_large_handler)
+    app.add_exception_handler(StorageWriteError, storage_write_handler)
+    app.add_exception_handler(StarletteHTTPException, http_error_handler)
     app.add_exception_handler(PreconditionFailedError, precondition_failed_handler)
     app.add_exception_handler(BadRequestError, bad_request_handler)
     app.add_exception_handler(ForbiddenError, forbidden_error_handler)

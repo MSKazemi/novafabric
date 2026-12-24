@@ -1561,7 +1561,8 @@ The edges are also indexed into a local SQLite graph at
 is a derived index** — if you lose it, run `nova lineage import <runs-dir>`; the
 `lineage.jsonl` files inside the capsules are the source of truth. The asset registry
 in that file, and the dependency edges declared at asset registration, are not in any
-capsule: back up `registry.db`.
+capsule: back them up with `nova backup create`. To copy or replace `registry.db` by hand,
+[stop the server first](ops/backup-restore.md#copy-or-replace-the-registry-file).
 
 ---
 
