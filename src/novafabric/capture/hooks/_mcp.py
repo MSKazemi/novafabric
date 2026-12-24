@@ -22,7 +22,6 @@ from __future__ import annotations
 import functools
 import json
 import logging
-import threading
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -31,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel
 
 from novafabric.capture._jsonable import json_default
+from novafabric.capture._locks import CaptureLock
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_recorder, get_current_writer
 from novafabric.capture.hooks._fail_open import exception_text
@@ -176,7 +176,7 @@ class MCPHook:
         self.dropped_records = 0
         #: Links an input_required answer to its retry; not thread-safe by itself.
         self._exchanges = ExchangeTracker()
-        self._exchanges_lock = threading.Lock()
+        self._exchanges_lock = CaptureLock()
 
     def install(self) -> None:
         try:
@@ -354,7 +354,9 @@ class MCPHook:
             return  # an ordinary call: nothing to link, so its arguments are not read
         try:
             wire = json.loads(json.dumps(request, default=json_default))
-            with self._exchanges_lock:
+            with self._exchanges_lock as held:
+                if not held:
+                    raise TimeoutError("the MCP exchange lock was not free in time")
                 legs = self._exchanges.observe_all(wire, direction="client_to_server")
                 if response is not None:
                     legs += self._exchanges.observe_all(
