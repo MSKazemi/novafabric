@@ -247,6 +247,7 @@ def test_create_reads_active_as_text(
 @pytest.mark.parametrize("attributes", [
     {"active": True, "Active": False}, {"isActive": False}, {"active ": False},
     {"active": True, f"{USER_URN}:active": False}, {USER_URN: {"active": False}},
+    {USER_URN: {"isActive": False}},
     {"active": "no"}, {"active": ""}, {"active": 0}, {"active": None}, {"schemas": []}, {"userName": ""}, {"emails": "x"},
 ], ids=str)
 def test_put_refuses_what_it_cannot_read(

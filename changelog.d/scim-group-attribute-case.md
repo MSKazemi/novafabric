@@ -8,4 +8,4 @@ section: Fixed
   `POST`, as RFC 7643 says. An attribute given in two spellings is a 400 and changes nothing,
   and so is a body without `members` but with an unknown key that ends in it (`groupMembers`).
   The full name `urn:ietf:params:scim:schemas:core:2.0:Group:members` is read as `members`; attributes
-  in an object below that schema name are a 400.
+  in an object below that schema name are a 400, misspelt ones too.

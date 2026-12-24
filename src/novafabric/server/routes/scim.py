@@ -290,24 +290,32 @@ def _in_schema_case(payload: dict[str, Any], attributes: dict[str, str]) -> dict
     return read
 
 
+def _names_below(payload: dict[str, Any], urn: str) -> list[str]:
+    """The keys of the object that *payload* has below the schema name *urn*, if any."""
+    return [
+        name
+        for key, value in payload.items()
+        if key.strip().lower() == urn.lower() and isinstance(value, dict)
+        for name in value
+    ]
+
+
 def _refuse_nested(payload: dict[str, Any], attributes: dict[str, str], urn: str) -> None:
     """400 when a stored attribute is in an object below the resource's own schema name.
 
     Only an extension is written that way (RFC 7643 §3.3). It would be dropped, and with it
     an ``active: false`` or the members of the group.
     """
-    for key, value in payload.items():
-        if key.lower() != urn.lower() or not isinstance(value, dict):
-            continue
-        for name in value:
-            if name.lower() in attributes:
-                raise _ScimError(
-                    400, f"{name!r} is below {urn!r}: write it at the top level", "invalidSyntax"
-                )
+    for name in _names_below(payload, urn):
+        if name.lower() in attributes:
+            raise _ScimError(
+                400, f"{name!r} is below {urn!r}: write it at the top level", "invalidSyntax"
+            )
 
 
-def _refuse_misspelt(payload: dict[str, Any], name: str, form: str) -> None:
-    """400 when *name* is absent and an unknown key ends in it (``groupMembers``, ``"active "``).
+def _refuse_misspelt(payload: dict[str, Any], name: str, form: str, urn: str) -> None:
+    """400 when *name* is absent and an unknown key ends in it (``groupMembers``, ``"active "``),
+    also one in an object below the resource's own schema name.
 
     Dropping such a key would empty the group, or make the user active, and answer 2xx. The
     text asks for *name* and its *form*, not for a new name: ``inactive: true`` renamed to
@@ -315,7 +323,7 @@ def _refuse_misspelt(payload: dict[str, Any], name: str, form: str) -> None:
     """
     if name in payload:
         return
-    for key in payload:
+    for key in (*payload, *_names_below(payload, urn)):
         if key.strip().lower().endswith(name):
             raise _ScimError(
                 400,
@@ -338,7 +346,7 @@ def _parse_user_payload(payload: Any, *, absent_active: bool | None = True) -> d
         raise _ScimError(400, "Request body must be a SCIM User object", "invalidSyntax")
     payload = _in_schema_case(payload, _USER_ATTRIBUTES)
     _refuse_nested(payload, _USER_ATTRIBUTES, USER_URN)
-    _refuse_misspelt(payload, "active", "true or false")
+    _refuse_misspelt(payload, "active", "true or false", USER_URN)
     schemas = payload.get("schemas")
     if not isinstance(schemas, list) or USER_URN not in schemas:
         raise _ScimError(
@@ -895,7 +903,7 @@ def _parse_group_payload(payload: Any) -> dict[str, Any]:
         raise _ScimError(400, "Request body must be a SCIM Group object", "invalidSyntax")
     payload = _in_schema_case(payload, _GROUP_ATTRIBUTES)
     _refuse_nested(payload, _GROUP_ATTRIBUTES, GROUP_URN)
-    _refuse_misspelt(payload, "members", "an array")
+    _refuse_misspelt(payload, "members", "an array", GROUP_URN)
     schemas = payload.get("schemas")
     if not isinstance(schemas, list) or GROUP_URN not in schemas:
         raise _ScimError(400, f"schemas must contain {GROUP_URN!r}", "invalidValue")
