@@ -4714,6 +4714,12 @@ def create_app(
             written.append(result)
             metadata = finalized.manifest.get("metadata") or {}
             reasons = metadata.get("otlp.status_reasons")
+            if "duplicate_span_id" in result.status_reasons:
+                logger.warning(
+                    "OTLP trace ingest: capsule %s holds different spans with one span id; "
+                    "all are kept, so its call and token totals may be too high",
+                    cdir.name,
+                )
             capsules.append({
                 "capsule_id": cdir.name,
                 "status": finalized.manifest.get("status"),

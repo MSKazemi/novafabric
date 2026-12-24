@@ -173,6 +173,21 @@ def test_without_the_setting_two_traces_are_one_capsule(
     }]
 
 
+def test_a_repeated_span_is_one_call_and_a_contradicting_one_is_warned_about(
+    client: TestClient, capsule_base: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    span = _span(_trace(1), 1, "model-a")
+    body = _post(client, _export(span, span))
+    assert (body["model_call_count"], body["capsules"][0]["status"]) == (1, "success")
+    assert "one span id" not in caplog.text
+
+    body = _post(client, _export(span, _span(_trace(1), 1, "model-b")))
+    [entry] = body["capsules"]
+    assert (body["model_call_count"], entry["status"]) == (2, "partial")
+    assert entry["status_reasons"] == ["duplicate_span_id"]
+    assert f"capsule {entry['capsule_id']} holds different spans with one span id" in caplog.text
+
+
 def test_a_request_cannot_switch_splitting_on(
     client: TestClient, capsule_base: Path
 ) -> None:

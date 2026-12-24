@@ -67,7 +67,9 @@ def test_otlp_import_states_its_span_denominator_and_is_never_complete(tmp_path:
     report = compute_coverage(capsule, run_id="run-cov-1")
     assert (report.capture_mode, report.capture_level) == ("otel-import", "ingested-otlp")
     assert report.import_spans is not None
-    assert report.import_spans.model_dump() == {"seen": 5, "ingested": 1, "skipped": 4}
+    assert report.import_spans.model_dump() == {
+        "seen": 5, "ingested": 1, "skipped": 4, "repeated": None,  # an older import
+    }
     assert _states(report)["model-calls.jsonl"].state == "observed"
     dumped = report.model_dump_json()
     # Quoted: the field name capture_incomplete contains the word.

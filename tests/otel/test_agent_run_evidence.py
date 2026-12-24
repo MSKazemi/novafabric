@@ -100,11 +100,11 @@ def test_a_missing_span_that_others_name_as_parent_is_noticed(tmp_path: Path) ->
     assert CliRunner().invoke(app, ["validate", str(capsule)]).exit_code == 0
 
 
-def test_limit_a_repeated_span_is_counted_twice() -> None:
+def test_the_tokens_of_a_repeated_span_are_counted_once() -> None:
     export = _export()
     _spans(export).append(copy.deepcopy(_spans(export)[1]))
     calls = ingest_otlp_json(export).model_calls
-    assert sum(c["gen_ai.usage.input_tokens"] for c in calls) == 11 + 23 + 11
+    assert sum(c["gen_ai.usage.input_tokens"] for c in calls) == 11 + 23
 
 
 def test_limit_calls_keep_the_order_sent(tmp_path: Path) -> None:

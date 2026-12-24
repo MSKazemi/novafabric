@@ -4945,7 +4945,8 @@ checks that sealed bytes are unchanged; it does not check completeness.
 No state means "complete", and no percentage is given. `missing` is a lower
 bound. `expected` is the manifest's own count (model and tool calls) and is
 `null` otherwise: there is no denominator. For an OTLP import, `import_spans`
-gives the spans `seen`, `ingested` and `skipped` as the importer recorded them;
+gives the spans `seen`, `ingested`, `skipped` and `repeated` (sent again unchanged in
+one request, and not counted again) as the importer recorded them;
 spans that never reached the importer are not in `seen`. The report is not signed
 (`--coverage` with `--key` exits 2), and it does not query MLflow or any other
 platform.

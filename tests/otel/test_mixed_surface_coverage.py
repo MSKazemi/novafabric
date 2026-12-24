@@ -77,6 +77,8 @@ def test_counts_match_the_ledger(capsule: Path) -> None:
     assert int(meta["otlp.spans_seen"]) == KEPT["spans_seen"]
     assert int(meta["otlp.spans_ingested"]) == KEPT["spans_ingested"]
     assert int(meta["otlp.spans_skipped"]) == KEPT["spans_skipped"]
+    assert int(meta["otlp.spans_repeated"]) == KEPT["spans_repeated"]
+    assert int(meta["otlp.trace_count"]) == KEPT["traces"]
     assert manifest["model_call_count"] == KEPT["model_calls"]
     assert manifest["tool_call_count"] == KEPT["tool_calls"]
     assert manifest["status"] == KEPT["run_status"]
@@ -84,9 +86,17 @@ def test_counts_match_the_ledger(capsule: Path) -> None:
     assert meta["capture_level"] == "ingested-otlp"
 
 
-def test_limit_a_redelivered_span_is_a_second_model_call(capsule: Path) -> None:
+def test_a_redelivered_span_is_one_model_call(capsule: Path) -> None:
     models = [m["gen_ai.request.model"] for m in _lines(capsule, "model-calls.jsonl")]
-    assert (len(models), len(set(models))) == (KEPT["model_calls"], HAPPENED["model_calls"])
+    assert len(models) == len(set(models)) == HAPPENED["model_calls"]
+
+
+def test_the_calls_of_the_two_traces_are_kept_apart(capsule: Path) -> None:
+    root, *traces = _lines(capsule, "trace.jsonl")
+    assert len(traces) == KEPT["traces"] == HAPPENED["traces"]
+    assert {t["parent_span_id"] for t in traces} == {root["span_id"]}
+    calls = _lines(capsule, "model-calls.jsonl") + _lines(capsule, "tool-calls.jsonl")
+    assert {c["parent_span_id"] for c in calls} == {t["span_id"] for t in traces}
 
 
 def test_limit_trace_span_and_parent_identifiers_are_not_kept(capsule: Path) -> None:
@@ -95,8 +105,6 @@ def test_limit_trace_span_and_parent_identifiers_are_not_kept(capsule: Path) -> 
         assert span["traceId"] not in text
         assert span["spanId"] not in text
     assert "ffffffffffffffff" not in text
-    (only,) = _lines(capsule, "trace.jsonl")
-    assert only["parent_span_id"] is None
 
 
 def test_limit_only_the_first_agent_is_named(capsule: Path) -> None:
