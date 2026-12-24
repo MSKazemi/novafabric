@@ -961,6 +961,11 @@ when the upstream command does not exist (126 when it is not executable); 1 when
 `--listen` address cannot be bound. Otherwise stdio mode exits with the upstream server's
 exit code.
 
+Stdio mode handles SIGINT, SIGTERM and SIGHUP: it stops the upstream server (killing it
+after one second), records every `tools/call` still open as `NoResponse`, and exits with
+128 plus the signal number. HTTP mode does not handle them yet: a call in flight when it is
+stopped is not recorded.
+
 In HTTP mode an SSE answer (`text/event-stream`) is relayed to the client as it
 arrives, so progress notifications and the response are not held back until the
 server closes the stream; a JSON answer is sent whole. Headers such as

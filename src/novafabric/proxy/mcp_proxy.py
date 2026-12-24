@@ -40,14 +40,17 @@ routing, auth, message rewriting.
 """
 from __future__ import annotations
 
+import io
 import json
 import logging
+import signal
 import subprocess
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from types import FrameType
 from typing import IO, TYPE_CHECKING, Any, TypeGuard
 
 from novafabric.capture._ulid import new_ulid
@@ -68,6 +71,69 @@ _log = logging.getLogger(__name__)
 #: How long the stdio proxy waits, after the upstream server has exited, for its last
 #: responses to be forwarded and recorded.
 _DRAIN_SECONDS = 10.0
+
+#: After a signal, how long the upstream has to exit before it is killed, and how long
+#: its output is still read. Short: an MCP client that stops a server follows SIGTERM
+#: with SIGKILL after about two seconds, and the records must be written before that.
+_STOP_GRACE_SECONDS = 1.0
+_STOP_DRAIN_SECONDS = 0.5
+
+
+class _Stopped(BaseException):
+    """A stop signal arrived while the proxy was waiting for the upstream to exit."""
+
+
+class _StopSignals:
+    """SIGINT, SIGTERM and SIGHUP end the session instead of the process.
+
+    The default action killed the proxy where it stood: the calls still open left no
+    record and the upstream server was left running. Only the main thread can set
+    handlers; elsewhere this does nothing. A signal the parent ignores stays ignored.
+    """
+
+    def __init__(self) -> None:
+        self.received = 0
+        self._waiting = False
+        self._previous: dict[int, Any] = {}
+
+    def __enter__(self) -> "_StopSignals":
+        if threading.current_thread() is threading.main_thread():
+            for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+                number = getattr(signal, name, None)
+                if number is None or signal.getsignal(number) in (signal.SIG_IGN, None):
+                    continue
+                self._previous[number] = signal.signal(number, self._on_signal)
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        for number, handler in self._previous.items():
+            signal.signal(number, handler)
+
+    def _on_signal(self, number: int, _frame: FrameType | None) -> None:
+        self.received = number
+        if self._waiting:
+            # Raised once only: a second signal must not cut off the recording.
+            self._waiting = False
+            raise _Stopped
+
+    def wait(self, proc: "subprocess.Popen[bytes]") -> int:
+        """The upstream's exit code, or ``128 + signal`` after stopping it."""
+        try:
+            self._waiting = True
+            try:
+                if not self.received:
+                    return proc.wait()
+            finally:
+                self._waiting = False
+        except _Stopped:
+            pass
+        proc.terminate()
+        try:
+            proc.wait(timeout=_STOP_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        return 128 + self.received
 
 
 def _new_tracker() -> ExchangeTracker:
@@ -175,40 +241,50 @@ class MCPProxy:
         c2s.start()
         s2c.start()
 
-        try:
-            return proc.wait()
-        finally:
+        with _StopSignals() as signals:
             try:
-                proc.stdin.close()
-            except Exception:
-                pass
-            c2s.join(timeout=1.0)
-            s2c.join(timeout=_DRAIN_SECONDS)
-            if s2c.is_alive() and self._s2c_busy:
-                # A pending call's response may be the one in hand or still in the pipe,
-                # so none of them can be called unanswered.
-                note_capture_failure(
-                    "mcp-proxy",
-                    "tool-calls",
-                    TimeoutError("server responses were still being recorded at exit"),
-                )
-            else:
-                # Also when the pump is alive but idle: something else (a child of the
-                # server) holds the pipe open and no response is coming.
-                self._record_unanswered()
+                return signals.wait(proc)
+            finally:
+                try:
+                    proc.stdin.close()
+                except Exception:
+                    pass
+                stopped = bool(signals.received)
+                # Stopped, the client is usually still connected, so this pump is
+                # blocked reading it and would only use up the time left.
+                c2s.join(timeout=0.0 if stopped else 1.0)
+                s2c.join(timeout=_STOP_DRAIN_SECONDS if stopped else _DRAIN_SECONDS)
+                if s2c.is_alive() and self._s2c_busy:
+                    # A pending call's response may be the one in hand or still in
+                    # the pipe, so none of them can be called unanswered.
+                    note_capture_failure(
+                        "mcp-proxy",
+                        "tool-calls",
+                        TimeoutError("server responses were still being recorded at exit"),
+                    )
+                else:
+                    # Also when the pump is alive but idle: something else (a child of
+                    # the server) holds the pipe open and no response is coming.
+                    self._record_unanswered()
 
     # ------------------------------------------------------------------ pumps
 
     def _pump_client_to_server(self, server_stdin: IO[bytes]) -> None:
+        client_in = self._client_in
+        if isinstance(client_in, io.BufferedReader):
+            # This thread is usually still blocked here when the process exits. On
+            # ``sys.stdin.buffer`` it would hold that buffer's lock, and CPython then
+            # aborts at shutdown instead of returning the server's exit code.
+            client_in = io.BufferedReader(client_in.raw)
         try:
-            for raw in self._client_in:
+            for raw in client_in:
                 # Noted before it is sent: a fast server can answer before a later
                 # inspection ran, and the response then found no pending call.
                 self._inspect_fail_open(self._inspect_client_message, raw)
                 try:
                     server_stdin.write(raw)
                     server_stdin.flush()
-                except (BrokenPipeError, ValueError):
+                except (OSError, ValueError):
                     return
         finally:
             try:
@@ -217,15 +293,17 @@ class MCPProxy:
                 pass
 
     def _pump_server_to_client(self, server_stdout: IO[bytes]) -> None:
+        client_gone = False
         for raw in server_stdout:
             self._s2c_busy = True
-            try:
-                self._client_out.write(raw)
-                self._client_out.flush()
-            except (BrokenPipeError, ValueError):
-                # The client is gone, but the server did answer: record it first.
-                self._inspect_fail_open(self._inspect_server_message, raw)
-                return
+            if not client_gone:
+                try:
+                    self._client_out.write(raw)
+                    self._client_out.flush()
+                except (OSError, ValueError):
+                    # Keep reading: an unread pipe blocks the server, which then never
+                    # exits, and what it still answers belongs in the capsule.
+                    client_gone = True
             self._inspect_fail_open(self._inspect_server_message, raw)
             self._s2c_busy = False
 
