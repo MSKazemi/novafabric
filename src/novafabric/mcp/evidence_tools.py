@@ -798,16 +798,20 @@ def _replay_mapping(directory: Path, name: str) -> dict[str, Any] | None:
     return value
 
 
-def _replay_records(directory: Path, name: str) -> list[dict[str, Any]]:
-    """The records of one call stream. An unparseable line is passed over, as
-    ``nova replay`` does; a line that is JSON but no object is unusable."""
+def _replay_records(directory: Path, name: str) -> tuple[list[dict[str, Any]], int]:
+    """The records of one call stream, and how many lines are not JSON.
+
+    Such a line is passed over, as ``nova replay`` does, and counted so that the
+    answer can say so; a line that is JSON but no object is unusable."""
     records: list[dict[str, Any]] = []
+    skipped = 0
     for line in split_lines(_replay_file(directory, name) or ""):
         if not line.strip():
             continue
         try:
             record = json.loads(line)
         except json.JSONDecodeError:
+            skipped += 1
             continue
         except (ValueError, RecursionError):
             raise _ReplayInput("required_file_unusable", name) from None
@@ -816,7 +820,7 @@ def _replay_records(directory: Path, name: str) -> list[dict[str, Any]]:
         if len(records) == MAX_REPLAY_RECORDS:
             raise _ReplayInput("input_too_large", name)
         records.append(record)
-    return records
+    return records, skipped
 
 
 def _response_texts(model_calls: list[dict[str, Any]]) -> int:
@@ -830,8 +834,10 @@ def _response_texts(model_calls: list[dict[str, Any]]) -> int:
     return count
 
 
-def _replay_modes(directory: Path, seal_invalid: bool) -> dict[str, Any]:
+def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], dict[str, int]]:
     """Per mode, what stops ``nova replay`` up front. Codes and counts only.
+
+    Also returns the call lines that are not JSON, per file: replay leaves them out.
 
     Calls the checks the engine calls, in the engine's order, and writes nothing.
     No message of theirs is returned: they quote the command line and tool names.
@@ -865,12 +871,18 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> dict[str, Any]:
     policy = _replay_mapping(directory, "replay.yaml") or {}
     lock_text = _replay_file(directory, "env.lock")
     env_lock = None if lock_text is None else _replay_yaml("env.lock", lock_text)
-    recorded = _replay_records(directory, "model-calls.jsonl")
+    recorded, lost_models = _replay_records(directory, "model-calls.jsonl")
     model_calls = logical_model_calls(recorded)
-    tool_calls = _replay_records(directory, "tool-calls.jsonl")
+    tool_calls, lost_tools = _replay_records(directory, "tool-calls.jsonl")
+    skipped = {
+        name: count
+        for name, count in (("model-calls.jsonl", lost_models), ("tool-calls.jsonl", lost_tools))
+        if count
+    }
 
     modes: dict[str, dict[str, Any]] = {
-        name: {"blockers": [], "notes": []} for name in _REPLAY_MODES
+        name: {"blockers": [], "notes": ["call_lines_not_read"] if skipped else []}
+        for name in _REPLAY_MODES
     }
 
     def block(mode: str, code: str, **detail: Any) -> None:
@@ -963,7 +975,7 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> dict[str, Any]:
         mode["reexecutes_workload"] = name == "mocked" or (
             name == "intervention" and reexecutes
         )
-    return modes
+    return modes, skipped
 
 
 def _scope_directories(root: Path, index: int) -> list[Path]:
@@ -1509,12 +1521,13 @@ class EvidenceScope:
         else:
             seal = read_capsule_seal(directory).as_dict()
         flags: dict[str, bool] = {}
+        skipped: dict[str, int] = {}
         try:
             # Read first: another file being unusable must not drop these flags.
             manifest = _replay_mapping(directory, "capsule.yaml")
             if manifest is not None:
                 flags = _capture_flags(manifest)
-            modes = _replay_modes(directory, seal["state"] == "invalid")
+            modes, skipped = _replay_modes(directory, seal["state"] == "invalid")
         except _ReplayInput as exc:
             status = "unknown" if exc.code == "input_too_large" else "blocked"
             modes = {
@@ -1530,6 +1543,7 @@ class EvidenceScope:
                 "seal": seal,
                 **flags,
                 **_tampered_flag(directory),
+                **({"skipped_lines": skipped} if skipped else {}),
                 "modes": modes,
             }
         )
