@@ -317,13 +317,16 @@ against the orchestrator and validates a real capture end to end.
 `nova capture` cannot see into the workload's interpreter, so each Python process that loads the
 hooks writes their names to a hidden `.capture-hooks.workload.<pid>-<random>.json`.
 `nova capture` merges and deletes these files before it writes the manifest
-(`capture/workload_hooks.py`). The result is a string in the free-form `metadata`, so the schema
+(`capture/workload_hooks.py`). An older NovaFabric on the host does not know the files, so it does
+not ask a newer one in the workload's image to write them. The result is a string in the free-form `metadata`, so the schema
 is unchanged:
 
 - `wire_capture_hooks`: the hooks at least one process had in place. An SDK hook is listed only
   when the SDK's method is really patched. A third-party hook is listed as `plugin`.
 - `wire_capture: not-reported` or `none-active`, with `wire_capture_reason`, when there is none.
-  A call count of `0` then does not mean that no call was made.
+  A call count of `0` then does not mean that no call was made. When calls were recorded all the
+  same (by `nova api-proxy`, or by an older NovaFabric in the image), the reason says so, and that
+  others may be missing.
 
 A runner that knows it loads no hooks (Kubernetes) writes `wire_capture: unavailable` instead. A
 workload that never started gets no entry. The reports come from the recorded process, so they
@@ -513,6 +516,13 @@ pack 0.12.3 (works today) more names, such as `passwd`, `password_confirmation`,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 
+**Masked although it is no password:** when a URL can be read both ways, the `url-password`
+rule masks. This happens when the text after `host:` holds an `@` further on and is not only a
+port number or a placeholder of one, as in `http://api:v1/users/a@b.example/x`, and for a real
+port in other URLs when a login could follow, as in `amqp://mq:5672/vhost@prod/`. The host
+stays readable. The text directly before an `@`, up to the colon, is always masked, also when
+it is a placeholder (`https://user:$PASSWORD@host`).
+
 **Not detected** by the default pack (checked against pack 0.13.2):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
@@ -542,7 +552,11 @@ listed under "Not detected".
     name, only a bare host name follows the `@` (no port, path or query), and the password has
     no digit before a letter and none of `+ = ! % * ~`;
   - it starts with a port number in a web URL (`http(s)`, `ws(s)`, `git+https`), as in
-    `https://host:8443/users/a@b.example/x`, or with what stands for one (`port`, `{port}`, `$PORT`);
+    `https://host:8443/users/a@b.example/x`, or with what stands for one: a word that ends in `port`, with or
+    without a number (`PORT1`), `http`, `https`, `x…`, `n…` or `p`, or a template (`{port}`,
+    `{{port}}`, `${PORT}`, `$(PORT)`, `$PORT`, `%(port)s`, `%d`);
+  - it starts with a template that names a port (`$PORT`, `${MQ_PORT:-5672}`, `{{port}}`,
+    `$(PORT)`, `%(port)s`) after a user name, in any other URL;
   - only a bare host name in a web URL follows the `@`, under the same condition on its characters;
   - it has only letters in an object-store, registry or gRPC URL (`s3://`, `gs://`, `docker://`,
     `oci://`, `grpc://`) and no port follows the host, or a version or digest follows the `@`

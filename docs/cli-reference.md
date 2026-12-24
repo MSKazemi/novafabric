@@ -1004,7 +1004,8 @@ recorded with `status: error`. Every other answer is sent whole.
 
 SIGINT, SIGTERM and SIGHUP stop the proxy: it records each call still open (a stream as far
 as the client got it, any other call as `NoResponse`) and exits with 128 plus the signal
-number.
+number. systemd counts an exit code of 143 as a failure, so if you run `nova api-proxy` or
+`nova mcp-proxy` from a unit of your own, add `SuccessExitStatus=143` to its `[Service]` section.
 
 A request body over 32 MiB is refused with `413`, and an unusable `Content-Length`
 with `400`; nothing is forwarded or recorded.
@@ -5084,7 +5085,8 @@ an import cannot show however many spans arrived: calls the agent did not export
 its process, its machine and environment (`env.lock` describes the importing
 machine), files and network connections. For any other capture it names model and tool calls
 when `metadata.wire_capture` says that no capture hook was active (`unavailable`,
-`not-reported`, `none-active` or `skipped-concurrent`). Otherwise it is empty,
+`not-reported`, `none-active` or `skipped-concurrent`), and says whether calls were recorded all
+the same. Otherwise it is empty,
 which means nothing is stated, not that nothing was missed. The report is not signed
 (`--coverage` with `--key` exits 2), and it queries no other platform unless you
 add `--mlflow-run`.

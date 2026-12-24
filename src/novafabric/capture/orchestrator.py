@@ -134,7 +134,12 @@ def _host_block(runner: RunnerSpec, metadata: dict[str, Any]) -> dict[str, Any]:
 
 
 def _capture_surface(
-    runner: RunnerSpec, metadata: dict[str, Any], hooks: tuple[str, ...] | None, started: bool
+    runner: RunnerSpec,
+    metadata: dict[str, Any],
+    hooks: tuple[str, ...] | None,
+    *,
+    started: bool,
+    calls_recorded: bool,
 ) -> dict[str, str]:
     """``metadata`` entries for which hooks were active (*hooks*, as the workload's
     processes reported them) and what this run is known not to have captured.
@@ -149,7 +154,7 @@ def _capture_surface(
         gaps["wire_capture"] = "unavailable"
         gaps["wire_capture_reason"] = reason
     elif started:  # a workload that never ran made no call: nothing to explain
-        gaps.update(wire_capture_metadata(hooks))
+        gaps.update(wire_capture_metadata(hooks, calls_recorded=calls_recorded))
     if metadata.get("capsule_sync") == "failed":
         gaps["in_pod_capsule_sync"] = "failed"
     if metadata.get("output_capture") == "incomplete":
@@ -858,6 +863,7 @@ class CaptureOrchestrator:
         surface = _capture_surface(
             self._runner, runner_result.runner_metadata, active_hooks,
             started=runner_result.runner_status != "failed_setup",
+            calls_recorded=bool(model_call_count or tool_call_count),
         )
         if surface:
             manifest["metadata"] = surface

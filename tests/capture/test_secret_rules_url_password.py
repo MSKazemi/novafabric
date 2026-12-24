@@ -298,6 +298,20 @@ def test_an_ordinary_url_or_code_sample_is_untouched(text: str) -> None:
         ("postgres://nova:", f"ab/{_PW}", "@v2.db.example"),
         ("s3://nova:", f"ab/{_PW}", "@v2.store.example"),
         ("https://alice:", f"ab/{_PW}", "@v2.gw.example/r"),
+        # Starts like the placeholder of a port, but is none.
+        ("https://alice:", "$ecret/" + _PW, "@git.example/r"),
+        ("https://alice:", "port12ab/" + _PW, "@git.example/r"),
+        ("https://alice:", "$(ab/" + _PW, "@git.example/r"),
+        ("https://alice:", "%(ab)/" + _PW, "@git.example/r"),
+        ("https://alice:", "{{ab/" + _PW, "@git.example/r"),
+        ("redis://nova:", "$ECRET/" + _PW, "@cache/0"),
+        ("redis://nova:", "PORT/" + _PW, "@cache/0"),
+        ("redis://nova:", "{ab}/" + _PW, "@cache/0"),
+        ("redis://:", "$PORT/" + _PW, "@cache/0"),  # no user, so no host before the colon
+        # Before the "@" directly, nothing is a port.
+        ("https://alice:", "$PORT", "@git.example/r"),
+        ("https://alice:", "{{port}}", "@git.example/r"),
+        ("https://alice:", "PORT1", "@git.example/r"),
     ],
 )
 def test_a_password_that_reads_like_a_port_or_a_path_is_redacted_whole(
@@ -340,6 +354,22 @@ def test_a_password_that_reads_like_a_port_or_a_path_is_redacted_whole(
         "http://localhost:$PORT/users/a@b.example/x",
         "http://localhost:%d/users/a@b.example/x",
         "http://localhost:xxxx/users/a@b.example/x",
+        "http://localhost:{{port}}/@me/x",
+        "http://localhost:{{ports.web}}/users/a@b.example/x",
+        "http://localhost:${{PORT}}/users/a@b.example/x",
+        "http://localhost:%(port)s/@me/x",
+        "http://localhost:%(port)d?mail=a@b.example/x",
+        "http://localhost:$(PORT)/users/a@b.example/x",
+        "http://localhost:$HTTP_PORT2/users/a@b.example/x",
+        "http://localhost:$port/users/a@b.example/x",
+        "http://localhost:PORT1/users/a@b.example/x",
+        "http://localhost:web_port_1/users/a@b.example/x",
+        "amqp://mq:$PORT/vhost@prod/",
+        "amqp://mq:${MQ_PORT:-5672}/vhost@prod/",
+        "amqp://mq:{port}/vhost@prod/",
+        "kafka://b1:{{ports.port1}}/topic@group/",
+        "redis://cache:%(port)s/0/a@b.example/x",
+        "mongodb://h1:$(PORT1),h2:$(PORT2)/db@x/",
         "https://github.com:org/repo@v1.0",
         "https://github.com:org/repo@main",
         "https://unpkg.example/@scope/pkg@1.2.3/x",
@@ -349,6 +379,20 @@ def test_a_password_that_reads_like_a_port_or_a_path_is_redacted_whole(
 )
 def test_a_reference_that_holds_an_at_sign_stays_readable(text: str) -> None:
     assert redact_secrets_in_text(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "http://api:v1/users/a@b.example/x",
+        "http://localhost:8080a/x@y.example/",
+        "amqp://mq:5672/vhost@prod/",
+        "redis://cache:6379/12ab/joe@corp.example/x",
+    ],
+)
+def test_a_url_that_could_hold_a_password_is_masked_although_it_holds_none(text: str) -> None:
+    # The documented price of masking when in doubt (docs/architecture/run-capsule.md).
+    assert "url-password" in scan_text_rule_ids(text)
 
 
 @pytest.mark.parametrize(
@@ -400,6 +444,11 @@ def test_a_web_url_keeps_what_follows_its_password(text: str, expected: str) -> 
         "https://u:a/" + "@a.b/" * 120_000 + " ",
         "https://u:a/x" + "@" * 600_000,
         "https://u:" + "${A" * 200_000,
+        "https://u:" + "{{a" * 200_000,
+        "https://u:$(" + "a" * 600_000,
+        "https://u:" + "port" * 150_000 + "/a@b/",
+        "redis://u:" + "${port" * 100_000 + "/a@b/",
+        "redis://u:${port:" * 40_000,
         "https://" + "a@" * 300_000 + ":a/b@c/d",
         "s3://u:" + "a/" * 300_000,
         "s3://" + "a:" * 300_000 + "/x@b",
@@ -411,7 +460,8 @@ def test_a_web_url_keeps_what_follows_its_password(text: str, expected: str) -> 
          "other-urls", "other-slashed", "other-slash-run", "other-mixed-run", "other-no-at",
          "url-list", "port-urls", "port-no-at", "port-at-run", "port-hosts", "port-host-list",
          "port-versions", "port-escapes", "web-urls", "web-slash-run", "web-at-run",
-         "web-hosts", "web-only-at", "web-placeholders", "web-user-run", "ref-slash-run",
+         "web-hosts", "web-only-at", "web-placeholders", "web-templates", "web-open-template",
+         "web-port-words", "other-templates", "other-open-templates", "web-user-run", "ref-slash-run",
          "ref-colons", "versions", "version-run"],
 )
 def test_a_hostile_database_url_is_scanned_in_linear_time(text: str) -> None:
