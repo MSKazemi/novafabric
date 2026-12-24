@@ -873,8 +873,9 @@ export interface paths {
          * @description Replay progress. The stream ends if the credential stops being accepted.
          *
          *     Progress events are numbered with `id`. The last event names the final state
-         *     (`completed`, `failed` or `cancelled`) and has no `id`: close the client on it,
-         *     because a standard one reconnects whenever a stream ends.
+         *     (`completed`, `failed` or `cancelled`) and has no `id`. A standard client
+         *     reconnects whenever a stream ends: resuming a finished replay after its last
+         *     numbered event is answered 204, which stops it.
          */
         get: operations["replay_events_v0_replays__replay_id__events_get"];
         put?: never;
@@ -6108,6 +6109,13 @@ export interface operations {
                 content: {
                     "text/event-stream": string;
                 };
+            };
+            /** @description The replay has ended and the client has every numbered event: do not reconnect. `GET /v0/replays/{replay_id}` has the final state. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];

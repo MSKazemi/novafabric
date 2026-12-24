@@ -395,7 +395,7 @@ def _walk_evidence(api: Api) -> None:
 
 
 def _walk_replays(api: Api) -> None:
-    from novafabric.server.routes.replays import _jobs
+    from novafabric.server.routes.replays import _EVENTS, _jobs
 
     _store_capsule(api.runs)
     body = {"run_id": RUN_ID, "mode": "forensic"}
@@ -405,6 +405,8 @@ def _walk_replays(api: Api) -> None:
     api.call("POST", "/v0/replays", 403, json={**body, "mode": "mocked"})
     api.call("POST", "/v0/replays", 404, json={**body, "run_id": "none-such"})
     api.call("GET", "/v0/replays/{replay_id}/events", 200, **job)  # ends with the job
+    last = {"Last-Event-ID": str(len(_EVENTS[job["replay_id"]]) - 1)}
+    api.call("GET", "/v0/replays/{replay_id}/events", 204, params=last, **job)
     api.call("GET", "/v0/replays/{replay_id}/events", 404)
     api.call("GET", "/v0/replays/{replay_id}", 200, **job)
     api.call("GET", "/v0/replays/{replay_id}", 404)
