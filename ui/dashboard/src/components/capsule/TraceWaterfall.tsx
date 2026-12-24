@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useMemo } from 'react';
+import { useCallback, useEffect, useRef, useState, useMemo } from 'react';
 import { clsx } from 'clsx';
 import {
   type RawSpan,
@@ -12,6 +12,8 @@ import {
   propagateAgents,
   minOf,
 } from '../../lib/traceUtils';
+import { WINDOW_ABOVE } from './rowFind';
+import WindowedRows from './WindowedRows';
 
 /** The event a drawn model/tool call row stands for (#268 synchronized selection). */
 export interface TraceRowEvent {
@@ -248,22 +250,42 @@ function buildTree(
   return { root, totalMs: 0, agentColors, untimed: 0 };
 }
 
+/** The tree's rows from top to bottom, without what is inside a collapsed span. */
+function visibleRows(root: SpanNode | null, collapsed: ReadonlySet<string>): SpanNode[] {
+  const rows: SpanNode[] = [];
+  const stack = root ? [root] : [];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    rows.push(node);
+    if (collapsed.has(node.id)) continue;
+    for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]);
+  }
+  return rows;
+}
+
+const NONE_COLLAPSED: ReadonlySet<string> = new Set();
+
+/** Height of a row in the windowed list: the 28px bar row and its divider. */
+const ROW_PX = 29;
+
 function SpanRow({
   node,
   rootDuration,
-  collapsed,
+  isCollapsed,
   onToggle,
   agentColors,
   sync,
+  tabIndex,
 }: {
   node: SpanNode;
   rootDuration: number;
-  collapsed: Set<string>;
+  isCollapsed: boolean;
   onToggle: (id: string) => void;
   agentColors: Map<string, string>;
   sync?: TraceSync;
+  /** Windowed list only: 0 in its current row, -1 in the others. */
+  tabIndex?: 0 | -1;
 }) {
-  const isCollapsed = collapsed.has(node.id);
   const leftPct = rootDuration > 0 ? (node.startOffset / rootDuration) * 100 : 0;
   const widthPct = rootDuration > 0 ? Math.max((node.durationMs / rootDuration) * 100, 0.5) : 2;
   const hasChildren = node.children.length > 0;
@@ -296,128 +318,117 @@ function SpanRow({
     : `${node.durationMs}ms`;
 
   return (
-    <>
+    <div
+      id={node.event ? traceRowId(node.event.key) : undefined}
+      data-selected={isSelected ? 'true' : undefined}
+      className={clsx(
+        'flex items-center group transition-colors min-h-[28px]',
+        isSelected
+          ? 'bg-[color-mix(in_oklab,var(--color-accent)_14%,transparent)] outline outline-1 outline-[var(--color-accent)]'
+          : 'hover:bg-[var(--color-bg-sunken)]',
+      )}
+    >
+      {/* Label column */}
       <div
-        id={node.event ? traceRowId(node.event.key) : undefined}
-        data-selected={isSelected ? 'true' : undefined}
-        className={clsx(
-          'flex items-center group transition-colors min-h-[28px]',
-          isSelected
-            ? 'bg-[color-mix(in_oklab,var(--color-accent)_14%,transparent)] outline outline-1 outline-[var(--color-accent)]'
-            : 'hover:bg-[var(--color-bg-sunken)]',
-        )}
+        className="shrink-0 flex items-center gap-1 pr-2 truncate"
+        style={{ width: '240px', paddingLeft: `${node.depth * 14 + 8}px` }}
       >
-        {/* Label column */}
-        <div
-          className="shrink-0 flex items-center gap-1 pr-2 truncate"
-          style={{ width: '240px', paddingLeft: `${node.depth * 14 + 8}px` }}
-        >
-          {hasChildren ? (
-            <button
-              onClick={() => onToggle(node.id)}
-              className="w-3 h-3 flex items-center justify-center text-[var(--color-text-faint)] hover:text-[var(--color-text)] shrink-0 text-[8px]"
-              aria-label={isCollapsed ? 'expand' : 'collapse'}
-            >
-              {isCollapsed ? '▶' : '▼'}
-            </button>
-          ) : (
-            <span className="w-3 shrink-0" />
+        {hasChildren ? (
+          <button
+            tabIndex={tabIndex}
+            onClick={() => onToggle(node.id)}
+            className="w-3 h-3 flex items-center justify-center text-[var(--color-text-faint)] hover:text-[var(--color-text)] shrink-0 text-[8px]"
+            aria-label={isCollapsed ? 'expand' : 'collapse'}
+          >
+            {isCollapsed ? '▶' : '▼'}
+          </button>
+        ) : (
+          <span className="w-3 shrink-0" />
+        )}
+        {/* Outcome dot */}
+        <span
+          className={clsx(
+            'w-1.5 h-1.5 rounded-full shrink-0',
+            unknown ? 'bg-[var(--color-text-faint)]' : ok ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]',
           )}
-          {/* Outcome dot */}
-          <span
-            className={clsx(
-              'w-1.5 h-1.5 rounded-full shrink-0',
-              unknown ? 'bg-[var(--color-text-faint)]' : ok ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]',
-            )}
-          />
-          {selectable ? (
-            <button
-              type="button"
-              onClick={() => sync!.onSelect(node.event!.key)}
-              aria-current={isSelected ? 'true' : undefined}
-              aria-label={`${node.event!.label}, ${unknown ? 'outcome unknown' : ok ? 'ok' : 'failed'}${node.untimed ? ', start time not recorded' : ''}`}
-              title={`${node.name}: select this event (also in Events)`}
-              className={clsx(
-                'text-xs font-mono truncate text-left rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]',
-                isSelected ? 'text-[var(--color-text)] font-medium' : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:underline',
-              )}
-            >
-              {kindPrefix}{node.name}
-            </button>
-          ) : (
-            <span
-              className={clsx(
-                'text-xs font-mono truncate',
-                node.depth === 0 ? 'font-medium text-[var(--color-text)]' : 'text-[var(--color-text-muted)]',
-              )}
-              title={node.name}
-            >
-              {kindPrefix}{node.name}
-            </span>
-          )}
-          {isSelectedParent && (
-            <span
-              className="shrink-0 text-[9px] uppercase tracking-wider text-[var(--color-accent)]"
-              title="The selected event records this span as its parent_span_id"
-            >
-              parent of selected
-            </span>
-          )}
-        </div>
-
-        {/* Agent label column */}
-        <div className="shrink-0 w-24 px-1 truncate">
-          {node.agent && node.depth > 0 && (
-            <span
-              className="text-[9px] font-mono truncate"
-              style={{ color: agentColor }}
-              title={node.agent}
-            >
-              {node.agent}
-            </span>
-          )}
-        </div>
-
-        {/* Timeline bar — none for a call without a recorded start time */}
-        <div className="flex-1 relative h-7 flex items-center">
-          {node.untimed ? (
-            <span className="text-[10px] italic text-[var(--color-text-faint)] px-1">start time not recorded</span>
-          ) : (
-            <div
-              className={clsx('absolute h-3.5 rounded-sm opacity-75 group-hover:opacity-100 transition-opacity', barColor)}
-              style={{ left: `${leftPct}%`, width: `${widthPct}%`, minWidth: '3px' }}
-              title={`${node.name}: ${durationLabel} (offset ${node.startOffset}ms)${node.agent ? ` [${node.agent}]` : ''}`}
-            />
-          )}
-        </div>
-        {isSelected && sync!.onOpenDetail && (
+        />
+        {selectable ? (
           <button
             type="button"
-            onClick={() => sync!.onOpenDetail!(node.event!.key)}
-            className="shrink-0 text-[10px] text-[var(--color-accent)] hover:underline px-1"
+            tabIndex={tabIndex}
+            onClick={() => sync!.onSelect(node.event!.key)}
+            aria-current={isSelected ? 'true' : undefined}
+            aria-label={`${node.event!.label}, ${unknown ? 'outcome unknown' : ok ? 'ok' : 'failed'}${node.untimed ? ', start time not recorded' : ''}`}
+            title={`${node.name}: select this event (also in Events)`}
+            className={clsx(
+              'text-xs font-mono truncate text-left rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent)]',
+              isSelected ? 'text-[var(--color-text)] font-medium' : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:underline',
+            )}
           >
-            Open in Events
+            {kindPrefix}{node.name}
           </button>
+        ) : (
+          <span
+            className={clsx(
+              'text-xs font-mono truncate',
+              node.depth === 0 ? 'font-medium text-[var(--color-text)]' : 'text-[var(--color-text-muted)]',
+            )}
+            title={node.name}
+          >
+            {kindPrefix}{node.name}
+          </span>
         )}
-
-        {/* Duration */}
-        <div className="shrink-0 text-[10px] font-mono text-[var(--color-text-faint)] tabular-nums w-16 text-right pr-2">
-          {durationLabel}
-        </div>
+        {isSelectedParent && (
+          <span
+            className="shrink-0 text-[9px] uppercase tracking-wider text-[var(--color-accent)]"
+            title="The selected event records this span as its parent_span_id"
+          >
+            parent of selected
+          </span>
+        )}
       </div>
 
-      {!isCollapsed && node.children.map(c => (
-        <SpanRow
-          key={c.id}
-          node={c}
-          rootDuration={rootDuration}
-          collapsed={collapsed}
-          onToggle={onToggle}
-          agentColors={agentColors}
-          sync={sync}
-        />
-      ))}
-    </>
+      {/* Agent label column */}
+      <div className="shrink-0 w-24 px-1 truncate">
+        {node.agent && node.depth > 0 && (
+          <span
+            className="text-[9px] font-mono truncate"
+            style={{ color: agentColor }}
+            title={node.agent}
+          >
+            {node.agent}
+          </span>
+        )}
+      </div>
+
+      {/* Timeline bar — none for a call without a recorded start time */}
+      <div className="flex-1 relative h-7 flex items-center">
+        {node.untimed ? (
+          <span className="text-[10px] italic text-[var(--color-text-faint)] px-1">start time not recorded</span>
+        ) : (
+          <div
+            className={clsx('absolute h-3.5 rounded-sm opacity-75 group-hover:opacity-100 transition-opacity', barColor)}
+            style={{ left: `${leftPct}%`, width: `${widthPct}%`, minWidth: '3px' }}
+            title={`${node.name}: ${durationLabel} (offset ${node.startOffset}ms)${node.agent ? ` [${node.agent}]` : ''}`}
+          />
+        )}
+      </div>
+      {isSelected && sync!.onOpenDetail && (
+        <button
+          type="button"
+          tabIndex={tabIndex}
+          onClick={() => sync!.onOpenDetail!(node.event!.key)}
+          className="shrink-0 text-[10px] text-[var(--color-accent)] hover:underline px-1"
+        >
+          Open in Events
+        </button>
+      )}
+
+      {/* Duration */}
+      <div className="shrink-0 text-[10px] font-mono text-[var(--color-text-faint)] tabular-nums w-16 text-right pr-2">
+        {durationLabel}
+      </div>
+    </div>
   );
 }
 
@@ -459,6 +470,16 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
     () => (selectedKey && root ? root.children.find(c => c.event?.key === selectedKey) ?? null : null),
     [selectedKey, root],
   );
+  const rows = useMemo(() => visibleRows(root, collapsed), [root, collapsed]);
+  const total = useMemo(() => visibleRows(root, NONE_COLLAPSED).length, [root]);
+  // By the whole tree, not by what is open: collapsing must not swap the list
+  // under the focused button.
+  const windowed = total > WINDOW_ABOVE;
+  const selectedIndex = useMemo(() => (selectedRow ? rows.indexOf(selectedRow) : -1), [rows, selectedRow]);
+  const textOf = useCallback((i: number) => {
+    const { name, agent, event } = rows[i];
+    return `${event?.label ?? ''}\n${name}\n${agent ?? ''}`;
+  }, [rows]);
   const lastAnnounced = useRef('');
   useEffect(() => {
     if (!selectedKey) { lastAnnounced.current = ''; return; }
@@ -534,6 +555,22 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
   // Unique agents with colours for legend
   const agentEntries = [...agentColors.entries()];
 
+  const drawRow = (node: SpanNode, tabIndex?: 0 | -1) => (
+    <SpanRow
+      key={`${node.kind}:${node.id}`}
+      node={node}
+      rootDuration={totalMs}
+      isCollapsed={collapsed.has(node.id)}
+      onToggle={toggle}
+      agentColors={agentColors}
+      sync={sync}
+      tabIndex={tabIndex}
+    />
+  );
+  // The windowed rows have a scroll bar beside them: keep the same room here,
+  // so the ruler's ticks stay above the bars.
+  const besideScrollBar = windowed && 'overflow-hidden [scrollbar-gutter:stable]';
+
   return (
     <div>
       {liveRegion}
@@ -584,7 +621,7 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
       </div>
 
       {/* Timeline ruler */}
-      <div className="flex border-b border-[var(--color-border)] mb-1 pb-1 text-[9px] font-mono text-[var(--color-text-faint)]">
+      <div className={clsx('flex border-b border-[var(--color-border)] mb-1 pb-1 text-[9px] font-mono text-[var(--color-text-faint)]', besideScrollBar, windowed && 'h-5')}>
         <div className="shrink-0" style={{ width: '240px' }} />
         <div className="shrink-0 w-24" />
         <div className="flex-1 relative">
@@ -602,7 +639,7 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
       </div>
 
       {/* Column headers */}
-      <div className="flex items-center text-[9px] font-mono text-[var(--color-text-faint)] uppercase tracking-wider px-2 py-1 border-b border-[var(--color-border)]">
+      <div className={clsx('flex items-center text-[9px] font-mono text-[var(--color-text-faint)] uppercase tracking-wider px-2 py-1 border-b border-[var(--color-border)]', besideScrollBar)}>
         <div className="shrink-0" style={{ width: '240px' }}>span</div>
         <div className="shrink-0 w-24">agent</div>
         <div className="flex-1">timeline</div>
@@ -610,16 +647,26 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
       </div>
 
       {/* Span rows */}
-      <div className="divide-y divide-[var(--color-border)] rounded border border-[var(--color-border)] overflow-hidden mt-1">
-        <SpanRow
-          node={root}
-          rootDuration={totalMs}
-          collapsed={collapsed}
-          onToggle={toggle}
-          agentColors={agentColors}
-          sync={sync}
+      {windowed ? (
+        <WindowedRows
+          label="Trace rows"
+          count={rows.length}
+          rowHeight={ROW_PX}
+          selectedKey={selectedKey}
+          selectedIndex={selectedIndex}
+          textOf={textOf}
+          nameOf={i => rows[i].event?.label ?? rows[i].name}
+          hasControl={i => rows[i].children.length > 0 || !!(sync && rows[i].event)}
+          hiddenCount={total - rows.length}
+          renderRow={(i, tabIndex) => (
+            <div className="border-b border-[var(--color-border)]">{drawRow(rows[i], tabIndex)}</div>
+          )}
         />
-      </div>
+      ) : (
+        <div className="divide-y divide-[var(--color-border)] rounded border border-[var(--color-border)] overflow-hidden mt-1">
+          {rows.map(node => drawRow(node))}
+        </div>
+      )}
     </div>
   );
 }

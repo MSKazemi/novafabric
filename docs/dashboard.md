@@ -370,8 +370,9 @@ or written.
     selected.*, or why it is not drawn); choosing a call keeps focus on it. **Show in trace**
     moves focus to the selected call's button and **Open in Events** to the event list, with
     the selected event scrolled into view, since the clicked button is gone with the old
-    view. Opening either view from a link or the view switcher takes no focus. No new keys:
-    the call buttons are in the Tab order.
+    view. Opening either view from a link or the view switcher takes no focus. In a trace of
+    up to 200 rows the call buttons are in the Tab order; a longer one is a single Tab stop
+    (see [Long traces](#long-traces)).
 - **Thread and Swimlane follow the selection; Jump to first failure** (third slice). The
   Trace view's **Thread** and **Swimlane** tabs share the same `event=` selection as the
   Waterfall and the Events view, matched by record in the same way.
@@ -1756,6 +1757,27 @@ Chronological sequence of every model call and tool call, styled as a conversati
 - **Selection** *(experimental, #268)* — in the run inspector, **Select** on a call selects
   the same event as the Events view and the Waterfall (`event=` in the URL).
 
+### Long traces
+
+*Experimental.* With more than 200 rows, the Waterfall and the Thread draw only the rows in
+view, in a scrolling box, so a run with 5,000 calls opens a small page. Shorter traces are
+drawn whole, as before.
+
+- **Keys** — the list is one Tab stop. The arrow keys move one row, `Page Up`/`Page Down` one
+  screen, `Home`/`End` to the first and last row; `Tab` goes through the buttons of the current
+  row, `Enter` presses one.
+- **Find in trace** — the browser's own find sees only the rows on screen, so the box above the
+  list searches all of them: names, agents, and in the Thread also arguments, results and
+  message text (as much of them as an expanded call shows). `Enter` goes to the next match and
+  `Shift+Enter` to the previous one. A match is outlined and becomes the Tab stop; the selected
+  event does not change. Rows inside a collapsed span are not searched, and the box says how many.
+- **Selection** — a link with `event=`, a selection made in another view and **Jump to first
+  failure** scroll to the call wherever it is. The selected and the focused row stay in the page
+  while they are out of view.
+- **Screen readers** — each row says its place in the whole list, not among the drawn rows.
+
+The Swimlane still draws every bar.
+
 ### Swimlane tab
 
 Gantt chart with **one horizontal lane per agent** — designed to make parallel
@@ -2485,6 +2507,7 @@ setup. The limits are documented here so they are visible before they bite.
 | Cursor-based pagination on `/api/runs/search` | `serve/app.py:42–66` | Fetches large run lists in pages without re-scanning from the start. A **cursor** is a bookmark: the server encodes `(created_at, run_id)` of the last returned item into a short base64 token. Send it back as `?cursor=...` to get the next page. Nothing to do with the VS Code text cursor. |
 | `LIMIT`/`OFFSET` on assets and runs | `serve/app.py` | Registry and runs list endpoints cap result sizes. |
 | TanStack Virtual in RunsTab and RegistryTab | `ui/dashboard/src/components/dashboard/tabs/` | Renders only the rows visible on screen — the DOM stays small even with thousands of rows loaded in memory. |
+| Windowed Waterfall and Thread | `ui/dashboard/src/components/capsule/WindowedRows.tsx` | A trace of more than 200 rows draws only those in view; see [Long traces](#long-traces). |
 | SSE live feed for new capsules | `/api/runs/stream` | New capsule directories appear in the RunsTab without a full page reload. |
 | 5 SQL indexes on registry DB | `serve/app.py` (v0.14.6) | Keeps `WHERE status = ?` and `ORDER BY created_at` fast at tens of thousands of assets. |
 | Shared keyset cursor codec + page envelope (ADR-0199, shipped v0.64.0) | `serve/pagination.py` | One `(created_at, id)` row-value cursor implementation reused by runs, run-history reports, and the audit log. |
