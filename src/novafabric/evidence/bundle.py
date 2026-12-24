@@ -27,7 +27,12 @@ from novafabric._capsule_fs import (
 )
 from novafabric._capsule_incomplete import holds_unredacted_streams
 from novafabric._hashutil import sha256_file_prefixed, sha256_prefixed
-from novafabric._safe_path import UnsafePathSegmentError, fsync_dir, require_path_segment
+from novafabric._safe_path import (
+    UnsafePathSegmentError,
+    fsync_dir,
+    replacing_file,
+    require_path_segment,
+)
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.capture._ulid import new_ulid
 from novafabric.evidence.admissibility import Custodian, admissibility_block
@@ -684,16 +689,13 @@ def reseal_bundle_members(bundle_path: Path, signer: LocalSigner) -> None:
         manifest, {n: _sha256_bytes(b) for n, b in data.items()}, signer
     )
     data.update(files)
-    tmp = bundle_path.with_name(f".{bundle_path.name}.reseal.tmp")
-    try:
-        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
-            zout.writestr("manifest.json", json.dumps(manifest, indent=2, sort_keys=True))
-            for name in sorted(data):
-                zout.writestr(name, data[name])
-        tmp.replace(bundle_path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    with (
+        replacing_file(bundle_path) as out,
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout,
+    ):
+        zout.writestr("manifest.json", json.dumps(manifest, indent=2, sort_keys=True))
+        for name in sorted(data):
+            zout.writestr(name, data[name])
 
 
 class EvidenceBundleBuilder:

@@ -17,7 +17,7 @@ from rich.console import Console
 
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
-from novafabric._safe_path import fsync_dir, fsync_file
+from novafabric._safe_path import replacing_file
 from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
@@ -154,13 +154,6 @@ def _record_artifact(
     entry["sha256"] = _sha256_hex(data)
 
 
-def _publish_bundle(tmp_path: Path, bundle_path: Path) -> None:
-    """Rename a rewritten bundle over the original, durably (fsync, rename, fsync dir)."""
-    fsync_file(tmp_path)
-    os.replace(tmp_path, bundle_path)
-    fsync_dir(bundle_path.parent)
-
-
 def _write_entry(zf_out: zipfile.ZipFile, item: zipfile.ZipInfo, data: bytes) -> None:
     """Write *data* as *item*, without the ZIP64 field and version of its old place.
 
@@ -174,21 +167,16 @@ def _write_entry(zf_out: zipfile.ZipFile, item: zipfile.ZipInfo, data: bytes) ->
 
 def _rewrite_zip_entry(bundle_path: Path, entry_name: str, new_data: bytes) -> None:
     """Replace a single file entry in a ZIP archive (atomic via temp file)."""
-    tmp_path = bundle_path.with_suffix(".tmp.zip")
-    try:
-        with (
-            zipfile.ZipFile(bundle_path, "r") as zf_in,
-            zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf_out,
-        ):
-            for item in zf_in.infolist():
-                if item.filename == entry_name:
-                    _write_entry(zf_out, item, new_data)
-                else:
-                    _write_entry(zf_out, item, zf_in.read(item.filename))
-        _publish_bundle(tmp_path, bundle_path)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    with (
+        replacing_file(bundle_path) as out,
+        zipfile.ZipFile(bundle_path, "r") as zf_in,
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf_out,
+    ):
+        for item in zf_in.infolist():
+            if item.filename == entry_name:
+                _write_entry(zf_out, item, new_data)
+            else:
+                _write_entry(zf_out, item, zf_in.read(item.filename))
 
 
 @contextmanager
@@ -304,25 +292,20 @@ def _add_timestamp_to_bundle(
     new_manifest_bytes = json.dumps(manifest, indent=2, sort_keys=True).encode()
 
     # Rewrite bundle atomically
-    tmp_path = bundle_path.with_suffix(".tmp.zip")
-    try:
-        with (
-            zipfile.ZipFile(bundle_path, "r") as zf_in,
-            zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf_out,
-        ):
-            for item in zf_in.infolist():
-                if item.filename == "manifest.json":
-                    _write_entry(zf_out, item, new_manifest_bytes)
-                elif item.filename == "README.md":
-                    _write_entry(zf_out, item, new_readme_bytes)
-                else:
-                    _write_entry(zf_out, item, zf_in.read(item.filename))
-            # Add the TSR as a new entry
-            zf_out.writestr("manifest.dsse.tsr", tsr_der)
-        _publish_bundle(tmp_path, bundle_path)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    with (
+        replacing_file(bundle_path) as out,
+        zipfile.ZipFile(bundle_path, "r") as zf_in,
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf_out,
+    ):
+        for item in zf_in.infolist():
+            if item.filename == "manifest.json":
+                _write_entry(zf_out, item, new_manifest_bytes)
+            elif item.filename == "README.md":
+                _write_entry(zf_out, item, new_readme_bytes)
+            else:
+                _write_entry(zf_out, item, zf_in.read(item.filename))
+        # Add the TSR as a new entry
+        zf_out.writestr("manifest.dsse.tsr", tsr_der)
     if signer is not None:
         reseal_bundle_members(bundle_path, signer)
 

@@ -20,7 +20,8 @@ flowchart LR
         LS["nova serve<br/>(experimental)"] --> LD
     end
     subgraph S["Server · experimental"]
-        SV["nova server start<br/>FastAPI /v0"] --> SM[("metadata<br/>SQLite or Postgres + RLS")]
+        SV["nova server start<br/>FastAPI /v0"] --> SM[("registry.db<br/>SQLite")]
+        SV -. "schema check only today" .-> SP2[("Postgres<br/>opt-in")]
         SV --> SC[("capsule directory")]
     end
     subgraph C["Cluster-scale · experimental, partial"]
@@ -66,7 +67,7 @@ bind is `127.0.0.1:7433`. `--workers N` runs several worker processes and requir
 | Authentication | OIDC/JWKS when configured. Otherwise an auto-generated local bearer token. `--insecure-no-auth` is an explicit opt-out. | experimental |
 | Authorization | RBAC, and API keys via `nova server api-key create / list / revoke / rotate` | experimental |
 | Identity provisioning | SCIM, and SAML behind an opt-in | experimental / partial |
-| Metadata store | SQLite (the `nova server start` default, `server/config.py:ServerConfig.backend`) or Postgres via `--backend postgres`; Postgres applies row-level security per transaction (`metadata_store/postgres.py`, `metadata_store/rls.py`). The packaged Compose file sets `postgres` (`deploy/docker/docker-compose.yml`). Whatever the backend, `GET /v0/capsules` pages from the SQLite runs-cache in `registry.db`, which every worker writes on upload (`server/capsule_index.py`) | experimental |
+| Metadata store | SQLite (the `nova server start` default, `server/config.py:ServerConfig.backend`) or Postgres via `--backend postgres`; Postgres applies row-level security per transaction (`metadata_store/postgres.py`, `metadata_store/rls.py`). The packaged Compose file sets `postgres` (`deploy/docker/docker-compose.yml`). Whatever the backend, the `/v0` routes keep runs, assets, lineage and access data in the SQLite `registry.db`, which every worker writes (`server/deps.py:get_db_path`), and an upload adds no metadata-store row ([what is stored where](../ops/server-deployment.md#what-is-stored-where)) | experimental |
 | Capsule bytes | A filesystem directory on the server (`server/deps.py:get_capsule_dir`), filled by `POST /v0/capsules` (`server/ingest.py`) or by indexing a directory. Opt-in: an S3-compatible bucket for upload, get, list, evidence export and seal verification (`server/s3_capsule_store.py`, [S3 capsule store](../ops/server-deployment.md#s3-capsule-store-experimental)) | experimental |
 | Tenancy | **Single-tenant today.** The server refuses to start with more than one organization unless the operator explicitly accepts a shared capsule store (`server/config.py`). | experimental |
 | Packaging | `deploy/docker/` (Compose defaults to `nova serve`; `NOVA_MODE=server` selects the API server) and `deploy/helm/novafabric` (Helm defaults to authenticated `server` mode) | experimental |

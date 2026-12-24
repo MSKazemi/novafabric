@@ -126,17 +126,16 @@ from novafabric.capture.log_level import (
     most_severe,
     resolve_log_level,
 )
-from novafabric.otel.content_bridge import redact_text
 from novafabric.otel.content_gate import (
     DIGESTS_RECORD_KEY,
     MAX_NAME_CHARS,
-    MAX_SCANNED_NAME_CHARS,
     SOURCE_PROMPT_KEYS,
     STATUS_MESSAGE_FIELD,
     WITHHELD_ERROR_MESSAGE,
     WITHHELD_RECORD_KEY,
     ContentDigester,
     ContentMode,
+    NameScan,
     bound_name,
     describe,
     keeps_value,
@@ -788,6 +787,9 @@ class GenAIIngestResult:
     status_reasons: list[str] = field(default_factory=list)
     #: spans that repeated another one unchanged and were not counted again.
     spans_repeated: int = 0
+    #: names stored as their length only, because they were not searched for secrets
+    #: (:class:`~novafabric.otel.content_gate.NameScan`).
+    names_withheld: int = 0
     #: distinct trace ids among the spans.
     trace_count: int = 0
     #: one entry per record of ``model_calls``; empty on a result built by hand.
@@ -874,7 +876,7 @@ def _guardrail_outcome(span: dict[str, Any], attrs: dict[str, Any]) -> str | Non
 
 
 def _guardrail_record(
-    span: dict[str, Any], attrs: dict[str, Any], outcome: str
+    span: dict[str, Any], attrs: dict[str, Any], outcome: str, names: NameScan
 ) -> dict[str, Any]:
     """The guardrail record of a check's span, without the capsule's own ids.
 
@@ -896,15 +898,15 @@ def _guardrail_record(
     target = attrs.get(_RELAY_TARGET_KEY)
     if isinstance(target, str) and target:
         # Never cut before redacting: part of a secret matches no rule.
-        safe = redact_text(target) if len(target) <= MAX_SCANNED_NAME_CHARS else ""
+        safe = names.redact(target) or ""
         if len(safe) <= MAX_NAME_CHARS and _NAME_SHAPE.fullmatch(safe):
             details["target_name"] = safe
         else:
             details["target_name_withheld"] = True
     return {
         "timestamp_utc": _iso(span["start_unix_nano"]),
-        "guardrail_name": bound_name(name if isinstance(name, str) and name else span["name"]),
-        "category": bound_name(category) if isinstance(category, str) else None,
+        "guardrail_name": names.bound(name if isinstance(name, str) and name else span["name"]),
+        "category": names.bound(category) if isinstance(category, str) else None,
         "outcome": outcome,
         "details": details or None,
     }
@@ -1279,7 +1281,7 @@ def ingest_otlp_json(
     mode = resolve_content_mode(content)
     # a malformed payload fails before the key is read
     spans = _fold_ids(_parse_export(payload))
-    return _map_spans(spans, mode, resolve_digester(digest_key))
+    return _map_spans(spans, mode, resolve_digester(digest_key), NameScan())
 
 
 def _fold_ids(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1353,7 +1355,9 @@ def _origins(spans: list[dict[str, Any]]) -> tuple[list[CallOrigin], int]:
     ], len(traces)
 
 
-def _producers(spans: list[dict[str, Any]]) -> tuple[list[str], str | None]:
+def _producers(
+    spans: list[dict[str, Any]], scan: NameScan
+) -> tuple[list[str], str | None]:
     """The scopes that sent *spans*, and whether the mapping was tested with them.
 
     ``unidentified`` when a span does not say which version of what produced it,
@@ -1383,10 +1387,7 @@ def _producers(spans: list[dict[str, Any]]) -> tuple[list[str], str | None]:
     if len(kept) > MAX_PRODUCERS:
         kept = kept[: MAX_PRODUCERS - 1]
     # Redacted before the cut: part of a secret matches no rule.
-    listed = [
-        bound_name(name if len(name) > MAX_SCANNED_NAME_CHARS else redact_text(name))
-        for name in kept
-    ]
+    listed = [scan.bound(name, search_short=True) for name in kept]
     if len(names) > len(kept):
         listed.append(f"and {len(names) - len(kept)} more")
     return listed, label
@@ -1421,9 +1422,10 @@ def ingest_otlp_json_by_trace(
     for span in spans:
         trace_id = span["trace_id"] if span["trace_id"].strip("0") else ""
         groups.setdefault(trace_id, []).append(span)
+    names = NameScan()  # one total for the request, however many capsules it makes
     if sum(1 for trace_id in groups if trace_id) > MAX_SPLIT_TRACES:
-        return [_map_spans(spans, mode, digester)]
-    return [_map_spans(group, mode, digester) for group in groups.values()]
+        return [_map_spans(spans, mode, digester, names)]
+    return [_map_spans(group, mode, digester, names) for group in groups.values()]
 
 
 def _keep_finish_reasons(
@@ -1450,7 +1452,7 @@ def _keep_finish_reasons(
 
 
 def _map_spans(
-    spans: list[dict[str, Any]], mode: ContentMode, digester: ContentDigester
+    spans: list[dict[str, Any]], mode: ContentMode, digester: ContentDigester, names: NameScan
 ) -> GenAIIngestResult:
     """Map parsed *spans*, which become one capsule, to their capsule events."""
     result = GenAIIngestResult(
@@ -1459,7 +1461,8 @@ def _map_spans(
         content_digest_unavailable=digester.unavailable,
     )
     result.spans_seen = len(spans)
-    result.producers, result.producer_support = _producers(spans)
+    withheld_before = names.withheld
+    result.producers, result.producer_support = _producers(spans, names)
     spans, result.spans_repeated = _drop_repeats(spans)
     origins, result.trace_count = _origins(spans)
     check = _TraceCheck()
@@ -1477,7 +1480,7 @@ def _map_spans(
         genai = any(k.startswith("gen_ai.") for k in attrs)
         outcome = _guardrail_outcome(span, attrs)
         if outcome is not None:
-            result.guardrail_events.append(_guardrail_record(span, attrs, outcome))
+            result.guardrail_events.append(_guardrail_record(span, attrs, outcome, names))
             # Recorded here, unless the span is also a model or tool call.
             if not genai or _classify(attrs) == "unclassified":
                 copied = {_RAIL_STOP_KEY, _RAIL_NAME_KEY, _RAIL_TYPE_KEY, _RELAY_TARGET_KEY}
@@ -1505,7 +1508,7 @@ def _map_spans(
             if result.agent is None and not is_workflow_function(attrs):
                 agent_name = attrs.get("gen_ai.agent.name")
                 result.agent = {
-                    "agent_name": bound_name(str(agent_name) if agent_name else span["name"]),
+                    "agent_name": names.bound(str(agent_name) if agent_name else span["name"]),
                     "provider": attrs.get("gen_ai.system"),
                 }
             _split_unknown(attrs, result, preserved=False)
@@ -1513,7 +1516,7 @@ def _map_spans(
 
         if kind == "model" and result.agent is None and attrs.get("gen_ai.agent.name"):
             result.agent = {
-                "agent_name": bound_name(str(attrs["gen_ai.agent.name"])),
+                "agent_name": names.bound(str(attrs["gen_ai.agent.name"])),
                 "provider": attrs.get("gen_ai.system"),
             }
 
@@ -1568,7 +1571,7 @@ def _map_spans(
         if kind == "tool":
             event.update(_TOOL_NOT_REPORTED)
             # A span need not have a name; the schema's tool_name may not be empty.
-            event["tool_name"] = bound_name(tool_name) or "unknown"
+            event["tool_name"] = names.bound(tool_name) or "unknown"
             result.tool_calls.append(event)
             result.tool_call_origins.append(origin)
         else:
@@ -1582,6 +1585,7 @@ def _map_spans(
     result.dropped_keys = sorted(set(result.dropped_keys))
     result.withheld_keys = sorted(set(result.withheld_keys))
     result.status_reasons = check.finish()
+    result.names_withheld = names.withheld - withheld_before
     return result
 
 
@@ -1861,6 +1865,8 @@ def write_ingest_capsule_finalized(
     }
     if result.request_digest is not None:
         metadata["otlp.request_digest"] = result.request_digest
+    if result.names_withheld:
+        metadata["otlp.names_withheld"] = str(result.names_withheld)
     if result.trace_count > 1:
         metadata["otlp.trace_count"] = str(result.trace_count)
     if result.producer_support is not None:

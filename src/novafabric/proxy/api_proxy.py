@@ -58,7 +58,6 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
 from novafabric.capture._ulid import new_ulid
-from novafabric.capture.hooks._fail_open import MODEL_CALLS_STREAM
 from novafabric.capture.hooks._finish_reason import (
     attach_provider_finish_reasons,
     canonical_finish_reason,
@@ -553,14 +552,14 @@ class _Account:
         #: The id of the call's record.
         self.call_id = new_ulid()
         self._held = (
-            accounts.hold(MODEL_CALLS_STREAM)
-            if accounts is not None and not _counts_tokens(url) else None
+            accounts.hold() if accounts is not None and not _counts_tokens(url) else None
         )
-        #: What tells the client's hook that this call is accounted for.
-        self.headers: list[tuple[str, str]] = (
-            [(PROXY_ACCOUNT_HEADER, accounts.token)]
-            if accounts is not None and self._held is not None else []
-        )
+
+    def headers(self) -> list[tuple[str, str]]:
+        """What tells the client's hook that this call is accounted for. Good for one
+        answer, so ask when the answer is about to be sent."""
+        token = self._held.vouch() if self._held is not None else None
+        return [] if token is None else [(PROXY_ACCOUNT_HEADER, token)]
 
     @contextmanager
     def forwarding(self) -> Iterator[None]:
@@ -573,7 +572,8 @@ class _Account:
             yield
 
     def release(self) -> None:
-        ProxyAccounts.release(self._held)
+        if self._held is not None:
+            self._held.release()
 
 
 class ApiProxy:
@@ -730,7 +730,7 @@ class ApiProxy:
                 upstream_error=failure_text(exc),
                 account=account,
             )
-            return 502, error_body, "application/json", account.headers
+            return 502, error_body, "application/json", account.headers()
 
         duration_ms = int((time.monotonic() - t0) * 1000)
         ct_header = response.headers.get("content-type", "application/json")
@@ -749,7 +749,7 @@ class ApiProxy:
         )
         return (
             response.status_code, response.content, content_type,
-            _filter_response_headers(response.headers) + account.headers,
+            _filter_response_headers(response.headers) + account.headers(),
         )
 
     def _relay_stream(
@@ -784,13 +784,13 @@ class ApiProxy:
                 content_type = (
                     response.headers.get("content-type", "application/json").split(";")[0].strip()
                 )
-                relayed_headers = _filter_response_headers(response.headers) + account.headers
+                relayed_headers = _filter_response_headers(response.headers)
                 if content_type != "text/event-stream":
                     relayed.append(response.read())
                 else:
                     streaming = True
                     try:
-                        sink.start(status, content_type, relayed_headers, None)
+                        sink.start(status, content_type, relayed_headers + account.headers(), None)
                         for piece in response.iter_bytes():
                             sink.write(piece)
                             relayed.append(piece)
@@ -823,7 +823,7 @@ class ApiProxy:
             error_body = json.dumps({
                 "error": {"type": type(failure).__name__, "message": f"{prefix}: {failed_with}"}
             }).encode()
-            sink.start(502, "application/json", account.headers, len(error_body))
+            sink.start(502, "application/json", account.headers(), len(error_body))
             sink.write(error_body)
             return
 
@@ -836,7 +836,9 @@ class ApiProxy:
             stream_complete=False if cut_short else None, account=account,
         )
         if not streaming:
-            sink.start(status, content_type, relayed_headers, len(response_body))
+            sink.start(
+                status, content_type, relayed_headers + account.headers(), len(response_body)
+            )
             sink.write(response_body)
         elif not cut_short:
             sink.end()

@@ -61,8 +61,27 @@ and [`dashboard.md`](../dashboard.md) for limitations.
 
 **Status: experimental.**
 
-Operators running a shared team deployment can use Postgres as the storage
+Operators running a shared team deployment can start the server with the Postgres
 backend. SQLite remains the default; Postgres is opt-in.
+
+### What is stored where
+
+**`--backend postgres` does not move the server's data to Postgres today.** The `/v0`
+routes read and write the same local files with either backend:
+
+| Data | Where it is, with either backend |
+|---|---|
+| Capsules | the capsule directory, or the [S3 capsule store](#s3-capsule-store-experimental) |
+| Run list (runs cache), assets, evaluation results, lineage | SQLite `registry.db` (`db_path`, `NOVAFABRIC_SERVER_DB_PATH`) |
+| API keys, roles, organizations, workspaces, SCIM users, webhooks, usage | the same `registry.db` |
+| Run metadata (`runs`, with row-level security) | the MetadataStore that `NOVAFABRIC_METADATA_BACKEND` selects, but an upload adds **no row**: it is written only for a caller with a tenant, and no credential carries one ([Tenancy and isolation](server-admin-guide.md#4-tenancy-and-isolation)) |
+
+With `--backend postgres` the server checks the registry schema in Postgres when it starts and
+on `/readyz`, reports not ready when Postgres is down, and accepts `--workers` above 1. All
+workers then share the one `registry.db`, so they must run on the same host. **Keep and back up
+the server's data directory: Postgres does not hold a copy of it.** Whether uploads should fill
+the metadata tables, and under which tenant, is not decided
+([ADR-0271](../decisions.md), proposed).
 
 ### Install the server extra
 
@@ -160,7 +179,9 @@ nova doctor --check-storage --backend postgres
 It copies five registry tables (`assets`, `eval_results`, `lineage_nodes`,
 `lineage_edges`, `asset_status_history`) and no capsules: capsules stay on the
 filesystem. MetadataStore rows (`metadata.db`) need
-`nova db migrate-to-postgres`.
+`nova db migrate-to-postgres`. The `/v0` routes do not read the copied tables
+([What is stored where](#what-is-stored-where)): the server keeps using its SQLite
+`registry.db`, and what it writes there later is not in the copy.
 
 It is safe to re-run after a partial failure. It inserts with
 `ON CONFLICT DO NOTHING`, not an upsert, so a row already in Postgres is never
@@ -1333,8 +1354,10 @@ nova server start --backend postgres
 nova doctor --check-storage --backend postgres
 ```
 
-The SQLite file is never deleted or modified. Keep it as a backup until the
-team has confirmed that Postgres is stable.
+The migration never deletes or modifies the SQLite file. **Keep it: the server still
+reads and writes `registry.db` after step 6**, and the Postgres copy is not updated
+([What is stored where](#what-is-stored-where)). To move the server to another host, move
+its `registry.db` and capsule directory too.
 
 Postgres-to-SQLite downgrade migration is explicitly not supported per
 [ADR-0016](../decisions.md).
