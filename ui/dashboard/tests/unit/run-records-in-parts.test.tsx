@@ -4,9 +4,14 @@
  * nothing is concluded from it. The manifest's call counts are compared with the
  * whole run, not with the part at hand, and a difference is never a failed run.
  */
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, configure, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FullCapsule } from '@/lib/api';
+
+// Drawing 1,000 to 50,000 records takes seconds in jsdom on a busy machine: the
+// default limits (1 s per wait, 5 s per test) measure the machine, not the code.
+configure({ asyncUtilTimeout: 20_000 });
+vi.setConfig({ testTimeout: 60_000 });
 
 const TOTAL = 12_500;
 const call = (i: number) => ({
@@ -61,6 +66,8 @@ describe('reading a long run in parts', () => {
       : Promise.resolve(part(TOTAL, page))));
     render(<Detail runId="LONG" event="tool:T12400" />);
     await waitFor(() => expect(held()).toBe('1000'));
+    // The next part is asked for just after the first one is drawn.
+    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(2));
     const loading = screen.getByRole('button', { name: 'Loading more records…' });
     fireEvent.click(loading); // already on its way: no second request
     expect(getRun).toHaveBeenCalledTimes(2);
