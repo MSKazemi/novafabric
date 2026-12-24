@@ -67,6 +67,7 @@ from novafabric._capsule_fs import (
 from novafabric._decode_error import without_document
 from novafabric._lines import split_lines
 from novafabric._safe_path import is_safe_path_segment
+from novafabric._skipped_lines import count_skipped_lines
 from novafabric._sqlite_util import read_database
 from novafabric._time_bounds import lower_bound, upper_bound
 from novafabric.capsule._manifest_write import (
@@ -11825,6 +11826,7 @@ def create_app(
                 "ok": True,
                 "run_id": run_id,
                 "document": doc,
+                "skipped_lines": sum(count_skipped_lines(cap_dir, "lineage.jsonl").values()),
                 "note": "W3C PROV-JSON lineage export",
             }
         except Exception as exc:  # noqa: BLE001
@@ -11949,7 +11951,10 @@ def create_app(
         if not run_id:
             raise HTTPException(status_code=422, detail="run_id is required")
         try:
-            from novafabric.compliance.export.aibom import AIBOMExporter  # noqa: PLC0415
+            from novafabric.compliance.export.aibom import (  # noqa: PLC0415
+                BOM_STREAMS,
+                AIBOMExporter,
+            )
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
@@ -11966,6 +11971,7 @@ def create_app(
                 "bom_format": doc.bom_format,
                 "serial_number": doc.serial_number,
                 "component_count": len(doc.components),
+                "skipped_lines": sum(count_skipped_lines(cap_dir, *BOM_STREAMS).values()),
                 "components": [
                     {
                         "type": c.type,
@@ -12578,7 +12584,10 @@ def create_app(
     ) -> dict[str, Any]:
         """Generate CycloneDX AI-BOM(s) for one or all capsules — nova aibom generate."""
         from novafabric.cli._sealed_output import sealed_default_refusal  # noqa: PLC0415
-        from novafabric.compliance.export.aibom import AIBOMExporter  # noqa: PLC0415
+        from novafabric.compliance.export.aibom import (  # noqa: PLC0415
+            BOM_STREAMS,
+            AIBOMExporter,
+        )
 
         require_types(body, strings=("run_id",), booleans=("all", "force"))
         run_id = body.get("run_id") or None
@@ -12588,8 +12597,10 @@ def create_app(
             raise HTTPException(status_code=400, detail="provide run_id or all=true")
 
         exporter = AIBOMExporter()
+        skipped_lines = 0
 
         def _generate_one(cap: Path) -> bool:
+            nonlocal skipped_lines
             out_path = cap / "aibom.json"
             if out_path.exists() and not force:
                 return False
@@ -12603,6 +12614,7 @@ def create_app(
                 raise HTTPException(status_code=409, detail=reason)
             doc = exporter.build_aibom(cap)
             exporter.export_json(doc, out_path)
+            skipped_lines += sum(count_skipped_lines(cap, *BOM_STREAMS).values())
             return True
 
         if all_capsules:
@@ -12635,6 +12647,7 @@ def create_app(
                 "skipped": skipped,
                 "failed": failed,
                 "errors": errors,
+                "skipped_lines": skipped_lines,
             }
 
         cdir = _resolve_capsule(str(run_id), capsule_dir)
@@ -12653,6 +12666,7 @@ def create_app(
             "skipped": 0 if wrote else 1,
             "failed": 0,
             "path": shown_path(cdir / "aibom.json", full=full_paths(request)),
+            "skipped_lines": skipped_lines,
         }
 
     @app.post("/api/ingest-capsule", dependencies=[Depends(verify_token)])

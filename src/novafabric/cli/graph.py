@@ -23,7 +23,8 @@ from novafabric.agent_graph import (
     to_dot,
     to_mermaid,
 )
-from novafabric.cli._capsule_check import require_readable_capsule
+from novafabric.agent_graph.builder import GRAPH_SOURCES
+from novafabric.cli._capsule_check import require_readable_capsule, warn_skipped_lines
 
 graph_app = typer.Typer(no_args_is_help=True)
 
@@ -90,6 +91,7 @@ def agent_cmd(
         graph = build_agent_graph(capsule_dir)
     except AgentGraphError as exc:
         _fail(str(exc), code=1)
+    warn_skipped_lines(capsule_dir, GRAPH_SOURCES, "the graph")
 
     if digest:
         rendered = graph.graph_digest + "\n"

@@ -25,7 +25,7 @@ from novafabric._capsule_fs import (
     open_capsule_member_for_write,
     read_required_capsule_member,
 )
-from novafabric._lines import split_lines
+from novafabric._lines import parse_jsonl_text, split_lines
 from novafabric.capsule.ulid_util import new_ulid
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.energy._readers import _RAPL_BASE, probe_counters
@@ -66,18 +66,8 @@ def _iter_jsonl(path: Path) -> Iterator[dict[str, object]]:
     # Absent: no records. Present but unusable (a link, FIFO, directory):
     # CapsuleRequiredFileError -- energy is never apportioned over a stand-in.
     capsule_text = read_required_capsule_member(path, operation="energy attribution")
-    if capsule_text is None:
-        return
-    for line in split_lines(capsule_text):
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(record, dict):
-            yield record
+    for _, record in parse_jsonl_text(capsule_text or "")[0]:
+        yield record
 
 
 def _first_id(record: dict[str, object]) -> str:

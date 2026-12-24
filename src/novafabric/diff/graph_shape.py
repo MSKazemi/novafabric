@@ -46,8 +46,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from novafabric._capsule_fs import read_capsule_text
+from novafabric._lines import parse_jsonl_text
 from novafabric.agent_graph import AgentExecutionGraph, GraphNode, build_agent_graph
-from novafabric.agent_graph.builder import parse_jsonl_text
 
 #: Version of the ``graph_shape`` block and of the shape-digest projection.
 GRAPH_SHAPE_VERSION = "0.1.0"
