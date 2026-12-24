@@ -12327,7 +12327,12 @@ From `v19` (works today) a secret parameter inside a percent-encoded URL is repl
 run to the next plain `&`, `#`, space or quote, so encoded parameters after it are replaced with it.
 From `v20` (works today) percent-encoded JSON is read by its keys (`?filter=%7B%22password%22%3A%22x%22%7D`), and the
 password of a percent-encoded URL is replaced (`postgresql%3A%2F%2Fnova%3Ax%40db`). A list or an object under a
-secret-like key is replaced together with what follows it in the parameter.
+secret-like key is replaced together with what follows it in the parameter. In a line of plain text a list
+or an object under a secret-like key is replaced whole (`{"tokens": [REDACTED], "n": 1}`), and JSON inside a
+JSON string is read by its keys (`{\"password\": \"[REDACTED]\"}`). A credential shape right after an escape
+(`%2FAKIA…`) is recognised, and an apostrophe inside an unquoted value does not end it. JSON that a log
+prints over several lines is read one line at a time, so a list that starts on one line and holds a secret on the
+next is not recognised.
 Only regular `*.log` files are read; a symbolic link is skipped. Every
 archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v1`) replaces your home directory with `~`;
 the name after any home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped

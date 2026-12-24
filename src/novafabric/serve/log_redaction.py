@@ -20,6 +20,7 @@ from urllib.parse import unquote
 
 from novafabric.capture._url_params import (
     CODE_MIN_CHARS,
+    INNER_APOSTROPHE,
     NESTED_CREDENTIAL_PARAMS,
     RECORDED_CREDENTIAL_PARAMS,
     flat_name,
@@ -52,8 +53,12 @@ _OFTEN_PLAIN = {
     if name not in NESTED_CREDENTIAL_PARAMS
 }
 # A value runs to the next &, #, whitespace or quote; a parameter starts after one of
-# those, at the start of the text, or after ? or ;.
-_CHUNK_RE = re.compile(r"[^&#\s\"']+")
+# those, at the start of the text, or after ? or ;. An & may be written \\u0026, as some
+# JSON encoders do; it is a match of its own here, and names nothing.
+_JSON_AMPERSAND = r"\u0026"
+_CHUNK_RE = re.compile(
+    r"""\\u0026|(?:[^&#\s"'\\]|\\(?!u0026)|""" + INNER_APOSTROPHE + ")+"
+)
 _INNER_START_RE = re.compile(r"[?;]")
 #: A URL in a URL is encoded once per level; decoding stops here.
 _MAX_DECODE_ROUNDS = 3
@@ -96,7 +101,7 @@ def _redact_named(chunk: str, in_url: bool = False) -> str:
 
 
 def _after_separator(match: re.Match[str]) -> bool:
-    return match.start() > 0 and match.string[match.start() - 1] in "&#"
+    return match.string.endswith(("&", "#", _JSON_AMPERSAND), 0, match.start())
 
 
 def _holds_credential(text: str, in_url: bool = False) -> bool:
