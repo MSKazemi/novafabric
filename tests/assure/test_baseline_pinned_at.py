@@ -115,3 +115,21 @@ def test_cli_pin_exits_two_on_a_non_timestamp(tmp_path: Path) -> None:
     assert result.exit_code == 2, result.output
     assert isinstance(result.exception, SystemExit)
     assert not out.exists()
+
+
+def test_pin_out_warns_only_when_it_overwrites(tmp_path: Path) -> None:
+    capsule = tmp_path / "run-8f2a"
+    capsule.mkdir()
+    (capsule / "capsule.yaml").write_text("run_id: run-8f2a\n")
+    out = tmp_path / "pin.json"
+    args = [
+        "assure-baseline", "pin", "--capsule", str(capsule), "--run", "run-8f2a",
+        "--id", "bl", "--criterion", "goal",
+        "--pinned-at", "2026-07-01T00:00:00Z", "--out", str(out),
+    ]
+    first = runner.invoke(app, args)
+    assert first.exit_code == 0, first.output
+    assert "overwriting" not in first.stderr
+    second = runner.invoke(app, args)
+    assert second.exit_code == 0, second.output
+    assert "overwriting existing file" in second.stderr

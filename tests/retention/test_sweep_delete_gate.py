@@ -263,3 +263,18 @@ def test_a_window_does_not_keep_the_row_of_a_capsule_that_is_gone(
     _other_window(capsule)
 
     assert check_runs_deletable([uuid4()], capsule_dir=capsule.parent) == []
+
+
+@pytest.mark.parametrize(("extra", "code", "label"), [([], 1, "Error"), (["--dry-run"], 0, "Warning")])
+def test_an_ambiguous_binding_fails_apply_and_warns_on_dry_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: list[str], code: int, label: str
+) -> None:
+    capsule = _setup(tmp_path, monkeypatch)
+    policy = capsule.parent.parent / "registries" / "prod" / "retention-policy.yaml"
+    policy.write_text(
+        _OWN + "  - {id: shred-old, match: {tag: trade}, window: P90D, action: crypto-shred}\n"
+    )
+    result = CliRunner().invoke(app, ["retention", "apply", "-r", "prod", "--yes", *extra])
+    assert result.exit_code == code, result.output
+    assert f"{label}: 1 item(s)" in result.stderr
+    assert capsule.exists()

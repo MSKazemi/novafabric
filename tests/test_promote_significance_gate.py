@@ -308,3 +308,37 @@ class TestPromoteSignificanceGate:
             )
 
         assert result["status"] == "staging"
+
+
+@pytest.mark.parametrize(("older", "blocked"), [("ds-v1", True), ("ds-v2", False)])
+def test_passes_on_another_dataset_version_do_not_excuse_a_failure(
+    tmp_db: Path, fixtures_dir: Path, older: str, blocked: bool
+) -> None:
+    """30 passes excuse one newer failure only when both measured the same dataset."""
+    asset_id = _register_agent(tmp_db, fixtures_dir)
+    _seed_eval_sequence(tmp_db, asset_id, [1] * 30 + [0])
+    conn = get_connection(tmp_db)
+    try:
+        conn.execute(
+            "UPDATE eval_results SET score_json = "
+            "json_object('dataset_version', CASE passed WHEN 1 THEN ? ELSE 'ds-v2' END)",
+            (older,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with patch(
+        "novafabric.registry.service.get_policy_engine", return_value=_allow_engine()
+    ):
+        def promote() -> dict[str, object]:
+            return promote_asset(
+                "kube-rca-agent", "v1.0.0", AssetStatus.staging, actor="tester",
+                db_path=tmp_db, significance_gate=True,
+            )
+
+        if blocked:
+            with pytest.raises(PromotionBlockedError, match="same dataset version"):
+                promote()
+        else:
+            assert promote()["status"] == "staging"

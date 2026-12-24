@@ -390,3 +390,18 @@ def test_an_unused_infinite_interval_does_not_block_the_comparison() -> None:
     )
     assert report.comparable is True
     assert report.regression_detected is True
+
+
+# ── another suite build is not comparable ────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [("suite_version", "0.2.0"), ("oci_digest", "sha256:" + "a" * 64)]
+)
+def test_compare_different_suite_build_is_not_comparable(field: str, value: str) -> None:
+    baseline = _make_result()
+    detector = RegressionDetector()
+    report = detector.compare(baseline, baseline.model_copy(update={field: value}))
+    assert report.comparable is False
+    assert field in report.summary
+    assert detector.compare(baseline, baseline).comparable is True

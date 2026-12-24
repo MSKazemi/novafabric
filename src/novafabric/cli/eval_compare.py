@@ -44,9 +44,9 @@ def eval_compare_cmd(
     A regression is a significant decrease of a metric (metrics are
     higher-is-better: the schema's ``threshold`` is a minimum). Exits 1 if a
     regression is detected, 0 if every metric held or improved, and 2 if the
-    files cannot be compared: different suites, a baseline metric missing from
-    the candidate, or a value or z-test confidence bound that is not a finite
-    number.
+    files cannot be compared: different suites, suite versions or ``oci_digest``
+    values, a baseline metric missing from the candidate, or a value or z-test
+    confidence bound that is not a finite number.
 
     Scope: two eval result files.
 
