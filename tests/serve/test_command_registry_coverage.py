@@ -3,8 +3,8 @@
 The dashboard ships a generated command registry
 (`ui/dashboard/src/components/dashboard/commands/generatedCommands.ts`) produced by
 `ui/dashboard/scripts/gen-command-registry.py` from the live Typer app. This test fails
-if the checked-in file drifts from the CLI — i.e. a command was added or removed
-without regenerating the registry — so "every CLI capability is in the
+if the checked-in file is not exactly what the generator writes — a command, an option
+or a help text changed without regenerating the registry — so "every CLI capability is in the
 dashboard" stays true over time.
 
 Regenerate with:
@@ -12,6 +12,7 @@ Regenerate with:
 """
 from __future__ import annotations
 
+import difflib
 import importlib.util
 import json
 import re
@@ -196,4 +197,22 @@ def test_the_checked_in_options_match_the_cli() -> None:
     }
     assert checked_in == live, (
         "regenerate with `uv run python ui/dashboard/scripts/gen-command-registry.py`"
+    )
+
+
+def test_the_checked_in_file_is_what_the_generator_writes() -> None:
+    """Any drift counts: a changed help text, type or default leaves every name as it was."""
+    gen = _generator()
+    drift = list(
+        difflib.unified_diff(
+            GENERATED_TS.read_text(encoding="utf-8").splitlines(keepends=True),
+            gen.render(gen.build_commands()).splitlines(keepends=True),
+            "checked in",
+            "generated",
+            n=0,
+        )
+    )
+    assert not drift, (
+        "regenerate with `uv run python ui/dashboard/scripts/gen-command-registry.py`:\n"
+        + "".join(drift[:20])
     )
