@@ -11302,7 +11302,12 @@ by key fingerprint — a DEK protects only PII captured with `--pii-subject`) �
 per-store integrity checks. The restore is complete ONLY when verification
 passes — there is no flag to skip it. A set whose listed member is a link (symlink or
 hard-link tar entry) is refused before the home is touched, and no member is ever written
-through a link at its destination.
+through a link at its destination. A destination behind a link that does not resolve, which the
+restore would not move aside, is also refused before anything changes.
+
+Legal holds
+beside a linked capsule store that `--force` replaces are copied into `<home>/registries/` first.
+See [Backup and restore](ops/backup-restore.md).
 
 `pg`-dump sets restore automatically (ADR-0217): a non-empty target DB is
 refused without `--force`. With `--force`, a pre-flight first refuses a schema

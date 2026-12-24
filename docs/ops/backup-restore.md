@@ -477,6 +477,18 @@ carries a **coverage table** — absences and skips are recorded evidence,
 never silence. `restore --force` moves a database's `-wal`/`-shm`/`-journal`
 files aside together with it.
 
+**What a restore does not undo (experimental).**
+
+- **Legal holds beside a linked capsule store.** Older servers wrote holds beside the store. When
+  `--force` replaces a link on the way to the store, the active holds there are first copied into
+  `<home>/registries/`, and the `prepare-home` step says so. If such a location cannot be read
+  (storage not mounted), a hold named `hold-unread-…` is placed instead and keeps deletion
+  refused: check the holds there, then `nova hold release <id>`. WORM locks and retention
+  policies kept beside the old store are **not** copied; the step names the ones it can see, and
+  you move them into `<home>/registries/`.
+- **Broken links.** If a file would be restored through a link that does not resolve, and the
+  restore would not move that link aside, it is refused before anything changes.
+
 **Erasure and import records (experimental, new in this release):** `evidence/erasure/`
 receipts (restored 0600), the erasure queue `erasure.db` (restored 0600) and
 `import-receipts/`. Restore adds the missing ones and never overwrites a live one,

@@ -10,6 +10,9 @@
 2. **Prepare the target home** — a non-empty home is refused unless ``force``,
    and even then nothing is silently clobbered: every path the set would
    overwrite is moved into a timestamped ``.pre-restore-…/`` directory first.
+   Legal holds beside a capsule store that this takes out of reach are copied
+   into ``<home>/registries`` before it; a destination behind a link that does
+   not resolve refuses the restore before anything is moved.
 3. **Extract members** — path-traversal-safe: only paths listed in the
    manifest are extracted, absolute and ``..`` paths are rejected, and the
    normative key-material deny-filter applies again (defense in depth).
@@ -95,6 +98,18 @@ from novafabric.backup.models import (
 )
 from novafabric.backup.verify import BackupVerifyError, read_manifest, verify_backup
 from novafabric.capsule._manifest_write import SealedCapsuleError, check_export_directory
+from novafabric.retention.actions import bounded_names
+from novafabric.retention.holds import (
+    RETENTION_POLICY_FILENAME,
+    UNRESOLVED_LINK_REASON,
+    WORM_DB_FILENAME,
+    HoldStoreError,
+    capsule_base_holds_roots,
+    carry_holds,
+    link_does_not_resolve,
+    read_holds_to_carry,
+    unread_holds_line,
+)
 
 #: Where displaced pre-existing data goes under the home when ``force`` is used.
 _PRE_RESTORE_PREFIX = ".pre-restore-"
@@ -325,6 +340,14 @@ def restore_backup(
         and (not _is_record_member(m) or m.path == ERASURE_QUEUE_DB)
         and m.path not in live_records
     ]
+    moving = _entries_to_move(home, home_paths) if force else []
+    _reject_unresolved_destinations(
+        home,
+        [m for m in restorable if m.path not in live_registry_files | live_records],
+        roots,
+        moving,
+    )
+    carried = _carry_holds_from_replaced_store(home, capsule_dir, moving, restorable)
     moved_aside = _prepare_home(home, home_paths, force=force)
     moved_aside = _prepare_external(
         home, restorable, roots, force=force, pre_restore=moved_aside
@@ -334,9 +357,12 @@ def restore_backup(
             name="prepare-home",
             ok=True,
             detail=(
-                f"pre-existing data moved to {moved_aside}"
-                if moved_aside
-                else f"target home {home} ready"
+                (
+                    f"pre-existing data moved to {moved_aside}"
+                    if moved_aside
+                    else f"target home {home} ready"
+                )
+                + carried.detail
             ),
         )
     )
@@ -354,6 +380,8 @@ def restore_backup(
         m for m in restorable if m.path not in live_registry_files | live_records
     ]
     extracted = _extract_members(set_path, home, restorable, roots)
+    # Again: a registry file from the set may have been written where a hold was copied.
+    carry_holds(home / REGISTRIES_DIR, carried.lines)
     detail = f"{extracted} member(s) extracted"
     replaced_in_set = _conflicting_copies(home, restorable, roots)
     if replaced_in_set:
@@ -637,6 +665,18 @@ def _prepare_home(home: Path, member_paths: list[str], *, force: bool) -> Option
         )
 
     pre_restore: Optional[Path] = None
+    for name in _entries_to_move(home, member_paths):
+        if pre_restore is None:
+            pre_restore = _new_aside_dir(home)
+        shutil.move(str(home / name), str(pre_restore / name))
+    if pre_restore is not None:
+        fsync_dir(home)
+        fsync_dir(pre_restore)
+    return pre_restore
+
+
+def _entries_to_move(home: Path, member_paths: list[str]) -> list[str]:
+    """The entries of *home* that a ``--force`` restore of *member_paths* moves aside."""
     top_level = {PurePosixPath(p).parts[0] for p in member_paths}
     sidecars = {
         name + suffix
@@ -644,16 +684,139 @@ def _prepare_home(home: Path, member_paths: list[str], *, force: bool) -> Option
         if name.endswith((".db", ".duckdb"))
         for suffix in _DB_SIDECAR_SUFFIXES
     }
-    for name in sorted(top_level | sidecars):
-        existing = home / name
-        if os.path.lexists(existing):
-            if pre_restore is None:
-                pre_restore = _new_aside_dir(home)
-            shutil.move(str(existing), str(pre_restore / name))
-    if pre_restore is not None:
-        fsync_dir(home)
-        fsync_dir(pre_restore)
-    return pre_restore
+    return [name for name in sorted(top_level | sidecars) if os.path.lexists(home / name)]
+
+
+def _reject_unresolved_destinations(
+    home: Path,
+    members: list[BackupMember],
+    roots: dict[str, Optional[Path]],
+    moving: list[str],
+) -> None:
+    """Refuse, before anything moves, to write through a link that does not resolve.
+
+    Extraction would otherwise stop part-way (``FileExistsError`` on the link),
+    with the home already moved aside. A link that is itself moved aside is fine.
+    """
+    replaced = [home / name for name in moving]
+    seen: set[Path] = set()
+    for member in members:
+        dst = _dest_for(member, home, roots)
+        for path in (dst, *dst.parents):
+            if path in seen:
+                break
+            seen.add(path)
+            if link_does_not_resolve(path) and not any(
+                path.is_relative_to(entry) for entry in replaced
+            ):
+                raise RestoreError(
+                    f"{path} {UNRESOLVED_LINK_REASON}: nothing can be restored there. "
+                    "Mount the storage or fix the link, then restore again. Nothing was "
+                    "changed."
+                )
+
+
+@dataclass(frozen=True)
+class _CarriedHolds:
+    """Hold lines copied into ``<home>/registries``, and what to say about them."""
+
+    lines: dict[str, list[str]]
+    detail: str = ""
+
+
+def _reached_through(store: Path, entries: list[Path]) -> bool:
+    """True when the path to *store* goes through one of *entries*, as written or resolved."""
+
+    def readings(path: Path) -> list[Path]:
+        written = Path(os.path.abspath(path))
+        try:
+            return [written, path.resolve()]
+        except (OSError, RuntimeError):  # a link loop
+            return [written]
+
+    targets = [target for entry in entries for target in readings(entry)]
+    return any(path.is_relative_to(t) for path in readings(store) for t in targets)
+
+
+def _carry_holds_from_replaced_store(
+    home: Path,
+    capsule_dir: Optional[Path],
+    moving: list[str],
+    members: list[BackupMember],
+) -> _CarriedHolds:
+    """Copy holds that moving *moving* aside would take out of every reader's sight.
+
+    Holds written by older servers sit beside the capsule store. When the store is
+    reached through a link this restore replaces, nothing points at them
+    afterwards, so their active lines go into ``<home>/registries`` first. A
+    location that cannot be read becomes a hold of its own, in every registry the
+    restored home has: in doubt, a hold stays in force.
+    """
+    from novafabric._paths import capsule_dir_for_home  # noqa: PLC0415
+
+    stores = [capsule_dir_for_home(home)]
+    if capsule_dir is not None:
+        stores.append(capsule_dir)
+    replaced = [home / name for name in moving]
+    canonical = home / REGISTRIES_DIR
+    old_roots = [
+        root
+        for store in stores
+        if _reached_through(store, replaced)
+        for root in capsule_base_holds_roots(store)
+        if os.path.realpath(root) != os.path.realpath(canonical)
+    ]
+    if not old_roots:
+        return _CarriedHolds({})
+    try:
+        found = read_holds_to_carry(old_roots)
+        lines = {registry: list(kept) for registry, kept in found.lines.items()}
+        detail = ""
+        copied = sum(len(kept) for kept in lines.values())
+        if copied:
+            detail += (
+                f"; {copied} legal hold record(s) beside the replaced capsule store copied "
+                f"into {REGISTRIES_DIR}/"
+            )
+        if found.unread:
+            hold_id = f"hold-unread-{os.urandom(4).hex()}"
+            registries = {
+                PurePosixPath(m.path).parts[1]
+                for m in members
+                if _is_registry_member(m) and len(PurePosixPath(m.path).parts) > 2
+            }
+            if canonical.is_dir():
+                registries.update(p.name for p in canonical.iterdir() if p.is_dir())
+            registries.update(lines, ["restore-unread-holds"])
+            for registry in sorted(registries):
+                lines.setdefault(registry, []).append(
+                    unread_holds_line(hold_id, registry, found.unread)
+                )
+            detail += (
+                f"; legal holds could not be read at {', '.join(found.unread)}: hold "
+                f"{hold_id} keeps deletion refused — check them, then run "
+                f"`nova hold release {hold_id}`"
+            )
+        carry_holds(canonical, lines)
+    except (OSError, HoldStoreError, SealedCapsuleError) as exc:
+        raise RestoreError(
+            "cannot keep the legal holds beside the capsule store that this restore "
+            f"replaces ({exc}). Copy them into {canonical}, then restore again. Nothing "
+            "was moved aside."
+        ) from exc
+    left = [
+        str(path)
+        for root in dict.fromkeys(old_roots)
+        for name in (WORM_DB_FILENAME, RETENTION_POLICY_FILENAME)
+        # A root that cannot be listed yields nothing here; the hold above covers it.
+        for path in sorted(root.glob(f"*/{name}"))
+    ]
+    if left:
+        detail += (
+            "; WARNING: WORM locks and retention policies beside the replaced store are "
+            f"no longer read ({bounded_names(left)}): move them into {REGISTRIES_DIR}/"
+        )
+    return _CarriedHolds(lines, detail)
 
 
 def _new_aside_dir(home: Path) -> Path:
