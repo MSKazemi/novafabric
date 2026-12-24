@@ -532,6 +532,9 @@ def emit_openlineage_cmd(
     Scope: single capsule or a directory of capsules. Exits 1 and emits nothing
     when any of them has a damaged capsule.yaml.
 
+    A line of lineage.jsonl that cannot be read is left out and counted in a
+    warning on stderr; the exit code stays 0.
+
     \b
     Examples:
       # Print OpenLineage events to stdout
@@ -566,6 +569,7 @@ def emit_openlineage_cmd(
 
     from novafabric.lineage._openlineage import (
         build_events_from_capsule,
+        skipped_lines_note,
         unexportable_reason,
     )
 
@@ -600,11 +604,16 @@ def emit_openlineage_cmd(
         shown = redact_url(target)  # userinfo, path and query can carry a token
     delivered = 0
     for capsule_dir in capsule_dirs:
+        skipped: dict[str, int] = {}
         events = build_events_from_capsule(
             capsule_dir,
             with_facets=effective_facets,
             with_otel_correlation=otel_correlation,
+            skipped=skipped,
         )
+        if note := skipped_lines_note(skipped):
+            # stderr: stdout can be the event stream.
+            typer.echo(f"warning: {capsule_dir}: {note}", err=True)
         try:
             emit_to(events, target)
         except (OSError, ValueError) as exc:  # URLError is an OSError

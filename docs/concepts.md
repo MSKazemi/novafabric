@@ -1164,6 +1164,17 @@ This enables integration with data-catalog tools such as Marquez, Atlan, and
 OpenMetadata — so NovaFabric's run-level provenance can join the broader
 data-pipeline lineage you already track.
 
+**Datasets.** An asset the run consumed is an input dataset named `name@version`, in the
+namespace of its registry. The version is also in OpenLineage's standard
+[dataset version facet](https://openlineage.io/docs/spec/facets/dataset-facets/version_facet)
+(`facets.version.datasetVersion`). An asset recorded without a version has no such facet, and
+neither has an output: the capsule records the content hash of an output, not a version.
+
+**Lines that cannot be read.** A line of `lineage.jsonl` that is not a readable record is left
+out of the events, and the export says how many there were: `nova lineage emit-openlineage`
+and `nova capture` print a warning on stderr, and the API answers `skipped_lines`. The other
+lines are still exported.
+
 **Custom run facets (experimental).** `emit-openlineage --with-facets` attaches
 NovaFabric-specific facets to the COMPLETE event — the capsule id/hash, the eval verdict,
 the promotion-policy decision, and reproducibility run params — and

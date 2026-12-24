@@ -1241,6 +1241,8 @@ export interface OpenLineageExportResult {
   run_id: string;
   event_count: number;
   events: unknown[];
+  /** Lines of lineage.jsonl that could not be read and are not in the events. */
+  skipped_lines?: number;
   error?: string;
   seal_status?: string;
   seal_reason?: string;

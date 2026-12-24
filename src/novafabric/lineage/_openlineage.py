@@ -20,6 +20,10 @@ _SCHEMA_URL = "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/RunEven
 _NOMINAL_TIME_SCHEMA = "https://openlineage.io/spec/facets/1-0-0/NominalTimeRunFacet.json"
 _JOB_TYPE_SCHEMA = "https://openlineage.io/spec/facets/2-0-2/JobTypeJobFacet.json"
 _PARENT_FACET_SCHEMA = "https://openlineage.io/spec/facets/1-0-0/ParentRunFacet.json"
+_DATASET_VERSION_SCHEMA = (
+    "https://openlineage.io/spec/facets/1-0-1/DatasetVersionDatasetFacet.json"
+)
+_LINEAGE_FILE = "lineage.jsonl"
 
 # DO NOT MUTATE — shared by reference in all emitted events
 _JOB_TYPE_FACET: dict[str, Any] = {
@@ -71,6 +75,108 @@ def build_start_event(run_id: str, command: list[str], started_at: str) -> dict[
     }
 
 
+class _UnreadableEdgeError(ValueError):
+    """A ``lineage.jsonl`` line that does not hold the edge it claims to be."""
+
+
+def _object(holder: dict[str, Any], key: str) -> dict[str, Any]:
+    value = holder.get(key, {})
+    if not isinstance(value, dict):
+        raise _UnreadableEdgeError(key)
+    return value
+
+
+def _text(holder: dict[str, Any], key: str, default: str = "", *, required: bool = False) -> str:
+    value = holder.get(key, default)
+    if not isinstance(value, str) or (required and not value):
+        raise _UnreadableEdgeError(key)
+    return value
+
+
+def _dataset_version_facet(asset_ref: str) -> dict[str, Any]:
+    """The standard ``version`` facet of a ``name@version`` ref; empty when it has none."""
+    name, _, version = asset_ref.rpartition("@")
+    # A "/" after the "@" is an address (``s3://key@bucket/x``, ``@scope/x``).
+    if not name or not version or "/" in version:
+        return {}
+    return {
+        "version": {
+            "_producer": _FACET_PRODUCER,
+            "_schemaURL": _DATASET_VERSION_SCHEMA,
+            "datasetVersion": version,
+        }
+    }
+
+
+def _add_edge(
+    line: str,
+    *,
+    job_name: str,
+    run_facets: dict[str, Any],
+    inputs: list[dict[str, Any]],
+    outputs: list[dict[str, Any]],
+) -> None:
+    """Put one ``lineage.jsonl`` line into the event.
+
+    An edge type with no place in a run event is left out. A line that cannot be
+    read raises ``ValueError`` or ``RecursionError`` and changes nothing.
+    """
+    edge = json.loads(line)
+    if not isinstance(edge, dict):
+        raise _UnreadableEdgeError("not an object")
+    edge_type = _text(edge, "edge_type")
+    if edge_type == "replayed_from":
+        target = _object(edge, "target")
+        parent_run_id = _text(target, "run_id", required=target.get("kind") == "run")
+        if parent_run_id:
+            run_facets["parent"] = {
+                "_producer": _FACET_PRODUCER,
+                "_schemaURL": _PARENT_FACET_SCHEMA,
+                "run": {"runId": _run_uuid(parent_run_id)},
+                "job": {"namespace": "novafabric", "name": job_name},
+            }
+    elif edge_type == "consumed":
+        target = _object(edge, "target")
+        asset_ref = _text(target, "asset_ref", required=target.get("kind") == "asset")
+        registry = _text(target, "registry", "local")
+        if asset_ref and not any(
+            i["name"] == asset_ref and i["namespace"] == registry for i in inputs
+        ):
+            inputs.append(
+                {
+                    "namespace": registry,
+                    "name": asset_ref,
+                    "facets": _dataset_version_facet(asset_ref),
+                }
+            )
+    elif edge_type == "produced_by":
+        source = _object(edge, "source")
+        artifact_ref = _object(source, "artifact_ref")
+        path = _text(artifact_ref, "path", required=source.get("kind") == "artifact")
+        capsule_run_id = _text(artifact_ref, "capsule_run_id")
+        if path:
+            # No version facet: the capsule records a content hash, not a version.
+            outputs.append(
+                {
+                    "namespace": "novafabric",
+                    "name": f"artifact:{capsule_run_id}:{path}",
+                    "facets": {},
+                }
+            )
+
+
+def skipped_lines_note(skipped: dict[str, int]) -> str | None:
+    """What an export left out, in words; ``None`` when it left out nothing."""
+    count = skipped.get(_LINEAGE_FILE, 0)
+    if not count:
+        return None
+    lines, are = ("line", "is") if count == 1 else ("lines", "are")
+    return (
+        f"{count} {lines} of {_LINEAGE_FILE} could not be read and {are} not in the "
+        "OpenLineage events"
+    )
+
+
 def build_complete_event(
     run_id: str,
     command: list[str],
@@ -83,9 +189,13 @@ def build_complete_event(
     with_otel_correlation: bool = False,
     manifest: dict[str, Any] | None = None,
     event_type: str | None = None,
+    skipped: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """The terminal run event. *event_type*, when given, overrides the
-    ``exit_code`` rule (``COMPLETE`` for 0, else ``FAIL``)."""
+    ``exit_code`` rule (``COMPLETE`` for 0, else ``FAIL``).
+
+    *skipped*, when given, gets the number of ``lineage.jsonl`` lines that could not be
+    read and so are not in the event (a file read completely is not listed)."""
     if event_type is None:
         event_type = "COMPLETE" if exit_code == 0 else "FAIL"
     job_name = _stable_job_name(command)
@@ -115,7 +225,7 @@ def build_complete_event(
 
     # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError.
     capsule_text = read_required_capsule_member(
-        capsule_dir / "lineage.jsonl", operation="OpenLineage export"
+        capsule_dir / _LINEAGE_FILE, operation="OpenLineage export"
     )
     if capsule_text is not None:
         # "\n" only: str.splitlines would cut a record at a U+2028 in a string.
@@ -123,39 +233,16 @@ def build_complete_event(
             if not line.strip():
                 continue
             try:
-                edge: dict[str, Any] = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(edge, dict):
-                continue
-            edge_type = edge.get("edge_type", "")
-            if edge_type == "replayed_from":
-                tgt = edge.get("target", {})
-                parent_run_id = tgt.get("run_id", "")
-                if parent_run_id:
-                    run_facets["parent"] = {
-                        "_producer": _FACET_PRODUCER,
-                        "_schemaURL": _PARENT_FACET_SCHEMA,
-                        "run": {"runId": _run_uuid(parent_run_id)},
-                        "job": {"namespace": "novafabric", "name": job_name},
-                    }
-            elif edge_type == "consumed":
-                tgt = edge.get("target", {})
-                asset_ref = tgt.get("asset_ref", "")
-                registry = tgt.get("registry", "local")
-                if asset_ref and not any(
-                    i["name"] == asset_ref and i["namespace"] == registry for i in inputs
-                ):
-                    inputs.append({"namespace": registry, "name": asset_ref, "facets": {}})
-            elif edge_type == "produced_by":
-                src = edge.get("source", {})
-                artifact_ref = src.get("artifact_ref", {})
-                if artifact_ref:
-                    path = artifact_ref.get("path", "")
-                    crun_id = artifact_ref.get("capsule_run_id", "")
-                    name = f"artifact:{crun_id}:{path}" if path else ""
-                    if name:
-                        outputs.append({"namespace": "novafabric", "name": name, "facets": {}})
+                _add_edge(
+                    line,
+                    job_name=job_name,
+                    run_facets=run_facets,
+                    inputs=inputs,
+                    outputs=outputs,
+                )
+            except (ValueError, RecursionError):
+                if skipped is not None:
+                    skipped[_LINEAGE_FILE] = skipped.get(_LINEAGE_FILE, 0) + 1
 
     return {
         "eventType": event_type,
@@ -246,7 +333,9 @@ def build_events_from_capsule(
     *,
     with_facets: bool = False,
     with_otel_correlation: bool = False,
+    skipped: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
+    """The run's START and terminal events; *skipped* as in :func:`build_complete_event`."""
     manifest, reason = _load_manifest(capsule_dir)
     if reason is not None:
         return []
@@ -273,5 +362,6 @@ def build_events_from_capsule(
             with_otel_correlation=with_otel_correlation,
             manifest=manifest,
             event_type=event_type,
+            skipped=skipped,
         ),
     ]

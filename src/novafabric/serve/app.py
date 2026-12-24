@@ -4620,12 +4620,13 @@ def create_app(
 
         # A read answer that sends nothing, so it says so beside the events.
         seal = await asyncio.to_thread(broken_seal, cdir)
+        skipped: dict[str, int] = {}
         try:
             from novafabric.lineage._openlineage import (  # noqa: PLC0415
                 build_events_from_capsule,
                 unexportable_reason,
             )
-            events = build_events_from_capsule(cdir)
+            events = build_events_from_capsule(cdir, skipped=skipped)
             reason = None if events else unexportable_reason(cdir)
         except Exception as exc:  # noqa: BLE001
             return {
@@ -4650,6 +4651,7 @@ def create_app(
             "run_id": run_id,
             "event_count": len(events),
             "events": events,
+            "skipped_lines": sum(skipped.values()),
             **seal.fields(),
         }
 
