@@ -94,7 +94,12 @@ def capsule_delete(
       nova capsule delete <capsule-id> --registry my-registry --force
     """
     from novafabric.registry.store import get_connection, init_schema
-    from novafabric.retention.derived import drop_derived_rows, not_erased, scrub
+    from novafabric.retention.derived import (
+        drop_derived_rows,
+        graph_entry,
+        not_erased,
+        scrub,
+    )
     from novafabric.retention.holds import InvalidRegistryNameError, validate_registry_name
     from novafabric.server import capsule_delete as core
 
@@ -180,6 +185,7 @@ def capsule_delete(
         console.print(f"[red]Delete failed:[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=1) from None
 
+    graph = graph_entry(store / capsule_id)  # before the delete moves it
     conn = get_connection()
     try:
         init_schema(conn)
@@ -189,7 +195,7 @@ def capsule_delete(
             conn,
             actor=_ACTOR,
             # Inside the delete, so a failure that keeps the capsule keeps its rows.
-            drop_rows=lambda: drop_derived_rows(capsule_id, store / capsule_id),
+            drop_rows=lambda: drop_derived_rows(capsule_id, store / capsule_id, graph=graph),
         )
     except core.DeleteFailedError as exc:
         console.print(

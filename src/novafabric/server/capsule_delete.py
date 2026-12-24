@@ -42,6 +42,8 @@ ADR-0134) — this module only decides and executes.
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import errno
 import json
 import logging
@@ -51,11 +53,12 @@ import shutil
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 from uuid import UUID
 
 from novafabric._safe_path import (
@@ -79,6 +82,8 @@ if TYPE_CHECKING:
     from novafabric.storage._retention import RetentionPolicy
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 #: Subdirectory a NovaSeal seal lives in (``capsule/_manifest_write.SEAL_DIR_NAME``).
 SEAL_DIR_NAME = ".seal"
@@ -226,6 +231,20 @@ def audit_index_event(
         )
     except Exception:  # noqa: BLE001 — see docstring
         logger.error("chained audit write failed for %s", resource_id, exc_info=True)
+
+
+#: One thread, so deletes run one at a time, as they did on the event loop.
+_DELETE_THREAD = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-delete")
+
+
+async def in_delete_thread(work: Callable[[], _T]) -> _T:
+    """Run a delete route's blocking *work* (checks, delete, audit) off the event loop.
+
+    A delete with a knowledge graph takes seconds. A started one runs to its end
+    even when the request is cancelled.
+    """
+    context = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(_DELETE_THREAD, context.run, work)
 
 
 def is_valid_run_id(run_id: str) -> bool:

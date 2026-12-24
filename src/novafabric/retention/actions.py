@@ -42,7 +42,12 @@ from novafabric.pii.dek import (
     ErasureHeldReceipt,
     ErasureReceipt,
 )
-from novafabric.retention.derived import drop_derived_rows, not_erased, scrub
+from novafabric.retention.derived import (
+    drop_derived_rows,
+    graph_entry,
+    not_erased,
+    scrub,
+)
 from novafabric.retention.models import (
     Decision,
     PlannedDecision,
@@ -415,6 +420,7 @@ class SweepExecutor:
                     decision, SweepOutcome.SKIPPED, reason="seal_root_digest_unavailable"
                 )
         self._purged = True
+        graph = graph_entry(path)  # before the delete moves it
         # The other delete paths' core: moved aside first, and a failure to drop the
         # rows puts the capsule back for the next sweep.
         outcome = capsule_delete.execute_delete(
@@ -422,7 +428,7 @@ class SweepExecutor:
             path.name,
             None,
             actor=self._principal,
-            drop_rows=lambda: drop_derived_rows(decision.item.item_id, path),
+            drop_rows=lambda: drop_derived_rows(decision.item.item_id, path, graph=graph),
             reap=False,  # no index connection here: it could erase another capsule
         )
         if outcome.residue is not None:

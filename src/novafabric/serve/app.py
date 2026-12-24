@@ -9924,7 +9924,19 @@ def create_app(
         # — holds (always win, even with force), WORM, retention policy, NovaSeal
         # seal, then a recoverable capsule + runs-cache delete (see
         # capsule_delete.execute_delete).
-        from novafabric.retention.derived import drop_derived_rows  # noqa: PLC0415
+        from novafabric.server import capsule_delete  # noqa: PLC0415
+
+        # Off the event loop: purging the knowledge graph takes seconds.
+        return await capsule_delete.in_delete_thread(
+            functools.partial(_delete_run, run_id, force, actor_fp)
+        )
+
+    def _delete_run(run_id: str, force: bool, actor_fp: str) -> dict[str, Any]:
+        """The work of :func:`delete_run_endpoint`."""
+        from novafabric.retention.derived import (  # noqa: PLC0415
+            drop_derived_rows,
+            graph_entry,
+        )
         from novafabric.server import capsule_delete, capsule_index  # noqa: PLC0415
 
         # One safe path segment, the same rule as DELETE /v0/capsules and every
@@ -9988,6 +10000,7 @@ def create_app(
                     detail = f"{detail} {hold_ids}"
                 raise HTTPException(status_code=409, detail=detail) from exc
 
+        graph = graph_entry(cap_dir)  # before the delete moves it
         conn = capsule_index.open_index(_db_path)
         try:
             capsule_delete.execute_delete(
@@ -9996,7 +10009,7 @@ def create_app(
                 conn,
                 actor=actor_fp,
                 drop_rows=functools.partial(
-                    drop_derived_rows, run_id, capsule_dir / run_id, _db_path
+                    drop_derived_rows, run_id, cap_dir, _db_path, graph=graph
                 ),
             )
         except capsule_delete.DeleteFailedError as exc:

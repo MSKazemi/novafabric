@@ -11908,6 +11908,25 @@ filesystem without `flock`, a capsule left by a killed delete is not put back au
 The command also removes the run's lineage, local metadata-store and query-cache rows, then
 runs `VACUUM` on those SQLite databases so deleted text does not stay on free pages.
 
+**Knowledge graph** (experimental). The command, the server and dashboard delete routes and a
+`nova retention apply` purge also remove the run from the local knowledge graph and its ingest
+tracker. The graph is looked for at `NOVA_KG_PATH` when set, else at `<capsule-dir>/.nova/kg/`
+and `./.nova/kg/`. A graph that stays locked or cannot be opened keeps the capsule.
+
+- The run is the manifest's `run_id`, not the directory name. A capsule whose manifest gives
+  none is matched by its path and directory name.
+- While another capsule in the same store has that `run_id`, the run stays in the graph.
+  Copies kept outside that store are not looked for.
+- An edge left with no calls is deleted, and then each of its nodes that no edge uses.
+- Counts added without a capsule key (`nova kg ingest --source nats`, or an earlier version)
+  cannot be taken back: those edges and their nodes stay.
+- The graph file's free pages are not scrubbed.
+
+A bulk delete removes its whole batch from the graph in one step before it deletes, and marks
+the batch as ingested until it is done, so a running `nova serve` auto-ingest leaves it out. A
+capsule of the batch that is then refused or fails can be out of the graph while still stored;
+ingest it again (`nova serve` auto-ingest does so).
+
 **What is not erased** (experimental). This command and `nova retention apply` do not clear:
 
 - **A PostgreSQL metadata store.** Delete the run's rows from `runs`, `capsules` and
@@ -12184,9 +12203,8 @@ PostgreSQL metadata store and non-SQLite lineage backends are not covered, see
 [what is not erased](#nova-capsule-delete-capsule-id), and with one of them configured
 `apply` adds `not_erased` to each purge record and exits 4; `nova capsule
 delete` and the server delete routes remove the same rows); they also remove the run from the
-local knowledge graph and its ingest tracker (experimental: at `NOVA_KG_PATH`, else
-`<capsule-dir>/.nova/kg/` and `./.nova/kg/`; a graph that is locked or cannot be opened keeps the
-capsule; the graph file's free pages are not scrubbed); a crypto-shred inside the Art.17(3)(b) window is
+local knowledge graph and its ingest tracker (experimental; what stays is listed under
+[`nova capsule delete`](#nova-capsule-delete-capsule-id)); a crypto-shred inside the Art.17(3)(b) window is
 `deferred`. Every decision — including every skip — appends one hash-chained
 `retention.action` audit entry (`schemas/retention-action-record.schema.json`):
 deletion is itself evidence.
