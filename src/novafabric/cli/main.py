@@ -14,7 +14,11 @@ from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._capsule_manifest import CapsuleManifestError
 from novafabric._paths import looks_like_url, nova_home, unwritable_home_hint
-from novafabric._sqlite_util import DatabaseUnusableError, is_unusable_database
+from novafabric._sqlite_util import (
+    DatabaseUnusableError,
+    is_damaged_database,
+    is_unusable_database,
+)
 from novafabric._token_env import UnusableTokenError
 from novafabric.buildinfo import detect_build
 from novafabric.capsule._manifest_write import SealedCapsuleError
@@ -351,6 +355,17 @@ class _NovaGroup(TyperGroup):
                         f"NOVAFABRIC_HOME ({nova_home()}) and to any database path you set."
                     )
                 typer.echo(f"error: {text}", err=True)
+                raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from exc
+            except sqlite3.DatabaseError as exc:
+                # The file is there and readable, but its content is not a database.
+                if not is_damaged_database(exc):
+                    raise
+                typer.echo(
+                    f"error: cannot use a database: {exc}. It is damaged, or another kind "
+                    f"of file. Check the databases in NOVAFABRIC_HOME ({nova_home()}) and "
+                    "any database path you set.",
+                    err=True,
+                )
                 raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from exc
             except (OSError, RuntimeError) as exc:
                 if not _is_path_error(exc):

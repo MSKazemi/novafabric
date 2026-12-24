@@ -3882,6 +3882,8 @@ Options:
 - `<ref>` — a run id, an artifact ref, or an asset ref. Asset nodes are stored as `<registry>:<name>@<version>`;
   a bare `name@version` resolves to `local:name@version`. An unknown bare asset ref exits 1 and names the
   `local:` form it tried.
+- `--kind` — `run`, `asset` or `artifact`. Any other value exits `2`; the same holds for `blast-radius`,
+  `time-travel` and `export-graph`.
 - `--with-facets` — print column-level lineage facets carried by traversed edges (experimental, ADR-0090): table, column names (never values), read/write access, extraction confidence. Also available on `blast-radius`.
 
 ```bash
@@ -8509,7 +8511,8 @@ decision (and the `significance-gate/v1` gate only when that gate ran: an agent 
 digest is the sha256 of the registered asset spec; the attestation is signed with the keyring
 Ed25519 key for `--identity` (default: OS username; this SLSA option is the one place an
 identity still defaults) and written to `<name>-<version>.slsa.json`
-(or `--slsa-out`). Verify it with `nova verify-envelope`. **Opt-in:** without the flag, promotion
+(or `--slsa-out`). A path that cannot be written exits `2` before the asset is promoted. Verify it with
+`nova verify-envelope`. **Opt-in:** without the flag, promotion
 behavior and output are unchanged.
 
 **`--slsa-ml-profile`** (NF-057, experimental, [ADR-0105](./decisions.md)) — with
@@ -10001,7 +10004,7 @@ nova asset diff fraud-model@1.0.0 fraud-model@2.0.0 --output-format json
 Options:
 
 - `--unified, -U INT` — lines of context in unified diff output (default: `3`)
-- `--output-format unified|json` — `unified` (default) renders a coloured unified diff (any value other than `json` does the same); `json` returns a structured payload with `added`, `removed`, `changed` field maps and the `has_changes` and `identical` booleans
+- `--output-format unified|json` — `unified` (default) renders a coloured unified diff (any value other than `json` does the same); `json` returns a structured payload with `added`, `removed`, `changed` field maps and the `identical` boolean
 
 **JSON output shape:**
 
@@ -10009,7 +10012,6 @@ Options:
 {
   "ref_a": "fraud-model@1.0.0",
   "ref_b": "fraud-model@2.0.0",
-  "has_changes": true,
   "identical": false,
   "added":   { "dotted.field": "new-value" },
   "removed": { "dotted.field": "old-value" },
@@ -15337,8 +15339,8 @@ nova kg alias register ALIAS CANONICAL [--type model|agent|tool|endpoint|mcp_ser
 |---|---|---|
 | `ALIAS` | _(required)_ | Alias form seen in capsule event payloads |
 | `CANONICAL` | _(required)_ | Canonical entity name to map to |
-| `--type`, `-t` | `model` | Entity type: `model`, `agent`, `tool`, `endpoint`, or `mcp_server` |
-| `--confidence`, `-c` | `1.0` | Confidence score (0.0–1.0) |
+| `--type`, `-t` | `model` | Entity type: `model`, `agent`, `tool`, `endpoint`, or `mcp_server`; any other value exits `2` |
+| `--confidence`, `-c` | `1.0` | Confidence score (0.0–1.0); a value outside it exits `2` |
 | `--alias-db` | `.nova/kg/alias.db` | SQLite path for the alias table |
 
 ```bash
