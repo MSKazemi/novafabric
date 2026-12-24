@@ -32,6 +32,8 @@ _EXTENDED_HEADER_TYPES = frozenset(
     }
 )
 
+_SPARSE_REFUSED = "refused; pack it again without sparse entries (GNU tar: without --sparse)"
+
 
 class TarHeaderError(tarfile.TarError):
     """The headers in front of a member are over a bound, or of a kind that is not read."""
@@ -53,7 +55,7 @@ def bounded_tarinfo() -> type[tarfile.TarInfo]:
     class BoundedTarInfo(tarfile.TarInfo):
         def _proc_member(self, tf: tarfile.TarFile) -> tarfile.TarInfo:
             if self.type == tarfile.GNUTYPE_SPARSE:
-                raise TarHeaderError(f"sparse tar entry {self.name!r:.200}; refused")
+                raise TarHeaderError(f"sparse tar entry {self.name!r:.200} {_SPARSE_REFUSED}")
             if self.type in _EXTENDED_HEADER_TYPES:
                 self._count_header()
             result: tarfile.TarInfo = super()._proc_member(tf)  # type: ignore[misc]
@@ -80,7 +82,7 @@ def bounded_tarinfo() -> type[tarfile.TarInfo]:
                     )
 
         def _refuse_sparse(self, *_args: object) -> None:
-            raise TarHeaderError("sparse tar entry; refused")
+            raise TarHeaderError(f"sparse tar entry {_SPARSE_REFUSED}")
 
         _proc_gnusparse_00 = _refuse_sparse
         _proc_gnusparse_01 = _refuse_sparse

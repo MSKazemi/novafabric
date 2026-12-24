@@ -75,6 +75,19 @@ _SECRET_IN_VALUE = re.compile(
 #: ``-c app.password=…``: here the secret has to follow a separator.
 _SECRET_AFTER_SEPARATOR = re.compile(r"[;&,\s]" + _SECRET_IN_VALUE.pattern, re.IGNORECASE)
 
+#: The keys whose value has a fixed form: a number, a word or a list of them, an address.
+_FIXED_FORM_KEYS = frozenset({
+    "channel_binding", "client_encoding", "connect_timeout", "gssdelegation", "gssencmode",
+    "gsslib", "hostaddr", "keepalives", "keepalives_count", "keepalives_idle",
+    "keepalives_interval", "load_balance_hosts", "max_protocol_version",
+    "min_protocol_version", "port", "replication", "require_auth", "ssl_max_protocol_version",
+    "ssl_min_protocol_version", "sslcertmode", "sslcompression", "sslmode", "sslnegotiation",
+    "sslsni", "target_session_attrs", "tcp_user_timeout",
+})
+
+#: Never in such a value: the start of another pair, whatever its key is called.
+_PAIR_MARK = re.compile("[;&=]")
+
 #: What may stand before ``://`` in a log: a scheme the NATS client accepts, alone or
 #: after the words of an error message. Anything else may be a password.
 _BROKER_SCHEME = re.compile(r"(?:[^@,]*\s)?(?:nats|tls|wss?)", re.IGNORECASE)
@@ -217,17 +230,24 @@ def _misplaced(mark: str) -> ValueError:
     )
 
 
+_SEPARATE = "separate key=value pairs with spaces, or with '&' after the '?' of a URL"
+
+
 def _check_value(key: str, value: str) -> None:
     """Refuse a value that may hold the password of the DSN."""
     if key in ("host", "dbname") and _DSN_AS_NAME.search(value):
         raise ValueError(f"malformed DSN: the value of {key} is a DSN, not a name")
+    # One port for each host; libpq takes the default for an empty one.
+    if key == "port" and re.search("[^0-9]", "".join(p.strip() for p in value.split(","))):
+        raise ValueError(f"malformed DSN: a port is not a number; {_SEPARATE}")
+    if key in _FIXED_FORM_KEYS and _PAIR_MARK.search(value):
+        raise ValueError(f"malformed DSN: the value of {key} holds another pair; {_SEPARATE}")
     if key == "password":  # any text, and it never reaches the arguments
         return
     free_text = key == "options" or key in _SECRET_KEYS
     if (_SECRET_AFTER_SEPARATOR if free_text else _SECRET_IN_VALUE).search(value):
         raise ValueError(
-            "malformed DSN: a password is inside the value of another key; separate "
-            "key=value pairs with spaces, or with '&' after the '?' of a URL"
+            f"malformed DSN: a password is inside the value of another key; {_SEPARATE}"
         )
 
 
