@@ -1984,7 +1984,8 @@ If the dashboard opens but tabs are empty, check:
    - `Read-only file system` or `Permission denied` on `/data/nova`: the container user (uid 1000)
      must be able to write `~/novafabric-data/nova` and `~/novafabric-data/capsules`.
 6. **The log repeats "database or disk is full"** — the data directory has no space left. The
-   container keeps running and its health check stays green, but new runs are not indexed. Free
+   container keeps running and its health check stays green, but new runs are not indexed.
+   `curl -s http://localhost:4321/readyz` then answers 503 with `"disk_space": "fail"`. Free
    space, then restart the container.
 
 ### 7.5 Remote access via SSH tunnel

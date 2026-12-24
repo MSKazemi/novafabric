@@ -3,7 +3,8 @@
 Implements the contract in ``the private design/spec/ops-observability-surface-v0.md``:
 
 - ``/livez``   — process liveness only; never checks dependencies.
-- ``/readyz``  — itemized dependency readiness (db, migrations, object_store);
+- ``/readyz``  — itemized dependency readiness (db, migrations, disk_space,
+  storage_writable, object_store);
   503 when any required check fails, each check named in the JSON body.
 - ``/v0/version`` — structured build/deployment identity, role-gated (reader).
 - ``/metrics`` — Prometheus text exposition; gated by default on the server app
@@ -712,6 +713,70 @@ def check_sqlite_db(db_path: Path | None) -> str:
         return CHECK_FAIL
 
 
+#: Less than this left for the server's user counts as a full volume: a capsule, an audit
+#: entry or a SQLite journal page no longer fits reliably.
+MIN_FREE_BYTES = 1 << 20
+
+
+def _nearest_existing(path: Path) -> Path:
+    """*path*, or the closest parent that exists: a store is created on its first write."""
+    for candidate in (path, *path.parents):
+        if os.path.exists(candidate):
+            return candidate
+    return path
+
+
+def _no_space_problem(path: Path) -> str | None:
+    """Why the volume of *path* takes no more data, or ``None``. Writes nothing."""
+    if not hasattr(os, "statvfs"):  # Windows
+        return None
+    st = os.statvfs(_nearest_existing(path))
+    if st.f_blocks == 0:  # not a storage volume (a pipe, /dev/stdout): it has no size
+        return None
+    root = os.geteuid() == 0  # root may use the reserved blocks
+    free = (st.f_bfree if root else st.f_bavail) * st.f_frsize
+    if free < MIN_FREE_BYTES:
+        return f"the volume of {path} is full (less than {MIN_FREE_BYTES} bytes free)"
+    # A filesystem without a fixed number of inodes (btrfs) reports none at all.
+    if st.f_files and (st.f_ffree if root else st.f_favail) == 0:
+        return f"the volume of {path} has no free inode"
+    return None
+
+
+def _not_writable_problem(path: Path) -> str | None:
+    """Why *path* cannot be written, or ``None``. Asks the kernel; writes nothing."""
+    target = _nearest_existing(path)
+    if os.access(target, os.W_OK | os.X_OK if target.is_dir() else os.W_OK):
+        return None
+    return f"{target} is not writable (a read-only volume, or its permissions)"
+
+
+def storage_checks(paths: Callable[[], Iterable[Path]]) -> dict[str, ReadinessCheck]:
+    """Readiness checks for the local places the process must write to.
+
+    ``disk_space`` fails when one of their volumes is full, ``storage_writable`` when one
+    is read-only or forbids writing. The check name is the reason in the public body; the
+    path goes to the log only, once per change and not once per probe. Like the other
+    checks they write nothing, so a quota that ``statvfs`` does not show is not seen.
+    """
+    reported: dict[str, list[str]] = {}
+
+    def check(name: str, problem: Callable[[Path], str | None]) -> str:
+        found = [p for p in map(problem, paths()) if p]
+        if found != reported.get(name, []):
+            reported[name] = found
+            if found:
+                logger.warning("not ready: %s: %s", name, "; ".join(found))
+            else:
+                logger.info("ready again: %s", name)
+        return CHECK_FAIL if found else CHECK_OK
+
+    return {
+        "disk_space": lambda: check("disk_space", _no_space_problem),
+        "storage_writable": lambda: check("storage_writable", _not_writable_problem),
+    }
+
+
 def check_postgres_db(dsn: str | None) -> str:
     """Cheap SELECT 1 against the configured Postgres backend."""
     if not dsn:
@@ -986,16 +1051,29 @@ def install_server_observability(app: FastAPI, config: ServerConfig) -> None:
             return check_migrations_postgres(config.postgres_dsn)
         return check_migrations_sqlite(db_path)
 
+    def _written_paths() -> list[Path]:
+        from novafabric._paths import default_capsule_dir  # noqa: PLC0415
+        from novafabric.audit import resolve_audit_log_path  # noqa: PLC0415
+
+        # With an S3 capsule store the local directory still holds the upload spool.
+        paths = [default_capsule_dir(), resolve_audit_log_path()]
+        if config.backend != "postgres":
+            paths.append((db_path or _default_db_path()).parent)
+        return paths
+
     checks: dict[str, ReadinessCheck] = {
         "db": _db_check,
         "migrations": _migrations_check,
+        **storage_checks(_written_paths),
         # The server app has no object-store configuration surface yet; the
         # spec mandates checking it ONLY when configured — so: skipped.
         "object_store": lambda: CHECK_SKIPPED,
     }
 
+    # Not async: the checks wait for a database or a volume, and on the event loop that
+    # would hold up /livez too, which gets the pod killed.
     @app.get("/readyz", include_in_schema=False)
-    async def readyz() -> JSONResponse:
+    def readyz() -> JSONResponse:
         return readiness_response(checks, metrics=metrics)
 
     @app.get(

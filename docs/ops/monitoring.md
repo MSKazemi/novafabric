@@ -51,7 +51,7 @@ curl -s http://127.0.0.1:7433/readyz
 ```
 
 ```json
-{"status": "ok", "checks": {"db": "ok", "migrations": "ok", "object_store": "skipped"}}
+{"status": "ok", "checks": {"db": "ok", "migrations": "ok", "disk_space": "ok", "storage_writable": "ok", "object_store": "skipped"}}
 ```
 
 Per-check status vocabulary:
@@ -76,13 +76,28 @@ The compiled-in checks today:
   `behind` or `ahead`/foreign ⇒ `fail`; an unstamped or unreadable database ⇒
   `unknown` (never a fake `ok`). Fix a `fail` with
   `nova db upgrade --track registry --backend <sqlite|postgres>`.
+- **`disk_space`** — a volume the process writes to has less than 1 MiB, or no inode,
+  left. `nova server` checks the capsule store, the audit log and a SQLite registry;
+  `nova serve` the registry, the audit log and, unless it can only read it, the capsule store.
+  The check asks the filesystem and writes nothing, so it does not see a quota that the
+  filesystem does not report as free space.
+- **`storage_writable`** — one of the same places is on a read-only volume, or its
+  permissions forbid writing.
 - **`object_store`** — `skipped` on both apps: neither has an object-store
   configuration surface wired into the probe yet; the spec mandates checking
   it only when configured.
 
 The `/readyz` body carries **only check names and statuses** — never DSNs,
 hostnames, or error strings (normative privacy rule). Failure details go to
-the server log.
+the server log. `disk_space` and `storage_writable` log the path once when they start to fail
+and once when they recover, not at every probe.
+
+**A full volume and Kubernetes.** The pod turns not ready and is not restarted: only
+`/livez` drives restarts, and a restart frees no space. The chart runs one replica, so its
+Service then has no endpoint and reads through it stop too, until there is space again.
+Reach the pod with `kubectl port-forward` or `kubectl exec` meanwhile. The Compose files'
+healthcheck uses `/livez`, so there the container stays healthy and keeps answering: watch
+`/readyz` or `nova_readyz_check_status` yourself.
 
 ## 3. `/v0/version`
 
