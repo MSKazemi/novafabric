@@ -246,6 +246,7 @@ RELEASE_POLICY_V1: tuple[CheckSpec, ...] = (
             "npm-audit (packages/nova-dashboard)",
             "npm-audit (packages/nova-sdk-ts)",
             "npm-audit (.github/tools/mcp-inspector)",
+            "npm-audit (examples/typescript-ai-sdk)",
         ),
         events=_AUDIT_EVENTS,
     ),

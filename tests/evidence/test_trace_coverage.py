@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli.evidence import evidence_app
-from novafabric.evidence.completeness import compute_coverage
+from novafabric.evidence.completeness import compute_completeness, compute_coverage
 
 
 def _capsule(tmp_path: Path, manifest: str, **files: str) -> Path:
@@ -74,6 +75,27 @@ def test_otlp_import_states_its_span_denominator_and_is_never_complete(tmp_path:
     dumped = report.model_dump_json()
     # Quoted: the field name capture_incomplete contains the word.
     assert '"complete"' not in dumped and "percent" not in dumped
+
+
+def test_an_import_states_what_it_cannot_show(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path, "run_id: run-cov-1\ncapture_mode: otel-import\n")
+    result = CliRunner().invoke(evidence_app, ["completeness", str(capsule), "--coverage"])
+    assert result.exit_code == 0, result.output
+    stated = " ".join(json.loads(result.output)["not_captured"])
+    for subject in ("did not export", "command line", "importing machine", "files", "network"):
+        assert subject in stated, subject
+
+
+@pytest.mark.parametrize("manifest", ["", "capture_mode: observed\n"])
+def test_other_capsules_state_no_import_limits(tmp_path: Path, manifest: str) -> None:
+    capsule = _capsule(tmp_path, "run_id: run-cov-1\n" + manifest)
+    assert compute_coverage(capsule, run_id="run-cov-1").not_captured == []
+
+
+def test_the_signed_assertion_has_no_new_field(tmp_path: Path) -> None:
+    """The limits belong to the unsigned report; the signed predicate is unchanged."""
+    capsule = _capsule(tmp_path, "run_id: run-cov-1\ncapture_mode: otel-import\n")
+    assert "not_captured" not in compute_completeness(capsule, "run-cov-1").model_dump()
 
 
 def test_cli_prints_the_report_and_will_not_sign_it(tmp_path: Path) -> None:
