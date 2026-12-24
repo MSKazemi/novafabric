@@ -5211,9 +5211,11 @@ paths:
         its
 
         marker and its audit entry). A delete whose process was killed is finished
-        by calling this again,
+        by
 
-        after the same checks and under the same lock as ``nova capsule delete``.
+        calling this again, after the same checks and under the same lock as ``nova
+
+        capsule delete``.
 
         Deleting an already-deleted id is a 404 (delete is evidenced, not
 
