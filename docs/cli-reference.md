@@ -725,6 +725,13 @@ tested in `test_mcp_proxy.py`). For uninstrumented agents (Claude Desktop, Curso
 Continue, third-party SDKs that do not import the Python `mcp` package), use
 `nova mcp-proxy` below.
 
+**MCP Python SDK versions (experimental).** Capturing a call, serving it in mocked replay, returning
+a recorded JSON-RPC error and refusing a call sent below `call_tool` were tested with `mcp` 1.30.0,
+2.0.1 and 2.4.1, with an in-memory server. Other versions were not tested and are not refused. With
+2.x, tasks, extension results and a client `middleware` were not tested. The `nova mcp-proxy`, the
+evidence server and `nova mcp scan` read the protocol themselves and do not use the SDK. A result
+that needed input (`input_required`) was not tested with 2.x either.
+
 ---
 
 #### Recording the git commit (experimental)

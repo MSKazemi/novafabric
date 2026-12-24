@@ -3,7 +3,8 @@ name: Optional integrations
 # Status: experimental. The tests that need the real Ray, MLflow, smolagents (all
 # Apache-2.0), inspect-ai or Pydantic AI (both MIT) skip everywhere else, because uv.lock does not hold those
 # libraries. This workflow installs their latest stable releases (inspect-ai: a pinned one)
-# over the locked environment and runs exactly those tests. It is not a required check and
+# over the locked environment and runs exactly those tests, and the MCP capture and replay
+# tests with the latest MCP SDK (MIT), where the lock has an older major. It is not a required check and
 # gates nothing.
 #
 # A skip fails the job: here a skip means the test did not see the library. Tests that
@@ -88,6 +89,11 @@ jobs:
               tests/replay/test_pydantic_ai_tool_replay_e2e.py
               tests/adapters/test_streaming_real_frameworks.py
             select: test_pydantic_ai_tool or TestRealPydanticAI
+          # The locked environment has the 1.x SDK and runs the same file in the unit job.
+          - suite: mcp
+            package: mcp
+            path: tests/replay/test_mcp_sdk_versions_e2e.py
+            select: test_
 
     steps:
       - name: Checkout
