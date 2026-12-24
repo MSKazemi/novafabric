@@ -646,6 +646,8 @@ class TestServe:
         result = runner.invoke(app, ["serve"])
         assert result.exit_code == 0
         assert "EXPERIMENTAL" in result.output
+        assert "answers this machine only" in result.output
+        assert "{" not in result.output  # no placeholder left unfilled
 
     def test_serve_refuses_non_localhost_without_insecure(self):
         result = runner.invoke(

@@ -533,11 +533,13 @@ def validate_cmd(
         "into tool-calls.jsonl (backfill capsules captured before ADR-0128).",
     ),
 ) -> None:
-    """Validate an asset YAML spec file without writing to the registry.
+    """Validate a run capsule, a replay directory or an asset YAML spec file.
 
-    Runs the same schema and field checks as `nova register` but makes no
-    changes. Use in CI to gate spec files before merging. For a capsule
-    directory, a required file that is present but unusable (a link, FIFO or
+    An asset spec gets the same schema and field checks as `nova register`, and
+    nothing is written to the registry. Use in CI to gate spec files before
+    merging.
+
+    For a capsule directory, a required file that is present but unusable (a link, FIFO or
     directory) is a validation error (exit 1); it is never read through or
     waited on. So is a capsule whose capture stopped part way: a directory with
     capsule streams but no capsule.yaml, or a capsule.yaml that still carries
@@ -552,10 +554,13 @@ def validate_cmd(
     Scores written after a capsule was sealed are in the score store
     ($NOVAFABRIC_HOME/scores), not in the capsule, and are not checked here.
 
-    Scope: single spec file.
+    Scope: one capsule, replay directory or spec file.
 
     \b
     Examples:
+      # Validate a captured run
+      nova validate <run-id>
+
       # Validate a spec
       nova validate assets/my-agent.yaml
 
