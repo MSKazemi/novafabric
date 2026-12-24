@@ -498,8 +498,9 @@ than by the database.
 means every stored leaf hash was folded back into the recorded root of every size
 from its own on; no signer or cached interior node is trusted. That takes about 10
 hashes per leaf at 1M entries (19 for a v1 log), where the newest root alone takes
-one. The ~1.9 s at 1M entries published earlier covered only the newest root; the
-time of the whole check at that size is not measured yet. Run verification at that
+one. The ~1.9 s at 1M entries published earlier covered only the newest root. The
+whole check took 6.2 s (9.6 s for a v1 log) on 2026-12-24, the slowest of 10 runs on
+one 32-CPU VM (Intel Xeon 8488C) with Postgres 16; it uses one CPU. Run verification at that
 scale as a scheduled audit, not an interactive check.
 
 ⚠ Earlier releases documented a p99 < 200 ms verification at 1M entries. **That

@@ -62,9 +62,10 @@ Scale-S4 — Postgres backend
     head of every earlier size as well needs O(N log N) calls, about 10
     (v2) or 19 (v1) per leaf at 1M leaves (:func:`_prefix_roots`), and is most
     of the time.  The ~1.9 s end-to-end figure of earlier releases covers the
-    newest root only; the time of the whole check at 1M entries has not been
-    measured yet.  The former Scale-S4 criterion of p99 < 200 ms at 1M
-    entries was never met and is withdrawn, not deferred.
+    newest root only; the whole check took 6.2 s (v2) and 9.6 s (v1) at 1M
+    entries on a 32-CPU VM with Postgres 16 (2026-12-24).  The former
+    Scale-S4 criterion of p99 < 200 ms at 1M entries was never met and is
+    withdrawn, not deferred.
 
     Reaching 200 ms would mean not recomputing the full root — verifying
     inclusion proofs for the sampled leaves against a signed tree head
