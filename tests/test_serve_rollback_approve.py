@@ -173,7 +173,9 @@ def test_a_refused_automatic_rollback_lists_the_versions_that_can_be_named(
     assert _rollback(client, to_version="9.9.9").status_code == 404
     same = _rollback(client, to_version="2.0.0")
     assert (same.status_code, same.json()["versions"]) == (409, [])
-    assert _rollback(client, to_version="").status_code == 422  # never the automatic choice
+    # Neither may be the automatic choice.
+    assert _rollback(client, to_version="").status_code == 422
+    assert _rollback(client, toVersion="1.0.0").status_code == 422
     assert get_asset("rollback-model", "2.0.0", db_path=env["db"])["status"] == "production"
 
     done = _rollback(client, to_version="1.0.0")

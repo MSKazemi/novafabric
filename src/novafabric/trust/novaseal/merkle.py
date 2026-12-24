@@ -129,6 +129,10 @@ class MerkleSizeRequiredError(MerkleError):
     """
 
 
+class LeavesRemovedError(MerkleError):
+    """An append found a tree head for a size the log has yet to reach."""
+
+
 class UnsupportedRootVersionError(MerkleError):
     """A ``root_version`` that this NovaFabric does not implement."""
 
@@ -1453,6 +1457,7 @@ _PG_GUARDS = {
 
 #: insufficient_privilege, read_only_sql_transaction: this role or server cannot add them.
 _PG_CANNOT_GUARD = ("42501", "25006")
+_PG_UNIQUE_VIOLATION = "23505"
 
 _log = logging.getLogger(__name__)
 
@@ -1674,11 +1679,20 @@ class PostgresMerkleLog:
 
                 # No ON CONFLICT: a head already stored for this size means that leaves were
                 # removed. Overwriting it destroyed the evidence; the append fails instead.
-                cur.execute(
-                    "INSERT INTO nova_seal_tree_heads (tree_size, root_hash, root_version)"
-                    " VALUES (%s, %s, %s)",
-                    (tree_size, root_hash, version),
-                )
+                try:
+                    cur.execute(
+                        "INSERT INTO nova_seal_tree_heads (tree_size, root_hash, root_version)"
+                        " VALUES (%s, %s, %s)",
+                        (tree_size, root_hash, version),
+                    )
+                except Exception as exc:
+                    if getattr(exc, "sqlstate", None) != _PG_UNIQUE_VIOLATION:
+                        raise
+                    raise LeavesRemovedError(
+                        f"leaves were removed from the Postgres seal log: it holds "
+                        f"{tree_size - 1}, but a tree head for {tree_size} is already stored. "
+                        "Nothing was appended. Run `nova seal log verify`."
+                    ) from exc
 
         result: dict[str, object] = {
             "leaf_index": leaf_index,

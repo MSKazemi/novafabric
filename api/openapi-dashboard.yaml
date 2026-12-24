@@ -1276,6 +1276,11 @@ components:
       title: ReplayabilityResponse
       type: object
     RollbackRequest:
+      additionalProperties: false
+      description: 'Confirm a rollback. A field the route does not know is refused with 422.
+
+
+        A misspelt ``to_version`` would otherwise be the automatic choice of a version.'
       properties:
         actor:
           default: dashboard

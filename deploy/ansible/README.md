@@ -120,14 +120,21 @@ roll back to the first set taken for the upgrade.
 ### Rollback
 
 There is no in-place downgrade. Installing an older `novafabric_version` alone does not
-work: the older release refuses to start on the schema the newer one migrated
-(`E-SKEW-AHEAD`), and no schema downgrade is supported. To roll back:
+work when the newer one added a migration on either track: the older `nova db upgrade`
+stops (`Can't locate revision`) or its server refuses to start (`E-SKEW-AHEAD`), and no
+schema downgrade is supported. To roll back:
 
-1. run `restore.yml` with the pre-upgrade set (`novafabric_restore_force=true`); it is
+1. on the host, stop the service and put the older release into the virtualenv:
+   `sudo systemctl stop novafabric`, then
+   `sudo /opt/novafabric/venv/bin/python -m pip install "novafabric==<older>"`;
+2. run `restore.yml` with the pre-upgrade set (`novafabric_restore_force=true`); it is
    the first `nova-backup-*` set taken for that upgrade, in `/var/backups/novafabric/`;
-2. then set `novafabric_version` back to the older release and run `site.yml`.
+3. set `novafabric_version` back to the older release and run `site.yml`.
 
-Both steps are needed, in that order; any data written after the upgrade is lost.
+The order matters: `restore.yml` migrates the restored data to the release that is
+installed, so with the newer one still there the older one cannot use the result. Any data
+written after the upgrade is lost. The restore and the older release's migrations and start
+were tested without Ansible; these three steps were not run as a playbook.
 
 ### Why two migrations, MetadataStore first
 

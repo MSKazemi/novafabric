@@ -9,7 +9,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from novafabric.trust.novaseal.merkle import PostgresMerkleLog
+from novafabric.trust.novaseal.merkle import LeavesRemovedError, PostgresMerkleLog
 
 pytestmark = pytest.mark.skipif(
     not (os.environ.get("NOVA_INTEGRATION") and os.environ.get("NOVA_TEST_POSTGRES_DSN")),
@@ -131,8 +131,10 @@ def test_an_append_does_not_replace_a_stored_head(dsn: str) -> None:
         conn.execute("ALTER TABLE nova_seal_leaves ENABLE TRIGGER USER")
 
     log = PostgresMerkleLog(dsn)
-    with pytest.raises(psycopg.errors.UniqueViolation):
+    with pytest.raises(LeavesRemovedError, match="holds 2, .* for 3 .*`nova seal log verify`"):
         log.append({"number": "replacement"})
     log.close()
 
     assert _heads(dsn) == before
+    with psycopg.connect(dsn) as conn:
+        assert conn.execute("SELECT count(*) FROM nova_seal_leaves").fetchone() == (2,)

@@ -50,7 +50,7 @@ console = Console()
 
 def replay_cmd(
     capsule: Annotated[
-        Path,
+        str,  # as typed: Path drops the "./" that makes it a path, not a run id
         typer.Argument(
             help="Run capsule directory, or a bare run id (printed by `nova capture`, or "
             "written by a framework adapter)."
@@ -431,13 +431,13 @@ def replay_cmd(
         except ValueError as exc:
             raise typer.BadParameter(str(exc), param_hint="'--environment'") from exc
     try:
-        capsule = resolve_capsule_ref(capsule)
+        capsule_dir = resolve_capsule_ref(capsule)
     except CapsuleRefError as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from exc
     from novafabric._capsule_incomplete import incomplete_capsule_warning  # noqa: PLC0415
 
-    incomplete = incomplete_capsule_warning(capsule, "nova replay")
+    incomplete = incomplete_capsule_warning(capsule_dir, "nova replay")
     if incomplete is not None:
         typer.echo(incomplete, err=True)  # stderr: never mixed into a --json result
     if mode is ReplayMode.intervention and intervention_file is None:
@@ -487,7 +487,7 @@ def replay_cmd(
     )
 
     base = output_dir or default_replays_dir()
-    engine = ReplayEngine(capsule_dir=capsule, flags=flags, base_dir=base)
+    engine = ReplayEngine(capsule_dir=capsule_dir, flags=flags, base_dir=base)
     try:
         result = masked_for_display(engine.run())
     except ReplayEnvironmentMismatchError as exc:
