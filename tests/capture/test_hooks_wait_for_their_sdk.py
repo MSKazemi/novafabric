@@ -444,7 +444,7 @@ def test_an_sdk_imported_before_the_hooks_is_patched_at_once(tmp_path: Path) -> 
 
 def test_every_waiting_hook_says_which_method_it_patches() -> None:
     # These patch nothing: they register a sink with a NovaFabric module.
-    sinks = {"novafabric.capture.record", "google.adk", "agents", "langchain_core"}
+    sinks = {"novafabric.capture.record", "google.adk", "agents", "langchain_core", "pydantic_ai"}
     assert set(hooks._PATCHED_METHOD) == {row[0] for row in hooks._BUILT_IN_HOOKS} - sinks
 
 
