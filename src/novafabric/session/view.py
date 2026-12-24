@@ -18,7 +18,7 @@ import yaml
 from pydantic import BaseModel
 
 from novafabric import _bounded_yaml
-from novafabric._capsule_fs import read_capsule_member_or_none
+from novafabric._capsule_fs import CapsuleEntryError, read_capsule_member_or_none
 from novafabric.session.manifest import (
     MemberRun,
     NotACapsuleError,
@@ -50,6 +50,10 @@ class ResolvedMember(BaseModel):
     total_tokens: int | None = None
     #: Recorded ``nova.cost`` totals from the member's model calls, by currency.
     cost_by_currency: dict[str, float] | None = None
+    #: Model calls with no recorded cost; non-zero makes the cost a lower bound.
+    unpriced_calls: int = 0
+    #: The member's model calls are present but cannot be read: its cost is unknown.
+    cost_unreadable: bool = False
 
 
 class SessionStats(BaseModel):
@@ -64,6 +68,14 @@ class SessionStats(BaseModel):
     last_finished_at: str | None = None
     total_tokens: int | None = None
     cost_by_currency: dict[str, float] | None = None
+    #: How many members recorded each total; fewer than ``turns`` makes it a lower bound.
+    duration_reported_members: int = 0
+    tokens_reported_members: int = 0
+    cost_reported_members: int = 0
+    #: Model calls of resolved members that no cost total includes.
+    cost_unpriced_calls: int = 0
+    #: Resolved members whose model calls could not be read, so no cost total has them.
+    cost_unreadable_members: int = 0
 
 
 def _candidate_dirs(
@@ -82,30 +94,36 @@ def _candidate_dirs(
     return candidates, digest
 
 
-def _member_cost(capsule_dir: Path) -> dict[str, float]:
+def _member_cost(capsule_dir: Path) -> tuple[dict[str, float], int]:
     """Sum the recorded ``nova.cost`` blocks in the member's model calls.
 
     Read-only over model-calls.jsonl; amounts were written at capture time
     (ADR-0066) and are never recomputed here. Unreadable lines are skipped.
+    The second value counts the calls with no recorded amount.
+
+    Raises:
+        CapsuleRequiredFileError: ``model-calls.jsonl`` is present but cannot be
+            read, so this member's cost is unknown rather than nothing.
     """
     totals: dict[str, float] = {}
     calls_file = capsule_dir / "model-calls.jsonl"
-    if not calls_file.is_file():
-        return totals
+    unpriced = 0
     from novafabric.capture.record_roles import read_logical_model_calls
 
     # ADR-0305: logical calls only (transport records are wire copies).
-    for record in read_logical_model_calls(calls_file):
+    for record in read_logical_model_calls(calls_file, required=True):
         cost_block = record.get("nova.cost")
         if not isinstance(cost_block, dict):
+            unpriced += 1
             continue
         amount = cost_block.get("amount")
         if not isinstance(amount, (int, float)) or isinstance(amount, bool):
+            unpriced += 1
             continue
         currency = cost_block.get("currency")
         key = currency if isinstance(currency, str) and currency else "USD"
         totals[key] = totals.get(key, 0.0) + float(amount)
-    return totals
+    return totals, unpriced
 
 
 def _resolve_one(member: MemberRun, session_dir: Path, capsule_base: Path | None) -> ResolvedMember:
@@ -154,7 +172,12 @@ def _resolve_one(member: MemberRun, session_dir: Path, capsule_base: Path | None
             tokens = usage.get("total_tokens")
             if isinstance(tokens, int) and not isinstance(tokens, bool):
                 resolved.total_tokens = tokens
-    cost = _member_cost(found)
+    try:
+        cost, resolved.unpriced_calls = _member_cost(found)
+    except CapsuleEntryError as exc:
+        logger.warning("session member %s: model calls not read: %s", member.run_id, exc)
+        resolved.cost_unreadable = True
+        return resolved
     if cost:
         resolved.cost_by_currency = cost
     return resolved
@@ -207,4 +230,9 @@ def session_stats(resolved: list[ResolvedMember]) -> SessionStats:
         last_finished_at=max(finishes) if finishes else None,
         total_tokens=sum(tokens) if tokens else None,
         cost_by_currency=cost or None,
+        duration_reported_members=len(durations),
+        tokens_reported_members=len(tokens),
+        cost_reported_members=sum(1 for r in ok if r.cost_by_currency),
+        cost_unpriced_calls=sum(r.unpriced_calls for r in ok),
+        cost_unreadable_members=sum(1 for r in ok if r.cost_unreadable),
     )

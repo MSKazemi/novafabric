@@ -230,3 +230,59 @@ def test_an_http_answer_without_a_response_is_not_a_success(
     assert record["status"] == "error"
     assert record["error"]["type"] == error_type
     jsonschema.validate(record, SCHEMA)
+
+
+@pytest.mark.parametrize("error", ["boom", ["boom"]], ids=["string", "list"])
+def test_an_error_that_is_not_an_object_is_still_recorded(tmp_path: Path, error: Any) -> None:
+    proxy = MCPProxy(
+        upstream_cmd=["unused"], writer=_writer(tmp_path), parent_span_id="0" * 16,
+        client_in=io.BytesIO(), client_out=io.BytesIO(),
+    )
+    proxy._inspect_client_message(_line(CALL))
+    proxy._inspect_server_message(_line({"jsonrpc": "2.0", "id": 1, "error": error}))
+    [record] = _records(tmp_path)
+    assert record["status"] == "error"
+    assert "boom" in record["error"]["message"]
+    jsonschema.validate(record, SCHEMA)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    ["9" * 5000, "[" * 100_000 + "]" * 100_000],
+    ids=["huge-integer", "deep"],
+)
+def test_http_forwards_a_request_it_cannot_parse(tmp_path: Path, arguments: str) -> None:
+    body = (
+        '{"jsonrpc":"2.0","id":1,"method":"tools/call",'
+        '"params":{"name":"echo","arguments":{"a":%s}}}' % arguments
+    ).encode()
+    proxy = MCPHttpProxy(
+        listen_host="127.0.0.1", listen_port=1, upstream_url="http://upstream.invalid/",
+        writer=_writer(tmp_path), parent_span_id="0" * 16,
+    )
+    answer = httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+    with (
+        patch("httpx.post", return_value=answer) as post,
+        patch("novafabric.proxy.mcp_proxy.note_capture_failure") as noted,
+    ):
+        status, _body, _type = proxy.serve_one_request_for_test(body)
+    assert status == 200
+    assert post.call_args.kwargs["content"] == body
+    noted.assert_called_once()
+
+
+def test_http_notes_a_record_it_could_not_write(tmp_path: Path) -> None:
+    writer = _writer(tmp_path)
+    proxy = MCPHttpProxy(
+        listen_host="127.0.0.1", listen_port=1, upstream_url="http://upstream.invalid/",
+        writer=writer, parent_span_id="0" * 16,
+    )
+    answer = httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}})
+    with (
+        patch("httpx.post", return_value=answer),
+        patch.object(writer, "append_tool_call", side_effect=OSError("disk full")),
+        patch("novafabric.proxy.mcp_proxy.note_capture_failure") as noted,
+    ):
+        status, _body, _type = proxy.serve_one_request_for_test(_line(CALL))
+    assert status == 200
+    noted.assert_called_once()

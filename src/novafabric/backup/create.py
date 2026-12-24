@@ -45,6 +45,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable, Optional
 
 from novafabric import __version__ as _nova_version
+from novafabric._capsule_dir_mismatch import first_capsule
 from novafabric._capsule_fs import CapsuleLinkError
 from novafabric._dsn import libpq_args, redact_dsn
 from novafabric._paths import capsule_dir_for_home
@@ -71,6 +72,7 @@ from novafabric.capsule._manifest_write import SealedCapsuleError
 
 if TYPE_CHECKING:  # pragma: no cover
     from novafabric.object_capsule_store.worm.base import WormAdapter
+from novafabric._safe_path import in_store_tombstones
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.secrets import redact_secrets_in_text
 from novafabric.trust.novaseal.config import SealConfigError, load_signing_profile
@@ -115,11 +117,38 @@ class BackupLinkError(BackupCreateError, CapsuleLinkError):
 
 
 
-def _skip_denied(dirname: str) -> Callable[[str], bool]:
+def _skip_denied(dirname: str, omitted: list[str]) -> Callable[[str], bool]:
     def skip(rel: str) -> bool:
-        return is_denied(PurePosixPath(dirname) / rel)
+        path = PurePosixPath(dirname) / rel
+        # A capsule being erased must not come back from a backup.
+        if in_store_tombstones(rel):
+            return True
+        if not is_denied(path):
+            return False
+        omitted.append(str(path))
+        return True
 
     return skip
+
+
+#: Names the coverage row lists before it only counts.
+_NAMED_OMISSIONS = 10
+
+
+def _omitted_row(omitted: list[str]) -> CoverageEntry:
+    """Say which capsule files the deny-filter kept out: a restore will not have them."""
+    names = ", ".join(sorted(omitted)[:_NAMED_OMISSIONS])
+    more = len(omitted) - _NAMED_OMISSIONS
+    return CoverageEntry(
+        component="capsule-files-excluded",
+        status="excluded",
+        detail=(
+            f"{len(omitted)} file(s) in the capsule store are NOT in this set, because "
+            "their names mark keys or secrets (*.pem, *.key, .env, server token files, "
+            "anything under keys/); a restore will not bring them back, so keep your "
+            f"own copy: {names}" + (f" and {more} more" if more > 0 else "")
+        ),
+    )
 
 
 class PgDumpNotFoundError(BackupCreateError):
@@ -157,6 +186,18 @@ def is_denied(rel_path: PurePosixPath | str, *, allow_keys: bool = False) -> boo
     if name in _DENY_NAMES:
         return True
     return any(name.endswith(suffix) for suffix in _DENY_SUFFIXES)
+
+
+def _copy_capsules(
+    src_dir: Path, dest_dir: Path, arc_dir: str, omitted: list[str]
+) -> list[str]:
+    """Copy one capsule store into the stage; one that cannot be read fails the backup."""
+    try:
+        return copy_tree_files(
+            src_dir, dest_dir, skip=_skip_denied(arc_dir, omitted), error=BackupLinkError
+        )
+    except OSError as exc:
+        raise BackupCreateError(f"Cannot read the capsule store {src_dir}: {exc}") from exc
 
 
 def create_backup(
@@ -286,6 +327,7 @@ def create_backup(
         # Manifest-only sets carry NO capsule blobs (ADR-0181 D2): the WORM
         # bucket is the durability layer, the listing below is the proof.
         capsule_members = 0
+        omitted_files: list[str] = []
         capsule_dirs = _CAPSULE_DIRS if manifest_profile != PROFILE_MANIFEST_ONLY else ()
         for dirname in capsule_dirs:
             src_dir = home / dirname
@@ -293,9 +335,7 @@ def create_backup(
                 continue
             # Never follow a link: rglob + copyfile put the target of a planted
             # capsules/<id>/inputs/x -> ~/.ssh/id_rsa into the set (ADR-0011 Am. 2).
-            for rel_in_dir in copy_tree_files(
-                src_dir, stage / dirname, skip=_skip_denied(dirname), error=BackupLinkError
-            ):
+            for rel_in_dir in _copy_capsules(src_dir, stage / dirname, dirname, omitted_files):
                 rel = PurePosixPath(dirname) / rel_in_dir
                 members.append(_member(stage / rel, str(rel), kind="blob", role="capsules"))
                 capsule_members += 1
@@ -309,11 +349,8 @@ def create_backup(
             # M12: the store capture writes to (NOVAFABRIC_CAPSULE_DIR) lives outside
             # the home — the Docker layout. Archived under external/capsule-dir/ and
             # restored by the same rule on the target (resolve_origin_root).
-            for rel_in_dir in copy_tree_files(
-                external_capsules,
-                stage / CAPSULE_DIR_ARC,
-                skip=_skip_denied(CAPSULE_DIR_ARC),
-                error=BackupLinkError,
+            for rel_in_dir in _copy_capsules(
+                external_capsules, stage / CAPSULE_DIR_ARC, CAPSULE_DIR_ARC, omitted_files
             ):
                 rel = PurePosixPath(CAPSULE_DIR_ARC) / rel_in_dir
                 members.append(
@@ -345,6 +382,26 @@ def create_backup(
                     detail=capsule_detail or "no capsule directories",
                 )
             )
+            if omitted_files:
+                coverage.append(_omitted_row(omitted_files))
+            stores = [home / name for name in _CAPSULE_DIRS]
+            if external_capsules is not None:
+                stores.append(external_capsules)
+            stranded = _only_copies_left_out(stores)
+            if stranded is not None:
+                coverage.append(stranded)
+            omitted = _unarchived_sibling_store(home, external_capsules)
+            if omitted is not None:
+                coverage.append(
+                    CoverageEntry(
+                        component="capsules-beside-home",
+                        status="skipped",
+                        detail=(
+                            f"{omitted} holds capsules that are NOT in this set; set "
+                            f"NOVAFABRIC_CAPSULE_DIR={omitted} and create the set again"
+                        ),
+                    )
+                )
 
         # --- redacted config ---
         redacted_config: Optional[str] = None
@@ -358,7 +415,16 @@ def create_backup(
             members.append(
                 _member(redacted_path, redacted_config, kind="config", role="config")
             )
-            coverage.append(CoverageEntry(component="config", status="included"))
+            coverage.append(
+                CoverageEntry(
+                    component="config",
+                    status="included",
+                    detail=(
+                        f"secret-redacted copy as {redacted_config}; "
+                        "config.yaml itself is not restored"
+                    ),
+                )
+            )
         else:
             coverage.append(
                 CoverageEntry(component="config", status="absent", detail="no config.yaml")
@@ -474,6 +540,48 @@ def create_backup(
 # ---------------------------------------------------------------------------
 # Internals
 # ---------------------------------------------------------------------------
+
+def _only_copies_left_out(stores: list[Path]) -> Optional[CoverageEntry]:
+    """A coverage row naming the failed deletes whose capsule this set does not carry.
+
+    A delete whose rollback also failed leaves ``*.inconsistent`` in the store's
+    tombstone area, which is never archived: an erasure must not come back from a
+    backup. It may be the only copy, so the set says that it is missing.
+    """
+    from novafabric.server.capsule_delete import inconsistent_store_tombstones
+
+    found = [str(path) for store in stores for path in inconsistent_store_tombstones(store)]
+    if not found:
+        return None
+    return CoverageEntry(
+        component="capsules-failed-delete",
+        status="skipped",
+        detail=(
+            f"NOT in this set: {len(found)} capsule(s) left by a failed delete, each "
+            f"possibly the only copy: {', '.join(found[:5])}. Restore or remove them, "
+            "then create the set again"
+        ),
+    )
+
+
+def _unarchived_sibling_store(home: Path, external: Optional[Path]) -> Optional[Path]:
+    """``<home>/../capsules`` when it holds capsules that this set does not carry.
+
+    The single-host unit and the container images keep the store beside the home. A
+    shell without their ``NOVAFABRIC_CAPSULE_DIR`` resolves ``<home>/capsules``, and the
+    set would otherwise leave the evidence out without saying so. Report only: what is
+    archived never changes on a guess. The default ``~/.novafabric`` is not checked, so
+    a laptop backup never looks at ``~/capsules``.
+    """
+    # user-global: the comparison is with the default home itself, not the resolved one.
+    if home.resolve() == (Path.home() / ".novafabric").resolve():
+        return None
+    sibling = home.parent / "capsules"
+    archived = [home / name for name in _CAPSULE_DIRS] + ([external] if external else [])
+    if sibling.resolve() in {path.resolve() for path in archived}:
+        return None
+    return sibling if first_capsule(sibling) is not None else None
+
 
 def _external_capsule_dir(home: Path, capsule_dir: Optional[Path]) -> Optional[Path]:
     """The capsule store to archive as ``capsule-dir``, or None when the home covers it.
@@ -909,7 +1017,8 @@ def _write_archive(
     manifest, written first, still read as a complete set, and truncated any
     earlier set already at that path. Now the temporary file is removed, the
     target is never touched, and the inventory glob never matches the temporary
-    name. Mode is ``0666`` less the umask, as before.
+    name. Mode is ``0600`` whatever the umask: a set carries erasure receipts
+    that name data subjects, and by default the PII key store.
     """
     from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
@@ -920,7 +1029,7 @@ def _write_archive(
     )
     created = False
     try:
-        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         created = True
         with os.fdopen(fd, "wb") as raw:
             with tarfile.open(fileobj=raw, mode="w:gz") as tar:

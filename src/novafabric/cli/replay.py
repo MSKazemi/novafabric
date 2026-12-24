@@ -7,11 +7,13 @@ from typing import Annotated, Any
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
+from novafabric._capsule_manifest import CapsuleManifestError
+from novafabric._oneline import printable
 from novafabric._paths import default_replays_dir
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
-from novafabric.replay._engine import ReplayEngine
+from novafabric.cli._markup import safe as escape
+from novafabric.replay._engine import MASKING_ERROR_TYPE, ReplayEngine
 from novafabric.replay._errors import ReplayOverrideUnenforceableError, ReplayUndeclaredToolError
 from novafabric.replay._fidelity import REQUIRED_CHECKS, REQUIRED_WHEN_PRESENT
 from novafabric.replay._fidelity import VERDICT_FAILED as FIDELITY_FAILED
@@ -22,6 +24,7 @@ from novafabric.replay._intervention import InterventionError
 from novafabric.replay._request_compare import TIME_ONLY_NOTE
 from novafabric.replay._result import masked_for_display
 from novafabric.replay._servability import describe_by_system, served_surface_help_items
+from novafabric.replay._unrecorded_model_call import UNRECORDED_MODEL_CALL
 from novafabric.replay.environment_gate import (
     EXIT_ENVIRONMENT_MISMATCH,
     ReplayEnvironmentMismatchError,
@@ -150,9 +153,10 @@ def replay_cmd(
         typer.Option(
             "--permissive",
             help=(
-                "mocked mode only (ADR-0300): do NOT fail on divergence. A model "
+                "mocked mode (ADR-0300): do NOT fail on divergence. A model "
                 "call with no recorded response gets an empty reply, unsupported "
-                "model surfaces run LIVE, an unmatched intercepted tool call runs "
+                "model surfaces and unanswered model requests run LIVE (printed and "
+                "counted), an unmatched intercepted tool call runs "
                 "live only if an --allow-* flag permits its mutation class (MCP: "
                 "--allow-unknown-mutation; record.tool, Google ADK, OpenAI Agents "
                 "and LangChain tools: their declared class, LangChain and Agents "
@@ -203,7 +207,8 @@ def replay_cmd(
                 "mocked mode only, experimental, Linux (ADR-0322): run the replayed "
                 "process tree in a sandbox -- no network beyond its own "
                 "loopback (host services included), host filesystem read-only except "
-                "the working directory and a temporary directory of the replay; served "
+                "a private copy of the working directory (discarded afterwards, the "
+                "directory itself is not written) and a temporary directory of the replay; served "
                 "model/tool calls still work. Uses bubblewrap (host socket dirs "
                 "masked) or, where user namespaces are restricted (stock Ubuntu "
                 "24.04), Landlock + seccomp (no TCP at all, loopback included; no "
@@ -258,7 +263,9 @@ def replay_cmd(
                      Fail-closed: an extra, unmatched or unsupported call, an
                      unconsumed recording, or a changed model request
                      (--allow-request-changes to only report that one) fails
-                     the replay (--permissive to only report). replay.yaml
+                     the replay (--permissive to only report). A model request
+                     with no recorded answer (a call to a model-API path, or to a
+                     recorded model host) is refused before it is sent. replay.yaml
                      tool_overrides are enforced on every tool surface:
                      `allow: false` is never run live, `allow: true`
                      re-executes only with the --allow-* flag for its class
@@ -274,7 +281,9 @@ def replay_cmd(
       intervention — experimental: substitute one captured event per an
                      InterventionSpec, re-execute downstream under mocked
                      semantics, emit a diffable counterfactual capsule (a
-                     substituted tool result is not delivered: tools run live)
+                     substituted tool result is not delivered: tools run live).
+                     A model request with no recorded answer is refused and the
+                     replay fails; --permissive sends it
 
     Capsules written by a framework adapter or novafabric.sdk.agent
     (capture_mode: sdk-decorator) or imported from OpenTelemetry spans record
@@ -365,7 +374,9 @@ def replay_cmd(
          a file the replay needs (capsule.yaml, replay.yaml, env.lock, a call
          stream) is present but unusable (a link, FIFO, directory): nothing ran;
          or --refuse-undeclared refused a model reply that asks for an undeclared
-         function before it ran (error.type UndeclaredToolRefused, status aborted)
+         function before it ran (error.type UndeclaredToolRefused, status aborted);
+         or the project's maskers could not be loaded or could not mask the
+         replay capsule (error.type MaskingPipelineError)
       3  mocked: refused to start (also under --dry-run) because a replay.yaml
          `allow: false` override names a tool recorded on a transport replay
          cannot intercept (error.type ToolOverrideUnenforceable); --permissive
@@ -436,8 +447,8 @@ def replay_cmd(
             "[red]--intervention-file only applies to --mode intervention[/red]"
         )
         raise typer.Exit(code=1)
-    if permissive and mode is not ReplayMode.mocked:
-        console.print("[red]--permissive only applies to --mode mocked[/red]")
+    if permissive and mode not in (ReplayMode.mocked, ReplayMode.intervention):
+        console.print("[red]--permissive only applies to --mode mocked or intervention[/red]")
         raise typer.Exit(code=1)
     if allow_request_changes and mode is not ReplayMode.mocked:
         console.print("[red]--allow-request-changes only applies to --mode mocked[/red]")
@@ -477,8 +488,11 @@ def replay_cmd(
     try:
         result = masked_for_display(engine.run())
     except ReplayEnvironmentMismatchError as exc:
-        typer.echo(str(exc), err=True)
+        typer.echo(printable(exc), err=True)
         raise typer.Exit(code=EXIT_ENVIRONMENT_MISMATCH) from exc
+    except CapsuleManifestError as exc:
+        typer.echo(f"cannot replay: {exc}. Repair or re-capture the capsule (exit 2).", err=True)
+        raise typer.Exit(code=2) from exc
     except InterventionError as exc:
         console.print(f"[red]✗ Intervention error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
@@ -605,11 +619,15 @@ def replay_cmd(
                 f"{echo.get('not_checked', 0)} not checked",
                 markup=False,
             )
-        _print_network(contract)
+        _print_network(
+            contract, blocked=(result.hermetic or {}).get("mechanism") == "landlock"
+        )
         if result.hermetic is not None:
             _print_hermetic(result.hermetic)
+    masking_failed = (result.error or {}).get("type") == MASKING_ERROR_TYPE
     if result.error and (
         result.status == "aborted"
+        or masking_failed
         or result.error.get("type") in _STOP_REASONS_THE_EXIT_CODE_CANNOT_SHOW
     ):
         console.print(
@@ -620,6 +638,20 @@ def replay_cmd(
     if result.divergence_reason:
         colour = "red" if result.status == "failure" else "yellow"
         console.print(f"  [{colour}]divergence: {escape(result.divergence_reason)}[/{colour}]")
+    if permissive and result.mode == "mocked":
+        contract = result.replay_contract or {}
+        _print_model_calls(
+            int(contract.get("model_calls_live") or 0), 0,
+            [str(d.get("message", "")) for d in contract.get("divergences") or []
+             if d.get("kind") == UNRECORDED_MODEL_CALL],
+            blocked=int(contract.get("model_calls_blocked") or 0),
+        )
+    if result.mode == "intervention" and result.intervention is not None:
+        _print_model_calls(
+            int(result.intervention.get("model_calls_live") or 0),
+            int(result.intervention.get("model_calls_refused") or 0),
+            [str(m) for m in result.intervention.get("model_call_messages") or []],
+        )
 
     if result.env_warnings:
         for w in result.env_warnings:
@@ -645,7 +677,7 @@ def replay_cmd(
             highlight=False,
         )
 
-    if result.status == "aborted" and result.error:
+    if result.error and (result.status == "aborted" or masking_failed):
         raise typer.Exit(code=_refusal_exit_code(result.error))
     if require_faithful:
         verdict = (result.fidelity or {}).get("verdict")
@@ -715,10 +747,36 @@ def _plural(n: int, word: str, plural: str | None = None) -> str:
     return f"{n} {word if n == 1 else (plural or word + 's')}"
 
 
-def _print_network(contract: dict[str, Any]) -> None:
+def _print_model_calls(
+    live: int, refused: int, messages: list[str], *, blocked: int = 0
+) -> None:
+    """Model calls the capsule holds no answer for: sent (``--permissive``), let through
+    but blocked by the sandbox, or refused."""
+    if live:
+        console.print(
+            f"  ✗ sent live (--permissive): {_plural(live, 'model call')}",
+            style="yellow", markup=False, highlight=False,
+        )
+    if blocked:
+        console.print(
+            f"  ✗ blocked by --hermetic (--permissive): {_plural(blocked, 'model call')}",
+            style="yellow", markup=False, highlight=False,
+        )
+    if refused:
+        console.print(
+            f"  ✗ refused, not sent: {_plural(refused, 'model call')} with no recorded "
+            "answer (--permissive lets the workload go on)",
+            style="red", markup=False, highlight=False,
+        )
+    for message in list(dict.fromkeys(messages))[:5]:
+        console.print(f"    {printable(message)}", markup=False, highlight=False)
+
+
+def _print_network(contract: dict[str, Any], *, blocked: bool = False) -> None:
     """The network line and, when children were started, what was observed of them.
 
-    ADR-0304: observed, never blocked. ADR-0319: the count covers the
+    ADR-0304: observed, never blocked by the observer (*blocked*: the Landlock sandbox
+    lets no connection out, and the line says so). ADR-0319: the count covers the
     processes that reported in; a child that did not is named as unobserved and the
     count is then a lower bound -- never a bare "0". Only ``socket.socket.connect`` /
     ``connect_ex`` on IPv4/IPv6 is counted, so the line says so; a contract with
@@ -743,7 +801,9 @@ def _print_network(contract: dict[str, Any]) -> None:
             + (f" and {_plural(observed, 'observed child process', 'observed child processes')}"
                if observed else "")
             + (f" ({where})" if where else "")
-            + " — observed, not blocked; counted: IPv4/IPv6 connect() on Python sockets "
+            + (" — observed, and blocked by --hermetic" if blocked
+               else " — observed, not blocked")
+            + "; counted: IPv4/IPv6 connect() on Python sockets "
             "and datagrams sent with sendto/sendmsg (also on a direct _socket), not native "
             "code (grpcio, uvloop), Unix sockets or DNS lookups"
         )
@@ -754,11 +814,11 @@ def _print_network(contract: dict[str, Any]) -> None:
             or contract.get("launched_process_observed") is False  # a wrapper ran unseen
         ):
             line += "; a lower bound (network_observation_coverage: partial)"
-        console.print(line, markup=False, highlight=False)
+        console.print(printable(line), markup=False, highlight=False)
         _print_unserved_network(contract)
     if not children:
         return
-    names = ", ".join(contract.get("child_processes_argv0") or []) or "unnamed"
+    names = printable(", ".join(contract.get("child_processes_argv0") or []) or "unnamed")
     started = (
         f"{children}{'+' if contract.get('child_processes_capped') else ''} child "
         f"process{'es' if children != 1 else ''} started during the replay ({names})"
@@ -813,7 +873,7 @@ def _print_unserved_network(contract: dict[str, Any]) -> None:
     unserved = int(contract.get("network_connections_unserved") or 0)
     if not unserved:
         return
-    where = ", ".join(contract.get("network_destinations_unserved") or [])
+    where = printable(", ".join(contract.get("network_destinations_unserved") or []))
     line = (
         f"  ✗ unserved network: {_plural(unserved, 'non-loopback connection attempt')}"
         f" no served surface answered ({where})"
@@ -869,7 +929,7 @@ def _print_capsule_seal(seal: dict[str, str] | None) -> None:
         line, colour = "verified", "green"
     else:
         line, colour = f"invalid ({reason})", "red"
-    console.print(f"  capsule seal: {line}", style=colour, markup=False, highlight=False,
+    console.print(f"  capsule seal: {printable(line)}", style=colour, markup=False, highlight=False,
                   soft_wrap=True)
 
 
@@ -908,7 +968,7 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
     if verdict == FIDELITY_FAILED and fidelity.get("reason"):
         line += f" — {fidelity['reason']}"
     colour = "green" if verdict == FIDELITY_FAITHFUL else "yellow"
-    console.print(line, style=colour, markup=False, highlight=False)
+    console.print(printable(line), style=colour, markup=False, highlight=False)
     if verdict == FIDELITY_FAITHFUL:  # a verdict never without its scope
         console.print(f"    scope: {FIDELITY_SCOPE}", markup=False, highlight=False)
     if fidelity.get("recorded_call_substitution_exercised") is False:  # absent: unknown
@@ -920,19 +980,19 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
     for check in checks:  # work that may have run live, said even beside `faithful`
         if check.get("name") == "undeclared_tool_calls":
             console.print(
-                f"    warning: {check.get('note')}",
+                f"    warning: {printable(check.get('note'))}",
                 style="yellow", markup=False, highlight=False,
             )
     for check in checks:  # why a required check could not be computed
         if check.get("name") in uncompared and check.get("note"):
             console.print(
-                f"    {check.get('name')}: {check.get('note')}",
+                f"    {printable(check.get('name'))}: {printable(check.get('note'))}",
                 style="yellow", markup=False, highlight=False,
             )
     for check in checks:  # told apart from a change, and said
         note = str(check.get("note") or "")
         if check.get("equal") is True and TIME_ONLY_NOTE in note:
-            console.print(f"    note: {note}", markup=False, highlight=False)
+            console.print(f"    note: {printable(note)}", markup=False, highlight=False)
     for check in checks:  # which calls sent something else
         if check.get("name") == "model_request_content" and check.get("equal") is False:
             how = (
@@ -942,7 +1002,7 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
             )
             console.print(
                 "    warning: model requests differ from the recording "
-                f"({how}): {check.get('note')}",
+                f"({how}): {printable(check.get('note'))}",
                 style="yellow", markup=False, highlight=False,
             )
     files = next((c for c in checks if c.get("name") == "file_effects"), {})
@@ -960,7 +1020,7 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
             named = ", ".join(str(e.get("rule")) for e in excluded[:5])
             named = f"{len(excluded)} path(s), names withheld: {named}"
         console.print(
-            f"    excluded from the file comparison: {named}{more}",
+            f"    excluded from the file comparison: {printable(named)}{more}",
             markup=False, highlight=False,
         )
     for check in checks:  # a file the replay changed: name it (first 5)
@@ -981,7 +1041,8 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
                 else f"{check.get('name')}: {', '.join(paths)}"
                 + " differ from the recording"
             )
-            console.print(f"    {text}{more}", style=colour, markup=False, highlight=False)
+            line = printable(text) + more
+            console.print(f"    {line}", style=colour, markup=False, highlight=False)
 
 
 #: A replay that stopped for one of these exits with a code the replayed command could
@@ -991,6 +1052,8 @@ _STOP_REASONS_THE_EXIT_CODE_CANNOT_SHOW = frozenset({"ReplayTimeout", "ReplayLau
 
 def _refusal_exit_code(error: dict[str, Any]) -> int:
     """Exit status of a replay refused before anything ran."""
+    if error.get("type") == MASKING_ERROR_TYPE:
+        return 2  # as `nova capture` exits for the same config
     if error.get("type") == ReplayOverrideUnenforceableError.error_type:
         return ReplayOverrideUnenforceableError.exit_code
     if error.get("type") == HermeticUnavailableError.error_type:

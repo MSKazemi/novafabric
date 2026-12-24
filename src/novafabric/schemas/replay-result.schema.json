@@ -188,6 +188,11 @@
           "type": "integer",
           "minimum": 0
         },
+        "model_calls_blocked": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Model calls --permissive let through under a --hermetic sandbox that lets no send out (Landlock backend). Not in model_calls_live. Absent when zero."
+        },
         "model_calls_unconsumed": {
           "type": "integer",
           "minimum": 0
@@ -319,11 +324,17 @@
               "pyreqwest",
               "rnet",
               "smithy_http.aio.crt",
+              "wreq",
+              "impit",
+              "httpr",
+              "tls_client",
+              "baml_py",
+              "tensorzero",
               "unix_socket"
             ]
           },
           "uniqueItems": true,
-          "description": "Experimental, additive: native transports an observed process loaded (grpc = grpcio, uvloop, curl_cffi, primp, pycurl, pyreqwest, rnet, smithy_http.aio.crt) and socket paths it used that are not counted (unix_socket = an AF_UNIX connection). They are not seen by the connect observer, so network_connections_live is a lower bound and network_observation_coverage is partial. A transport is loaded, not necessarily used; unix_socket is a connection that was made. Absent when there is none. Reported only: it does not change the fidelity verdict or model_calls_live."
+          "description": "Experimental, additive: native transports an observed process loaded (grpc = grpcio, uvloop, curl_cffi, primp, pycurl, pyreqwest, rnet, smithy_http.aio.crt, wreq, impit, httpr, tls_client, baml_py, tensorzero) and socket paths it used that are not counted (unix_socket = an AF_UNIX connection). They are not seen by the connect observer, so network_connections_live is a lower bound and network_observation_coverage is partial. A transport is loaded, not necessarily used; unix_socket is a connection that was made. Absent when there is none. Reported only: it does not change the fidelity verdict or model_calls_live."
         },
         "network_connections_live_children": {
           "type": "integer",
@@ -644,6 +655,7 @@
       },
       "description": "Error details if status is failure or aborted."
     },
+    "schema_drift_check": {"type": "string", "enum": ["not_checked"], "description": "Some declared tool schema was not evaluated (it contains pattern or patternProperties in a server replay, or its check did not finish), so schema_drift does not cover it. Additive, optional."},
     "schema_drift": {
       "type": "array",
       "items": {
@@ -865,7 +877,7 @@
         },
         "writable_paths": {
           "type": "array",
-          "description": "The directories bound read-write: the replayed process's working directory (role working_directory) and a temporary directory holding the replay's queues and event log (role replay_temp_dir; reports from earlier releases name the replay result directory instead, role replay_result_dir). Writes anywhere else fail.",
+          "description": "The writable directories: the replayed process's working directory (role working_directory; with working_directory_mode copy-on-write it is a private copy that is writable, never this path) and a temporary directory holding the replay's queues and event log (role replay_temp_dir; reports from earlier releases name the replay result directory instead, role replay_result_dir). Writes anywhere else fail.",
           "items": {
             "type": "object",
             "required": [
@@ -968,6 +980,10 @@
           ],
           "minimum": 0
         },
+        "working_directory_mode": {"type": "string", "enum": ["copy-on-write"], "description": "ADR-0322 D4, nova replay: the command worked on a private copy of the working directory, discarded afterwards. Absent for a server replay."},
+        "files_written_in_overlay": {"type": ["integer", "null"], "minimum": 0, "description": "Files and links written or created in the copy; null when it could not be counted."},
+        "files_removed_in_overlay": {"type": ["integer", "null"], "minimum": 0},
+        "files_not_copied": {"type": "integer", "minimum": 0, "description": "Sockets, pipes, devices and unreadable entries of the working directory left out of the copy."},
         "writes_blocked": {
           "type": [
             "integer",

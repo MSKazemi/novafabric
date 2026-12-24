@@ -181,7 +181,13 @@ async def blast_radius(
     store = LineageStore(db_path=db_path)
     results = store.blast_radius(ref, kind, depth)
     nodes = _to_nodes(results)
-    return {"ref": ref, "kind": kind, "depth": depth, "nodes": nodes}
+    return {
+        "ref": ref,
+        "kind": kind,
+        "depth": depth,
+        "nodes": nodes,
+        "truncated": store.cut_by_depth(ref, kind, depth, downstream=True),
+    }
 
 
 # ---------- provenance ----------
@@ -202,7 +208,13 @@ async def provenance(
     store = LineageStore(db_path=db_path)
     results = store.provenance(ref, kind, depth)
     nodes = _to_nodes(results)
-    return {"ref": ref, "kind": kind, "depth": depth, "nodes": nodes}
+    return {
+        "ref": ref,
+        "kind": kind,
+        "depth": depth,
+        "nodes": nodes,
+        "truncated": store.cut_by_depth(ref, kind, depth),
+    }
 
 
 # ---------- replay-chain ----------
@@ -221,7 +233,7 @@ async def replay_chain(
     store = LineageStore(db_path=db_path)
     results = store.replay_chain(run_id)
     nodes = _to_nodes(results)
-    return {"run_id": run_id, "chain": nodes}
+    return {"run_id": run_id, "chain": nodes, "truncated": store.replay_chain_cut(run_id)}
 
 
 # ---------- helpers ----------

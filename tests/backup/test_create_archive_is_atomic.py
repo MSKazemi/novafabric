@@ -11,7 +11,9 @@ hidden ``.partial`` file and renamed into place only once complete.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import stat
 import tarfile
 from pathlib import Path
 
@@ -95,6 +97,24 @@ def test_a_successful_write_is_complete_and_leaves_no_partial(tmp_path: Path) ->
     with tarfile.open(archive, "r:gz") as tar:
         assert sorted(tar.getnames()) == sorted([MANIFEST_NAME, "capsules/run/a.txt"])
     assert _leftovers(tmp_path) == []
+
+
+@pytest.mark.parametrize("earlier", [None, b"old"])
+def test_the_archive_is_readable_by_the_owner_only(
+    tmp_path: Path, earlier: bytes | None
+) -> None:
+    stage, manifest, members = _stage(tmp_path, {"capsules/run/a.txt": b"abc"})
+    archive = tmp_path / "set.tar.gz"
+    if earlier is not None:
+        archive.write_bytes(earlier)
+        archive.chmod(0o644)
+    previous = os.umask(0o000)
+    try:
+        _write_archive(archive, manifest, None, members, stage)
+    finally:
+        os.umask(previous)
+
+    assert stat.S_IMODE(archive.stat().st_mode) == 0o600
 
 
 def test_create_backup_round_trip_still_verifies(tmp_path: Path) -> None:

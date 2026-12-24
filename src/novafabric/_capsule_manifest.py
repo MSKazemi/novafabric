@@ -100,7 +100,7 @@ def parse_manifest_bytes(name: str, raw: bytes) -> object:
     """
     text = raw.decode("utf-8")
     try:
-        return json.loads(text) if name.endswith(".json") else _bounded_yaml.safe_load(text)
+        return json.loads(text) if name.endswith(".json") else _bounded_yaml.safe_load_capsule(text)
     except RecursionError:
         raise ValueError(f"{name} is nested too deeply to parse") from None
 

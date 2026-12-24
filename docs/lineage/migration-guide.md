@@ -98,7 +98,9 @@ Python function `novafabric.lineage.migration.kit.migrate_from_ocs()` still work
 `ObjectCapsuleStore` you construct yourself over a real WORM adapter. Its result reports
 `skipped_lines` (lineage lines that held no usable edge) and `capsules_unreadable` (each
 `run_id:uri` whose archive could not be read); the divergence check cannot see either, so
-check both are empty before treating a migration as complete. `--ocs-tenant`,
+check both are empty before treating a migration as complete. A committing call also has
+limits on the lineage it reads, and capsules it refuses count toward the byte and value
+limits; over a limit it raises `MigrationTooLargeError` and writes nothing *(works today)*. `--ocs-tenant`,
 `--ocs-run-ids` and `--ocs-data-dir` are kept so existing scripts fail loudly rather than
 with "no such option".
 

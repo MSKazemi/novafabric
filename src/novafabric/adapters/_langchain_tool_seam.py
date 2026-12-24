@@ -663,6 +663,12 @@ class LangChainToolHook(AdkToolHook):
         # rebuilt into the same object at replay.
         message_reason: str | None = None
         kind: str | None = None
+        returned_error = False
+        if error is None:
+            try:
+                returned_error = _tool_message.reports_error(value)
+            except Exception:  # noqa: BLE001 -- an odd result never costs the record
+                _log.debug("novafabric: could not read a tool result's status", exc_info=True)
         if error is None and _tool_message.is_tool_message(value):
             kind = _tool_message.KIND_TOOL_MESSAGE
             value, message_reason = _tool_message.encode_tool_message(value)
@@ -683,6 +689,16 @@ class LangChainToolHook(AdkToolHook):
             )
             ext.pop(codec.RESULT_DIGEST_EXT, None)
             record["result"] = None
+        if returned_error:
+            # Nothing was raised, so the value is still recorded and served; the
+            # message is fixed text, never a copy of the tool's content.
+            record["status"] = "error"
+            record["error"] = {
+                "type": "ToolMessage",
+                "message": 'the tool returned a ToolMessage with status="error"',
+                "traceback_ref": None,
+            }
+            ext[codec.RETURNED_ERROR_EXT] = True
         ignored = getattr(pending.call, "ignored", ())
         if ignored:
             ext[codec.IGNORED_ARGUMENTS_EXT] = list(ignored)

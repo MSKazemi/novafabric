@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from novafabric._capsule_fs import read_capsule_text_or_none, read_required_capsule_member
+from novafabric._lines import split_lines
 
 #: Reverse-DNS extension key naming the record's role.
 RECORD_ROLE_EXT = "io.novafabric.record_role"
@@ -143,6 +144,18 @@ def is_transport_record(record: Any) -> bool:
     orphaned transport records) use :func:`logical_model_calls`.
     """
     return marked_role(record) == ROLE_TRANSPORT
+
+
+def as_counted(record: dict[str, Any]) -> dict[str, Any]:
+    """*record*, re-marked logical if it is marked transport; else unchanged.
+
+    For a whole-file reader handing a promoted record (see :class:`RecordRole`)
+    to a consumer that only sees one record and would drop it on its marker.
+    Returns a copy; pass only records that count.
+    """
+    if not is_transport_record(record):
+        return record
+    return {**record, "extensions": {**_ext(record), RECORD_ROLE_EXT: ROLE_LOGICAL}}
 
 
 @dataclass(frozen=True)
@@ -380,7 +393,7 @@ def _read_lines(path: Path, *, required: bool = False) -> list[Any]:
             return out
     if text is None:
         return out
-    for line in text.splitlines():
+    for line in split_lines(text):
         if not line.strip():
             continue
         try:

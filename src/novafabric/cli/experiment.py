@@ -17,7 +17,7 @@
 Run a target command across every item of a pinned JSONL dataset (one Run
 Capsule per item), record an immutable content-addressed ``Experiment``, and
 compare two experiments through the existing ADR-0080 significance gate
-(exit 3 on a statistically significant regression). Fully local, offline,
+(exit 3 on a regression). Fully local, offline,
 zero-token.
 """
 
@@ -29,9 +29,10 @@ from typing import TYPE_CHECKING, Annotated, NoReturn, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
+from novafabric.cli._markup import safe
+from novafabric.cli._markup import safe as escape
 from novafabric.eval.experiment import TargetKind
 
 if TYPE_CHECKING:
@@ -58,6 +59,8 @@ def _fail(message: str, *, code: int = 2) -> NoReturn:
 
 
 def _print_summary(experiment: Experiment) -> None:
+    from novafabric.eval.experiment import count_items
+
     ok = sum(1 for r in experiment.runs if r.status.value == "ok")
     console.print(
         f"[green]✓[/green] Experiment [bold]{experiment.experiment_id}[/bold] finalized"
@@ -67,6 +70,14 @@ def _print_summary(experiment: Experiment) -> None:
         f"({experiment.dataset_ref.dataset_hash[:19]}…)"
     )
     console.print(f"  items: {ok}/{len(experiment.runs)} ok")
+    not_scored = sum(1 for r in experiment.runs if r.not_scored is not None)
+    if not_scored:
+        console.print(
+            f"  not scored: {not_scored} (a masker changed the output; "
+            "neither pass nor fail)",
+            style="yellow",
+            markup=False,
+        )
     if experiment.score_config_digest is not None:
         console.print(
             f"  score config: {experiment.score_config_ref} ({experiment.score_config_digest})"
@@ -78,6 +89,11 @@ def _print_summary(experiment: Experiment) -> None:
         console.print(
             f"  {agg.metric}: {agg.reducer}={agg.value:.3f}  n={agg.n}{band}"
         )
+    counts = count_items(experiment.runs)  # from the runs, so older records show them too
+    console.print(
+        f"  attempted: {safe(counts.attempted)}  errored: {safe(counts.errored)}  "
+        f"not evaluated: {safe(counts.not_evaluated)}  scored: {safe(counts.scored)}"
+    )
 
 
 def _print_comparison(comparison: ExperimentComparison, as_json: bool) -> None:
@@ -98,6 +114,12 @@ def _print_comparison(comparison: ExperimentComparison, as_json: bool) -> None:
         f"SPRT verdict: [{color}]{sprt.get('verdict')}[/{color}]  "
         f"llr={sprt.get('llr', 0.0):.2f}  (exit {comparison.exit_code})"
     )
+    lost = comparison.lost_item_ids()
+    if lost:
+        console.print(
+            f"[red]regression:[/red] {len(lost)} item(s) scored in the baseline have no score "
+            f"in the candidate (first: {escape(lost[0])})"
+        )
     pin = comparison.score_config
     if pin is not None:
         style = {True: "green", False: "red", None: "yellow"}[pin.comparable]
@@ -168,7 +190,8 @@ def experiment_run_cmd(
         typer.Option("--out", "-o", help="Also write the finalized record to this path."),
     ] = None,
     timeout_s: Annotated[
-        Optional[float], typer.Option("--timeout", help="Per-item timeout in seconds.")
+        Optional[float],
+        typer.Option("--timeout", min=0.001, help="Per-item timeout in seconds."),
     ] = None,
     score_config: Annotated[
         Optional[str],
@@ -190,10 +213,13 @@ def experiment_run_cmd(
 ) -> None:
     """Run a command across every dataset item; record an immutable Experiment.
 
+    Exits 2 when no item was scored, and without ``--baseline`` also when any
+    item errored; the record is stored either way.
+
     One Run Capsule per item (existing capture path); items with an ``expected``
     value get a zero-token boolean exact-match score. With ``--baseline`` the
     run is also compared against a stored experiment and the process exits with
-    the ADR-0080 gate code (3 = significant regression).
+    the gate code (3 = significant regression, or lost baseline-scored items).
 
     Scope: one dataset x one target; fully local and offline.
 
@@ -202,7 +228,7 @@ def experiment_run_cmd(
       nova experiment run --dataset items.jsonl --target my-agent@1.2.0 -- \\
           python agent.py --question "{input}"
 
-      # CI gate against a stored baseline (exit 3 on significant regression)
+      # CI gate against a stored baseline (exit 3 on a regression)
       nova experiment run --dataset items.jsonl --target my-agent@1.3.0 \\
           --baseline 01JZ… -- python agent.py "{input}"
 
@@ -214,6 +240,7 @@ def experiment_run_cmd(
         SealedCapsuleError,
         check_export_directory,
     )
+    from novafabric.capture.orchestrator import CapsuleDirectoryError
     from novafabric.eval.experiment import (
         ExperimentError,
         ExperimentTarget,
@@ -225,8 +252,11 @@ def experiment_run_cmd(
     from novafabric.eval.experiment_dataset import DatasetError, load_dataset
     from novafabric.eval.experiment_runner import run_experiment
     from novafabric.eval.score_config_pin import ScoreConfigPinError
+    from novafabric.masking import MaskerRegistrationError, MaskingConfigError
 
     full_command = list(command) + list(ctx.args)
+    if not target.strip():
+        _fail("--target must not be empty")
     try:
         loaded = load_dataset(dataset, name=dataset_name, version=dataset_version)
     except DatasetError as exc:
@@ -263,6 +293,11 @@ def experiment_run_cmd(
         )
     except ScoreConfigPinError as exc:
         _fail(str(exc))
+    except CapsuleDirectoryError as exc:
+        _fail(escape(str(exc)))
+    except (MaskingConfigError, MaskerRegistrationError) as exc:
+        console.print(f"[red]Masking pipeline error (fail-closed):[/red] {escape(str(exc))}")
+        raise typer.Exit(code=2) from exc
     try:
         path = save_experiment(experiment, experiments_dir)
     except SealedCapsuleError as exc:  # the store became a sealed capsule while the items ran
@@ -281,6 +316,17 @@ def experiment_run_cmd(
         for item_id, why in refused:
             typer.echo(f"Experiment error: item {item_id}: score not stored: {why}", err=True)
         raise typer.Exit(code=2)
+
+    counts = experiment.item_counts
+    assert counts is not None  # run_experiment always records them
+    if counts.scored == 0:
+        _fail(
+            f"no item was scored ({counts.errored} errored, {counts.not_evaluated} not "
+            "evaluated, for example without an expected value), so nothing was evaluated"
+        )
+    # With a baseline, the comparison judges which lost items matter.
+    if baseline_exp is None and counts.errored:
+        _fail(f"{counts.errored} of {counts.attempted} item(s) errored, so this is not a pass")
 
     if baseline_exp is not None:
         try:
@@ -347,6 +393,8 @@ def experiment_show_cmd(
     _print_summary(experiment)
     for run in experiment.runs:
         console.print(f"  {run.item_id}: {run.status.value}  capsule={run.capsule_ref}")
+        if run.not_scored is not None:
+            console.print(f"    not scored: {run.not_scored}", style="yellow", markup=False)
 
 
 @experiment_app.command("compare")
@@ -375,14 +423,16 @@ def experiment_compare_cmd(
         ),
     ] = False,
 ) -> None:
-    """Compare two experiments; exit 3 on a statistically significant regression.
+    """Compare two experiments; exit 3 on a regression.
 
     Per-item alignment by ``item_id``; the verdict is produced verbatim by the
     existing ADR-0080 significance gate. Comparing experiments over different
     pinned datasets is a hard error, and so is a metric no item carries on both
     sides (exit 2 — no evidence is not "no regression"), or an item recorded as
-    scored whose score is no longer in its capsule (exit 2). Only a boolean
-    metric can exit 3; a numeric one reports mean and drift.
+    scored whose score is no longer in its capsule (exit 2). An item scored in
+    the baseline but not in the candidate is a regression (exit 3). Otherwise
+    only a boolean metric can exit 3, on a statistically significant SPRT
+    verdict; a numeric one reports mean and drift.
 
     The result's ``score_config`` block reports whether both aggregates were
     computed under the same pinned score-config digest (true), different

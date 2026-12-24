@@ -61,6 +61,91 @@ hide the failed command.
 you accept; without it any signer passes. Sealing must already be configured on
 the capturing worker (`nova seal init`).
 
+## Archive state
+
+*Status: experimental.* Besides the command's exit code, the XCom reference
+carries `archive` (`ARCHIVED` or `UNKNOWN`) and `capsule_digest`, and
+`NovaVerifyOperator` returns `archive`. The three are separate: a command can
+fail and leave an `ARCHIVED` capsule, or succeed and leave `UNKNOWN` evidence.
+
+- **At capture**, `ARCHIVED` means every file and directory of the capsule was
+  flushed to storage without an error and then read back to the digest.
+- **At the check**, it stays `ARCHIVED` only if the capsule the checking worker
+  reads still has that digest.
+- **Everything else is `UNKNOWN`:** no reference (for example a killed worker),
+  no capsule, `nova` ended by a signal, a storage error, a partial or changed
+  capsule.
+
+With `require_archived=True`, `NovaVerifyOperator` also fails on `UNKNOWN`. The
+default is `False`, and then a `VALID` capsule passes whatever its archive state.
+
+`ARCHIVED` is not a replica, a backup or a retention guarantee, and a read may be
+answered from the page cache. The digest comes through XCom unsigned. Nothing
+uploads the capsule: it stays under `capsule_root`.
+
+## Correlation receipts
+
+*Status: experimental.* Pass `receipt_root="/mnt/receipts"` to
+`NovaCaptureOperator` to also write, for each capsule, a small JSON file outside
+the capsule: the task attempt, the capsule run id, its path under `capsule_root`
+and its digest. `receipt_root` must already exist, on a file system with hard
+links. A receipt that cannot be written is logged and the task goes on.
+
+```python
+from novafabric_airflow import receipts
+
+found = receipts.load("/mnt/receipts", dag_id="agent_with_evidence",
+                      dag_run_id=run_id, task_id="run_agent", map_index=-1)
+for receipt in found.receipts:
+    state = receipts.check_receipt(receipt, "/mnt/capsules")
+```
+
+- **Source trust.** A receipt is unsigned. The task identity and the digest in it
+  are `self-reported`. `check_receipt` returns `verified` only when the capsule on
+  disk has that digest, `mismatch` when it does not, and `unavailable` when it
+  cannot be read. `verified` is not a seal or signer check, and it never applies
+  to the task identity: whoever can write the store can forge a receipt.
+- **Duplicates** of the same attempt and capsule leave the first file unchanged.
+- **Order.** Receipts are listed by try number, whatever order they arrived in.
+  Two capsules for one try are both kept and named in `conflicting_tries`.
+- **Rejected files.** `rejected` counts malformed or misfiled files anywhere in
+  the store. A receipt that was removed is not detected.
+- Not covered: a delivery gate on receipts, an Airflow deployment or tenant
+  namespace, and task-loop occurrence.
+
+## OpenLineage correlation
+
+*Status: experimental.* `lineage.correlate` joins the tries of one task instance
+to their capsules, using the receipts and `nova lineage emit-openlineage`:
+
+```python
+from novafabric_airflow import lineage
+
+result = lineage.correlate(
+    "/mnt/receipts", "/mnt/capsules", dag_id="agent_with_evidence",
+    dag_run_id=run_id, task_id="run_agent", map_index=-1, expected_tries=[1],
+)
+for row in result.rows:
+    if row.state == lineage.MATCHED:
+        send(row.events)  # your own OpenLineage transport
+```
+
+| `state` | Meaning |
+|---|---|
+| `MATCHED` | One capsule, with the receipt's digest, exported |
+| `AMBIGUOUS` | Several capsules for one try, or one capsule claimed by several tries |
+| `UNKNOWN` | No receipt, capsule unreadable or changed, or not exported |
+
+- Only a `MATCHED` row has events. They are the exporter's, with the same run id
+  and job, plus the run facet `novafabric_airflow`: DAG, run, task, map index,
+  try, capsule digest and `identityTrust: self-reported`.
+- **No double counting:** the events describe the capsule's run, not the Airflow
+  task. Task events remain the Airflow OpenLineage provider's.
+- Nothing is sent. No OpenLineage backend is needed to correlate.
+- **Not covered:** no `ParentRunFacet` links the capsule run to the Airflow run,
+  claims of one capsule by two different tasks are not detected, and this has not
+  been run with the Airflow OpenLineage provider or an OpenLineage backend.
+
 ## Limits
 
 - Without `require_seal`, the check is structural and does **not** detect edited

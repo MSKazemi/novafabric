@@ -18,7 +18,6 @@ from typing import Annotated, Any
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric.a2a.objects import (
     A2AObjectsError,
@@ -27,6 +26,7 @@ from novafabric.a2a.objects import (
     map_objects,
     roundtrip,
 )
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 
 app = typer.Typer(

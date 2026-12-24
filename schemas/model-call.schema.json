@@ -81,7 +81,8 @@
         "embeddings",
         "image_generation",
         "audio_transcription",
-        "tool_use"
+        "tool_use",
+        "generate_content"
       ],
       "description": "OTel gen_ai.operation.name: the operation kind."
     },
@@ -451,6 +452,35 @@
       },
       "description": "NovaFabric extension: present when this call is a semantic replay judge call."
     },
+    "gen_ai.request.choice.count": {
+      "type": "integer",
+      "description": "Additive, optional. OTel gen_ai.request.choice.count: how many choices were requested."
+    },
+    "gen_ai.input.messages": {
+      "description": "Additive, optional. Written by OTLP ingest only at a capture level that stores content: the span attribute as sent."
+    },
+    "gen_ai.output.messages": {
+      "description": "Additive, optional. Written by OTLP ingest only at a capture level that stores content: the span attribute as sent."
+    },
+    "gen_ai.system_instructions": {
+      "description": "Additive, optional. Written by OTLP ingest only at a capture level that stores content: the span attribute as sent."
+    },
+    "novafabric.mapping_version": {
+      "type": "string",
+      "description": "Additive, optional. On a record written by OTLP ingest: the version of the capsule-to-OTLP mapping."
+    },
+    "otlp.unmapped": {
+      "type": "object",
+      "description": "Additive, optional. On a record written by OTLP ingest: span attributes with no typed field here, or whose value does not fit that field, by attribute key."
+    },
+    "otlp.content_withheld": {
+      "type": "object",
+      "description": "Additive, optional. On a record written by OTLP ingest: shape and keyed digest of each value that was not stored, by field or attribute key."
+    },
+    "otlp.content_digests": {
+      "type": "object",
+      "description": "Additive, optional. On a record written by OTLP ingest at a capture level that stores content: keyed digest of each content value, by field or attribute key."
+    },
     "request_artifact_ref": {
       "type": "string",
       "description": "Path under inputs/ for the full request payload when it exceeds the inline cap."
@@ -485,7 +515,7 @@
         "io.novafabric.replay_placeholder": {
           "type": "string",
           "enum": ["live", "refused", "unmatched"],
-          "description": "ADR-0321 (additive, optional). Only in a replay capsule (replay_mode set): this record is a placeholder for a call the mocked replay did not serve from the original capsule. 'live': it ran live (its outcome was not observed, so status is absent); 'refused': the replay refused it before it ran (status denied); 'unmatched': a strict replay stopped at it (status denied). The original run's record is never copied into a placeholder: it has no timing, request, arguments or result."
+          "description": "ADR-0321 (additive, optional). Only in a replay capsule (replay_mode set): this record is a placeholder for a call the mocked replay did not serve from the original capsule. 'live': it ran live (its outcome was not observed, so status is absent); 'refused': the replay refused it before it ran, or (--hermetic on the Landlock backend) the sandbox blocked it (status denied); 'unmatched': a strict replay stopped at it (status denied). The original run's record is never copied into a placeholder: it has no timing, request, arguments or result."
         },
         "io.novafabric.replay_surface": {
           "type": "string",

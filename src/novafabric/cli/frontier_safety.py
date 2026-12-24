@@ -53,11 +53,11 @@ import typer
 import yaml
 from pydantic import ValidationError
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
 from novafabric import _bounded_yaml
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+from novafabric.cli._markup import safe as escape
 from novafabric.frontier_safety import (
     FACET_NAME,
     IN_MISSION_BOUNDARY,

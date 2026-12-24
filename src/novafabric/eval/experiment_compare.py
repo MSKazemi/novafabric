@@ -100,6 +100,14 @@ class NoPairedObservationsError(ExperimentError):
     """
 
 
+class DuplicateItemError(ExperimentError):
+    """An experiment records one ``item_id`` more than once.
+
+    Pairing is by item id, so a later run would silently replace an earlier one and
+    failures followed by passes would read as passes.
+    """
+
+
 class ScoreEvidenceMissingError(ExperimentError):
     """An item the experiment records as scored has no readable score record.
 
@@ -146,12 +154,20 @@ class ExperimentComparison(BaseModel):
     metric: str = Field(min_length=1)
     per_item: list[ComparisonItem]
     significance: dict[str, Any]
+    #: 3 for a significant regression, or any item scored in the baseline but not
+    #: in the candidate (see :meth:`lost_item_ids`).
     exit_code: Literal[0, 3]
     created_at: str
     score_config: ScoreConfigComparability | None = None
 
+    def lost_item_ids(self) -> list[str]:
+        """Items scored in the baseline that have no score in the candidate."""
+        return [
+            i.item_id for i in self.per_item if i.baseline is not None and i.candidate is None
+        ]
+
     def is_regression(self) -> bool:
-        """True iff the embedded ADR-0080 verdict is a significant regression."""
+        """True for a significant regression, or when baseline-scored items were lost."""
         return self.exit_code != 0
 
     def to_policy_regression_report(self) -> dict[str, Any]:
@@ -168,7 +184,8 @@ class ExperimentComparison(BaseModel):
             "regression_detected": self.is_regression(),
             "summary": (
                 f"experiment comparison on metric {self.metric!r}: "
-                f"SPRT verdict {verdict!r} "
+                f"SPRT verdict {verdict!r}, "
+                f"{len(self.lost_item_ids())} baseline item(s) unscored in the candidate "
                 f"({self.comparison_of.baseline_experiment_id} -> "
                 f"{self.comparison_of.candidate_experiment_id})"
             ),
@@ -198,7 +215,14 @@ def _item_values(
     """
     values: dict[str, float] = {}
     value_type: ScoreValueType | None = None
+    seen: set[str] = set()
     for run in experiment.runs:
+        if run.item_id in seen:
+            raise DuplicateItemError(
+                f"experiment {experiment.experiment_id} records item {run.item_id!r} more "
+                "than once, so which run is its result is not known"
+            )
+        seen.add(run.item_id)
         value, vt = _run_value(run, metric)
         if value is None or vt is None:
             continue
@@ -266,6 +290,11 @@ def _run_value(run: ItemRun, metric: str) -> tuple[float | None, ScoreValueType 
             f"metric {metric!r} is categorical in {scores_path}; "
             "only boolean/numeric metrics are comparable"
         )
+    # Dropping a withdrawn item from the pairs would let the gate pass on the rest.
+    if any(s.withdrawn and s.score_id in wanted and s.name == metric for s in scores):
+        raise ScoreEvidenceMissingError(
+            f"item {run.item_id!r}: its {metric!r} score in {scores_path} was withdrawn"
+        )
     return None, None
 
 
@@ -284,10 +313,11 @@ def compare_experiments(
 
     Raises :class:`DatasetMismatchError` when the pinned ``dataset_ref`` differs
     on any field, :class:`MetricTypeMismatchError` on a boolean/numeric
-    disagreement, :class:`ScoreEvidenceMissingError` when a recorded score
-    cannot be found, and :class:`NoPairedObservationsError` when no item carries
-    the metric on both sides. The verdict is produced verbatim by ADR-0080's
-    ``significance_diff``; ``exit_code`` follows its contract.
+    disagreement, :class:`DuplicateItemError` when an experiment repeats an item
+    id, :class:`ScoreEvidenceMissingError` when a recorded score cannot be found,
+    and :class:`NoPairedObservationsError` when no item carries the metric on both
+    sides. The verdict is produced verbatim by ADR-0080's ``significance_diff``;
+    ``exit_code`` follows its contract.
     """
     if baseline.dataset_ref != candidate.dataset_ref:
         raise DatasetMismatchError(
@@ -360,7 +390,10 @@ def compare_experiments(
             confidence=confidence,
         )
 
-    exit_code: Literal[0, 3] = 3 if diff.exit_code() == 3 else 0
+    # The SPRT sees paired items only, so a candidate that crashed on most items
+    # and passed the rest would otherwise read as "no regression".
+    lost = any(i.baseline is not None and i.candidate is None for i in per_item)
+    exit_code: Literal[0, 3] = 3 if lost or diff.exit_code() == 3 else 0
     return ExperimentComparison(
         comparison_of=ComparisonOf(
             baseline_experiment_id=baseline.experiment_id,

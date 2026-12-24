@@ -16,7 +16,8 @@ from typing import TYPE_CHECKING, Annotated, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
+
+from novafabric.cli._markup import safe as escape
 
 if TYPE_CHECKING:
     from novafabric.import_blob.service import ImportOutcome

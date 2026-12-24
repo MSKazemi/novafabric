@@ -10,9 +10,23 @@
 #   NOVAFABRIC_CLUSTER_ID       Cluster identifier string (default: local)
 #   NOVAFABRIC_ENV              Runtime environment label (default: hpc)
 #
+# They are read from /etc/novafabric/env (NOVAFABRIC_ENV_FILE names another file),
+# which the Ansible playbook writes: Slurm passes none of an operator's variables.
+#
 # Exit codes: ALWAYS 0. A non-zero prolog exit makes Slurm drain the node and
 # requeue the job held, so a spool that cannot be created is reported on stderr
 # and the job runs without one. (No `set -e`, for the same reason.)
+
+# A syntax error in a sourced file ends the shell with a non-zero status, so the
+# file is parsed first.
+ENV_FILE="${NOVAFABRIC_ENV_FILE:-/etc/novafabric/env}"
+if [ -f "${ENV_FILE}" ] && [ -r "${ENV_FILE}" ]; then
+    if /bin/sh -n "${ENV_FILE}" 2>/dev/null; then
+        . "${ENV_FILE}"
+    else
+        echo "[prolog] ${ENV_FILE} has a syntax error; not reading it" >&2
+    fi
+fi
 
 NOVAFABRIC_SPOOL_BASE="${NOVAFABRIC_SPOOL_BASE:-/tmp/novafabric}"
 NOVAFABRIC_HUB_ADDRESS="${NOVAFABRIC_HUB_ADDRESS:-localhost:7422}"

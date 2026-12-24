@@ -22,13 +22,21 @@ Pinned here:
 from __future__ import annotations
 
 import json
+import sqlite3
+import subprocess
+import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
+from novafabric.lineage._store import LineageStore
+from novafabric.lineage._types import LineageEdge, node_from_edge_dict
 from novafabric.retention.holds import place_hold
+from novafabric.server import capsule_delete as core
 
 runner = CliRunner()
 RUN = "01M5JDD2Y0VKD0XK5YZ4CZNND8"
@@ -162,3 +170,259 @@ def test_force_does_not_override_deletion_prohibited(ws: WS) -> None:
     assert res.exit_code == 1, res.output
     assert "prohibited" in res.output
     assert cap.is_dir()
+
+
+def _index(ws: WS) -> None:
+    """Lineage and metadata rows for RUN and a second run sharing one asset."""
+    with LineageStore() as store:
+        for run_id, own in ((RUN, "needle-asset"), ("cap-kept", "kept-asset")):
+            edges = [
+                LineageEdge(
+                    edge_type="consumed",
+                    source={"kind": "run", "run_id": run_id},
+                    target={"kind": "asset", "registry": "local", "asset_ref": asset},
+                    confidence="observed",
+                    capsule_run_id=run_id,
+                )
+                for asset in (own, "shared-asset")
+            ]
+            nodes = [node_from_edge_dict(d) for e in edges for d in (e.source, e.target)]
+            store.replace_capsule_lineage(nodes, edges, run_id)
+    with sqlite3.connect(ws.home / "metadata.db") as meta:
+        meta.execute("CREATE TABLE runs (run_id TEXT, tenant_id TEXT)")
+        meta.executemany("INSERT INTO runs VALUES (?, 't')", [(RUN,), ("cap-kept",)])
+    meta.close()
+
+
+def _rows(ws: WS) -> tuple[set[str], set[str], set[str]]:
+    """(runs with lineage edges, lineage node refs, metadata run ids)."""
+    with sqlite3.connect(ws.home / "registry.db") as conn:
+        edges = {r[0] for r in conn.execute("SELECT capsule_run_id FROM lineage_edges")}
+        refs = {r[0] for r in conn.execute("SELECT ref FROM lineage_nodes")}
+    conn.close()
+    with sqlite3.connect(ws.home / "metadata.db") as meta:
+        runs = {r[0] for r in meta.execute("SELECT run_id FROM runs")}
+    meta.close()
+    return edges, refs, runs
+
+
+def test_delete_removes_the_runs_rows_and_keeps_shared_nodes(
+    ws: WS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("NOVAFABRIC_DB_PATH", raising=False)
+    monkeypatch.delenv("NOVAFABRIC_METADATA_DB_PATH", raising=False)
+    d = ws.capsule()
+    _index(ws)
+
+    res = _delete()
+
+    assert res.exit_code == 0, res.output
+    assert not d.exists()
+    edges, refs, runs = _rows(ws)
+    assert edges == runs == {"cap-kept"}
+    assert refs == {"cap-kept", "local:kept-asset", "local:shared-asset"}
+    for db in ws.home.glob("*.db*"):
+        assert b"needle-asset" not in db.read_bytes(), db.name
+
+
+def test_a_held_delete_leaves_every_derived_row(
+    ws: WS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("NOVAFABRIC_DB_PATH", raising=False)
+    monkeypatch.delenv("NOVAFABRIC_METADATA_DB_PATH", raising=False)
+    d = ws.capsule()
+    _index(ws)
+    before = _rows(ws)
+    place_hold("legal", "litigation", actor="legal")
+
+    res = _delete("--force")
+
+    assert res.exit_code == 1
+    assert d.is_dir()
+    assert _rows(ws) == before
+
+
+def test_delete_keeps_the_capsule_when_its_rows_cannot_be_cleared(
+    ws: WS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("NOVAFABRIC_METADATA_DB_PATH", raising=False)
+    d = ws.capsule()
+    (ws.home / "metadata.db").write_text("not a database " * 100)
+
+    res = _delete()
+
+    assert res.exit_code == 1
+    assert d.is_dir()
+    assert "capsule.delete" not in ws.audit_events()
+
+
+def _unusable_tombstone_dir(ws: WS) -> None:
+    (ws.home / ".deleting").write_text("not a directory")
+
+
+def _pending_tombstone(ws: WS) -> None:
+    (ws.home / ".deleting" / f"{RUN}.1.abcd.inconsistent").mkdir(parents=True)
+
+
+def _unusable_metadata_db(ws: WS) -> None:
+    (ws.home / "metadata.db").write_text("not a database " * 100)
+
+
+@pytest.mark.parametrize(
+    "break_it", [_unusable_tombstone_dir, _pending_tombstone, _unusable_metadata_db]
+)
+def test_a_failed_delete_keeps_the_capsule_and_its_rows(
+    ws: WS, monkeypatch: pytest.MonkeyPatch, break_it: Callable[[WS], None]
+) -> None:
+    monkeypatch.delenv("NOVAFABRIC_DB_PATH", raising=False)
+    monkeypatch.delenv("NOVAFABRIC_METADATA_DB_PATH", raising=False)
+    d = ws.capsule()
+    _index(ws)
+    edges, refs, runs = _rows(ws)
+    if break_it is _unusable_metadata_db:
+        saved = (ws.home / "metadata.db").read_bytes()
+    break_it(ws)
+
+    res = _delete()
+
+    assert res.exit_code == 1, res.output
+    assert "Deleted" not in res.output
+    assert d.is_dir()
+    assert "capsule.delete" not in ws.audit_events()
+    if break_it is _unusable_metadata_db:
+        (ws.home / "metadata.db").write_bytes(saved)
+    assert _rows(ws) == (edges, refs, runs)
+
+
+def _isolated_index(ws: WS, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.delenv("NOVAFABRIC_DB_PATH", raising=False)
+    monkeypatch.delenv("NOVAFABRIC_METADATA_DB_PATH", raising=False)
+    d = ws.capsule()
+    _index(ws)
+    return d
+
+
+def test_an_interrupted_delete_keeps_the_capsule_and_its_rows(
+    ws: WS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    d = _isolated_index(ws, monkeypatch)
+    before = _rows(ws)
+
+    def interrupt(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr("novafabric.retention.derived.remove_run_rows", interrupt)
+        res = runner.invoke(app, ["capsule", "delete", RUN, "--registry", "default"])
+
+    assert res.exit_code != 0, res.output
+    assert "Deleted" not in res.output
+    assert d.is_dir()
+    assert _rows(ws) == before
+    assert not list((ws.home / ".deleting").iterdir())
+
+
+def _killed_delete(ws: WS, run_id: str = RUN) -> None:
+    """Kill a real delete in its index step: no rollback and no cleanup runs."""
+    code = (
+        "import os, sys; from pathlib import Path; "
+        "from novafabric.server import capsule_delete as core; "
+        "core.execute_delete(Path(sys.argv[1]), sys.argv[2], None, "
+        "drop_rows=lambda: os._exit(9))"
+    )
+    done = subprocess.run(  # noqa: S603 - our own interpreter and code
+        [sys.executable, "-c", code, str(ws.capsules), run_id], check=False
+    )
+    assert done.returncode == 9
+    assert not (ws.capsules / run_id).exists()
+
+
+def _tombstones(ws: WS) -> list[Path]:
+    return [p for p in (ws.home / ".deleting").iterdir() if p.is_dir()]
+
+
+@pytest.mark.parametrize("suffix", ["", ".inconsistent"])
+def test_a_retry_finishes_a_killed_delete(
+    ws: WS, monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    d = _isolated_index(ws, monkeypatch)
+    _killed_delete(ws)
+    (tomb,) = _tombstones(ws)
+    tomb.rename(tomb.with_name(tomb.name + suffix))
+
+    res = _delete()
+
+    assert res.exit_code == 0, res.output
+    assert not d.exists()
+    assert _rows(ws)[0] == _rows(ws)[2] == {"cap-kept"}
+    assert not list((ws.home / ".deleting").iterdir())
+
+
+@pytest.mark.parametrize("refusal", ["hold", "seal", "retention"])
+def test_a_refused_retry_of_a_killed_delete_puts_the_capsule_aside_again(
+    ws: WS, monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    d = _isolated_index(ws, monkeypatch)
+    monkeypatch.delenv("NOVAFABRIC_ALLOW_SEALED_DELETE", raising=False)
+    if refusal == "seal":
+        (d / ".seal").mkdir()
+    before = _rows(ws)
+    _killed_delete(ws)
+    (tomb,) = _tombstones(ws)
+    if refusal == "hold":
+        place_hold("legal", "litigation", actor="legal")
+    elif refusal == "retention":
+        ws.policy(ws.home, "default", _WINDOW)
+
+    res = _delete()
+
+    assert res.exit_code == 1, res.output
+    assert not d.exists()
+    assert _tombstones(ws) == [tomb]
+    assert _rows(ws) == before
+    # Still marked unfinished, so no later delete reaps the only copy.
+    far = time.time() + core.TOMBSTONE_REAP_AFTER_S + 10
+    assert core.reap_tombstones(ws.capsules, now=far) == 0
+    assert tomb.is_dir()
+
+
+@pytest.mark.parametrize("sealed", [True, False])
+def test_the_residue_of_a_finished_delete_is_never_restored(
+    ws: WS, monkeypatch: pytest.MonkeyPatch, sealed: bool
+) -> None:
+    d = _isolated_index(ws, monkeypatch)
+    if sealed:
+        (d / ".seal").mkdir()
+        monkeypatch.setenv("NOVAFABRIC_ALLOW_SEALED_DELETE", "1")
+
+    def cannot_purge(*_: object, **__: object) -> None:
+        raise OSError("unremovable subfolder")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("novafabric.server.capsule_delete.shutil.rmtree", cannot_purge)
+        assert _delete().exit_code == 0
+    monkeypatch.delenv("NOVAFABRIC_ALLOW_SEALED_DELETE", raising=False)
+    (residue,) = _tombstones(ws)
+
+    res = _delete()
+
+    assert res.exit_code == 1, res.output
+    assert "not found" in res.output
+    assert not d.exists()
+    assert residue.is_dir()
+
+
+def test_a_running_delete_is_never_restored(
+    ws: WS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    d = _isolated_index(ws, monkeypatch)
+    seen: list[bool] = []
+
+    def retry_meanwhile() -> None:
+        with core.interrupted_delete_restored(ws.capsules, RUN) as restored:
+            seen.extend([restored, d.exists()])
+
+    core.execute_delete(ws.capsules, RUN, None, drop_rows=retry_meanwhile)
+
+    assert seen == [False, False]
+    assert not d.exists()

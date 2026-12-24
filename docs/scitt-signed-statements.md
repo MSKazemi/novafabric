@@ -71,11 +71,13 @@ A statement is made only for a bundle that passes its own verification recipe.
 
 `verify_signed_statement` requires a tagged COSE_Sign1 message within the size limit, `alg` -19 or
 -8, no `crit` entry it does not understand, text `iss` and `sub`, a `kid`, a valid signature under
-your public key, this content type and this payload `type` (or the earlier spelling above). With `bundle_path` it also compares the
-bundle's digest and manifest hash.
+your public key, this content type and this payload `type` (or the earlier spelling above). With `bundle_path` the
+bundle must also pass its own verification recipe, and its digest, `manifest_hash`, `bundle_id`,
+`subjects[]`, `bundle_signer_fingerprints` and `bundle_members_signed` must equal the signed ones.
+Without `bundle_path`, none of these is checked against a bundle (`bundle_checked` is false).
 
-It does **not** compare `kid` with your key, compare `bundle_id` or `subjects[]` with the bundle, or
-verify Receipts: `unverified_receipts` only counts the entries present.
+It does **not** compare `kid` with your key, or verify Receipts: `unverified_receipts` only counts
+the entries present.
 
 ## A note on names
 

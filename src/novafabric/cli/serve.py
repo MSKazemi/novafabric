@@ -18,12 +18,12 @@ from typing import Annotated, Any
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.panel import Panel
 
 from novafabric._paths import default_capsule_dir
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe
+from novafabric.cli._markup import safe as escape
 
 console = Console()
 
@@ -87,6 +87,8 @@ def serve_cmd(
         int,
         typer.Option(
             "--port",
+            min=0,
+            max=65535,
             help="TCP port for the HTTP server.",
         ),
     ] = 4321,
@@ -94,6 +96,7 @@ def serve_cmd(
         Path | None,
         typer.Option(
             "--capsule-dir",
+            file_okay=False,
             help=(
                 "Directory of capsules to browse. Defaults to where `nova capture` "
                 "writes: $NOVAFABRIC_CAPSULE_DIR, else $NOVAFABRIC_HOME/capsules."
@@ -104,6 +107,7 @@ def serve_cmd(
         Path | None,
         typer.Option(
             "--db-path",
+            dir_okay=False,
             help="Registry/lineage SQLite path. Defaults to $NOVAFABRIC_DB_PATH, "
                  "else $NOVAFABRIC_HOME/registry.db (~/.novafabric/registry.db when "
                  "NOVAFABRIC_HOME is unset). The startup panel prints the resolved path.",
@@ -171,7 +175,7 @@ def serve_cmd(
             "GET /api/runs/{id} holds one run to the --max-diff limits too. "
             "Default (or NOVA_SERVE_MAX_DIFF_CALLS): none on a local server, 100000 on a "
             "shared server (other bind, OIDC, a listed host or a proxied request). "
-            "`nova diff` has no limit.",
+            "`nova diff` is not held to it.",
         ),
     ] = None,
     max_diff_bytes: Annotated[
@@ -185,7 +189,7 @@ def serve_cmd(
             "is refused above ten times this, never answered short. "
             "Default (or NOVA_SERVE_MAX_DIFF_BYTES): none on a local server, 60000000 on a "
             "shared server (other bind, OIDC, a listed host or a proxied request). "
-            "`nova diff` has no limit.",
+            "`nova diff` is not held to it.",
         ),
     ] = None,
     max_diff_values: Annotated[
@@ -196,7 +200,7 @@ def serve_cmd(
             help="Most values GET /api/diff parses for one comparison (in JSON each { or [ "
             "counts two and each , or : one; each YAML value counts eight); more is a 413. "
             "Default (or NOVA_SERVE_MAX_DIFF_VALUES): none on a local server, 2400000 on "
-            "a shared server. `nova diff` has no limit.",
+            "a shared server. `nova diff` is not held to it.",
         ),
     ] = None,
     max_diff_depth: Annotated[
@@ -235,7 +239,7 @@ def serve_cmd(
             min=1,
             help="Most GET /api/diff requests answered at once; a further one is refused "
             "with 503 and Retry-After. Default (or NOVA_SERVE_MAX_DIFF_CONCURRENCY): none "
-            "on a loopback bind, 2 on a shared server. `nova diff` has no limit.",
+            "on a loopback bind, 2 on a shared server. `nova diff` is not held to it.",
         ),
     ] = None,
     new_link: Annotated[
@@ -390,7 +394,8 @@ def serve_cmd(
         raise typer.Exit(code=1)
 
     # Resolve directories
-    resolved_capsule_dir = (capsule_dir or default_capsule_dir()).resolve()
+    requested = (capsule_dir or default_capsule_dir()).absolute()
+    resolved_capsule_dir = requested.resolve()
     if not resolved_capsule_dir.exists():
         # Not fatal — user might want to browse the registry alone.
         console.print(
@@ -469,6 +474,7 @@ def serve_cmd(
         app = create_app(
             token=token,
             capsule_dir=resolved_capsule_dir,
+            hold_store=requested,
             # Resolve here so every router sees the file the panel prints; a bare None
             # makes the runs-index routes report "index does not exist yet" forever.
             db_path=db_path or _registry_db_path(),

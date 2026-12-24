@@ -1,59 +1,77 @@
-"""A model call the capture never recorded is never a faithful replay (experimental).
+"""A model request the capsule holds no answer for is not sent (experimental).
 
 Mocked replay serves the recorded model calls it can match, at the SDK method or the
-``httpx`` transport. A request that no seam claims passes to the workload's own
-transport, and a request that opens no socket -- an ``httpx.MockTransport``, an
-in-process stand-in server -- or that goes to a loopback model server is not
-``unserved_network`` either. So a workload that made every recorded call and one more
-``POST`` to the same model host could replay with every recorded call served, the
-outcome reproduced, ``model_calls_live: 0`` and the verdict ``faithful``.
+HTTP seams. A request no seam claims would otherwise pass to the workload's own
+transport: an endpoint capture did not recognise (nothing was recorded for it), one
+more call than was recorded, a surface replay does not serve. A strict replay and an
+intervention replay promise no live model call, so such a request is **refused before
+it is sent**; only ``--permissive`` sends it, prints it and records it.
 
-The rule, at the ``httpx`` / ``httpx2`` transport seams and the ``aiohttp``
-``ClientSession._request`` seam:
+The rule, at the ``httpx`` / ``httpx2`` transport seams, the ``aiohttp``
+``ClientSession._request`` seam and the ``urllib3`` ``HTTPConnectionPool.urlopen`` seam
+(which is how ``requests`` sends). It applies to a ``POST`` that no seam served and
+that was not already counted above the seam (``handled_upstream``), when either
 
-* a ``POST`` that no seam served and that was not already counted above the seam
-  (``handled_upstream``) is counted as a live model call (``model_calls_live``, event
-  ``model_live`` with ``unrecorded: true``), whatever the policy, when it goes to a
-  ``host:port`` the capsule recorded a model call to (its ``endpoint``), or to a host a
-  URL-registry entry names for a ``gen_ai.system`` the capsule recorded calls for (the
-  Anthropic hook records no ``endpoint``, so its host is known only this way);
-* hosts are compared exactly, as ``host:port`` in one spelling (lower case, no trailing
-  dot, punycode, the scheme's default port): never as a substring of the URL, so a
-  look-alike host (``api.anthropic.com.proxy.example``) or a host named in the query
-  does not count, see :func:`registry_model_system`;
-* the rule is per host, not per path: any ``POST`` to such a host counts (an Ollama
-  ``/api/pull``, an OpenAI ``/v1/files`` upload too), except the metadata and
-  control-plane paths below;
-* under the strict policy (``fail``, the default) it is also the divergence
-  :data:`UNRECORDED_MODEL_CALL`, so the replay fails; the request still runs, as an
-  ``unserved_network`` attempt does, so the workload is not changed by the check;
-* under ``--permissive`` (``warn``) it is counted and reported, never a divergence;
-* a metadata request (Ollama ``/api/tags`` and friends, the Bedrock control plane) runs
-  no model and is not counted; neither is any method but ``POST``.
+* its path ends in a model-API path (:data:`MODEL_API_PATHS`, or a Bedrock runtime
+  ``/model/<modelId>/converse`` or ``invoke`` route), whatever the host --
+  so a request sent through a proxy on this machine is judged by the URL it asks for,
+  not by the address it connects to; or
+* it goes to a ``host:port`` the capsule recorded a model call to (its ``endpoint``), or
+  to a host a URL-registry entry names for a ``gen_ai.system`` the capsule recorded
+  calls for (the Anthropic hook records no ``endpoint``, so its host is known only this
+  way). This half is per host, not per path: any ``POST`` to such a host counts (an
+  Ollama ``/api/pull``, an OpenAI ``/v1/files`` upload too), except metadata and
+  control-plane requests.
 
-Limits: a request to a host neither the capsule nor the registry ties to a recorded
-provider (an Anthropic client with a custom ``base_url``, or a loopback host the capsule
-did not record) is not a model call here (``unserved_network`` still sees it when it opens
-a non-loopback socket). Each redirect hop is judged on its own: a first hop to an
-unrecorded host is not counted, even when it redirects to a recorded one (that hop is).
-A call through ``requests`` / ``urllib3`` that never reaches an ``httpx``
-transport or an ``aiohttp`` session is not seen, nor is a request made straight into an
-SDK below the method replay replaced (an in-process stand-in), which reaches no transport
-at all. Pure functions; no
-import-time IO.
+A body that is one bare JSON-RPC 2.0 message is left alone on ``/messages``, and on a
+recorded host's paths that are not model-API paths (:func:`json_rpc_exempts`): MCP's SSE
+transport posts its handshake to ``/messages/``, and a client whose POST is refused there
+waits for a reply for good. Every other model-API path is judged whatever the body holds.
+
+Both are the ``unrecorded_model_call`` divergence. Under the strict policy the request
+is refused; under ``--permissive`` (``warn``) it runs and is counted in
+``model_calls_live``. Hosts are compared exactly, as ``host:port`` in one spelling (lower
+case, no trailing dot, punycode, the scheme's default port): never as a substring of the
+URL, so a look-alike host (``api.anthropic.com.proxy.example``) or a host named in the
+query does not count, see :func:`registry_model_system`.
+
+Limits -- none of these is seen, so such a request is still sent:
+
+* another path on a host the capsule recorded no call to and the rule above does not
+  name (Ollama ``/api/embed``, Bedrock ``/async-invoke``, Cohere ``/v1/chat`` and
+  ``/v2/embed``, a rerank or image endpoint), and any ``GET`` or websocket;
+* a client other than ``httpx`` / ``httpx2``, ``aiohttp``, ``requests`` and ``urllib3``
+  (``urllib.request``, ``http.client``, ``urllib3``'s ``HTTPConnection.request`` without a
+  pool, ``pycurl``, ``grpcio``), a program that is not Python, and a child process that
+  drops the replay's environment or skips ``sitecustomize`` (``python -S`` / ``-I``);
+* an ``aiohttp`` redirect: it is followed below the patched method, so only the first
+  URL is judged;
+* an in-process stand-in that answers below the SDK method replay replaced reaches no
+  transport at all (and sends nothing);
+* any method but ``POST``, and a JSON-RPC message that makes a server run a model.
+
+``--hermetic`` blocks the network for all of them. Pure functions; no import-time IO.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import json
+import posixpath
+import re
+from collections.abc import Callable, Iterable
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from novafabric.capture.hooks._url_registry import _env_bedrock_match
 
 __all__ = [
+    "MODEL_API_PATHS",
+    "MODEL_API_SURFACE",
     "UNRECORDED_MODEL_CALL",
     "UNRECORDED_MODEL_SURFACE",
+    "is_json_rpc_message",
+    "json_rpc_exempts",
+    "model_api_path",
     "model_host",
     "recorded_model_hosts",
     "recorded_model_systems",
@@ -64,10 +82,63 @@ __all__ = [
 #: The divergence kind.
 UNRECORDED_MODEL_CALL = "unrecorded_model_call"
 
-#: The ``surface`` of a ``model_live`` event for such a call.
+#: The ``surface`` of a ``model_live`` event for such a call to a recorded host.
 UNRECORDED_MODEL_SURFACE = "HTTP request to a recorded model host"
 
+#: ... and for one recognised by its path only.
+MODEL_API_SURFACE = "HTTP request to a model-API path"
+
+#: A request path ending in one of these asks a model for something, on any host.
+MODEL_API_PATHS = (
+    "/chat/completions", "/completions", "/responses", "/embeddings", "/messages",
+    ":generateContent", ":streamGenerateContent",
+    "/api/chat", "/api/generate",  # Ollama
+    "/v2/chat",  # Cohere
+)
+
+#: AWS Bedrock runtime ``Converse`` / ``InvokeModel``, streamed too. An action alone is
+#: far too common (``/invoke``), so it counts only after ``/model/<modelId>``. A model id
+#: is one segment, except an ARN, whose ``/`` arrives percent-encoded and is decoded here.
+_BEDROCK_PATH = re.compile(
+    r"/model/(?:[^/]+|arn:.+)/"
+    r"(converse|converse-stream|invoke|invoke-with-response-stream"
+    r"|invoke-with-bidirectional-stream)$"
+)
+
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+
+#: All a JSON-RPC 2.0 message holds at its top level. A model request holds something
+#: else (``model``, ``messages``, ``input``, ``contents`` ...), so it never passes as one.
+_JSON_RPC_MEMBERS = frozenset({"jsonrpc", "id", "method", "params", "result", "error"})
+
+
+def is_json_rpc_message(body: Any) -> bool:
+    """*body* (bytes or text) is one JSON-RPC 2.0 message and nothing else."""
+    if isinstance(body, memoryview):
+        body = bytes(body)
+    if not isinstance(body, (bytes, bytearray, str)):
+        return False
+    try:
+        message = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+    return (
+        isinstance(message, dict)
+        and message.get("jsonrpc") == "2.0"
+        and message.keys() <= _JSON_RPC_MEMBERS
+        and any(member in message for member in ("method", "result", "error"))
+    )
+
+
+def json_rpc_exempts(path: str | None, read_body: Callable[[], Any]) -> bool:
+    """The rule leaves this request alone: a bare JSON-RPC message on ``/messages`` or
+    to a recorded host (*path* ``None``). A body that cannot be read is judged."""
+    if path not in (None, "/messages"):
+        return False
+    try:
+        return is_json_rpc_message(read_body())
+    except Exception:  # noqa: BLE001 -- e.g. a streaming body nobody has read
+        return False
 
 
 def _canonical_host(host: str) -> str:
@@ -80,6 +151,27 @@ def _canonical_host(host: str) -> str:
         return host.encode("idna").decode("ascii").lower()
     except UnicodeError:
         return host
+
+
+def model_api_path(url: Any) -> str | None:
+    """The :data:`MODEL_API_PATHS` entry the path of *url* ends in, or the Bedrock runtime
+    route it ends in, or ``None``. Case, percent-encoding, dot segments, a ``;`` parameter,
+    a trailing slash and a URL ``urlsplit`` refuses do not hide one.
+    Only the route is returned, never the request's own text: a path can hold a token."""
+    if not isinstance(url, str):
+        return None
+    try:
+        path = urlsplit(url).path
+    except ValueError:
+        path = url.split("?", 1)[0].split("#", 1)[0]
+    # Decoded first, then "." and ".." resolved: what a server that normalises routes.
+    segments = (segment.split(";", 1)[0] for segment in unquote(path).split("/"))
+    path = posixpath.normpath("/".join(segments)).lower()
+    for known in MODEL_API_PATHS:
+        if path.endswith(known.lower()):
+            return known
+    bedrock = _BEDROCK_PATH.search(path)
+    return f"/model/{{modelId}}/{bedrock.group(1)}" if bedrock else None
 
 
 def _host_port(url: Any) -> tuple[str, str, int | None] | None:
@@ -198,18 +290,30 @@ def registry_model_system(registry: Any, url: Any) -> str | None:
 
 
 def unrecorded_model_call_divergence(
-    *, divergence_policy: str, host: str, method: str
-) -> dict[str, Any] | None:
-    """The ``unrecorded_model_call`` divergence for one such request, or ``None``
-    under ``--permissive`` (``warn``)."""
-    if divergence_policy == "warn":
-        return None
+    *, divergence_policy: str, host: str, method: str, path: str | None = None,
+    blocked: bool = False,
+) -> dict[str, Any]:
+    """The ``unrecorded_model_call`` divergence for one such request: refused unless
+    *divergence_policy* is ``warn``. *path* is the matched model-API path, if any.
+    *blocked*: the sandbox lets no send out, so a request let through was not sent."""
+    what = (
+        f"a model-API request ({path})" if path
+        else "to a model host of a provider the capsule recorded calls to"
+    )
+    if divergence_policy != "warn":
+        outcome = "was refused and not sent; " + (
+            "--permissive lets the workload go on, but --hermetic still blocks the call"
+            if blocked else "pass --permissive to send it"
+        )
+    elif blocked:
+        outcome = "was let through (--permissive) but blocked by --hermetic"
+    else:
+        outcome = "was sent live (--permissive)"
     return {
         "kind": UNRECORDED_MODEL_CALL,
         "message": (
-            f"a {method.upper()} request to {host}, a model host of a provider the "
-            "capsule recorded calls to, was not served from the capsule and ran live: "
-            "the recording holds no call it could be"
+            f"a {method.upper()} request to {host}, {what}, has no recorded answer in "
+            f"the capsule and {outcome}"
         ),
         "host": host,
     }

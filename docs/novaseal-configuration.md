@@ -14,6 +14,9 @@ Related documents:
 
 ---
 
+An unknown key in `novaseal.yaml` is a configuration error that names the key and the closest
+valid one. Capture still runs; the capsule is left unsealed with that message.
+
 ## Table of contents
 
 1. [Configuration file — `novaseal.yaml`](#1-configuration-file--novasealyaml)
@@ -300,6 +303,10 @@ cert_path: /path/to/cert.pem  # required
 tsa_url: https://tsa.example.org/tsr  # optional, opt-in
 merkle_db: /path/to/merkle.db    # optional; see §3
 ```
+
+**Key and certificate must match (all KMS profiles, experimental).** Every signature returned by the
+KMS is verified against `cert_path` before the envelope is written. On a mismatch nothing is sealed:
+capture prints a warning and keeps the capsule, unsealed.
 
 ---
 

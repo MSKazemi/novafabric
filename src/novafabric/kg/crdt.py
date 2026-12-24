@@ -43,6 +43,7 @@ from typing import Any, Deque
 
 from novafabric._safe_path import fsync_dir
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric.capture._line_append import append_line
 
 logger = logging.getLogger(__name__)
 
@@ -229,9 +230,9 @@ class CRDTAccumulator:
             {"k": [src, dst, edge_type], "cid": capsule_id, "v": int(novaseal_valid)},
             separators=(",", ":"),
         )
-        with self._wal_path.open("ab") as fh:
-            fh.write(entry.encode() + b"\n")
-            fh.flush()
+        # A torn last line is ended first: glued to it, this increment would be lost.
+        with self._wal_path.open("a+b") as fh:
+            append_line(fh, entry.encode() + b"\n", name=self._wal_path.name)
             os.fsync(fh.fileno())
 
     def _wal_confirm_flush(self, requeue: list[dict[str, int | float | str]]) -> None:

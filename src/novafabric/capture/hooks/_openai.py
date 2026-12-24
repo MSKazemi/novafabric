@@ -27,6 +27,7 @@ from novafabric.capture.hooks._sdk_streams import (
     API_SURFACE_EXT,
     OPENAI_CHAT_SURFACE,
     OPENAI_RESPONSES_SURFACE,
+    REFUSAL_EXT,
     RESPONSE_STATUS_EXT,
     STREAM_ERROR_EVENT_EXT,
     AsyncRecordingStream,
@@ -89,6 +90,43 @@ _TARGETS: tuple[tuple[str, str, str, str, bool], ...] = (
     ("openai.resources.responses", "Responses", "create", "responses", False),
     ("openai.resources.responses", "AsyncResponses", "create", "responses", True),
 )
+
+
+#: The stream objects the ``.stream()`` helpers hand the workload. Their ``close``
+#: closes the HTTP response directly, never the stream they were built on.
+_HELPER_STREAMS: tuple[tuple[str, str, bool], ...] = (
+    ("openai.lib.streaming.chat", "ChatCompletionStream", False),
+    ("openai.lib.streaming.chat", "AsyncChatCompletionStream", True),
+    ("openai.lib.streaming.responses", "ResponseStream", False),
+    ("openai.lib.streaming.responses", "AsyncResponseStream", True),
+)
+
+
+def _end_recording(helper_stream: Any) -> None:
+    """Record what a ``.stream()`` helper delivered before it was closed. No-op
+    for a stream already recorded, or one the hook did not open. Never raises."""
+    with fail_open(_HOOK, MODEL_CALLS_STREAM):
+        raw = getattr(helper_stream, "_raw_stream", None)
+        if isinstance(raw, (RecordingStream, AsyncRecordingStream)):
+            raw._nf_state.finish(complete=False)
+
+
+def _closing(original: Any, is_async: bool) -> Any:
+    if is_async:
+
+        @functools.wraps(original)
+        async def close_async(inner_self: Any, *args: Any, **kwargs: Any) -> Any:
+            _end_recording(inner_self)
+            return await original(inner_self, *args, **kwargs)
+
+        return close_async
+
+    @functools.wraps(original)
+    def close(inner_self: Any, *args: Any, **kwargs: Any) -> Any:
+        _end_recording(inner_self)
+        return original(inner_self, *args, **kwargs)
+
+    return close
 
 
 def _get(obj: Any, key: str) -> Any:
@@ -177,6 +215,14 @@ class OpenAIHook:
             self._patched.append((owner, attr, original))
             if (class_name, surface) == ("Completions", "chat"):
                 self._original = original
+        for module_name, class_name, is_async in _HELPER_STREAMS:
+            try:
+                owner = getattr(importlib.import_module(module_name), class_name)
+                original = owner.close
+            except (ImportError, AttributeError):
+                continue
+            owner.close = _closing(original, is_async)
+            self._patched.append((owner, "close", original))
 
     def _wrap(self, original: Any, surface: str, is_async: bool) -> Any:
         hook_self = self
@@ -237,7 +283,7 @@ class OpenAIHook:
         try:
             with sdk_call_scope(call_id):
                 response = original_bound(**kwargs)
-        except Exception as exc:
+        except BaseException as exc:  # cancelled / Ctrl-C: sent, never answered
             # Fail-open: a failed error record must not replace the SDK's own
             # exception, which re-raises unchanged (same object, no chaining).
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
@@ -268,7 +314,7 @@ class OpenAIHook:
         try:
             with sdk_call_scope(call_id):
                 response = await original_bound(**kwargs)
-        except Exception as exc:
+        except BaseException as exc:  # cancelled (CancelledError, a wait_for timeout)
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
                 self._record_error(started, _now(), int((time.monotonic() - t0) * 1000),
                                    kwargs, exc, endpoint, surface=surface, call_id=call_id)
@@ -430,6 +476,7 @@ class OpenAIHook:
         choices: list[dict[str, Any]] = []
         finish_reasons: list[str | None] = []
         raw_finish_reasons: list[str] = []
+        refusals: list[list[Any]] = []
         dropped = 0
         for c in getattr(response, "choices", []):
             msg = c.message
@@ -451,6 +498,9 @@ class OpenAIHook:
             dropped += n_dropped
             if tool_calls:
                 choice["message"]["tool_calls"] = tool_calls
+            refusal = getattr(msg, "refusal", None)
+            if isinstance(refusal, str) and refusal:
+                refusals.append([c.index, refusal])
             choices.append(choice)
             finish_reasons.append(choice["finish_reason"])
             if raw_finish is not None:
@@ -489,6 +539,8 @@ class OpenAIHook:
             record["gen_ai.response.finish_reasons"] = delivered_reasons
             attach_provider_finish_reasons(record, raw_finish_reasons, delivered_reasons)
         record.setdefault("extensions", {})[API_SURFACE_EXT] = OPENAI_CHAT_SURFACE
+        if refusals:
+            record["extensions"][REFUSAL_EXT] = refusals
         note_dropped_tool_calls(record, dropped)
         attach_stream_info(record, stream_info)
         note_not_streamed(record, kwargs)
@@ -507,7 +559,7 @@ class OpenAIHook:
         finished: str,
         duration_ms: int,
         kwargs: dict[str, Any],
-        exc: Exception,
+        exc: BaseException,
         endpoint: str = "",
         *,
         surface: str = "chat",

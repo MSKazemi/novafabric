@@ -64,6 +64,8 @@ class CapsuleWriter:
         *,
         content_policy: RunContentPolicy | None = None,
         private: bool = True,
+        masked: bool = False,
+        no_maskers: bool = False,
     ) -> None:
         # Guard against an empty/blank run_id: ``base_dir / "" == base_dir`` would
         # write capsule files (model-calls.jsonl, tool-calls.jsonl, …) directly
@@ -76,6 +78,11 @@ class CapsuleWriter:
         self._dir: Path | None = None
         self._root_identity: tuple[int, int] | None = None
         self._private_requested = private
+        # Maskers apply: a capsule left unfinished is withheld, not only redacted.
+        self._masked = masked
+        # The caller resolved this run's maskers and there are none. ``masked=False``
+        # alone does not say so: the SDK and the ingests never look.
+        self._no_maskers = no_maskers and not masked
         self._private = False
         self._lock_fd: int | None = None
         self._lock = CaptureLock()
@@ -206,6 +213,10 @@ class CapsuleWriter:
         self._lock_fd = _run_lock.take(
             self._base_dir, self._run_id, detached=not self._private_requested
         )
+        if self._masked:
+            _run_lock.mark_masked(self._base_dir, self._run_id)
+        elif self._no_maskers and self._lock_fd is not None:
+            _run_lock.record_no_maskers(self._lock_fd)
         st = os.lstat(self._dir)
         self._root_identity = (st.st_dev, st.st_ino)
 
@@ -252,6 +263,8 @@ class CapsuleWriter:
         scanned: ``nova doctor --recover`` takes it then without ``--legacy``.
         """
         fd, self._lock_fd = self._lock_fd, None
+        if self._masked and not keep_file:
+            _run_lock.unmark_masked(self._base_dir, self._run_id)
         if fd is None:
             return
         if not keep_file:

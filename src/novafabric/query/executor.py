@@ -134,6 +134,9 @@ class _Groups:
         self._plan = plan
         self._data: dict[tuple[Any, ...], dict[str, list[float]]] = {}
         self._run_ids: dict[tuple[Any, ...], set[str]] = {}
+        self._currencies: dict[tuple[Any, ...], set[str]] = {}
+        #: Cost figures left null by :meth:`rows` because they mix currencies.
+        self.mixed_currency: list[dict[str, Any]] = []
 
     def _key(self, row: dict[str, Any]) -> tuple[Any, ...]:
         return tuple(row[dim] for dim in self._plan.group_by)
@@ -153,6 +156,9 @@ class _Groups:
         key = self._key(row)
         bucket = self._bucket(key)
         self._run_ids[key].add(str(row["run_id"]))
+        if row.get("cost") is not None:
+            # A cost recorded without a currency is read as USD, as `nova cost` does.
+            self._currencies.setdefault(key, set()).add(row.get("cost_currency") or "USD")
         for agg in call_aggs:
             value = row.get(agg.metric or "")
             if value is not None:
@@ -180,6 +186,18 @@ class _Groups:
                     row[agg.alias] = len(self._run_ids[key])
                 else:
                     row[agg.alias] = _aggregate_values(agg.func, bucket.get(agg.alias, []))
+                currencies = self._currencies.get(key, set())
+                if agg.metric == "cost" and len(currencies) > 1:
+                    # No rate to convert with, so there is no figure (never a sum
+                    # or a percentile across currencies).
+                    row[agg.alias] = None
+                    self.mixed_currency.append(
+                        {
+                            "alias": agg.alias,
+                            "group": {dim: row[dim] for dim in plan.group_by},
+                            "currencies": sorted(currencies),
+                        }
+                    )
             for agg in plan.selects:
                 if agg.is_derived:
                     row[agg.alias] = _derived_value(agg, row)
@@ -473,6 +491,12 @@ def run_query(
         "truncated": truncated,
         **({"tree_scope": scope_block} if scope_block is not None else {}),
         **unusable_field([u.capsule_id for u in rows.unusable]),
+        # Additive: present only when a cost figure was left null for this reason.
+        **(
+            {"mixed_currency_aggregates": groups.mixed_currency}
+            if groups.mixed_currency
+            else {}
+        ),
         "index": {
             "engine": index.info.engine,
             "built_at": index.info.built_at,

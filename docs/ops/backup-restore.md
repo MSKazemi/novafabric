@@ -369,7 +369,11 @@ published.
   redacted `host/dbname` (`db_target`). Either way the manifest is DSSE-signed
   when a local NovaSeal profile is configured (honest
   `signing_status: "unsigned"` otherwise), and key material is excluded by a
-  normative deny-filter — never by convention. Files under the home are
+  normative deny-filter — never by convention. The filter goes by name, so it
+  also leaves out a capsule's own `*.pem`, `*.key`, `.env`, server token files
+  and anything under a `keys/` directory. The coverage row
+  `capsule-files-excluded` counts them and names the first ten: a restore does
+  not bring them back, so keep your own copy (works today). Files under the home are
   copied without following a symbolic link: a link is refused, not copied. A store that exists but cannot
   be snapshotted (a corrupt or locked SQLite file) or read (an audit log the
   backing-up user cannot open) fails the backup: exit 1 and the
@@ -379,7 +383,9 @@ published.
   leaves no truncated set and never overwrites an earlier set at that path.
 - `nova backup verify <set.tar.gz>` — offline integrity check: every member's
   SHA-256 against the manifest plus the DSSE signature when present. Exit 1 on
-  any mismatch, and on an archive that cannot be read at all (truncated,
+  any mismatch, on a set that lists no members, on an archive entry the manifest
+  does not list (an added file, or a second entry under a listed name;
+  directory entries are ignored), and on an archive that cannot be read at all (truncated,
   corrupt, or a manifest that is not UTF-8 JSON). No live deployment, network, or private keys required. Member
   paths, the set id and the profile come from the set and are printed as typed,
   never as terminal markup (this applies to `nova restore` output too). The
@@ -399,6 +405,7 @@ published.
   runs the spec's normative order — verify the set (no flag to skip it) →
   prepare the home (a non-empty home is refused without `--force`; with it,
   existing data is moved aside into a timestamped `.pre-restore-…/` directory,
+  one per restore (works today: a second restore in the same second adds `-02`),
   never deleted) → path-traversal-safe extraction (a set that lists one path as
   both a file and the parent of another member, such as `registries` and
   `registries/a.db`, is refused before the home is touched) → migrations to head →
@@ -455,7 +462,9 @@ published.
 **Coverage (ADR-0216 — works today):** the `local` profile now backs up
 **every persistent local store**: `registry.db`, `capsules/`, `runs/`,
 `incidents.db`, `metadata.db`, `dek.db` (sensitive; restored 0600),
-`tsa_nonces.db`, `novaseal-merkle.db` (when local — a Postgres-backed seal
+`tsa_nonces.db`, `registries/` (legal holds, WORM locks, retention policies;
+restore adds missing files and never overwrites a live one, even with `--force`;
+new in this release), `novaseal-merkle.db` (when local — a Postgres-backed seal
 log is skipped with a signed coverage row and covered by the server backup;
 a home `novaseal.yaml` that cannot be parsed makes the row `skipped` with
 that reason, never `absent`),
@@ -465,7 +474,22 @@ that reason, never `absent`),
 (scores of sealed capsules), the
 hash-chained audit log, and a secret-redacted config. The signed manifest
 carries a **coverage table** — absences and skips are recorded evidence,
-never silence.
+never silence. `restore --force` moves a database's `-wal`/`-shm`/`-journal`
+files aside together with it.
+
+**Erasure and import records (experimental, new in this release):** `evidence/erasure/`
+receipts (restored 0600), the erasure queue `erasure.db` (restored 0600) and
+`import-receipts/`. Restore adds the missing ones and never overwrites a live one,
+even with `--force`. Crypto-shred replay reads a receipt from the restored home when
+the absolute path in the audit log no longer exists.
+
+**Not in a `local` set**, and named in its coverage table: `tokens.jsonl`,
+`.serve-token` and `.server-token` (issue new ones after a restore);
+`url_registry.yaml`, `promote-signers.yaml` and `evidence-trusted-keys.pem` (keep your
+own copy); signing keys unless `--include-keys`; and legal holds kept in the legacy
+`./.novafabric/registries/` or `<capsule store>/../registries/` locations (move them to
+`$NOVAFABRIC_HOME/registries/`). `config.yaml` travels only as the secret-redacted
+`config.redacted.yaml`, which restore does not rename back.
 
 **Capsule store outside the home (works today):** `nova backup create` finds
 capsules the way `nova capture` writes them — `$NOVAFABRIC_CAPSULE_DIR` when
@@ -476,6 +500,19 @@ coverage row names the directory. `nova restore` puts those capsules back by
 the same rule on the target: into `$NOVAFABRIC_CAPSULE_DIR` when set there,
 else `<target home>/capsules`. An existing capsule file is never overwritten
 without `--force`, which moves it aside under `.pre-restore-…/external/capsule-dir/`.
+
+**Image run without Compose (experimental):** the image does not set
+`NOVAFABRIC_CAPSULE_DIR`, and `docker exec` does not inherit what the entrypoint sets.
+For a dashboard-mode container, pass both variables:
+
+```bash
+docker exec <container> env NOVAFABRIC_HOME=/data/nova NOVAFABRIC_CAPSULE_DIR=/data/capsules \
+  nova backup create -o /data/nova/
+```
+
+If `<home>/../capsules` holds capsules that a set does not carry, `nova backup create`
+now adds a `capsules-beside-home: skipped` coverage row naming that directory. It does
+not include them by itself. The default `~/.novafabric` home is not checked.
 Before this fix a Docker deployment's set recorded `capsules: absent`.
 
 **Required capsule directories (works today, new in v0.110.0):** a set holds
@@ -498,8 +535,9 @@ validates too.
 > default set, a backup set is a **sensitive artifact** — store it encrypted
 > at rest with restricted access. Crypto-shred replay on restore destroys again
 > every key the audit log records as destroyed — sweep shreds and fingerprinted
-> erasures alike (the replay also reads a moved-aside live audit log, so shreds
-> applied *after* the backup survive a `--force` restore of an older set). An
+> erasures alike (the replay also reads the audit log every `--force` restore into that home
+> moved aside, under `.pre-restore-*/external/audit/`, so shreds applied *after*
+> the backup survive repeated restores of an older set; keep those directories). An
 > erasure logged before key fingerprints were recorded is counted, not replayed.
 
 **Key policy (ADR-0216 D4):** signing keys (`keyring`, `novaseal.yaml` +
@@ -564,9 +602,11 @@ whether or not that log holds a shred record:
   the restore first writes it into that path's directory as `audit.jsonl`, so
   with a path named `audit.jsonl` (both defaults are) this is the log from the
   backup;
-- with `--force`, the live audit log the restore moved aside.
+- the live audit log that this and every earlier `--force` restore into the home
+  moved aside (`<home>/.pre-restore-*/external/audit/audit.jsonl`). That is the
+  only record of an erasure made after the backup.
 
-One broken line anywhere in either log fails the `crypto-shred-replay` step.
+One broken line anywhere in any of these logs fails the `crypto-shred-replay` step.
 That step runs **after** extraction: the set's files are already in the home,
 and what was there before was moved aside into `.pre-restore-…/`, not deleted.
 The restore reports FAILED and exits 1, and the restored deployment must not
@@ -616,5 +656,7 @@ crypto-shred-replay: decision log hash chain does not verify:
   (`nova pii erase` for erasures; see the erasure paragraph above). If the set
   carries an audit log, the restore writes it into that directory as
   `audit.jsonl`: name the variable's file anything else, or the restored log is
-  the one checked and the step fails again.
+  the one checked and the step fails again. A broken log under the home's
+  `.pre-restore-*/` is still checked: restore into an empty `--home`, or move
+  that directory out of the home (keep it) for this run.
 

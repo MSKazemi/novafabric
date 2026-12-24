@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Iterator
 
 from novafabric._capsule_fs import open_capsule_member_or_none
+from novafabric._time_bounds import lower_bound, upper_bound
 from novafabric.capture.secrets import SCAN_TARGETS
 
 logger = logging.getLogger(__name__)
@@ -430,7 +431,7 @@ def _manifest_docs(path: Path, run_id: str, stream: str, left: _Left) -> list[Do
         left.over_manifest += 1
         return []
     try:
-        manifest = _bounded_yaml.safe_load(raw.decode("utf-8", errors="replace")) or {}
+        manifest = _bounded_yaml.safe_load_capsule(raw.decode("utf-8", errors="replace")) or {}
     except yaml.YAMLError:
         left.unusable += 1
         return []
@@ -602,6 +603,11 @@ def _tables_present(conn: sqlite3.Connection) -> bool:
 
 def _delete_run_rows(conn: sqlite3.Connection, run_id: str) -> None:
     """FTS5 external-content delete protocol + content/state row removal."""
+    # Take the write lock before reading: sqlite3 only opens a transaction at the
+    # first write, so two processes could both read the same rows and both send
+    # the FTS5 'delete' for them, which corrupts the index.
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     rows = conn.execute(
         "SELECT doc_id, text FROM capsule_docs WHERE run_id = ?", (run_id,)
     ).fetchall()
@@ -825,10 +831,10 @@ def _run_filters(
     params: list[Any] = []
     if since:
         where.append("r.created_at >= ?")
-        params.append(since)
+        params.append(lower_bound(since))
     if until:
-        where.append("r.created_at <= ?")
-        params.append(until)
+        where.append("r.created_at > '' AND r.created_at <= ?")
+        params.append(upper_bound(until))
     if status and status != "all":
         where.append("r.status = ?")
         params.append(status)

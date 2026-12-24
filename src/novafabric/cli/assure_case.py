@@ -19,15 +19,34 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from difflib import get_close_matches
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 from rich.console import Console
-from rich.markup import escape
+
+from novafabric.cli._markup import safe as escape
 
 console = Console()
 err_console = Console(stderr=True)
+
+
+_DOCUMENT_KEYS = ("case", "resolvable_digests", "currency", "conformance", "defeaters")
+
+
+def _misspelled_key(doc: dict[str, Any]) -> tuple[str, str] | None:
+    """The first ``(key, intended)`` of *doc* that looks like a misspelled known key.
+
+    Unknown keys are otherwise ignored, so ``"defeater"`` dropped every open challenge
+    and the case exited 0. Unrelated extra keys stay allowed.
+    """
+    for key in doc:
+        if key not in _DOCUMENT_KEYS:
+            close = get_close_matches(key.lower(), _DOCUMENT_KEYS, n=1, cutoff=0.8)
+            if close:
+                return key, close[0]
+    return None
 
 
 def resolvable_digests_from(doc: dict[str, Any]) -> frozenset[str] | None:
@@ -110,6 +129,16 @@ def assure_case_cmd(
 
     if not isinstance(doc, dict) or "case" not in doc:
         err_console.print("[red]Document must be a JSON object with a 'case' field.[/red]")
+        raise typer.Exit(2)
+
+    misspelled = _misspelled_key(doc)
+    if misspelled is not None:
+        key, intended = misspelled
+        err_console.print(
+            f"[red]Unknown key[/red] '{escape(key)}': did you mean '{escape(intended)}'? "
+            "It would be ignored, so the document is refused.",
+            soft_wrap=True,
+        )
         raise typer.Exit(2)
 
     try:

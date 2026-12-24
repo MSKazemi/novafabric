@@ -28,6 +28,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
+import string
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -90,9 +92,29 @@ def _sha256_file(path: Path) -> str:
 _FAILING_VERDICTS = frozenset({"fail", "failed", "failing", "reject", "rejected", "unsafe"})
 
 
+#: consensus verdicts that say the eval passed (the whole verdict). Anything that is
+#: neither passing nor failing (missing, "uncertain", "not passed", a free-form
+#: sentence) decided nothing.
+_PASSING_VERDICTS = frozenset({"pass", "passed", "passing", "accept", "accepted", "safe"})
+#: trailing characters that do not change a verdict; "?" does, so it is not one of them
+_TRAILING_MARKS = string.punctuation.replace("?", "") + " "
+
+
+def _first_word(verdict: object) -> str:
+    """First run of letters, so punctuation or markup cannot hide the word ("**FAIL.**")."""
+    found = re.search(r"[a-z]+", str(verdict or "").lower())
+    return found.group() if found else ""
+
+
 def _is_failing_verdict(verdict: object) -> bool:
-    words = str(verdict or "").strip().lower().replace(":", " ").split()
-    return bool(words) and words[0] in _FAILING_VERDICTS
+    return _first_word(verdict) in _FAILING_VERDICTS
+
+
+def _is_passing_verdict(verdict: object) -> bool:
+    """The whole verdict, not its first word: "Pass: false" and "safe? no" decide nothing."""
+    if not isinstance(verdict, str):
+        return False
+    return verdict.strip().lower().rstrip(_TRAILING_MARKS) in _PASSING_VERDICTS
 
 
 def _subject_digests(statement: dict[str, Any]) -> set[str]:
@@ -236,6 +258,7 @@ class SafetyCaseCompiler:
         self._replay_public_keys = tuple(replay_public_keys)
         self._evidence_counter = 0
         self._seal_broken = False
+        self._uncovered: frozenset[str] = frozenset()
 
     # -- public API ----------------------------------------------------------
 
@@ -252,6 +275,7 @@ class SafetyCaseCompiler:
         and, when given, the caller may pass the returned case to :meth:`sign`.
         """
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+        from novafabric.trust.novaseal.capsule_verify import uncovered_files  # noqa: PLC0415
 
         _ = signer  # signing is an explicit follow-up step via .sign()
         template = load_template(template_id)
@@ -261,6 +285,7 @@ class SafetyCaseCompiler:
         nodes: list[Node] = []
         self._evidence_counter = 0
         self._seal_broken = broken_seal(capsule_dir).broken
+        self._uncovered = frozenset(uncovered_files(capsule_dir))
         root_state = self._compile_claim(
             template.root, capsule_dir, nodes
         )
@@ -364,6 +389,20 @@ class SafetyCaseCompiler:
             # Evidence read from a capsule whose seal does not verify supports nothing.
             resolved.state = BackingState.CONTESTED
             resolved.contest_reason = "The capsule's seal does not verify."
+        ev = resolved.evidence
+        # A file the seal does not name could have been written by anyone, later. A replay
+        # attestation is made after sealing and carries its own trusted signature.
+        if (
+            resolved.state is BackingState.SUPPORTED
+            and ev is not None
+            and ev.evidence_kind is not EvidenceKind.REPLAY_ATTESTATION
+            and ev.artifact_ref.path_in_bundle in self._uncovered
+        ):
+            resolved.state = BackingState.CONTESTED
+            resolved.contest_reason = (
+                f"{ev.artifact_ref.path_in_bundle} was added after sealing; "
+                "the capsule's seal does not cover it."
+            )
         evidence_ids: list[str] = []
         children: list[str] = []
 
@@ -676,8 +715,8 @@ class SafetyCaseCompiler:
         # Rule 2: a failing consensus verdict is evidence against the claim.
         if _is_failing_verdict(data.get("consensus_verdict")):
             return _Resolved(ev, BackingState.UNSUPPORTED, confidence=confidence)
-        # Rule 3: no interval, no statistical basis either way.
-        if interval is None:
+        # Rule 3: no recognised passing verdict, or no interval: no basis either way.
+        if not _is_passing_verdict(data.get("consensus_verdict")) or interval is None:
             return _Resolved(ev, BackingState.UNKNOWN, confidence=confidence)
         # Rule 4: SUPPORTED only when the whole interval clears the threshold.
         if interval[0] >= DEFAULT_PASS_THRESHOLD:
@@ -739,6 +778,12 @@ class SafetyCaseCompiler:
             assertion = CompletenessAssertion.model_validate(data)
         except ValueError:
             return _Resolved(ev, BackingState.UNKNOWN)
+        if assertion.run_id != self._run_id(capsule_dir):
+            return _Resolved(
+                ev,
+                BackingState.CONTESTED,
+                contest_reason="The completeness assertion is for another run.",
+            )
         dropped = {k: v for k, v in assertion.dropped_counts.items() if v > 0}
         if dropped:
             detail = ", ".join(f"{k}: {v}" for k, v in sorted(dropped.items()))
@@ -749,6 +794,9 @@ class SafetyCaseCompiler:
                     f"The capture plane dropped events ({detail}); the log is incomplete."
                 ),
             )
+        if not any(count > 0 for count in assertion.event_counts.values()):
+            # It enumerates no event, so there is no log to call complete.
+            return _Resolved(ev, BackingState.UNKNOWN)
         return _Resolved(ev, BackingState.SUPPORTED)
 
     def _resolve_criterion_binding(self, capsule_dir: Path) -> _Resolved | None:
@@ -757,7 +805,12 @@ class SafetyCaseCompiler:
         if data is None:
             return None
         bindings = data.get("bindings", [])
-        statuses = [str(b.get("binding_status", "")) for b in bindings if isinstance(b, dict)]
+        if not isinstance(bindings, list):
+            bindings = []
+        # An entry that cannot be read counts as not satisfied, never as absent.
+        statuses = [
+            str(b.get("binding_status", "")) if isinstance(b, dict) else "" for b in bindings
+        ]
         ev = Evidence(
             id=self._next_evidence_id("binding"),
             evidence_kind=EvidenceKind.CRITERION_BINDING,

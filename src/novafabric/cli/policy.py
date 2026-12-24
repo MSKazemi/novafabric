@@ -6,9 +6,9 @@ from typing import Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 from novafabric.policy._opa_engine import _get_bundle_default
 
@@ -122,11 +122,12 @@ def policy_explain(
     if not path.is_file():
         state = "is not a file" if path.exists() else "not found"
         err_console.print(
-            f"[red]Audit log {state}:[/red] {escape(str(path))}", soft_wrap=True
+            f"[red]Audit log {escape(state)}:[/red] {escape(str(path))}", soft_wrap=True
         )
         raise typer.Exit(code=1)
+    bad_lines: list[int] = []
     try:
-        entries = AuditLog(path).query()
+        entries = AuditLog(path).query(bad_lines=bad_lines)
     except OSError as exc:
         err_console.print(
             f"[red]Cannot read audit log {escape(str(path))}:[/red] "
@@ -134,15 +135,14 @@ def policy_explain(
             soft_wrap=True,
         )
         raise typer.Exit(code=1) from None
-    except ValueError:
-        # A pydantic ValidationError or UnicodeDecodeError. The exception text is
-        # not echoed: it quotes the offending line, and audit details can be private.
+    if bad_lines:
+        # Line numbers only: the text is private. The entry asked for may be one of them.
         err_console.print(
-            f"[red]Cannot read audit log {escape(str(path))}:[/red] it holds a "
-            "line that is not a valid audit entry",
+            f"[yellow]Audit log {escape(str(path))} is damaged:[/yellow] "
+            f"{len(bad_lines)} line(s) are not a valid audit entry "
+            f"(first: line {bad_lines[0]})",
             soft_wrap=True,
         )
-        raise typer.Exit(code=1) from None
     match = [
         e
         for e in entries

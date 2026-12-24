@@ -67,11 +67,7 @@ _AI_API_HOSTS: tuple[str, ...] = (
     "bedrock.",
     "generativelanguage.googleapis.com",
     "api.deepmind.com",
-    "api.groq.com",
-    "openrouter.ai",
-    "api.perplexity.ai",
     "inference.azure.com",
-    "services.ai.azure.com",
     "localhost:11434",
     "127.0.0.1:11434",
 )
@@ -86,12 +82,36 @@ _AI_API_ANCHORED: tuple[re.Pattern[str], ...] = (
     ),
     # Vertex AI, global and regional (the Gemini API host is a substring entry above).
     re.compile(r"^https://([a-z0-9-]+-)?aiplatform\.googleapis\.com(:443)?/", re.IGNORECASE),
+    *(
+        re.compile(rf"^https?://(?:[^/?#@]*@)?{host}\.?(:443)?(/|\?|$)", re.IGNORECASE)
+        for host in (
+            r"api\.groq\.com",
+            r"(eu\.)?openrouter\.ai",
+            r"api\.perplexity\.ai",
+            r"[a-z0-9][a-z0-9-]*\.openai\.azure\.com",
+            r"[a-z0-9][a-z0-9-]*\.services\.ai\.azure\.com",
+        )
+    ),
     # The six providers the URL registry anchors (278070566): the host itself, not a
     # look-alike that merely contains it. Same rule as the registry entries.
-    re.compile(r"^https?://(?:[^/?#@]*@)?api\.openai\.com\.?(:443)?(/|\?|$)", re.IGNORECASE),
+    re.compile(
+        r"^https?://(?:[^/?#@]*@)?((us|eu|au|ca|jp|in|sg|kr|gb|ae)\.)?api\.openai\.com\.?"
+        r"(:443)?(/|\?|$)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^https?://(?:[^/?#@]*@)?bedrock-runtime-fips\.[a-z0-9-]+\.amazonaws\.com\.?"
+        r"(:443)?(/|\?|$)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"^https?://(?:[^/?#@]*@)?bedrock-mantle\.[a-z0-9-]+\.api\.aws\.?(:443)?(/|\?|$)",
+        re.IGNORECASE,
+    ),
     re.compile(r"^https?://(?:[^/?#@]*@)?api\.anthropic\.com\.?(:443)?(/|\?|$)", re.IGNORECASE),
-    re.compile(r"^https?://(?:[^/?#@]*@)?api\.cohere\.ai\.?(:443)?(/|\?|$)", re.IGNORECASE),
-    re.compile(r"^https?://(?:[^/?#@]*@)?api\.together\.xyz\.?(:443)?(/|\?|$)", re.IGNORECASE),
+    re.compile(r"^https?://(?:[^/?#@]*@)?api\.cohere\.(com|ai)\.?(:443)?(/|\?|$)", re.IGNORECASE),
+    re.compile(r"^https?://(?:[^/?#@]*@)?(api\.together\.(ai|xyz)|us-api\.together\.ai)\.?(:443)?(/|\?|$)",
+               re.IGNORECASE),
     re.compile(r"^https?://(?:[^/?#@]*@)?api\.mistral\.ai\.?(:443)?(/|\?|$)", re.IGNORECASE),
     re.compile(r"^https?://(?:[^/?#@]*@)?api\.replicate\.com\.?(:443)?(/|\?|$)", re.IGNORECASE),
 )
@@ -1062,6 +1082,10 @@ class EventRecorder:
             # Fail-open, never fail-silent: an event its model rejects is
             # counted (review capture-runners-06).
             self._note_drop("file_events.jsonl")
+
+    def record_asset(self, record: dict[str, Any]) -> None:
+        """Append an asset resolution to ``assets.jsonl``. Fail-open."""
+        self._append("assets.jsonl", record)
 
     def record_network_event(
         self,

@@ -13,6 +13,7 @@ from novafabric.lineage._types import (
     LineageEdge,
     LineageNode,
     node_from_edge_dict,
+    node_ref_for_asset,
 )
 from novafabric.registry.store import get_connection
 
@@ -87,6 +88,36 @@ CREATE INDEX IF NOT EXISTS lineage_edges_capsule  ON lineage_edges(capsule_run_i
 CREATE INDEX IF NOT EXISTS lineage_nodes_ref      ON lineage_nodes(ref);
 CREATE INDEX IF NOT EXISTS lineage_nodes_kind_ref ON lineage_nodes(kind, ref);
 """
+
+
+def remove_run_lineage(conn: sqlite3.Connection, run_id: str) -> None:
+    """Remove what the purged run *run_id* put in the lineage graph. No commit.
+
+    Its edges go, then every node left without an edge that no other run
+    introduced. Edges other capsules recorded stay, with the nodes they use.
+    No-op on a database without lineage tables.
+    """
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'lineage_edges'").fetchone():
+        return
+    rows = conn.execute(
+        "SELECT source_id FROM lineage_edges WHERE capsule_run_id = :run "
+        "UNION SELECT target_id FROM lineage_edges WHERE capsule_run_id = :run "
+        "UNION SELECT node_id FROM lineage_nodes WHERE first_seen_capsule_run_id = :run",
+        {"run": run_id},
+    ).fetchall()
+    conn.execute("DELETE FROM lineage_edges WHERE capsule_run_id = ?", (run_id,))
+    conn.executemany(
+        "DELETE FROM lineage_nodes WHERE node_id = :node "
+        "AND (first_seen_capsule_run_id IS NULL OR first_seen_capsule_run_id = :run) "
+        "AND NOT EXISTS (SELECT 1 FROM lineage_edges WHERE source_id = :node) "
+        "AND NOT EXISTS (SELECT 1 FROM lineage_edges WHERE target_id = :node)",
+        [{"node": row[0], "run": run_id} for row in rows],
+    )
+    conn.execute(
+        "UPDATE lineage_nodes SET first_seen_capsule_run_id = NULL "
+        "WHERE first_seen_capsule_run_id = ?",
+        (run_id,),
+    )
 
 
 class LineageGraphTooLargeError(RuntimeError):
@@ -214,6 +245,20 @@ class LineageStore:
         """
         return self._node_id_for_ref(ref, kind) is not None
 
+    def resolve_ref(self, ref: str, kind: str | None = None) -> str:
+        """The stored ref for *ref*, mapping a bare ``name@version`` to ``local:``.
+
+        Asset nodes are keyed ``<registry>:<name>@<version>``. A ref that does not
+        resolve to a node is returned unchanged.
+        """
+        if self.has_node(ref, kind):
+            return ref
+        if "@" in ref and ":" not in ref and kind in (None, "asset"):
+            candidate = node_ref_for_asset("local", ref)
+            if self.has_node(candidate, kind):
+                return candidate
+        return ref
+
     def _rows_to_dicts(self, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
         return [dict(r) for r in rows]
 
@@ -310,14 +355,13 @@ class LineageStore:
         params: tuple[Any, ...] = (start, *et_param, depth, *et_param)
         rows = self._conn.execute(
             f"""
-            WITH RECURSIVE blast AS (
-                SELECT source_id, 1 AS depth, ',' || source_id || ',' AS path
+            WITH RECURSIVE blast(source_id, depth) AS (
+                SELECT source_id, 1
                 FROM lineage_edges WHERE target_id = ? {root_filter}
-                UNION ALL
-                SELECT e.source_id, b.depth + 1, b.path || e.source_id || ','
+                UNION
+                SELECT e.source_id, b.depth + 1
                 FROM lineage_edges e JOIN blast b ON e.target_id = b.source_id
                 WHERE b.depth < ? {edge_filter}
-                  AND instr(b.path, ',' || e.source_id || ',') = 0
             )
             SELECT DISTINCT n.node_id, n.kind, n.ref, n.payload
             FROM blast JOIN lineage_nodes n ON n.node_id = blast.source_id
@@ -343,14 +387,13 @@ class LineageStore:
         params: tuple[Any, ...] = (start, *et_param, depth, *et_param)
         rows = self._conn.execute(
             f"""
-            WITH RECURSIVE prov AS (
-                SELECT target_id, 1 AS depth, ',' || target_id || ',' AS path
+            WITH RECURSIVE prov(target_id, depth) AS (
+                SELECT target_id, 1
                 FROM lineage_edges WHERE source_id = ? {root_filter}
-                UNION ALL
-                SELECT e.target_id, p.depth + 1, p.path || e.target_id || ','
+                UNION
+                SELECT e.target_id, p.depth + 1
                 FROM lineage_edges e JOIN prov p ON e.source_id = p.target_id
                 WHERE p.depth < ? {edge_filter}
-                  AND instr(p.path, ',' || e.target_id || ',') = 0
             )
             SELECT DISTINCT n.node_id, n.kind, n.ref, n.payload
             FROM prov JOIN lineage_nodes n ON n.node_id = prov.target_id
@@ -359,10 +402,24 @@ class LineageStore:
         ).fetchall()
         return self._rows_to_dicts(rows)
 
-    def replay_chain(self, run_id: str) -> list[dict[str, Any]]:
+    def cut_by_depth(
+        self, ref: str, kind: str | None = None, depth: int = 5,
+        edge_type: EdgeTypeFilter = None, *, downstream: bool = False,
+    ) -> bool:
+        """Does the depth limit leave nodes out of :meth:`provenance`?
+
+        With *downstream*, the same question about :meth:`blast_radius`.
+        """
+        walk = self.blast_radius if downstream else self.provenance
+        return len(walk(ref, kind, depth + 1, edge_type)) > len(
+            walk(ref, kind, depth, edge_type)
+        )
+
+    def replay_chain(self, run_id: str, max_steps: int = 100) -> list[dict[str, Any]]:
         """The runs *run_id* was replayed from, following ``replayed_from`` edges.
 
-        At most 100 steps; each row also carries its ``step``.
+        At most *max_steps* steps (:meth:`replay_chain_cut` says whether that left any
+        out); each row also carries its ``step``.
         """
         start = self._node_id_for_ref(run_id, "run")
         if start is None:
@@ -378,55 +435,71 @@ class LineageStore:
                 SELECT e.source_id, e.target_id, c.step + 1,
                        c.path || e.target_id || ','
                 FROM lineage_edges e JOIN chain c ON e.source_id = c.target_id
-                WHERE e.edge_type = 'replayed_from' AND c.step < 100
+                WHERE e.edge_type = 'replayed_from' AND c.step < ?
                   AND instr(c.path, ',' || e.target_id || ',') = 0
             )
             SELECT n.node_id, n.kind, n.ref, n.payload, c.step
             FROM chain c JOIN lineage_nodes n ON n.node_id = c.target_id
             ORDER BY c.step
             """,
-            (start,),
+            (start, max_steps),
         ).fetchall()
         return self._rows_to_dicts(rows)
 
+    def replay_chain_cut(self, run_id: str, max_steps: int = 100) -> bool:
+        """Does :meth:`replay_chain` stop before the end of the chain?"""
+        return len(self.replay_chain(run_id, max_steps + 1)) > len(
+            self.replay_chain(run_id, max_steps)
+        )
+
     def insert_edge(self, edge: LineageEdge) -> None:
         """Persist *edge* and its implied nodes idempotently using ``INSERT OR IGNORE``."""
+        with self._conn:
+            self.insert_edge_uncommitted(self._conn, edge)
+
+    @staticmethod
+    def ensure_schema(conn: sqlite3.Connection) -> None:
+        """Create the lineage tables on *conn*. Commits any open transaction."""
+        conn.executescript(_DDL)
+
+    @staticmethod
+    def insert_edge_uncommitted(conn: sqlite3.Connection, edge: LineageEdge) -> None:
+        """:meth:`insert_edge` on the caller's connection; the caller commits."""
         src_node = _make_node_from_edge_dict(edge.source)
         tgt_node = _make_node_from_edge_dict(edge.target)
-        with self._conn:
-            for node in {src_node.node_id: src_node, tgt_node.node_id: tgt_node}.values():
-                self._conn.execute(
-                    """
-                    INSERT OR IGNORE INTO lineage_nodes
-                        (node_id, kind, ref, first_seen_capsule_run_id, payload)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (
-                        node.node_id,
-                        node.kind,
-                        node.ref,
-                        node.first_seen_capsule_run_id,
-                        json.dumps(node.payload),
-                    ),
-                )
-            self._conn.execute(
+        for node in {src_node.node_id: src_node, tgt_node.node_id: tgt_node}.values():
+            conn.execute(
                 """
-                INSERT OR IGNORE INTO lineage_edges
-                    (edge_id, edge_type, source_id, target_id,
-                     capsule_run_id, confidence, created_at, payload)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT OR IGNORE INTO lineage_nodes
+                    (node_id, kind, ref, first_seen_capsule_run_id, payload)
+                VALUES (?, ?, ?, ?, ?)
                 """,
                 (
-                    edge.edge_id,
-                    edge.edge_type,
-                    src_node.node_id,
-                    tgt_node.node_id,
-                    edge.capsule_run_id,
-                    edge.confidence,
-                    edge.created_at,
-                    json.dumps(edge.as_dict()),
+                    node.node_id,
+                    node.kind,
+                    node.ref,
+                    node.first_seen_capsule_run_id,
+                    json.dumps(node.payload),
                 ),
             )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO lineage_edges
+                (edge_id, edge_type, source_id, target_id,
+                 capsule_run_id, confidence, created_at, payload)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                edge.edge_id,
+                edge.edge_type,
+                src_node.node_id,
+                tgt_node.node_id,
+                edge.capsule_run_id,
+                edge.confidence,
+                edge.created_at,
+                json.dumps(edge.as_dict()),
+            ),
+        )
 
     def build_hot_index(self, max_nodes: int = 100_000) -> Any:
         """Construct an optional hot in-memory impact index from this store.
@@ -441,9 +514,13 @@ class LineageStore:
         return build_hot_index(self, max_nodes=max_nodes)
 
     def time_travel(
-        self, ref: str, asof: str, kind: str | None = None, limit: int = 5000
+        self, ref: str, asof: str, kind: str | None = None, limit: int = 5000,
+        depth: int = 1,
     ) -> list[dict[str, Any]]:
-        """Edges touching *ref* created at or before *asof*, oldest first (at most *limit*).
+        """Edges near *ref* created at or before *asof*, oldest first (at most *limit*).
+
+        *depth* 1 is the edges touching *ref*. Each further hop goes on in the same
+        direction, upstream or downstream, over edges that existed at *asof*.
 
         *asof* is ISO-8601, compared as an instant (any offset; none means UTC).
         Raises :class:`ValueError` when it is not a timestamp.
@@ -455,17 +532,31 @@ class LineageStore:
             return []
         rows = self._conn.execute(
             """
+            WITH RECURSIVE up(node, hop) AS (
+                SELECT ?, 0
+                UNION
+                SELECT e.target_id, up.hop + 1
+                FROM lineage_edges e JOIN up ON e.source_id = up.node
+                WHERE up.hop < ? AND nova_instant(e.created_at) <= ?
+            ), down(node, hop) AS (
+                SELECT ?, 0
+                UNION
+                SELECT e.source_id, down.hop + 1
+                FROM lineage_edges e JOIN down ON e.target_id = down.node
+                WHERE down.hop < ? AND nova_instant(e.created_at) <= ?
+            )
             SELECT e.edge_id, e.edge_type, e.confidence, e.created_at,
                    ns.node_id AS source_node_id, ns.kind AS source_kind, ns.ref AS source_ref,
                    nt.node_id AS target_node_id, nt.kind AS target_kind, nt.ref AS target_ref
             FROM lineage_edges e
             JOIN lineage_nodes ns ON ns.node_id = e.source_id
             JOIN lineage_nodes nt ON nt.node_id = e.target_id
-            WHERE (e.source_id = ? OR e.target_id = ?)
+            WHERE (e.source_id IN (SELECT node FROM up)
+                   OR e.target_id IN (SELECT node FROM down))
               AND nova_instant(e.created_at) <= ?
-            ORDER BY nova_instant(e.created_at)
+            ORDER BY nova_instant(e.created_at), e.edge_id
             LIMIT ?
             """,
-            (node_id, node_id, cutoff, limit),
+            (node_id, depth - 1, cutoff, node_id, depth - 1, cutoff, cutoff, limit),
         ).fetchall()
         return self._rows_to_dicts(rows)

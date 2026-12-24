@@ -1486,5 +1486,20 @@
   },
   "nova view show": {
     "status": "builder-only"
+  },
+  "nova capsule import-temporal": {
+    "status": "builder-only"
+  },
+  "nova eval evidence-gate": {
+    "status": "builder-only"
+  },
+  "nova evidence sample-index": {
+    "status": "builder-only"
+  },
+  "nova evidence verify-sample": {
+    "status": "builder-only"
+  },
+  "nova incident handover": {
+    "status": "builder-only"
   }
 }

@@ -37,10 +37,10 @@ from typing import Annotated, Any
 import typer
 import yaml
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _bounded_yaml
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, FORCE_UNSEAL_HELP
+from novafabric.cli._markup import safe as escape
 
 app = typer.Typer(
     name="science",
@@ -270,6 +270,7 @@ def receipt_verify(
 
     from novafabric.science.provenance import ScienceProvenanceError
     from novafabric.science.reproducibility import (
+        check_receipt_block,
         receipt_from_capsule,
         science_root_from_capsule,
         verify_receipt,
@@ -278,6 +279,7 @@ def receipt_verify(
     capsule_dir = _capsule_dir(capsule)
     manifest = _read_manifest(capsule_dir)
     try:
+        check_receipt_block(manifest)
         receipt = receipt_from_capsule(manifest)
     except (ValidationError, ScienceProvenanceError) as exc:
         err_console.print(f"[red]Malformed reproducibility_receipt:[/red] {exc}")

@@ -33,7 +33,8 @@ export function useFilteredRuns({
 
   useEffect(() => {
     if (!filter) { setResult(null); setError(null); setLoading(false); return; }
-    let cancelled = false;
+    // A replaced or abandoned filter cancels its request; its late answer is ignored.
+    const abort = new AbortController();
     setLoading(true);
     setError(null);
     fetcher({
@@ -42,11 +43,11 @@ export function useFilteredRuns({
       since: since || undefined,
       until: endOfDay(until),
       limit: 200,
-    })
-      .then(r => { if (!cancelled) setResult(r); })
-      .catch(e => { if (!cancelled) { setResult(null); setError((e as Error).message); } })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
+    }, abort.signal)
+      .then(r => { if (!abort.signal.aborted) setResult(r); })
+      .catch(e => { if (!abort.signal.aborted) { setResult(null); setError((e as Error).message); } })
+      .finally(() => { if (!abort.signal.aborted) setLoading(false); });
+    return () => abort.abort();
   }, [filter, scope, since, until, refreshTick, fetcher]);
 
   return { result, loading, error };

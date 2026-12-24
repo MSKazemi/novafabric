@@ -112,6 +112,8 @@ def test_the_overlay_keeps_state_off_the_read_only_root() -> None:
     production = {entry["name"] for entry in _load(PRODUCTION)["extraEnv"]}
     assert production <= set(env), "the overlay replaces the list, so it must repeat these"
     assert env["HOME"] == "/home/nova"
+    # getpass.getuser() raises for a UID with no passwd entry unless this is set.
+    assert env["LOGNAME"] == "nova"
     assert env["NOVAFABRIC_KEYRING_DIR"].startswith("/data/")
     assert overlay["securityContext"]["readOnlyRootFilesystem"] is True
 

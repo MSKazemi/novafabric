@@ -77,6 +77,9 @@ export default defineConfig({
     'network-requests.spec.ts',
     // The Knowledge-graph tab: store status and each unavailable state.
     'dashboard-kg.spec.ts',
+    // Replay views across reload and Back, with the API unreachable: nothing read from a replay is kept
+    // in the browser and no request leaves the app's origin.
+    'dashboard-replay-reload.spec.ts',
   ],
   timeout: 60_000,
   expect: { timeout: 10_000 },

@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from novafabric._time_bounds import lower_bound, stored_time, upper_bound
+
 logger = logging.getLogger(__name__)
 
 _DDL = """
@@ -45,7 +47,11 @@ CREATE INDEX IF NOT EXISTS idx_runs_cache_created_day
 
 # Success semantics used by the report builders since v0.30: a run counts as a
 # success when the process exited 0 or the capsule recorded status "ok".
-_SUCCESS_SQL = "(exit_code = 0 OR status = 'ok')"
+# An adapter run can exit 0 and still not have finished ('partial').
+_SUCCESS_SQL = (
+    "((exit_code = 0 OR status = 'ok') AND "
+    "COALESCE(status, '') NOT IN ('failure', 'partial', 'aborted'))"
+)
 
 
 def ensure_runs_cache(conn: sqlite3.Connection) -> None:
@@ -69,8 +75,8 @@ def upsert_run(conn: sqlite3.Connection, summary: dict[str, Any]) -> None:
         (
             summary.get("run_id"),
             summary.get("status"),
-            summary.get("created_at"),
-            summary.get("finished_at"),
+            stored_time(summary.get("created_at")),
+            stored_time(summary.get("finished_at")),
             summary.get("duration_ms"),
             summary.get("exit_code"),
             summary.get("model_call_count", 0),
@@ -81,6 +87,27 @@ def upsert_run(conn: sqlite3.Connection, summary: dict[str, Any]) -> None:
             summary.get("capsule_path"),
         ),
     )
+
+
+class RunIdConflictError(ValueError):
+    """Another capsule still on disk holds the index row of this run_id."""
+
+
+def rival_holder(conn: sqlite3.Connection, run_id: str, capsule_dir: Path) -> Path | None:
+    """The other capsule whose row *capsule_dir* may not take for *run_id*, else ``None``.
+
+    The rule of :func:`index_runs`, for callers that index one capsule: without it
+    any capsule claiming a run_id replaced that run's row.
+    """
+    row = conn.execute(
+        "SELECT capsule_path FROM runs_cache WHERE run_id = ?", (run_id,)
+    ).fetchone()
+    holder = _row_owner(row[0]) if row else None
+    if holder is None or holder == capsule_dir.resolve():
+        return None
+    if capsule_dir.name == run_id and holder.name != run_id:
+        return None  # the run's own capsule takes the row back
+    return holder
 
 
 @dataclass(frozen=True)
@@ -258,8 +285,8 @@ def index_runs(
                 (
                     run_id,
                     m.get("status"),
-                    m.get("created_at"),
-                    m.get("finished_at"),
+                    stored_time(m.get("created_at")),
+                    stored_time(m.get("finished_at")),
                     m.get("duration_ms"),
                     m.get("exit_code"),
                     m.get("model_call_count", 0),
@@ -308,6 +335,31 @@ def index_runs(
     return RunsIndexResult(inserted=inserted, conflicts=conflicts)
 
 
+def _text_matches(run_id: object, command_json: object, needle: str) -> int:
+    """Whether *needle* is in the run_id or the space-joined command, ignoring case.
+
+    Decoded here rather than matched with ``LIKE`` on the stored JSON text, which
+    escapes quotes and non-ASCII characters, separates tokens with ``", "`` (so a
+    phrase never matched) and reads ``%`` / ``_`` in the needle as wildcards. It is
+    the same rule the capsule scan applies when there is no index.
+    """
+    if isinstance(run_id, str) and needle in run_id.lower():
+        return 1
+    if not isinstance(command_json, str):
+        return 0
+    return int(needle in _command_text(command_json).lower())
+
+
+def _command_text(command_json: str) -> str:
+    try:
+        command = json.loads(command_json)
+    except (ValueError, RecursionError):
+        return command_json
+    if isinstance(command, list):
+        return " ".join(str(token) for token in command)
+    return str(command)
+
+
 def query_runs(
     conn: sqlite3.Connection,
     *,
@@ -322,6 +374,12 @@ def query_runs(
 ) -> tuple[list[dict[str, Any]], int]:
     """Return (page, total_count) from the index.
 
+    ``total_count`` counts every row the filters match, on every page: ``after``
+    and ``offset`` choose the page and never change it.
+
+    ``q`` matches the run_id or the command, ``agent`` the command only: a literal
+    substring, ignoring case.
+
     Filters are applied at the SQL layer so only matching rows are read.
     Returns empty lists when the cache is unpopulated (caller must fall back).
 
@@ -335,47 +393,50 @@ def query_runs(
     """
     where_parts = ["1=1"]
     params: list[Any] = []
-    if after is not None:
-        if after[0] is None:
-            # Cursor already in the NULL created_at tail: page by run_id.
-            where_parts.append("(created_at IS NULL AND run_id < ?)")
-            params.append(after[1])
-        else:
-            # DESC keyset: strictly older than the cursor position — plus the
-            # NULL tail, which sorts after every non-NULL created_at.
-            where_parts.append(
-                "((created_at, run_id) < (?, ?) OR created_at IS NULL)"
-            )
-            params.extend([after[0], after[1]])
     if since:
         where_parts.append("created_at >= ?")
-        params.append(since)
+        params.append(lower_bound(since))
     if until:
-        where_parts.append("created_at <= ?")
-        params.append(until)
+        # An empty date is no date: NULL already fails the comparison.
+        where_parts.append("created_at > '' AND created_at <= ?")
+        params.append(upper_bound(until))
     if status and status != "all":
         where_parts.append("status = ?")
         params.append(status)
+    if q or agent:
+        conn.create_function("nf_text_matches", 3, _text_matches, deterministic=True)
     if q:
-        where_parts.append(
-            "(LOWER(run_id) LIKE ? OR LOWER(command_json) LIKE ?)"
-        )
-        pattern = f"%{q.lower()}%"
-        params.extend([pattern, pattern])
+        where_parts.append("nf_text_matches(run_id, command_json, ?)")
+        params.append(q.lower())
     if agent:
-        # Substring match on the stored command tokens (run-history report
-        # filter). SQL-side so keyset pages stay full-sized.
-        where_parts.append("LOWER(command_json) LIKE ?")
-        params.append(f"%{agent.lower()}%")
+        # Run-history report filter. SQL-side so keyset pages stay full-sized.
+        where_parts.append("nf_text_matches(NULL, command_json, ?)")
+        params.append(agent.lower())
 
-    where = " AND ".join(where_parts)
     total = conn.execute(
-        f"SELECT COUNT(*) FROM runs_cache WHERE {where}", params
+        f"SELECT COUNT(*) FROM runs_cache WHERE {' AND '.join(where_parts)}", params
     ).fetchone()[0]
+
+    # The cursor position is applied after the count: it selects the page only.
+    seek_parts: list[str] = []
+    seek_params: list[Any] = []
+    if after is not None:
+        if after[0] is None:
+            # Cursor already in the NULL created_at tail: page by run_id.
+            seek_parts.append("(created_at IS NULL AND run_id < ?)")
+            seek_params.append(after[1])
+        else:
+            # DESC keyset: strictly older than the cursor position — plus the
+            # NULL tail, which sorts after every non-NULL created_at.
+            seek_parts.append(
+                "((created_at, run_id) < (?, ?) OR created_at IS NULL)"
+            )
+            seek_params.extend([after[0], after[1]])
+    where = " AND ".join([*where_parts, *seek_parts])
     rows = conn.execute(
         f"SELECT * FROM runs_cache WHERE {where} ORDER BY created_at DESC, run_id DESC"
         f" LIMIT ? OFFSET ?",
-        [*params, limit, 0 if after is not None else offset],
+        [*params, *seek_params, limit, 0 if after is not None else offset],
     ).fetchall()
     out = []
     for row in rows:
@@ -391,17 +452,23 @@ def _window_where(
 ) -> tuple[str, list[Any]]:
     """Build the shared created_at window predicate.
 
-    ``until`` compares on the date prefix so a bare date covers its whole day
-    (same convention as the analytics summary endpoint).
+    A bare ``until`` date covers its whole day; a time, with or without an
+    offset, is an inclusive UTC instant. The date prefix is compared first so the
+    day index still serves the query.
     """
     where = ["created_at IS NOT NULL"]
     params: list[Any] = []
     if since:
         where.append("created_at >= ?")
-        params.append(since)
+        params.append(lower_bound(since))
     if until:
+        last = upper_bound(until)
+        where.append("created_at > ''")
         where.append("substr(created_at, 1, 10) <= ?")
-        params.append(until[:10])
+        params.append(last[:10])
+        if "T" in last:
+            where.append("created_at <= ?")
+            params.append(last)
     return " AND ".join(where), params
 
 

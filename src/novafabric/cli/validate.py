@@ -8,7 +8,6 @@ from pathlib import Path
 import jsonschema  # type: ignore[import-untyped]
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
@@ -36,6 +35,7 @@ from novafabric.cli._capsule_ref import (
     resolve_capsule_ref,
 )
 from novafabric.cli._markup import safe
+from novafabric.cli._markup import safe as escape
 from novafabric.spec.validator import (
     SpecValidationError,
     print_spec_error,
@@ -296,7 +296,8 @@ def _validate_capsule(capsule_dir: Path) -> None:
         lineage_text = None
     if lineage_text is not None:
         lineage_schema = _load_schema("lineage-edge.schema.json")
-        for i, line in enumerate(lineage_text.splitlines(), 1):
+        # "\n" only: str.splitlines would cut a record at a U+2028 in a string.
+        for i, line in enumerate(lineage_text.split("\n"), 1):
             line = line.strip()
             if not line:
                 continue
@@ -450,6 +451,11 @@ def _validate_tool_schemas(
             f"  [yellow]![/yellow] {report.unresolved} record(s) had an "
             "unresolvable schema_ref (verdict null)"
         )
+    if report.not_checked:
+        console.print(
+            f"  [yellow]![/yellow] {safe(report.not_checked)} record(s) not checked: "
+            "schema validation did not finish"
+        )
     for violation in report.violations:
         console.print(
             f"  [red]✗[/red] {safe(violation['tool_name'])} "
@@ -460,7 +466,7 @@ def _validate_tool_schemas(
                 f"      {safe(err['target'])} {safe(err['path'])}: {safe(err['message'])}"
             )
     gate = (
-        "exit 1 on violation or unparseable line" if fail_on_violation
+        "exit 1 on violation, unfinished check or unparseable line" if fail_on_violation
         else "report-only; exit 0"
     )
     console.print(
@@ -469,7 +475,9 @@ def _validate_tool_schemas(
     )
     # A74: under the gate an unparseable line is a violation. A record the
     # gate could not read must not pass it (A23: never True for the unchecked).
-    if fail_on_violation and (report.violations or report.unparseable):
+    if fail_on_violation and (
+        report.violations or report.not_checked or report.unparseable
+    ):
         raise typer.Exit(code=1)
 
 

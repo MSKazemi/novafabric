@@ -61,13 +61,15 @@ class DeliveryResult:
 
     ``attempts`` counts every HTTP POST made, including bounded retries.
     ``status_code`` is the last HTTP status received, or None on a connect
-    error (additive, ADR-0205 delivery-log support).
+    error (additive, ADR-0205 delivery-log support). ``partial`` marks a failed
+    delivery that some recipients still received (email).
     """
 
     ok: bool
     attempts: int
     error: str | None = None
     status_code: int | None = None
+    partial: bool = False
 
 
 def is_outbound(sink: object) -> bool:

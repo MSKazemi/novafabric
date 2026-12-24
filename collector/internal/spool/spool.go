@@ -13,13 +13,14 @@
 // process that crashed before committing; it is discarded automatically.
 // Fully committed .jsonl segments survive restarts.
 //
-// Backpressure: when total spool size exceeds maxBytes, Write evicts the
-// oldest acknowledged segment.  If no acknowledged segment exists and the
-// spool is still full, ErrBackpressure is returned.
+// Backpressure: when an event would take the spool over maxBytes, Write evicts
+// the oldest acknowledged segments.  If that does not make room, the write is
+// refused with ErrBackpressure and counted (SpoolStats.RefusedWrites).
 package spool
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -37,22 +38,46 @@ import (
 // cannot free enough space.
 var ErrBackpressure = fmt.Errorf("spool: backpressure — spool full, event dropped")
 
-// MaxEventBytes is the largest single event a Write accepts, and the largest line the
-// readers (spool and DLQ replay) will scan. It is explicit because bufio.Scanner's default
-// token limit is 64 KiB: a longer line made the whole segment unreadable and the checkpoint
-// then advanced past it (review go-collector-ts-packages-06). 1 MiB is far above any
-// envelope; NATS' default max_payload is also 1 MiB, so a larger event could not be
-// forwarded anyway.
-const MaxEventBytes = 1 << 20
+// maxLineBytes is the largest line the readers (spool and DLQ replay) will scan. It is
+// explicit because bufio.Scanner's default token limit is 64 KiB: a longer line made the
+// whole segment unreadable and the checkpoint then advanced past it (review
+// go-collector-ts-packages-06).
+const maxLineBytes = 1 << 20
+
+// publishHeadroom is what a writer leaves free below NATS' default max_payload (1 MiB) for
+// the headers the forwarder adds, which the server counts as payload. An event without that
+// room was spooled but never published, and the forwarder stopped at it on every restart.
+const publishHeadroom = 4 << 10
+
+// MaxEventBytes is the largest single event a Write accepts.
+const MaxEventBytes = maxLineBytes - publishHeadroom
 
 // ErrEventTooLarge is returned by Write for an event over MaxEventBytes. The event is not
 // spooled; the writer can count the rejection.
 var ErrEventTooLarge = fmt.Errorf("spool: event exceeds %d bytes, rejected", MaxEventBytes)
 
-// newEventScanner returns a line scanner that accepts lines up to MaxEventBytes.
+// ErrEmbeddedNewline is returned for an event with a newline inside it. A segment holds one
+// event per line, so the reader would deliver it as several broken events.
+var ErrEmbeddedNewline = errors.New("spool: event has an embedded newline, rejected")
+
+// CheckEvent returns eventJSON as a writer may store it: one trailing newline is removed
+// (the writer adds its own), and an event that is too large or still holds a newline is
+// refused.
+func CheckEvent(eventJSON []byte) ([]byte, error) {
+	eventJSON = bytes.TrimSuffix(eventJSON, []byte("\n"))
+	if len(eventJSON) > MaxEventBytes {
+		return nil, ErrEventTooLarge
+	}
+	if bytes.IndexByte(eventJSON, '\n') >= 0 {
+		return nil, ErrEmbeddedNewline
+	}
+	return eventJSON, nil
+}
+
+// newEventScanner returns a line scanner that accepts lines up to maxLineBytes.
 func newEventScanner(r io.Reader) *bufio.Scanner {
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64<<10), MaxEventBytes+1)
+	sc.Buffer(make([]byte, 0, 64<<10), maxLineBytes+1)
 	return sc
 }
 
@@ -85,6 +110,8 @@ type SpoolStats struct {
 	SegmentCount   int
 	TotalBytes     int64
 	OldestEventAge time.Duration
+	// RefusedWrites counts the writes this Spool refused because it was full.
+	RefusedWrites  uint64
 }
 
 // Spool is a durable on-disk event queue.  A single Spool must not be shared
@@ -96,6 +123,7 @@ type Spool struct {
 	seqNum     uint64
 	checkpoint *Checkpoint
 	metrics    SpoolMetrics
+	refused    uint64
 
 	// dlq is the optional dead-letter queue (A-3).  When non-nil, events that
 	// would otherwise be silently dropped under backpressure are routed here.
@@ -152,8 +180,13 @@ func NewSpool(dir string, maxBytes int64, metrics SpoolMetrics) (*Spool, error) 
 	// Find the first segment that has NOT been fully acknowledged.
 	// If no segment has ever been acknowledged (fresh spool), start from 0.
 	readIdx := 0
+	var readOffset int64
 	if cp.HasAcked() {
 		for i, seg := range segments {
+			if partlyAcked(seg, cp) {
+				readIdx, readOffset = i, cp.LastAckOffset()
+				break
+			}
 			if seqFromPath(seg) > cp.LastAckSeq() {
 				readIdx = i
 				break
@@ -173,6 +206,7 @@ func NewSpool(dir string, maxBytes int64, metrics SpoolMetrics) (*Spool, error) 
 		metrics:      metrics,
 		readSegments: segments,
 		readIdx:      readIdx,
+		readOffset:   readOffset,
 	}, nil
 }
 
@@ -212,26 +246,32 @@ func (s *Spool) routeToDLQ(eventJSON []byte, reason string) {
 // is full, the event is written to the DLQ and ErrBackpressure is still
 // returned so the caller knows the primary path was bypassed.  Without a DLQ
 // the event is silently dropped (legacy behaviour).
+//
+// An event CheckEvent refuses is not spooled and does not reach the DLQ.
 func (s *Spool) Write(eventJSON []byte) error {
-	if len(eventJSON) > MaxEventBytes {
-		return ErrEventTooLarge
+	eventJSON, err := CheckEvent(eventJSON)
+	if err != nil {
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// Enforce backpressure before writing.
-	total, err := totalSpoolBytes(s.dir)
-	if err != nil {
-		slog.Warn("spool: failed to compute spool size", "error", err)
-	} else if total >= s.maxBytes {
-		if evErr := evictOldest(s.dir, s.checkpoint, s.metrics); evErr != nil {
-			// eviction failed — route to DLQ when available.
-			s.routeToDLQ(eventJSON, "backpressure")
-			return ErrBackpressure
+	// Enforce backpressure before writing: the new segment counts too.
+	size := SegmentBytes(eventJSON)
+	for {
+		total, err := totalSpoolBytes(s.dir)
+		if err != nil {
+			slog.Warn("spool: failed to compute spool size", "error", err)
+			break
 		}
-		// Check again after eviction.
-		if total2, _ := totalSpoolBytes(s.dir); total2 >= s.maxBytes {
-			s.routeToDLQ(eventJSON, "still full after eviction")
+		if total+size <= s.maxBytes {
+			break
+		}
+		if evErr := evictOldest(s.dir, s.checkpoint, s.metrics); evErr != nil {
+			s.refused++
+			slog.Debug("spool: full, event refused", "dir", s.dir,
+				"bytes", total, "max_bytes", s.maxBytes, "refused_total", s.refused)
+			s.routeToDLQ(eventJSON, "backpressure")
 			return ErrBackpressure
 		}
 	}
@@ -325,7 +365,7 @@ const unreadableSuffix = ".unreadable"
 // s.mu.
 //
 // Only a segment whose content this reader cannot take (a header it does not know, a line
-// over MaxEventBytes) is set aside: reading it again would not help. An error from opening
+// over maxLineBytes) is set aside: reading it again would not help. An error from opening
 // or reading the file (permissions, a failing disk) says nothing about the content, so the
 // file stays a segment, the checkpoint does not pass it, and the error is returned.
 func (s *Spool) handleUnreadableLocked(segPath string, readErr error) error {
@@ -471,6 +511,7 @@ func (s *Spool) Stats() SpoolStats {
 		SegmentCount:   count,
 		TotalBytes:     total,
 		OldestEventAge: oldest,
+		RefusedWrites:  s.refused,
 	}
 }
 

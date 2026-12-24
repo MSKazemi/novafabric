@@ -177,7 +177,7 @@ hooks plug in through the `novafabric.hooks` entry-point group.
 
 **Redaction is a precondition.** Before a capsule is finalized, NovaFabric
 secret-scans the event streams, the manifest, `env.lock` and every file under `inputs/`
-and `outputs/` (27 API-key and token rules, one of them for the password in a
+and `outputs/` (30 API-key and token rules, one of them for the password in a
 `user:password@` URL; PII masking is a separate opt-in). Detected
 values are redacted in place, and a hash-chained `redaction-proof.json` records what was
 checked. The scanner matches **known key formats**: a capsule is *secret-scanned*, not
@@ -201,8 +201,9 @@ NovaFabric does **not** claim exact replay of remote LLM calls. See the
 **Evidence.** Sealing is opt-in. Once you configure a signing key, each capsule is
 signed (DSSE, ECDSA P-256), entered in a tamper-evident Merkle log, and optionally
 timestamped (RFC 3161). `nova verify` checks it offline. `nova export-evidence` builds a
-signed Evidence Bundle: a ZIP that can be verified with only `sha256sum` and an Ed25519
-verifier, with **no NovaFabric runtime required**
+signed Evidence Bundle: a ZIP whose file digests and signatures you can check with `sha256sum`
+and an Ed25519 verifier, with no NovaFabric runtime. `nova verify` runs the full check, which
+also finds added files; the capsule's own seal is a separate `nova verify` on `run-capsule/`
 ([what the bundle contains](docs/architecture/sealing-and-verification.md#what-is-in-the-bundle)).
 
 **Architecture.** There are exactly two top-level formats, the Run Capsule and the

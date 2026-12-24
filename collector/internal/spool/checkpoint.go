@@ -1,9 +1,12 @@
 package spool
 
 import (
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -131,6 +134,28 @@ func (cp *Checkpoint) HasAcked() bool { return cp.data.Initialized }
 // up to which events have been consumed.
 func (cp *Checkpoint) LastAckOffset() int64 { return cp.data.LastAckOffset }
 
+// partlyAcked reports whether path is the checkpoint's segment with events after the
+// acknowledged offset. The offset must end a line of this file, so a segment that merely
+// reuses the number is not read from the middle of an event.
+func partlyAcked(path string, cp *Checkpoint) bool {
+	off := cp.LastAckOffset()
+	if !cp.HasAcked() || seqFromPath(path) != cp.LastAckSeq() || off <= 0 {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size()-headerSize <= off {
+		return false
+	}
+	var last [1]byte
+	_, err = f.ReadAt(last[:], headerSize+off-1)
+	return err == nil && last[0] == '\n'
+}
+
 // recoverSegments scans dir and returns the paths of all fully committed
 // .jsonl segment files, sorted by sequence number.  Any .jsonl.tmp files
 // are discarded (logged at WARN level for each one) — they represent
@@ -179,10 +204,29 @@ func recoverSegments(dir string) ([]string, error) {
 	return segments, nil
 }
 
+// setHeaderSeq rewrites and syncs the sequence in a segment file's header.
+func setHeaderSeq(path string, seq uint64) error {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], seq)
+	_, err = f.WriteAt(b[:], 4)
+	if err == nil {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
+}
+
 // promoteCompleteTmp renames a completed <seq>[.pid].jsonl.tmp to <seq>.jsonl and returns the
 // new path. It reports false (leaving the file for the caller to discard) when the header is
 // unreadable, the writer had not finished, the sequence in the header disagrees with the
 // name, or a committed segment with that sequence already exists.
+//
+// A sequence the checkpoint has reached would be skipped by the reader and then deleted as
+// acknowledged, so such a segment is given a new one above the checkpoint and every committed
+// segment. If it had been forwarded after all, it is sent twice (delivery is at least once).
 func promoteCompleteTmp(dir, tmpPath string) (string, bool) {
 	f, err := os.Open(tmpPath)
 	if err != nil {
@@ -202,10 +246,32 @@ func promoteCompleteTmp(dir, tmpPath string) (string, bool) {
 	if seqFromPath(strings.SplitN(base, ".", 2)[0]) != hdr.Seq {
 		return "", false
 	}
-	dst := filepath.Join(dir, fmt.Sprintf("%020d.jsonl", hdr.Seq))
-	// link(2) fails if dst exists, where rename(2) would replace a committed segment.
-	if err := os.Link(tmpPath, dst); err != nil {
+	cp, err := LoadCheckpoint(dir)
+	if err != nil {
 		return "", false
+	}
+	seq, renumber := hdr.Seq, cp.HasAcked() && hdr.Seq <= cp.LastAckSeq()
+	if renumber {
+		seq = cp.LastAckSeq() + 1
+	}
+	var dst string
+	for {
+		if renumber {
+			if err := setHeaderSeq(tmpPath, seq); err != nil {
+				slog.Warn("spool: could not renumber a completed temp segment", "path", tmpPath, "error", err)
+				return "", false
+			}
+		}
+		dst = filepath.Join(dir, fmt.Sprintf("%020d.jsonl", seq))
+		// link(2) fails if dst exists, where rename(2) would replace a committed segment.
+		err := os.Link(tmpPath, dst)
+		if err == nil {
+			break
+		}
+		if !renumber || !errors.Is(err, fs.ErrExist) {
+			return "", false
+		}
+		seq++
 	}
 	_ = os.Remove(tmpPath)
 	if err := syncDirFn(dir); err != nil {

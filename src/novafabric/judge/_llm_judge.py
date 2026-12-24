@@ -67,6 +67,13 @@ class LLMJudgeAPIError(RuntimeError):
 JUDGE_ENDPOINT_ENV = "NOVA_JUDGE_ENDPOINT"
 
 
+def _shown_error(exc: Exception, api_base: str) -> str:
+    """*exc* as text, with no password from the endpoint URL (httpx quotes it)."""
+    from novafabric.events.hygiene import scrub_url  # noqa: PLC0415
+
+    return scrub_url(str(exc), f"{api_base}/chat/completions")
+
+
 class LLMJudge:
     """Judges outputs using an LLM with self-consistency (K samples).
 
@@ -141,15 +148,16 @@ class LLMJudge:
                 # Single sample failure: record uncertain and continue
                 failed_calls.append(exc)
                 sample_verdicts.append("uncertain")
-                sample_rationales.append(f"API call failed: {exc}")
+                sample_rationales.append(f"API call failed: {_shown_error(exc, api_base)}")
                 continue
             sample_verdicts.append(verdict)
             sample_rationales.append(rationale)
 
         if len(failed_calls) == self.k_samples:
             raise LLMJudgeAPIError(
-                f"all {self.k_samples} judge calls failed: {failed_calls[-1]}"
-            ) from failed_calls[-1]
+                f"all {self.k_samples} judge calls failed: "
+                f"{_shown_error(failed_calls[-1], api_base)}"
+            ) from None  # the original names the endpoint, password included
 
         pass_count = sample_verdicts.count("pass")
         fail_count = sample_verdicts.count("fail")

@@ -146,3 +146,18 @@ def test_interrupted_write_keeps_the_previous_files(
         anchor_capsule(capsule, signer)
 
     assert {p.name: p.read_bytes() for p in (capsule / ".ledger").iterdir()} == before
+
+
+@pytest.mark.parametrize("anchored", ["sha256:" + "0" * 64, None], ids=["wrong", "missing"])
+def test_a_local_anchor_value_is_checked(capsule: Path, anchored: str | None) -> None:
+    assert verify_ledger(capsule).exit is LedgerExit.OK  # as anchor_capsule wrote it
+    path = capsule / _CHECKPOINT
+    checkpoint = json.loads(path.read_text())
+    assert checkpoint["anchor"]["method"] == "none"
+    if anchored is None:
+        del checkpoint["anchor"]["anchored_value"]
+    else:
+        checkpoint["anchor"]["anchored_value"] = anchored
+    path.write_text(json.dumps(checkpoint))
+
+    assert verify_ledger(capsule).exit is LedgerExit.ANCHOR_MISMATCH

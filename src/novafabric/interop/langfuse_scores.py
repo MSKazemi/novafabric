@@ -1,0 +1,347 @@
+"""Offline mapping of an exported Langfuse score file onto :class:`Score`.
+
+Reads a file the user already has. There is no client, credential or network
+call here, and nothing is written.
+
+A Langfuse score names no subject digest, evaluator identity or eval card, all of
+which :class:`Score` requires. They come only from the caller's bindings: a
+record without one is reported as unmapped, never filled in. Comments, metadata,
+author ids and text scores are not kept; a categorical label is kept only when
+the caller declared it, because Langfuse accepts any string there.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import stat
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Mapping
+
+from novafabric.eval.scores import Score, ScoreSource, ScoreValueType
+
+MAX_BYTES = 8 * 1024 * 1024
+MAX_RECORDS = 10_000
+
+_SHA256_RE = re.compile(r"sha256:[0-9a-f]{64}")
+# What a report may quote from the file: identifier-shaped, so no prose gets out.
+_TOKEN_RE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+
+_LANGFUSE_SOURCES = ("ANNOTATION", "API", "EVAL")
+# Fields whose content reaches the mapped record; every other one is reported.
+_CARRIED = frozenset(
+    {"id", "name", "source", "dataType", "value", "stringValue", "timestamp",
+     "observationId", "subject"}
+)
+
+
+class LangfuseScoreImportError(ValueError):
+    """The file or the caller's bindings cannot be used at all."""
+
+
+@dataclass(frozen=True)
+class EvaluatorBinding:
+    """Who produced the scores of one ``(name, Langfuse source)`` pair.
+
+    ``source`` is needed for ``API`` and ``EVAL`` scores, which do not say what
+    kind of evaluator ran. ``categories`` lists the labels that may be kept.
+    """
+
+    evaluator_id: str
+    eval_card_digest: str
+    source: ScoreSource | None = None
+    categories: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class MappedScore:
+    """A ``Score`` plus where it came from. ``not_carried`` holds field names only."""
+
+    score: Score
+    langfuse_id: str
+    target_kind: str
+    target_id: str
+    not_carried: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class UnmappedScore:
+    """A record that was not mapped. ``reason`` is a fixed code."""
+
+    index: int
+    langfuse_id: str | None
+    reason: str
+
+
+@dataclass(frozen=True)
+class LangfuseScoreResult:
+    mapped: tuple[MappedScore, ...]
+    unmapped: tuple[UnmappedScore, ...]
+    #: The file is one page of an API listing that says more pages exist.
+    more_pages: bool
+
+
+class _Unmappable(Exception):
+    pass
+
+
+def read_langfuse_scores(
+    path: str | Path,
+    *,
+    subjects: Mapping[tuple[str, str], str],
+    evaluators: Mapping[tuple[str, str], EvaluatorBinding],
+    max_bytes: int = MAX_BYTES,
+) -> LangfuseScoreResult:
+    """:func:`map_langfuse_scores` over a regular file of at most *max_bytes*."""
+    try:
+        # O_NONBLOCK so that a FIFO is refused below instead of blocking here.
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise LangfuseScoreImportError("score file is not a regular file")
+            data = fh.read(max_bytes + 1)
+    except OSError as exc:
+        raise LangfuseScoreImportError(f"cannot read score file: {exc.strerror}") from exc
+    if len(data) > max_bytes:
+        raise LangfuseScoreImportError(f"score file is larger than {max_bytes} bytes")
+    return map_langfuse_scores(data, subjects=subjects, evaluators=evaluators)
+
+
+def map_langfuse_scores(
+    data: bytes,
+    *,
+    subjects: Mapping[tuple[str, str], str],
+    evaluators: Mapping[tuple[str, str], EvaluatorBinding],
+) -> LangfuseScoreResult:
+    """Map the score records in *data*: a JSON array, an API page, or JSON Lines.
+
+    *subjects* maps ``("observation" | "trace", Langfuse id)`` to the ``sha256:``
+    digest of the span or capsule the caller says it is. *evaluators* maps
+    ``(score name, Langfuse source)`` to an :class:`EvaluatorBinding`.
+
+    Raises :class:`LangfuseScoreImportError` when the whole input is unusable.
+    """
+    _check_bindings(subjects, evaluators)
+    records, more_pages = _parse(data)
+
+    first: dict[str, dict[str, Any]] = {}
+    conflicting: set[str] = set()
+    for record in records:
+        key = record.get("id")
+        if isinstance(key, str) and first.setdefault(key, record) != record:
+            conflicting.add(key)
+
+    mapped: list[MappedScore] = []
+    unmapped: list[UnmappedScore] = []
+    seen: set[str] = set()
+    for index, record in enumerate(records):
+        raw_id = record.get("id")
+        safe_id = raw_id if _is_token(raw_id) else None
+        try:
+            if safe_id is None:
+                raise _Unmappable("invalid_id")
+            if safe_id in conflicting:
+                raise _Unmappable("conflicting_duplicate_id")
+            if safe_id in seen:
+                continue
+            seen.add(safe_id)
+            mapped.append(_map_one(record, safe_id, subjects, evaluators))
+        except _Unmappable as exc:
+            unmapped.append(UnmappedScore(index, safe_id, str(exc)))
+    return LangfuseScoreResult(tuple(mapped), tuple(unmapped), more_pages)
+
+
+def _check_bindings(
+    subjects: Mapping[tuple[str, str], str],
+    evaluators: Mapping[tuple[str, str], EvaluatorBinding],
+) -> None:
+    for (kind, _), digest in subjects.items():
+        if kind not in ("observation", "trace") or not _SHA256_RE.fullmatch(digest):
+            raise LangfuseScoreImportError("a subject binding is not observation/trace -> sha256")
+    for (name, source), binding in evaluators.items():
+        if (
+            not name
+            or source not in _LANGFUSE_SOURCES
+            or not binding.evaluator_id
+            or not _SHA256_RE.fullmatch(binding.eval_card_digest)
+        ):
+            raise LangfuseScoreImportError("an evaluator binding is incomplete or malformed")
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return obj
+
+
+def _refuse_constant(_: str) -> None:
+    raise ValueError("non-finite number")
+
+
+def _loads(text: str) -> Any:
+    return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_refuse_constant)
+
+
+def _parse(data: bytes) -> tuple[list[dict[str, Any]], bool]:
+    if len(data) > MAX_BYTES:
+        raise LangfuseScoreImportError(f"score input is larger than {MAX_BYTES} bytes")
+    more_pages = False
+    try:
+        text = data.decode("utf-8-sig")
+        try:
+            document = _loads(text)
+        except json.JSONDecodeError:
+            # JSON Lines. Split on "\n" only: U+2028 may appear inside a string.
+            document = [_loads(line) for line in text.split("\n") if line.strip()]
+        if isinstance(document, dict) and isinstance(document.get("data"), list):
+            more_pages = _says_more(document.get("meta"))
+            document = document["data"]
+        elif isinstance(document, dict):
+            document = [document]
+    except (ValueError, RecursionError) as exc:
+        # Not the decoder's message: it can quote the file.
+        raise LangfuseScoreImportError("score input is not usable JSON or JSON Lines") from exc
+    if not isinstance(document, list) or not all(isinstance(r, dict) for r in document):
+        raise LangfuseScoreImportError("score input is not a list of score objects")
+    if len(document) > MAX_RECORDS:
+        raise LangfuseScoreImportError(f"score input has more than {MAX_RECORDS} records")
+    return document, more_pages
+
+
+def _says_more(meta: Any) -> bool:
+    if not isinstance(meta, dict):
+        return False
+    if meta.get("cursor"):  # v3 listing
+        return True
+    page, total = meta.get("page"), meta.get("totalPages")  # v2 listing
+    return isinstance(page, int) and isinstance(total, int) and page < total
+
+
+def _is_token(value: Any) -> bool:
+    return isinstance(value, str) and _TOKEN_RE.fullmatch(value) is not None
+
+
+def _target(record: dict[str, Any]) -> tuple[str, str]:
+    """The one trace or observation the record names; anything else is refused."""
+    flat = {
+        k: record[k]
+        for k in ("traceId", "observationId", "sessionId", "datasetRunId")
+        if record.get(k) is not None
+    }
+    subject = record.get("subject")
+    if subject is not None:
+        if flat or not isinstance(subject, dict):
+            raise _Unmappable("ambiguous_target")
+        kind, target = subject.get("kind"), subject.get("id")
+        if kind not in ("observation", "trace"):
+            raise _Unmappable("unsupported_target")
+    elif "sessionId" in flat or "datasetRunId" in flat:
+        raise _Unmappable("unsupported_target")
+    elif "observationId" in flat:
+        kind, target = "observation", flat["observationId"]
+    else:
+        kind, target = "trace", flat.get("traceId")
+    if not isinstance(target, str) or not target:
+        raise _Unmappable("no_target")
+    return kind, target
+
+
+def _value(
+    record: dict[str, Any], binding: EvaluatorBinding
+) -> tuple[bool | float | str, ScoreValueType]:
+    data_type, value = record.get("dataType"), record.get("value")
+    label = record.get("stringValue")
+    if data_type == "NUMERIC":
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            try:
+                number = float(value)
+            except OverflowError:
+                raise _Unmappable("invalid_value") from None
+            if math.isfinite(number):
+                return number, ScoreValueType.NUMERIC
+    elif data_type == "BOOLEAN":
+        # v3 writes a JSON boolean; v2 writes 1/0 with "True"/"False".
+        if isinstance(value, (bool, int, float)) and value in (0, 1):
+            if label is None or label == str(bool(value)):
+                return bool(value), ScoreValueType.BOOLEAN
+    elif data_type == "CATEGORICAL":
+        # v3 writes the label as the value; v2 writes it as stringValue.
+        category = value if isinstance(value, str) else label
+        if isinstance(category, str):
+            if category not in binding.categories:
+                raise _Unmappable("category_not_declared")
+            return category, ScoreValueType.CATEGORICAL
+    elif data_type in ("TEXT", "CORRECTION"):
+        raise _Unmappable("free_text_data_type")
+    else:
+        raise _Unmappable("unknown_data_type")
+    raise _Unmappable("invalid_value")
+
+
+def _created_at(value: Any) -> str:
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            pass
+        else:
+            if parsed.tzinfo is not None:
+                return parsed.isoformat()
+    raise _Unmappable("invalid_timestamp")
+
+
+def _map_one(
+    record: dict[str, Any],
+    langfuse_id: str,
+    subjects: Mapping[tuple[str, str], str],
+    evaluators: Mapping[tuple[str, str], EvaluatorBinding],
+) -> MappedScore:
+    kind, target = _target(record)
+    name, source = record.get("name"), record.get("source")
+    if source not in _LANGFUSE_SOURCES:
+        raise _Unmappable("unknown_source")
+    if not isinstance(name, str) or (binding := evaluators.get((name, source))) is None:
+        raise _Unmappable("evaluator_not_bound")
+    subject = subjects.get((kind, target))
+    if subject is None:
+        # No fall back from an observation to its trace: that is another subject.
+        raise _Unmappable("subject_not_bound")
+
+    score_source = binding.source
+    if source == "ANNOTATION":
+        if score_source not in (None, ScoreSource.HUMAN):
+            raise _Unmappable("source_conflict")
+        score_source = ScoreSource.HUMAN
+    elif score_source is None:
+        raise _Unmappable("source_not_declared")
+    elif source == "EVAL" and score_source is ScoreSource.HUMAN:
+        raise _Unmappable("source_conflict")
+
+    value, value_type = _value(record, binding)
+    score = Score(
+        subject=subject,
+        subject_kind="span" if kind == "observation" else "capsule",
+        name=name,
+        value=value,
+        value_type=value_type,
+        source=score_source,
+        evaluator_id=binding.evaluator_id,
+        eval_card_digest=binding.eval_card_digest,
+        created_at=_created_at(record.get("timestamp")),
+    )
+    carried = _CARRIED | ({"traceId"} if kind == "trace" else set())
+    not_carried = {
+        key if _is_token(key) else "<unreportable>"
+        for key, item in record.items()
+        if key not in carried and item is not None
+    }
+    # v2 writes a category's number beside its label; a Score holds one value.
+    if value_type is ScoreValueType.CATEGORICAL and not isinstance(record.get("value"), str):
+        if record.get("value") is not None:
+            not_carried.add("value")
+    return MappedScore(score, langfuse_id, kind, target, tuple(sorted(not_carried)))

@@ -31,6 +31,7 @@ from typing import Protocol
 from urllib.parse import urlsplit
 
 from novafabric.capsule._manifest_write import sealed_capsule_containing
+from novafabric.capture._line_append import append_to_log
 
 logger = logging.getLogger(__name__)
 
@@ -133,8 +134,7 @@ class FileBypassNotifier:
             raise BypassNotifyError(["file"], ["file: the path is in a sealed capsule"])
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            with self._path.open("a", encoding="utf-8") as fh:
-                fh.write(line)
+            append_to_log(self._path, line.encode("utf-8"))
         except OSError as exc:
             raise BypassNotifyError(
                 ["file"], [f"file: {type(exc).__name__}: {exc.strerror or exc}"]

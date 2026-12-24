@@ -9,10 +9,12 @@ from typing import Annotated, Any, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.tree import Tree
 
 from novafabric.capsule._manifest_write import sealed_capsule_containing
+from novafabric.cli._capsule_check import require_readable_capsule
+from novafabric.cli._markup import safe
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
 from novafabric.lineage._importer import (
     ImportResult,
@@ -95,12 +97,12 @@ def _render_column_facets(
         return
     console.print("[bold]Column facets:[/bold]")
     for edge, facets in faceted:
-        console.print(f"  edge [cyan]{edge['edge_type']}[/cyan] ({edge['edge_id']}):")
+        console.print(f"  edge [cyan]{safe(edge['edge_type'])}[/cyan] ({safe(edge['edge_id'])}):")
         for f in facets:
             cols = ", ".join(f.get("columns", [])) or "(row-level)"
             console.print(
-                f"    [yellow]{f.get('table')}[/yellow] "
-                f"{f.get('access')}/{f.get('confidence')}: {cols}"
+                f"    [yellow]{safe(f.get('table'))}[/yellow] "
+                f"{safe(f.get('access'))}/{safe(f.get('confidence'))}: {safe(cols)}"
             )
 
 
@@ -128,19 +130,8 @@ def _get_store() -> LineageStore:
 
 
 def _resolve_ref(store: LineageStore, ref: str, kind: str | None) -> str:
-    """Return the stored ref for *ref*, mapping a bare ``name@version`` to ``local:``.
-
-    Asset nodes are keyed ``<registry>:<name>@<version>``; a bare ``my-agent@v1.0``
-    (the form every asset command takes) resolves to the local registry when that
-    node exists. Anything else is returned unchanged.
-    """
-    if store.has_node(ref, kind):
-        return ref
-    if _is_bare_asset_ref(ref) and kind in (None, "asset"):
-        candidate = node_ref_for_asset("local", ref)
-        if store.has_node(candidate, kind):
-            return candidate
-    return ref
+    """The stored ref for *ref* (see :meth:`LineageStore.resolve_ref`)."""
+    return store.resolve_ref(ref, kind)
 
 
 def _is_bare_asset_ref(ref: str) -> bool:
@@ -165,8 +156,16 @@ def _render_nodes_text(nodes: list[dict[str, Any]], title: str) -> None:
         return
     tree = Tree(f"[bold]{title}[/bold]")
     for n in nodes:
-        tree.add(f"[cyan]{n['kind']}[/cyan]:[yellow]{n['ref']}[/yellow]")
+        tree.add(f"[cyan]{safe(n['kind'])}[/cyan]:[yellow]{safe(n['ref'])}[/yellow]")
     console.print(tree)
+
+
+def _warn_cut_by_depth(depth: int) -> None:
+    typer.echo(
+        f"Warning: partial result, there are more nodes beyond depth {depth} "
+        "(raise --depth).",
+        err=True,
+    )
 
 
 @lineage_app.command("provenance")
@@ -209,6 +208,8 @@ def provenance_cmd(
         typer.echo(json.dumps(results, indent=2))
     else:
         _render_nodes_text(results, f"Provenance of {ref}")
+    if store.cut_by_depth(ref, kind, depth, filter_types, downstream=False):
+        _warn_cut_by_depth(depth)
     if with_facets:
         _render_column_facets(store, ref, kind, results)
 
@@ -253,6 +254,8 @@ def blast_radius_cmd(
         typer.echo(json.dumps(results, indent=2))
     else:
         _render_nodes_text(results, f"Blast radius of {ref}")
+    if store.cut_by_depth(ref, kind, depth, filter_types, downstream=True):
+        _warn_cut_by_depth(depth)
     if with_facets:
         _render_column_facets(store, ref, kind, results)
 
@@ -276,6 +279,8 @@ def replay_chain_cmd(
     """
     store = _get_store()
     results = store.replay_chain(run_id=run_id)
+    if store.replay_chain_cut(run_id):
+        typer.echo("Warning: partial result, the chain goes on beyond 100 steps.", err=True)
     if output == "json":
         typer.echo(json.dumps(results, indent=2))
     else:
@@ -286,8 +291,8 @@ def replay_chain_cmd(
             for n in results:
                 step = n.get("step", "?")
                 label = (
-                    f"[dim]step {step}[/dim] "
-                    f"[cyan]{n['kind']}[/cyan]:[yellow]{n['ref']}[/yellow]"
+                    f"[dim]step {safe(step)}[/dim] "
+                    f"[cyan]{safe(n['kind'])}[/cyan]:[yellow]{safe(n['ref'])}[/yellow]"
                 )
                 tree.add(label)
             console.print(tree)
@@ -318,11 +323,18 @@ def time_travel_cmd(
       nova lineage time-travel my-agent@v1.0 --asof 2026-05-01T12:00:00Z --output json
     """
     store = _get_store()
+    ref = _resolve_ref(store, ref, kind)
     try:
-        results = store.time_travel(ref=ref, asof=asof, kind=kind)
+        results = store.time_travel(ref=ref, asof=asof, kind=kind, limit=5001)
     except ValueError as exc:
         console.print(f"x --asof is {exc}", style="red", markup=False, highlight=False)
         raise typer.Exit(code=1) from None
+    # Empty means "no edges yet" only for a ref the graph knows.
+    if not results and not store.has_node(ref, kind):
+        _exit_unknown_ref(ref)
+    if len(results) > 5000:
+        results = results[:5000]
+        typer.echo("Warning: partial result, only the oldest 5000 edges are shown.", err=True)
     if output == "json":
         typer.echo(json.dumps(results, indent=2))
     else:
@@ -332,10 +344,10 @@ def time_travel_cmd(
             console.print(f"[bold]Lineage snapshot for {ref} as of {asof}:[/bold]")
             for row in results:
                 console.print(
-                    f"  [cyan]{row['edge_type']}[/cyan]  "
-                    f"{row['source_kind']}:{row['source_ref']}  ->  "
-                    f"{row['target_kind']}:{row['target_ref']}"
-                    f"  [dim]{row['created_at']}[/dim]"
+                    f"  [cyan]{safe(row['edge_type'])}[/cyan]  "
+                    f"{safe(row['source_kind'])}:{safe(row['source_ref'])}  ->  "
+                    f"{safe(row['target_kind'])}:{safe(row['target_ref'])}"
+                    f"  [dim]{safe(row['created_at'])}[/dim]"
                 )
 
 
@@ -439,6 +451,10 @@ def export_prov_cmd(
         )
         raise typer.Exit(code=2)
 
+    require_readable_capsule(
+        capsule_dir, "nova lineage export-prov", records=("lineage.jsonl",)
+    )
+
     try:
         if fmt_norm == "prov-n":
             from novafabric.compliance.export.prov_n import export_prov_n
@@ -540,7 +556,10 @@ def emit_openlineage_cmd(
             raise typer.Exit(code=1)
 
     from novafabric.lineage._ol_transport import emit_to
-    from novafabric.lineage._openlineage import build_events_from_capsule
+    from novafabric.lineage._openlineage import (
+        build_events_from_capsule,
+        unexportable_reason,
+    )
 
     effective_facets = with_facets or otel_correlation
     delivered = 0
@@ -551,7 +570,10 @@ def emit_openlineage_cmd(
             with_otel_correlation=otel_correlation,
         )
         if not events:
-            console.print(f"[yellow]![/yellow] skipped {capsule_dir.name} (no capsule.yaml)")
+            console.print(
+                f"[yellow]![/yellow] skipped {capsule_dir.name} "
+                f"({escape(unexportable_reason(capsule_dir) or '')})"
+            )
             continue
         try:
             emit_to(events, target)

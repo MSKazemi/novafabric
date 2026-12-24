@@ -199,6 +199,38 @@
       ],
       "description": "ADR-0127: provenance of log_level; on disagreement the most severe source wins at capture and is recorded here."
     },
+    "gen_ai.tool.name": {
+      "type": "string",
+      "description": "Additive, optional. On a record written by OTLP ingest: OTel gen_ai.tool.name as the span sent it."
+    },
+    "gen_ai.tool.call.id": {
+      "type": "string",
+      "description": "Additive, optional. On a record written by OTLP ingest: OTel gen_ai.tool.call.id as the span sent it."
+    },
+    "gen_ai.tool.description": {
+      "type": "string",
+      "description": "Additive, optional. On a record written by OTLP ingest: OTel gen_ai.tool.description as the span sent it."
+    },
+    "gen_ai.tool.type": {
+      "type": "string",
+      "description": "Additive, optional. On a record written by OTLP ingest: OTel gen_ai.tool.type as the span sent it."
+    },
+    "novafabric.mapping_version": {
+      "type": "string",
+      "description": "Additive, optional. On a record written by OTLP ingest: the version of the capsule-to-OTLP mapping."
+    },
+    "otlp.unmapped": {
+      "type": "object",
+      "description": "Additive, optional. On a record written by OTLP ingest: span attributes with no typed field here, or whose value does not fit that field, by attribute key."
+    },
+    "otlp.content_withheld": {
+      "type": "object",
+      "description": "Additive, optional. On a record written by OTLP ingest: shape and keyed digest of each value that was not stored, by field or attribute key."
+    },
+    "otlp.content_digests": {
+      "type": "object",
+      "description": "Additive, optional. On a record written by OTLP ingest at a capture level that stores content: keyed digest of each content value, by field or attribute key."
+    },
     "agent_call_id": {
       "oneOf": [
         {

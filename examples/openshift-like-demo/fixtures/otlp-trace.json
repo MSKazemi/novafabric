@@ -1,0 +1,29 @@
+{
+  "resourceSpans": [
+    {
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "5a1ab1e0000000000000000000000001",
+              "spanId": "c11e000000000001",
+              "name": "SIMULATED tools/call pods_list"
+            },
+            {
+              "traceId": "5a1ab1e0000000000000000000000001",
+              "spanId": "a1d0000000000001",
+              "parentSpanId": "c11e000000000001",
+              "name": "SIMULATED list pods",
+              "attributes": [
+                {
+                  "key": "k8s.audit.id",
+                  "value": {"stringValue": "5a1ab1e0-0000-4000-8000-000000000001"}
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

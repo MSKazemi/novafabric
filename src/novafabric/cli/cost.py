@@ -10,6 +10,9 @@ from typing import Any, Optional
 
 import typer
 
+from novafabric._oneline import printable
+from novafabric.cli._capsule_check import require_readable_capsule
+
 app = typer.Typer(
     help="Report LLM cost attribution per run.",
     no_args_is_help=True,
@@ -49,6 +52,21 @@ def _format_csv(rows: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _report_notes(rows: list[dict[str, Any]]) -> list[str]:
+    """What the report's sums leave out."""
+    notes = []
+    if any("unpriced_calls" in r and r["unpriced_calls"] is None for r in rows):
+        notes.append("could not check for unpriced calls; totals may be partial")
+    for key, what in (
+        ("unpriced_calls", "have no price, so total_usd is partial"),
+        ("calls_without_tokens", "have no full token count, so token sums are partial"),
+    ):
+        count = sum(r.get(key) or 0 for r in rows)
+        if count:
+            notes.append(f"{count} call(s) {what}")
+    return notes
+
+
 @app.command("report")
 def cost_report_cmd(
     tenant: str = typer.Option("default", "--tenant", help="Tenant identifier"),
@@ -64,8 +82,9 @@ def cost_report_cmd(
     Breaks down token usage and estimated cost by model, run, and asset.
     Requires NOVA_CLICKHOUSE_URL to be set.
 
-    Unpriced calls are not marked: they add 0.0 to total_usd, so 0.0 does
-    not mean free.
+    Unpriced calls add 0.0 to total_usd, so 0.0 does not mean free. A warning
+    on stderr counts them, and the calls with no full token count; JSON rows
+    carry unpriced_calls and calls_without_tokens.
 
     Scope: single capsule or registry-wide.
 
@@ -102,6 +121,9 @@ def cost_report_cmd(
     except Exception as exc:
         typer.echo(f"ClickHouse query failed: {exc}", err=True)
         raise SystemExit(1) from exc
+
+    for note in _report_notes(rows):
+        typer.echo(f"Warning: {note}", err=True)  # stdout keeps its shape
 
     if fmt == "json":
         typer.echo(json.dumps(rows, default=str))
@@ -195,6 +217,9 @@ def cost_estimate_cmd(
     if is_unfinished_capture(capsule_dir):
         typer.echo(f"Error: {unredacted_capsule_message('nova cost estimate')}", err=True)
         raise SystemExit(1)
+    require_readable_capsule(
+        capsule_dir, "nova cost estimate", records=("model-calls.jsonl",)
+    )
     if pricing_catalog is not None:
         try:
             load_catalog_file(pricing_catalog)
@@ -282,6 +307,7 @@ def cost_estimate_cmd(
             row["amount"] = round(row["amount"], 6)
     totals = {key: round(amount, 6) for key, amount in totals.items()}
     rows = sorted(grouped.values(), key=lambda r: (r["model_id"], r["basis"]))
+    unpriced_calls = sum(r["calls"] for r in rows if r["basis"] == "unpriced")
     unknown = sum(unknown_reasons.values())
     # Unknown stays unknown: no total when any call, or every call, is missing.
     distinct_known = call_count > 0 and unknown == 0
@@ -295,6 +321,8 @@ def cost_estimate_cmd(
         payload = {
             "capsule_dir": str(capsule_dir),
             "calls": call_count,
+            # The totals leave these calls out: non-zero makes them lower bounds.
+            "unpriced_calls": unpriced_calls,
             "distinct_tokens": distinct_tokens,
             "pricing_catalog_digest": catalog.digest,
             "rows": rows,
@@ -312,6 +340,11 @@ def cost_estimate_cmd(
     typer.echo("")
     for (basis, currency), amount in sorted(totals.items()):
         typer.echo(f"{basis} total: {amount:g} {currency}")
+    if unpriced_calls:
+        typer.echo(
+            f"partial: {unpriced_calls} of {call_count} call(s) have no price or "
+            "incomplete usage and are in no total"
+        )
     if distinct_known:
         typer.echo(f"distinct tokens: {distinct_total}")
     else:
@@ -323,7 +356,7 @@ def cost_estimate_cmd(
             ("double_charged_usage_types", "charged twice"),
         ):
             if name in row:
-                typer.echo(f"{row['model_id']}: {label}: {', '.join(row[name])}")
+                typer.echo(printable(f"{row['model_id']}: {label}: {', '.join(row[name])}"))
     typer.echo(
         "estimated amounts are derived from the local pricing catalog "
         f"({catalog.digest}) — estimates, not billing records"

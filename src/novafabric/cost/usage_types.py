@@ -76,6 +76,15 @@ _ANTHROPIC_TOP: dict[str, str] = {
     "thinking_tokens": "reasoning_tokens",
     "reasoning_tokens": "reasoning_tokens",
 }
+# Gemini / Vertex ``usageMetadata``. ``candidatesTokenCount`` does not include
+# ``thoughtsTokenCount``; both are copied as sent, never added together.
+_GEMINI_TOP: dict[str, str] = {
+    "promptTokenCount": "input_tokens",
+    "candidatesTokenCount": "output_tokens",
+    "cachedContentTokenCount": "cached_tokens",
+    "thoughtsTokenCount": "reasoning_tokens",
+    "totalTokenCount": "total_tokens",
+}
 
 
 #: Largest per-call count accepted (the int64 range). No provider reports more
@@ -218,6 +227,53 @@ def usage_from_anthropic(usage: object) -> dict[str, Any] | None:
         return _finalize(block, extra)
     except Exception as exc:  # noqa: BLE001 — capture must never fail the workload
         log.debug("nova.usage: Anthropic usage extraction skipped: %s", exc)
+        return None
+
+
+def usage_from_gemini(usage: object) -> dict[str, Any] | None:
+    """Build a ``nova.usage`` block from a Gemini ``usageMetadata`` object.
+
+    Returns ``None`` when the payload is missing, empty, or reports nothing
+    usable. Never raises.
+    """
+    try:
+        if usage is None:
+            return None
+        block: dict[str, Any] = {}
+        extra: dict[str, int] = {}
+        _collect(usage, _GEMINI_TOP, block, extra)
+        tool_use = _as_count(_get(usage, "toolUsePromptTokenCount"))
+        if tool_use is not None:
+            _add_extra(extra, "tool_use_prompt_tokens", tool_use)
+        return _finalize(block, extra)
+    except Exception as exc:  # noqa: BLE001 — capture must never fail the workload
+        log.debug("nova.usage: Gemini usage extraction skipped: %s", exc)
+        return None
+
+
+def usage_from_cohere(usage: object) -> dict[str, Any] | None:
+    """Build a ``nova.usage`` block from a Cohere v2 chat ``usage`` object.
+
+    ``tokens`` is what the model read and wrote and fills the named fields;
+    ``billed_units`` differs from it and is kept beside as ``extra.billed_*``.
+    Returns ``None`` when nothing usable is reported. Never raises.
+    """
+    try:
+        block: dict[str, Any] = {}
+        extra: dict[str, int] = {}
+        for field in ("input_tokens", "output_tokens"):
+            count = _as_count(_get(_get(usage, "tokens"), field))
+            if count is not None:
+                block[field] = count
+            billed = _as_count(_get(_get(usage, "billed_units"), field))
+            if billed is not None:
+                _add_extra(extra, f"billed_{field}", billed)
+        cached = _as_count(_get(usage, "cached_tokens"))
+        if cached is not None:
+            block["cached_tokens"] = cached
+        return _finalize(block, extra)
+    except Exception as exc:  # noqa: BLE001 — capture must never fail the workload
+        log.debug("nova.usage: Cohere usage extraction skipped: %s", exc)
         return None
 
 

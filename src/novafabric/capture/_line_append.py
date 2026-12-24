@@ -66,6 +66,8 @@ from __future__ import annotations
 import errno
 import os
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import BinaryIO
 
 from novafabric._capsule_fs import CapsuleEntryError
@@ -168,6 +170,25 @@ def _unlock(fd: int) -> None:
         pass
 
 
+@contextmanager
+def append_lock(f: BinaryIO, *, name: str) -> Iterator[None]:
+    """Hold a strict stream's lock across a read and the :func:`append_line` built on it.
+
+    For a record that depends on what the stream already holds. ``append_line`` on the
+    same *f* takes the lock again, which ``flock`` allows, and releases it after its
+    write. Raises :class:`StreamLockBusyError` past :data:`LOCK_WAIT_S`; runs unlocked
+    where ``append_line`` does.
+    """
+    state = _lock(f.fileno())
+    if state == _BUSY:
+        raise StreamLockBusyError(name)
+    try:
+        yield
+    finally:
+        if state == _HELD:
+            _unlock(f.fileno())
+
+
 def append_line(
     f: BinaryIO,
     line: bytes,
@@ -208,6 +229,25 @@ def append_line(
     finally:
         if locked:
             _unlock(fd)
+
+
+def append_to_log(path: str | os.PathLike[str], data: bytes) -> None:
+    """Append whole lines to a log an operator named, never glued onto a torn line.
+
+    A pipe or device (``/dev/stderr``) cannot be read back and is written as is,
+    as is a file that may be written but not read.
+    """
+    if os.path.exists(path) and not os.path.isfile(path):
+        with open(path, "ab") as stream:
+            stream.write(data)
+        return
+    f: BinaryIO
+    try:
+        f = open(path, "a+b")
+    except PermissionError:
+        f = open(path, "ab")  # write-only: append_line then cannot check the tail
+    with f:
+        append_line(f, data, name=os.path.basename(path))
 
 
 def _needs_newline(

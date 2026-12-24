@@ -11,12 +11,13 @@ from typing import Any, Optional  # noqa: UP007
 import typer
 import yaml
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import fsync_dir, fsync_file
+from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
 from novafabric.evidence.bundle import (
     CapsuleValidationError,
@@ -730,6 +731,7 @@ def export_nis2_cmd(
         )
         raise typer.Exit(code=1) from exc
 
+    require_readable_capsule(capsule_dir, "nova export-nis2")
     exporter = NIS2Exporter(cap006_available=False)
     try:
         report = exporter.build_nis2_report(
@@ -786,8 +788,9 @@ def export_ropa_cmd(
 ) -> None:
     """Export a GDPR Art.30 Records of Processing Activities entry from a capsule.
 
-    Generates a RoPA entry documenting data processing activities in a run,
-    as required by GDPR Article 30.
+    Generates a draft RoPA entry from the data processing recorded in one run,
+    for the record GDPR Article 30 requires. Review and complete it: it is not
+    by itself a complete Article 30 record.
 
     Scope: single capsule.
 
@@ -804,6 +807,7 @@ def export_ropa_cmd(
     if controller_contact:
         cfg["controller_contact"] = controller_contact
 
+    require_readable_capsule(capsule_dir, "nova export-ropa")
     exporter = GDPRRoPAExporter(operator_config=cfg)
     try:
         entry = exporter.build_ropa_entry(capsule_dir)
@@ -852,8 +856,9 @@ def export_aibom_cmd(
     """Export a CycloneDX 1.7 AI Bill of Materials from a capsule.
 
     Generates an AI-SBOM describing all AI components (models, datasets,
-    tools) used in the run. Required for EU Cyber Resilience Act (CRA)
-    compliance (deadline September 2026).
+    tools) used in the run. It can be an input to EU Cyber Resilience Act
+    (CRA) SBOM work (duties apply from 2027-12-11); it covers one run, not a
+    product, and does not by itself establish compliance.
 
     Scope: single capsule.
 
@@ -864,6 +869,7 @@ def export_aibom_cmd(
     """
     from novafabric.compliance.export.aibom import AIBOMExporter
 
+    require_readable_capsule(capsule_dir, "nova export-aibom")
     out_path = output if output is not None else capsule_dir / "aibom.json"
     if output is None:  # a named --output is checked for every command
         refuse_default_in_sealed_capsule(capsule_dir, out_path.name)
@@ -885,6 +891,25 @@ def export_aibom_cmd(
 # ---------------------------------------------------------------------------
 # cap-009: NIST AI RMF 1.0 quantitative risk report export
 # ---------------------------------------------------------------------------
+
+
+def _require_manifest(capsule_dir: Path) -> None:
+    """Raise unless *capsule_dir* holds a manifest that reads as a mapping.
+
+    Without one there is no run to report on, and a proof would still be written.
+    The seal is not checked here: a report over a broken seal says so itself.
+    """
+    from novafabric._capsule_fs import read_required_capsule_member
+    from novafabric._capsule_manifest import MANIFEST_NAMES
+
+    for name in MANIFEST_NAMES:
+        text = read_required_capsule_member(capsule_dir / name, operation="compliance export")
+        if text is None:
+            continue
+        if isinstance(_bounded_yaml.safe_load(text), dict):
+            return
+        break
+    raise ValueError(f"no readable capsule manifest in {capsule_dir}")
 
 
 # ---------------------------------------------------------------------------
@@ -936,9 +961,13 @@ def export_hipaa_proof_cmd(
 
     exporter = HIPAASafeHarborExporter()
     try:
+        _require_manifest(capsule_dir)
         proof = exporter.build_proof(capsule_dir)
     except Exception as exc:
-        console.print(f"[red]✗[/red] HIPAA Safe Harbor proof export failed: {exc}")
+        console.print(
+            f"[red]✗[/red] HIPAA Safe Harbor proof export failed: {escape(str(exc))}",
+            soft_wrap=True,
+        )
         raise typer.Exit(code=1) from exc
 
     try:
@@ -985,6 +1014,7 @@ def export_nist_rmf_cmd(
     """
     from novafabric.compliance.export.nist_rmf import NISTAIRMFReporter
 
+    require_readable_capsule(capsule_dir, "nova export-nist-rmf")
     reporter = NISTAIRMFReporter()
     try:
         report = reporter.build_report(capsule_dir)

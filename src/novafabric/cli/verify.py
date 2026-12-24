@@ -14,11 +14,11 @@ from typing import Annotated, Any, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _paths as _nf_paths
 from novafabric._oneline import PATH_LIMIT, one_line, visible
 from novafabric.cli._markup import safe
+from novafabric.cli._markup import safe as escape
 
 console = Console()
 err_console = Console(stderr=True)
@@ -192,7 +192,8 @@ def verify_cmd(
                 "sealer_log=unverifiable-other-version; and exit 1 when the capsule "
                 "holds a file the seal does not cover. Listed as unanchored_claims. "
                 "On an export-manifest.json: exit 1 when a member holds anything "
-                "its seal does not cover."
+                "its seal does not cover, or carries capture_incomplete or "
+                "capture_tampered."
             ),
         ),
     ] = False,
@@ -219,7 +220,9 @@ def verify_cmd(
 
     With ``--backend sigstore``, verifies the Sigstore bundle stored under
     ``<home>/sigstore/<capsule_id>.bundle.json``. If no Sigstore trust root can be
-    fetched or read from the cache, it prints NOT CHECKED and exits 3.
+    fetched or read from the cache, it prints NOT CHECKED and exits 3. A failed
+    capsule seal, or capture_incomplete or capture_tampered, exits 1 even when the
+    Sigstore signature holds.
 
     Also reports the signer's trust level (ADR-0301): SELF-ASSERTED (the holder of
     the key signed; no anchor you trust vouches for it), LOCAL CA PINNED (chains to a
@@ -255,7 +258,9 @@ def verify_cmd(
     --strict exits 1 unless every passing claim is anchored (see unanchored_claims
     in --json): signer CA-validated, timestamp absent or anchored, entry found in
     the sealer's log. It also exits 1 on files-not-covered: a file the seal does
-    not cover, or a seal that names no files (made before evidence_digests).
+    not cover, or a seal that names no files (made before evidence_digests). On an
+    export-manifest.json it also exits 1 when a member carries capture_incomplete
+    or capture_tampered.
 
     \b
     .ledger/ (nova ledger anchor) is written after sealing, so --strict fails on it.
@@ -1873,7 +1878,10 @@ def _bundle_tsa_check(
     The token timestamps ``attestations/run.intoto.json`` (ADR-0030), so its
     message imprint must equal that entry's SHA-256. Reads are size-bounded.
     """
-    from novafabric.evidence.bundle_verify import MEMBER_READ_ERRORS  # noqa: PLC0415
+    from novafabric.evidence.bundle_verify import (  # noqa: PLC0415
+        MEMBER_READ_ERRORS,
+        open_member,
+    )
     from novafabric.trust.novaseal.tsa_token import MAX_TOKEN_BYTES  # noqa: PLC0415
 
     if "manifest.dsse.tsr" not in names:
@@ -1882,9 +1890,9 @@ def _bundle_tsa_check(
         return False, "bundle has a timestamp token but no attestations/run.intoto.json", []
     digest = hashlib.sha256()
     try:
-        with zf.open("manifest.dsse.tsr") as handle:
+        with open_member(zf, "manifest.dsse.tsr") as handle:
             token = handle.read(MAX_TOKEN_BYTES + 1)
-        with zf.open("attestations/run.intoto.json") as handle:
+        with open_member(zf, "attestations/run.intoto.json") as handle:
             for chunk in iter(lambda: handle.read(1 << 20), b""):
                 digest.update(chunk)
     except MEMBER_READ_ERRORS as exc:

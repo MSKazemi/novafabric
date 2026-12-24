@@ -16,6 +16,7 @@ from novafabric.lineage._types import (
     node_from_edge_dict,
     node_id_for,
     node_ref_for_run,
+    unique_consumed,
 )
 
 _SCHEMA_PATH = Path(__file__).parent.parent / "schemas" / "lineage-edge.schema.json"
@@ -147,7 +148,9 @@ def index_capsule_lineage(
         edges: list[LineageEdge] = []
         nodes_by_id: dict[str, LineageNode] = {}
 
-        for line in capsule_text.splitlines():
+        # "\n" only: the writer keeps U+2028 raw inside a string, and
+        # str.splitlines would cut the record there.
+        for line in capsule_text.split("\n"):
             line = line.strip()
             if not line:
                 continue
@@ -203,6 +206,7 @@ def index_capsule_lineage(
             skipped=False,
         )
 
+    edges = unique_consumed(edges)
     nodes = list(nodes_by_id.values())
     store = LineageStore(db_path=db_path)
     try:

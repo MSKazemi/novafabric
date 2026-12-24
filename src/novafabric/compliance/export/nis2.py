@@ -31,6 +31,7 @@ from typing import Any
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_capsule_member_or_none, read_required_capsule_member
+from novafabric._lines import split_lines
 from novafabric.compliance.capture_coverage import (
     TOOL_PERMISSION_EVENTS_FILE,
     TOOL_PERMISSION_EVENTS_LEGACY_FILE,
@@ -80,7 +81,7 @@ def _read_tool_permission_events(
         capsule_text = (
             read_capsule_member_or_none(events_path, operation="compliance export") or ""
         )
-        for line in capsule_text.splitlines():
+        for line in split_lines(capsule_text):
             line = line.strip()
             if not line:
                 continue

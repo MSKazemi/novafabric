@@ -30,6 +30,9 @@ const INITIAL_BACKOFF_MS = 250;
 
 export type DeltaHandler = (event: TdpDeltaEvent) => void;
 export type MetricHandler = (event: MetricSummaryEvent) => void;
+export type StreamKind = "topology" | "metrics";
+/** `up` is false once a stream drops: what is on screen stops being live. */
+export type StreamStatusHandler = (stream: StreamKind, up: boolean) => void;
 export type ClusterFetcher = (token: string) => Promise<Uint8Array>;
 export type ExpandHandler = (clusterId: number, nodesBatch: Uint8Array, edgesBatch: Uint8Array) => void;
 /**
@@ -53,6 +56,7 @@ export class TDPClient {
   private deltaHandlers: DeltaHandler[] = [];
   private metricHandlers: MetricHandler[] = [];
   private expandHandlers: ExpandHandler[] = [];
+  private statusHandlers: StreamStatusHandler[] = [];
   /**
    * Expand requests awaiting their two binary frames (nodes, then edges), oldest first.
    * The server answers requests in order, but a click on B before A's frames arrive must not
@@ -102,6 +106,10 @@ export class TDPClient {
     this.expandHandlers.push(handler);
   }
 
+  onStreamStatus(handler: StreamStatusHandler): void {
+    this.statusHandlers.push(handler);
+  }
+
   sendExpandRequest(clusterId: number): void {
     // Pending state exists only for a request that was actually sent: a dropped request
     // would otherwise make the next unrelated binary frame read as a nodes batch.
@@ -119,6 +127,10 @@ export class TDPClient {
   // Private
   // -----------------------------------------------------------------------
 
+  private _setStatus(stream: StreamKind, up: boolean): void {
+    for (const h of this.statusHandlers) h(stream, up);
+  }
+
   /** True when the message was handed to an open socket. */
   private _sendMessage(msg: TdpClientMessage): boolean {
     if (this.ws?.readyState === WebSocket.OPEN) {
@@ -129,7 +141,10 @@ export class TDPClient {
   }
 
   private _connectWs(source: StreamUrl): void {
-    this._withUrl(source, (url) => this._openWs(url, source), () => this._scheduleReconnect(source));
+    this._withUrl(source, (url) => this._openWs(url, source), () => {
+      this._setStatus("topology", false);
+      this._scheduleReconnect(source);
+    });
   }
 
   /** Call `open` with the address, or `fail` when it cannot be had. */
@@ -155,6 +170,7 @@ export class TDPClient {
 
     ws.onopen = () => {
       this.backoffMs = INITIAL_BACKOFF_MS;
+      this._setStatus("topology", true);
       if (this.lastCheckpointId > 0) {
         // Gap recovery on reconnect
         this._sendMessage({ type: "resume_from", checkpoint_id: this.lastCheckpointId });
@@ -175,6 +191,7 @@ export class TDPClient {
       // Frames still owed by the old socket never arrive.
       this._pendingExpands = [];
       if (!this.closed) {
+        this._setStatus("topology", false);
         this._scheduleReconnect(source);
       }
     };
@@ -287,7 +304,10 @@ export class TDPClient {
   }
 
   private _connectSse(source: StreamUrl): void {
-    this._withUrl(source, (url) => this._openSse(url, source), () => this._scheduleSseReconnect(source));
+    this._withUrl(source, (url) => this._openSse(url, source), () => {
+      this._setStatus("metrics", false);
+      this._scheduleSseReconnect(source);
+    });
   }
 
   private _scheduleSseReconnect(source: StreamUrl): void {
@@ -306,6 +326,7 @@ export class TDPClient {
 
     sse.onmessage = (ev) => {
       this.sseBackoffMs = INITIAL_BACKOFF_MS;
+      this._setStatus("metrics", true);
       try {
         const event = JSON.parse(ev.data as string) as MetricSummaryEvent;
         for (const h of this.metricHandlers) h(event);
@@ -315,6 +336,7 @@ export class TDPClient {
     };
 
     sse.onerror = () => {
+      if (!this.closed) this._setStatus("metrics", false);
       // With a fixed address EventSource reconnects by itself. A ticket is used
       // up, so that one is closed and reopened with a new ticket.
       if (typeof source === "string" || this.sse !== sse) return;

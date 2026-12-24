@@ -254,6 +254,21 @@ def test_show_prints_a_persisted_facet(bound_capsule: Path) -> None:
     assert "CN=Camera Co" not in result.output, "this manifest is unsigned"
 
 
+@pytest.mark.parametrize("cmd", ["show", "output"])
+def test_stored_verdicts_are_labelled_as_not_rechecked(
+    bound_capsule: Path, cmd: str
+) -> None:
+    bound = run(
+        "bind", "--capsule", str(bound_capsule), "--output-hash", IMAGE_HASH, "--write"
+    )
+    assert bound.exit_code == 0, bound.output
+
+    text = run(cmd, "--capsule", str(bound_capsule))
+    assert "not rechecked" in text.output.replace("\n", " "), text.output
+    body = json.loads(run(cmd, "--capsule", str(bound_capsule), "--json").output)
+    assert body["verdicts_rechecked"] is False
+
+
 def test_show_on_a_capsule_without_the_facet_exits_zero(bound_capsule: Path) -> None:
     result = run("show", "--capsule", str(bound_capsule))
     assert result.exit_code == 0
@@ -307,6 +322,34 @@ def test_verify_json_carries_the_honesty_line(bound_capsule: Path) -> None:
     body = json.loads(result.output)
     assert body["honesty"] == HONESTY_LINE
     assert body["verified"][0]["cert_chain_ok"] is None
+
+
+def test_verify_compares_again_instead_of_repeating_the_stored_verdict(
+    bound_capsule: Path,
+) -> None:
+    assert run("bind", "--capsule", str(bound_capsule), "--write").exit_code == 0
+    next((bound_capsule / "outputs").glob("*.png")).write_bytes(b"replaced media")
+    result = run("verify", "--capsule", str(bound_capsule), "--strict")
+    assert result.exit_code == 1, result.output
+    assert "FAILED" in result.output
+
+
+def test_verify_does_not_pass_a_binding_it_cannot_recheck(bound_capsule: Path) -> None:
+    assert run("bind", "--capsule", str(bound_capsule), "--write").exit_code == 0
+    sidecar = next((bound_capsule / "outputs").glob("*.c2pa.json"))
+    held = bound_capsule.parent / sidecar.name
+    sidecar.rename(held)
+
+    result = run("verify", "--capsule", str(bound_capsule), "--strict", "--json")
+    assert result.exit_code == 1, result.output
+    entry = json.loads(result.output)["verified"][0]
+    assert entry["hard_binding_ok"] is None
+    assert "not found" in entry["not_rechecked"]
+
+    supplied = run(
+        "verify", "--capsule", str(bound_capsule), "--strict", "--manifest", str(held)
+    )
+    assert supplied.exit_code == 0, supplied.output
 
 
 def test_verify_json_strict_still_exits_one(tmp_path: Path) -> None:

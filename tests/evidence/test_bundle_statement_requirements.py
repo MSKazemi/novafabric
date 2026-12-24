@@ -14,6 +14,7 @@ import pytest
 
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.evidence import bundle as bundle_mod
+from novafabric.evidence import bundle_verify
 from novafabric.evidence.bundle import EvidenceBundleBuilder, _canonical_manifest_hash
 from novafabric.evidence.bundle_verify import (
     BundleVerification,
@@ -125,3 +126,30 @@ def test_a_redaction_statement_matches_the_bundled_proof(built: dict[str, Any]) 
 
     assert not outcome.ok
     assert any("redaction-proof.json" in p for p in outcome.problems())
+
+
+@pytest.mark.parametrize(
+    ("proof", "digest", "matches"),
+    [
+        (b'{"chain_hash": "sha256:ab"}', "ab", True),
+        (b"{}", "", False),
+        (b'{"chain_hash": null}', "", False),
+        (b'{"chain_hash": ""}', "", False),
+        (b'{"chain_hash": "sha256:"}', "", False),
+        (b'{"chain_hash": 7}', "7", False),
+    ],
+)
+def test_a_proof_without_a_chain_hash_matches_no_digest(
+    proof: bytes, digest: str, matches: bool
+) -> None:
+    name = "run-capsule/redaction-proof.json"
+    statement = {
+        "predicateType": bundle_verify.PREDICATE_REDACTION,
+        "subject": [{"name": name, "digest": {"sha256": digest}}],
+    }
+
+    problem = bundle_verify._content_problem(
+        statement, {name}, lambda _: proof, lambda _: [proof], [], {}
+    )
+
+    assert (problem == "") is matches, problem

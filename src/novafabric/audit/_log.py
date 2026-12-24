@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import threading
 from collections.abc import Collection, Iterator
 from datetime import datetime, timezone
@@ -245,6 +246,21 @@ class AuditLog:
         finally:
             os.close(fd)
 
+    def copy_to(self, dest: Path) -> None:
+        """Copy the log to the new file *dest* while no append is in progress.
+
+        Reads from the descriptor that holds ``LOCK_SH``, so a concurrent append
+        is in the copy whole or not at all. A line already torn by a writer that
+        died is copied as it is.
+        """
+        with self._path.open("rb") as src:
+            _flock(src.fileno(), exclusive=False)
+            try:
+                with dest.open("xb") as dst:
+                    shutil.copyfileobj(src, dst)
+            finally:
+                _funlock(src.fileno())
+
     def append(
         self,
         event_type: AuditEventType,
@@ -374,18 +390,34 @@ class AuditLog:
                     found.append(d)
         return found
 
-    def query(self, resource_id: str | None = None) -> list[AuditEntry]:
-        """Return all entries, optionally filtered by *resource_id*."""
+    def query(
+        self, resource_id: str | None = None, *, bad_lines: list[int] | None = None
+    ) -> list[AuditEntry]:
+        """Return all readable entries, optionally filtered by *resource_id*.
+
+        A line that is not a valid entry (a torn write, disk damage, a hand edit)
+        is left out and logged, never raised: one such line must not make every
+        other entry unreadable. Its line number is added to *bad_lines*; a caller
+        that draws a conclusion from an absent entry must pass it and say so.
+        This reads, it does not check the chain: that is :meth:`verify`.
+        """
         entries: list[AuditEntry] = []
         if not self._path.exists():
             return entries
 
-        with self._locked_for_read(), self._path.open("r", encoding="utf-8") as fh:
-            for raw_line in fh:
-                raw_line = raw_line.rstrip("\n")
+        with self._locked_for_read(), self._path.open("rb") as fh:
+            for lineno, raw_bytes in enumerate(fh, start=1):
+                raw_line = raw_bytes.rstrip(b"\r\n")
                 if not raw_line:
                     continue
-                entry = AuditEntry.model_validate_json(raw_line)
+                try:
+                    entry = AuditEntry.model_validate_json(raw_line.decode("utf-8"))
+                except ValueError:  # pydantic and UTF-8 errors
+                    # The line itself is not logged: details can be private.
+                    log.warning("audit log: line %d is not a valid entry", lineno)
+                    if bad_lines is not None:
+                        bad_lines.append(lineno)
+                    continue
                 if resource_id is None or entry.resource_id == resource_id:
                     entries.append(entry)
 

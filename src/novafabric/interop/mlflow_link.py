@@ -23,6 +23,12 @@ Nothing else is ever sent: no capsule files, prompts, outputs, paths or seal
 material. The capsule is only read. ``MLFLOW_TRACKING_URI`` is not consulted, so
 a link goes remote only when the caller names the destination.
 
+MLflow cannot set a tag only if it is absent, so a write holds an exclusive ``flock``
+on ``.<MLflow run id>.mlflow-link.lock`` beside the capsule directory, from the read
+to the read-back. A second link does not wait: it gets ``link_in_progress``. Where the
+lock cannot be taken nothing is written: ``lock_unavailable``. A platform without
+``fcntl`` (Windows) writes without a lock, so two links can race there.
+
 An MLflow tag is a mutable claim anyone with write access can change. The local
 receipt is the record; :func:`check_link` compares a tag against it and never
 updates the receipt from a tag. The receipt is unsigned, so it is as trustworthy
@@ -36,7 +42,10 @@ from __future__ import annotations
 
 import importlib
 import logging
+import os
 import re
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -48,6 +57,11 @@ from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._capsule_manifest import CapsuleManifestError, read_capsule_manifest
 from novafabric.events.hygiene import redact_url
 from novafabric.evidence.merkle import capsule_root
+
+try:
+    import fcntl
+except ImportError:  # Windows: no flock, so a write is not locked
+    fcntl = None  # type: ignore[assignment]
 
 _log = logging.getLogger(__name__)
 
@@ -73,6 +87,8 @@ LinkStatus = Literal[
     "write_failed",
     "readback_failed",
     "readback_mismatch",
+    "link_in_progress",
+    "lock_unavailable",
 ]
 TagState = Literal["matches", "differs", "missing", "unavailable", "not_checked"]
 
@@ -172,6 +188,37 @@ def _read_run(client: TrackingClient, run_id: str) -> tuple[dict[str, str], str,
         return None
 
 
+@contextmanager
+def _exclusive_lock(path: Path) -> Iterator[Literal["busy", "unavailable"] | None]:
+    """Yield ``None`` while this caller holds ``flock`` on *path*, else why it does not.
+
+    Never waits. The file is never removed: unlinking it would let a later writer lock a
+    different file. It is opened for writing because an exclusive ``flock`` over NFS
+    needs that. Without ``fcntl`` nothing is locked and the caller may write.
+    """
+    if fcntl is None:
+        yield None
+        return
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o666)
+    except OSError as exc:
+        _log.warning("mlflow_lock_failed", extra={"error_type": type(exc).__name__})
+        yield "unavailable"
+        return
+    try:
+        refused: Literal["busy", "unavailable"] | None = None
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            refused = "busy"
+        except OSError as exc:  # e.g. a mount with locking switched off
+            _log.warning("mlflow_lock_failed", extra={"error_type": type(exc).__name__})
+            refused = "unavailable"
+        yield refused
+    finally:
+        os.close(fd)
+
+
 def link_run(
     capsule_dir: str | Path,
     mlflow_run_id: str,
@@ -184,6 +231,8 @@ def link_run(
 
     An existing allowlisted tag with a different value is a ``conflict`` and
     nothing is written. A finished run can still be tagged; a deleted run is not.
+    With ``dry_run=False`` the run is read and written under the link lock (see the
+    module docstring).
     A remote failure is reported in ``status``, not raised.
 
     Raises:
@@ -215,13 +264,31 @@ def link_run(
 
     if client is None:
         return receipt("local_only")
+    wanted = {TAG_CAPSULE_DIGEST: digest, TAG_CAPSULE_RUN_ID: capsule_run_id}
+    if dry_run:
+        return _link_to(client, mlflow_run_id, wanted, dry_run, receipt)
+    # mlflow_run_id matched _ID_RE, so it is a plain file name part.
+    lock = Path(capsule_dir).resolve().parent / f".{mlflow_run_id}.mlflow-link.lock"
+    with _exclusive_lock(lock) as refused:
+        if refused:
+            return receipt("link_in_progress" if refused == "busy" else "lock_unavailable")
+        return _link_to(client, mlflow_run_id, wanted, dry_run, receipt)
+
+
+def _link_to(
+    client: TrackingClient,
+    mlflow_run_id: str,
+    wanted: dict[str, str],
+    dry_run: bool,
+    receipt: Callable[..., MlflowLinkReceipt],
+) -> MlflowLinkReceipt:
+    """Read the run and, unless *dry_run*, write the missing tags."""
     run = _read_run(client, mlflow_run_id)
     if run is None:
         return receipt("run_unavailable")
     tags, run_status, stage = run
     if stage == "deleted":
         return receipt("run_deleted", run_status)
-    wanted = {TAG_CAPSULE_DIGEST: digest, TAG_CAPSULE_RUN_ID: capsule_run_id}
     if any(key in tags and tags[key] != value for key, value in wanted.items()):
         return receipt("conflict", run_status)
     missing = [key for key in TAG_ALLOWLIST if key not in tags]

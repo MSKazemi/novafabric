@@ -8,26 +8,16 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
 from novafabric._paths import default_capsule_dir
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 from novafabric.diagnose import CapsuleNotFoundError, attribute_failure
 from novafabric.diagnose.verify import HypothesisVerification, RootCauseSearch
 
 console = Console()
 
-
-def _e(value: object) -> str:
-    """*value* as literal text for Rich: never parsed as markup.
-
-    Run ids, step names, statuses, notes and replay reasons come from the
-    capsule (or the command line). Printed raw, a name holding ``[/red]``
-    stopped the command with a MarkupError traceback and one holding
-    ``[link=…]`` or ``[green]CONFIRMED`` rendered as styling.
-    """
-    return escape(str(value))
 
 _VERDICT_STYLES = {
     "CONFIRMED": "green",
@@ -67,6 +57,29 @@ def diagnose_cmd(
             ),
         ),
     ] = False,
+    reply: Annotated[
+        Optional[str],
+        typer.Option(
+            "--reply",
+            help=(
+                "Experimental: the text the implicated model call should have "
+                "returned. Only with --intervene. Without it or --reply-from, a "
+                "call recorded as failed cannot get a verdict."
+            ),
+        ),
+    ] = None,
+    reply_from: Annotated[
+        Optional[str],
+        typer.Option(
+            "--reply-from",
+            metavar="RUN_ID[:INDEX]",
+            help=(
+                "Experimental: take the reply from a successful model call "
+                "recorded in this capsule directory. INDEX counts model calls "
+                "from 0. Only with --intervene."
+            ),
+        ),
+    ] = None,
     replay_dir: Annotated[
         Optional[Path],
         typer.Option(
@@ -138,6 +151,10 @@ def diagnose_cmd(
       # Verify the top hypothesis with a counterfactual replay (experimental)
       nova diagnose run-xyz --intervene
 
+      # Give the failed call a reply, typed or taken from a successful run
+      nova diagnose run-xyz --intervene --reply "OK"
+      nova diagnose run-xyz --intervene --reply-from run-abc:0
+
       # Search for the decisive root cause across ranked candidates (experimental)
       nova diagnose run-xyz --search-root-cause --max-interventions 5
     """
@@ -146,6 +163,12 @@ def diagnose_cmd(
             "[red]--replay-dir only applies with --intervene or "
             "--search-root-cause[/red]"
         )
+        raise typer.Exit(code=1)
+    if (reply is not None or reply_from is not None) and not intervene:
+        console.print("[red]--reply and --reply-from only apply with --intervene[/red]")
+        raise typer.Exit(code=1)
+    if reply is not None and reply_from is not None:
+        console.print("[red]Give --reply or --reply-from, not both[/red]")
         raise typer.Exit(code=1)
     if max_interventions != 8 and not search_root_cause_flag:
         console.print(
@@ -169,15 +192,39 @@ def diagnose_cmd(
         result = attribute_failure(cap, lineage_store=lineage_store)
     except CapsuleNotFoundError:
         console.print(
-            f"[red]No capsule found for run id '{_e(run_id)}' under {_e(base)}[/red]"
+            f"[red]No capsule found for run id '{escape(run_id)}' under {escape(base)}[/red]"
         )
         raise typer.Exit(code=1)
 
     verification: HypothesisVerification | None = None
     if intervene:
-        from novafabric.diagnose.verify import verify_hypothesis
+        from novafabric.diagnose.verify import (
+            ReplyUnavailableError,
+            recorded_reply,
+            user_reply,
+            verify_hypothesis,
+        )
 
-        verification = verify_hypothesis(cap, result, replays_base_dir=replay_dir)
+        supplied = None
+        if reply is not None:
+            supplied = user_reply(reply)
+        elif reply_from is not None:
+            try:
+                supplied = recorded_reply(base, reply_from)
+            except ReplyUnavailableError as exc:
+                console.print(f"[red]--reply-from: {escape(exc)}[/red]")
+                raise typer.Exit(code=1)
+        elif output is DiagnoseOutputFormat.text:
+            # Said before the replay, which runs the command. JSON output carries
+            # the same in ``reason`` and ``reply_source``.
+            console.print(
+                "[yellow]No reply supplied: if the implicated call was recorded as "
+                "failed, no verdict is possible (see --reply / --reply-from).[/yellow]"
+            )
+
+        verification = verify_hypothesis(
+            cap, result, replays_base_dir=replay_dir, reply=supplied
+        )
 
     root_cause: RootCauseSearch | None = None
     if search_root_cause_flag:
@@ -196,12 +243,12 @@ def diagnose_cmd(
         emit_json(json.dumps(payload))
         return
 
-    head = f"[bold]Failure attribution for[/bold] {_e(result.run_id)} " \
-        f"([yellow]{_e(result.status)}[/yellow])"
+    head = f"[bold]Failure attribution for[/bold] {escape(result.run_id)} " \
+        f"([yellow]{escape(result.status)}[/yellow])"
     console.print(head)
     if result.responsible is None:
         console.print(
-            f"[yellow]Taxonomy:[/yellow] {result.taxonomy.value} — {_e(result.note)}"
+            f"[yellow]Taxonomy:[/yellow] {escape(result.taxonomy.value)} — {escape(result.note)}"
         )
         if verification is not None:
             _print_verification(verification)
@@ -211,9 +258,9 @@ def diagnose_cmd(
 
     console.print(
         f"[bold]Most likely responsible:[/bold] "
-        f"[red]{_e(result.responsible.step_id)}[/red] "
-        f"({_e(result.responsible.name)}) — "
-        f"[magenta]{result.taxonomy.value}[/magenta]"
+        f"[red]{escape(result.responsible.step_id)}[/red] "
+        f"({escape(result.responsible.name)}) — "
+        f"[magenta]{escape(result.taxonomy.value)}[/magenta]"
     )
 
     table = Table(title="Ranked step attribution")
@@ -226,14 +273,14 @@ def diagnose_cmd(
     for i, step in enumerate(result.ranked):
         table.add_row(
             str(i),
-            _e(step.step_id),
-            _e(step.name),
-            _e(step.kind),
+            escape(step.step_id),
+            escape(step.name),
+            escape(step.kind),
             f"{step.score:.2f}",
             step.taxonomy.value,
         )
     console.print(table)
-    console.print(f"[dim]{_e(result.note)}[/dim]")
+    console.print(f"[dim]{escape(result.note)}[/dim]")
     if verification is not None:
         _print_verification(verification)
     if root_cause is not None:
@@ -248,39 +295,49 @@ def _print_verification(v: HypothesisVerification) -> None:
         "[bold]Hypothesis verification "
         "(counterfactual, ADR-0101 — experimental)[/bold]"
     )
-    console.print(f"  Verdict: [{style}]{v.verdict.value}[/{style}]")
+    console.print(f"  Verdict: [{style}]{escape(v.verdict.value)}[/{style}]")
     if v.hypothesis is not None:
         console.print(
-            f"  Hypothesis: {_e(v.hypothesis['step_id'])} "
-            f"({_e(v.hypothesis['name'])}) — {_e(v.hypothesis['taxonomy'])}"
+            f"  Hypothesis: {escape(v.hypothesis['step_id'])} "
+            f"({escape(v.hypothesis['name'])}) — {escape(v.hypothesis['taxonomy'])}"
         )
     if v.intervention is not None:
         selector = v.intervention.get("selector", {})
         where = selector.get("event_index", selector.get("span_id"))
         console.print(
-            f"  Intervention: {_e(v.intervention['substitution'])} "
-            f"on {_e(v.intervention['stream'])}{_e(f'[{where}]')}"
+            f"  Intervention: {escape(v.intervention['substitution'])} "
+            f"on {escape(v.intervention['stream'])}{escape(f'[{where}]')}"
         )
     else:
         console.print("  Intervention: none applied")
-    original = _e(v.original_outcome.get("status"))
+    source = v.reply_source
+    if source is None:
+        console.print("  Reply: none supplied")
+    elif source["origin"] == "user":
+        console.print("  Reply: supplied by the user")
+    else:
+        console.print(
+            f"  Reply: recorded in run {escape(source['run_id'])}, "
+            f"call {escape(source['call_index'])}"
+        )
+    original = escape(v.original_outcome.get("status"))
     if v.counterfactual_outcome is not None:
         cf = v.counterfactual_outcome
         exit_part = (
-            f" (exit code {_e(cf['exit_code'])})"
+            f" (exit code {escape(cf['exit_code'])})"
             if cf.get("exit_code") is not None
             else ""
         )
         console.print(
             f"  Outcome: original={original} -> "
-            f"counterfactual={_e(cf['status'])}{exit_part}"
+            f"counterfactual={escape(cf['status'])}{exit_part}"
         )
     else:
         console.print(f"  Outcome: original={original} -> counterfactual=not run")
     if v.intervened_capsule is not None:
-        console.print(f"  Intervened capsule: {_e(v.intervened_capsule)}")
-    console.print(f"  {_e(v.reason)}")
-    console.print(f"  [dim]{_e(v.note)}[/dim]")
+        console.print(f"  Intervened capsule: {escape(v.intervened_capsule)}")
+    console.print(f"  {escape(v.reason)}")
+    console.print(f"  [dim]{escape(v.note)}[/dim]")
 
 
 def _print_root_cause_search(search: RootCauseSearch) -> None:
@@ -299,9 +356,9 @@ def _print_root_cause_search(search: RootCauseSearch) -> None:
     for attempt in search.attempts:
         style = _VERDICT_STYLES.get(attempt.verdict.value, "yellow")
         table.add_row(
-            _e(attempt.step_id),
-            _e(attempt.name),
-            _e(attempt.kind),
+            escape(attempt.step_id),
+            escape(attempt.name),
+            escape(attempt.kind),
             attempt.taxonomy.value,
             f"[{style}]{attempt.verdict.value}[/{style}]",
         )
@@ -309,9 +366,9 @@ def _print_root_cause_search(search: RootCauseSearch) -> None:
     if search.confirmed is not None:
         console.print(
             "[green]Decisive root cause confirmed:[/green] "
-            f"{_e(search.confirmed.hypothesis['step_id'])} "  # type: ignore[index]
-            f"({_e(search.confirmed.hypothesis['name'])})"  # type: ignore[index]
+            f"{escape(search.confirmed.hypothesis['step_id'])} "  # type: ignore[index]
+            f"({escape(search.confirmed.hypothesis['name'])})"  # type: ignore[index]
         )
     else:
         console.print("[yellow]No candidate confirmed a decisive root cause.[/yellow]")
-    console.print(f"  [dim]{_e(search.note)}[/dim]")
+    console.print(f"  [dim]{escape(search.note)}[/dim]")

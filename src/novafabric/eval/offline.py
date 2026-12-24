@@ -42,6 +42,7 @@ from typing import Any, Callable, Sequence
 from novafabric._capsule_fs import read_required_capsule_text
 from novafabric._capsule_incomplete import is_unfinished_capture, unredacted_capsule_message
 from novafabric._jsonschema_offline import SchemaRefUnresolved, offline_validator
+from novafabric._lines import split_lines
 from novafabric.eval.card import EvalCard, card_digest
 from novafabric.eval.scores import Score, ScoreSource, ScoreValueType
 from novafabric.evidence.merkle import capsule_merkle_root
@@ -74,6 +75,10 @@ class CapsuleRecordError(ValueError):
     """A capsule record stream holds a line that is not a JSON object."""
 
 
+class NothingEvaluatedError(ValueError):
+    """``require_evidence`` was set and the check found nothing to check."""
+
+
 def _capsule_subject(capsule_dir: Path) -> str:
     return capsule_merkle_root(capsule_dir)
 
@@ -92,7 +97,7 @@ def _read_jsonl(capsule_dir: Path, rel: str) -> list[dict[str, Any]]:
     if text is None:
         return []
     records: list[dict[str, Any]] = []
-    for number, line in enumerate(text.splitlines(), start=1):
+    for number, line in enumerate(split_lines(text), start=1):
         line = line.strip()
         if not line:
             continue
@@ -150,6 +155,7 @@ def run_contract(
     field: str = "output",
     records_file: str = "tool-calls.jsonl",
     name: str = "output_contract",
+    require_evidence: bool = False,
 ) -> Score:
     """Fraction of records whose ``field`` satisfies *schema* (zero-token).
 
@@ -161,6 +167,10 @@ def run_contract(
     capsule_dir = Path(capsule_dir)
     records = _read_jsonl(capsule_dir, records_file)
     if not records:
+        if require_evidence:
+            raise NothingEvaluatedError(
+                f"nothing was evaluated: the capsule has no records in {records_file}"
+            )
         return _numeric_score(capsule_dir, CONTRACT_CARD, name, 1.0)
     validator = offline_validator(schema)
     valid = 0
@@ -273,7 +283,10 @@ def _compose_transform(names: Sequence[str]) -> Callable[[Any], str]:
 
 
 def run_metamorphic_spec(
-    capsule_dir: str | Path, spec: dict[str, Any], name: str | None = None
+    capsule_dir: str | Path,
+    spec: dict[str, Any],
+    name: str | None = None,
+    require_evidence: bool = False,
 ) -> Score:
     """Run a declarative NF-009 metamorphic check over a stored capsule (zero-token).
 
@@ -322,6 +335,11 @@ def run_metamorphic_spec(
     for outputs in groups.values():
         for prev, cur in zip(outputs, outputs[1:]):
             pairs.append((prev, cur))
+    if not pairs and require_evidence:
+        raise NothingEvaluatedError(
+            f"nothing was evaluated: no two records in {records_file} have an equivalent "
+            f"{input_field!r} and an {output_field!r} to compare"
+        )
 
     return run_metamorphic(
         capsule_dir, pairs, invariant, name=name or str(spec.get("name") or "metamorphic")

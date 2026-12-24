@@ -94,7 +94,7 @@ def test_residency_gate_denies_by_default_and_honors_grants(region_setup) -> Non
 def test_apply_identical_refuses_cross_region_pairs(region_setup) -> None:
     router, *_ = region_setup
     payload = b"pair"
-    with pytest.raises(JurisdictionRoutingError, match="one region"):
+    with pytest.raises(JurisdictionRoutingError, match="to one backend"):
         router.apply_identical(
             "capsules/acme/aa/s1/data.zst", payload, compute_sha256(payload),
             "capsules/globex/bb/s2/data.zst", payload, compute_sha256(payload),
@@ -279,3 +279,12 @@ def test_resolvable_tenant_names_still_route_to_their_region(tenant: str) -> Non
     _put(router, key, b"eu-bytes")
     assert eu.all_keys() == [key]
     assert default.all_keys() == []
+
+
+def test_apply_identical_writes_a_same_jurisdiction_pair(region_setup) -> None:
+    router, eu, us, _ = region_setup
+    a, b = "capsules/acme/aa/s1/data.zst", "capsules/acme/bb/s2/data.zst"
+    router.apply_identical(a, b"one", compute_sha256(b"one"), b, b"two", compute_sha256(b"two"), 1)
+
+    assert eu.object_exists(a) and eu.object_exists(b)
+    assert not us.object_exists(a) and not us.object_exists(b)

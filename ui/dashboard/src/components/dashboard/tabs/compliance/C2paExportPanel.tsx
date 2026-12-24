@@ -81,7 +81,7 @@ export default function C2paExportPanel({ runIds }: { runIds: string[] }) {
       </label>
 
       <p className="text-[10px] text-[var(--color-text-faint)]">
-        C2PA v2.3 — ADR-0074 / EU AI Act Art.50 · deadline 2026-08-02
+        C2PA v2.3 — ADR-0074 · unsigned manifest; supports EU AI Act Art.50 work (from 2026-08-02)
       </p>
 
       {error && current && (

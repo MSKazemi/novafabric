@@ -5,7 +5,6 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
 from novafabric._paths import seal_data_dir, seal_fallback_data_dirs
@@ -16,6 +15,7 @@ from novafabric.cli._extras import (
     missing_requirements,
     rich_install_command,
 )
+from novafabric.cli._markup import safe as escape
 from novafabric.promote.state_migration import uncopied_capsules
 from novafabric.storage import StorageInfo, get_backend
 
@@ -125,7 +125,8 @@ def doctor_cmd(
         typer.Option(
             "--recover",
             help=(
-                "Redact the streams of a capture that was killed before it finished. "
+                "Redact the streams of a capture that was killed before it finished; where "
+                "maskers apply, withhold its files instead. "
                 "A run that is still alive is never touched; a raw file is replaced only "
                 "by a redacted one already written to disk, and any failure keeps the raw "
                 "file and is reported. Exits 1 if any capsule could not be recovered."
@@ -158,7 +159,8 @@ def doctor_cmd(
             "--advisory-snapshot",
             help=(
                 "Advisory snapshot for --check-cves, written on a connected machine "
-                "by scripts/build_advisory_snapshot.py."
+                "by scripts/build_advisory_snapshot.py (in a source checkout, not in "
+                "the installed package)."
             ),
             envvar="NOVAFABRIC_ADVISORY_SNAPSHOT",
             show_default=False,
@@ -225,7 +227,7 @@ def doctor_cmd(
       nova doctor --check-scheduler
 
       # Check a specific database path
-      nova doctor --db-path ~/custom/novafabric.db
+      nova doctor --check-storage --db-path ~/custom/novafabric.db
 
       # Known advisories for what is installed, from an offline snapshot
       nova doctor --check-cves --advisory-snapshot osv-snapshot.json
@@ -240,6 +242,20 @@ def doctor_cmd(
         raise typer.BadParameter(
             "--advisory-snapshot is only read by --check-cves", param_hint="--advisory-snapshot"
         )
+    # An option whose check was not asked for was ignored, so a wrong path exited 0.
+    for name, flag, asked, needs in (
+        ("db_path", "--db-path", check_storage, "--check-storage"),
+        ("backend", "--backend", check_storage, "--check-storage"),
+        ("postgres_dsn", "--postgres-dsn", check_storage, "--check-storage"),
+        ("capsules", "--capsules", recover, "--recover"),
+        ("legacy", "--legacy", recover, "--recover"),
+        ("server_config", "--server-config", check_server, "--check-server"),
+    ):
+        source = ctx.get_parameter_source(name)
+        if not asked and source is not None and source.name == "COMMANDLINE":
+            raise typer.BadParameter(f"{flag} is only read by {needs}", param_hint=flag)
+    if capsules is not None and not capsules.is_dir():
+        raise typer.BadParameter(f"{capsules} is not a directory", param_hint="--capsules")
     # Always reported, before the hint below returns: a proposal stranded in the other
     # state location is exactly what a plain `nova doctor` should surface.
     _print_other_state_root_report()
@@ -325,7 +341,8 @@ def _print_recovery(capsules: Optional[Path], *, legacy: bool) -> bool:
         if outcome.status == "failed":
             ok = False
             console.print(
-                f"recover failed {outcome.run_id}{detail} (the raw files were kept)",
+                f"recover failed {outcome.run_id}{detail} "
+                f"({'the files were withheld' if outcome.withheld else 'the raw files were kept'})",
                 style="red", markup=False,
             )
         elif outcome.status == "recovered":
@@ -382,7 +399,9 @@ def _print_cve_report(snapshot_path: Optional[Path]) -> bool:
         console.print(
             "[red]FAIL[/red] --check-cves needs an advisory snapshot: pass "
             "--advisory-snapshot FILE or set NOVAFABRIC_ADVISORY_SNAPSHOT. "
-            "scripts/build_advisory_snapshot.py writes one on a connected machine. "
+            "Nothing was checked. The script that writes one, "
+            "scripts/build_advisory_snapshot.py, is not in the installed package: run it "
+            "from a source checkout on a connected machine. "
             "nova doctor never goes online: nothing is fetched.",
             soft_wrap=True,
         )

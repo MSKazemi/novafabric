@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -60,6 +61,60 @@ def node_ref_for_asset(registry: str, asset_ref: str) -> str:
 
 def node_ref_for_artifact(capsule_run_id: str, path: str) -> str:
     return f"artifact:{capsule_run_id}:{path}"
+
+
+def _consumed_key(
+    run_id: str,
+    source: dict[str, Any],
+    target: dict[str, Any],
+    facets: dict[str, Any] | None,
+) -> str:
+    """What makes two ``consumed`` edges the same fact.
+
+    The status at consumption is part of it: one run that read an asset both while
+    it was approved and after it was revoked records two facts, not one.
+    """
+    return json.dumps(
+        [
+            run_id,
+            node_from_edge_dict(source).node_id,
+            node_from_edge_dict(target).node_id,
+            (facets or {}).get("status_at_consumption"),
+        ],
+        default=str,
+    )
+
+
+def consumed_edge_id(
+    run_id: str,
+    source: dict[str, Any],
+    target: dict[str, Any],
+    facets: dict[str, Any] | None = None,
+) -> str:
+    """The ``edge_id`` of a ``consumed`` edge, derived from the fact it records.
+
+    Every backend deduplicates on ``edge_id``, so writing the same consumption
+    again adds nothing.
+    """
+    key = _consumed_key(run_id, source, target, facets)
+    return hashlib.sha256(f"consumed:{key}".encode()).hexdigest()[:26]
+
+
+def unique_consumed(edges: list[LineageEdge]) -> list[LineageEdge]:
+    """*edges* without repeated ``consumed`` facts; the first of each is kept.
+
+    For ``lineage.jsonl`` files written with a random ``edge_id`` per repeated input.
+    """
+    seen: set[str] = set()
+    kept: list[LineageEdge] = []
+    for edge in edges:
+        if edge.edge_type == "consumed":
+            key = _consumed_key(edge.capsule_run_id, edge.source, edge.target, edge.facets)
+            if key in seen:
+                continue
+            seen.add(key)
+        kept.append(edge)
+    return kept
 
 
 @dataclass

@@ -216,6 +216,22 @@ class TestEmailSend:
         assert result.ok is False
         assert result.error is not None
 
+    def test_a_refused_recipient_is_not_reported_as_delivered(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class _Refusing(_FakeSMTP):
+            def send_message(self, msg: Any) -> dict[str, tuple[int, bytes]]:  # type: ignore[override]
+                return {"g@e.f": (550, b"no such user")}
+
+        import novafabric.events.adapters as adapters_mod
+
+        monkeypatch.setattr(adapters_mod.smtplib, "SMTP", _Refusing)
+        msg = build_email_message(_record(), mail_from="a@b.c", mail_to="d@e.f, g@e.f")
+        result = send_email(msg, host="x", port=25, timeout=1.0)
+        assert result.ok is False
+        assert result.error == "1 recipient(s) refused by the relay (SMTP 550)"
+        assert result.partial is True  # the other recipient has it
+
 
 # --------------------------------------------------------------------------- #
 # 4. Adapter selection wired into AlertEndpoint config

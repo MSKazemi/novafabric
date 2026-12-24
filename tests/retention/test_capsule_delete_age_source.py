@@ -1,6 +1,6 @@
 """``nova capsule delete --age-days`` is audited as an asserted age, beside the measured one.
 
-The retention window check trusts the age the caller types. The ``capsule.delete``
+The retention window check uses the smaller of the typed and measured ages. The ``capsule.delete``
 audit entry must show what was asserted (``age_days``, ``age_source``) and what the
 manifest's ``created_at`` measures (``computed_age_days``), so a reviewer can tell
 them apart (owner decision A29).
@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 
 from novafabric.cli.capsule import _computed_age_days
 from novafabric.cli.main import app
+from novafabric.retention.holds import place_hold
 
 runner = CliRunner()
 RUN = "01M5JDD2Y0VKD0XK5YZ4CZNND8"
@@ -89,8 +90,8 @@ def test_an_undated_manifest_has_no_computed_age(home: Path) -> None:
     assert details["computed_age_days"] is None
 
 
-def test_the_typed_age_still_drives_the_retention_check(home: Path) -> None:
-    """Behaviour is unchanged: a too-young typed age is refused even if the capsule is old."""
+def test_a_typed_age_can_tighten_the_retention_check(home: Path) -> None:
+    """A too-young typed age is refused even if the capsule is old."""
     cap = _capsule(home, (datetime.now(timezone.utc) - timedelta(days=4000)).isoformat())
     policy = home / "home" / "registries" / "default" / "retention-policy.yaml"
     policy.parent.mkdir(parents=True)
@@ -101,6 +102,24 @@ def test_the_typed_age_still_drives_the_retention_check(home: Path) -> None:
         app, ["capsule", "delete", RUN, "--registry", "default", "--age-days", "1"]
     )
     assert res.exit_code == 1, res.output
+    assert cap.is_dir()
+
+
+@pytest.mark.parametrize("age", [10, None], ids=["young", "undated"])
+def test_a_typed_age_cannot_bypass_the_retention_window(home: Path, age: int | None) -> None:
+    created = (
+        None
+        if age is None
+        else (datetime.now(timezone.utc) - timedelta(days=age, hours=1)).isoformat()
+    )
+    cap = _capsule(home, created)
+    policy = home / "home" / "registries" / "default" / "retention-policy.yaml"
+    policy.parent.mkdir(parents=True)
+    policy.write_text("registry: default\nretention_days: 30\n")
+    args = ["capsule", "delete", RUN, "--registry", "default", "--age-days", "1826"]
+    res = runner.invoke(app, args)
+    assert res.exit_code == 1, res.output
+    assert "retention window" in res.output
     assert cap.is_dir()
 
 
@@ -137,7 +156,31 @@ def test_computed_age_is_none_for_a_linked_manifest(tmp_path: Path) -> None:
     assert _computed_age_days(d) is None
 
 
+def test_a_retention_refusal_explains_the_age_and_prefixes_once(home: Path) -> None:
+    cap = _capsule(home, (datetime.now(timezone.utc) - timedelta(days=4000)).isoformat())
+    policy = home / "home" / "registries" / "default" / "retention-policy.yaml"
+    policy.parent.mkdir(parents=True)
+    policy.write_text("registry: default\nretention_days: 3650\n")
+    res = runner.invoke(app, ["capsule", "delete", RUN, "--registry", "default"])
+    assert res.exit_code == 1, res.output
+    out = " ".join(res.output.split())
+    assert out.count("Deletion blocked:") == 1
+    assert "0 days elapsed" in out
+    assert "smaller of --age-days (not given = 0) and the manifest age" in out
+    assert cap.is_dir()
+
+
 def test_age_days_help_names_the_audit_fields() -> None:
     res = runner.invoke(app, ["capsule", "delete", "--help"])
     assert res.exit_code == 0
     assert "age_source" in " ".join(res.output.split())
+
+
+def test_a_hold_refusal_prefixes_once(home: Path) -> None:
+    cap = _capsule(home, None)
+    place_hold("default", "litigation", actor="legal")
+    res = runner.invoke(app, ["capsule", "delete", RUN, "--registry", "default"])
+    assert res.exit_code == 1, res.output
+    assert res.output.count("Deletion blocked") == 1
+    assert "legal hold" in res.output
+    assert cap.is_dir()

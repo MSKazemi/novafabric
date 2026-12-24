@@ -322,6 +322,9 @@ recorded full pass matches its files, the hook stops and says so: record a pass 
 test-gate`, or the maintainers' CI-parity run on the exact commit), or set
 `NOVA_GATE_LAPTOP_FULL=1` for that push to run the suite inside the hook.
 
+**The hook refuses untracked files under `src/`, `tests/` and `scripts/`** *(works today)*: the
+tests would read them, but the push does not contain them. Commit, remove or ignore them.
+
 **Run the push gate by hand, then push.** git opens the SSH connection to the remote *before*
 running `pre-push`, so a long in-hook gate can outlive it — measured 2026-09-04: a 34-minute
 gate run under load ended with GitHub closing the connection and a *green* gate failing to push
@@ -1191,8 +1194,8 @@ panel renders its form, so steps 4–6 below are not needed. 13 kinds are regist
 > in-tree signing subsystem tracked by ADR-0041. It is *not* part of the shipped
 > local-first product surface as a supported feature; interfaces here may change. The
 > shipped trust primitive is the ed25519-signed **Evidence Bundle** built by
-> `nova export-evidence`, verifiable offline with only `sha256sum` plus an ed25519
-> verifier.
+> `nova export-evidence`. `sha256sum` plus an ed25519 verifier check its file digests
+> and signatures offline; `nova verify` runs the full check.
 
 The NovaSeal signing code lives entirely in `src/novafabric/trust/novaseal/`.
 Its tests are in `tests/seal/`. All tests in that directory run fast (no network
@@ -1421,7 +1424,10 @@ Python↔Go interop holds over the same topic):
 | `nova.batch.signature` / `nova.batch.signing_key_id` | `novabatchsig` / `novabatchkid` |
 | `payload` | `data` |
 
-Both readers (Python `from_cloudevents()` and Go `FromCloudEvent`) refuse an event missing
+Both readers (Python `from_cloudevents()` and Go `FromCloudEvent`) refuse a `specversion`
+other than `1.0`, and Python also one that is absent. Python reads the payload from `data` or
+from `data_base64` (what the Go writer produces; at most 4 MiB of base64 holding a JSON object)
+and refuses an event with both. Both readers refuse an event missing
 `id`, `source`, `type`, `time`, `novarunglobal` or `novarun`, and read `traceparent` only
 when it is a valid W3C version-00 value (lowercase hex ids); a malformed one is ignored. The
 Go writer emits `traceparent` only for well-formed ids.
@@ -1429,8 +1435,10 @@ Go writer emits `traceparent` only for well-formed ids.
 Extension attribute names are lowercase `[a-z0-9]` per the CloudEvents naming
 rule (no hyphens or dots). Unknown broker-injected extension attributes are
 preserved across a `from_cloudevents()` → `to_cloudevents()` round-trip (stashed
-under the model's `cloudevents_extensions` extra block). Tests:
-`tests/test_envelope_cloudevents.py`.
+under the model's `cloudevents_extensions` extra block); the Go mapper does not keep unknown
+extensions. Both mappers keep `subject` and a producer's own `dataschema` and `datacontenttype`
+in that block.
+Tests: `tests/test_envelope_cloudevents.py`, `collector/pkg/envelope/cloudevents_required_test.go`.
 
 > **Out of scope (Wave 2):** SCITT COSE Receipts — the other half of gap-009 —
 > are not yet implemented.
@@ -2222,8 +2230,10 @@ nova kg alias register "filesystem" "nova-mcp-filesystem" --type mcp_server
 ### `nova kg query` MCP server output
 
 `nova kg query <agent-id>` includes a `mcp_servers` key in the JSON result and
-prints a "MCP servers reachable" section in text mode.  The 2-hop path is
-`Agent → Tool → MCPServer` via `USES_TOOL` + `SERVED_BY`.
+prints a "MCP servers reachable" section in text mode.  It reads `Agent → MCPServer`
+(`USES_SERVER`).  A `Tool` node is keyed by its bare name, so the `USES_TOOL` + `SERVED_BY`
+path also reaches other agents' servers; it is used only for calls that `ATTRIBUTED_TOOL`
+does not cover (ingested by an earlier version), reported as `inferred_call_count`.
 
 ### KG auto-ingest configuration
 
@@ -2389,9 +2399,9 @@ masking:
         prefix: "ACME-CASE"
 ```
 
-**Scope: maskers run only in `nova capture`.** Capsules written any other way (framework
-adapters, `@agent`, OTLP ingest, replay capsules, `novacap`, `nova experiment run`) get the
-built-in secret rules but not your masker, even with `.novafabric/masking.yaml` present. See
+**Scope.** Maskers run in `nova capture`, `novacap`, `nova experiment run` and the capsules of
+mocked and intervention replays. Framework adapters, `@agent` and OTLP ingest get the built-in
+secret rules but not your masker, even with `.novafabric/masking.yaml` present. See
 [`--masking-config`](cli-reference.md#nova-capture-cmd).
 
 Failure semantics (the contract your masker lives under):
@@ -2412,12 +2422,14 @@ Failure semantics (the contract your masker lives under):
 - **Built-ins last, too.** After every masker has run, a final built-in pass
   rescans the finished capsule. A masker whose output looks like a key cannot leak
   it: the pass redacts it and records it in `residual_check`.
-- **Fail-closed on secrets.** If your masker raises, times out, exceeds the input cap,
+- **Fail-closed on secrets.** If your masker raises (a `sys.exit()` counts), times out, exceeds the input cap,
   returns a non-string, or returns output still containing the raw value, the field is
   redacted (or dropped, per `on_error`) and the failure is recorded in the proof's
   `masker_errors[]`. The raw value is never written.
 - **Fail-safe for the workload.** A masker failure never crashes or blocks the captured
-  command; capture continues. A masker that cannot be *loaded*, however, aborts capture
+  command; capture continues. If the masking step itself fails, the files it was to mask
+  are withheld, never stored unmasked. A capture whose writing fails before the masking step, and `nova doctor --recover`, run no
+masker: where maskers apply they withhold every file the maskers read. A masker that cannot be *loaded*, however, aborts capture
   before the workload starts — expected masking is never silently skipped. The error
   names the cause: "not found" only when the configured module itself does not exist;
   a module that exists but fails to import (a missing dependency, a syntax error) is

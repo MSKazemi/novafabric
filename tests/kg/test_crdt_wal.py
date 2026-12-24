@@ -183,6 +183,9 @@ class _FlakyStore:
     def upsert_uses_tool_edge(self, **_: object) -> None:
         raise RuntimeError("store unavailable")
 
+    def upsert_attributed_tool_edge(self, **_: object) -> None:
+        raise RuntimeError("store unavailable")
+
 
 def _pipeline(store: object, wal: Path) -> object:
     from novafabric.kg.pipeline import KGIngestionPipeline
@@ -210,7 +213,10 @@ def test_a_delta_the_store_refused_survives_a_restart(tmp_path: Path) -> None:
     assert pipeline.flush_to_store() == 1  # type: ignore[attr-defined]
     assert store.calls == [("a", "m", 2)]
     recovered = CRDTAccumulator(wal_path=wal).flush()
-    assert [(d["edge_type"], d["call_count"]) for d in recovered] == [("USES_TOOL", 1)]
+    assert [(d["edge_type"], d["call_count"]) for d in recovered] == [
+        ("USES_TOOL", 1),
+        ("ATTRIBUTED_TOOL", 1),
+    ]
 
 
 def test_a_crash_during_the_store_write_leaves_the_wal_unconfirmed(tmp_path: Path) -> None:
@@ -226,7 +232,7 @@ def test_a_crash_during_the_store_write_leaves_the_wal_unconfirmed(tmp_path: Pat
     recovered = sorted(
         (d["edge_type"], d["call_count"]) for d in CRDTAccumulator(wal_path=wal).flush()
     )
-    assert recovered == [("CALLS", 2), ("USES_TOOL", 1)]
+    assert recovered == [("ATTRIBUTED_TOOL", 1), ("CALLS", 2), ("USES_TOOL", 1)]
 
 
 def test_a_requeued_delta_keeps_its_counts_across_two_restarts(tmp_path: Path) -> None:

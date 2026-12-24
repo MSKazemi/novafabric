@@ -36,6 +36,7 @@ Live-cluster validation is a separate acceptance gate (see ROADMAP).
 """
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shlex
@@ -45,7 +46,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from novafabric.runners._env import scheduler_submit_env, shell_safe_env
+from novafabric.runners._env import scheduler_submit_env, scrub_client_output, shell_safe_env
 from novafabric.runners._options import coerce_str_dict, directive_value
 from novafabric.runners._poll import (
     cancel_after_deadline,
@@ -65,6 +66,10 @@ def _client_env() -> dict[str, str]:
     """
     return scheduler_submit_env(os.environ, client_prefixes=("LSF_", "LSB_"))
 
+
+# IBM's termination-reason keywords. These two mean the job never got to run.
+_LSF_KILL_REASON = re.compile(r"\bTERM_[A-Z_]+")
+_LSF_NOT_KILLS = frozenset({"TERM_CWD_NOTEXIST", "TERM_PRE_EXEC_FAIL"})
 
 # LSF bjobs STAT values that indicate terminal states.
 _LSF_TERMINAL_STATES = {"DONE", "EXIT", "ZOMBI"}
@@ -211,7 +216,13 @@ class LSFRunner:
             return RunnerJobResult(
                 exit_code=127, runner_status="failed_setup", runner_error=str(exc)
             )
-        output_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            output_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:  # raising here would leave the capsule unfinalised
+            return RunnerJobResult(
+                exit_code=127, runner_status="failed_setup",
+                runner_error=f"could not create output_dir {output_dir}: {exc}",
+            )
 
         poll_interval = opts.get("poll_interval_s", 30.0)
         if not isinstance(poll_interval, (int, float)) or poll_interval <= 0:
@@ -259,6 +270,8 @@ class LSFRunner:
             command=command_str,
         )
 
+        scrub = functools.partial(scrub_client_output, command=spec.command, extra_env=extra_env)
+
         # 3. Submit via bsub with the script on stdin (LSF convention). LSF copies
         # the submission environment into the job, so bsub runs with a minimal one,
         # never the user's shell (ADR-0311).
@@ -276,7 +289,7 @@ class LSFRunner:
             return RunnerJobResult(
                 exit_code=127,
                 runner_status="failed_setup",
-                stderr=(exc.stderr or b""),
+                stderr=scrub(exc.stderr or b""),
                 runner_error=f"`bsub` timed out: {exc}",
             )
         except OSError as exc:
@@ -290,8 +303,8 @@ class LSFRunner:
             return RunnerJobResult(
                 exit_code=125,
                 runner_status="failed_setup",
-                stdout=sub.stdout,
-                stderr=sub.stderr,
+                stdout=scrub(sub.stdout),
+                stderr=scrub(sub.stderr),
                 runner_error="bsub submission failed; see stderr",
             )
 
@@ -300,8 +313,8 @@ class LSFRunner:
             return RunnerJobResult(
                 exit_code=125,
                 runner_status="failed_setup",
-                stdout=sub.stdout,
-                stderr=sub.stderr,
+                stdout=scrub(sub.stdout),
+                stderr=scrub(sub.stderr),
                 runner_error="could not parse job ID from bsub output",
             )
 
@@ -364,15 +377,50 @@ class LSFRunner:
                 runner_metadata=runner_metadata,
             )
 
-        workload_exit = 0 if last_state in _LSF_SUCCESS_STATES else 1
+        workload_exit = 0 if last_state in _LSF_SUCCESS_STATES else self._exit_code(job_id)
+
+        killed_by = (
+            None if last_state in _LSF_SUCCESS_STATES else self._kill_reason(job_id)
+        )
 
         return RunnerJobResult(
             exit_code=workload_exit,
-            runner_status="completed",
+            runner_status="killed" if killed_by else "completed",
+            runner_error=killed_by,
             stdout=stdout_bytes,
             stderr=stderr_bytes,
             runner_metadata=runner_metadata,
         )
+
+    def _exit_code(self, job_id: str) -> int:
+        """The exit code of a job in ``EXIT``; 1 when LSF does not report one."""
+        try:
+            done = subprocess.run(
+                [self._bjobs, "-noheader", "-o", "exit_code", job_id],
+                capture_output=True, timeout=30, env=_client_env(),
+            )
+            code = int(done.stdout.split()[0])
+        except Exception:  # noqa: BLE001 — "-", an older bjobs, a timeout
+            return 1
+        return code if done.returncode == 0 and 0 < code < 256 else 1
+
+    def _kill_reason(self, job_id: str) -> str | None:
+        """LSF's termination reason (``TERM_*``) for a job it saw killed, else ``None``.
+
+        An exit code above 128 is not enough: a program can return 137 itself.
+        """
+        try:
+            done = subprocess.run(
+                [self._bjobs, "-noheader", "-o", "exit_reason", job_id],
+                capture_output=True, timeout=30, env=_client_env(),
+            )
+            reason = done.stdout.decode(errors="replace").strip()
+        except Exception:  # noqa: BLE001 — an older bjobs, a timeout
+            return None
+        found = _LSF_KILL_REASON.search(reason)
+        if done.returncode != 0 or found is None or found[0] in _LSF_NOT_KILLS:
+            return None
+        return f"LSF terminated the job: {reason}"
 
     def cancel(self, job_id: str) -> None:
         """Cancel a running LSF job via ``bkill``.

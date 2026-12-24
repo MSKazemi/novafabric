@@ -36,7 +36,7 @@ def run(client: Any, bucket: str, framework: str, backend: str, backend_version:
     long_retain = now + timedelta(days=365)
 
     try:
-        client.put_object(
+        put_resp = client.put_object(
             Bucket=bucket,
             Key=key,
             Body=data,
@@ -46,11 +46,15 @@ def run(client: Any, bucket: str, framework: str, backend: str, backend_version:
         request_sample = {"operation": "put_object", "mode": "COMPLIANCE", "key": key}
 
         # Attempt delete with governance bypass header
+        # Without VersionId the delete only adds a marker and tests nothing.
+        version = put_resp.get("VersionId")
+        target = {"VersionId": version} if version else {}
         try:
             client.delete_object(
                 Bucket=bucket,
                 Key=key,
                 BypassGovernanceRetention=True,
+                **target,
             )
             error = "Delete with governance bypass succeeded on COMPLIANCE object"
             passed = False

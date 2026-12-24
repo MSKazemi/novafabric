@@ -49,7 +49,8 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from novafabric import _paths as _nf_paths
-from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric._safe_path import atomic_write_bytes
+from novafabric._sqlite_util import ensure_wal, refuse_database_in_sealed_capsule
 from novafabric.audit import resolve_audit_log_path
 from novafabric.capture._ulid import new_ulid
 from novafabric.pii._private_sqlite import prepare_private_database
@@ -164,21 +165,25 @@ def parse_retention_months(value: object, *, default: int) -> int:
 
 
 def retention_months_from_env() -> int:
-    """Art.17(3)(b) retention window from ``NOVA_AI_ACT_RETENTION_MONTHS``."""
+    """Art.17(3)(b) retention window from ``NOVA_AI_ACT_RETENTION_MONTHS``.
+
+    Unset or blank means the default. Any other value that is not a whole number
+    in range is refused: falling back to a shorter window than the operator meant
+    would destroy a key that cannot be recovered.
+
+    Raises:
+        ValueError: the value is not an integer in ``0..MAX_RETENTION_MONTHS``.
+    """
     raw = os.environ.get(RETENTION_MONTHS_ENV, "").strip()
     if not raw:
         return DEFAULT_RETENTION_MONTHS
     try:
-        months = int(raw)
+        return parse_retention_months(int(raw), default=DEFAULT_RETENTION_MONTHS)
     except ValueError:
-        logger.warning(
-            "invalid %s=%r — falling back to %d",
-            RETENTION_MONTHS_ENV,
-            raw,
-            DEFAULT_RETENTION_MONTHS,
-        )
-        return DEFAULT_RETENTION_MONTHS
-    return max(months, 0)
+        raise ValueError(
+            f"{RETENTION_MONTHS_ENV}={raw[:32]!r} is not a whole number of months "
+            f"between 0 and {MAX_RETENTION_MONTHS}; nothing was erased"
+        ) from None
 
 
 def erasure_audit_log_path() -> Path:
@@ -286,7 +291,7 @@ class ErasureQueue:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         prepare_private_database(db_path)  # 0600 before SQLite writes a byte
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=30)
-        self._conn.execute("PRAGMA journal_mode=WAL")
+        ensure_wal(self._conn, what="erasure queue", required=False)
         self._conn.execute("PRAGMA synchronous=FULL")
         self._conn.executescript(_DDL)
         self._conn.commit()
@@ -563,10 +568,8 @@ def _write_receipt_file(
     path = receipt_dir / f"{record.request_id}.{suffix}"
     try:
         receipt_dir.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(record.receipt, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
+        text = json.dumps(record.receipt, indent=2, sort_keys=True) + "\n"
+        atomic_write_bytes(path, text.encode("utf-8"), mode=None)
     except OSError as exc:
         logger.warning(
             "erasure_receipt_file_write_failed",
@@ -603,12 +606,12 @@ def execute_request(
     """
     if record.state != STATE_PENDING:
         return record  # terminal already — nothing to (re-)execute
-    if retention_months is None:
-        retention_months = retention_months_from_env()
     hash_prefix = record.subject_sha256[:12]
     receipt_dir = home / "evidence" / "erasure"
 
     try:
+        if retention_months is None:
+            retention_months = retention_months_from_env()
         dek_store = open_dek_store(home)
         try:
             result = dek_store.erase_subject(

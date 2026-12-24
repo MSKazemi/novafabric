@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import logging
 import os
 import shlex
 import subprocess
@@ -12,13 +13,15 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
+from novafabric._capsule_manifest import CapsuleManifestError
 from novafabric._paths import default_replays_dir
+from novafabric._record_limit import check_record_count
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.capture._tool_codec import MUTATION_CLASSES, is_withheld_tool_record
@@ -36,16 +39,19 @@ from novafabric.policy import (
 from novafabric.replay._capsule_seal import SERVING_MODES, CapsuleSeal, read_capsule_seal
 from novafabric.replay._child_observer import OBSERVE_ENV, ROLE_ENV, SITE_ENV
 from novafabric.replay._contract import (
+    MODEL_SURFACES,
     NO_COVERAGE,
     NestedCoverage,
     ReplayContractReport,
     describe_not_served,
     interceptable_tool_calls,
     is_servable_tool_record,
+    model_queue_key,
     not_served_dry_run_lines,
     not_served_tool_calls,
     read_events,
     refused_surface,
+    served_model_records,
     summarize,
 )
 from novafabric.replay._dispatcher import (
@@ -62,9 +68,11 @@ from novafabric.replay._errors import (
     ReplayContentWithheldError,
     ReplayOverrideUnenforceableError,
     ReplayUndeclaredToolError,
+    ReplayUnhookedLibraryError,
     ToolSurfaceNotServedError,
     UnknownReplayModeError,
 )
+from novafabric.replay._event_log_integrity import incomplete_divergence
 from novafabric.replay._fidelity import compute_fidelity, load_proof, recorded_file_signatures
 from novafabric.replay._fidelity import not_run as fidelity_not_run
 from novafabric.replay._flags import REPLAY_MODES, ReplayFlags
@@ -73,6 +81,7 @@ from novafabric.replay._hermetic import (
     ConnectTrace,
     HermeticSandbox,
     HermeticUnavailableError,
+    LandlockSandbox,
     Sandbox,
     check_recorded_directory,
     check_writable,
@@ -82,7 +91,14 @@ from novafabric.replay._hermetic import (
     server_env,
 )
 from novafabric.replay._launched_program import LaunchedProgram, launched_program_problem
-from novafabric.replay._policy import INSTALL_REQUIRED_ENV, TOOL_POLICY_ENV, PolicyEvaluator
+from novafabric.replay._policy import (
+    INSTALL_REQUIRED_ENV,
+    LIVE_MODEL_CALLS_ENV,
+    LIVE_MODEL_CALLS_REFUSE,
+    SENDS_BLOCKED_ENV,
+    TOOL_POLICY_ENV,
+    PolicyEvaluator,
+)
 from novafabric.replay._reach import Reach
 from novafabric.replay._replay_capsule import (
     REPLAY_CAPSULE_FILE,
@@ -100,7 +116,7 @@ from novafabric.replay._request_compare import (
     mark_rewritten,
     masked_sides,
 )
-from novafabric.replay._result import ReplayResult, write_replay_result
+from novafabric.replay._result import ReplayResult, masked_by_maskers, write_replay_result
 from novafabric.replay._result_content import ResultContent, resolve_result_content
 from novafabric.replay._servability import (
     count_content_withheld,
@@ -115,6 +131,16 @@ from novafabric.replay._servability import (
     refused_surfaces,
     system_of,
 )
+from novafabric.replay._substitution_delivery import undelivered_note
+from novafabric.replay._unrecorded_model_call import UNRECORDED_MODEL_CALL
+from novafabric.replay._workspace import (
+    Workspace,
+    WorkspaceError,
+    copy_workspace,
+    relocate_events,
+)
+
+_log = logging.getLogger(__name__)
 
 #: Written as ``sitecustomize.py`` into the replayed process (ADR-0300). If the
 #: replayed interpreter cannot even import novafabric (e.g. a different venv),
@@ -136,15 +162,26 @@ _MOCK_HOOK_LOADER = textwrap.dedent(f"""\
                 _events = ""
             if _events:
                 try:
-                    with open(_events, "a", encoding="utf-8") as _fh:
-                        _fh.write(_json.dumps({{
-                            "event": "install_failed", "pid": _os.getpid(),
-                            "error": type(_e).__name__ + ": " + str(_e),
-                        }}) + "\\n")
+                    _line = (_json.dumps({{
+                        "event": "install_failed", "pid": _os.getpid(),
+                        "error": type(_e).__name__ + ": " + str(_e),
+                    }}) + "\\n").encode("utf-8")
+                    try:
+                        _fh = open(_events, "a+b")
+                    except PermissionError:
+                        _fh = open(_events, "ab")
+                    with _fh:
+                        # A killed writer's partial line stays on a line of its own.
+                        if _fh.readable() and _fh.seek(0, _os.SEEK_END):
+                            _fh.seek(-1, _os.SEEK_END)
+                            if _fh.read(1) != b"\\n":
+                                _line = b"\\n" + _line
+                        _fh.write(_line)
                 except OSError:
                     pass
             if (_os.environ.get("NOVAFABRIC_REPLAY_DIVERGENCE_POLICY") != "warn"
-                    or _os.environ.get("{INSTALL_REQUIRED_ENV}") == "1"):
+                    or _os.environ.get("{INSTALL_REQUIRED_ENV}") == "1"
+                    or _os.environ.get("{LIVE_MODEL_CALLS_ENV}") == "{LIVE_MODEL_CALLS_REFUSE}"):
                 _os._exit({REPLAY_DISPATCHER_UNAVAILABLE_EXIT})
         else:
             _nf_install()
@@ -162,6 +199,88 @@ _MOCK_HOOK_LOADER = textwrap.dedent(f"""\
 _CHILD_OBSERVER_MODULE = "_nf_child_observer"
 
 
+#: Most distinct refused or sent model requests an intervention result describes.
+MAX_LISTED_MODEL_CALL_MESSAGES = 20
+
+
+def _account_live_calls(
+    meta: dict[str, Any], events: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """Record on an intervention what its re-run did about model calls and the network,
+    and return the error of the first thing it refused. ``replay_observed`` is true only
+    for a complete event log with the launched process's observers installed and every
+    imported library hooked: otherwise a zero count says nothing. Under its ``warn``
+    policy only a refusal is reported with policy ``fail``.
+
+    The network facts are the ones a mocked replay reports (``summarize``), as yes/no:
+    a served model call opens no connection, so one that was seen came from a tool or
+    other code."""
+    refused = [
+        e for e in events if e.get("event") == "divergence" and e.get("policy") == "fail"
+    ]
+    unhooked = any(e.get("kind") == ReplayUnhookedLibraryError.kind for e in events)
+    meta["model_calls_live"] = sum(e.get("event") == "model_live" for e in events)
+    meta["model_calls_refused"] = sum(
+        e.get("kind") != ReplayUnhookedLibraryError.kind for e in refused
+    )
+    network = summarize([], [], events, divergence_policy="warn", substitute_tools=False)
+    meta["network_connection_observed"] = network.network_connections_live > 0
+    meta["child_process_unobserved"] = (
+        network.child_processes_unobserved > 0 or network.child_processes_capped
+    )
+    meta["replay_observed"] = (
+        network.root_reported
+        and incomplete_divergence(events) is None
+        and not unhooked
+    )
+    reported = refused + [
+        e for e in events
+        if e.get("event") == "divergence" and e.get("kind") == UNRECORDED_MODEL_CALL
+    ]
+    meta["model_call_messages"] = list(
+        dict.fromkeys(str(e.get("message", "")) for e in reported)
+    )[:MAX_LISTED_MODEL_CALL_MESSAGES]
+    if not refused:
+        return None
+    return {"type": "ReplayDivergence", "message": str(refused[0].get("message", ""))}
+
+
+UNSERVED_SUBSTITUTION_NOTE = (
+    "the substituted model-call record holds neither a reply nor an error replay can serve "
+    "(clearing a failed call's error adds no reply), so the re-executed workload never saw "
+    "the substitution; it is applied to the output capsule's streams and the checks only"
+)
+
+
+def _left_unserved(
+    before: list[dict[str, Any]], after: list[dict[str, Any]], index: int
+) -> bool:
+    """The record at *index* held a replay queue position before the substitution and
+    holds none after it, so the substitution never reaches the workload."""
+    return any(r is before[index] for r in served_model_records(before)) and not any(
+        r is after[index] for r in served_model_records(after)
+    )
+
+
+def _count_the_unserved_record(
+    events: list[dict[str, Any]], surface: str
+) -> list[dict[str, Any]]:
+    """*events* with the substituted record counted in "capsule recorded N": the queue
+    the re-run was given does not hold it, the capsule does."""
+    out = []
+    for event in events:
+        count = event.get("recorded_queue_length")
+        if event.get("surface") == surface and isinstance(count, int):
+            message = str(event.get("message", "")).replace(
+                f"(capsule recorded {count})",
+                f"(capsule recorded {count + 1}, of which the substitution left one "
+                "with nothing to serve)",
+            )
+            event = {**event, "message": message}
+        out.append(event)
+    return out
+
+
 def write_replay_site(site_dir: Path) -> None:
     """Write the replayed interpreters' ``sitecustomize.py`` and the child
     observer it loads (``_child_observer``'s own source, stdlib only) into
@@ -171,6 +290,25 @@ def write_replay_site(site_dir: Path) -> None:
         encoding="utf-8"
     )
     (site_dir / f"{_CHILD_OBSERVER_MODULE}.py").write_text(source, encoding="utf-8")
+
+if TYPE_CHECKING:
+    from novafabric.masking import MaskingPipeline
+
+#: ``error.type`` of a replay refused because the project's maskers cannot be loaded.
+MASKING_ERROR_TYPE = "MaskingPipelineError"
+
+
+def _capsule_not_masked(result: ReplayResult) -> None:
+    """The replay capsule was removed because it could not be masked: whatever the
+    command did, the replay did not succeed and there is no capsule to name."""
+    result.replay_capsule_ref = None
+    if result.status != "aborted":
+        result.status = "failure"
+    result.error = {
+        "type": MASKING_ERROR_TYPE,
+        "message": "Masking pipeline error (fail-closed): the replay capsule could not "
+        "be scanned and masked, and was removed",
+    }
 
 #: How long a mocked/intervention replay subprocess may run before it is killed.
 #: Named because the timeout is now reported as a distinct outcome rather than
@@ -216,13 +354,24 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     records = []
     text = read_required_capsule_member(path, operation="nova replay")
     if text is not None:
-        for line in text.splitlines():
+        # Only a newline ends a record: a JSON string may carry U+2028 or U+0085
+        # unescaped, and ``str.splitlines`` cut the record there.
+        lines = text.split("\n")
+        check_record_count(lines, path)
+        skipped: list[int] = []
+        for number, line in enumerate(lines, start=1):
             line = line.strip()
             if line:
                 try:
                     records.append(json.loads(line))
-                except json.JSONDecodeError:
-                    pass
+                except (ValueError, RecursionError):
+                    skipped.append(number)
+        if skipped:
+            _log.warning(
+                "%s: skipped %d line(s) that are not a JSON record (first: line %d); "
+                "they are not part of this replay",
+                path, len(skipped), skipped[0],
+            )
     return records
 
 
@@ -287,7 +436,22 @@ def _load_capsule(capsule_dir: Path) -> dict[str, Any]:
     text = read_required_capsule_member(capsule_dir / "capsule.yaml", operation="nova replay")
     if text is None:
         raise ValueError(f"capsule.yaml not found in {capsule_dir}")
-    return _bounded_yaml.safe_load(text) or {}
+    try:
+        manifest = _bounded_yaml.safe_load(text)
+    except _bounded_yaml.YamlLimitError:
+        raise
+    except (yaml.YAMLError, ValueError, RecursionError) as exc:
+        mark = getattr(exc, "problem_mark", None)
+        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        raise CapsuleManifestError(
+            f"{capsule_dir / 'capsule.yaml'}: not valid YAML{where}", rel="capsule.yaml"
+        ) from exc
+    # An empty mapping names no run: replaying it would report success over nothing.
+    if not isinstance(manifest, dict) or not manifest:
+        raise CapsuleManifestError(
+            f"{capsule_dir / 'capsule.yaml'}: not a non-empty mapping", rel="capsule.yaml"
+        )
+    return manifest
 
 
 def _load_replay_policy(capsule_dir: Path) -> dict[str, Any]:
@@ -316,6 +480,62 @@ def _load_env_lock(capsule_dir: Path) -> Any:
     return {} if value is None else value
 
 
+def exact_findings(
+    env_lock: dict[str, Any],
+    model_calls: list[dict[str, Any]],
+    schema_drift: list[dict[str, Any]] | None,
+    manifest: dict[str, Any] | None,
+    *,
+    drift_unchecked: bool = False,
+) -> list[tuple[str, str]]:
+    """Why a capsule is not eligible for ``--mode exact``, as ``(code, message)``.
+
+    Empty when it is. Pure, so a caller that must not write a replay result (the
+    MCP ``replay_support`` tool) applies the same rules as the engine.
+    """
+    findings: list[tuple[str, str]] = []
+    # A byte-exact re-run needs something to re-run.
+    not_reexecuted = None if manifest is None else not_reexecutable_reason(manifest)
+    if not_reexecuted is not None:
+        findings.append((
+            "no_reexecutable_command",
+            f"{not_reexecuted} — exact replay needs a re-runnable command",
+        ))
+    # "mode" is the canonical field name (environment.schema.json).
+    # Old capsules (pre-v0.2) may omit it; treat as "best-effort".
+    env_mode = env_lock.get("mode") or env_lock.get("lock_mode") or "best-effort"
+    if env_mode != "deterministic":
+        findings.append((
+            "env_lock_not_deterministic",
+            f"env.lock mode is '{env_mode}' — exact replay requires mode=deterministic",
+        ))
+    for mc in model_calls:
+        # Records use flat OTel-GenAI keys; the seed is gen_ai.request.seed.
+        if mc.get("gen_ai.request.seed") in (None, ""):
+            findings.append((
+                "model_call_without_seed",
+                f"model_call {str(mc.get('model_call_id') or '?')[:10]} has no seed — "
+                "exact reproduction of remote LLM responses is not guaranteed",
+            ))
+            break  # one warning is enough to flag the issue
+    # ADR-0128: a stored tool result that no longer conforms to its
+    # declared schema is a hard refusal in exact mode (fail-closed).
+    for finding in schema_drift or []:
+        tool_call_id = str(finding.get("tool_call_id") or "?")
+        findings.append((
+            "schema_drift",
+            f"tool_call {tool_call_id[:10]} does not conform to its declared "
+            "schema_ref — schema drift blocks exact replay (ADR-0128)",
+        ))
+    # Fail closed: a declared schema nobody evaluated is not "no drift".
+    if drift_unchecked:
+        findings.append((
+            "schema_drift_not_checked",
+            "tool schema drift was not checked: a declared schema was not evaluated",
+        ))
+    return findings
+
+
 class ReplayEngine:
     """Replay or inspect one capsule: the engine behind ``nova replay``.
 
@@ -332,10 +552,21 @@ class ReplayEngine:
             replay, so that nothing else it holds is writable; the command then gets
             that directory as ``HOME`` and a fixed list of this process's variables,
             not its whole environment.
+        evaluate_regex_schemas: Whether drift re-validation (ADR-0128) evaluates
+            schemas with a regex keyword. A server passes ``False``: the capsule
+            supplies the expression, and matching it in the server process has no
+            time limit. The result then says ``schema_drift_check: not_checked``.
+            Every other capsule schema is evaluated in a time-bounded child
+            process, and a check that does not finish says the same.
     """
 
     #: Set by ``work_dir``; a class default for callers that bypass ``__init__``.
     _work_dir: Path | None = None
+    _evaluate_regex_schemas: bool = True
+    #: ``"not_checked"`` when a tool schema was left unevaluated.
+    _schema_drift_check: str | None = None
+    #: The project's maskers for what this run writes (ADR-0135); same reason.
+    _masking: MaskingPipeline | None = None
 
     def __init__(
         self,
@@ -345,7 +576,9 @@ class ReplayEngine:
         actor: str = "cli",
         work_dir: Path | None = None,
         protected_paths: Sequence[Path] = (),
+        evaluate_regex_schemas: bool = True,
     ) -> None:
+        self._evaluate_regex_schemas = evaluate_regex_schemas
         self._work_dir = work_dir
         #: Files of the caller's own that a confined replay must not be able to read.
         self._protected_paths = tuple(protected_paths)
@@ -368,6 +601,7 @@ class ReplayEngine:
         Raises:
             UnknownReplayModeError: ``flags.mode`` is not a replay mode.
             ValueError: the capsule has no ``capsule.yaml``.
+            CapsuleManifestError: ``capsule.yaml`` is not a non-empty YAML mapping.
             ReplayEnvironmentMismatchError: ``flags.required_environment`` is set
                 and the capsule recorded another deployment environment, or none.
             PolicyDeniedError: a write-permitting flag is set and the
@@ -388,13 +622,16 @@ class ReplayEngine:
         if seal.state == "invalid" and self._flags.mode in SERVING_MODES:
             return self._refuse_seal(manifest, seal)
         self._source_seal = seal.as_dict()
+        self._masking = None
         result = self._run_mode(manifest)
         result.capsule_seal = seal.as_dict()
+        result.schema_drift_check = self._schema_drift_check
         # A replay capsule's result is written once, before its seal: writing it
         # again here would change a sealed file.
         if result.replay_capsule_ref is None:
-            write_replay_result(result, self._base_dir / result.replay_id)
-        return result
+            write_replay_result(result, self._base_dir / result.replay_id, self._masking)
+        # What the caller shows or stores is what the file holds.
+        return masked_by_maskers(result, self._masking)
 
     def _refuse_seal(self, manifest: dict[str, Any], seal: CapsuleSeal) -> ReplayResult:
         refusal = CapsuleSealError(self._capsule_dir, str(seal.reason), seal.detail)
@@ -460,9 +697,14 @@ class ReplayEngine:
         # The result states the values it compared only where the capture level
         # stores payloads; fixed once, before anything runs.
         self._content = resolve_result_content()
+        unchecked: list[str] = []
         schema_drift = self._content.schema_drift(
-            revalidate_tool_calls(tool_calls, self._capsule_dir)
+            revalidate_tool_calls(
+                tool_calls, self._capsule_dir,
+                skip_regex=not self._evaluate_regex_schemas, not_checked=unchecked,
+            )
         )
+        self._schema_drift_check = "not_checked" if unchecked else None
 
         # Policy gate — for every replay a write-permitting ladder flag is set on
         # (--allow-mutating, --allow-external-side-effects, --allow-unknown-mutation;
@@ -521,6 +763,12 @@ class ReplayEngine:
                 manifest=manifest,
             )
 
+        # The two modes that run the command and write a capsule. Resolved before
+        # either does anything, as `nova capture` resolves it (ADR-0135).
+        refused = self._load_maskers(run_id, env_warnings)
+        if refused is not None:
+            return refused
+
         if self._flags.mode == "intervention":
             return self._intervention(
                 manifest, run_id, model_calls, tool_calls, env_warnings,
@@ -542,6 +790,41 @@ class ReplayEngine:
                 recorded_model_records, interceptable_tool_calls(tool_calls), coverage
             ),
         )
+
+    def _load_maskers(self, run_id: str, env_warnings: list[Any]) -> ReplayResult | None:
+        """Load the project's maskers; the refusal to return when they cannot be."""
+        from novafabric.masking import (
+            MaskerRegistrationError,
+            MaskingConfigError,
+            load_project_pipeline,
+        )
+
+        try:
+            # The capsule is received data: its own config and modules are never
+            # loaded, also when the replay is run from inside it.
+            self._masking = load_project_pipeline(untrusted_root=self._capsule_dir)
+        except (MaskingConfigError, MaskerRegistrationError) as exc:
+            now = _now()
+            return ReplayResult(
+                replay_id=new_ulid(),
+                replay_of_run_id=run_id,
+                mode=self._flags.mode,
+                status="aborted",
+                start_time=now,
+                end_time=now,
+                duration_ms=0,
+                policy_flags_used=self._flags.active_flag_names(),
+                env_warnings=[w.as_dict() for w in env_warnings],
+                error={
+                    "type": MASKING_ERROR_TYPE,
+                    "message": f"Masking pipeline error (fail-closed): {exc}",
+                },
+                fidelity=(
+                    fidelity_not_run("the replay was refused before the command ran").as_dict()
+                    if self._flags.mode == "mocked" else None
+                ),
+            )
+        return None
 
     def _intervention(
         self,
@@ -592,7 +875,7 @@ class ReplayEngine:
                     "the replay was refused before the command ran"
                 ).as_dict(),
             )
-            write_replay_result(refused, result_dir)
+            write_replay_result(refused, result_dir, self._masking)
             return refused
 
         spec = load_intervention_spec(self._flags.intervention_file)
@@ -633,10 +916,14 @@ class ReplayEngine:
                     ),
                 },
             )
-            write_replay_result(result, result_dir)
+            write_replay_result(result, result_dir, self._masking)
             return result
 
         exit_code: int | None = None
+        refusal: dict[str, Any] | None = None
+        unserved = spec.target.stream == "model-calls" and _left_unserved(
+            model_calls, mutated_model_calls, matched_index
+        )
         not_reexecuted = not_reexecutable_reason(manifest)
         if not_reexecuted is None:
             plan = require_reexecution_plan(manifest, "intervention")
@@ -644,6 +931,13 @@ class ReplayEngine:
                 plan.command, mutated_model_calls, plan=plan
             )
             status = "success" if exit_code == 0 else "failure"
+            events = self._replay_events
+            if unserved:
+                queue = str(model_queue_key(model_calls[matched_index]))
+                events = _count_the_unserved_record(events, MODEL_SURFACES[queue])
+            refusal = _account_live_calls(intervention_meta, events)
+            if refusal is not None:  # even if the workload caught it and exited 0
+                status, run_error = "failure", refusal
         else:
             # No re-executable command (an empty command, an otel-import or a
             # framework-adapter `@framework:name` label): never spawn it --
@@ -659,13 +953,27 @@ class ReplayEngine:
         # tool-calls substitution changes the output capsule and the checks, never
         # what the workload saw — say so rather than imply the effect was measured.
         reexecuted = not_reexecuted is None
-        delivered = reexecuted and spec.target.stream == "model-calls"
+        unseen = (
+            undelivered_note(
+                model_calls, mutated_model_calls, matched_index, self._replay_events
+            )
+            if reexecuted and spec.target.stream == "model-calls" and not unserved
+            else None
+        )
+        delivered = (
+            reexecuted and spec.target.stream == "model-calls"
+            and not unserved and unseen is None
+        )
         intervention_meta["substitution_delivered_to_workload"] = delivered
         if not delivered:
             intervention_meta["substitution_note"] = (
                 f"no command was re-executed ({not_reexecuted}); the substitution "
                 "is applied to the output capsule's streams and the checks only"
                 if not reexecuted
+                else UNSERVED_SUBSTITUTION_NOTE
+                if unserved
+                else unseen
+                if unseen is not None
                 else "the re-executed workload's tools ran live and never saw the "
                 "substituted tool-call record; it is applied to the output "
                 "capsule's streams and the checks only (ADR-0300, ADR-0306)"
@@ -695,7 +1003,7 @@ class ReplayEngine:
                 "type": "NonZeroExit",
                 "message": f"Replayed command exited with code {exit_code}",
             }
-        write_replay_result(result, result_dir)
+        write_replay_result(result, result_dir, self._masking)
         def _finish_capsule(removed: str | None) -> None:
             # The capsule's last file, so it is not written again after a seal.
             if removed is None:
@@ -703,8 +1011,10 @@ class ReplayEngine:
             else:  # a reader must not look for the capsule
                 intervention_meta["output_capsule_removed"] = removed
                 result.replay_capsule_ref = None
+                if self._masking is not None:
+                    _capsule_not_masked(result)
             result.capsule_seal = self._source_seal
-            write_replay_result(result, result_dir)
+            write_replay_result(result, result_dir, self._masking)
 
         write_intervention_capsule(
             result_dir=result_dir,
@@ -719,6 +1029,7 @@ class ReplayEngine:
             finish=_finish_capsule,
             source_tool_calls=tool_calls,
             keep_content=self._content.keep,
+            masking_pipeline=self._masking,
         )
         return result
 
@@ -889,9 +1200,13 @@ class ReplayEngine:
                         f"Hermetic (ADR-0322): {sandbox.label()} preflight passed; the "
                         "replayed process tree would run with no network beyond its own "
                         "loopback (none at all under landlock) and a read-only filesystem "
-                        f"except the working directory ({self._work_dir or Path.cwd()}) "
-                        "and the replay's "
-                        "temporary directory.\n"
+                        + (
+                            f"except the working directory ({self._work_dir}) "
+                            if self._work_dir is not None else
+                            f"except a private copy of the working directory ({Path.cwd()}), "
+                            "discarded afterwards, "
+                        )
+                        + "and the replay's temporary directory.\n"
                     )
         elif self._flags.mode == "intervention":
             reason = not_reexecutable_reason(manifest)
@@ -1002,43 +1317,20 @@ class ReplayEngine:
         replay_id = new_ulid()
         result_dir = self._base_dir / replay_id
 
-        reasons: list[str] = []
-        # A byte-exact re-run needs something to re-run.
-        not_reexecuted = None if manifest is None else not_reexecutable_reason(manifest)
-        if not_reexecuted is not None:
-            reasons.append(f"{not_reexecuted} — exact replay needs a re-runnable command")
-        # "mode" is the canonical field name (environment.schema.json).
-        # Old capsules (pre-v0.2) may omit it; treat as "best-effort".
-        env_mode = env_lock.get("mode") or env_lock.get("lock_mode") or "best-effort"
-        if env_mode != "deterministic":
-            reasons.append(
-                f"env.lock mode is '{env_mode}' — "
-                "exact replay requires mode=deterministic"
+        reasons = [
+            message
+            for _code, message in exact_findings(
+                env_lock, model_calls, schema_drift, manifest,
+                drift_unchecked=self._schema_drift_check is not None,
             )
-
+        ]
+        # Requests that carry inputs to hash, counted up to the first call with no seed.
         hash_count = 0
         for mc in model_calls:
-            # Records use flat OTel-GenAI keys; the request is the set of
-            # gen_ai.request.* attributes, and the seed is gen_ai.request.seed.
-            # hash_count is the number of requests that carry inputs to hash; a
-            # digest computed and thrown away verified nothing, so none is kept.
             if any(k.startswith("gen_ai.request.") for k in mc):
                 hash_count += 1
             if mc.get("gen_ai.request.seed") in (None, ""):
-                reasons.append(
-                    f"model_call {mc.get('model_call_id', '?')[:10]} has no seed — "
-                    "exact reproduction of remote LLM responses is not guaranteed"
-                )
-                break  # one warning is enough to flag the issue
-
-        # ADR-0128: a stored tool result that no longer conforms to its
-        # declared schema is a hard refusal in exact mode (fail-closed).
-        for finding in schema_drift or []:
-            tool_call_id = str(finding.get("tool_call_id") or "?")
-            reasons.append(
-                f"tool_call {tool_call_id[:10]} does not conform to its declared "
-                "schema_ref — schema drift blocks exact replay (ADR-0128)"
-            )
+                break
 
         eligible = len(reasons) == 0
 
@@ -1109,7 +1401,7 @@ class ReplayEngine:
                     "the replay was refused before the command ran"
                 ).as_dict(),
             )
-            write_replay_result(refused, result_dir)
+            write_replay_result(refused, result_dir, self._masking)
             return refused
 
         # ADR-0319: a recorded model call replay cannot serve would run live
@@ -1134,7 +1426,7 @@ class ReplayEngine:
                 schema_drift=schema_drift or None,
                 error=surface_error.as_error(),
             )
-            write_replay_result(refused, result_dir)
+            write_replay_result(refused, result_dir, self._masking)
             return refused
 
         # A capsule that does not store its content is refused under --permissive
@@ -1161,7 +1453,7 @@ class ReplayEngine:
                     "the replay was refused before the command ran"
                 ).as_dict(),
             )
-            write_replay_result(refused, result_dir)
+            write_replay_result(refused, result_dir, self._masking)
             return refused
 
         # ADR-0306 r3 amendment: recorded observed tool calls (LangChain tools
@@ -1189,7 +1481,7 @@ class ReplayEngine:
                     "the replay was refused before the command ran"
                 ).as_dict(),
             )
-            write_replay_result(refused, result_dir)
+            write_replay_result(refused, result_dir, self._masking)
             return refused
 
         # ADR-0306 D8 / owner Q5: an `allow: false` override on a transport
@@ -1216,7 +1508,7 @@ class ReplayEngine:
                     "the replay was refused before the command ran"
                 ).as_dict(),
             )
-            write_replay_result(refused, result_dir)
+            write_replay_result(refused, result_dir, self._masking)
             return refused
 
         # ADR-0322: --hermetic runs only inside a sandbox that the preflight
@@ -1229,6 +1521,10 @@ class ReplayEngine:
         # created only after it has exited.
         scratch: tempfile.TemporaryDirectory[str] | None = None
         writable: list[tuple[str, Path]] = []
+        # ADR-0322 D4: the caller's directory is copied, and the copy is what the
+        # command can write. Its parent stays unwritable, so it cannot be swapped.
+        copy_dir: tempfile.TemporaryDirectory[str] | None = None
+        workspace: Workspace | None = None
         if self._flags.hermetic:
             scratch = tempfile.TemporaryDirectory(
                 prefix="nf_replay_", ignore_cleanup_errors=True
@@ -1243,8 +1539,15 @@ class ReplayEngine:
                     [path for _role, path in writable],
                     runtime_dir=os.environ.get("XDG_RUNTIME_DIR"),
                 )
+                if self._work_dir is None:  # a server's directory is already its own
+                    copy_dir = tempfile.TemporaryDirectory(
+                        prefix="nf_workspace_", ignore_cleanup_errors=True
+                    )
+                    workspace = self._copy_workspace(writable[0][1], Path(copy_dir.name))
             except HermeticUnavailableError as exc:
                 scratch.cleanup()
+                if copy_dir is not None:
+                    copy_dir.cleanup()
                 refused = ReplayResult(
                     replay_id=replay_id,
                     replay_of_run_id=run_id,
@@ -1262,16 +1565,20 @@ class ReplayEngine:
                         "the replay was refused before the command ran"
                     ).as_dict(),
                 )
-                write_replay_result(refused, result_dir)
+                write_replay_result(refused, result_dir, self._masking)
                 return refused
 
         policy = self._flags.divergence_policy
         # ADR-0321: how the recorded files are before anything runs, so that a file
         # left as the capture wrote it is not read as written by the replay.
         files_cwd = self._work_dir or Path.cwd()
+        if workspace is not None:
+            files_cwd = workspace.root
         # A sandboxed or service replay: what the capsule or the command names is
         # read only inside the command's working directory (`_reach.py`).
         confined_to = writable[0][1] if writable else self._work_dir  # writable: hermetic
+        if workspace is not None:
+            confined_to = workspace.root
         reach = None if confined_to is None else Reach(confined_to)
         files_before = recorded_file_signatures(
             self._capsule_dir, manifest, cwd=files_cwd, home=Path.home(), reach=reach
@@ -1286,6 +1593,7 @@ class ReplayEngine:
                 sandbox=sandbox,
                 writable=[path for _role, path in writable],
                 plan=plan,
+                sources=None if workspace is None else {writable[0][1]: workspace.root},
             )
         finally:
             if scratch is not None:
@@ -1327,7 +1635,7 @@ class ReplayEngine:
                     f"from the capsule ({describe_by_system(not_servable)}): "
                     "a call replay intercepts gets no recorded response "
                     "and does not reach the network; a call it does not intercept reaches "
-                    "its server; "
+                    "its server unless --hermetic blocks it; "
                     f"{describe_live_count(report.model_calls_live)}"
                 ),
                 "by_system": {k: dict(v) for k, v in not_servable.items()},
@@ -1375,12 +1683,15 @@ class ReplayEngine:
         # The replay capsule's last file: the engine hands this to the capsule
         # writer, which calls it before the capsule is sealed.
         def _finish(replay_capsule: Path | None) -> ReplayResult:
+            file_events = events
+            if workspace is not None:  # bwrap shows the copy at the source's path
+                file_events = relocate_events(events, writable[0][1], workspace.root)
             fidelity = compute_fidelity(
                 capsule_dir=self._capsule_dir,
                 manifest=manifest,
                 model_calls=model_calls,
                 tool_calls=tool_calls,
-                events=events,
+                events=file_events,
                 report=report,
                 exit_code=exit_code,
                 run_error=run_error,
@@ -1406,9 +1717,10 @@ class ReplayEngine:
                 env_warnings=[w.as_dict() for w in env_warnings],
                 exit_code=exit_code,
                 schema_drift=schema_drift or None,
+                schema_drift_check=self._schema_drift_check,
                 fidelity=fidelity.as_dict(self._content),
                 replay_capsule_ref=REPLAY_CAPSULE_FILE,
-                hermetic=self._hermetic_block(sandbox, writable),
+                hermetic=self._hermetic_block(sandbox, writable, workspace),
                 capsule_seal=self._source_seal,
                 **_contract_fields(report),
             )
@@ -1417,10 +1729,12 @@ class ReplayEngine:
                     "type": "NonZeroExit",
                     "message": f"Replayed command exited with code {exit_code}",
                 }
-            write_replay_result(result, result_dir)
+            if replay_capsule is None and self._masking is not None:
+                _capsule_not_masked(result)
+            write_replay_result(result, result_dir, self._masking)
             return result
 
-        return write_mocked_replay_capsule(
+        written = write_mocked_replay_capsule(
             result_dir=result_dir,
             replay_id=replay_id,
             source_run_id=run_id,
@@ -1438,7 +1752,23 @@ class ReplayEngine:
             command_environ=(
                 None if self._work_dir is None else server_env(os.environ, self._work_dir)
             ),
+            masking_pipeline=self._masking,
         )
+        if copy_dir is not None:  # read by the fidelity check above, then discarded
+            copy_dir.cleanup()
+        return written
+
+    @staticmethod
+    def _copy_workspace(source: Path, into: Path) -> Workspace:
+        try:
+            return copy_workspace(source, into / "tree")
+        except WorkspaceError as exc:
+            raise HermeticUnavailableError(
+                "workspace",
+                f"--hermetic cannot isolate this replay: the working directory {source} "
+                f"cannot be copied ({exc}). Nothing was run. Run the replay from a "
+                "directory that holds only the workload.",
+            ) from exc
 
     def _run_mocked_subprocess(
         self,
@@ -1454,9 +1784,9 @@ class ReplayEngine:
         The second element is ``None`` for an ordinary exit (the code says it
         all) and a populated error for a timeout or a launch failure, where the
         exit code alone would misdescribe what happened. The dispatchers' event
-        log is discarded; ``_run_replay_subprocess`` returns it.
+        log is kept in ``_replay_events``.
         """
-        code, error, _events, _outputs = self._run_replay_subprocess(
+        code, error, self._replay_events, _outputs = self._run_replay_subprocess(
             command, model_calls, tool_calls, divergence_policy=divergence_policy,
             plan=plan,
         )
@@ -1474,6 +1804,7 @@ class ReplayEngine:
         sandbox: Sandbox | None = None,
         writable: list[Path] | None = None,
         plan: ReexecutionPlan | None = None,
+        sources: dict[Path, Path] | None = None,
     ) -> tuple[
         int, dict[str, Any] | None, list[dict[str, Any]], tuple[bytes, bytes] | None
     ]:
@@ -1487,7 +1818,8 @@ class ReplayEngine:
         (ADR-0306 D8); ``install_required`` stops the process if the
         dispatchers cannot be installed even under ``--permissive``.
         ``sandbox`` (ADR-0322) runs the command confined, where only ``writable``
-        (the working directory and the replay's temporary directory) can be written;
+        (the working directory and the replay's temporary directory) can be written --
+        a directory in ``sources`` is replaced by its private copy;
         the temp dir holding the queues and the event log is then created inside the
         last of them, so it needs no bind of its own.
         A *plan*
@@ -1534,6 +1866,8 @@ class ReplayEngine:
             env["NOVAFABRIC_REPLAY_DIVERGENCE_POLICY"] = divergence_policy
             env["NOVAFABRIC_REPLAY_MODE"] = "mocked"
             env.pop(REQUEST_CHANGES_ENV, None)
+            env.pop(LIVE_MODEL_CALLS_ENV, None)  # only this replay's flags decide
+            env.pop(SENDS_BLOCKED_ENV, None)
             # ADR-0319: every Python process of the replayed tree
             # reports in to the same event log; the one started here is `root`.
             env[OBSERVE_ENV] = str(events_path)
@@ -1548,6 +1882,10 @@ class ReplayEngine:
             # changes what is sent on purpose.
             if flags.mode == "mocked" and not flags.allow_request_changes:
                 env[REQUEST_CHANGES_ENV] = REQUEST_CHANGES_FAIL
+            # An intervention tolerates divergences, but sends a model request with no
+            # recorded answer only under --permissive (mocked: the policy decides).
+            if flags.mode == "intervention" and not flags.permissive:
+                env[LIVE_MODEL_CALLS_ENV] = LIVE_MODEL_CALLS_REFUSE
             if flags.mode == "mocked" and flags.refuse_undeclared:
                 env[REFUSE_UNDECLARED_ENV] = "1"
             else:  # an inherited value never switches the refusal on
@@ -1578,8 +1916,16 @@ class ReplayEngine:
             trace: ConnectTrace | None = None
             if sandbox is not None:
                 env = sandbox.environment(env, Path(tmp))
+                if isinstance(sandbox, LandlockSandbox):
+                    env[SENDS_BLOCKED_ENV] = "1"
                 binds = writable or [Path(tmp)]
-                command = sandbox.wrap(command, writable=binds, cwd=spawn_cwd or Path.cwd())
+                run_in = (spawn_cwd or Path.cwd()).resolve()
+                if sources:
+                    command = sandbox.wrap(command, writable=binds, cwd=run_in, sources=sources)
+                    if isinstance(sandbox, LandlockSandbox) and run_in in sources:
+                        env["PWD"] = str(sources[run_in])
+                else:
+                    command = sandbox.wrap(command, writable=binds, cwd=spawn_cwd or Path.cwd())
                 # ADR-0367: strace outside the bubblewrap sandbox counts its failed connects.
                 if isinstance(sandbox, HermeticSandbox):
                     trace = sandbox.trace_connects(command, writable=binds)
@@ -1597,16 +1943,29 @@ class ReplayEngine:
             return code, error, read_events(events_path), outputs
 
     def _hermetic_block(
-        self, sandbox: Sandbox | None, writable: list[tuple[str, Path]]
+        self,
+        sandbox: Sandbox | None,
+        writable: list[tuple[str, Path]],
+        workspace: Workspace | None = None,
     ) -> dict[str, Any] | None:
         """The result's ``hermetic`` block; only bwrap can carry strace's count (ADR-0367)."""
         if sandbox is None:
             return None
         if isinstance(sandbox, HermeticSandbox):
-            return sandbox.describe(
+            block = sandbox.describe(
                 writable, connections_blocked=getattr(self, "_connections_blocked", None)
             )
-        return sandbox.describe(writable)
+        else:
+            block = sandbox.describe(writable)
+        if workspace is not None:
+            files_written, files_removed = workspace.changes()
+            block.update(
+                working_directory_mode="copy-on-write",
+                files_written_in_overlay=files_written,
+                files_removed_in_overlay=files_removed,
+                files_not_copied=workspace.skipped,
+            )
+        return block
 
     def _select_sandbox(self) -> Sandbox:
         """The backend ``--hermetic-backend`` names. With a ``work_dir`` (the server)

@@ -43,13 +43,23 @@ export function SuggestionsBanner({
   );
 }
 
+function SuggestionsError({ error }: { error: string }) {
+  return (
+    <p role="alert" className="text-[10px] font-mono text-[var(--color-status-failure)]">
+      Could not check recent runs for unregistered assets: {error}
+    </p>
+  );
+}
+
 // C-2 — Smart empty state shown when registry is empty but runs exist.
 export function SuggestionsEmptyState({
   suggestions,
+  error,
   onDraftOpen,
   onRegisterOpen,
 }: {
   suggestions: RegistrationSuggestion[] | null;
+  error: string | null;
   onDraftOpen: (s: RegistrationSuggestion) => void;
   onRegisterOpen: () => void;
 }) {
@@ -73,7 +83,8 @@ export function SuggestionsEmptyState({
             {typesSummary ? ` — ${typesSummary}` : ''}
           </p>
         )}
-        {suggestions === null && (
+        {error !== null && <SuggestionsError error={error} />}
+        {suggestions === null && error === null && (
           <p className="text-[10px] text-[var(--color-text-faint)] animate-pulse">Scanning recent runs…</p>
         )}
         {suggestions !== null && suggestions.length === 0 && (
@@ -131,9 +142,11 @@ export function SuggestionsEmptyState({
 
 export function SuggestRegisterPanel({
   suggestions,
+  error,
   onRefresh,
 }: {
   suggestions: RegistrationSuggestion[] | null;
+  error: string | null;
   onRefresh: () => void;
 }) {
   const [registering, setRegistering] = useState<string | null>(null);
@@ -188,7 +201,9 @@ export function SuggestRegisterPanel({
         </p>
       )}
 
-      {suggestions === null ? (
+      {error !== null ? (
+        <SuggestionsError error={error} />
+      ) : suggestions === null ? (
         <p className="text-[10px] text-[var(--color-text-faint)] italic">Scanning capsules…</p>
       ) : total === 0 ? (
         <p className="text-[10px] text-[var(--color-status-success)]">✓ No unregistered assets detected.</p>

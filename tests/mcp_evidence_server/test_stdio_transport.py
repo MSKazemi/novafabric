@@ -88,7 +88,7 @@ def test_a_stdio_session_without_a_handshake_discovers_and_verifies(
     by_id = {r["id"]: r for r in responses}
     assert sorted(by_id) == [1, 2, 3]
     assert by_id[1]["result"]["supportedVersions"] == ["2026-07-28"]
-    assert len(by_id[2]["result"]["tools"]) == 5
+    assert len(by_id[2]["result"]["tools"]) == 7
     assert by_id[3]["result"]["structuredContent"]["valid"] is True
     assert {r["result"]["resultType"] for r in responses} == {"complete"}
     assert snapshot(runs) == before
@@ -235,6 +235,8 @@ def test_the_official_mcp_client_can_use_the_server(
         "diff_capsules",
         "get_capsule_lineage",
         "verify_capsule",
+        "verify_bundle",
+        "replay_support",
     ]
     assert all(out["read_only"])
     assert out["listed"]["capsules"] == [{"root": 0, "capsule": "signed", "sealed": True}]

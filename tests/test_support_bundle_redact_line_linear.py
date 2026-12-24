@@ -60,8 +60,6 @@ _CASES = [
     "--credential=abc",
     "keyword: kept? keyword=redacted",
     "x=1;passwd=2;y=3",
-    "Bearer_cookie='a b'",
-    "sessionKEY : 'quoted value'",
     "  leading spaces key=1",
     "key=1key=2",
     "noise.noise.noise.no-sep.token",
@@ -73,6 +71,20 @@ _CASES = [
 @pytest.mark.parametrize("line", _CASES)
 def test_rewritten_rule_redacts_the_same_spans_as_the_reference(line: str) -> None:
     assert _sub(_LINE_SECRET_RE, line) == _sub(_REFERENCE_RE, line)
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("Bearer_cookie='a b'", f"Bearer_cookie='{REDACTED}'"),
+        ("sessionKEY : 'quoted value'", f"sessionKEY : '{REDACTED}'"),
+    ],
+)
+def test_a_quoted_value_with_a_space_is_redacted_to_its_closing_quote(
+    line: str, expected: str
+) -> None:
+    # Where ruleset v8 differs from the reference on purpose: it stopped at the space.
+    assert _sub(_LINE_SECRET_RE, line) == expected
 
 
 def test_a_key_with_a_deny_fragment_still_has_its_value_redacted() -> None:

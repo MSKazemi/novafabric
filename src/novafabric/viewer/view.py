@@ -27,7 +27,9 @@ import yaml
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
+from novafabric._lines import split_lines
 from novafabric.capture.record_roles import logical_model_calls
+from novafabric.cost.pricing_catalog import measured_tokens
 from novafabric.eval.score_store import broken_seal_message, score_store, stored_score_keys
 from novafabric.eval.scores import SCORES_FILENAME
 from novafabric.lineage._types import node_ref_from_edge_dict
@@ -94,7 +96,7 @@ def _read_jsonl(capsule_dir: Path, filename: str) -> list[dict[str, Any]]:
         return []
     records: list[dict[str, Any]] = []
     path = capsule_dir / filename
-    for line_no, raw in enumerate(text.splitlines(), start=1):
+    for line_no, raw in enumerate(split_lines(text), start=1):
         line = raw.strip()
         if not line:
             continue
@@ -109,12 +111,13 @@ def _read_jsonl(capsule_dir: Path, filename: str) -> list[dict[str, Any]]:
 
 def _model_call_row(record: dict[str, Any]) -> dict[str, Any]:
     model = record.get("gen_ai.response.model") or record.get("gen_ai.request.model")
+    input_tokens, output_tokens = measured_tokens(record)
     return {
         "model_call_id": str(record.get("model_call_id", "")),
         "model": str(model) if model else "unknown",
         "status": str(record.get("status", "unknown")),
-        "input_tokens": _int_or_none(record.get("gen_ai.usage.input_tokens")),
-        "output_tokens": _int_or_none(record.get("gen_ai.usage.output_tokens")),
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
         "latency_ms": _int_or_none(record.get("duration_ms")),
     }
 
@@ -155,7 +158,8 @@ def _effective_score_records(records: list[dict[str, Any]]) -> list[dict[str, An
     return [
         r
         for r in records
-        if not (isinstance(score_id := r.get("score_id"), str) and score_id in superseded)
+        if r.get("withdrawn") is not True
+        and not (isinstance(score_id := r.get("score_id"), str) and score_id in superseded)
     ]
 
 

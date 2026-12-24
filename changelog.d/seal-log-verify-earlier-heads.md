@@ -1,0 +1,12 @@
+---
+section: Fixed
+---
+
+- **`nova seal log verify` now checks every stored tree head of a Merkle log (SQLite and
+  Postgres), not only the newest** (works today). A log whose earlier entries had been rewritten
+  together with the newest head was reported consistent; it now fails, as does a log with earlier
+  heads removed. An untouched log is unaffected, with one exception: a Postgres log appended to
+  concurrently by v0.107.0 or earlier, whose appends took no lock, can now fail although nothing
+  was altered.
+- **`nova merkle-tree` refuses a `sealed_root` given with no leaf hashes** (exit 2) instead of
+  reporting that the root matches.

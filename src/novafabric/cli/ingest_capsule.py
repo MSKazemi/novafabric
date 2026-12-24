@@ -15,6 +15,7 @@ import typer
 from rich.console import Console
 
 from novafabric._paths import default_capsule_dir, registry_db_path
+from novafabric.cli._markup import safe as escape
 
 console = Console()
 app = typer.Typer(add_completion=False, invoke_without_command=True)
@@ -166,7 +167,13 @@ def ingest_capsule_cmd(
         console.print("[red]error:[/red] provide a RUN_ID, --all, or --watch")
         raise typer.Exit(code=1)
 
-    found, is_new = watcher.ingest_one(run_id)
+    from novafabric.registry.runs_cache import RunIdConflictError  # noqa: PLC0415
+
+    try:
+        found, is_new = watcher.ingest_one(run_id)
+    except RunIdConflictError as exc:
+        console.print(f"[red]refused:[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=1) from None
     if not found:
         console.print(
             f"[red]not found:[/red] no capsule for run_id={run_id!r} in {resolved_dir}"

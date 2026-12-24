@@ -342,7 +342,7 @@ class TestAIBOMExporterV17:
         assert "post-build" in phases  # default for completed runs
 
     def test_model_card_limitations_from_capsule(self, tmp_path: Path) -> None:
-        """CycloneDX 1.7 modelCard.limitations documents known restrictions."""
+        """Known restrictions go to modelCard.considerations.technicalLimitations."""
         d = tmp_path / "cap-limits"
         d.mkdir()
         manifest = {
@@ -365,8 +365,7 @@ class TestAIBOMExporterV17:
         data = json.loads(out.read_text())
         model_comp = next(c for c in data["components"] if c["type"] == "machine-learning-model")
         assert "modelCard" in model_comp
-        assert "limitations" in model_comp["modelCard"]
-        lims = model_comp["modelCard"]["limitations"]
+        lims = model_comp["modelCard"]["considerations"]["technicalLimitations"]
         assert len(lims) == 2
         assert any("medical" in lim for lim in lims)
 
@@ -413,14 +412,14 @@ class TestAIBOMExporterV17:
         assert tool_comp["version"] == expected
 
     def test_backwards_compat_no_limitations_field(self, capsule_dir: Path) -> None:
-        """Capsule without limitations → modelCard is None or has no limitations key."""
+        """Capsule without limitations → no technicalLimitations key."""
         from novafabric.compliance.export.aibom import AIBOMExporter
 
         doc = AIBOMExporter().build_aibom(capsule_dir)
         model = next(c for c in doc.components if c.type == "machine-learning-model")
         # capsule_dir fixture has no limitations — modelCard is None or lacks the key
         if model.model_card is not None:
-            assert "limitations" not in model.model_card
+            assert "technicalLimitations" not in model.model_card.get("considerations", {})
 
 
 class TestAibomStatusCli:
@@ -622,13 +621,12 @@ class TestAIBOM056Extensions:
         return d
 
     def test_default_output_is_byte_stable(self, tmp_path: Path) -> None:
-        """With no NF-056 flags, no citations/tlp/hashes/externalRefs are emitted."""
+        """With no NF-056 flags, no tlp/hashes/externalRefs are emitted."""
         from novafabric.compliance.export.aibom import AIBOMExporter
 
         exp = AIBOMExporter()
         payload = exp.to_payload(exp.build_aibom(self._cap(tmp_path)))
         for comp in payload["components"]:
-            assert "citations" not in comp
             assert "hashes" not in comp
             assert "externalReferences" not in comp
         assert "properties" not in payload["metadata"]  # no TLP
@@ -677,11 +675,14 @@ class TestAIBOM056Extensions:
 
         doc = AIBOMExporter().build_aibom(self._cap(tmp_path), citations=True)
         model = next(c for c in doc.components if c.type == "machine-learning-model")
-        assert model.citations and model.citations[0]["content"].startswith("sha256:")
-        assert model.citations[0]["location"].startswith("capsule://run-056/")
+        [ref] = model.external_references
+        assert ref["type"] == "evidence"
+        assert ref["url"] == "capsule://run-056/outputs/model"
+        assert len(ref["hashes"][0]["content"]) == 64
         ds = next(c for c in doc.components if c.type == "data")
-        assert ds.citations and ds.citations[0]["content"] == "sha256:aa11"
-        assert ds.hashes == [{"alg": "SHA-256", "content": "aa11"}]
+        [ds_ref] = ds.external_references
+        assert ds_ref["url"] == "capsule://run-056/datasets/corpus"
+        assert ds.hashes == []  # "aa11" is not a SHA-256
 
     def test_citations_include_inclusion_proof(self, tmp_path: Path) -> None:
         from novafabric.compliance.export.aibom import AIBOMExporter
@@ -692,16 +693,20 @@ class TestAIBOM056Extensions:
         )
         doc = AIBOMExporter().build_aibom(cap, citations=True)
         model = next(c for c in doc.components if c.type == "machine-learning-model")
-        ev = model.citations[0]["evidence"]
-        assert ev == {"log": "nf-tlog", "treeSize": 42, "proof": "rekor://x"}
+        props = {p["name"]: p["value"] for p in model.external_references[0]["properties"]}
+        assert props == {
+            "nova:log": "nf-tlog",
+            "nova:log_tree_size": "42",
+            "nova:log_proof": "rekor://x",
+        }
 
     def test_model_hashes_from_manifest(self, tmp_path: Path) -> None:
         from novafabric.compliance.export.aibom import AIBOMExporter
 
-        cap = self._cap(tmp_path, {"model_digest": "sha256:deadbeef"})
+        cap = self._cap(tmp_path, {"model_digest": "sha256:" + "de" * 32})
         doc = AIBOMExporter().build_aibom(cap, citations=True)
         model = next(c for c in doc.components if c.type == "machine-learning-model")
-        assert model.hashes == [{"alg": "SHA-256", "content": "deadbeef"}]
+        assert model.hashes == [{"alg": "SHA-256", "content": "de" * 32}]
 
     def test_no_include_datasets_suppresses_data_components(self, tmp_path: Path) -> None:
         from novafabric.compliance.export.aibom import AIBOMExporter
@@ -750,7 +755,7 @@ class TestAIBOM056Extensions:
         payload = json.loads((cap / "aibom.json").read_text())
         assert payload["metadata"]["properties"][0]["value"] == "TLP:AMBER"
         model = next(c for c in payload["components"] if c["type"] == "machine-learning-model")
-        assert "citations" in model and "externalReferences" in model
+        assert [r["type"] for r in model["externalReferences"]] == ["model-card", "evidence"]
 
     def test_cli_generate_rejects_bad_tlp(self, tmp_path: Path) -> None:
         cap = self._cap(tmp_path)
@@ -811,15 +816,16 @@ class TestAIBOM056ValidateBranches:
         )
         assert any("unsupported hash alg" in e for e in errors)
 
-    def test_validate_citation_missing_content(self) -> None:
+    def test_validate_evidence_reference_without_digest(self) -> None:
         from novafabric.compliance.export.aibom import AIBOMExporter
 
         errors = AIBOMExporter.validate(
             {"bomFormat": "CycloneDX", "specVersion": "1.7", "serialNumber": "urn:uuid:x",
              "components": [{"type": "data", "name": "d", "bom-ref": "r",
-                             "citations": [{"location": "capsule://x"}]}]}
+                             "externalReferences": [
+                                 {"type": "evidence", "url": "capsule://x"}]}]}
         )
-        assert any("citation missing 'content'" in e for e in errors)
+        assert any("evidence reference has no digest" in e for e in errors)
 
     def test_inclusion_proof_alternate_keys(self, tmp_path: Path) -> None:
         from novafabric.compliance.export.aibom import AIBOMExporter
@@ -833,10 +839,10 @@ class TestAIBOM056ValidateBranches:
             )
         doc = AIBOMExporter().build_aibom(d, citations=True)
         model = next(c for c in doc.components if c.type == "machine-learning-model")
-        ev = model.citations[0]["evidence"]
-        assert ev["treeSize"] == 9
-        assert ev["proof"] == "rekor://y"
-        assert ev["log"] == "novafabric-tlog"  # default when unset
+        ev = {p["name"]: p["value"] for p in model.external_references[0]["properties"]}
+        assert ev["nova:log_tree_size"] == "9"
+        assert ev["nova:log_proof"] == "rekor://y"
+        assert ev["nova:log"] == "novafabric-tlog"  # default when unset
 
     def test_dataset_without_hash_still_cited(self, tmp_path: Path) -> None:
         from novafabric.compliance.export.aibom import AIBOMExporter
@@ -852,4 +858,4 @@ class TestAIBOM056ValidateBranches:
         ds = next(c for c in doc.components if c.type == "data")
         # no dataset hash → falls back to the capsule digest, no hashes[]
         assert ds.hashes == []
-        assert ds.citations[0]["content"].startswith("sha256:")
+        assert len(ds.external_references[0]["hashes"][0]["content"]) == 64

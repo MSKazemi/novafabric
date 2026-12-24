@@ -22,12 +22,13 @@ values.
 
 Body shapes supported today (all OpenAI-compatible — Anthropic
 Messages API, OpenAI Chat Completions, Mistral, Together, Cohere via
-OpenAI-compatible endpoint, etc.). Per-provider body adapters for
-non-OpenAI shapes (Bedrock-Cohere, Bedrock-Titan, Bedrock-Llama,
+OpenAI-compatible endpoint, etc.), plus ``p``/``k`` of Cohere's native v2 chat.
+Per-provider body adapters for non-OpenAI shapes (Bedrock-Cohere, Bedrock-Titan, Bedrock-Llama,
 native Vertex, native watsonx) are queued as v0.6 sub-track C-3.3b.
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -74,6 +75,22 @@ def _extract_choice_count(body: dict[str, Any]) -> int | None:
     if isinstance(n, int) and n > 0:
         return n
     return None
+
+
+#: Gemini and Vertex REST name the model in the path (``.../models/<id>:<method>``),
+#: not in the body.
+_PATH_MODEL_SYSTEMS = frozenset({"gcp.gemini", "gcp.vertex_ai"})
+_PATH_MODEL = re.compile(r"/(?:models/([^/:]+)|(tunedModels/[^/:]+)):[A-Za-z]+$")
+
+
+def _path_model(url: str, gen_ai_system: str) -> str | None:
+    if gen_ai_system not in _PATH_MODEL_SYSTEMS:
+        return None
+    try:
+        match = _PATH_MODEL.search(urlsplit(url).path)
+    except ValueError:
+        return None
+    return match.group(1) or match.group(2) if match else None
 
 
 def _request_messages(value: Any) -> list[Any]:
@@ -170,7 +187,8 @@ def extract_request_attributes(
     from novafabric.capture.body_adapters import adapt_body
     body = adapt_body(body, url=url)
 
-    model = str(body.get("model", "unknown"))
+    model = str(body["model"] if "model" in body
+                else _path_model(url, gen_ai_system) or "unknown")
     responses = "messages" not in body and (responses_api or _is_responses_url(url))
     if responses:
         messages = _responses_messages(body)
@@ -207,6 +225,15 @@ def extract_request_attributes(
     max_output = body.get("max_output_tokens")
     if responses and isinstance(max_output, int) and not isinstance(max_output, bool):
         attrs["gen_ai.request.max_tokens"] = max_output
+
+    # Cohere's native v2 chat API calls top_p ``p`` and top_k ``k``.
+    if gen_ai_system == "cohere":
+        for body_key, attr_name, expected_type in (
+            ("p", "gen_ai.request.top_p", (int, float)),
+            ("k", "gen_ai.request.top_k", int),
+        ):
+            if isinstance(body.get(body_key), expected_type):
+                attrs[attr_name] = body[body_key]
 
     stops = _extract_stop_sequences(body)
     if stops is not None:

@@ -56,6 +56,24 @@ def test_negative_exit_code_string_is_fail(tmp_path: Path) -> None:
     assert _terminal(_capsule(tmp_path, exit_code="-9")) == "FAIL"
 
 
+@pytest.mark.parametrize("status", ["failure", "partial", "aborted"])
+def test_exit_code_zero_does_not_hide_an_unsuccessful_status(tmp_path: Path, status: str) -> None:
+    # An adapter run that is partial keeps exit_code 0.
+    assert _terminal(_capsule(tmp_path, exit_code=0, status=status)) == "FAIL"
+
+
+def test_capsule_without_a_command_is_still_exported(tmp_path: Path) -> None:
+    # Imported capsules (OTLP, Temporal) record ``command: []``.
+    _capsule(tmp_path, command=[], capture_mode="otel-import", status="partial")
+    events = build_events_from_capsule(tmp_path)
+    assert [e["eventType"] for e in events] == ["START", "FAIL"]
+    assert events[0]["job"]["name"] == events[1]["job"]["name"] == "otel.import"
+
+
+def test_capsule_without_a_run_id_has_no_events(tmp_path: Path) -> None:
+    assert build_events_from_capsule(_capsule(tmp_path, run_id="", command=[])) == []
+
+
 # ── no exit code: status decides ──────────────────────────────────────────
 
 

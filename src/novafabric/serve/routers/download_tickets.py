@@ -29,10 +29,11 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from novafabric.serve.browser_session import SESSION_SCOPE_KEY
 from novafabric.serve.download_tickets import DownloadTicketStore
 
 
@@ -73,6 +74,7 @@ def build_download_tickets_router(
         response_model=None,
     )
     async def mint_download_ticket(
+        request: Request,
         bundle_id: str,
         subject: str = Depends(verify_token),
         t: str | None = Query(default=None, alias="token"),
@@ -88,7 +90,12 @@ def build_download_tickets_router(
         """
         check_bundle(bundle_id)
         issued = credential_digest(t, authorization)
-        ticket = store.mint(bundle_id, subject, credential_digest=issued)
+        ticket = store.mint(
+            bundle_id,
+            subject,
+            credential_digest=issued,
+            session=request.scope.get(SESSION_SCOPE_KEY),
+        )
         body = DownloadTicketResponse(
             ticket=ticket,
             bundle_id=bundle_id,

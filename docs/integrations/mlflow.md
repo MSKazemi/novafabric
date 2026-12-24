@@ -1,4 +1,41 @@
-# MLflow run back-link
+# MLflow
+
+What NovaFabric does with MLflow today, and what it does not do.
+
+**Nothing on this page has a recorded run against a real MLflow tracking server.** The link,
+publish, lookup, feedback and score receipt functions are tested with stand-in clients. Link,
+publish and lookup also have tests against a local SQLite store or a local stand-in server, which
+are skipped where `mlflow` is not installed, including the main CI. A separate weekly
+[workflow](../ci.md) installs it and is not a required check. Feedback import and score receipts
+have no such test. No NovaFabric and MLflow version combination has been tested, so there is no
+version matrix. Try it on a test experiment first.
+
+## Support matrix
+
+**works today** is usable and covered by tests; **experimental** may change and is Python or HTTP
+only; **not available** is not built. "Since" is the first release that has it;
+*unreleased* means it is on the development branch and not in a release yet.
+
+| Capability | Status | Since | Tested against MLflow |
+|---|---|---|---|
+| Capture and verify a job that also uses MLflow (`nova capture`, `nova verify`). NovaFabric reads nothing from MLflow | works today | — | Not needed |
+| [Link](#linking-a-run) an existing MLflow run to a capsule (`link_run`, `check_link`) | experimental | 0.111.0 | Stand-in client |
+| [Publish offline runs later](#publishing-offline-runs-later) (`publish_run`) | experimental | unreleased | Stand-in client |
+| [Import human feedback](#importing-human-feedback) as scores (`import_feedback`) | experimental | unreleased | Stand-in client |
+| [Export a capsule over OTLP](#exporting-a-capsule-over-otlp) (`export_capsule`) | experimental | 0.122.0 | Never run |
+| Send it to MLflow tracing (`export_to_mlflow`) | experimental | unreleased | Local fake receiver |
+| Retry, queue and receipt for that export (`otlp_delivery`) | experimental | unreleased | Never run |
+| [Import MLflow traces over OTLP](#importing-mlflow-traces-over-otlp) into a capsule | experimental | 0.59.0 | Never run |
+| [Run lookup](#checking-that-a-run-id-exists): does a run ID exist (`lookup_run`) | experimental | unreleased | Stand-in client |
+| [Score provenance receipts](#score-provenance-receipts) (`score_receipt`) | experimental | unreleased | Stand-in client |
+| A `nova` command for MLflow, or an `mlflow` extra of the `novafabric` package | not available | — | — |
+
+NovaFabric sends no metrics, parameters, models or artifacts to MLflow and writes no feedback back.
+`import_feedback` imports human feedback only, never expectations or model-judge scores; a score
+receipt records model-judge scores as `imported_unverified`. `novafabric.adapters.validate_run_id` checks
+nothing and always returns `None`.
+
+## Linking a run
 
 **Status: experimental.** Python API only; there is no `nova` command for it.
 
@@ -6,6 +43,7 @@ Given an MLflow run, find the local evidence for it. `link_run` records which Ru
 to which MLflow run, and can optionally write that reference onto the run as two tags.
 For jobs that had no tracking server while they ran, see
 [publishing offline runs later](#publishing-offline-runs-later).
+To see a run's calls in MLflow tracing, see [trace export](#exporting-a-capsule-over-otlp).
 
 ```python
 from novafabric.interop.mlflow_link import link_run, write_receipt
@@ -28,13 +66,16 @@ write_receipt(receipt, "link-receipt.json", capsule_dir=capsule)
 Publishing needs `mlflow` installed (`pip install mlflow`); NovaFabric does not depend on it.
 `MLFLOW_TRACKING_URI` is not read: you name the destination.
 
-## What leaves the machine
+To see these calls without an MLflow server, run the
+[offline demo](../../examples/mlflow-demo/README.md). It uses a simulated MLflow.
+
+### What leaves the machine
 
 For `link_run`, only two tags: `novafabric.capsule.digest` and `novafabric.capsule.run_id`. No capsule files,
 prompts, outputs, paths or signatures are sent. The capsule is never modified, and a capsule
 whose seal does not verify is refused.
 
-## Status values
+### Status values
 
 | `status` | Meaning |
 |---|---|
@@ -47,13 +88,26 @@ whose seal does not verify is refused.
 | `run_deleted` | The run is deleted. A finished run can still be tagged. |
 | `write_failed` | A tag write was refused or failed; `tags_written` lists any that succeeded. |
 | `readback_failed`, `readback_mismatch` | Written, but not confirmed. |
+| `link_in_progress` | Another link to this MLflow run holds the lock. Nothing was read or written. Link again later. *Unreleased.* |
+| `lock_unavailable` | The lock could not be taken, so nothing was read or written. *Unreleased.* |
 
-## Checking a link later
+### Two links at once
+
+*Unreleased.* MLflow cannot set a tag only if it is absent, so `link_run` with `dry_run=False` holds
+an exclusive `flock` on `.<MLflow run id>.mlflow-link.lock`, in the directory that contains the
+capsule, while it reads the run and writes it. The empty lock file stays. Do not delete it while
+anything may be linking. It covers links of capsules in that one directory only; links made from
+other directories, or with other tools, can still race. The filesystem limits are those of
+[two publishers at once](#two-publishers-at-once). Where the lock cannot be taken, for example in a
+read-only capsule store, no tag is written. **The guarantee covers POSIX systems only:** Windows has
+no `flock`, so tags are written without a lock and two links can race.
+
+### Checking a link later
 
 `check_link(receipt, capsule, client=...)` says whether the capsule still has the recorded digest
 and whether the tags `matches`, `differs` or are `missing`.
 
-## Limits
+### Limits
 
 - An MLflow tag is mutable. Anyone who can write to the run can change it. A tag is a pointer,
   not proof of what ran.
@@ -122,6 +176,8 @@ outcome of the job**: the outcome stays in the capsule.
 | `conflict` | A run has this capsule run id and a different digest. Nothing is written. |
 | `run_deleted` | The run for this capsule was deleted. It is not created again. |
 | `run_unavailable` | The experiment could not be searched, so nothing was created. |
+| `publish_in_progress` | Another publisher holds the lock for this capsule run id. Nothing was looked up or written. Publish again later. |
+| `lock_unavailable` | The lock could not be taken, so nothing was looked up or written. See below. |
 | `write_failed` | The run could not be created, or the answer was lost. Publishing again is safe. |
 | `terminate_failed` | Created but not closed. Publishing again closes it. |
 | `readback_failed`, `readback_mismatch` | Created, but not confirmed. |
@@ -129,10 +185,252 @@ outcome of the job**: the outcome stays in the capsule.
 `publish_run` refuses, by raising `MlflowLinkError`, a capsule that is still `RUNNING` or whose
 seal does not verify.
 
+### Two publishers at once
+
+MLflow has no unique constraint, so `publish_run` with `dry_run=False` holds an exclusive `flock`
+on `.<capsule run id>.mlflow-publish.lock`, in the directory that contains the capsule, while it
+looks the run up and writes it. A second publisher does not wait; it gets `publish_in_progress`.
+The empty lock file stays. Do not delete it while anything may be publishing.
+
+The guarantee is only as good as `flock` on the filesystem that holds that directory:
+
+| Filesystem | One run per capsule when publishers race |
+|---|---|
+| Local Linux filesystem, one host | Yes. Checked with two processes. |
+| NFS (Linux client 2.6.12 or later, server with locking) | Expected across hosts, from [flock(2)](https://man7.org/linux/man-pages/man2/flock.2.html). Not tested by us. |
+| NFS mounted with `nolock` or `local_lock=flock` / `all` | One host only ([nfs(5)](https://man7.org/linux/man-pages/man5/nfs.5.html)). |
+| Lustre mounted with `flock` | Expected across hosts. Not tested by us. |
+| Lustre mounted with `localflock` | One host only. |
+| Lustre mounted with `noflock` | Nothing is published: `lock_unavailable`. |
+| GPFS, BeeGFS, CephFS, SMB and others | Not tested; do not rely on it. Check how your mount treats `flock`. |
+
+The lock does not cover publishers that use copies of the capsule in different directories: run one
+publisher for those. `publish_run` also answers `lock_unavailable`, and publishes nothing, when it
+cannot create or open the lock file for writing, for example in a read-only capsule store or one
+shared with another user whose lock file you cannot write. **The guarantee covers POSIX systems
+only:** on Windows it publishes without a lock, so two publishers can create two runs.
+
 ### Limits
 
-- Publishing the same capsule twice creates one run, but two publishes running at the same moment
-  can both create one, because MLflow has no unique constraint. Run one publisher per experiment.
 - Each capsule becomes its own run, so every rank and retry that wrote a capsule appears
   separately. They are not nested under an MLflow parent run.
 - As above, MLflow tags are mutable pointers, not evidence.
+
+## Importing human feedback
+
+**Status: experimental.** Python API only; there is no `nova` command for it.
+
+`import_feedback` reads the assessments of one MLflow trace and records each **human feedback** as a
+score on a capsule you name. It only reads from MLflow.
+
+```python
+from novafabric.interop.mlflow_feedback import import_feedback
+
+receipt = import_feedback(
+    "path/to/capsule", "<mlflow-trace-id>", tracking_uri="http://127.0.0.1:5000"
+)
+for item in receipt.items:
+    print(item.assessment_id, item.status, item.score_id)
+```
+
+### What is kept
+
+| From MLflow | Default | `NOVA_CAPTURE_LEVEL=forensic` or `air_gapped` |
+|---|---|---|
+| Reviewer (`source_id`) | keyed digest | text, secrets redacted |
+| Text value | keyed digest | text, secrets redacted |
+| Reviewer role, if the assessment states one | keyed digest | text, secrets redacted |
+| Rationale (in the receipt only) | keyed digest | text, secrets redacted |
+| Boolean or number value | as is | as is |
+| Feedback name | as is, secrets redacted | as is, secrets redacted |
+
+The level is the one in effect when you import. The digests use this installation's content-digest
+key, which is created on first use. Redaction matches known secret formats, not personal data.
+
+### Status values
+
+| `status` | Meaning |
+|---|---|
+| `imported`, `already_imported` | Recorded now, or recorded before. |
+| `conflict` | This assessment was imported with a different content. Nothing is changed. Importing again at another capture level or with another key also reports this for text. |
+| `rejected` | A score config with this name does not allow the value. A digest of a text value counts as a value. |
+| `digest_unavailable` | The content-digest key cannot be used, so nothing was recorded. |
+| `skipped_not_human` | An expectation, or feedback from a model judge or from code. |
+| `skipped_unsupported_value` | An error, an empty value, a list or a mapping. |
+| `skipped_overridden` | Overridden in MLflow by something that is not human feedback. |
+| `skipped_no_id` | No usable assessment id. |
+| `withdrawn` | Imported before, now deleted or invalid in MLflow. A withdrawal record was added. |
+| `reinstated` | Withdrawn or replaced before, valid in MLflow again. Recorded anew. |
+
+A human override of an imported feedback is recorded as a correction that supersedes it.
+
+### Reviewer role
+
+**Status: experimental.** MLflow has no role field for a reviewer. Put the role in the assessment's
+metadata under `reviewer_role`, or name your own entry with `import_feedback(..., role_key="job")`.
+Without it, no role is recorded. A role added or changed after the first import is a `conflict`.
+
+### Withdrawals
+
+**Status: experimental.** MLflow is read only when you import, so import the trace again to record a
+withdrawal. A feedback from an earlier import of this trace that is now deleted, or invalid with no
+human override in its place, gets a new line with `"withdrawn": true` that supersedes it. The
+earlier line is not changed. Neither line counts in aggregates, reports or gates; `nova eval score list`
+shows both. `nova experiment` comparisons refuse an item whose recorded score was withdrawn. The
+record's time is the import time: it does not say when, or by whom, it was withdrawn in MLflow.
+A correction you made yourself with `--supersedes` is not withdrawn.
+
+Older NovaFabric versions reject a `scores.jsonl` that holds `reviewer_role`, `external_ref` or
+`withdrawn`, which every MLflow import now writes.
+
+### Limits
+
+- MLflow does not say that the trace and the capsule describe the same execution; you assert it.
+- A score is not signed by the reviewer, and an imported review is a claim read from MLflow, not
+  proof of who reviewed what. For signed human review use `nova annotate`.
+- The receipt is returned to you and written nowhere. A rationale edited in MLflow after the first
+  import is not detected.
+- Expectations are not imported.
+
+## Checking that a run ID exists
+
+**Status: experimental.** Python API only; there is no `nova` command for it.
+
+```python
+from novafabric.adapters.mlflow import lookup_run
+
+result = lookup_run("<mlflow-run-id>", tracking_uri="http://127.0.0.1:5000")
+print(result.status, result.exists)
+```
+
+`exists` is `True` or `False` only when the tracking server answered about that run; otherwise it
+is `None`. Without a `tracking_uri` (or a `client`) nothing is looked up, and
+`MLFLOW_TRACKING_URI` is not read. Capture and import never call this.
+
+| `status` | `exists` | Meaning |
+|---|---|---|
+| `found` | `True` | The server returned this run. A deleted run is also returned. |
+| `not_found` | `False` | The server says it has no such run, as far as this caller and server can see. |
+| `not_checked` | `None` | No destination given. |
+| `invalid_run_id` | `None` | The text is not a usable run ID; nothing was sent. |
+| `client_missing` | `None` | `mlflow` is not installed. |
+| `unauthorized`, `forbidden` | `None` | Refused with 401 or 403. |
+| `timeout`, `unreachable` | `None` | No answer in time, or the host could not be resolved or connected to. |
+| `unavailable` | `None` | Any other failure, including a 404 for the endpoint itself. |
+| `identity_mismatch` | `None` | The server returned a different run. |
+
+The result and the log line hold no tracking URI, credential or error text. MLflow decides how
+long to wait and how often to retry; set `MLFLOW_HTTP_REQUEST_TIMEOUT` and
+`MLFLOW_HTTP_REQUEST_MAX_RETRIES` to bound it.
+
+`novafabric.adapters.validate_run_id` is unchanged and always returns `None`.
+
+## Exporting a capsule over OTLP
+
+**Status: experimental.** Tested against a local fake receiver only, **not against a running
+MLflow server**.
+
+`export_to_mlflow` sends one capsule's model and tool calls to an MLflow experiment as a trace.
+Nothing is sent unless you call it, there is no default URL, and `mlflow` is not needed on the
+sending side.
+
+```python
+from novafabric.interop.mlflow_otlp import export_to_mlflow
+
+result = export_to_mlflow(
+    "path/to/capsule",
+    "http://127.0.0.1:5000/v1/traces",  # the full URL; nothing is appended
+    experiment_id="<experiment-id>",
+)
+print(result.status, result.spans_sent, result.rejected_spans)
+```
+
+This makes a trace, not an MLflow run, and sets none of the tags above. MLflow documents its
+[OTLP endpoint](https://mlflow.org/docs/latest/genai/tracing/opentelemetry/ingest/). `export_to_mlflow`
+is the generic `export_capsule` plus the `x-mlflow-experiment-id` header.
+
+Pass authentication in `headers=`. The request, what it leaves out (all prompts, responses, tool
+arguments and results, at every capture level), the refusals and the `status` values are those of
+the [OTLP exporter](langfuse.md#what-leaves-the-machine).
+
+- The server must accept OTLP/HTTP **JSON**. In MLflow's source as read on 2026-12-23, 3.19.0 does
+  and 3.6.0 accepts protobuf only, so it answers `rejected` (HTTP 400). Which release in between
+  added JSON was not checked. MLflow also needs a SQL backend store for OTLP traces.
+- MLflow 3.19.0 does not report partial success: it accepts or fails the whole request. A receiver
+  that does report it gives `status="partial"` with `rejected_spans`.
+- Not done: the trace is not read back, no export receipt is written, and sending twice is not
+  detected.
+
+## Score provenance receipts
+
+**Status: experimental.** Python API only; there is no `nova` command for it.
+
+`score_receipt` records which scores one MLflow trace had, next to the digest of a capsule you name.
+`check_score_receipt` reads the trace again later. Both only read; the capsule is not modified.
+
+```python
+from novafabric.interop.mlflow_scores import check_score_receipt, score_receipt
+
+receipt = score_receipt(
+    "path/to/capsule",
+    "<mlflow-trace-id>",
+    tracking_uri="http://127.0.0.1:5000",
+    scorer_versions={"correct": "v3"},  # what you ran; omitted means "unknown"
+    dataset_revision="<revision>",
+)
+print(check_score_receipt(receipt, tracking_uri="http://127.0.0.1:5000").state)
+```
+
+- MLflow feedback records no scorer version, dataset or split. They are what you declare, or
+  `unknown`. A source left at MLflow's `default` is an `unknown` scorer.
+- Every score has the grade `imported_unverified`. A model judge is not calibrated by being imported.
+- A score with no span id is a trace-level score; a span is never inferred.
+- Booleans and numbers are kept. Text values and human reviewers are kept as keyed digests at every
+  capture level; rationales only count towards the change check. Expectations are not included.
+- The check returns `current`, `stale` (changed, missing or added scores) or `unverifiable` (for
+  example, another installation's digest key). It never updates the receipt.
+- The receipt is unsigned and returned to you, not written anywhere. It does not show that the trace
+  and the capsule describe the same execution.
+
+## Importing MLflow traces over OTLP
+
+**Status: experimental.** Not tested against a running MLflow. What follows comes from the
+MLflow 3.19.0 source and from tests on payloads written by hand to that mapping, not recorded.
+
+`nova serve` accepts OTLP traces at `/api/otlp/v1/traces`, and imports only spans that carry
+`gen_ai.*` attributes. MLflow writes `mlflow.*` attributes unless you ask for the GenAI ones:
+
+| Variable | Value |
+|---|---|
+| `MLFLOW_ENABLE_OTEL_GENAI_SEMCONV` | `true` |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | the full URL of `/api/otlp/v1/traces` |
+| `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | `http/protobuf` (the server needs the `otlp` extra) |
+| `MLFLOW_TRACE_ENABLE_OTLP_DUAL_EXPORT` | `true` to keep the trace in MLflow as well |
+
+Without the first variable there is no `gen_ai.*` attribute, so no capsule is written and the
+response says `no OTel GenAI spans in payload`. NovaFabric does not turn `mlflow.*` attributes
+into model calls. With it, chain, retriever and untyped spans are counted as skipped: they
+carry an operation name but are neither a model call nor a tool call. A capsule imported this
+way is what MLflow reported, not a capture of the run.
+
+Also set `OTEL_EXPORTER_OTLP_TRACES_HEADERS` to `Authorization=Bearer%20<nova-serve-token>`. MLflow documents
+[exporting its traces over OTLP](https://mlflow.org/docs/latest/genai/tracing/opentelemetry/export/).
+
+- Setting an OTLP endpoint stops MLflow sending the trace to its own server unless you also set
+  `MLFLOW_TRACE_ENABLE_OTLP_DUAL_EXPORT=true`.
+- This captures traces as they are produced. There is no import of traces MLflow already holds.
+- An imported capsule is a record of what was exported, not a NovaFabric capture, and cannot be
+  assumed replayable. What is kept of message content is described in the
+  [user guide](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental).
+
+## Finding the run or the capsule
+
+**Status: experimental** for run IDs, manual otherwise. [`lookup_run`](#checking-that-a-run-id-exists)
+says whether a run ID exists. NovaFabric has no command or function that finds the run of a capsule,
+or the capsule of a run. By hand, for runs that `link_run` or `publish_run` tagged:
+
+- **Capsule to run:** search the experiment in MLflow with
+  ``tags.`novafabric.capsule.run_id` = '<capsule-run-id>'``.
+- **Run to capsule:** read the two `novafabric.capsule.*` tags from the run, find the capsule with
+  that run id, and confirm it with `check_link` if you kept a link receipt. A tag alone proves
+  nothing, because anyone who can write to the run can change it.

@@ -30,6 +30,7 @@ from novafabric.query import (
     validate_query_object,
 )
 from novafabric.query.parser import load_query_file, plan_from_query_object
+from novafabric.server.usage_export import safe_cell
 from novafabric.views import (
     DisplayPrefs,
     SavedView,
@@ -94,7 +95,9 @@ def _render_csv(columns: list[str], rows: list[dict[str, Any]]) -> str:
     writer = csv.writer(buffer, lineterminator="\n")
     writer.writerow(columns)
     for row in rows:
-        writer.writerow(["" if row.get(c) is None else row.get(c) for c in columns])
+        cells = ["" if row.get(c) is None else row.get(c) for c in columns]
+        # Values come from capsules: text must not run as a spreadsheet formula.
+        writer.writerow([safe_cell(v) if isinstance(v, str) else v for v in cells])
     return buffer.getvalue().rstrip("\n")
 
 

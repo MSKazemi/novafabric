@@ -102,3 +102,51 @@ def _triples_with(g: object, subj: object, pred: object):  # noqa: ANN202
     """Helper: a set-like containing (subj, pred, None) if any object exists."""
     found = list(g.triples((subj, pred, None)))  # type: ignore[attr-defined]
     return {(subj, pred, None)} if found else set()
+
+
+def test_captured_endpoints_without_ref_stay_distinct_nodes() -> None:
+    """``replayed_from`` between two captured runs used to relate one node to itself."""
+    g = lineage_edge_to_provo(
+        _produces_edge(
+            edge_type="replayed_from",
+            source={"kind": "run", "run_id": "R2"},
+            target={"kind": "run", "run_id": "R1"},
+        )
+    )
+    ((source, target),) = g.subject_objects(PROV.wasInformedBy)
+    assert source != target
+
+
+def test_endpoint_without_any_identity_still_maps() -> None:
+    g = lineage_edge_to_provo(
+        _produces_edge(source={"kind": "run"}, target={"kind": "artifact"})
+    )
+    assert len(list(g.subjects(RDF.type, PROV.Entity))) == 1
+
+
+@pytest.mark.parametrize(
+    ("times", "kept"),
+    [
+        # 10:00+05:00 is 05:00 UTC, earlier than 06:00 UTC although it sorts later as text
+        (["2026-01-01T06:00:00+00:00", "2026-01-01T10:00:00+05:00"], "10:00:00+05:00"),
+        (["2026-01-01T06:00:00+00:00", "2026-01-01T07:00:00+00:00"], "06:00:00+00:00"),
+        (["2026-01-01T06:00:00", "2026-01-01T05:00:00+00:00"], "05:00:00+00:00"),
+    ],
+)
+def test_the_earliest_generation_time_is_compared_as_an_instant(
+    times: list[str], kept: str
+) -> None:
+    from rdflib import Graph
+
+    from novafabric.kg.spkg.provo_mapping import _keep_one_generation_time
+
+    g = Graph()
+    for t in times:
+        g += lineage_edge_to_provo({
+            "edge_type": "derived_from", "created_at": t, "capsule_run_id": "r",
+            "source": {"kind": "asset", "asset_ref": "s"},
+            "target": {"kind": "asset", "asset_ref": "t"},
+        })
+    _keep_one_generation_time(g)
+    left = [str(o) for _, p, o in g if str(p).endswith("generatedAtTime")]
+    assert len(left) == 1 and left[0].endswith(kept)

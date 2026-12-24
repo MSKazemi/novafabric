@@ -18,7 +18,6 @@ from __future__ import annotations
 import copy
 import json
 import logging
-import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
@@ -430,6 +429,7 @@ def write_intervention_capsule(
     *,
     source_tool_calls: list[dict[str, Any]],
     keep_content: bool,
+    masking_pipeline: Any = None,
 ) -> None:
     """Write the output as a minimal, diffable Run Capsule.
 
@@ -453,6 +453,7 @@ def write_intervention_capsule(
     from novafabric.capture.capsule import CapsuleWriter
     from novafabric.capture.finalize import finalize_in_process_capsule
     from novafabric.capture.media import annotate_model_call_media
+    from novafabric.replay._replay_capsule import remove_unscanned_files, unmasked_removed
 
     manifest: dict[str, Any] = {
         "run_id": replay_id,
@@ -466,41 +467,43 @@ def write_intervention_capsule(
         },
         "redaction_proof_ref": "redaction-proof.json",
     }
-    writer = CapsuleWriter(run_id=result_dir.name, base_dir=result_dir.parent)
-    writer.open()
-    for record in model_calls:
-        annotate_model_call_media(record, result_dir, writer.run_settings.media)
-    if not keep_content:  # the two lists are index-aligned (apply_intervention)
-        tool_calls = [
-            _digests_only(recorded, record) if _stored_without_payloads(recorded) else record
-            for recorded, record in zip(source_tool_calls, tool_calls, strict=True)
-        ]
-    for name, events in (("model-calls.jsonl", model_calls), ("tool-calls.jsonl", tool_calls)):
-        writer.write_text(name, "".join(json.dumps(e) + "\n" for e in events))
-    finished: list[bool] = []
-    failed: list[Exception] = []
-
-    def _last_file() -> None:
-        finished.append(True)
-        try:
-            finish(None)
-        except Exception as exc:  # finalization swallows it; the replay must not
-            failed.append(exc)
-            raise
-
-    finalize_in_process_capsule(
-        result_dir, manifest, run_id=replay_id, writer=writer, before_digests=_last_file
+    writer = CapsuleWriter(
+        run_id=result_dir.name, base_dir=result_dir.parent,
+        masked=masking_pipeline is not None,
     )
+    writer.open()
+    with unmasked_removed(result_dir, masking_pipeline):
+        for record in model_calls:
+            annotate_model_call_media(record, result_dir, writer.run_settings.media)
+        if not keep_content:  # the two lists are index-aligned (apply_intervention)
+            tool_calls = [
+                _digests_only(recorded, record) if _stored_without_payloads(recorded) else record
+                for recorded, record in zip(source_tool_calls, tool_calls, strict=True)
+            ]
+        for name, events in (("model-calls.jsonl", model_calls), ("tool-calls.jsonl", tool_calls)):
+            writer.write_text(name, "".join(json.dumps(e) + "\n" for e in events))
+        finished: list[bool] = []
+        failed: list[Exception] = []
+
+        def _last_file() -> None:
+            finished.append(True)
+            try:
+                finish(None)
+            except Exception as exc:  # finalization swallows it; the replay must not
+                failed.append(exc)
+                raise
+
+        finalize_in_process_capsule(
+            result_dir, manifest, run_id=replay_id, writer=writer, before_digests=_last_file,
+            masking_pipeline=masking_pipeline,
+        )
     if failed:
         raise failed[0]
     if not (result_dir / "redaction-proof.json").is_file():  # never leave it unscanned
-        reason = "the secret scan of the intervention capsule did not complete"
+        step = "secret scan" if masking_pipeline is None else "secret scan or masking"
+        reason = f"the {step} of the intervention capsule did not complete"
         logger.warning("novafabric: %s; capsule removed", reason)
-        for path in result_dir.iterdir():  # this replay's own directory
-            if path.is_dir() and not path.is_symlink():
-                shutil.rmtree(path, ignore_errors=True)
-            elif path.name != "replay_result.yaml":
-                path.unlink(missing_ok=True)
+        remove_unscanned_files(result_dir)
         finish(reason)
     elif not finished:  # finalization stopped early; the capsule is unsealed
         finish(None)

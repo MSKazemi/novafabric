@@ -17,6 +17,7 @@ from typing import Annotated, Optional
 
 import typer
 
+from novafabric._oneline import printable
 from novafabric._paths import default_capsule_dir, registry_db_path
 from novafabric.query.content_index import (
     SNIPPET_MARKERS,
@@ -193,15 +194,18 @@ def search_cmd(
             raise typer.Exit(code=2)
 
         try:
+            # One run past the limit shows whether the list was cut.
             hits = search_content(
                 conn,
                 text,
-                limit=limit,
+                limit=limit + 1,
                 since=since,
                 until=until,
                 status=status,
                 stream=stream,
             )
+            truncated = len(hits) > limit
+            hits = hits[:limit]
             partial = partly_indexed_runs(conn, since=since, until=until, status=status)
         except ContentIndexUnavailableError as exc:
             typer.echo(f"Error: {exc}", err=True)
@@ -218,6 +222,7 @@ def search_cmd(
                 json.dumps(
                     {
                         "items": _hits_to_items(hits),
+                        "truncated": truncated,
                         "snippet_markers": list(SNIPPET_MARKERS),
                         "incomplete": partial.total > 0,
                         "partly_indexed": partial.as_dict(),
@@ -236,16 +241,21 @@ def search_cmd(
             meta = " ".join(
                 p for p in [h.created_at or "", h.status or ""] if p
             )
-            typer.echo(f"{h.run_id}  {meta}".rstrip())
+            typer.echo(printable(f"{h.run_id}  {meta}".rstrip()))
             for m in h.matches:
                 loc = f"{m.stream}:{m.ref}" + (
                     f":{m.line_no}" if m.line_no is not None else ""
                 )
-                typer.echo(f"  {loc}")
-                typer.echo(f"    {m.snippet}")
+                typer.echo(f"  {printable(loc)}")
+                typer.echo(f"    {printable(m.snippet)}")
             if h.matches_truncated:
                 typer.echo("  … more matches in this run (truncated)")
             typer.echo("")
+        if truncated:
+            typer.echo(
+                f"More runs match than the {limit} shown; raise --limit (max 200) "
+                "or narrow the search."
+            )
         _echo_incomplete(partial)
     finally:
         conn.close()

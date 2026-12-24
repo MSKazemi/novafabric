@@ -135,6 +135,7 @@
         "dispatcher_installed": {"type": "boolean"},
         "model_calls_recorded": {"type": "integer", "minimum": 0},
         "model_calls_live": {"type": "integer", "minimum": 0},
+        "model_calls_blocked": {"type": "integer", "minimum": 0, "description": "Model calls --permissive let through under a --hermetic sandbox that lets no send out (Landlock backend). Not in model_calls_live. Absent when zero."},
         "model_calls_unconsumed": {"type": "integer", "minimum": 0},
         "model_errors_replayed": {"type": "integer", "minimum": 0, "description": "Issue #16: recorded SDK errors mocked replay raised again as the SDK's own exception class (also counted in model_calls_mocked)."},
         "tool_calls_recorded": {"type": "integer", "minimum": 0},
@@ -174,11 +175,17 @@
               "pyreqwest",
               "rnet",
               "smithy_http.aio.crt",
+              "wreq",
+              "impit",
+              "httpr",
+              "tls_client",
+              "baml_py",
+              "tensorzero",
               "unix_socket"
             ]
           },
           "uniqueItems": true,
-          "description": "Experimental, additive: native transports an observed process loaded (grpc = grpcio, uvloop, curl_cffi, primp, pycurl, pyreqwest, rnet, smithy_http.aio.crt) and socket paths it used that are not counted (unix_socket = an AF_UNIX connection). They are not seen by the connect observer, so network_connections_live is a lower bound and network_observation_coverage is partial. A transport is loaded, not necessarily used; unix_socket is a connection that was made. Absent when there is none. Reported only: it does not change the fidelity verdict or model_calls_live."
+          "description": "Experimental, additive: native transports an observed process loaded (grpc = grpcio, uvloop, curl_cffi, primp, pycurl, pyreqwest, rnet, smithy_http.aio.crt, wreq, impit, httpr, tls_client, baml_py, tensorzero) and socket paths it used that are not counted (unix_socket = an AF_UNIX connection). They are not seen by the connect observer, so network_connections_live is a lower bound and network_observation_coverage is partial. A transport is loaded, not necessarily used; unix_socket is a connection that was made. Absent when there is none. Reported only: it does not change the fidelity verdict or model_calls_live."
         },
         "network_connections_live_children": {"type": "integer", "minimum": 0, "description": "ADR-0319: the part of network_connections_live made by observed child processes."},
         "network_connections_unserved": {"type": "integer", "minimum": 0, "description": "W0 (ADR-0319 amendment): the IPv4/IPv6 connect attempts in network_connections_live to a destination other than loopback (127.0.0.0/8, ::1, localhost), plus at most one per process past the event cap. Served surfaces answer in-process and never open a socket, so none of these was served. Under divergence_policy fail any of them is the divergence unserved_network. A lower bound when network_observation_coverage is partial."},
@@ -230,6 +237,7 @@
       },
       "description": "Error details if status is failure or aborted."
     },
+    "schema_drift_check": {"type": "string", "enum": ["not_checked"], "description": "Some declared tool schema was not evaluated (it contains pattern or patternProperties in a server replay, or its check did not finish), so schema_drift does not cover it. Additive, optional."},
     "schema_drift": {
       "type": "array",
       "items": {
@@ -311,12 +319,16 @@
         "landlock_abi": {"type": ["integer", "null"], "minimum": 1, "description": "ADR-0322 amendment, mechanism landlock: the kernel's Landlock ABI version."},
         "network": {"type": "string", "enum": ["none"], "description": "No network beyond the sandbox. bwrap: a private network namespace with only its own loopback; host services, host loopback included, are unreachable. landlock: every TCP bind and connect is denied (loopback included) and UDP, raw/ICMP, SCTP, MPTCP and Unix socket creation fails (seccomp)."},
         "filesystem": {"type": "string", "enum": ["read-only"], "description": "Host tree read-only except writable_paths. bwrap: /run, /tmp, /var/tmp and XDG_RUNTIME_DIR masked. landlock: nothing is masked (those stay readable, not writable); TMPDIR points into the replay's temp dir."},
-        "writable_paths": {"type": "array", "description": "The directories bound read-write: the replayed process's working directory (role working_directory) and a temporary directory holding the replay's queues and event log (role replay_temp_dir; reports from earlier releases name the replay result directory instead, role replay_result_dir). Writes anywhere else fail.", "items": {"type": "object", "required": ["role", "path"], "properties": {"role": {"type": "string", "enum": ["working_directory", "replay_result_dir","replay_temp_dir"]}, "path": {"type": "string"}}}},
+        "writable_paths": {"type": "array", "description": "The writable directories: the replayed process's working directory (role working_directory; with working_directory_mode copy-on-write it is a private copy that is writable, never this path) and a temporary directory holding the replay's queues and event log (role replay_temp_dir; reports from earlier releases name the replay result directory instead, role replay_result_dir). Writes anywhere else fail.", "items": {"type": "object", "required": ["role", "path"], "properties": {"role": {"type": "string", "enum": ["working_directory", "replay_result_dir","replay_temp_dir"]}, "path": {"type": "string"}}}},
         "enforced": {"type": "array", "description": "ADR-0322 amendment: the controls this mechanism enforces, and by what (bwrap, landlock or seccomp).", "items": {"type": "object", "required": ["control", "by"], "properties": {"control": {"type": "string", "enum": ["network.tcp", "network.udp", "network.other_inet", "network.unix", "network.unix_abstract", "network.unix_visible_paths", "filesystem.write", "filesystem.read_hidden_dirs", "filesystem.metadata", "processes.signal", "processes.ptrace", "processes.lifetime"]}, "by": {"type": "string", "enum": ["bwrap", "landlock", "seccomp"]}}}},
         "not_enforced": {"type": "array", "description": "ADR-0322 amendment: the controls this mechanism does not enforce (docs/architecture/replay-modes.md, Hermetic replay).", "items": {"type": "string", "enum": ["network.tcp", "network.udp", "network.other_inet", "network.unix", "network.unix_abstract", "network.unix_visible_paths", "filesystem.write", "filesystem.read_hidden_dirs", "filesystem.metadata", "processes.signal", "processes.ptrace", "processes.lifetime"]}},
         "counting": {"type": "string", "enum": ["none", "strace"], "description": "Blocked attempts counted from outside the process. \"strace\": bwrap only, when strace ran outside the sandbox (ADR-0367), and connections_blocked is its count of IPv4/IPv6 connects that failed with ENETUNREACH, EHOSTUNREACH, EACCES or EPERM (not EINPROGRESS or ECONNREFUSED; a UDP sendto is not traced). \"none\": not counted, so the counts below are null (not measured), never 0."},
         "connections_blocked": {"type": ["integer", "null"], "minimum": 0},
         "unix_connects_outside": {"type": ["integer", "null"], "minimum": 0},
+        "working_directory_mode": {"type": "string", "enum": ["copy-on-write"], "description": "ADR-0322 D4, nova replay: the command worked on a private copy of the working directory, discarded afterwards. Absent for a server replay."},
+        "files_written_in_overlay": {"type": ["integer", "null"], "minimum": 0, "description": "Files and links written or created in the copy; null when it could not be counted."},
+        "files_removed_in_overlay": {"type": ["integer", "null"], "minimum": 0},
+        "files_not_copied": {"type": "integer", "minimum": 0, "description": "Sockets, pipes, devices and unreadable entries of the working directory left out of the copy."},
         "writes_blocked": {"type": ["integer", "null"], "minimum": 0}
       }
     }

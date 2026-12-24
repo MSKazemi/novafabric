@@ -103,6 +103,7 @@ def rebuild_metadata_db(
     start = time.monotonic()
     warnings: list[str] = []
     capsules_found = 0
+    failures = 0
 
     refuse_database_in_sealed_capsule(target_db)
     conn = sqlite3.connect(target_db)
@@ -150,6 +151,10 @@ def rebuild_metadata_db(
             pair = (parts[1], parts[2])
             if len(parts) > 4:
                 nested[pair] = nested.get(pair, 0) + 1
+                # A commit that is not rebuilt is a capsule missing from the
+                # database; a nested checkpoint is only a cache.
+                if key.endswith(".json"):
+                    failures += 1
             else:
                 pairs.add(pair)
     for (tenant, run_id), count in sorted(nested.items()):
@@ -169,6 +174,7 @@ def rebuild_metadata_db(
             commits, problems = compactor.replay_checked(tenant, run_id)
         except Exception as exc:
             warnings.append(f"Replay error for {tenant}/{run_id}: {exc}")
+            failures += 1
             continue
         warnings.extend(f"{tenant}/{run_id}: {p}" for p in problems)
 
@@ -183,6 +189,7 @@ def rebuild_metadata_db(
             c for c in commits if (c.tenant, c.run_id) != (tenant, run_id)
         ]
         if mismatched:
+            failures += sum(c.operation == "put" for c in mismatched)
             recorded = sorted({f"{c.tenant!r}/{c.run_id!r}" for c in mismatched})
             warnings.append(
                 f"{tenant}/{run_id}: skipped {len(mismatched)} commit(s) whose record "
@@ -211,6 +218,7 @@ def rebuild_metadata_db(
                 capsules_found += 1
             except Exception as exc:
                 warnings.append(f"DB insert error for {commit.capsule_uri}: {exc}")
+                failures += 1
 
     conn.commit()
     conn.close()
@@ -224,6 +232,7 @@ def rebuild_metadata_db(
         capsules_found=capsules_found,
         time_to_replay_seconds=elapsed,
         integrity_warnings=warnings,
+        failures=failures,
     )
 
 

@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import json
+import threading
+import urllib.error
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 _EVENTS: list[dict[str, Any]] = [{"eventType": "START"}, {"eventType": "COMPLETE"}]
 
@@ -40,7 +45,7 @@ def test_emit_if_configured_calls_http_when_url_set(monkeypatch: Any) -> None:
         m.status = 200
         return m
 
-    with patch("urllib.request.urlopen", fake_urlopen):
+    with patch("novafabric.lineage._ol_transport._open", fake_urlopen):
         emit_if_configured(_EVENTS)
     assert len(posted) == 2
     assert all("/api/v1/lineage" in url for url in posted)
@@ -61,7 +66,7 @@ def test_emit_if_configured_both_when_both_set(tmp_path: Path, monkeypatch: Any)
         m.status = 200
         return m
 
-    with patch("urllib.request.urlopen", fake_urlopen):
+    with patch("novafabric.lineage._ol_transport._open", fake_urlopen):
         emit_if_configured(_EVENTS)
     assert len(posted) == 2  # HTTP was called
     lines = [line for line in out.read_text().splitlines() if line.strip()]
@@ -80,7 +85,7 @@ def test_emit_http_posts_to_api_lineage_endpoint(monkeypatch: Any) -> None:
         m.status = 200
         return m
 
-    with patch("urllib.request.urlopen", fake_urlopen):
+    with patch("novafabric.lineage._ol_transport._open", fake_urlopen):
         emit_http([{"eventType": "START"}], "http://marquez:5000")
     assert posted == ["http://marquez:5000/api/v1/lineage"]
 
@@ -124,7 +129,7 @@ def test_emit_to_http_url(monkeypatch: Any) -> None:
         m.status = 200
         return m
 
-    with patch("urllib.request.urlopen", fake_urlopen):
+    with patch("novafabric.lineage._ol_transport._open", fake_urlopen):
         emit_to([{"eventType": "START"}], "http://marquez:5000")
     assert len(posted) == 1
 
@@ -134,3 +139,36 @@ def test_emit_to_file_path(tmp_path: Path) -> None:
     out = tmp_path / "out.ndjson"
     emit_to([{"eventType": "START"}], str(out))
     assert json.loads(out.read_text().strip())["eventType"] == "START"
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_emit_http_reports_a_redirect_as_a_failure(status: int) -> None:
+    """A followed redirect became a GET with no body and read as delivered."""
+    from novafabric.lineage._ol_transport import emit_http
+
+    methods: list[str] = []
+
+    class _Redirect(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            methods.append("POST")
+            self.send_response(status)
+            self.send_header("Location", "/elsewhere")
+            self.end_headers()
+
+        def do_GET(self) -> None:
+            methods.append("GET")
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _Redirect)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(urllib.error.HTTPError):
+            emit_http(_EVENTS, f"http://127.0.0.1:{server.server_port}")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert methods == ["POST"]

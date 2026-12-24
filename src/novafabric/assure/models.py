@@ -98,7 +98,8 @@ class AssuranceReport(BaseModel):
     @property
     def overall_status(self) -> CheckStatus:
         if (
-            self.integrity in FAILING_INTEGRITY
+            not self.results  # no check ran, so nothing can have passed
+            or self.integrity in FAILING_INTEGRITY
             or self.completeness == "incomplete"
             or (self.strict and bool(self.not_covered_by_seal))
             or any(r.status == CheckStatus.FAIL for r in self.results)

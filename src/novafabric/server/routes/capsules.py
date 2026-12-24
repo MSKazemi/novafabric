@@ -21,6 +21,7 @@ import zipfile
 import zlib
 from collections.abc import Iterator
 from contextlib import AbstractAsyncContextManager, contextmanager
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any
 
@@ -36,7 +37,7 @@ from novafabric._capsule_fs import (
     CapsuleRequiredFileError,
     read_required_capsule_member,
 )
-from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError
+from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, is_reserved_store_name
 
 # Imported eagerly, unlike the rest of this module's novafabric.eval imports:
 # the route decorator needs the model at import time to describe the request
@@ -44,6 +45,7 @@ from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError
 from novafabric.eval.score_submission import (
     ScoreSubmissionRequest as _ScoreSubmissionRequest,
 )
+from novafabric.retention.derived import drop_derived_rows
 from novafabric.serve.refusal_text import delete_refusal, path_refusal, score_refusal
 from novafabric.serve.safe_errors import client_error_text, withheld_text
 from novafabric.serve.seal_listing import SealListing
@@ -483,6 +485,10 @@ def _unpack_and_publish(
             if not run_id:
                 raise BadRequestError("capsule.yaml is missing run_id.")
             run_id = str(run_id)
+            # A store that is also a working directory would hand a capsule stored
+            # as `.novafabric` to `nova` as that project's configuration.
+            if is_reserved_store_name(run_id):
+                raise BadRequestError("capsule.yaml has an invalid run_id: the name is reserved")
             # The run_id becomes a path component of the capsule store —
             # never let it traverse (the same rule as the read routes).
             try:
@@ -694,13 +700,17 @@ async def delete_capsule(
 
     Legal holds always win: any unreleased hold in any registry refuses with
     409 ``legal_hold_active`` (holds are registry-global today — documented
-    limit), and there is no force override. An unexpired WORM lock refuses
+    limit), and there is no force override. A capsule inside any registry's
+    retention window refuses with 409 ``retention_window_active`` (``nova
+    capsule delete --force`` skips that check). An unexpired WORM lock refuses
     with 409 ``worm_hold``; a NovaSeal-sealed capsule with 409
     ``sealed_capsule`` (unless ``NOVAFABRIC_ALLOW_SEALED_DELETE=1``). Capsule
     and index rows are removed in a recoverable order (see
     ``capsule_delete.execute_delete``); a failure midway restores the capsule
-    (500). Deleting an already-deleted id is a 404 (delete is evidenced,
-    not idempotent-silent).
+    (500). A delete whose process was killed is finished by calling this again,
+    after the same checks and under the same lock as ``nova capsule delete``.
+    Deleting an already-deleted id is a 404 (delete is evidenced, not
+    idempotent-silent).
     """
     if not capsule_delete.is_valid_run_id(run_id):
         raise BadRequestError("invalid run_id")
@@ -710,33 +720,37 @@ async def delete_capsule(
             logger.error("capsule %r: the only copy is stranded at %s", run_id, stranded[0])
             raise ConflictError(
                 f"Capsule '{run_id}' is absent from the store but a failed delete left "
-                f"its only copy as {stranded[0].name} in the store's .deleting directory; "
+                f"its only copy as {stranded[0].name} in the store's tombstone directory; "
                 "restore it by hand.",
                 code="delete_inconsistent_pending",
                 details={"tombstone": stranded[0].name},
             )
-        raise NotFoundError(f"Capsule '{run_id}' not found.")
-    try:
-        capsule_delete.check_deletable(capsule_dir, run_id)
-    except capsule_delete.DeleteBlockedError as exc:
-        _audit_append(
-            action="capsule_delete_refused",
-            args={"run_id": run_id, "code": exc.code, **exc.details},
-            cli_equivalent=f"nova capsule delete {run_id}",
-            actor_token_fp=auth.subject,
-            result="refused",
-            error=str(exc),
-        )
-        capsule_delete.audit_index_event(
-            True,
-            auth.subject,
-            run_id,
-            {"requested": [run_id], "refusals": [
-                {"run_id": run_id, "code": exc.code, "details": exc.details}
-            ]},
-        )
-        message, details = delete_refusal(exc, run_id=run_id)
-        raise ConflictError(message, code=exc.code, details=details)
+    # A delete that was killed left the capsule aside: it is put back so that the
+    # checks below apply to it, and moved aside again if one refuses.
+    with capsule_delete.interrupted_delete_restored(capsule_dir, run_id):
+        if not capsule_delete.capsule_exists(capsule_dir, run_id):
+            raise NotFoundError(f"Capsule '{run_id}' not found.")
+        try:
+            capsule_delete.check_deletable(capsule_dir, run_id)
+        except capsule_delete.DeleteBlockedError as exc:
+            _audit_append(
+                action="capsule_delete_refused",
+                args={"run_id": run_id, "code": exc.code, **exc.details},
+                cli_equivalent=f"nova capsule delete {run_id}",
+                actor_token_fp=auth.subject,
+                result="refused",
+                error=str(exc),
+            )
+            capsule_delete.audit_index_event(
+                True,
+                auth.subject,
+                run_id,
+                {"requested": [run_id], "refusals": [
+                    {"run_id": run_id, "code": exc.code, "details": exc.details}
+                ]},
+            )
+            message, details = delete_refusal(exc, run_id=run_id)
+            raise ConflictError(message, code=exc.code, details=details)
 
     store, tenant_id = _index_store(auth)
     conn = capsule_index.open_index(db_path)
@@ -744,6 +758,7 @@ async def delete_capsule(
         capsule_delete.execute_delete(
             capsule_dir, run_id, conn,
             store=store, tenant_id=tenant_id, actor=auth.subject,
+            drop_rows=partial(drop_derived_rows, run_id, capsule_dir / run_id, db_path),
         )
     except capsule_delete.DeleteFailedError as exc:
         _audit_append(
@@ -849,11 +864,22 @@ async def bulk_delete_capsules(
                     })
                     counts["errors"] += 1
                     continue
-                results.append({"run_id": run_id, "outcome": "not_found"})
-                counts["not_found"] += 1
-                continue
             try:
-                capsule_delete.check_deletable(capsule_dir, run_id)
+                # As DELETE /{run_id}: a killed delete's capsule is put back for
+                # the checks; a refusal (or a dry run) moves it aside again.
+                with capsule_delete.interrupted_delete_restored(
+                    capsule_dir, run_id, keep=not body.dry_run
+                ):
+                    found = capsule_delete.capsule_exists(capsule_dir, run_id)
+                    if found:
+                        capsule_delete.check_deletable(capsule_dir, run_id)
+            except OSError as exc:
+                results.append({
+                    "run_id": run_id, "outcome": "error", "code": "delete_failed",
+                    "message": client_error_text(exc, where=f"deleting capsule {run_id!r}"),
+                })
+                counts["errors"] += 1
+                continue
             except capsule_delete.DeleteBlockedError as exc:
                 # Held items are recorded in the summary counts, not one
                 # refused audit entry each (spec: keep the log bounded).
@@ -865,6 +891,10 @@ async def bulk_delete_capsules(
                     {"run_id": run_id, "code": exc.code, "details": exc.details}
                 )
                 continue
+            if not found:
+                results.append({"run_id": run_id, "outcome": "not_found"})
+                counts["not_found"] += 1
+                continue
             if body.dry_run:
                 results.append({"run_id": run_id, "outcome": "deleted"})
                 counts["deleted"] += 1
@@ -873,6 +903,7 @@ async def bulk_delete_capsules(
                 capsule_delete.execute_delete(
                     capsule_dir, run_id, conn,
                     store=store, tenant_id=tenant_id, actor=auth.subject,
+                    drop_rows=partial(drop_derived_rows, run_id, capsule_dir / run_id, db_path),
                 )
             except Exception as exc:  # noqa: BLE001 — per-item report; item itself is rolled back
                 code = getattr(exc, "code", "delete_failed")

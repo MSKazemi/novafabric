@@ -466,6 +466,27 @@ def test_the_signed_manifest_hash_must_match_the_bundle(
         verify_signed_statement(statement, public_pem=signer.public_pem, bundle_path=bundle)
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("bundle_id", "another-bundle"),
+        ("subjects", [{"run_id": "another-run", "capsule_hash": "sha256:" + "0" * 64}]),
+        ("subjects", []),
+        ("bundle_signer_fingerprints", []),
+        ("bundle_members_signed", False),
+        ("bundle_members_signed", 1),  # equals True in Python, but is not what was signed
+    ],
+    ids=["id", "other-subject", "no-subject", "no-signer", "members-false", "members-number"],
+)
+def test_each_signed_claim_about_the_bundle_must_match_it(
+    built: tuple[Path, LocalSigner], field: str, value: object
+) -> None:
+    bundle, signer = built
+    statement = _resigned(built, reference={field: value})
+    with pytest.raises(ScittError, match=f"signed {field} differs"):
+        verify_signed_statement(statement, public_pem=signer.public_pem, bundle_path=bundle)
+
+
 def test_a_validly_signed_statement_over_the_size_limit_is_refused(
     built: tuple[Path, LocalSigner],
 ) -> None:

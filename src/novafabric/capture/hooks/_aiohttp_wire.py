@@ -20,6 +20,8 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlencode
 
+from novafabric.capture.hooks._sdk_streams import ResponseNotRead
+
 
 def full_url(session: Any, str_or_url: Any, params: Any) -> str:
     """The URL the call sends to: the session's ``base_url`` joined and ``params``
@@ -193,8 +195,9 @@ def _tapped_reader(base: type) -> type:
 
 def tap_response(response: Any, state: Any) -> None:
     """Copy *response*'s body to *state* as the workload reads it. The state is
-    finished when the body is read to its end (complete), or when the response is
-    released, closed or garbage-collected first (incomplete).
+    finished when the body is read to its end (complete), when the response is
+    released or closed first (incomplete), or when it is garbage-collected first (not
+    read).
 
     Call only when :func:`untappable_reason` returned ``None``."""
     from aiohttp.streams import StreamReader
@@ -222,7 +225,11 @@ def tap_response(response: Any, state: Any) -> None:
 
     response.release = ending("release")
     response.close = ending("close")
-    weakref.finalize(response, tap.finish)
+    # A response collected without a release: the reader still holds why it broke.
+    # Not at exit: a response still held then was not read (``end_open_reads``).
+    weakref.finalize(
+        response, lambda: tap.finish(error=content.exception() or ResponseNotRead())
+    ).atexit = False
 
     def on_eof() -> None:
         if not buffer:  # everything had been read when the end arrived

@@ -45,6 +45,7 @@ Three rules keep the numbers honest, each of which has a way of failing quietly:
 from __future__ import annotations
 
 import json
+import statistics
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -53,6 +54,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
+from novafabric._lines import split_lines
 from novafabric.query.cache import scan_capsule_dir_cached
 from novafabric.query.errors import QueryError
 from novafabric.query.executor import resolve_time_window
@@ -211,6 +213,13 @@ def _record_for(run_id: str, calls: Sequence[CallRow], scores: Sequence[ScoreRow
     # to distinguish anyway.
     real_calls = [c for c in calls if not _is_placeholder(c)]
 
+    # A run can carry several scores of one name (one per span, or per evaluator). Keeping
+    # the last would let a later pass hide an earlier fail; `nova trend` averages them too.
+    # ``mean`` is exact (``fmean`` is not), so equal scores stay equal to a threshold they sit on.
+    by_name: dict[str, list[float]] = {}
+    for score in scores:
+        by_name.setdefault(score.name, []).append(score.value)
+
     first = calls[0]
     return RunRecord(
         run_id=run_id,
@@ -225,7 +234,7 @@ def _record_for(run_id: str, calls: Sequence[CallRow], scores: Sequence[ScoreRow
         completion_tokens=completion,
         total_tokens=total,
         latency=latency,
-        scores={s.name: s.value for s in scores},
+        scores={name: statistics.mean(values) for name, values in by_name.items()},
     )
 
 
@@ -389,7 +398,7 @@ def read_trajectory(capsule: Path) -> list[dict[str, Any]]:
     except OSError as exc:
         raise CollectError(f"{path}: unreadable ({type(exc).__name__}: {exc})") from exc
     calls: list[dict[str, Any]] = []
-    for line_no, raw in enumerate(text.splitlines(), start=1):
+    for line_no, raw in enumerate(split_lines(text), start=1):
         line = raw.strip()
         if not line:
             continue
@@ -477,7 +486,8 @@ def fingerprint_document(
             )
             raise CollectError(
                 f"{what} run {rid!r} has no tool calls{lacking}; there is nothing to "
-                "fingerprint, and a signature over nothing compares equal to every other nothing"
+                "fingerprint, and a signature over nothing compares equal to every other nothing. "
+                "An empty record does not show that no tool was called"
             )
         return out
 

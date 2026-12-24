@@ -30,14 +30,14 @@ class _Unsandboxed:
     def label(self) -> str:
         return "test backend"
 
-    def wrap(self, command, *, writable, cwd):  # type: ignore[no-untyped-def]
+    def wrap(self, command, *, writable, cwd, sources=None):  # type: ignore[no-untyped-def]
         return list(command)
 
     def environment(self, env, tmp_dir):  # type: ignore[no-untyped-def]
         return dict(env)
 
     def describe(self, writable=()):  # type: ignore[no-untyped-def]
-        return None
+        return {"enabled": True, "mechanism": self.mechanism}
 
 
 def _adapter_capsule(tmp_path: Path, recorded: Path) -> Path:

@@ -178,6 +178,9 @@ class CaptureDaemon:
                 if self._sock is not None:
                     self._sock.close()
                 signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+                # Not the daemon's stop handler: a worker takes SIGTERM as a direct
+                # ``nova capture`` does (deferred while its capsule is written).
+                signal.signal(signal.SIGTERM, signal.SIG_DFL)
                 code = run_worker(conn, request)
             except BaseException:
                 code = 1

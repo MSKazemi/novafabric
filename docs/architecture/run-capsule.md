@@ -119,7 +119,8 @@ line, since v0.123.0 (v0.122.0 and earlier pass it).
   are redacted just before `capsule.yaml` is first written, so a capsule that holds data
   and no `capsule.yaml` was never scanned. While it is unfinished its directory is `0700`
   and its four first streams `0600`, when the workload runs as the same user (the local
-  runner); a finished capsule has the usual modes. `nova doctor --recover` redacts it, and
+  runner); a finished capsule has the usual modes. `nova doctor --recover` redacts it
+  (where the run had maskers or `--pii-subject`, it withholds the files instead), and
   leaves alone a run that may still be alive (see
   the [CLI reference](../cli-reference.md#nova-doctor---recover)). Until then the
   evidence, RO-Crate, C2PA and compliance exports refuse it, and so do `nova graph agent`,
@@ -403,7 +404,7 @@ Some optional fields matter for the architecture:
 | `parent_run_id`, `replay_of_run_id`, `replay_mode` | Relationships to other capsules. `replay_of_run_id` becomes a `replayed_from` lineage edge. |
 | `session_id`, `sequence` | Membership in a multi-turn session (experimental) |
 | `facets`, `extensions` | Additive extension points (`slurm`, `kubernetes`, …) that let the format grow without a new top-level format |
-| `exit_code`, `error` | The failure record. A failed run is still a complete capsule. `error.type` is `NonZeroExit` when the workload ran and exited non-zero, and `WorkloadNotStarted` when the runner could not start it (`runner_status: failed_setup`, e.g. `command not found: <argv0>` from `runners/_local.py`), so the record never claims that something exited (`WorkloadNotStarted` is new in v0.105.0). |
+| `exit_code`, `error` | The failure record. A failed run is still a complete capsule. `error.type` is `NonZeroExit` when the workload ran and exited non-zero, `KilledBySignal` when a signal ended it (`WorkloadInterrupted` when `nova capture` itself was interrupted; both have `status: aborted`), and `WorkloadNotStarted` when the runner could not start it (`runner_status: failed_setup`, e.g. `command not found: <argv0>` from `runners/_local.py`), so the record never claims that something exited (`WorkloadNotStarted` is new in v0.105.0). |
 
 ## The redaction proof: `redaction-proof.json`
 
@@ -415,7 +416,7 @@ call and event streams (`capture/secrets.py:SCAN_TARGETS`), `env.lock`,
 that carries a key-shaped match is dropped. A final residual pass rescans every
 file in the finished capsule before `evidence_digests` is computed, and the final
 manifest is checked again before it is sealed. The rule pack is `gitleaks-core-v0`
-0.9.0, which matches known key formats only. Its proof file records:
+0.11.0, which matches known key formats only. Its proof file records:
 
 - the SHA-256 of each scanned file before redaction and as finally written;
 - for each finding: the rule ID, byte offset, length, redaction strategy, and the
@@ -443,9 +444,10 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.9.0 (27 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.11.0 (30 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
-LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); Cohere,
+LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
+Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; Cohere,
 Together and Mistral keys by shape alone (a bare 40-character alphanumeric, 64-hex
 or 32-character alphanumeric token), which is also why those three rules never
 cause a binary file to be dropped; AWS access key IDs (`AKIA`, `ASIA`, `ABIA`, `ACCA`, `A3T…`); an AWS secret access
@@ -454,6 +456,8 @@ key *when its key name is next to it* (`AWS_SECRET_ACCESS_KEY=…`,
 `github_pat_`); NovaFabric's own API keys and webhook secrets; the password in a
 `scheme://user:password@host` URL (only the password is replaced, and the proof's
 `match_hash` for it is keyed, so it is not a plain SHA-256 of the password); from
+pack 0.10.0 a token alone in an `http(s)` URL (`https://<token>@host`: 20 or more letters,
+digits, `_` or `-`, with a letter and a digit, so `git@` and `ssh://` user names stay); from
 pack 0.9.0 the body of a PEM private key (also when each line carries a short prefix: a line
 number as `cat -n` or `grep -n` print it, a file name as `grep -H` prints it, the `-` or `+`
 of a diff, `>` quoting, a `#`, `//`, `*` or `;` comment mark, a `|`, or a numeric date or time
@@ -465,12 +469,14 @@ prefixes), Stripe live keys (`sk_live_`, `rk_live_`) and the value of an
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 
-**Not detected** by the default pack (checked against pack 0.9.0):
+**Not detected** by the default pack (checked against pack 0.11.0):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
   Cohere shape rule; one containing `/` or `+` is not);
 - a legacy Pinecone key that is a bare UUID (indistinguishable from a run ID);
+- a 32-character Mistral-shaped token that reads as an exception class name: letters
+  only, in CamelCase words, ending in `Error`, `Exception` or `Warning`;
 - a `Bearer` token without a digit, or shorter than 16 characters, with no
   `Authorization` name before it;
 - a PEM private key inside a file that is scanned as binary (binaries are read one
@@ -502,6 +508,13 @@ listed under "Not detected".
 - personal data such as email addresses, names or phone numbers. The opt-in
   `novafabric-email` masker (ADR-0135, experimental) masks email addresses when
   you configure it; nothing masks other personal data by default.
+
+**Text that is cut short** (works today on `main`; v0.122.0 and earlier cut first). A capsule
+keeps only the start of a retrieved document (4096 characters, `record.wrap_retriever`) and of
+a Google ADK or OpenAI Agents run error (500 characters). A text that has to be cut is redacted
+before the cut, so that a secret at the boundary is not left in a shape no rule matches; the
+redaction proof has no finding for that text. The same applies to a name in an imported OTLP
+trace that is longer than 256 characters (experimental).
 
 Treat a capsule as **secret-scanned**, not as secret-free. If your workload can
 print credentials in a format above, add a masker for it or keep it out of the
@@ -602,7 +615,7 @@ Python process:
   written once; `evidence_digests` binds every file; the final manifest is gated;
   and the capsule is **sealed when a signing profile exists** (opt-in, as for
   `nova capture`), so `nova verify` checks it the same way. Configured maskers
-  (ADR-0135) are a `nova capture` option and do not run here.
+  (ADR-0135) do not run here.
 - Finalization never fails the wrapped call. If it raises, if the manifest gate
   finds a secret, or if a configured seal fails, the capsule is left unsealed (any
   partial `.seal/` is removed), the reason is written to

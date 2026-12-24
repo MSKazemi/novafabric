@@ -6,9 +6,16 @@ running workload:
 
 - **cost** — ``nova.cost`` blocks on ``model-calls.jsonl`` records (ADR-0066);
 - **energy** — ``measured_joules`` on ``energy-receipts.jsonl`` records
-  (ADR-0093), rolled up to kWh;
+  (ADR-0093), rolled up to kWh. A job or run total already contains the
+  per-action shares, so when one is recorded from a counter only that level is
+  summed. A ``declared`` estimate is not a measurement and leaves energy
+  unmeasured;
 - **tokens** — ``gen_ai.usage.input_tokens`` / ``gen_ai.usage.output_tokens``
-  on ``model-calls.jsonl`` records.
+  on ``model-calls.jsonl`` records; ``total_tokens`` also counts Anthropic cache
+  reads and writes, and a larger provider total in ``nova.usage``. A ``0``/``0``
+  pair with no ``nova.usage`` counts is "no usage sent", and a cut stream's counts
+  are partial (:func:`~novafabric.cost.pricing_catalog.usage_incomplete`); both
+  leave tokens unmeasured.
 
 Record-only honesty (ADR-0136 D3): a dimension with no recorded evidence is
 ``None`` with ``measured.<dim> = False`` — **never a fabricated zero**. A
@@ -42,12 +49,17 @@ from pathlib import Path
 from typing import Any
 
 from novafabric._capsule_fs import read_capsule_member_or_none
+from novafabric._lines import split_lines
 from novafabric.capture.record_roles import logical_model_calls
+from novafabric.cost.pricing_catalog import usage_incomplete
 
 MODEL_CALLS_FILE = "model-calls.jsonl"
 ENERGY_RECEIPTS_FILE = "energy-receipts.jsonl"
 
 _JOULES_PER_KWH = 3.6e6
+
+#: receipt kinds that total a whole job or run, widest first
+_TOTAL_KINDS = ("run", "job_step")
 
 
 class _UnusableQuantityError(ValueError):
@@ -71,7 +83,7 @@ def _read_jsonl(path: Path) -> tuple[list[dict[str, Any]], bool]:
         return [], True
     records: list[dict[str, Any]] = []
     complete = True
-    for line in text.splitlines():
+    for line in split_lines(text):
         stripped = line.strip()
         if not stripped:
             continue
@@ -137,16 +149,46 @@ def _rollup_cost(model_calls: list[dict[str, Any]]) -> tuple[dict[str, Any] | No
     return {"currency": next(iter(currencies)), "amount": total}, True
 
 
+def _receipt_kind(receipt: dict[str, Any]) -> Any:
+    ref = receipt.get("action_ref")
+    return ref.get("kind") if isinstance(ref, dict) else None
+
+
+def _is_estimate(receipt: dict[str, Any]) -> bool:
+    """True when the receipt says its figure was not read from a counter."""
+    return receipt.get("confidence") in ("declared", "unknown") or str(
+        receipt.get("measurement_source", "")
+    ).startswith("declared_")
+
+
+def _non_overlapping(receipts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The receipts whose figures add up without counting a joule twice.
+
+    A run total contains its job steps, and a job total contains its actions.
+    A total with no counter figure (``unavailable``, or an estimate) does not
+    stand in for the actions under it.
+    """
+    for kind in _TOTAL_KINDS:
+        level = [r for r in receipts if _receipt_kind(r) == kind]
+        if any(r.get("measured_joules") is not None and not _is_estimate(r) for r in level):
+            return level
+    actions = [r for r in receipts if _receipt_kind(r) not in _TOTAL_KINDS]
+    return actions or receipts
+
+
 def _rollup_energy(receipts: list[dict[str, Any]]) -> tuple[float | None, bool]:
-    """Sum ``measured_joules`` to kWh; ``(None, False)`` unless every receipt has a figure."""
+    """Sum ``measured_joules`` to kWh over :func:`_non_overlapping` receipts.
+
+    ``(None, False)`` unless each of them has a figure read from a counter.
+    """
     joules: list[float] = []
-    for receipt in receipts:
+    for receipt in _non_overlapping(receipts):
         try:
             value = _number(receipt.get("measured_joules"))
         except _UnusableQuantityError:
             return None, False
-        if value is None:
-            return None, False  # no figure for this action: the rest is a lower bound
+        if value is None or _is_estimate(receipt):
+            return None, False  # no measurement for this action: not a measured total
         joules.append(value)
     if not joules:
         return None, False
@@ -156,10 +198,30 @@ def _rollup_energy(receipts: list[dict[str, Any]]) -> tuple[float | None, bool]:
     return total / _JOULES_PER_KWH, True
 
 
+def _call_total_tokens(record: dict[str, Any], scalars: int) -> int:
+    """One call's tokens, including those reported outside the two scalars.
+
+    Anthropic counts cache reads and writes outside ``input_tokens``; a
+    provider total (Gemini's includes thinking tokens) can exceed the scalars.
+    """
+    block = record.get("nova.usage")
+    if not isinstance(block, dict):
+        return scalars
+
+    def count(name: str) -> int:
+        value = block.get(name)
+        return value if type(value) is int and value >= 0 else 0
+
+    if record.get("gen_ai.system") == "anthropic":
+        scalars += count("cached_tokens") + count("cache_write_tokens")
+    return max(scalars, count("total_tokens"))
+
+
 def _rollup_tokens(model_calls: list[dict[str, Any]]) -> tuple[dict[str, int] | None, bool]:
     """Sum ``gen_ai.usage.*``; ``(None, False)`` unless every call records both counts."""
     input_tokens = 0
     output_tokens = 0
+    total_tokens = 0
     for record in model_calls:
         counts = [
             value
@@ -168,16 +230,17 @@ def _rollup_tokens(model_calls: list[dict[str, Any]]) -> tuple[dict[str, int] | 
             and not isinstance(value, bool)
             and value >= 0
         ]
-        if len(counts) != 2:
+        if len(counts) != 2 or usage_incomplete(record):
             return None, False  # not recorded, or not a count: the sum would understate
         input_tokens += counts[0]
         output_tokens += counts[1]
+        total_tokens += _call_total_tokens(record, counts[0] + counts[1])
     if not model_calls:
         return None, False
     return {
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
-        "total_tokens": input_tokens + output_tokens,
+        "total_tokens": total_tokens,
     }, True
 
 

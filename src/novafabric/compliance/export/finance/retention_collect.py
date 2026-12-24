@@ -46,6 +46,9 @@ _TSR = "manifest.dsse.tsr"
 #: Upper bounds on the bundle members read into memory (a manifest or TSR is KiB in practice).
 _MANIFEST_MAX_BYTES = 16 * 1024 * 1024
 _TSR_MAX_BYTES = 1024 * 1024
+#: What ``nova export-evidence --timestamp`` stamps (ADR-0030).
+_ENVELOPE = "attestations/run.intoto.json"
+_ENVELOPE_MAX_BYTES = 64 * 1024 * 1024
 #: ``locked_until`` reported for a local WORM row that carries a legal hold
 #: (``LocalWormAdapter.lock`` writes it to ``hold_ids``): a hold has no expiry.
 HELD_INDEFINITELY = datetime.max.replace(tzinfo=timezone.utc)
@@ -311,20 +314,38 @@ def _read_member(zf: zipfile.ZipFile, name: str, limit: int) -> bytes:
     """Read ``name`` from ``zf``, refusing members larger than ``limit`` bytes.
 
     Checks the declared size first, then reads at most ``limit + 1`` bytes so a member whose
-    header understates its size still cannot exhaust memory.
+    header understates its size still cannot exhaust memory. Only stored and deflated
+    members are opened: other methods are not inflated in bounded steps.
 
     Raises:
         KeyError: ``name`` is not in the archive.
         CorruptEvidenceError: the member exceeds ``limit``.
+        NotImplementedError: another compression method.
     """
+    from novafabric.evidence.bundle_verify import open_member  # noqa: PLC0415
+
     info = zf.getinfo(name)
     if info.file_size > limit:
         raise CorruptEvidenceError(f"{name} is {info.file_size} bytes, over the {limit}-byte limit")
-    with zf.open(info) as fh:
+    with open_member(zf, info) as fh:
         data = fh.read(limit + 1)
     if len(data) > limit:
         raise CorruptEvidenceError(f"{name} exceeds the {limit}-byte limit")
     return data
+
+
+def _check_token(zf: zipfile.ZipFile, tsr: bytes) -> tuple[bool, str]:
+    """``(verified, what was established)`` for ``tsr`` against the envelope it should cover."""
+    from novafabric.trust.novaseal.timestamp import check_timestamp  # noqa: PLC0415
+
+    if _ENVELOPE not in zf.namelist():
+        return False, f"{_ENVELOPE} is absent from the bundle"
+    envelope = _read_member(zf, _ENVELOPE, _ENVELOPE_MAX_BYTES)
+    try:
+        check = check_timestamp(tsr, envelope)
+    except Exception as exc:  # noqa: BLE001 — a hostile token is reported, never raised
+        return False, f"token could not be checked: {type(exc).__name__}"
+    return check.ok, check.reason
 
 
 def _tsr_facts(zf: zipfile.ZipFile, manifest: dict[str, Any]) -> TimestampFacts:
@@ -345,12 +366,15 @@ def _tsr_facts(zf: zipfile.ZipFile, manifest: dict[str, Any]) -> TimestampFacts:
         pki_status = _parse_pki_status(tsr)
     except TimestampError as exc:
         pki_error = str(exc)
+    verified, token_check = _check_token(zf, tsr)
     return TimestampFacts(
         **base,
         tsr_present=True,
         tsr_sha256="sha256:" + hashlib.sha256(tsr).hexdigest(),
         pki_status=pki_status,
         pki_error=pki_error,
+        token_verified=verified,
+        token_check=token_check,
     )
 
 
@@ -361,6 +385,11 @@ def read_bundle(path: Path) -> tuple[str | None, str, TimestampFacts]:
         CorruptEvidenceError: not a ZIP, no/invalid/oversized ``manifest.json``, an oversized
             ``manifest.dsse.tsr``, or no ``subject.run_id``.
     """
+    from novafabric.evidence.bundle_verify import MEMBER_READ_ERRORS  # noqa: PLC0415
+
+    unreadable: tuple[type[BaseException], ...] = (
+        CorruptEvidenceError, KeyError, ValueError, AttributeError, *MEMBER_READ_ERRORS,
+    )  # fmt: skip
     try:
         with zipfile.ZipFile(path) as zf:
             manifest = json.loads(_read_member(zf, _MANIFEST, _MANIFEST_MAX_BYTES))
@@ -370,14 +399,7 @@ def read_bundle(path: Path) -> tuple[str | None, str, TimestampFacts]:
             if not run_id:
                 raise ValueError("manifest.json carries no subject.run_id")
             ts = _tsr_facts(zf, manifest)
-    except (
-        CorruptEvidenceError,
-        OSError,
-        KeyError,
-        ValueError,
-        AttributeError,
-        zipfile.BadZipFile,
-    ) as exc:
+    except unreadable as exc:
         raise CorruptEvidenceError(f"unreadable evidence bundle {path}: {exc}") from exc
     bundle_id = manifest.get("bundle_id")
     return (str(bundle_id) if bundle_id else None), str(run_id), ts
@@ -395,11 +417,14 @@ class AuditIndex:
         self.chain_errors = len(log.verify())
         self.parse_error: str | None = None
         self._by_resource: dict[str, list[str]] = {}
-        try:
-            for entry in log.query():
-                self._by_resource.setdefault(entry.resource_id, []).append(entry.event_type.value)
-        except ValueError as exc:  # a corrupt line: reported as partial, never hidden
-            self.parse_error = str(exc)[:200]
+        bad_lines: list[int] = []
+        for entry in log.query(bad_lines=bad_lines):
+            self._by_resource.setdefault(entry.resource_id, []).append(entry.event_type.value)
+        if bad_lines:  # reported as partial, never hidden
+            self.parse_error = (
+                f"{len(bad_lines)} line(s) are not a valid audit entry "
+                f"(first: line {bad_lines[0]})"
+            )
 
     def facts_for(self, resource_ids: Iterable[str]) -> AuditFacts:
         """Audit facts for the entries whose ``resource_id`` is in ``resource_ids``."""
@@ -425,8 +450,8 @@ def collect_bundle_facts(
     *worm_db* is one operator-named database (absent = no lock); *worm_dbs* are discovered
     ``worm.db`` entries (:func:`registry_worm_dbs`), each of which must be readable. Across
     local databases the latest ``locked_until`` wins per run. A supplied cloud receipt wins over
-    a local-adapter entry for the same run (the receipt is the stronger evidence); all are
-    read-only.
+    a local-adapter entry for the same run (the receipt is the stronger evidence), unless it
+    records no lock; all are read-only.
     """
     read = [(p, *read_bundle(p)) for p in bundles]
     run_ids = [run_id for _, _, run_id, _ in read]
@@ -436,10 +461,17 @@ def collect_bundle_facts(
     for path, required in local:
         for run_id, fact in read_local_worm(path, run_ids, required=required).items():
             current = worm.get(run_id)
-            if current is None or fact.locked_until > current.locked_until:
+            # Local rows always carry a date.
+            if current is None or (
+                fact.locked_until and current.locked_until
+                and fact.locked_until > current.locked_until
+            ):
                 worm[run_id] = fact
     if worm_receipts is not None:
-        worm.update(read_worm_receipts(worm_receipts))
+        for run_id, fact in read_worm_receipts(worm_receipts).items():
+            # A receipt that records no lock never hides a lock found locally.
+            if fact.locked_until is not None or run_id not in worm:
+                worm[run_id] = fact
     index = AuditIndex(audit_log) if audit_log.exists() else None
     facts: list[BundleFacts] = []
     for path, bundle_id, run_id, ts in read:

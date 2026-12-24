@@ -14,8 +14,10 @@
 """C2PA Content Credentials manifest exporter (ADR-0074).
 
 Produces a C2PA v2.3-compatible provenance manifest as a JSON document
-from a NovaFabric Run Capsule.  Satisfies EU AI Act Art.50 machine-readable
-AI-generated-content disclosure requirement.
+from a NovaFabric Run Capsule.  It records a machine-readable
+AI-generated-content disclosure that can support EU AI Act Art.50 work; the
+manifest is unsigned and separate from the output, so it does not by itself
+meet Art.50.
 
 The manifest is structurally valid for TSP signing (``nova export-c2pa --sign``
 is deferred to the TSP-enrollment phase).  No runtime dependencies beyond
@@ -45,6 +47,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     replace_capsule_file,
 )
+from novafabric._lines import split_lines
 from novafabric.capsule._manifest_write import (
     SealedCapsuleError,
     sealed_capsule_protecting,
@@ -121,7 +124,7 @@ def _extract_model_identity(capsule_dir: Path) -> tuple[str, str]:
     )
     if capsule_text is None:
         return model_name, provider
-    for raw in capsule_text.splitlines():
+    for raw in split_lines(capsule_text):
         raw = raw.strip()
         if not raw:
             continue

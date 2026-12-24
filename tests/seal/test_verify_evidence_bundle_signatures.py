@@ -44,6 +44,7 @@ from typer.testing import CliRunner, Result
 
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.cli.main import app
+from novafabric.evidence import bundle_verify
 from novafabric.evidence.bundle import (
     MEMBERS_ENVELOPE,
     MEMBERS_STATEMENT_FILES,
@@ -620,3 +621,87 @@ def test_cli_reports_an_edited_capsule_file(exported: Exported, tmp_path: Path) 
                      "--public-key", str(exported.public_key))
     _assert_clean_failure(result)
     assert "does not hash to the signed subject" in result.output
+
+
+def test_a_repeated_attestation_is_refused_and_the_capsule_hashed_once(
+    exported: Exported, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hashed: list[int] = []
+    real = bundle_verify.roots_over_streams
+
+    def counted(streams: Any) -> Any:
+        hashed.append(1)
+        return real(streams)
+
+    monkeypatch.setattr(bundle_verify, "roots_over_streams", counted)
+    files, manifest = exported.copy()
+    attestation = next(a for a in manifest["attestations"] if a["path"] == RUN_ATT)
+    signature = next(s for s in manifest["signatures"] if s["envelope_path"] == RUN_ATT)
+    # The same path twice, and the same signed statement under a second name.
+    files["attestations/copy.intoto.json"] = files[RUN_ATT]
+    manifest["attestations"] += [
+        dict(attestation),
+        {**attestation, "path": "attestations/copy.intoto.json"},
+    ]
+    manifest["signatures"] += [
+        {**signature, "envelope_path": "attestations/copy.intoto.json"}
+    ]
+    _repair(files, manifest)
+
+    report = _check(files, manifest)
+
+    assert not report.ok
+    assert any("listed more than once" in e for e in report.errors), report.errors
+    assert len(hashed) == 1
+
+
+def test_what_each_attestation_costs_does_not_grow_with_the_bundle(
+    exported: Exported, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shared key file is read once and capped, the names are walked a fixed number
+    of times, and the number of attestations is capped."""
+
+    class Walked(set[str]):
+        walks = 0
+
+        def __iter__(self) -> Any:
+            Walked.walks += 1
+            return super().__iter__()
+
+    def copies(count: int, certificate: bytes | None = None) -> tuple[Any, list[str], int]:
+        files, manifest = exported.copy()
+        attestation = next(a for a in manifest["attestations"] if a["path"] == RUN_ATT)
+        signature = next(s for s in manifest["signatures"] if s["envelope_path"] == RUN_ATT)
+        if certificate is not None:
+            files[signature["certificate_path"]] = certificate
+        for i in range(count):
+            path = f"attestations/copy-{i}.intoto.json"
+            files[path] = files[RUN_ATT]
+            manifest["attestations"].append({**attestation, "path": path})
+            manifest["signatures"].append({**signature, "envelope_path": path})
+        _repair(files, manifest)
+        reads: list[str] = []
+
+        def read(name: str) -> bytes:
+            reads.append(name)
+            return files[name]
+
+        Walked.walks = 0
+        report = verify_bundle_signatures(manifest, read, Walked(files))
+        return report, [r for r in reads if r == signature["certificate_path"]], Walked.walks
+
+    one, _, walks_for_one = copies(1)
+    many, cert_reads, walks_for_many = copies(20)
+    assert one.ok and many.ok
+    assert len(cert_reads) == 1
+    assert walks_for_many == walks_for_one
+
+    padded = b"x" * (bundle_verify.MAX_KEY_MEMBER_BYTES + 1) + exported.files["signatures/run.cert"]
+    report, cert_reads, _ = copies(20, padded)
+    assert not report.ok and len(cert_reads) == 1
+    assert any("larger than" in b for b in report.bad_signatures), report.bad_signatures
+
+    monkeypatch.setattr(bundle_verify, "MAX_ATTESTATIONS", 3)
+    report, cert_reads, _ = copies(20)
+    assert not report.ok and report.attestations_checked == 0 and not cert_reads
+    assert any("attestations (limit 3)" in e for e in report.errors), report.errors

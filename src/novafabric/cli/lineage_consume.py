@@ -38,15 +38,16 @@ def consume_cmd(
         str, typer.Option("--subject", help="NATS subject pattern to subscribe to")
     ] = "novafabric.lineage.>",
     batch_size: Annotated[
-        int, typer.Option("--batch-size", help="Max messages pulled per NATS fetch")
+        int, typer.Option("--batch-size", min=1, help="Max messages pulled per NATS fetch")
     ] = 500,
     fetch_timeout: Annotated[
-        float, typer.Option("--fetch-timeout", help="Seconds to wait per NATS fetch")
+        float, typer.Option("--fetch-timeout", min=0.001, help="Seconds to wait per NATS fetch")
     ] = 1.0,
     flush_batch_size: Annotated[
         int,
         typer.Option(
             "--flush-batch-size",
+            min=1,
             help="Edges to accumulate before a KuzuDB COPY flush "
             "(2,000+ recommended — see bench/lineage/MEASURED_CEILING.md)",
         ),
@@ -55,6 +56,7 @@ def consume_cmd(
         float,
         typer.Option(
             "--flush-interval-s",
+            min=0.0,
             help="Max seconds between KuzuDB flushes even below --flush-batch-size",
         ),
     ] = 15.0,
@@ -91,6 +93,15 @@ def consume_cmd(
     """
     from novafabric.lineage.consumer import LineageConsumer
 
+    # nats-py, KuzuDB and a missing extra: none of them is worth a traceback.
+    expected: tuple[type[Exception], ...] = (OSError, RuntimeError)
+    try:
+        from nats.errors import Error as NatsError
+
+        expected = (*expected, NatsError)
+    except ImportError:  # run_from_nats reports the missing extra
+        pass
+
     consumer = LineageConsumer(nats_url=nats_url, kuzu_path=kuzu_path)
     if consumer.refusal is not None:
         console.print(f"[red]{safe(consumer.refusal)}[/red]")
@@ -111,5 +122,12 @@ def consume_cmd(
         )
     except KeyboardInterrupt:
         pass
+    except expected as exc:
+        detail = redact_url_credentials(str(exc))
+        console.print(
+            f"[red]nova lineage consume failed:[/red] {safe(type(exc).__name__)}: {safe(detail)}",
+            soft_wrap=True,
+        )
+        raise typer.Exit(1) from exc
     finally:
         console.print("\n[dim]nova lineage consume stopped.[/dim]")

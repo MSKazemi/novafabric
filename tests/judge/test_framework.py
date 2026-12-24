@@ -74,7 +74,7 @@ class TestJudgeFramework:
         assert "Judge failed" in result.results[0].rationale
 
     def test_judge_failure_and_passing_judge(self) -> None:
-        """One broken judge + one passing judge → consensus derived from passing judge."""
+        """A pass needs more passing judges than failing and errored ones together."""
 
         class BrokenJudge:
             def judge(self, actual: str, expected: str | None = None) -> JudgeResult:
@@ -84,8 +84,8 @@ class TestJudgeFramework:
         framework = JudgeFramework([BrokenJudge(), j_pass])  # type: ignore[list-item]
         result = framework.evaluate("ok")
 
-        # broken=uncertain, j_pass=pass → pass_count=1, fail_count=0 → pass
-        assert result.consensus_verdict == "pass"
+        # one pass against one errored judge is not a majority
+        assert result.consensus_verdict == "uncertain"
         assert len(result.results) == 2
         # The broken judge scored nothing, so it does not pull the average down.
         assert result.results[0].score is None
@@ -107,7 +107,7 @@ class TestJudgeFramework:
         judgment = AggregatedJudgment(
             run_id="r1",
             judges=["j1", "j2"],
-            results=[],
+            results=[_make_result("pass", 1.0), _make_result("fail", 0.0)],
             consensus_verdict="uncertain",
             consensus_score=0.5,
             inter_judge_agreement=0.3,  # below threshold
@@ -116,18 +116,30 @@ class TestJudgeFramework:
         assert framework.check_kappa_gate(judgment) is False
 
     def test_kappa_gate_none_kappa(self) -> None:
-        """None kappa (single judge) → gate always passes."""
+        """None kappa (single judge) → gate passes on that judge's verdict."""
         framework = JudgeFramework([], kappa_threshold=0.6)
         judgment = AggregatedJudgment(
             run_id="r1",
             judges=["j1"],
-            results=[],
+            results=[_make_result("pass", 1.0)],
             consensus_verdict="pass",
             consensus_score=1.0,
             inter_judge_agreement=None,
             timestamp_utc="2026-01-01T00:00:00+00:00",
         )
         assert framework.check_kappa_gate(judgment) is True
+
+    def test_kappa_gate_refuses_a_judgment_with_no_results(self) -> None:
+        judgment = AggregatedJudgment(
+            run_id="r1",
+            judges=["j1"],
+            results=[],
+            consensus_verdict="pass",
+            consensus_score=1.0,
+            inter_judge_agreement=0.9,
+            timestamp_utc="2026-01-01T00:00:00+00:00",
+        )
+        assert JudgeFramework([]).check_kappa_gate(judgment) is False
 
     def test_evaluate_returns_aggregated_judgment(self) -> None:
         j = NumericalJudge("c", exact_match="ok")

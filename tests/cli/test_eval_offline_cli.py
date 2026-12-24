@@ -140,7 +140,7 @@ def test_metamorphic_spec_passes(tmp_path: Path) -> None:
 def test_metamorphic_spec_emit_score(tmp_path: Path) -> None:
     cap = _metamorphic_capsule(tmp_path)
     spec = tmp_path / "check.yaml"
-    spec.write_text("transform: lower\ninvariant: equal\n")
+    spec.write_text("transform: [lower, strip]\ninvariant: equal\n")
     result = runner.invoke(
         app,
         ["eval", "offline", "--capsule", str(cap), "--check", "metamorphic",
@@ -183,3 +183,23 @@ def test_metamorphic_non_mapping_spec_errors(tmp_path: Path) -> None:
          "--spec", str(spec)],
     )
     assert result.exit_code == 2
+
+
+def test_coverage_of_an_empty_directory_is_refused(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app,
+        ["eval", "offline", "--capsule", str(tmp_path), "--check", "coverage",
+         "--declared-tools", "a"],
+    )
+    assert result.exit_code == 2, result.output
+    assert "tool_coverage =" not in result.output
+
+
+def test_coverage_of_a_records_only_directory_is_still_scored(tmp_path: Path) -> None:
+    (tmp_path / "tool-calls.jsonl").write_text('{"tool_name": "a"}\n')
+    result = runner.invoke(
+        app,
+        ["eval", "offline", "--capsule", str(tmp_path), "--check", "coverage",
+         "--declared-tools", "a"],
+    )
+    assert result.exit_code == 0, result.output

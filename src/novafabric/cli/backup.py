@@ -24,7 +24,8 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
+
+from novafabric.cli._markup import safe as escape
 
 app = typer.Typer(
     name="backup",
@@ -137,7 +138,10 @@ def create(
 
     Backs up the registry, capsules, incidents, metadata, PII DEK store,
     seal transparency log, TSA nonces, ratchet state, dashboard state, spool,
-    the audit log, and a secret-redacted config. SQLite stores are snapshotted
+    erasure receipts, the erasure queue, import receipts, the audit log, and a
+    secret-redacted config. API tokens, url_registry.yaml, promote-signers.yaml
+    and evidence-trusted-keys.pem are not in a set; the coverage table names
+    them. SQLite stores are snapshotted
     with the online-backup API, so live writers are safe. The signed manifest
     carries a coverage table — what was NOT captured is recorded, never
     silent. Signing keys are excluded unless --include-keys. Connection
@@ -214,7 +218,7 @@ def create(
             mark = marks.get(entry.status, "[yellow]![/yellow]")
             line = f"    {mark} {entry.component}: {entry.status}"
             if entry.detail:
-                line += f" — {entry.detail}"
+                line += f" — {escape(entry.detail)}"
             console.print(line)
     if manifest.includes_keys:
         console.print(

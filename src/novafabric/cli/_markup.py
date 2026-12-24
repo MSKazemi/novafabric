@@ -43,14 +43,17 @@ goes through :func:`safe`.
 ``src/novafabric/cli/`` and a ratcheting baseline of the call sites that predate
 it (``tests/cli/cli_markup_baseline.txt``): new code must not add to it.
 
-Several CLI modules import :func:`rich.markup.escape` directly; that is equivalent
-and the guard accepts it. :func:`safe` exists so new code has one obvious name and
-does not need ``str(...)`` around non-string values.
+Use :func:`safe`, not :func:`rich.markup.escape`: ``escape`` leaves ESC and other
+control characters in place. A value printed without markup (``markup=False``,
+``typer.echo``, a :class:`rich.text.Text`) goes through
+:func:`novafabric._oneline.printable` instead.
 """
 
 from __future__ import annotations
 
 from rich.markup import escape
+
+from novafabric._oneline import printable
 
 __all__ = ["safe"]
 
@@ -59,6 +62,8 @@ def safe(value: object) -> str:
     """Return *value* as text that Rich prints literally inside a markup string.
 
     ``str(value)`` with every ``[`` that could open a markup tag escaped, so the text
-    renders exactly as given and never raises :class:`rich.errors.MarkupError`.
+    renders as given and never raises :class:`rich.errors.MarkupError`. Control
+    characters other than newline and tab are shown as escapes (:func:`printable`),
+    so the text cannot send sequences to the terminal.
     """
-    return escape(str(value))
+    return escape(printable(value))

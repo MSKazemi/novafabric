@@ -215,7 +215,9 @@ def test_an_adapter_capsule_written_inside_pytest_is_refused_as_a_harness_host(
 def test_mocked_refuses_an_sdk_agent_capsule(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from novafabric.sdk import agent
+    # Not ``from novafabric.sdk import agent``: once any test has evicted and
+    # re-imported the submodule, that name is the module, not the decorator.
+    from novafabric.sdk.agent import agent
 
     @agent(name="triage", version="1.0", capsule_dir=tmp_path / "caps")
     def work() -> str:

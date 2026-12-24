@@ -33,7 +33,9 @@ _JOB_TYPE_FACET: dict[str, Any] = {
 
 def _stable_job_name(command: list[str]) -> str:
     slug0 = re.sub(r"[^a-z0-9]+", ".", command[0].lower()).strip(".")
-    if len(command) > 1 and not command[1].startswith("-"):
+    # An argument with whitespace is free text (a prompt, a query), not a
+    # subcommand or script: a job name leaves the host, so it is not put there.
+    if len(command) > 1 and not command[1].startswith("-") and len(command[1].split()) == 1:
         slug1 = re.sub(r"[^a-z0-9]+", ".", command[1].lower()).strip(".")
         return f"{slug0}.{slug1}"
     return slug0
@@ -116,12 +118,15 @@ def build_complete_event(
         capsule_dir / "lineage.jsonl", operation="OpenLineage export"
     )
     if capsule_text is not None:
-        for line in capsule_text.splitlines():
+        # "\n" only: str.splitlines would cut a record at a U+2028 in a string.
+        for line in capsule_text.split("\n"):
             if not line.strip():
                 continue
             try:
                 edge: dict[str, Any] = json.loads(line)
             except json.JSONDecodeError:
+                continue
+            if not isinstance(edge, dict):
                 continue
             edge_type = edge.get("edge_type", "")
             if edge_type == "replayed_from":
@@ -138,7 +143,9 @@ def build_complete_event(
                 tgt = edge.get("target", {})
                 asset_ref = tgt.get("asset_ref", "")
                 registry = tgt.get("registry", "local")
-                if asset_ref:
+                if asset_ref and not any(
+                    i["name"] == asset_ref and i["namespace"] == registry for i in inputs
+                ):
                     inputs.append({"namespace": registry, "name": asset_ref, "facets": {}})
             elif edge_type == "produced_by":
                 src = edge.get("source", {})
@@ -182,20 +189,56 @@ _STATUS_EVENT_TYPE = {
 def _terminal_event_type(manifest: dict[str, Any]) -> str:
     """The terminal ``eventType`` a capsule's manifest actually supports.
 
-    An integer ``exit_code`` decides, as before. Without one (it is required only
-    for ``cli-wrapper`` capsules) the run's ``status`` decides. With neither the
+    A non-zero ``exit_code`` is ``FAIL``. An exit code of 0 is ``COMPLETE`` unless
+    ``status`` records another outcome: an adapter run that is ``partial`` keeps
+    exit code 0. Without an exit code (it is required only for ``cli-wrapper``
+    capsules) the run's ``status`` decides. With neither the
     outcome is unknown: ``OTHER``, never ``COMPLETE`` — a missing or unreadable
     exit code used to be read as 0 and exported as a successful run.
     """
     exit_code = manifest.get("exit_code")
     if isinstance(exit_code, str) and exit_code.strip().lstrip("-").isdigit():
         exit_code = int(exit_code)
-    if isinstance(exit_code, int) and not isinstance(exit_code, bool):
-        return "COMPLETE" if exit_code == 0 else "FAIL"
     status = manifest.get("status")
-    if isinstance(status, str) and status in _STATUS_EVENT_TYPE:
-        return _STATUS_EVENT_TYPE[status]
-    return "OTHER"
+    from_status = _STATUS_EVENT_TYPE.get(status) if isinstance(status, str) else None
+    if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+        if exit_code != 0:
+            return "FAIL"
+        return from_status or "COMPLETE"
+    return from_status or "OTHER"
+
+
+def _load_manifest(capsule_dir: Path) -> tuple[dict[str, Any], str | None]:
+    """``(manifest, why it cannot be exported)``; the reason is ``None`` when it can.
+
+    A reason never quotes the manifest: it is shown to a caller.
+    """
+    # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError,
+    # never an empty OpenLineage export.
+    capsule_text = read_required_capsule_member(
+        capsule_dir / "capsule.yaml", operation="OpenLineage export"
+    )
+    if capsule_text is None:
+        return {}, "no capsule.yaml"
+    try:
+        manifest = _bounded_yaml.safe_load(capsule_text) or {}
+    except _bounded_yaml.YamlLimitError:
+        raise
+    except Exception as exc:
+        _log.warning("Failed to parse capsule.yaml in %s: %s", capsule_dir, exc)
+        return {}, "capsule.yaml cannot be parsed"
+    if not isinstance(manifest, dict):
+        # A list or scalar document: .get() raised AttributeError, a traceback.
+        _log.warning("capsule.yaml in %s is not a mapping", capsule_dir)
+        return {}, "capsule.yaml is not a mapping"
+    if not manifest.get("run_id"):
+        return {}, "capsule.yaml has no run_id"
+    return manifest, None
+
+
+def unexportable_reason(capsule_dir: Path) -> str | None:
+    """Why :func:`build_events_from_capsule` returns no events; ``None`` when it does."""
+    return _load_manifest(capsule_dir)[1]
 
 
 def build_events_from_capsule(
@@ -204,32 +247,19 @@ def build_events_from_capsule(
     with_facets: bool = False,
     with_otel_correlation: bool = False,
 ) -> list[dict[str, Any]]:
-    # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError,
-    # never an empty OpenLineage export.
-    capsule_text = read_required_capsule_member(
-        capsule_dir / "capsule.yaml", operation="OpenLineage export"
-    )
-    if capsule_text is None:
+    manifest, reason = _load_manifest(capsule_dir)
+    if reason is not None:
         return []
-    try:
-        manifest: dict[str, Any] = _bounded_yaml.safe_load(capsule_text) or {}
-    except _bounded_yaml.YamlLimitError:
-        raise
-    except Exception as exc:
-        _log.warning("Failed to parse capsule.yaml in %s: %s", capsule_dir, exc)
-        return []
-    if not isinstance(manifest, dict):
-        # A list or scalar document: .get() raised AttributeError, a traceback.
-        _log.warning("capsule.yaml in %s is not a mapping", capsule_dir)
-        return []
-    run_id: str = manifest.get("run_id", "")
+    run_id: str = manifest["run_id"]
     command: list[str] = manifest.get("command", []) or []
     started_at: str = manifest.get("created_at", "")
     finished_at: str = manifest.get("finished_at", "")
     event_type = _terminal_event_type(manifest)
     exit_code = 0 if event_type == "COMPLETE" else 1
-    if not run_id or not command:
-        return []
+    if not command:
+        # Imported capsules record ``command: []``; the job is named after how the
+        # run was captured, rather than the run being left out of the export.
+        command = [str(manifest.get("capture_mode") or "run")]
     return [
         build_start_event(run_id=run_id, command=command, started_at=started_at),
         build_complete_event(

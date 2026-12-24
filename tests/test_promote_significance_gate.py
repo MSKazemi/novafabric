@@ -115,6 +115,21 @@ def _seed_eval_sequence(tmp_db: Path, asset_id: str, observations: list[int]) ->
 
 
 class TestPromoteSignificanceGate:
+    def test_old_passes_do_not_outvote_later_failures(
+        self, tmp_db: Path, fixtures_dir: Path
+    ) -> None:
+        """The newest results are weighed first: 12 passes then 188 failures blocks."""
+        asset_id = _register_agent(tmp_db, fixtures_dir)
+        _seed_eval_sequence(tmp_db, asset_id, [1] * 12 + [0] * 188)
+
+        with patch(
+            "novafabric.registry.service.get_policy_engine", return_value=_allow_engine()
+        ), pytest.raises(PromotionBlockedError, match="significance gate"):
+            promote_asset(
+                "kube-rca-agent", "v1.0.0", AssetStatus.staging, actor="tester",
+                db_path=tmp_db, significance_gate=True,
+            )
+
     def test_noise_does_not_block(self, tmp_db: Path, fixtures_dir: Path) -> None:
         """A high pass-rate sequence (no regression) must NOT block promotion."""
         asset_id = _register_agent(tmp_db, fixtures_dir)
@@ -252,6 +267,25 @@ class TestPromoteSignificanceGate:
 
         # Legacy single-score gate passes (one passing eval exists), gate ignored.
         assert result["status"] == "staging"
+
+    def test_equal_run_at_keeps_insertion_order(
+        self, tmp_db: Path, fixtures_dir: Path
+    ) -> None:
+        from novafabric.registry.service import _recent_eval_sequence
+
+        asset_id = _register_agent(tmp_db, fixtures_dir)
+        conn = get_connection(tmp_db)
+        try:
+            for passed in (0, 0, 1, 1):
+                conn.execute(
+                    "INSERT INTO eval_results (id, asset_id, suite_name, passed, run_at) "
+                    "VALUES (?, ?, 'suite', ?, '2026-01-01T00:00:00Z')",
+                    (str(uuid.uuid4()), asset_id, passed),
+                )
+            assert _recent_eval_sequence(conn, asset_id) == [0, 0, 1, 1]
+            assert _recent_eval_sequence(conn, asset_id, limit=2) == [1, 1]
+        finally:
+            conn.close()
 
     def test_force_bypasses_significance_gate(
         self, tmp_db: Path, fixtures_dir: Path

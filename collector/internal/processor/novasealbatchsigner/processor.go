@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -164,7 +165,7 @@ func (p *novaSealBatchSignerProcessor) filterInvalidEnvelopeVersions(ld plog.Log
 				}
 				// Unknown version: emit observable error and reject.
 				slog.Error("novaseal_batch_signer: rejecting record with unknown envelope_version",
-					"observed_version", ver,
+					"observed_version", envelopeVersionForLog(ver),
 					"expected_version", envelope.EnvelopeVersion,
 				)
 				label := envelopeVersionLabel(ver)
@@ -191,12 +192,25 @@ var envelopeVersionLabelPattern = regexp.MustCompile(`^[0-9]{1,3}$`)
 // comes from the record body, which the sender controls: used as the label it created one
 // never-freed Prometheus series per distinct string, so a stream of records with unique
 // versions grew the collector's memory without bound. Anything that is not one to three
-// digits is counted as "other"; the error log still carries the raw value.
+// digits is counted as "other"; the error log carries the start of the raw value.
 func envelopeVersionLabel(ver string) string {
 	if envelopeVersionLabelPattern.MatchString(ver) {
 		return ver
 	}
 	return otherEnvelopeVersionLabel
+}
+
+// maxLoggedVersionBytes bounds the rejected envelope_version written to the log.
+const maxLoggedVersionBytes = 64
+
+// envelopeVersionForLog cuts a rejected version for the error log. The value is whatever the
+// sender put there, including a whole JSON object with its content, up to the size of the
+// record.
+func envelopeVersionForLog(ver string) string {
+	if len(ver) <= maxLoggedVersionBytes {
+		return ver
+	}
+	return strings.ToValidUTF8(ver[:maxLoggedVersionBytes], "") + "...(truncated)"
 }
 
 // envelopeVersionFromRecord extracts the envelope_version string from a log

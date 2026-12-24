@@ -16,6 +16,7 @@ from fastapi import HTTPException
 
 from novafabric._safe_path import is_safe_path_segment
 from novafabric._sqlite_util import read_database
+from novafabric._time_bounds import lower_bound, upper_bound
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.serve.aggregates import AggregateCondition, AggregateVerdict, refuse
 from novafabric.serve.capsule_loader import (
@@ -27,6 +28,7 @@ from novafabric.serve.capsule_loader import (
     list_run_summaries_bounded,
 )
 from novafabric.serve.seal_listing import SEAL_INVALID_FIELD, SealListing
+from novafabric.server.usage_export import safe_cell
 
 if TYPE_CHECKING:
     from novafabric.serve.evidence_verify import BundleVerdictCache
@@ -49,6 +51,30 @@ def _read_rows(db_path: Path, sql: str, params: list[Any]) -> list[Any]:
         return con.execute(sql, params).fetchall()
 
     return read_database(db_path, query)
+
+
+class ReportNotFoundError(HTTPException):
+    """404: what the report was asked about is not recorded.
+
+    A table of blanks would read as a result ("nothing changed", "no regression").
+    """
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(status_code=404, detail=detail)
+
+
+def _nothing_recorded(exc: Exception) -> None:
+    """Return when *exc* says the schema holds no such records; else raise 503.
+
+    A report emptied by a corrupt or locked database would read as "no failures".
+    """
+    import sqlite3
+
+    if isinstance(exc, sqlite3.OperationalError) and str(exc).startswith(
+        ("no such table", "no such column")
+    ):
+        return
+    raise ReportSourceUnreadableError("registry database", exc) from exc
 
 
 def _cache_conn(db_path: Path) -> Any | None:
@@ -111,6 +137,14 @@ def _summaries_from_cache(
     finally:
         con.close()
 
+
+def _succeeded(run: dict[str, Any]) -> bool:
+    """The same rule as the runs index: a run that did not finish is not a success."""
+    if run.get("status") in ("failure", "partial", "aborted"):
+        return False
+    return run.get("exit_code") == 0 or run.get("status") == "ok"
+
+
 def _summaries_to_total(capsule_dir: Path) -> list[dict[str, Any]]:
     """Every run summary, for a total made without the runs index.
 
@@ -162,9 +196,12 @@ def _filter_by_date(
     ts_field: str = "created_at",
 ) -> list[dict[str, Any]]:
     if from_ts:
-        rows = [r for r in rows if _ts_str(r.get(ts_field)) >= from_ts]
+        since = lower_bound(from_ts)
+        rows = [r for r in rows if _ts_str(r.get(ts_field)) >= since]
     if to_ts:
-        rows = [r for r in rows if _ts_str(r.get(ts_field)) <= to_ts]
+        until = upper_bound(to_ts)
+        # A row with no date is not known to be inside the bound.
+        rows = [r for r in rows if "" < _ts_str(r.get(ts_field)) <= until]
     return rows
 
 
@@ -172,7 +209,11 @@ def rows_to_csv(columns: list[str], rows: list[dict[str, Any]]) -> str:
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=columns, extrasaction="ignore", lineterminator="\r\n")
     w.writeheader()
-    w.writerows(rows)
+    # Agent, tool and model names come from capsules: a text cell must not run as
+    # a spreadsheet formula.
+    w.writerows(
+        {k: safe_cell(v) if isinstance(v, str) else v for k, v in row.items()} for row in rows
+    )
     return buf.getvalue()
 
 
@@ -258,9 +299,9 @@ def report_run_history_page(
     agent: str | None = None,
     db_path: Path | None = None,
     limit: int = 1000,
-    after: tuple[str, str] | None = None,
+    after: tuple[str | None, str] | None = None,
     seals: SealListing | None = None,
-) -> tuple[list[str], list[dict[str, Any]], tuple[str, str] | None, int | None]:
+) -> tuple[list[str], list[dict[str, Any]], tuple[str | None, str] | None, int | None]:
     """Keyset-paged run history (ADR-0199 rule 2).
 
     Returns ``(columns, rows, next_after, total)``. ``next_after`` is the
@@ -288,11 +329,27 @@ def report_run_history_page(
     finally:
         con.close()
     cols, rows = _run_history_table(raw, seals)
-    next_after: tuple[str, str] | None = None
+    next_after: tuple[str | None, str] | None = None
     if len(raw) == limit and raw:
         last = raw[-1]
-        next_after = (str(last.get("created_at") or ""), str(last.get("run_id") or ""))
+        # None stays None: the index reads "" as a time before every other, so
+        # the undated runs already returned would be returned again.
+        created_at = last.get("created_at")
+        next_after = (
+            None if created_at is None else str(created_at),
+            str(last.get("run_id") or ""),
+        )
     return cols, rows, next_after, total
+
+
+class RunHistoryPagingError(RuntimeError):
+    """A page of the run-history export did not move past the page before it."""
+
+
+def _keyset_order(position: tuple[str | None, str]) -> tuple[bool, str, str]:
+    """A keyset position as the index orders it; a page moves to a smaller one."""
+    created_at, run_id = position
+    return created_at is not None, created_at or "", run_id
 
 
 def iter_run_history_csv(
@@ -307,7 +364,7 @@ def iter_run_history_csv(
 ) -> Any:
     """Yield the run-history CSV in keyset pages — bounded memory at any size."""
     header_written = False
-    after: tuple[str, str] | None = None
+    after: tuple[str | None, str] | None = None
     # The header goes out before later pages are verified, so a stream always
     # carries the seal column.
     columns = [*RUN_HISTORY_COLS, SEAL_INVALID_FIELD]
@@ -322,6 +379,7 @@ def iter_run_history_csv(
         return
     con.close()
     while True:
+        previous = after
         _cols, rows, after, _total = report_run_history_page(
             capsule_dir,
             from_ts,
@@ -333,6 +391,12 @@ def iter_run_history_csv(
             after=after,
             seals=seals,
         )
+        if previous and after and _keyset_order(after) >= _keyset_order(previous):
+            # Raise, so the download fails: going on could stream for ever, and
+            # ending here would pass a cut file off as the whole history.
+            raise RunHistoryPagingError(
+                "run-history export stopped: the next page did not move past the last one"
+            )
         chunk = rows_to_csv(columns, rows)
         if header_written:
             # rows_to_csv repeats the header; strip it on later pages.
@@ -466,7 +530,7 @@ def report_throughput(
             continue
         b = buckets.setdefault(ts, {"window": ts, "runs": 0, "successes": 0, "failures": 0})
         b["runs"] += 1
-        if r.get("exit_code") == 0 or r.get("status") == "ok":
+        if _succeeded(r):
             b["successes"] += 1
         else:
             b["failures"] += 1
@@ -516,9 +580,7 @@ def report_executive_summary(
         total = len(rows)
         newest = sorted(rows, key=lambda r: _ts_str(r.get("created_at")), reverse=True)
         paths = [r.get("capsule_path") for r in newest]
-        successes = sum(
-            1 for r in rows if r.get("exit_code") == 0 or r.get("status") == "ok"
-        )
+        successes = sum(1 for r in rows if _succeeded(r))
         totals = {
             "total_runs": total,
             "successes": successes,
@@ -609,10 +671,10 @@ def report_eval_regression(
         params: list[Any] = []
         if from_ts:
             sql += " AND run_at >= ?"
-            params.append(from_ts)
+            params.append(lower_bound(from_ts))
         if to_ts:
             sql += " AND run_at <= ?"
-            params.append(to_ts)
+            params.append(upper_bound(to_ts))
         if suite:
             sql += " AND suite_name = ?"
             params.append(suite)
@@ -633,7 +695,8 @@ def report_eval_regression(
                 "score": score,
             })
         return EVAL_REGRESSION_COLS, out
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — only an absent table is empty
+        _nothing_recorded(exc)
         return EVAL_REGRESSION_COLS, []
 
 
@@ -653,10 +716,10 @@ def report_policy_audit(
         params: list[Any] = []
         if from_ts:
             sql += " AND checked_at >= ?"
-            params.append(from_ts)
+            params.append(lower_bound(from_ts))
         if to_ts:
             sql += " AND checked_at <= ?"
-            params.append(to_ts)
+            params.append(upper_bound(to_ts))
         if policy_id:
             sql += " AND policy_id = ?"
             params.append(policy_id)
@@ -666,7 +729,8 @@ def report_policy_audit(
         sql += " ORDER BY checked_at DESC LIMIT 500"
         rows = _read_rows(db_path, sql, params)
         return POLICY_AUDIT_COLS, [dict(r) for r in rows]
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — only an absent table is empty
+        _nothing_recorded(exc)
         return POLICY_AUDIT_COLS, []
 
 
@@ -684,14 +748,15 @@ def report_seal_verification(
         params: list[Any] = []
         if from_ts:
             sql += " AND proposed_at >= ?"
-            params.append(from_ts)
+            params.append(lower_bound(from_ts))
         if to_ts:
             sql += " AND proposed_at <= ?"
-            params.append(to_ts)
+            params.append(upper_bound(to_ts))
         sql += " ORDER BY proposed_at DESC LIMIT 500"
         rows = _read_rows(db_path, sql, params)
         return SEAL_VERIFICATION_COLS, [dict(r) for r in rows]
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 — only an absent table is empty
+        _nothing_recorded(exc)
         return SEAL_VERIFICATION_COLS, []
 
 
@@ -719,17 +784,19 @@ def report_capsule_compare(
         return None, {}
 
     (dir_a, ma), (dir_b, mb) = _find(run_a), _find(run_b)
+    for run_id, found in ((run_a, dir_a), (run_b, dir_b)):
+        if not run_id or found is None:
+            raise ReportNotFoundError(f"run not found: {run_id!r}")
     out = []
     for field in CAPSULE_COMPARE_FIELDS:
         va, vb = ma.get(field), mb.get(field)
-        out.append({"field": field, "value_a": va, "value_b": vb, "changed": va != vb})
-    probes = [{"capsule_path": str(d) if d else None} for d in (dir_a, dir_b)]
+        # An unreadable manifest leaves nothing to compare: not "unchanged".
+        changed = va != vb if ma and mb else None
+        out.append({"field": field, "value_a": va, "value_b": vb, "changed": changed})
+    probes = [{"capsule_path": str(d)} for d in (dir_a, dir_b)]
     (seals or SealListing()).flag(probes)
     if any(p.get(SEAL_INVALID_FIELD) for p in probes):
-        # None: no such run, so nothing was checked.
-        bad_a, bad_b = (
-            bool(p.get(SEAL_INVALID_FIELD)) if p["capsule_path"] else None for p in probes
-        )
+        bad_a, bad_b = (bool(p.get(SEAL_INVALID_FIELD)) for p in probes)
         out.append(
             {"field": SEAL_INVALID_FIELD, "value_a": bad_a, "value_b": bad_b,
              "changed": bad_a != bad_b}
@@ -737,54 +804,79 @@ def report_capsule_compare(
     return CAPSULE_COMPARE_COLS, out
 
 
-RELEASE_COMPARISON_COLS = ["suite_name", "score_a", "score_b", "delta", "regression"]
+RELEASE_COMPARISON_COLS = [
+    "suite_name", "score_a", "score_b", "delta", "regression", "evaluated", "reason",
+]
+
+#: The newest result of each suite for one version (SQLite takes the bare columns
+#: from the row holding the MAX).
+_LATEST_PER_SUITE_SQL = (
+    "SELECT suite_name, score_json, MAX(run_at) FROM eval_results "
+    "WHERE CASE WHEN json_valid(score_json) "
+    "THEN json_extract(score_json, '$.novafabric_version') END = ? "
+    "GROUP BY suite_name"
+)
+
+
+def _number(value: object) -> float | None:
+    return value if isinstance(value, int | float) and not isinstance(value, bool) else None
+
 
 def report_release_comparison(
     db_path: Path | None,
     version_a: str,
     version_b: str,
 ) -> tuple[list[str], list[dict[str, Any]]]:
-    """Compare latest eval scores for two novafabric_version values."""
-    if not db_path or not db_path.exists():
-        return RELEASE_COMPARISON_COLS, []
+    """Compare latest eval scores for two novafabric_version values.
+
+    A row with no score on either side has ``evaluated`` false and a ``reason``;
+    its ``regression`` false then says nothing about the suite.
+
+    Raises:
+        ReportNotFoundError: a version has no recorded eval result.
+    """
     import json as _json
-    try:
 
-        def _latest_scores(version: str) -> dict[str, float | None]:
-            rows = _read_rows(
-                db_path,
-                "SELECT suite_name, score_json FROM eval_results "
-                "WHERE novafabric_version = ? ORDER BY run_at DESC LIMIT 200",
-                [version],
+    def _latest_scores(version: str) -> dict[str, float | None]:
+        rows: list[Any] = []
+        if db_path and db_path.exists():
+            try:
+                rows = _read_rows(db_path, _LATEST_PER_SUITE_SQL, [version])
+            except Exception as exc:  # noqa: BLE001 — only an absent table is empty
+                _nothing_recorded(exc)
+        if not rows:
+            raise ReportNotFoundError(
+                f"no eval results recorded for NovaFabric version {version!r}; "
+                "results stored without a version cannot be compared"
             )
-            seen: dict[str, float | None] = {}
-            for r in rows:
-                sn = r["suite_name"]
-                if sn not in seen:
-                    try:
-                        seen[sn] = _json.loads(r["score_json"]).get("score")
-                    except Exception:  # noqa: BLE001
-                        seen[sn] = None
-            return seen
+        return {
+            r["suite_name"]: _number(_json.loads(r["score_json"]).get("score"))
+            for r in rows
+        }
 
-        scores_a = _latest_scores(version_a)
-        scores_b = _latest_scores(version_b)
-        suites = sorted(set(scores_a) | set(scores_b))
-        out = []
-        for s in suites:
-            sa, sb = scores_a.get(s), scores_b.get(s)
-            delta = round(sb - sa, 4) if sa is not None and sb is not None else None
-            regression = bool(delta is not None and delta < -0.01)
-            out.append({
-                "suite_name": s,
-                "score_a": sa,
-                "score_b": sb,
-                "delta": delta,
-                "regression": regression,
-            })
-        return RELEASE_COMPARISON_COLS, out
-    except Exception:  # noqa: BLE001
-        return RELEASE_COMPARISON_COLS, []
+    scores_a = _latest_scores(version_a)
+    scores_b = _latest_scores(version_b)
+    out = []
+    for suite in sorted(set(scores_a) | set(scores_b)):
+        sa, sb = scores_a.get(suite), scores_b.get(suite)
+        delta = round(sb - sa, 4) if sa is not None and sb is not None else None
+        gaps = [
+            f"no {'numeric score' if suite in scores else 'result'} for {version}"
+            for version, scores, score in (
+                (version_a, scores_a, sa), (version_b, scores_b, sb),
+            )
+            if score is None
+        ]
+        out.append({
+            "suite_name": suite,
+            "score_a": sa,
+            "score_b": sb,
+            "delta": delta,
+            "regression": bool(delta is not None and delta < -0.01),
+            "evaluated": delta is not None,
+            "reason": "; ".join(gaps) or None,
+        })
+    return RELEASE_COMPARISON_COLS, out
 
 
 # ── 11. Alert Digest (R4) ─────────────────────────────────────────────────────

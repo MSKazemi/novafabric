@@ -29,6 +29,7 @@ from typing import Any
 import yaml
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._lines import split_lines
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.capture import _tool_codec as codec
 from novafabric.capture._content_policy import allows_unkeyed_digests
@@ -53,6 +54,18 @@ _FINAL_STATES = frozenset({
 _FAILED_STATES = frozenset({"TASK_STATE_FAILED", "TASK_STATE_REJECTED"})
 #: ``partial_reason`` of a call whose task ended without a final response.
 _NO_FINAL_RESPONSE = "no_final_response"
+#: ``metadata.partial_reason`` by the last state of a task that has not completed: it
+#: was canceled, it waits for the caller, or the agent had not finished when the
+#: call's response arrived. A ``send_message`` response is the call's last whatever
+#: its state, so the state, not the end of the call, says whether the run succeeded.
+_PARTIAL_REASONS = {
+    "TASK_STATE_CANCELED": "cancelled",
+    "TASK_STATE_INPUT_REQUIRED": "interrupted",
+    "TASK_STATE_AUTH_REQUIRED": "interrupted",
+    "TASK_STATE_SUBMITTED": _NO_FINAL_RESPONSE,
+    "TASK_STATE_WORKING": _NO_FINAL_RESPONSE,
+    "TASK_STATE_UNSPECIFIED": _NO_FINAL_RESPONSE,
+}
 
 #: Correlates :meth:`NovaA2AInterceptor.before` with its matching ``after``.
 #:
@@ -173,7 +186,7 @@ class _Call:
 def _count_jsonl(path: Path) -> int:
     if not path.exists():
         return 0
-    return sum(1 for line in path.read_text().splitlines() if line.strip())
+    return sum(1 for line in split_lines(path.read_text()) if line.strip())
 
 
 class NovaA2AInterceptor:
@@ -338,7 +351,7 @@ class NovaA2AInterceptor:
         self._close(
             key,
             failed_state=state if state in _FAILED_STATES else None,
-            partial_reason="cancelled" if state == "TASK_STATE_CANCELED" else None,
+            partial_reason=_PARTIAL_REASONS.get(state or ""),
         )
 
     def _close_unfinished(self, key: str, task: asyncio.Task[Any]) -> None:

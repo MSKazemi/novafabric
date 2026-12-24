@@ -35,8 +35,12 @@ def aggregate_judgments(
     pass_count = verdicts.count("pass")
     fail_count = verdicts.count("fail")
 
+    # A judge that failed (no score) might have said "fail": count it against a
+    # pass, so one surviving judge cannot decide for the ones that raised.
+    failed = sum(1 for r in results if r.verdict == "uncertain" and r.score is None)
+
     consensus: Literal["pass", "fail", "uncertain"]
-    if pass_count > fail_count:
+    if pass_count > fail_count + failed:
         consensus = "pass"
     elif fail_count > pass_count:
         consensus = "fail"
@@ -113,13 +117,14 @@ class JudgeFramework:
         raw pairwise agreement of a single item. A single judge has nothing to
         agree with and passes if it reached a verdict.
 
-        False when no judge reached a verdict (every result is ``uncertain``,
-        e.g. all judges raised or the endpoint was unreachable) or when the
-        judgment names no judge: judges that all failed do not "agree".
+        False when no judge reached a verdict (no result, or every result is
+        ``uncertain``, e.g. all judges raised or the endpoint was unreachable)
+        or when the judgment names no judge: judges that all failed do not
+        "agree".
         """
-        if not judgment.judges:
+        if not judgment.judges or not judgment.results:
             return False
-        if judgment.results and all(r.verdict == "uncertain" for r in judgment.results):
+        if all(r.verdict == "uncertain" for r in judgment.results):
             return False
         if judgment.inter_judge_agreement is not None:
             return judgment.inter_judge_agreement >= self.kappa_threshold

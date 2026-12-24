@@ -31,9 +31,11 @@ from typing import Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _paths as _nf_paths
+from novafabric._safe_path import in_store_tombstones
+from novafabric.cli._capsule_check import require_readable_capsule
+from novafabric.cli._markup import safe as escape
 from novafabric.cli.pii_erasure_queue import app as erasure_queue_app
 from novafabric.pii.dek import (
     ErasureDeferredReceipt,
@@ -82,6 +84,8 @@ def _find_capsule_ids_for_subject(subject_id: str, capsule_dir: Path) -> list[st
     if not capsule_dir.is_dir():
         return capsule_ids
     for manifest_path in sorted(capsule_dir.rglob("redaction_manifest.json")):
+        if in_store_tombstones(manifest_path.relative_to(capsule_dir)):
+            continue
         try:
             text = read_capsule_member_or_none(manifest_path, operation="nova pii erase")
             data = json.loads(text) if text else None
@@ -115,13 +119,13 @@ def erase_cmd(
             "(~/.novafabric/capsules/ when NOVAFABRIC_HOME is unset)."
         ),
     ),
-    retention_months: int = typer.Option(
-        6,
+    retention_months: Optional[int] = typer.Option(  # noqa: UP007
+        None,
         "--retention-months",
         min=0,
         help=(
             "Minimum Art.17(3)(b) retention window in months "
-            "(NOVA_AI_ACT_RETENTION_MONTHS). Default 6, the AI Act's log floor "
+            "Default: NOVA_AI_ACT_RETENTION_MONTHS, else 6, the AI Act's log floor "
             "(Art. 19(1) / Art. 26(6)). A provider may pass 120 to match the "
             "Art. 18(1) documentation period, which is not a log-retention duty."
         ),
@@ -195,14 +199,23 @@ def erase_cmd(
         err_console.print(f"[red]✗[/red] Failed to open DEK store: {exc}")
         raise typer.Exit(code=1) from exc
 
-    from novafabric.retention.holds import capsule_base_holds_root
+    from novafabric.pii.erasure_queue import retention_months_from_env
+    from novafabric.retention.holds import capsule_base_holds_roots
+
+    if retention_months is None:
+        try:
+            retention_months = retention_months_from_env()
+        except ValueError as exc:
+            dek_store.close()
+            err_console.print(f"[red]✗[/red] {escape(str(exc))}")
+            raise typer.Exit(code=1) from exc
 
     try:
         result = dek_store.erase_subject(
             subject_id=subject_id,
             capsule_ids=capsule_ids,
             retention_months=retention_months,
-            hold_roots=(capsule_base_holds_root(capsule_dir),),
+            hold_roots=capsule_base_holds_roots(capsule_dir),
         )
     except KeyError as exc:
         err_console.print(f"[red]✗[/red] {exc}")
@@ -328,6 +341,11 @@ def status_cmd(
     except PIIStatusError as exc:
         console.print(f"[red]✗[/red] {exc}")
         raise typer.Exit(code=1) from exc
+
+    if report.capsule_dir:
+        require_readable_capsule(
+            Path(report.capsule_dir), "nova pii status", manifest_optional=True
+        )
 
     if json_output:
         sys.stdout.write(report.model_dump_json(indent=2) + "\n")

@@ -19,7 +19,8 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
-from rich.markup import escape
+
+from novafabric.cli._markup import safe as escape
 
 dsar_app = typer.Typer(help="Read-only subject-rights (DSAR) assembly over sealed evidence.")
 console = Console()

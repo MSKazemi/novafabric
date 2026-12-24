@@ -59,3 +59,10 @@ def test_a_sequence_drained_while_the_writer_held_it_is_not_reused(
     (segment,) = _segments(tmp_path)
     assert segment.name == f"{1:020d}.jsonl"  # above the checkpoint: it will be read
     assert int.from_bytes(segment.read_bytes()[4:12], "little") == 1
+
+
+def test_the_write_limit_leaves_room_for_the_publish_headers(tmp_path: Path) -> None:
+    with NovaPySpool(tmp_path) as spool:
+        with pytest.raises(EventTooLargeError):
+            spool.write(b"x" * (1 << 20))
+    assert _segments(tmp_path) == []

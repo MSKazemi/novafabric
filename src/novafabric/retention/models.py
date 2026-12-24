@@ -147,6 +147,9 @@ class RetentionActionRecord(BaseModel):
     #: ``sha256:<hex>`` of the sealed manifest (the DSSE payload of
     #: ``.seal/manifest.dsse``) of a sealed capsule purged with ``--include-sealed``.
     seal_root_digest: str | None = None
+    #: Configured stores a ``purge`` did not clear (``derived.not_erased``). Absent
+    #: when there is none; present means the erasure is incomplete.
+    not_erased: list[str] | None = None
 
 
 #: Manifest file names the sweep enumerates. ``capsule.json`` is the legacy
@@ -161,6 +164,9 @@ class SweepItem(BaseModel):
     item_id: str
     item_kind: ItemKind = ItemKind.CAPSULE
     created_at: datetime
+    #: A sealed capsule's ``created_at`` as signed; the time of the scan when the
+    #: signed manifest cannot be read (age 0). ``None`` without a signed manifest.
+    signed_created_at: datetime | None = None
     path: Path | None = None
     manifest: ManifestName = "capsule.json"
     deployment_environment: str | None = None

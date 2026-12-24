@@ -28,7 +28,10 @@ interface CostReport {
   totals: {
     input_tokens: number | null;
     completion_tokens: number | null;
+    calls_without_tokens?: number;
     cost_usd: number | null;
+    /** Runs left out because their model calls could not be read; absent when none. */
+    unreadable_runs?: number;
   } | null;
   by_model: Array<Record<string, unknown>>;
   unpriced_models?: string[];
@@ -117,15 +120,28 @@ function ReportPanel({ report }: { report: CostReport }) {
         </div>
       </div>
 
+      {!!report.totals?.calls_without_tokens && (
+        <p role="status" data-testid="cost-tokens-partial" className="text-xs text-[var(--color-status-warning)]">
+          Token totals are lower bounds: {fmtCount(report.totals.calls_without_tokens)} call(s) did not report full usage.
+        </p>
+      )}
+
       {report.aggregate && !report.aggregate.computable && (
         <p role="status" data-testid="cost-refusal" className="text-xs text-[var(--color-status-pending)]">
           {report.aggregate.reason}. {report.aggregate.remedy}.
         </p>
       )}
 
+      {report.totals?.unreadable_runs ? (
+        <p role="status" data-testid="cost-incomplete" className="text-xs text-[var(--color-status-warning)]">
+          Incomplete total: the model calls of {report.totals.unreadable_runs} run(s) could not
+          be read and are not counted.
+        </p>
+      ) : null}
+
       {/* An unpriced call contributes $0.00 to the total. That is not a
           measurement that it was free, so the figure must not be shown bare —
-          the tokens above are real either way. A listed model may also have
+          the token counts have their own note. A listed model may also have
           priced calls. */}
       {report.unpriced_models && report.unpriced_models.length > 0 && (
         <div className="rounded border border-[var(--color-status-warning)] bg-[var(--color-bg-sunken)] px-3 py-2 text-xs">
@@ -133,7 +149,7 @@ function ReportPanel({ report }: { report: CostReport }) {
             unpriced calls
           </span>
           <span className="ml-2 text-[var(--color-text-muted)]">
-            {report.unpriced_models.join(', ')} — token counts above are exact; some or
+            {report.unpriced_models.join(', ')} — some or
             all calls of {report.unpriced_models.length === 1 ? 'this model' : 'these models'}{' '}
             are not in the cost total. That does not mean they were free: no
             established USD cost is available for them.
@@ -202,6 +218,8 @@ export default function CostTab() {
   const refresh = useCallback(async () => {
     setLoading(true);
     setErr(null);
+    // A failed run must not leave the previous run's (or window's) cost on screen.
+    setReport(null);
     try {
       const r = await api.costReport({ run_id: runId.trim() || undefined, days });
       setReport(r);

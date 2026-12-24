@@ -47,6 +47,20 @@ essentially constant, so it disappears against a workload of any real length —
 a 40-second agent run pays under half a percent. For a workload that finishes in
 10 ms, it dominates. **NovaFabric is not built for capturing 10 ms workloads.**
 
+### OpenAI-compatible and Gemini SDK calls (experimental)
+
+```bash
+uv sync --all-extras
+uv run python scripts/bench_capture_overhead_providers.py --pairs 30 --out overhead-providers.json
+```
+
+Each pair runs one SDK workload (chat, streamed chat and tool call, five rounds) twice
+against a loopback provider, without and with `nova capture`, and the script reports the
+paired differences in milliseconds: for the whole process, and for the SDK calls alone.
+It stops with an error if either arm did not make the expected requests or the captured run
+did not record every call. The payloads are synthetic and no vendor API is called, so the
+result says nothing about a vendor's latency. No measured result is published here yet.
+
 ## 2. NovaSeal signing latency
 
 **The question:** does sealing a capsule make the pipeline wait?

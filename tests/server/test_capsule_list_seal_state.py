@@ -145,3 +145,22 @@ def test_upload_and_detail_say_when_the_seal_is_invalid(
     assert uploaded.get("seal_invalid") is (True if edited else None)
     assert detail.get("seal_invalid") is (True if edited else None)
     assert (store / "run-up" / ".seal").is_dir()
+
+
+@pytest.mark.parametrize("edited", [True, False], ids=["edited", "intact"])
+def test_the_detail_findings_are_declared_in_the_contract(
+    client: TestClient, store: Path, edited: bool
+) -> None:
+    capsule = _capsule(store, "run-a", "run-a")
+    if edited:
+        _tamper(capsule)
+
+    schemas = client.app.openapi()["components"]["schemas"]  # type: ignore[attr-defined]
+    findings = client.get("/v0/capsules/run-a").json().get("findings")
+
+    assert "findings" in schemas["CapsuleDetail"]["properties"]
+    declared = set(schemas["CapsuleFinding"]["properties"])
+    if edited:
+        assert [set(finding) for finding in findings] == [declared]
+    else:
+        assert findings is None

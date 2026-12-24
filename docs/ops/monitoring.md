@@ -253,14 +253,20 @@ sent — byte-identical to previous releases. Minimal opt-in:
 ```bash
 export NOVA_ALERTS_WEBHOOK="https://alertgw.internal.example/nova"  # allowlist; NO default
 export NOVA_ALERTS_MIN_SEVERITY="warning"    # per-endpoint minimum (positional list allowed)
-export NOVA_ALERTS_DEDUP_WINDOW_S="300"      # ≤ 1 delivery per (type, subject, window)
+export NOVA_ALERTS_DEDUP_WINDOW_S="300"      # ≤ 1 delivery per (endpoint, type, subject, window)
 ```
 
 Alert-specific guarantees on top of the ADR-0137 fail-safe rules:
 
-- **Dedup** — at most one delivery per (event type, subject, window), held in
-  a bounded in-process map (oldest evicted), so a flapping quota cannot page
-  400 times;
+- **Dedup** — at most one delivery per (endpoint, event type, subject, window),
+  held in a bounded in-process map (oldest evicted), so a flapping quota cannot
+  page 400 times. Only a delivery that succeeded starts the window;
+- **Retry after a failure** — a failed delivery holds that endpoint back for
+  60 s (or the window, if shorter). The next emission of the alert after that
+  sends it again, to the failed endpoints only. Nothing is queued: an alert that
+  is not emitted again is not resent, and neither is one emitted while the
+  failing delivery was still running. An email that the relay accepted for some
+  recipients counts as delivered for the window;
 - **Severity routing** — each endpoint declares a minimum severity;
 - **Never blocks** — delivery runs off the request path; an unreachable
   endpoint never fails or slows the operation that raised the alert;
@@ -408,6 +414,12 @@ grows exponentially, with random jitter, from `interval_s` up to `max_backoff_s`
 a tick that drains a row resets it. A second `start_wal_drainer()` while one runs
 raises `WalDrainerAlreadyRunning`. `drain_wal(limit=N)` still drains by hand, and
 two drains on one store never overlap.
+
+A drain reads each uploaded object back before signing it. A missing or altered
+object is not committed; the row is counted as a failed attempt and is
+dead-lettered after `max_wal_attempts`. The same applies when a `novaseal.json`
+already at the capsule's key is not a seal of that capsule; `put_capsule()` then
+raises `CapsuleIntegrityError`.
 
 `store.pending_signature_count()` and `store.oldest_pending_age_s()` read the
 backlog from the WAL. To scrape them, register two gauges on a Prometheus registry

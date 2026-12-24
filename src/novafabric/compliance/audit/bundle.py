@@ -14,6 +14,7 @@ from novafabric._capsule_fs import (
     list_capsule,
     read_capsule_file,
 )
+from novafabric._safe_path import is_reserved_store_name
 from novafabric.compliance.audit.models import AuditReport
 from novafabric.compliance.export._seal_guard import (
     all_seals_valid_or_refuse,
@@ -61,7 +62,9 @@ def collect_evidence(
     """
     if not capsules_root.is_dir():
         return []
-    all_seals_valid_or_refuse(sorted(d for d in capsules_root.iterdir() if d.is_dir()))
+    all_seals_valid_or_refuse(sorted(
+        d for d in capsules_root.iterdir() if d.is_dir() and not is_reserved_store_name(d.name)
+    ))
     wanted = contributing_capsules(report)
     carried: list[tuple[str, Path, str]] = []  # archive name, capsule root, file
     for capsule_dir in sorted(capsules_root.iterdir()):

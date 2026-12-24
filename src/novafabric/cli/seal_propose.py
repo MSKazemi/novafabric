@@ -15,9 +15,9 @@ from pathlib import Path
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _paths as _nf_paths
+from novafabric.cli._markup import safe as escape
 from novafabric.promote.bundle_store import PromoteBundleStore
 from novafabric.promote.exceptions import (
     BundleNotFoundError,
@@ -199,6 +199,9 @@ def seal_sign_cmd(
     bundle is stored under ``<home>/sigstore/<capsule_id>.bundle.json``. A manifest
     that sits in a capsule whose seal fails verification is refused (exit 2) before
     any signing or network step.
+
+    After signing, it says whether the capsule's own seal verifies and prints
+    capture_incomplete or capture_tampered. Those flags do not stop the signing.
 
     Scope: single capsule.
 

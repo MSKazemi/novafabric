@@ -27,9 +27,12 @@ from ulid import ULID
 from novafabric._capsule_fs import open_capsule_member_or_none
 from novafabric.compliance.capture_coverage import evidence_is_uncaptured, not_captured_note
 from novafabric.trust.novaseal.capsule_verify import PRE_DIGEST_SEAL_NOTE
+from novafabric.trust.novaseal.removed_seal import CANNOT_TELL_SEALED
 
 if TYPE_CHECKING:
     from novafabric.trust.novaseal.capsule_verify import SealCoverage, SealVerdict
+
+from novafabric._safe_path import is_reserved_store_name
 
 from .models import (
     AuditFinding,
@@ -219,7 +222,9 @@ def _findings_from_verdicts(verdicts: Sequence[tuple[Path, SealVerdict]]) -> lis
                     code="seal_invalid",
                     capsule_id=cd.name,
                     message=(
-                        SEAL_REMOVED_MESSAGE
+                        verdict.detail
+                        if verdict.detail == CANNOT_TELL_SEALED
+                        else SEAL_REMOVED_MESSAGE
                         if verdict.reason == "seal_removed"
                         else SEAL_INVALID_MESSAGE
                     ),
@@ -467,6 +472,7 @@ class AuditEngine:
         dirs = sorted(
             p for p in capsules_root.iterdir()
             if p.is_dir() and not p.is_symlink()  # a scan never lists a linked entry
+            and not is_reserved_store_name(p.name)
         )
         return dirs
 

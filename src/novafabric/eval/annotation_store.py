@@ -42,6 +42,7 @@ Workflow invariants (spec ``the private design/spec/annotation-queue-v0.md``, no
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 from datetime import datetime, timezone
@@ -53,6 +54,7 @@ from novafabric._capsule_fs import (
     CapsuleRequiredFileError,
     read_required_capsule_member,
 )
+from novafabric._lines import split_lines
 from novafabric._paths import promote_signers_path
 from novafabric.eval.annotation_queue import (
     AnnotationError,
@@ -73,7 +75,7 @@ from novafabric.eval.annotation_queue import (
 )
 from novafabric.eval.score_config import ScoreConfig, validate_score_against_config
 from novafabric.eval.score_config_catalog import find_config_for_score
-from novafabric.eval.score_store import ScoreStoreError, score_target
+from novafabric.eval.score_store import ScoreStoreError, capsule_scores, score_target
 from novafabric.eval.scores import (
     SCORES_FILENAME,
     Score,
@@ -83,6 +85,8 @@ from novafabric.eval.scores import (
 from novafabric.registry.signers import SignerVerificationError, load_signer_trust_list
 from novafabric.registry.store import get_connection
 from novafabric.trust.keyring import KeyNotFoundError, ensure_keypair, sign_payload
+
+_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 __all__ = [
     "annotation_subject_digest",
@@ -399,7 +403,7 @@ def _capsule_facts(capsule_dir: Path) -> tuple[str, list[str], list[str]]:
         capsule_dir / "tool-calls.jsonl", operation="annotations"
     )
     if capsule_text is not None:
-        for line in capsule_text.splitlines():
+        for line in split_lines(capsule_text):
             line = line.strip()
             if not line:
                 continue
@@ -682,6 +686,56 @@ def _resolve_criteria(
     return resolved
 
 
+def _score_id(item_id: str, criterion: str) -> str:
+    """The id of *item_id*'s score for *criterion*: the same on every submit.
+
+    A ULID keeping the item's timestamp, with the rest taken from a digest, so a
+    submit repeated after a kill finds what the first one already appended.
+    """
+    digest = hashlib.sha256(f"{item_id}|{criterion}".encode()).digest()
+    number = int.from_bytes(digest[:10], "big")
+    return item_id[:10] + "".join(
+        _CROCKFORD[(number >> shift) & 31] for shift in range(75, -1, -5)
+    )
+
+
+def _unrecorded(
+    capsule_dir: Path, item_id: str, criteria: list[str], scores: list[Score]
+) -> list[Score]:
+    """The *scores* of this submit still to append; *scores* takes on the recorded ones.
+
+    A submit killed before the item was updated leaves its scores in the log. The
+    log is append-only, so a repeat must grade the same way: a different value, or
+    skipping a criterion already recorded, is refused.
+    """
+    ids = {_score_id(item_id, name) for name in criteria}
+    try:
+        recorded = {s.score_id: s for s in capsule_scores(capsule_dir) if s.score_id in ids}
+    except ValueError as exc:
+        raise ItemStateError(
+            f"cannot check the scores already recorded: {exc} The item stays assigned."
+        ) from exc
+    pending: list[Score] = []
+    for index, score in enumerate(scores):
+        earlier = recorded.pop(score.score_id, None)
+        if earlier is None:
+            pending.append(score)
+            continue
+        if (earlier.value, earlier.eval_card_digest) != (score.value, score.eval_card_digest):
+            raise ItemStateError(
+                f"an interrupted submit already recorded {earlier.name}={earlier.value!r} "
+                f"for item {item_id}; submit that value again, or skip the item"
+            )
+        scores[index] = earlier
+    if recorded:
+        names = sorted(s.name for s in recorded.values())
+        raise ItemStateError(
+            f"an interrupted submit already recorded {names} for item {item_id}; "
+            "grade them again, or skip the item"
+        )
+    return pending
+
+
 def submit_item(
     item_id: str,
     values: Mapping[str, object],
@@ -737,6 +791,7 @@ def submit_item(
         scores: list[Score] = []
         for config, value in resolved:
             score = Score(
+                score_id=_score_id(item.item_id, config.name),
                 subject=item.subject,
                 subject_kind=item.subject_kind,
                 name=config.name,
@@ -749,9 +804,6 @@ def submit_item(
             )
             validate_score_against_config(score, config)  # no partial write
             scores.append(score)
-
-        for score in scores:
-            target.append(score)
 
         private_key, key_fp = ensure_keypair(assignee)
         score_ids = [s.score_id for s in scores]
@@ -779,6 +831,15 @@ def submit_item(
                 "extensions": extensions,
             }
         )
+        # Scores are append-only, so only one submit may reach the append: take
+        # the write lock, then look at the state again. _update_item commits.
+        conn.execute("BEGIN IMMEDIATE")
+        if _get_item(conn, item_id).state is not ItemState.ASSIGNED:
+            raise ItemStateError(
+                f"item {item_id} changed state concurrently during submit"
+            )
+        for score in _unrecorded(capsule_dir, item_id, queue.criteria, scores):
+            target.append(score)
         if not _update_item(conn, updated, expect_state=ItemState.ASSIGNED):
             raise ItemStateError(
                 f"item {item_id} changed state concurrently during submit"

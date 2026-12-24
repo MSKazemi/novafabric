@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { api } from '../../../lib/api';
-import type { AssetSummary, LineageEdgePayload, LineageRecord, OpenLineageExportResult } from '../../../lib/api';
+import type { AssetSummary, LineageEdgePayload, LineageRecord, TimeTravelEdge, OpenLineageExportResult } from '../../../lib/api';
 import SealStatusNotice from '../../ui/SealStatusNotice';
 import type { AssetRecord, LineageEdgeRecord } from '../../../lib/fixtures';
 import type { LineageNode } from '../../../lib/lineage';
@@ -26,9 +26,10 @@ type QueryMode = 'provenance' | 'blast-radius' | 'replay-chain' | 'time-travel';
 interface TimeTravelResult {
   mode: 'time-travel';
   ref: string;
-  records: LineageRecord[];
+  records: TimeTravelEdge[];
   label: string;
   supported: boolean;
+  known: boolean;
 }
 
 interface StandardResult {
@@ -78,8 +79,10 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
           mode: 'time-travel',
           ref: trimmed,
           records: r.ancestors,
-          label: `${r.ancestors.length} node${r.ancestors.length !== 1 ? 's' : ''} at ${at}`,
+          label: `${r.ancestors.length} edge${r.ancestors.length !== 1 ? 's' : ''} at ${at}`,
           supported: r.supported,
+          // Absent from an older server: assume the ref is known.
+          known: r.known !== false,
         });
       }
     } catch (e) {
@@ -225,17 +228,28 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
               </div>
               {result.records.length === 0 ? (
                 <div className="text-xs text-[var(--color-text-faint)] italic px-2 py-3 text-center">
-                  No {mode === 'provenance' ? 'ancestors' : mode === 'blast-radius' ? 'descendants' : mode === 'time-travel' ? 'nodes' : 'replays'} found.
+                  {result.mode === 'time-travel' && !result.known ? 'Unknown ref: it is not in the lineage graph.' : <>No {mode === 'provenance' ? 'ancestors' : mode === 'blast-radius' ? 'descendants' : mode === 'time-travel' ? 'edges' : 'replays'} found.</>}
                 </div>
               ) : (
                 <div className="max-h-48 overflow-y-auto space-y-1 pr-1">
-                  {result.records.map((rec, i) => (
-                    <div key={i} className="flex items-start gap-2 text-[10px] rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5">
+                  {(result.mode === 'time-travel'
+                    ? result.records.map(e => ({
+                        key: e.edge_id,
+                        title: `${e.source_ref} → ${e.target_ref}`,
+                        detail: e.edge_type,
+                      }))
+                    : result.records.map((rec, i) => ({
+                        key: String(i),
+                        title: rec.ref || rec.node_id,
+                        detail: rec.kind,
+                      }))
+                  ).map((row, i) => (
+                    <div key={row.key} className="flex items-start gap-2 text-[10px] rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-2.5 py-1.5">
                       <span className="shrink-0 font-mono text-[var(--color-text-faint)] w-4 text-right">{i + 1}</span>
                       <div className="min-w-0 flex-1 space-y-px">
-                        <div className="font-mono text-[var(--color-text)] truncate">{rec.ref || rec.node_id}</div>
-                        {rec.kind && (
-                          <div className="text-[var(--color-text-faint)]">{rec.kind}</div>
+                        <div className="font-mono text-[var(--color-text)] truncate" title={row.title}>{row.title}</div>
+                        {row.detail && (
+                          <div className="text-[var(--color-text-faint)]">{row.detail}</div>
                         )}
                       </div>
                     </div>

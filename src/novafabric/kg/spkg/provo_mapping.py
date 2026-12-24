@@ -14,12 +14,12 @@ import hashlib
 import json
 import math
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
-from novafabric.lineage._types import node_id_for
+from novafabric.lineage._types import node_from_edge_dict, node_id_for
 
 from . import ontology
 
@@ -29,8 +29,12 @@ if TYPE_CHECKING:
 
 def _node_uri(NFNS: Namespace, node: dict[str, Any]) -> URIRef:
     """Stable SPKG URI for a lineage node (kind:ref -> deterministic id)."""
-    node_id = node.get("node_id") or node_id_for(
-        str(node.get("kind", "")), str(node.get("ref", ""))
+    # A captured endpoint has no "ref": its identity is its run_id, asset_ref or
+    # artifact_ref, and without them every node of one kind was the same node.
+    node_id = node.get("node_id") or (
+        node_id_for(str(node.get("kind", "")), str(node["ref"]))
+        if node.get("ref")
+        else node_from_edge_dict(node).node_id
     )
     return NFNS[f"node/{node_id}"]
 
@@ -82,12 +86,17 @@ def lineage_edge_to_provo(edge: dict[str, Any]) -> Graph:
         generated = t_uri
     else:
         g.add((s_uri, predicate, t_uri))
-        generated = t_uri if t_cls == "Entity" else s_uri
+        derived = pred_name == "wasDerivedFrom"  # the source is the derived one
+        generated = t_uri if t_cls == "Entity" and not derived else s_uri
 
-    # Provenance pointer + generation time on the generated entity (SHACL-required).
+    # Provenance pointer (SHACL-required on every prov:Entity, so on the entity at
+    # the other end of an asset-to-asset edge too) and generation time.
     capsule_run_id = edge.get("capsule_run_id")
     if capsule_run_id:
-        g.add((generated, NFNS.capsuleRunId, Literal(str(capsule_run_id), datatype=XSD.string)))
+        run_literal = Literal(str(capsule_run_id), datatype=XSD.string)
+        ends = ((s_uri, s_cls), (t_uri, t_cls))
+        for entity in {generated, *(uri for uri, cls in ends if cls == "Entity")}:
+            g.add((entity, NFNS.capsuleRunId, run_literal))
     created_at = edge.get("created_at")
     if created_at:
         g.add(
@@ -149,6 +158,7 @@ _PROV_PREDICATES = {
     "wasDerivedFrom",
     "wasAttributedTo",
     "wasAssociatedWith",
+    "wasInformedBy",
 }
 
 
@@ -173,7 +183,8 @@ def read_lineage_edges(capsule_dir: str | Path) -> list[dict[str, Any]]:
     )
     if lineage_text is None:
         return edges
-    for lineno, line in enumerate(lineage_text.splitlines(), start=1):
+    # "\n" only: str.splitlines would cut a record at a U+2028 in a string.
+    for lineno, line in enumerate(lineage_text.split("\n"), start=1):
         line = line.strip()
         if not line:
             continue
@@ -346,7 +357,32 @@ def capsule_lineage_to_provo(capsule_dir: str | Path) -> Graph:
     g = capsule_manifest_to_provo(capsule_dir)
     for edge in read_lineage_edges(capsule_dir):
         g += lineage_edge_to_provo(edge)
+    _keep_one_generation_time(g)
     return g
+
+
+def _instant(literal: Any) -> tuple[datetime, str]:
+    """A dateTime literal as a point in time; one with no offset is read as UTC."""
+    value: datetime = literal.value
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value, str(literal)
+
+
+def _keep_one_generation_time(g: Graph) -> None:
+    """Leave each entity one ``prov:generatedAtTime``, the earliest (SHACL allows one).
+
+    Each edge states its own time, so an asset with two ``derived_from`` edges had two.
+    Values that are not timestamps are all kept, for validation to report.
+    """
+    from rdflib import URIRef  # lazy import
+
+    predicate = URIRef(ontology.PROV + "generatedAtTime")
+    for subject in set(g.subjects(predicate)):
+        times = list(g.objects(subject, predicate))
+        if len(times) > 1 and all(isinstance(getattr(t, "value", None), datetime) for t in times):
+            for extra in sorted(times, key=_instant)[1:]:
+                g.remove((subject, predicate, extra))
 
 
 def validate_provo(data_graph: Graph) -> tuple[bool, str]:

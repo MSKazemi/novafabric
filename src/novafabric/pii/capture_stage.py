@@ -32,7 +32,9 @@ Failure posture (never block the workload; never fall back to plaintext):
   (``[REDACTED:<subject-hmac>:<rule>]``, data-losing), a structured warning is logged
   once, and a ``masker_errors[]`` entry (``action_taken: redact``) is added per field;
 * an unexpected error while rewriting a file → the file is re-processed in mask-only
-  mode; if that fails too its content is **dropped** (``action_taken: drop``).
+  mode; if that fails too its content is **dropped** (``action_taken: drop``);
+* a text file over ``MAX_ARTIFACT_SCAN_BYTES`` has its content **withheld**
+  (``reason: oversize``, ``action_taken: drop``).
 
 Never raises into capture. Never logs plaintext, the raw subject id or key material.
 
@@ -64,11 +66,12 @@ from novafabric._capsule_fs import (
     open_capsule_file,
     replace_capsule_file,
 )
+from novafabric._lines import split_lines
 from novafabric.capture import secrets as _secrets
 from novafabric.capture.file_effects import FILE_EFFECTS_REF
 from novafabric.compliance.pii.detector import PIIDetector, PIISpan, RegexDetector
 from novafabric.compliance.pii.manifest import RedactionManifest, RedactionManifestEntry
-from novafabric.masking._pipeline import _walk, _walk_mode, default_targets
+from novafabric.masking._pipeline import _walk, _walk_mode, _withheld, default_targets
 from novafabric.pii.dek.store import DataSubjectDEK, DEKStore, open_dek_store
 from novafabric.pii.envelope import (
     TOKEN_RE,
@@ -76,6 +79,8 @@ from novafabric.pii.envelope import (
     seal_value,
     subject_hash_prefix,
     subject_ref,
+    utf16_encoding,
+    utf16_tail,
 )
 
 logger = logging.getLogger(__name__)
@@ -278,12 +283,12 @@ class SubjectEnvelopeStage:
         out.append(value[cursor:])
         return "".join(out)
 
-    def _error(self, ref: str, action: str) -> dict[str, Any]:
+    def _error(self, ref: str, action: str, *, reason: str = "raised") -> dict[str, Any]:
         return {
             "masker_id": STAGE_ID,
             "masker_version": STAGE_VERSION,
             "target_ref": ref,
-            "reason": "raised",
+            "reason": reason,
             "action_taken": action,
             "detail_hash": None,
         }
@@ -451,7 +456,7 @@ class SubjectEnvelopeStage:
         raw = data.decode("utf-8")
         out: list[str] = []
         changed_any = False
-        for lineno, line in enumerate(raw.splitlines(keepends=True), start=1):
+        for lineno, line in enumerate(split_lines(raw, keepends=True), start=1):
             stripped = line.strip()
             if not stripped:
                 out.append(line)
@@ -486,7 +491,8 @@ class SubjectEnvelopeStage:
     ) -> None:
         read = _read(root, filename, max_bytes=_secrets.MAX_ARTIFACT_SCAN_BYTES)
         if read is None:
-            return  # over the artifact bound: the built-in scanner records it
+            self._withhold_oversize(root, filename, errors)
+            return
         data, file_mode = read
         decoded = decode_text(data)
         if decoded is None:
@@ -494,14 +500,44 @@ class SubjectEnvelopeStage:
         text, encoding = decoded
         out: list[str] = []
         changed = False
-        for lineno, line in enumerate(text.splitlines(keepends=True), start=1):
+        for lineno, line in enumerate(split_lines(text, keepends=True), start=1):
             body = line.rstrip("\r\n")
             new = self._protect(body, f"{filename}#L{lineno}", run_id, errors,
                                 mask_only=mask_only)
             changed = changed or new != body
             out.append(new + line[len(body):])
         if changed:
-            _rewrite(root, filename, "".join(out), file_mode, encoding=encoding)
+            _rewrite(
+                root, filename, "".join(out), file_mode, encoding=encoding,
+                tail=utf16_tail(data, text, encoding),
+            )
+
+    def _withhold_oversize(
+        self, root: Path, filename: str, errors: list[dict[str, Any]]
+    ) -> None:
+        """Fail closed: a text file too large to protect is replaced by a marker.
+
+        A binary one (a NUL byte in its first window, and not UTF-16 text) is left
+        alone, as below the bound: binary artifacts are documented as not covered.
+        """
+        with open_capsule_file(root, filename, operation=_FILE_OPERATION) as handle:
+            head = handle.read(_secrets._STREAM_WINDOW_BYTES)
+            if b"\x00" in head and utf16_encoding(head) is None:
+                return
+            file_mode = os.fstat(handle.fileno()).st_mode & 0o7777
+        # A file name may spell the subject id; it must not reach the content or a log.
+        shown = filename.replace(self._subject_id, "<subject>")
+        _rewrite(
+            root, filename, _withheld(shown, "too large for --pii-subject"), file_mode
+        )
+        errors.append(self._error(filename, "drop", reason="oversize"))
+        logger.warning(
+            "--pii-subject withheld the content of %s: it is over %d bytes, too large "
+            "to protect (recorded in redaction-proof.json masker_errors)",
+            shown,
+            _secrets.MAX_ARTIFACT_SCAN_BYTES,
+            extra={"event": "pii_envelope_file_oversize"},
+        )
 
     def _write_manifest(self, capsule_dir: Path, run_id: str) -> None:
         if not self._entries:
@@ -532,11 +568,12 @@ def _read(root: Path, rel: str, *, max_bytes: int | None = None) -> tuple[bytes,
 
 
 def _rewrite(
-    root: Path, rel: str, text: str, file_mode: int, *, encoding: str = "utf-8"
+    root: Path, rel: str, text: str, file_mode: int, *, encoding: str = "utf-8",
+    tail: bytes = b"",
 ) -> None:
     """Replace capsule file *rel* by a rename (never written through), keeping its mode."""
     replace_capsule_file(
-        root, rel, text.encode(encoding), operation=_FILE_OPERATION, file_mode=file_mode
+        root, rel, text.encode(encoding) + tail, operation=_FILE_OPERATION, file_mode=file_mode
     )
 
 

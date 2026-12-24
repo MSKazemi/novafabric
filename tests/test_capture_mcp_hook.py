@@ -428,13 +428,14 @@ def test_dropped_record_logs_one_structured_warning(caplog: pytest.LogCaptureFix
     assert hook.dropped_records == 3  # type: ignore[attr-defined]
 
 
-def test_cancellation_still_propagates_and_records_nothing() -> None:
+def test_cancellation_still_propagates_and_is_recorded() -> None:
+    """A cancelled call was still sent and may have acted, so it is recorded."""
     writer = _BrokenWriter()
 
     with pytest.raises(asyncio.CancelledError):
         _call_hooked(writer, asyncio.CancelledError())
 
-    assert writer.appends == 0
+    assert writer.appends == 1
 
 
 # ── the whole CallToolResult is recorded, and served back ─────────────────────

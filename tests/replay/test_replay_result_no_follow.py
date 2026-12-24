@@ -10,6 +10,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -117,9 +118,14 @@ def _sandbox_available() -> str | None:
 
 
 _UNAVAILABLE = _sandbox_available()
-needs_sandbox = pytest.mark.skipif(
+_skip_without_sandbox = pytest.mark.skipif(
     _UNAVAILABLE is not None, reason=f"no sandbox on this host: {_UNAVAILABLE}"
 )
+
+
+def needs_sandbox(test: Any) -> Any:
+    # "auto" prefers bubblewrap, so CI's bwrap job is what runs these on that backend.
+    return pytest.mark.bwrap_e2e(_skip_without_sandbox(test))
 
 
 def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, program: str) -> tuple[Path, Path]:
@@ -165,7 +171,7 @@ def test_links_a_replayed_command_plants_are_never_followed(
 _LOOK = """
 import os
 base = {base!r}
-print(os.listdir(base))
+print(os.listdir(base) if os.path.isdir(base) else [])  # hidden under /tmp
 try:
     os.mkdir(os.path.join(base, "forged"))
     print("planted")

@@ -180,6 +180,11 @@ def pytest_configure(config: pytest.Config) -> None:
     )
     config.addinivalue_line(
         "markers",
+        "bwrap_e2e: runs a real bubblewrap sandbox. CI's integration job runs these "
+        "as root and fails on a skip.",
+    )
+    config.addinivalue_line(
+        "markers",
         "container: needs a live Docker daemon (testcontainers, or the docker "
         "CLI). Applied automatically to any test whose fixture closure includes "
         "a container fixture; deselect with -m 'not container' (what `make "
@@ -257,6 +262,8 @@ def _apply_hermetic_env(
             if key not in _NOVA_TEST_OPT_INS:
                 monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("NOVAFABRIC_HOME", str(home / ".nova-home-hermetic"))
+    # ``TestClient``'s host name. An ``insecure_no_auth`` server answers only listed names.
+    monkeypatch.setenv("NOVAFABRIC_SERVER_ALLOWED_HOSTS", "testserver")
     # Not a NOVAFABRIC_* name, so the loop above misses it: the compose bundle's data root
     # (``kg/`` resolves from it) would otherwise be whatever the developer's shell exports.
     monkeypatch.setenv("NOVA_DATA_DIR", str(home / ".nova-data-hermetic"))

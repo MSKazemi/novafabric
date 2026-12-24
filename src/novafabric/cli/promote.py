@@ -8,9 +8,9 @@ from typing import Any, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric._paths import promote_signers_path
+from novafabric.cli._markup import safe as escape
 from novafabric.registry.service import (
     AssetNotFoundError,
     InvalidLifecycleTransitionError,
@@ -480,7 +480,12 @@ def promote_approve_cmd(
     except SelfApprovalError as exc:
         console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
         raise typer.Exit(code=EXIT_SELF_APPROVAL) from None
-    except (AssetNotFoundError, SoDViolationError, PromotionBlockedError) as exc:
+    except (
+        AssetNotFoundError,
+        InvalidLifecycleTransitionError,  # the status moved on since the proposal
+        SoDViolationError,
+        PromotionBlockedError,
+    ) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
         raise typer.Exit(code=1)
 

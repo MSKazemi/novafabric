@@ -209,6 +209,35 @@ def test_publishing_again_creates_nothing(capsule: Path) -> None:
     assert len(client.creates) == 1 and len(client.terminated) == 1
 
 
+def test_a_publisher_that_races_another_creates_nothing(capsule: Path) -> None:
+    client = FakeClient()
+    seen: list[str] = []
+    search = client.search_runs
+
+    def search_while_another_publishes(*args: Any, **kwargs: Any) -> Any:
+        found = search(*args, **kwargs)
+        client.search_runs = search  # type: ignore[method-assign]
+        seen.append(_publish(capsule, client).status)
+        return found
+
+    client.search_runs = search_while_another_publishes  # type: ignore[method-assign]
+
+    assert _publish(capsule, client).status == "published"
+    assert seen == ["publish_in_progress"]
+    assert len(client.creates) == 1
+    # The lock is released afterwards, and the capsule itself is untouched.
+    assert _publish(capsule, client).status == "already_published"
+    assert [p.name for p in capsule.iterdir()] == ["capsule.yaml"]
+
+
+def test_without_a_lock_nothing_is_published(capsule: Path) -> None:
+    (capsule.parent / f".{CAPSULE_RUN_ID}.mlflow-publish.lock").mkdir()
+    client = FakeClient()
+    assert _publish(capsule, client).status == "lock_unavailable"
+    assert client.creates == []
+    assert _publish(capsule, client, dry_run=True).status == "dry_run"
+
+
 def test_each_rank_gets_its_own_run(tmp_path: Path) -> None:
     client = FakeClient()
     for rank in (0, 1):

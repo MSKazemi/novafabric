@@ -26,6 +26,8 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 app = typer.Typer(name="rebuild-metadata-db", add_completion=False)
 console = Console()
 
@@ -100,18 +102,19 @@ def rebuild_metadata_db(
     try:
         adapter = make_adapter(backend=backend)
     except Exception as exc:
-        console.print(f"[red]Error initialising backend {backend!r}: {exc}[/red]")
+        console.print(f"[red]Error initialising backend {safe(repr(backend))}: {safe(exc)}[/red]")
         raise typer.Exit(code=1) from exc
     try:
         require_durable_source(adapter)
     except RebuildSourceError as exc:
-        console.print(f"[red]Error:[/red] {exc}", highlight=False)
+        console.print(f"[red]Error:[/red] {safe(exc)}", highlight=False)
         raise typer.Exit(code=2) from exc
 
     target_path = Path(target_db)
     prefix_display = prefix or "(all)"
     console.print(
-        f"[bold]Rebuilding metadata DB[/bold] prefix={prefix_display!r} → {target_path}"
+        f"[bold]Rebuilding metadata DB[/bold] prefix={safe(repr(prefix_display))} "
+        f"→ {safe(target_path)}"
     )
 
     report = _rebuild(adapter=adapter, prefix=prefix, target_db=str(target_path))
@@ -123,9 +126,17 @@ def rebuild_metadata_db(
             f"  [yellow]warnings ({len(report.integrity_warnings)})[/yellow]:"
         )
         for w in report.integrity_warnings[:20]:
-            console.print(f"    [yellow]• {w}[/yellow]")
+            console.print(f"    [yellow]• {safe(w)}[/yellow]")
         if len(report.integrity_warnings) > 20:
             console.print(f"    … and {len(report.integrity_warnings) - 20} more")
     else:
         console.print("  [green]no integrity warnings[/green]")
-    console.print(f"[green]Done.[/green] Database written to {target_path}")
+    if report.failures:
+        console.print(
+            f"[red]Incomplete:[/red] {report.failures} chain(s) or commit(s) could not "
+            f"be rebuilt; {safe(target_path)} is missing capsules (see the warnings).",
+            highlight=False,
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1)
+    console.print(f"[green]Done.[/green] Database written to {safe(target_path)}")

@@ -23,8 +23,9 @@ abstract: >-
   Bundle — with two replay modes (mocked and the experimental intervention mode)
   and three capsule checks (forensic, exact, semantic). Run Capsules can be sealed with the user's own
   key; sealing is opt-in. Evidence
-  bundles verify offline with only sha256sum and an ed25519 verifier, requiring
-  no NovaFabric installation. Capture works without application code changes and
+  Bundle file digests and signatures can be checked offline with sha256sum and an
+  ed25519 verifier; the full check uses nova verify or the bundle's own recipe.
+  Capture works without application code changes and
   interoperates with OpenTelemetry GenAI semantic conventions, in-toto/DSSE,
   RFC 3161, W3C PROV, OpenLineage, and CycloneDX.
 type: software

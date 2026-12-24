@@ -11,7 +11,7 @@ from typing import Any
 
 from airflow.sdk import BaseOperator  # type: ignore[import-not-found,unused-ignore]
 
-from novafabric_airflow import evidence
+from novafabric_airflow import archive, evidence, receipts
 
 XCOM_KEY = "nova_evidence"
 
@@ -38,6 +38,8 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
     *command* is never templated, so a DAG run's parameters cannot choose the
     program. *arguments* are templated and appended, each as one argv element.
     Capture problems do not fail the task; add :class:`NovaVerifyOperator` for that.
+    With *receipt_root*, a detached correlation receipt is written for the capsule;
+    a failure to write it does not fail the task.
     """
 
     template_fields: Sequence[str] = ("arguments",)
@@ -49,6 +51,7 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         capsule_root: str,
         arguments: Sequence[str] = (),
         nova_executable: str | None = None,
+        receipt_root: str | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -58,6 +61,7 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         self.arguments = arguments
         self.capsule_root = capsule_root
         self.nova_executable = nova_executable
+        self.receipt_root = receipt_root
 
     def execute(self, context: Any) -> dict[str, object]:
         ti = context["ti"]
@@ -70,7 +74,19 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
             attempt,
             nova=self.nova_executable,
         )
-        reference = outcome.reference(attempt)
+        if self.receipt_root and outcome.capsule_dir:
+            receipts.record(
+                attempt, outcome.capsule_dir, self.capsule_root, self.receipt_root
+            )
+        state, digest = archive.UNKNOWN, None
+        # A negative status means a signal ended `nova` itself, possibly mid-write.
+        if outcome.capsule_dir and outcome.exit_code >= 0:
+            state, digest = archive.persist(outcome.capsule_dir, self.capsule_root)
+        reference = {
+            **outcome.reference(attempt),
+            "archive": state,
+            "capsule_digest": digest,
+        }
         # Pushed before raising, so a failed command still leaves its reference.
         ti.xcom_push(key=XCOM_KEY, value=reference)
         if outcome.exit_code != 0:
@@ -80,6 +96,9 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
 
 class NovaVerifyOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
     """Fail unless the capsule from *capture_task_id* is ``VALID``.
+
+    The result also says whether the capsule is ``ARCHIVED`` or ``UNKNOWN``; with
+    *require_archived*, ``UNKNOWN`` fails the task too.
 
     A mapped check looks up the same map index of the capture task. Set
     ``trigger_rule="all_done"`` to also check the capsule of a failed command,
@@ -94,6 +113,7 @@ class NovaVerifyOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         require_seal: bool = False,
         ca_bundle: str | None = None,
         nova_executable: str | None = None,
+        require_archived: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -104,6 +124,7 @@ class NovaVerifyOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         self.require_seal = require_seal
         self.ca_bundle = ca_bundle
         self.nova_executable = nova_executable
+        self.require_archived = require_archived
 
     def execute(self, context: Any) -> dict[str, object]:
         ti = context["ti"]
@@ -123,8 +144,12 @@ class NovaVerifyOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         )
         if state != evidence.VALID:
             raise EvidenceGateError(f"evidence gate: {state}")
+        archived = archive.confirm(reference, self.capsule_root)
+        if self.require_archived and archived != archive.ARCHIVED:
+            raise EvidenceGateError(f"evidence gate: archive {archived}")
         return {
             "state": state,
+            "archive": archived,
             "capsule_dir": reference["capsule_dir"],
             "seal_checked": self.require_seal,
         }

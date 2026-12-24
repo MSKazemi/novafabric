@@ -19,7 +19,10 @@ from typing import Any, Iterable
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.lineage._types import node_id_for
 
-_MISSING = "kuzu not installed; run: uv sync --extra spkg"
+_MISSING = (
+    "kuzu not installed; run: pip install 'novafabric[spkg]' "
+    "(or `uv sync --extra spkg` in a checkout)"
+)
 
 _DDL_NODE = (
     "CREATE NODE TABLE IF NOT EXISTS Entity("
@@ -52,6 +55,7 @@ class SpkgGraphStore:
             self._tmp_dir = tempfile.mkdtemp()
             db_path = Path(self._tmp_dir) / "spkg.kuzu"
         refuse_database_in_sealed_capsule(db_path)
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._db = kuzu.Database(str(db_path))
         self._conn = kuzu.Connection(self._db)
         self._conn.execute(_DDL_NODE)

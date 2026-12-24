@@ -22,7 +22,13 @@ from novafabric._capsule_fs import (
     with_capsule_root_pins,
 )
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._lines import split_lines
 from novafabric._paths import abbreviate_home
+from novafabric.capture._finalise_guard import (
+    capsule_to_protect,
+    defer_signals,
+    guard_finalisation,
+)
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.deployment_env import (
@@ -305,6 +311,7 @@ class CaptureOrchestrator:
         capture_media: bool = False,
         emit_otel_genai: bool = False,
         otel_capture_content: bool = False,
+        maskers_resolved: bool = False,
     ) -> None:
         self._base_dir = base_dir or (Path.cwd() / ".novafabric" / "runs")
         _chosen = "the -o/--output directory" if base_dir else "the default capsule directory"
@@ -338,6 +345,9 @@ class CaptureOrchestrator:
         # on secrets, fail-safe for the workload: a masker error redacts the
         # field and never blocks capture. None ⇒ exact ADR-0009 behavior.
         self._masking_pipeline = masking_pipeline
+        # True: the caller looked up the project's maskers, so a ``None`` pipeline
+        # means none apply, and recovery need not ask the directory it is run from.
+        self._maskers_resolved = maskers_resolved
         # ADR-0092 slice B: opt-in import-deferred hook install in the workload
         # subprocess (--fast-emit). Avoids importing unused SDKs at startup just
         # to patch them; honored by the sitecustomize loader via the
@@ -362,6 +372,7 @@ class CaptureOrchestrator:
 
     @with_capsule_root_pins
     @with_process_recorder_scope
+    @guard_finalisation
     def run(
         self,
         command: list[str],
@@ -490,6 +501,8 @@ class CaptureOrchestrator:
             run_id=run_id,
             base_dir=self._base_dir,
             private=bool(getattr(self._runner, "same_user", False)),
+            masked=self._masking_pipeline is not None,
+            no_maskers=self._maskers_resolved and self._masking_pipeline is None,
         )
         writer.open()
         capsule_dir = writer.capsule_dir
@@ -620,14 +633,22 @@ class CaptureOrchestrator:
                 env_executor.shutdown(wait=False)
                 raise
             runner_result, interruption = stopped, exc
+        defer_signals()
         exit_code = runner_result.exit_code
         stdout_bytes = runner_result.stdout
         stderr_bytes = runner_result.stderr
 
         finished_at = _now()
         duration_ms = int((time.monotonic() - t0) * 1000)
-        if interruption is not None:
-            status = "aborted"  # the schema's status for a run killed by a signal
+        # The schema's ``aborted``: stopped before it could finish. A negative code
+        # is a local signal death; a runner reports its own kills and deadlines
+        # with ``runner_status``.
+        if (
+            interruption is not None
+            or exit_code < 0
+            or runner_result.runner_status in ("killed", "timeout")
+        ):
+            status = "aborted"
         else:
             status = "success" if exit_code == 0 else "failure"
 
@@ -661,6 +682,9 @@ class CaptureOrchestrator:
         # write raises CapsuleRootChangedError instead of following it.
         if writer.root_identity is not None:
             pin_capsule_root(capsule_dir, writer.root_identity)
+        capsule_to_protect(
+            capsule_dir, run_id, exit_code, masked=self._masking_pipeline is not None
+        )
         _event_recorder.record_tampered(tamper.health_entries())
 
         if stdout_bytes:
@@ -698,25 +722,8 @@ class CaptureOrchestrator:
         # the scanner walks (structured streams AND artifacts); the manifest and
         # lineage.jsonl, which do not exist yet, are masked where they are
         # produced (below). Absent pipeline ⇒ no masker_* arrays in the proof.
-        if self._masking_pipeline is not None:
-            try:
-                masker_findings, masker_errors = self._masking_pipeline.run(
-                    capsule_dir, run_id=run_id
-                )
-                proof["masker_findings"] = masker_findings
-                proof["masker_errors"] = masker_errors
-                proof = recompute_chain_hash(proof)
-            except Exception:  # noqa: BLE001 — fail-safe: never block capture
-                logger.exception(
-                    "novafabric: masking pipeline failed; built-in redaction "
-                    "already applied, capture continues"
-                )
-        # redaction-proof.json is written once, after the manifest and the
-        # late-written files (lineage.jsonl) are scanned too — see below.
-
-        writer.write_text("replay.yaml", yaml.dump(minimal_replay_policy(), allow_unicode=True))
-
-        working_dir = abbreviate_home(str(cwd), str(Path.home()))
+        # Counted first: a failed masking step withholds the streams, and the calls
+        # still happened.
         model_call_count = count_logical_model_calls_in_file(
             capsule_dir / "model-calls.jsonl"
         )
@@ -724,8 +731,23 @@ class CaptureOrchestrator:
             capsule_dir, "tool-calls.jsonl", operation="nova capture"
         )
         tool_call_count = sum(
-            1 for line in (tool_calls_text or "").splitlines() if line.strip()
+            1 for line in split_lines(tool_calls_text or "") if line.strip()
         )
+        if self._masking_pipeline is not None:
+            from novafabric.masking._pipeline import run_or_withhold
+
+            masker_findings, masker_errors = run_or_withhold(
+                self._masking_pipeline, capsule_dir, run_id
+            )
+            proof["masker_findings"] = masker_findings
+            proof["masker_errors"] = masker_errors
+            proof = recompute_chain_hash(proof)
+        # redaction-proof.json is written once, after the manifest and the
+        # late-written files (lineage.jsonl) are scanned too — see below.
+
+        writer.write_text("replay.yaml", yaml.dump(minimal_replay_policy(), allow_unicode=True))
+
+        working_dir = abbreviate_home(str(cwd), str(Path.home()))
 
         # ADR-0092 slice C (C0) + ADR-0220 follow-up: re-emit each locally-
         # captured model/tool call as a spool event so `nova kg ingest
@@ -819,6 +841,20 @@ class CaptureOrchestrator:
                 "type": "WorkloadNotStarted",
                 "message": runner_result.runner_error
                 or "the runner could not start the workload",
+                "traceback_ref": None,
+            }
+        elif runner_result.runner_status == "timeout" and interruption is None:
+            manifest["error"] = {
+                "type": "Timeout",
+                "message": runner_result.runner_error
+                or "the workload exceeded its deadline",
+                "traceback_ref": None,
+            }
+        elif status == "aborted" and interruption is None:
+            manifest["error"] = {
+                "type": "KilledBySignal",
+                "message": runner_result.runner_error
+                or f"Command was terminated by signal {-exit_code}",
                 "traceback_ref": None,
             }
         elif status == "aborted":

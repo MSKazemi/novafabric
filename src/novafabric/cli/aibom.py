@@ -11,6 +11,7 @@ from rich.table import Table
 from novafabric._capsule_fs import iter_capsule_dirs
 from novafabric._paths import default_capsule_dir
 from novafabric.capsule._manifest_write import is_sealed
+from novafabric.cli._capsule_check import capsule_problem, require_readable_capsule
 from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 from novafabric.cli._sealed_output import sealed_default_refusal
@@ -232,6 +233,11 @@ def aibom_generate_cmd(
         for entry in sorted(resolved_dir.iterdir()):
             if not entry.is_dir() or not (entry / "capsule.yaml").exists():
                 continue
+            problem = capsule_problem(entry, "nova aibom generate")
+            if problem is not None:
+                failed += 1
+                console.print(f"[yellow]⚠[/yellow] {safe(problem)}")
+                continue
             try:
                 if _generate_one(entry):
                     written += 1
@@ -262,6 +268,7 @@ def aibom_generate_cmd(
     if not (cap / "capsule.yaml").exists():
         console.print(f"[red]✗[/red] Not a valid capsule directory: {cap}")
         raise typer.Exit(code=1)
+    require_readable_capsule(cap, "nova aibom generate")
     try:
         wrote = _generate_one(cap)
     except typer.BadParameter:
@@ -294,8 +301,9 @@ def aibom_status_cmd(
     """Show how many capsules have a valid aibom.json.
 
     Reports how many capsules in a capsule store carry a valid aibom.json, the
-    AI component metadata required by the EU Cyber Resilience Act SBOM mandate
-    (applies from 2027-12-11). A capsule counts as covered only when its aibom.json
+    AI component metadata you can use as an input to EU Cyber Resilience Act SBOM
+    work (duties apply from 2027-12-11). Coverage is not a compliance verdict.
+    A capsule counts as covered only when its aibom.json
     passes the `nova aibom validate` check; an empty, corrupt or schema-invalid
     one is reported as invalid and is not coverage. A sealed capsule without
     one is counted as sealed, not as missing. A --capsules-dir that is not a

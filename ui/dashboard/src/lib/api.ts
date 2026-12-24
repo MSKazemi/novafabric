@@ -21,6 +21,8 @@ import type {
   WidgetDataResponse,
   UnusableCapsules,
 } from './dashboardTypes';
+import type { FilterRunsResponse } from './apiTypes.gen';
+import type { SigstoreTrust } from '../components/dashboard/tabs/seal/sigstoreTrust';
 import { isCookieSession, queryString, withBearer } from './bearer';
 
 /** The stored connection. The topology viewer reads the same keys (packages/nova-dashboard/src/auth/serveToken.ts). */
@@ -207,20 +209,11 @@ export interface FilterParseResult {
   cli_equivalent: string;
 }
 
-export interface FilterRunsResult {
-  filter: string;
+/** The wire shape is generated; the server declares `scope` and `items` loosely. */
+export interface FilterRunsResult extends Omit<FilterRunsResponse, 'scope' | 'items'> {
   scope: 'node' | 'root' | 'tree';
-  where: string;
-  cli_equivalent: string;
-  /** Capsules the filter + scope selected before `limit` applied. */
-  matched: number;
-  truncated: boolean;
-  /** False whenever the list is not the whole answer (ADR-0234 D2). */
-  complete: boolean;
-  incomplete_reasons: string[];
-  since: string;
-  until: string;
   items: RunSummary[];
+  /** Sent only when some capsules could not be read; not in the OpenAPI schema. */
   unusable_capsules?: UnusableCapsules;
 }
 
@@ -303,6 +296,20 @@ export interface LineageRecord {
   kind: string;
   ref: string;
   payload: string;
+}
+
+/** One row of /api/lineage/time-travel: an edge with both endpoints, not a node. */
+export interface TimeTravelEdge {
+  edge_id: string;
+  edge_type: string;
+  confidence: number;
+  created_at: string;
+  source_node_id: string;
+  source_kind: string;
+  source_ref: string;
+  target_node_id: string;
+  target_kind: string;
+  target_ref: string;
 }
 
 export interface CapsuleTreeNode {
@@ -1865,13 +1872,16 @@ export const api = {
 
   // Filter bar (ADR-0232 D1/D3, ADR-0233) — same predicates as `nova query --where`.
   parseFilter: (f: string) => request<FilterParseResult>('/api/filter/parse', { f }),
-  filterRuns: (q: { f: string; scope?: string; since?: string; until?: string; limit?: number }) => {
+  filterRuns: (
+    q: { f: string; scope?: string; since?: string; until?: string; limit?: number },
+    signal?: AbortSignal,
+  ) => {
     const params: Record<string, unknown> = { f: q.f };
     if (q.scope && q.scope !== 'node') params.scope = q.scope;
     if (q.since) params.since = q.since;
     if (q.until) params.until = q.until;
     if (q.limit) params.limit = q.limit;
-    return request<FilterRunsResult>('/api/filter/runs', params);
+    return request<FilterRunsResult>('/api/filter/runs', params, signal);
   },
   suggestFilterValues: (dimension: string) =>
     request<FilterSuggestResult>('/api/filter/suggest', { dimension }),
@@ -2090,7 +2100,7 @@ export const api = {
 
   // ---------- time-travel lineage (DD-6) ----------
   timeTravelLineage: (ref: string, at: string, depth = 5) =>
-    request<{ ref: string; at: string; depth: number; supported: boolean; ancestors: LineageRecord[] }>(
+    request<{ ref: string; at: string; depth: number; supported: boolean; known?: boolean; ancestors: TimeTravelEdge[] }>(
       `/api/lineage/time-travel/${encodeURIComponent(ref)}`,
       { at, depth },
     ),
@@ -2212,13 +2222,14 @@ export const api = {
     postJson<{
       ok: boolean; capsule_id: string; bundle_path: string;
       log_index: number | null; identity: string | null; note: string;
-    }>('/api/seal/sigstore/sign', { capsule_id, ...(manifest_json ? { manifest_json } : {}) }),
+    } & SigstoreTrust>('/api/seal/sigstore/sign', { capsule_id, ...(manifest_json ? { manifest_json } : {}) }),
 
   sigstoreVerify: (capsule_id: string) =>
     postJson<{
       ok: boolean; capsule_id: string; valid: boolean;
       identity: string | null; rekor_log_index: number | null; error: string | null;
-    }>('/api/seal/sigstore/verify', { capsule_id }),
+      signature_valid?: boolean;
+    } & SigstoreTrust>('/api/seal/sigstore/verify', { capsule_id }),
 
   // ---------- Tool permission events (cap-004) ----------
   getToolPermissionEvents: (run_id: string) =>
@@ -2882,7 +2893,7 @@ export const api = {
 
   // nova export-system-card (ADR-0085)
   exportSystemCard: (run_id: string) =>
-    postJson<{ ok: boolean; run_id: string; card?: Record<string, unknown>; sealed?: Record<string, unknown>; error?: string }>(
+    postJson<{ ok: boolean; run_id: string; card?: Record<string, unknown>; sealed?: Record<string, unknown>; public_key_pem?: string; error?: string }>(
       `/api/runs/${encodeURIComponent(run_id)}/export-system-card`, {},
     ),
 

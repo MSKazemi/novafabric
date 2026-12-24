@@ -22,7 +22,6 @@ from typing import Annotated, Any, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
 from novafabric import _paths as _nf_paths
@@ -30,6 +29,7 @@ from novafabric._dsn import redact_dsn
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.cli._extras import rich_install_command
+from novafabric.cli._markup import safe as escape
 
 console = Console()
 

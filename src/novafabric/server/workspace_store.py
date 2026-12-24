@@ -141,31 +141,25 @@ def ensure_default(
     """
     conn = _get_conn(db_path)
     try:
-        row = conn.execute(
+        # Insert first, then read: several server workers bootstrap one database at
+        # once, and a SELECT before the INSERT let two of them both insert.
+        conn.execute(
+            "INSERT OR IGNORE INTO organizations (id, slug, name, created_at, created_by)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (_new_id(), DEFAULT_ORG_SLUG, "Default organization", _now(), created_by),
+        )
+        org_id = conn.execute(
             "SELECT id FROM organizations WHERE slug = ?", (DEFAULT_ORG_SLUG,)
-        ).fetchone()
-        if row is None:
-            org_id = _new_id()
-            conn.execute(
-                "INSERT INTO organizations (id, slug, name, created_at, created_by)"
-                " VALUES (?, ?, ?, ?, ?)",
-                (org_id, DEFAULT_ORG_SLUG, "Default organization", _now(), created_by),
-            )
-        else:
-            org_id = row["id"]
-        row = conn.execute(
+        ).fetchone()["id"]
+        conn.execute(
+            "INSERT OR IGNORE INTO workspaces (id, org_id, slug, name, created_at, created_by)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (_new_id(), org_id, DEFAULT_WORKSPACE_SLUG, "Default workspace", _now(), created_by),
+        )
+        ws_id = conn.execute(
             "SELECT id FROM workspaces WHERE org_id = ? AND slug = ?",
             (org_id, DEFAULT_WORKSPACE_SLUG),
-        ).fetchone()
-        if row is None:
-            ws_id = _new_id()
-            conn.execute(
-                "INSERT INTO workspaces (id, org_id, slug, name, created_at, created_by)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (ws_id, org_id, DEFAULT_WORKSPACE_SLUG, "Default workspace", _now(), created_by),
-            )
-        else:
-            ws_id = row["id"]
+        ).fetchone()["id"]
         conn.commit()
         return org_id, ws_id
     finally:

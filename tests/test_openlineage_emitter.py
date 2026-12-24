@@ -6,6 +6,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 
@@ -23,6 +24,12 @@ def test_stable_job_name_same_for_different_args() -> None:
 def test_stable_job_name_flag_second_arg() -> None:
     from novafabric.lineage._openlineage import _stable_job_name
     assert _stable_job_name(["python", "--version"]) == "python"
+
+
+@pytest.mark.parametrize("prompt", ["summarise the medical notes", "line one\nline two"])
+def test_stable_job_name_leaves_out_free_text(prompt: str) -> None:
+    from novafabric.lineage._openlineage import _stable_job_name
+    assert _stable_job_name(["claude", prompt]) == "claude"
 
 
 def test_stable_job_name_single_command() -> None:

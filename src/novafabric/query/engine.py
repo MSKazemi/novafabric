@@ -63,6 +63,7 @@ _CALL_SCHEMA: tuple[tuple[str, str], ...] = _DIM_COLUMNS + (
     ("completion_tokens", "DOUBLE"),
     ("total_tokens", "DOUBLE"),
     ("latency", "DOUBLE"),
+    ("cost_currency", "TEXT"),
 )
 _SCORE_SCHEMA: tuple[tuple[str, str], ...] = _DIM_COLUMNS + (
     ("name", "TEXT"),
@@ -354,6 +355,7 @@ class QueryIndex:
                     call.completion_tokens,
                     call.total_tokens,
                     call.latency,
+                    call.cost_currency,
             )
             for call in rows.calls
         ]
@@ -401,7 +403,7 @@ class QueryIndex:
         until_epoch: float,
     ) -> list[dict[str, Any]]:
         """Filtered model-call rows (dims + metrics), aggregation-ready."""
-        columns = _COLUMNS + _CALL_METRICS
+        columns = _COLUMNS + _CALL_METRICS + ("cost_currency",)
         return self._fetch("calls", columns, predicates, since_epoch, until_epoch)
 
     def fetch_scores(

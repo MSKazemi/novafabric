@@ -33,6 +33,9 @@ export interface EdgeData {
   dstIdx: number;
 }
 
+/** Most nodes drawn in the 3D view: each is its own mesh, so more would freeze the page. */
+export const MAX_DRAWN_NODES = 2000;
+
 interface TV5SceneProps {
   nodes: NodeData[];
   edges: EdgeData[];
@@ -181,6 +184,8 @@ export function TV5Panel({ token }: { token: string }) {
   // The window whose graph is on the canvas — not necessarily the one selected, when the
   // selected one failed to load.
   const [shownWindowId, setShownWindowId] = useState<string | null>(null);
+  // False until the first read has an answer: an unanswered read is not "no data".
+  const [settled, setSettled] = useState(false);
   const shownRef = useRef<string | null>(null);
   const [loads] = useState(createLoadSequencer);
 
@@ -203,6 +208,7 @@ export function TV5Panel({ token }: { token: string }) {
       if (!loads.isLatest(ticket)) return;
       setSnapshotError(snapshotFailureText(windowId, e, shownRef.current));
     }
+    setSettled(true);
   };
 
   const applySnapshot = (snapshot: Record<string, unknown>) => {
@@ -244,10 +250,19 @@ export function TV5Panel({ token }: { token: string }) {
         return r.json();
       })
       .then((ws: unknown) => {
-        const windowList = Array.isArray(ws) ? (ws as SnapshotWindow[]) : [];
+        if (!Array.isArray(ws)) throw new Error("window list is not a list");
+        const windowList = ws as SnapshotWindow[];
         setWindows(windowList);
-        if (windowList.length > 0 && windowList[0]) {
-          void loadSnapshot(windowList[0].windowId);
+        // The pin outlives this panel (store), so reopening must load the pinned
+        // window, not the newest under a slider that still points at the pinned one.
+        const pinned = useTV5Store.getState().selectedWindowId;
+        const stillListed = windowList.some((w) => w.windowId === pinned);
+        if (pinned !== null && !stillListed) setSelectedWindow(null);
+        const first = stillListed ? pinned : windowList[0]?.windowId;
+        if (first) {
+          void loadSnapshot(first);
+        } else {
+          setSettled(true);
         }
       })
       .catch((e: unknown) => setError(String(e)));
@@ -306,6 +321,7 @@ export function TV5Panel({ token }: { token: string }) {
     setSelectedWindow(null);
   };
 
+  const drawnNodes = useMemo(() => nodes.slice(0, MAX_DRAWN_NODES), [nodes]);
   const shownError = [error, snapshotError].filter(Boolean).join(" · ") || null;
 
   // Split windows by tier for TimeSlider
@@ -340,6 +356,11 @@ export function TV5Panel({ token }: { token: string }) {
         {shownWindowId && (
           <span style={{ color: "#94a3b8", fontSize: "12px" }}>
             Showing window {shownWindowId}
+          </span>
+        )}
+        {nodes.length > MAX_DRAWN_NODES && (
+          <span role="status" style={{ color: "#eab308", fontSize: "12px" }}>
+            Drawing {MAX_DRAWN_NODES} of {nodes.length} nodes
           </span>
         )}
         {selectedNodeId && (
@@ -381,7 +402,9 @@ export function TV5Panel({ token }: { token: string }) {
           >
             {shownError
               ? null
-              : "No snapshot data yet — trigger a run or call /api/topology/seed"}
+              : settled
+                ? "No snapshot data yet — trigger a run or call /api/topology/seed"
+                : "Loading snapshot…"}
           </div>
         ) : (
           <Canvas
@@ -394,7 +417,7 @@ export function TV5Panel({ token }: { token: string }) {
             }}
           >
             <TV5Scene
-              nodes={nodes}
+              nodes={drawnNodes}
               edges={edges}
               selectedNodeId={selectedNodeId}
               onNodeClick={setSelectedNode}

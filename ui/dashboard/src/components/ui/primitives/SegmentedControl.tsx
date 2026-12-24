@@ -1,6 +1,7 @@
 /**
  * Segmented control for sub-navigation inside a tab (?sub= deep links) and
- * mode switches. Roving tabindex + arrow-key navigation per WAI-ARIA tabs.
+ * mode switches. Roving tabindex + arrow-key navigation per WAI-ARIA tabs, or
+ * per radio group (`radio`) when the choice sets a value rather than a panel.
  */
 import { useRef, type KeyboardEvent } from 'react';
 import { clsx } from 'clsx';
@@ -10,6 +11,7 @@ export interface Segment<T extends string = string> {
   label: string;
   /** Small trailing count/annotation. */
   meta?: string | number;
+  title?: string;
 }
 
 export interface SegmentedControlProps<T extends string = string> {
@@ -18,6 +20,7 @@ export interface SegmentedControlProps<T extends string = string> {
   onChange: (value: T) => void;
   'aria-label': string;
   className?: string;
+  radio?: boolean;
 }
 
 export default function SegmentedControl<T extends string = string>({
@@ -25,14 +28,16 @@ export default function SegmentedControl<T extends string = string>({
   value,
   onChange,
   className,
+  radio,
   ...aria
 }: SegmentedControlProps<T>) {
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const onKeyDown = (e: KeyboardEvent, idx: number) => {
     let next: number | null = null;
-    if (e.key === 'ArrowRight') next = (idx + 1) % segments.length;
-    else if (e.key === 'ArrowLeft') next = (idx - 1 + segments.length) % segments.length;
+    // Radio groups also move on the vertical arrows; tab lists leave them to scroll.
+    if (e.key === 'ArrowRight' || (radio && e.key === 'ArrowDown')) next = (idx + 1) % segments.length;
+    else if (e.key === 'ArrowLeft' || (radio && e.key === 'ArrowUp')) next = (idx - 1 + segments.length) % segments.length;
     else if (e.key === 'Home') next = 0;
     else if (e.key === 'End') next = segments.length - 1;
     if (next !== null) {
@@ -45,7 +50,7 @@ export default function SegmentedControl<T extends string = string>({
 
   return (
     <div
-      role="tablist"
+      role={radio ? 'radiogroup' : 'tablist'}
       aria-label={aria['aria-label']}
       className={clsx(
         'inline-flex items-center gap-0.5 p-0.5 rounded-md border border-[var(--color-border)] bg-[var(--color-bg-sunken)] overflow-x-auto max-w-full',
@@ -58,8 +63,11 @@ export default function SegmentedControl<T extends string = string>({
           <button
             key={seg.value}
             ref={(el) => { refs.current[idx] = el; }}
-            role="tab"
-            aria-selected={active}
+            type="button"
+            role={radio ? 'radio' : 'tab'}
+            aria-selected={radio ? undefined : active}
+            aria-checked={radio ? active : undefined}
+            title={seg.title}
             tabIndex={active ? 0 : -1}
             onClick={() => onChange(seg.value)}
             onKeyDown={(e) => onKeyDown(e, idx)}

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
-from importlib.metadata import version as pkg_version
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -65,13 +65,20 @@ def build_app() -> Any:
     )
 
 
+def _project_version() -> str:
+    # The source tree's version, not the installed metadata: an environment synced
+    # before the last release wrote the old number into the contract.
+    pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
+    return str(tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"])
+
+
 def render() -> str:
     app = build_app()
     spec = app.openapi()
 
     spec["info"] = {
         "title": "NovaFabric Dashboard API (serve)",
-        "version": pkg_version("novafabric"),
+        "version": _project_version(),
         "description": _INFO_DESCRIPTION,
         "license": {"name": "Apache-2.0"},
         "x-nova-api-contract": API_CONTRACT_VERSION,

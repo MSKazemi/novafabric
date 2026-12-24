@@ -33,9 +33,12 @@ Invariants:
 
 from __future__ import annotations
 
+import hashlib
+import itertools
 import json
 import sqlite3
 import uuid
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -50,6 +53,7 @@ from novafabric.spec.prompt_asset import (
     CompositionRef,
     PromptAsset,
     PromptTemplate,
+    _template_as_plain,
     compute_content_hash,
     validate_template,
 )
@@ -59,6 +63,14 @@ from novafabric.spec.prompt_composition import has_composition_refs
 # UNIQUE(name, version).
 _REGISTER_RETRIES = 5
 
+# Bounds on the search for the body a mismatched row was hashed from: at most this
+# many bodies, and about this many bytes hashed in all, so it stays well under a
+# second. A large row still gets the few bodies a genuine one needs.
+_MAX_RESTORE_ATTEMPTS = 10_000
+_MAX_RESTORE_BYTES = 8_000_000
+_MIN_RESTORE_ATTEMPTS = 8
+_NON_FINITE = (float("nan"), float("inf"), float("-inf"))
+
 
 class PromptNotFoundError(Exception):
     """No prompt version matches the requested ``prompt_id[@version]``."""
@@ -66,6 +78,148 @@ class PromptNotFoundError(Exception):
 
 class PromptRegistrationError(Exception):
     """A new prompt version could not be written (retry budget exhausted)."""
+
+
+class PromptIntegrityError(PromptNotFoundError):
+    """A stored prompt version's content does not match its recorded hash.
+
+    A subclass of :class:`PromptNotFoundError`: the version the hash names is not
+    there, so every surface that refuses a missing version refuses this too.
+    """
+
+
+def _restore_keys(value: Any) -> Any:
+    """Undo the string form ``spec_json`` gives integer and ``None`` mapping keys."""
+    if isinstance(value, list):
+        return [_restore_keys(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    items = {key: _restore_keys(item) for key, item in value.items()}
+    if list(items) == ["None"]:
+        return {None: items["None"]}
+    try:
+        if items and all(str(int(key)) == key for key in items):
+            return {int(key): item for key, item in items.items()}
+    except ValueError:
+        pass
+    return items
+
+
+def _null_paths(value: Any, path: tuple[Any, ...] = ()) -> Iterator[tuple[Any, ...]]:
+    if value is None:
+        yield path
+    elif isinstance(value, (dict, list)):
+        pairs = value.items() if isinstance(value, dict) else enumerate(value)
+        for key, item in pairs:
+            yield from _null_paths(item, (*path, key))
+
+
+def _replaced(value: Any, path: tuple[Any, ...], new: float) -> Any:
+    if not path:
+        return new
+    copy = value.copy()
+    copy[path[0]] = _replaced(copy[path[0]], path[1:], new)
+    return copy
+
+
+def _all_replaced(value: Any, new: float) -> Any:
+    """*value* with every ``null`` replaced, in one pass (one copy per container)."""
+    if value is None:
+        return new
+    if isinstance(value, dict):
+        return {key: _all_replaced(item, new) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_all_replaced(item, new) for item in value]
+    return value
+
+
+def _configs_as_hashed(config: Any) -> Iterator[Any]:
+    """The configs that could have been hashed and then stored as *config*.
+
+    ``spec_json`` does not keep every hashed value: releases before 0.112.0
+    accepted NaN and Infinity, which are stored as ``null``, and integer or
+    ``None`` mapping keys (Python API) are stored as strings. The likeliest
+    come first: nothing replaced, then every ``null`` as one same number, so
+    that a large row, which gets only a few attempts, still finds them. After
+    those, fewest replacements first.
+    """
+    # Values only: a top-level key is always a string (PromptAsset refuses others),
+    # so restoring one would accept a lone key renamed "null" to "None".
+    keyed = (
+        {key: _restore_keys(item) for key, item in config.items()}
+        if isinstance(config, dict)
+        else config
+    )
+    variants = [config] if repr(keyed) == repr(config) else [config, keyed]
+    nulls = [list(_null_paths(variant)) for variant in variants]
+    yield from variants
+    for number in _NON_FINITE:
+        for variant, paths in zip(variants, nulls):
+            if paths:
+                yield _all_replaced(variant, number)
+    for count in range(1, len(nulls[0]) + 1):
+        for variant, paths in zip(variants, nulls):
+            for chosen in itertools.combinations(paths, count):
+                for numbers in itertools.product(_NON_FINITE, repeat=count):
+                    candidate = variant
+                    for path, number in zip(chosen, numbers):
+                        candidate = _replaced(candidate, path, number)
+                    yield candidate
+
+
+def _was_registered_as(record: dict[str, Any]) -> bool:
+    """Whether the recorded hash is that of this content before it was stored.
+
+    Only a SHA-256 match counts, so an edited row still fails. The search is
+    bounded by row size: a large row, or one with many nulls *and* several
+    non-finite numbers, can exceed it.
+    """
+    try:
+        template = _template_as_plain(record["template"])
+        variables = sorted(record.get("variables") or [])
+        configs = _configs_as_hashed(record.get("config") or {})
+        limit = _MAX_RESTORE_ATTEMPTS
+        tried = 0
+        for config in configs:
+            body = json.dumps(
+                {"template": template, "variables": variables, "config": config},
+                sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+            ).encode("utf-8")
+            digest = hashlib.sha256(body).hexdigest()
+            if record.get("content_hash") == f"sha256:{digest}":
+                return True
+            tried += 1
+            limit = min(limit, max(_MIN_RESTORE_ATTEMPTS, _MAX_RESTORE_BYTES // len(body)))
+            if tried >= limit:
+                break
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return False
+    return False
+
+
+def require_content_hash(record: dict[str, Any]) -> None:
+    """Refuse a record whose ``content_hash`` is not the hash of its content.
+
+    The hash is what a capsule pins, so it is recomputed before the content is
+    handed out under it rather than trusted from the stored row.
+
+    Raises:
+        PromptIntegrityError: the content and the recorded hash differ, or the
+            content cannot be hashed.
+    """
+    try:
+        actual = compute_content_hash(
+            record["template"], record.get("variables"), record.get("config")
+        )
+    except (KeyError, TypeError, ValueError, RecursionError) as exc:
+        actual = f"not computable ({type(exc).__name__})"
+    if actual != record.get("content_hash") and not _was_registered_as(record):
+        raise PromptIntegrityError(
+            f"Prompt '{record.get('prompt_id')}@{record.get('version')}' failed its "
+            f"integrity check: the registry records {record.get('content_hash')} but "
+            f"the stored content hashes to {actual}. The registry row was changed "
+            "after it was registered."
+        )
 
 
 def _now() -> str:
@@ -79,7 +233,13 @@ def _record_from_row(row: sqlite3.Row) -> dict[str, Any]:
     ``status`` comes from the row (promotion updates the row, never the
     frozen record).
     """
-    record: dict[str, Any] = json.loads(row["spec_json"])
+    try:
+        record: dict[str, Any] = json.loads(row["spec_json"])
+    except RecursionError:
+        raise PromptIntegrityError(
+            f"Prompt '{row['name']}@{row['version']}' failed its integrity check: the "
+            "stored record is nested too deeply to read."
+        ) from None
     record["status"] = row["status"]
     return record
 
@@ -167,25 +327,44 @@ def register_prompt_version(
     )
 
     template = validate_template(template)
-    content_hash = compute_content_hash(template, variables, config)
+    try:
+        content_hash = compute_content_hash(template, variables, config)
+    except RecursionError:
+        raise ValueError("prompt config is nested too deeply to hash") from None
     conn = get_connection(db_path)
     init_schema(conn)
+    def already_registered(
+        rows: list[tuple[int, sqlite3.Row]],
+    ) -> dict[str, Any] | None:
+        records = (_record_from_row(row) for _, row in rows)
+        found = next((r for r in records if r.get("content_hash") == content_hash), None)
+        if found is not None:
+            require_content_hash(found)
+        return found
+
     try:
-        existing = _prompt_version_rows(conn, prompt_id)
-        for _, row in existing:
-            record = _record_from_row(row)
-            if record.get("content_hash") == content_hash:
-                return record, False
+        if found := already_registered(_prompt_version_rows(conn, prompt_id)):
+            return found, False
 
         composition: list[CompositionRef] = []
         if has_composition_refs(template):
             # Lazy import: registry.composition builds on this module.
             from novafabric.registry.composition import validate_composition
 
+            # Before the lock: it reads through connections of its own.
             composition = validate_composition(template, db_path=db_path)
+
+        # Lock, then look again: both this and the production-history check below
+        # decide whether the insert may happen.
+        conn.execute("BEGIN IMMEDIATE")
+        existing = _prompt_version_rows(conn, prompt_id)
+        if found := already_registered(existing):
+            return found, False
 
         next_version = _next_prompt_version(conn, prompt_id, existing)
         for _ in range(_REGISTER_RETRIES):
+            if not conn.in_transaction:  # a retry rolled the lock back
+                conn.execute("BEGIN IMMEDIATE")
             _require_unused_production_version(conn, prompt_id, str(next_version))
             asset = PromptAsset(
                 prompt_id=prompt_id,
@@ -260,11 +439,11 @@ def get_prompt_version(
         rows = _prompt_version_rows(conn, prompt_id)
         if not rows:
             raise PromptNotFoundError(f"Prompt '{prompt_id}' not found.")
-        if version is None:
-            return _record_from_row(rows[-1][1])
-        for v, row in rows:
-            if v == version:
-                return _record_from_row(row)
+        for v, row in reversed(rows):
+            if version is None or v == version:
+                record = _record_from_row(row)
+                require_content_hash(record)
+                return record
         raise PromptNotFoundError(f"Prompt '{prompt_id}@{version}' not found.")
     finally:
         conn.close()

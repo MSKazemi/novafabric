@@ -37,7 +37,6 @@ from typing import Any
 import typer
 import yaml
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric._safe_path import is_safe_path_segment
 from novafabric.capsule._manifest_write import (
@@ -47,6 +46,7 @@ from novafabric.capsule._manifest_write import (
     ManifestWriteError,
     write_capsule_manifest,
 )
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import check_chosen_output
 from novafabric.cli.hitl import CapsuleLoadError, Manifest, read_manifest
 from novafabric.compliance.export._seal_guard import StrictCoverageError, refuse_uncovered

@@ -32,7 +32,7 @@ from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from novafabric._admission_mark import ADMISSION_BUSY, ADMISSION_HEADER
-from novafabric.serve.body_limits import declared_over
+from novafabric.serve.body_limits import BODY_HOLD_SCOPE_KEY, declared_over
 
 __all__ = ["RETRY_AFTER_S", "BodyBudget", "BodyBudgetMiddleware", "BodyBusyError"]
 
@@ -120,23 +120,27 @@ class BodyBudgetMiddleware:
 
         own = 0
 
-        async def counted_receive() -> Message:
+        def hold(size: int) -> None:
             nonlocal own
+            if not budget.fits(size, own):
+                refused = self._refuse(before_handler=self.read_before_handler)
+                # Now, not when the request has unwound: bodies judged in
+                # the meantime would all be refused for this one's bytes.
+                budget.held -= own
+                own = 0
+                raise refused
+            own += size
+            budget.held += size
+
+        async def counted_receive() -> Message:
             message = await receive()
             if message["type"] == "http.request":
                 size = len(message.get("body", b""))
                 if size:
-                    if not budget.fits(size, own):
-                        refused = self._refuse(before_handler=self.read_before_handler)
-                        # Now, not when the request has unwound: bodies judged in
-                        # the meantime would all be refused for this one's bytes.
-                        budget.held -= own
-                        own = 0
-                        raise refused
-                    own += size
-                    budget.held += size
+                    hold(size)
             return message
 
+        scope[BODY_HOLD_SCOPE_KEY] = hold
         try:
             await self.app(scope, counted_receive, send)
         finally:

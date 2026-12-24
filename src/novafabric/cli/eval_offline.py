@@ -38,14 +38,16 @@ import jsonschema  # type: ignore[import-untyped]
 import typer
 import yaml
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _bounded_yaml
+from novafabric._capsule_incomplete import is_unfinished_capture
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 from novafabric.eval.offline import (
     CapsuleRecordError,
     ContractSchemaError,
     MetamorphicSpecError,
+    NothingEvaluatedError,
     run_contract,
     run_coverage,
     run_metamorphic_spec,
@@ -131,13 +133,32 @@ def offline_cmd(
             if not declared_tools:
                 raise typer.BadParameter("coverage requires --declared-tools")
             tools = [t.strip() for t in declared_tools.split(",") if t.strip()]
+            if not tools:
+                raise typer.BadParameter("--declared-tools names no tool")
+            # With neither file there is no run here to score. A records-only directory and
+            # an unfinished capture (which has its own refusal) stay with run_coverage.
+            if not (
+                any((capsule / n).exists() for n in ("capsule.yaml", "tool-calls.jsonl"))
+                or is_unfinished_capture(capsule)
+            ):
+                raise typer.BadParameter(
+                    "nothing was evaluated: the directory has no capsule.yaml and no "
+                    "tool-calls.jsonl",
+                    param_hint="--capsule",
+                )
             score = run_coverage(capsule, tools)
         elif check is OfflineCheck.contract:
             if schema is None:
                 raise typer.BadParameter("contract requires --schema")
             schema_obj = _load_schema(schema)
             try:
-                score = run_contract(capsule, schema_obj, field=field, records_file=records_file)
+                score = run_contract(
+                    capsule,
+                    schema_obj,
+                    field=field,
+                    records_file=records_file,
+                    require_evidence=True,
+                )
             except ContractSchemaError as exc:
                 raise typer.BadParameter(str(exc), param_hint="--schema") from exc
         else:  # metamorphic
@@ -145,10 +166,10 @@ def offline_cmd(
                 raise typer.BadParameter("metamorphic requires --spec")
             spec_obj = _load_spec(spec)
             try:
-                score = run_metamorphic_spec(capsule, spec_obj)
+                score = run_metamorphic_spec(capsule, spec_obj, require_evidence=True)
             except MetamorphicSpecError as exc:
                 raise typer.BadParameter(str(exc)) from exc
-    except CapsuleRecordError as exc:
+    except (CapsuleRecordError, NothingEvaluatedError) as exc:
         raise typer.BadParameter(str(exc), param_hint="--capsule") from exc
 
     if as_json:

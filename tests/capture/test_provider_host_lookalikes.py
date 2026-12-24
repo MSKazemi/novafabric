@@ -25,14 +25,56 @@ _REGISTRY = _url_registry.load_url_registry(_override_path=_VENDORED)
 EXACT_HOST_CALLS = [
     ("https://api.openai.com/v1/chat/completions", "openai"),
     ("https://api.anthropic.com/v1/messages", "anthropic"),
+    ("https://api.cohere.com/v2/chat", "cohere"),
     ("https://api.cohere.ai/v1/chat", "cohere"),
+    ("https://api.together.ai/v1/chat/completions", "together"),
     ("https://api.together.xyz/v1/chat/completions", "together"),
     ("https://api.mistral.ai/v1/chat/completions", "mistral"),
     ("https://api.replicate.com/v1/predictions", "replicate"),
     ("https://generativelanguage.googleapis.com/v1beta/models/m:generateContent", "gcp.gemini"),
     ("https://us-central1-aiplatform.googleapis.com/v1/projects/p/models/m", "gcp.vertex_ai"),
     ("https://bedrock-runtime.us-east-1.amazonaws.com/model/m/converse", "aws.bedrock"),
+    *[
+        (f"https://{r}.api.openai.com/v1/responses", "openai")
+        for r in ("us", "eu", "au", "ca", "jp", "in", "sg", "kr", "gb", "ae")
+    ],
+    ("https://us-api.together.ai/v1/chat/completions", "together"),
+    ("https://bedrock-runtime-fips.us-east-1.amazonaws.com/model/m/converse", "aws.bedrock"),
+    ("https://bedrock-mantle.eu-west-1.api.aws/v1/responses", "aws.bedrock"),
+    ("https://api.groq.com/openai/v1/chat/completions", "groq"),
+    ("https://openrouter.ai/api/v1/chat/completions", "openrouter"),
+    ("https://eu.openrouter.ai/api/v1/responses", "openrouter"),
+    ("https://api.perplexity.ai/chat/completions", "perplexity"),
+    ("https://res.openai.azure.com/openai/v1/chat/completions", "azure.ai.openai"),
+    ("https://res.services.ai.azure.com/models/chat/completions", "azure.ai.inference"),
 ]
+
+#: Regional and alternate hosts, under look-alike names. Each must classify to nothing.
+REGIONAL_LOOKALIKES = [
+    "https://zz.api.openai.com/v1/responses",  # not a listed region
+    "https://eu.api.openai.com.evil.example/v1",
+    "https://evileu.api.openai.com/v1",
+    "https://us-api.together.ai.evil.example/v1",
+    "https://bedrock-mantle.us-east-1.api.aws.evil.example/v1",
+    "https://bedrock-mantle.evil.example.api.aws/v1",
+    "https://bedrock-runtime-fips.us-east-1.amazonaws.com.evil.example/model/m/converse",
+    "https://evil.example/https://bedrock-runtime-fips.us-east-1.amazonaws.com/",
+    "https://api.groq.com.evil.example/openai/v1",
+    "https://evil.example/openrouter.ai/api/v1",
+    "https://evilopenrouter.ai/api/v1",
+    "https://api.perplexity.ai.evil.example/v1",
+    "https://res.openai.azure.com.evil.example/openai/v1",
+    "https://evil.example/?u=https://res.services.ai.azure.com/models",
+]
+
+
+@pytest.mark.parametrize("url", REGIONAL_LOOKALIKES)
+def test_a_lookalike_of_a_regional_host_does_not_classify(url: str) -> None:
+    from novafabric.capture import event_recorder
+
+    assert _REGISTRY.lookup(url) is None
+    assert event_recorder._is_ai_api(url) is False
+
 
 #: Look-alikes that name a provider host without being it. Each must classify to nothing.
 LOOKALIKE_URLS = [
@@ -47,10 +89,14 @@ LOOKALIKE_URLS = [
 ANCHORED_HOSTS = [
     "api.openai.com",
     "api.anthropic.com",
+    "api.cohere.com",
     "api.cohere.ai",
+    "api.together.ai",
     "api.together.xyz",
     "api.mistral.ai",
     "api.replicate.com",
+    "api.groq.com",
+    "api.perplexity.ai",
 ]
 
 

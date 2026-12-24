@@ -28,14 +28,21 @@ design and asserted by test.
   and fetch the ZIP as a `Uint8Array` (`GET /evidence/{bundle_id}/download`).
   Typed against `EvidenceExportRequest` / `BundleSummary`
 - `otlpTraceEndpoint()` — configuration helper (ADR-0177): returns
-  `{ url, headers }` for pointing an existing OTel JS exporter at the
-  deployment's OTLP ingest (`/api/otlp/v1/traces`, on the serve surface — NOT
-  under `/v0`). It does NOT encode or send OTLP — **you bring your own exporter**
+  `{ url, headers }` for pointing an existing OTel JS exporter at the OTLP ingest
+  of `nova serve` (`/api/otlp/v1/traces`). `nova server`, which serves `/v0`, has
+  no such route: pass `{ url, token }` of the `nova serve` instance (see *Usage*).
+  It does NOT encode or send OTLP — **you bring your own exporter**
 - Auth: static bearer token **or** an async token-provider callback
   (`() => Promise<string>`) so your app owns refresh against its IdP
 - Typed `NovaFabricApiError` mapped from the standard error envelope
-  (`{"error": {"code", "message", "details?"}}`)
+  (`{"error": {"code", "message", "details?"}}`). A `{"detail": ...}` answer (a
+  `422` such as `limit` above 500, or an unknown route) has code `unknown_error`,
+  with the reason in `message` and `details.detail`
 - Retry of a request the server turned away before running it (see *Retries*)
+- A redirect is never followed: it throws `NovaFabricApiError` (in a browser with
+  `status` 0, which hides the real one)
+- `iterateCapsules` throws code `pagination_loop` if the server repeats a cursor
+- Optional deadline and `AbortSignal` (see *Timeouts and abort*)
 - RFC 9745 `Deprecation` / RFC 8594 `Sunset` header surfacing (ADR-0188):
   exposed on every result's `meta` and warned via `console.warn` once per
   process per endpoint
@@ -65,12 +72,34 @@ the request, so a `submitScore` or `exportEvidence` is safe to send again.
 - The wait is the `Retry-After` time (capped 30 s) plus jitter; without a usable
   value, a jittered backoff of up to 0.5 s, then up to 1 s.
 - After the last try the client throws `ServerBusyError`, a
-  `NovaFabricApiError` with `attempts` and `retryAfter` (seconds).
+  `NovaFabricApiError` with `attempts`.
+
+Every `NovaFabricApiError` has `retryAfter`: the answer's `Retry-After` in seconds,
+or `undefined`. A `503` with code `stream_busy` (a score stream another writer
+holds) carries it; the SDK does not retry that one, so the wait is yours.
 
 Nothing else is retried: not an unmarked `503`, not a network failure, and not a
 `429`. A browser calling a server on another origin sees the header only if that
 origin's CORS setup lists `X-Nova-Admission` and `Retry-After` in
-`Access-Control-Expose-Headers`; without it there is no retry.
+`Access-Control-Expose-Headers`; without it there is no retry and `retryAfter`
+is `undefined`.
+
+## Timeouts and abort
+
+A call has no deadline unless you set one, for the client or per call:
+
+```ts
+const client = new NovaFabricClient({ baseUrl, timeoutMs: 10_000 });
+
+const controller = new AbortController();
+await client.getCapsule(runId, { signal: controller.signal, timeoutMs: 2_000 });
+```
+
+`RequestOptions` is the last argument of every method that sends a request. The
+deadline covers the whole call: the token provider, each try, the waits between
+tries and reading the body. Past it the call rejects with a `DOMException` named
+`TimeoutError`; an aborted `signal` rejects it with `signal.reason`. A `POST` that
+was already sent may still take effect on the server.
 
 ## Module formats
 
@@ -146,9 +175,13 @@ const { data: bundle } = await client.exportEvidence({
 const { data: zipBytes } = await client.downloadEvidenceBundle(bundle.bundle_id);
 // zipBytes is a Uint8Array — write it to disk, or wrap it in a Blob in the browser.
 
-// Point YOUR OWN OTel exporter at the deployment's OTLP ingest (ADR-0177).
+// Point YOUR OWN OTel exporter at the OTLP ingest of `nova serve` (ADR-0177).
 // The SDK returns the URL + auth headers; it does not encode/send OTLP.
-const { url, headers } = await client.otlpTraceEndpoint();
+// `serveToken` is that instance's token, not the /v0 one.
+const { url, headers } = await client.otlpTraceEndpoint({
+  url: "https://serve.example.com",
+  token: serveToken,
+});
 // import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 // const exporter = new OTLPTraceExporter({ url, headers });
 ```

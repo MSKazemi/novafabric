@@ -31,10 +31,12 @@ from typing import IO
 
 from pydantic import BaseModel, Field
 
+from novafabric._dsn import redact_url_credentials
 from novafabric._safe_path import is_safe_path_segment
 from novafabric.evidence_fabric._nats_names import (
     DEFAULT_EVIDENCE_STREAM,
     DEFAULT_EVIDENCE_SUBJECT,
+    log_nats_error,
     stream_not_found_message,
 )
 
@@ -125,7 +127,9 @@ def rebuild_from_events(
     Pure core of the rebuild: deterministic, no broker access. Events that
     are not JSON objects or carry no ``run_id`` are routed to the
     ``_unattributed`` partition rather than dropped (an auditor must see
-    them). ``seq`` fields, when present, must be strictly increasing per run.
+    them); so are payloads that cannot be decoded (bad encoding, nesting too
+    deep) and a ``run_id`` that is not valid Unicode text. ``seq`` fields, when
+    present, must be strictly increasing per run.
 
     Each run's file name comes from :func:`partition_file_name`, and every file
     is created exclusively: a target that already holds one raises
@@ -150,9 +154,15 @@ def rebuild_from_events(
                 record = json.loads(payload)
                 if isinstance(record, dict):
                     run_id = str(record.get("run_id") or UNATTRIBUTED)
+                    # A lone surrogate (a JSON escape such as \\ud800) names no file
+                    # and cannot be written into the report.
+                    run_id.encode("utf-8")
                     raw_seq = record.get("seq")
                     seq = int(raw_seq) if isinstance(raw_seq, int) else None
-            except json.JSONDecodeError:
+            except UnicodeEncodeError:
+                run_id = UNATTRIBUTED
+            except (ValueError, RecursionError):
+                # One publisher's bad payload must not abort everyone's rebuild.
                 pass
             fh = handles.get(run_id)
             if fh is None:
@@ -229,6 +239,7 @@ class OffsetReplayRebuilder:
         """
         try:
             import nats
+            from nats.errors import Error as NatsError
             from nats.js.api import ConsumerConfig, DeliverPolicy
             from nats.js.errors import NotFoundError
         except ImportError as exc:  # pragma: no cover - import guard
@@ -237,12 +248,19 @@ class OffsetReplayRebuilder:
             ) from exc
 
         payloads: list[bytes] = []
-        nc = await nats.connect(
-            self._nats_url,
-            connect_timeout=3,
-            allow_reconnect=False,
-            max_reconnect_attempts=1,
-        )
+        try:
+            nc = await nats.connect(
+                self._nats_url,
+                connect_timeout=3,
+                allow_reconnect=False,
+                max_reconnect_attempts=1,
+                error_cb=log_nats_error,
+            )
+        except (NatsError, OSError, ValueError) as exc:
+            raise RebuildError(
+                f"broker unreachable at {redact_url_credentials(self._nats_url)}: "
+                f"{type(exc).__name__}"
+            ) from exc
         try:
             js = nc.jetstream()
             try:

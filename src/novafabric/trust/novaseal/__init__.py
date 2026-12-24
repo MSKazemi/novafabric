@@ -442,9 +442,24 @@ class NovaSeal:
         )
 
     def rotate_key(self, new_key_config: KeyConfig) -> RotationReceipt:
-        """Append a key-rotation log entry; future seals use the new key."""
+        """Append a key-rotation log entry; future seals use the new key.
+
+        Local PEM keys only.
+
+        Raises:
+            SealError: a ``SigningBackend`` signs for this instance, or the new
+                       config is not a local profile. Nothing is logged.
+        """
+        if self._backend is not None or new_key_config.profile != "local":
+            # A backend ignores KeyConfig: it would keep signing with the old key
+            # while the log recorded a rotation to the new one.
+            raise SealError(
+                "rotate_key supports local PEM keys only; this signing backend "
+                "cannot be switched. Create a new NovaSeal with the new backend."
+            )
         old_fingerprint = _keyid_from_cert(self._cert_path)
-        new_fingerprint = _keyid_from_cert(Path(new_key_config.cert_path))
+        new_cert_path = Path(new_key_config.cert_path).expanduser()
+        new_fingerprint = _keyid_from_cert(new_cert_path)
 
         rotation_entry: dict[str, object] = {
             "event": "key_rotation",
@@ -455,8 +470,8 @@ class NovaSeal:
 
         # Switch to new key
         self._config = new_key_config
-        self._key_path = Path(new_key_config.key_path)
-        self._cert_path = Path(new_key_config.cert_path)
+        self._key_path = Path(new_key_config.key_path).expanduser()
+        self._cert_path = new_cert_path
 
         return RotationReceipt(
             old_key_fingerprint=old_fingerprint,

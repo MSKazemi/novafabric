@@ -10,7 +10,11 @@ fall back to the capsule filesystem scan exactly as before.
 from __future__ import annotations
 
 import sqlite3
+from itertools import islice
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from novafabric.registry.runs_cache import (
     aggregate_runs_by_agent,
@@ -21,10 +25,12 @@ from novafabric.registry.runs_cache import (
     runs_totals,
     upsert_run,
 )
+from novafabric.serve import reports
 from novafabric.serve.reports import (
     COST_BURN_COLS,
     EXECUTIVE_COLS,
     THROUGHPUT_COLS,
+    RunHistoryPagingError,
     iter_run_history_csv,
     report_cost_burn,
     report_executive_summary,
@@ -102,9 +108,11 @@ def test_aggregate_runs_daily_buckets_and_window(tmp_path: Path) -> None:
     # window filter: only day 2
     only_d2 = aggregate_runs_daily(con, since="2026-07-02")
     assert [b["bucket"] for b in only_d2] == ["2026-07-02"]
-    # until compares on the date prefix (whole day covered)
-    only_d1 = aggregate_runs_daily(con, until="2026-07-01T00:00:00Z")
+    # a bare until date covers its whole day
+    only_d1 = aggregate_runs_daily(con, until="2026-07-01")
     assert [b["bucket"] for b in only_d1] == ["2026-07-01"]
+    # an until time is an instant: midnight is before that day's runs
+    assert aggregate_runs_daily(con, until="2026-07-01T00:00:00Z") == []
     con.close()
 
 
@@ -240,6 +248,38 @@ def test_iter_run_history_csv_single_header(tmp_path: Path) -> None:
     assert lines[0].startswith("run_id,")
     assert sum(1 for ln in lines if ln.startswith("run_id,")) == 1  # one header
     assert len(lines) == 1 + 4  # header + all rows across pages
+
+
+@pytest.mark.parametrize("page_size", [1, 2, 3, 4])
+def test_iter_run_history_csv_ends_over_undated_runs(tmp_path: Path, page_size: int) -> None:
+    db = tmp_path / "r.db"
+    _seed(db)
+    con = sqlite3.connect(str(db))
+    for run_id in ("u3", "u2", "u1"):
+        upsert_run(con, {"run_id": run_id, "created_at": None})
+    con.commit()
+    con.close()
+    export = iter_run_history_csv(tmp_path / "caps", db_path=db, page_size=page_size)
+    # islice: a paging fault can stream for ever, so never drain without a bound.
+    body = "".join(islice(export, 20))
+    ids = [ln.split(",")[0] for ln in body.split("\r\n") if ln][1:]
+    assert ids == ["r4", "r3", "r2", "r1", "u3", "u2", "u1"]
+
+
+def test_iter_run_history_csv_fails_when_a_page_does_not_advance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "r.db"
+    _seed(db)
+
+    def _stuck(*args: Any, **kwargs: Any) -> Any:
+        return ["run_id"], [{"run_id": "r1"}], ("2026-07-01T08:00:00Z", "r1"), 1
+
+    monkeypatch.setattr(reports, "report_run_history_page", _stuck)
+    export = iter_run_history_csv(tmp_path / "caps", db_path=db, page_size=1)
+    next(export)
+    with pytest.raises(RunHistoryPagingError):
+        next(export)
 
 
 def test_report_builders_fall_back_when_cache_empty(tmp_path: Path) -> None:

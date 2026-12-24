@@ -19,7 +19,8 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
+
+from novafabric.cli._markup import safe as escape
 
 console = Console()
 err_console = Console(stderr=True)
@@ -163,7 +164,8 @@ def export_blob_cmd(
     destination — already-present blobs are skipped, so re-runs are idempotent
     and an interrupted export resumes. The signed ``export-manifest.json`` is
     written LAST: its presence means the batch is complete. Source capsules are
-    never modified. A capsule holding a symbolic link refuses the batch
+    never modified. A capsule with capture_incomplete or capture_tampered still
+    exports; its flags are printed. A capsule holding a symbolic link refuses the batch
     (exit 2, nothing written): packing never follows a link. So does a member
     whose capsule.yaml or redaction-proof.json is present but unusable (a FIFO,
     directory); in a --since/--until/--query scan such a capsule refuses the
@@ -219,6 +221,14 @@ def export_blob_cmd(
     )
     from novafabric.query.indexer import first_ids
     from novafabric.storage._s3_worm import WormLockUnverifiedError
+
+    # A scan of a mistyped root finds nothing and would sign an empty batch.
+    if capsule_dir is not None and not capsule_dir.is_dir():
+        err_console.print(
+            f"[red]Error:[/red] --capsule-dir is not a directory: {escape(str(capsule_dir))}",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1)
 
     try:
         selection = select_capsules(

@@ -37,9 +37,9 @@ from typing import Annotated, Any, Optional
 import typer
 from pydantic import BaseModel
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric._capsule_fs import CapsuleEntryError
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
 from novafabric.compliance.export.genai_csa_profile import build_genai_csa_profile
@@ -189,7 +189,8 @@ def iso42001_cmd(
         if ref is None:
             raise typer.BadParameter(f"{capsule} is not a capsule directory (no capsule.yaml)")
         if verdict.reason == "seal_removed":
-            raise typer.BadParameter(str(CapsuleSealInvalidError(capsule, verdict.reason)))
+            refusal = CapsuleSealInvalidError(capsule, verdict.reason, verdict.detail)
+            raise typer.BadParameter(str(refusal))
         if seal == "invalid":
             raise typer.BadParameter(
                 f"{capsule}: the capsule carries a .seal that failed seal verification "

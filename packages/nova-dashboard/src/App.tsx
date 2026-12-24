@@ -49,6 +49,10 @@ const VIEW_MODES: Array<{ id: ViewMode; label: string }> = [
   { id: "tv5", label: "3D (experimental)" },
 ];
 
+/** Shown while a live stream is down, so old counts and nodes are not read as current. */
+export const STREAM_DOWN_NOTICE =
+  "Live updates are disconnected: the counts and graph show the last data received. Reconnecting…";
+
 // A graph mode renders into the shared Sigma container.
 const GRAPH_MODES: ViewMode[] = ["cluster", "callgraph"];
 
@@ -75,6 +79,7 @@ export default function App(): React.ReactElement {
   const clientRef = useRef<TDPClient | null>(null);
   const [metrics, setMetrics] = useState<MetricSummaryEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [down, setDown] = useState({ topology: false, metrics: false });
   const [notEnabled, setNotEnabled] = useState(false);
   // Asked once: without a WebGL context the graph renderer cannot start.
   const [graphOff, setGraphOff] = useState(() => !webglAvailable());
@@ -141,6 +146,7 @@ export default function App(): React.ReactElement {
     });
 
     client.onMetricFrame((ev: MetricSummaryEvent) => setMetrics(ev));
+    client.onStreamStatus((stream, up) => setDown((d) => ({ ...d, [stream]: !up })));
 
     // Fetch initial cluster layer, then inter-cluster edges
     void authFetch(token, clustersUrl(window.location), {
@@ -155,7 +161,10 @@ export default function App(): React.ReactElement {
         // Fetch inter-cluster edges after cluster nodes exist in graph
         return authFetch(token, clusterEdgesUrl(window.location));
       })
-      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new HttpError(r.status);
+        return r.json();
+      })
       .then((edges) => {
         model.applyClusterEdges(
           edges as Array<{ source_cluster: number; target_cluster: number; count: number }>,
@@ -296,6 +305,22 @@ export default function App(): React.ReactElement {
           }}
         >
           {NO_WEBGL_NOTICE}
+        </div>
+      )}
+
+      {(down.topology || down.metrics) && (
+        <div
+          role="alert"
+          style={{
+            padding: "6px 12px",
+            background: "#fef2f2",
+            borderBottom: "1px solid #fecaca",
+            color: "#991b1b",
+            fontSize: 12,
+            fontFamily: "monospace",
+          }}
+        >
+          {STREAM_DOWN_NOTICE}
         </div>
       )}
 

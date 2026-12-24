@@ -1,0 +1,165 @@
+"""``nova evidence sample-index`` and ``verify-sample``: a signed, offline audit sample."""
+
+from __future__ import annotations
+
+import base64
+import json
+import socket
+import sys
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner, Result
+
+from novafabric.capture.orchestrator import CaptureOrchestrator
+from novafabric.cli.main import app
+from novafabric.evidence.intoto import dsse_sign
+from novafabric.evidence.sample_index import select_seeded
+from novafabric.evidence.signing import LocalSigner, generate_keypair
+
+runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+
+
+def _key(tmp_path: Path, name: str = "keys") -> tuple[Path, Path]:
+    (tmp_path / name).mkdir()
+    return generate_keypair(tmp_path / name)
+
+
+def _bundle(tmp_path: Path, key: Path, name: str) -> tuple[Path, str]:
+    """A signed Evidence Bundle of one captured run, and that run's id."""
+    run = CaptureOrchestrator(base_dir=tmp_path / "runs").run(
+        command=[sys.executable, "-c", "pass"]
+    )
+    (tmp_path / "bundles").mkdir(exist_ok=True)
+    out = tmp_path / "bundles" / name
+    result = runner.invoke(
+        app, ["export-evidence", str(run.capsule_dir), "--key", str(key), "--output", str(out)]
+    )
+    assert result.exit_code == 0, result.output
+    with zipfile.ZipFile(out) as zf:
+        envelope = json.loads(zf.read("attestations/run.intoto.json"))
+    statement = json.loads(base64.b64decode(envelope["payload"]))
+    return out, statement["predicate"]["run_id"]
+
+
+def _index(tmp_path: Path, key: Path, runs: list[str], *extra: str) -> Result:
+    (tmp_path / "runs.txt").write_text("\n".join(runs) + "\n")
+    args = ["evidence", "sample-index", "--population", "runs.txt", "--key", str(key)]
+    return runner.invoke(app, [*args, "--output", "index.json", *extra])
+
+
+def _verify(pub: Path) -> Result:
+    args = ["evidence", "verify-sample", "index.json", "--bundle-dir", "bundles"]
+    return runner.invoke(app, [*args, "--public-key", str(pub)])
+
+
+def _statement(path: Path) -> dict[str, Any]:
+    return json.loads(base64.b64decode(json.loads(path.read_text())["payload"]))
+
+
+def test_a_sample_verifies_offline_under_the_pinned_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key, pub = _key(tmp_path)
+    bundle, run_id = _bundle(tmp_path, key, "a.zip")
+    result = _index(
+        tmp_path, key, [run_id, "run-other"], "--select", run_id, "--bundle", str(bundle),
+        "--control", "E015.1", "--control-release", "2026-Q4",
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+
+    def _no_network(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("verification opened a socket")
+
+    monkeypatch.setattr(socket, "socket", _no_network)
+    verified = _verify(pub)
+
+    assert verified.exit_code == 0, verified.output
+    assert "VALID" in verified.output
+    assert "omitted 1" in verified.output
+    predicate = _statement(tmp_path / "index.json")["predicate"]
+    assert predicate["controls"]["ids"] == ["E015.1"]
+    assert predicate["counts"]["with_bundle"] == 1
+
+
+def test_modified_missing_wrong_signer_and_unobserved_never_pass(tmp_path: Path) -> None:
+    key, pub = _key(tmp_path)
+    _other_key, other_pub = _key(tmp_path, "other")
+    bundle, run_id = _bundle(tmp_path, key, "a.zip")
+    result = _index(
+        tmp_path, key, [run_id, "run-unexported"],
+        "--select", run_id, "--select", "run-unexported", "--bundle", str(bundle),
+    )  # fmt: skip
+    assert result.exit_code == 0, result.output
+    unobserved = _verify(pub)
+    assert unobserved.exit_code == 1
+    assert "NOT_OBSERVED" in unobserved.output
+
+    wrong = _verify(other_pub)
+    assert wrong.exit_code == 1
+    assert "not valid" in wrong.output
+
+    bundle.write_bytes(bundle.read_bytes() + b"x")
+    assert "INVALID_SEAL" in _verify(pub).output
+    bundle.unlink()
+    assert "MISSING" in _verify(pub).output
+
+
+def test_a_bundle_signed_by_an_unpinned_key_is_unverifiable(tmp_path: Path) -> None:
+    key, pub = _key(tmp_path)
+    other_key, _ = _key(tmp_path, "other")
+    bundle, run_id = _bundle(tmp_path, other_key, "a.zip")
+    built = _index(tmp_path, key, [run_id], "--select", run_id, "--bundle", str(bundle))
+    assert built.exit_code == 0, built.output
+
+    result = _verify(pub)
+
+    assert result.exit_code == 1
+    assert "UNVERIFIABLE" in result.output
+
+
+def test_a_resigned_index_that_swaps_the_seeded_sample_is_reported(tmp_path: Path) -> None:
+    key, pub = _key(tmp_path)
+    runs = [f"run-{i}" for i in range(8)]
+    assert _index(tmp_path, key, runs, "--size", "2", "--seed", "s1").exit_code == 0
+    statement = _statement(tmp_path / "index.json")
+    samples = statement["predicate"]["samples"]
+    chosen = [s["run_id"] for s in samples]
+    assert chosen == select_seeded(list(reversed(runs)), size=2, seed="s1")
+    samples[0]["run_id"] = next(r for r in runs if r not in chosen)
+    (tmp_path / "index.json").write_text(json.dumps(dsse_sign(statement, LocalSigner(key))))
+    (tmp_path / "bundles").mkdir()
+
+    result = _verify(pub)
+
+    assert result.exit_code == 1
+    assert "not what the seed and population give" in result.output
+
+
+@pytest.mark.parametrize(
+    ("runs", "extra"),
+    [
+        (["run-a", "run-a"], ["--select", "run-a"]),
+        (["run-a"], ["--select", "run-b"]),
+        (["run-a"], ["--size", "1"]),
+        (["run-a"], ["--size", "2", "--seed", "s"]),
+        (["run-a"], ["--select", "run-a", "--control", "free text", "--control-release", "r"]),
+    ],
+)
+def test_ambiguous_input_is_refused_and_nothing_is_written(
+    tmp_path: Path, runs: list[str], extra: list[str]
+) -> None:
+    key, _ = _key(tmp_path)
+
+    result = _index(tmp_path, key, runs, *extra)
+
+    assert result.exit_code == 1, result.output
+    assert not (tmp_path / "index.json").exists()

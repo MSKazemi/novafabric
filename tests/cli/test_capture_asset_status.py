@@ -292,6 +292,32 @@ class TestCaptureCLI:
         )
         assert result.exit_code == 0, result.output
 
+    @pytest.mark.parametrize(
+        "flags",
+        [
+            ["--require-asset-status", "production"],
+            ["--require-registered"],
+            ["--asset", "cap-check-tool@1.0.0", "--require-asset-status", ""],
+        ],
+    )
+    def test_requirement_that_cannot_be_checked_runs_nothing(
+        self, tmp_path: Path, flags: list[str]
+    ) -> None:
+        """A required check with no asset or no status refuses; the command never runs."""
+        ran = tmp_path / "ran"
+        result = runner.invoke(
+            app,
+            [
+                "capture",
+                "--output-dir", str(tmp_path / "runs"),
+                *flags,
+                sys.executable, "-c", f"open({str(ran)!r}, 'w').close()",
+            ],
+        )
+        assert result.exit_code == 2, result.output
+        assert not ran.exists()
+        assert not (tmp_path / "runs").exists()
+
     def test_require_registered_blocks_unregistered_asset(
         self, tmp_path: Path, db_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

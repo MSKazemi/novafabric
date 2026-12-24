@@ -51,6 +51,9 @@ var spoolSeq uint64
 // spoolMu serialises concurrent SpoolWrite calls in this process.
 var spoolMu sync.Mutex
 
+// budget keeps every directory this process writes under its byte bound.
+var budget spool.Budget
+
 // headerSize is the fixed byte length of the segment header (mirrors spool/segment.go).
 const headerSize = 16
 
@@ -65,22 +68,58 @@ const maxCommitAttempts = 64
 
 // SpoolWrite writes a single JSON event to the local spool directory at
 // spoolDir.  The event is written to a new <seq>.jsonl file using the same
-// 16-byte-header format as the Go spool package.
+// 16-byte-header format as the Go spool package.  The directory is kept under
+// NOVAFABRIC_SPOOL_MAX_MB (default 256), as read when the library was loaded.
 //
-// Returns 0 on success, -1 on error.  Call SpoolLastError to retrieve the
-// error string after a -1 return.
+// Returns 0 on success, -2 when the spool is full (the event is not written and
+// SpoolRefusedCount goes up), -1 on any other error.  Call SpoolLastError to
+// retrieve the error string after a non-zero return.
 //
 //export SpoolWrite
 func SpoolWrite(spoolDir *C.char, eventJSON *C.char, eventLen C.int) C.int {
+	return SpoolWriteBounded(spoolDir, eventJSON, eventLen, 0)
+}
+
+// SpoolWriteBounded is SpoolWrite with an explicit byte bound; maxBytes <= 0
+// means the environment's.
+//
+//export SpoolWriteBounded
+func SpoolWriteBounded(spoolDir *C.char, eventJSON *C.char, eventLen C.int, maxBytes C.longlong) C.int {
 	dir := C.GoString(spoolDir)
-	data := C.GoBytes(unsafe.Pointer(eventJSON), eventLen)
-	if err := writeSegment(dir, data); err != nil {
-		errMu.Lock()
-		lastError = err.Error()
-		errMu.Unlock()
-		return -1
+	err := checkEventLen(int(eventLen))
+	if err == nil {
+		err = writeBounded(dir, C.GoBytes(unsafe.Pointer(eventJSON), eventLen), int64(maxBytes))
 	}
-	return 0
+	if err == nil {
+		return 0
+	}
+	errMu.Lock()
+	lastError = err.Error()
+	errMu.Unlock()
+	if errors.Is(err, spool.ErrBackpressure) {
+		return -2
+	}
+	return -1
+}
+
+// SpoolRefusedCount is how many writes this process refused because a spool was full.
+//
+//export SpoolRefusedCount
+func SpoolRefusedCount() C.ulonglong {
+	return C.ulonglong(budget.Refused())
+}
+
+// checkEventLen refuses a length before the event is copied. C.GoBytes panics on a negative
+// one, which kills the process that loaded this library. One byte over the limit is the
+// trailing newline CheckEvent removes.
+func checkEventLen(n int) error {
+	if n < 0 {
+		return fmt.Errorf("SpoolWrite: negative event length %d", n)
+	}
+	if n > spool.MaxEventBytes+1 {
+		return spool.ErrEventTooLarge
+	}
+	return nil
 }
 
 // writeSegment commits one event as a new segment, never replacing another.
@@ -94,9 +133,21 @@ func SpoolWrite(spoolDir *C.char, eventJSON *C.char, eventLen C.int) C.int {
 // it; a collision with another process moves to the next sequence. link is a
 // POSIX commit primitive, not a lock, and works on NFS and Lustre.
 func writeSegment(dir string, data []byte) error {
+	return writeBounded(dir, data, 0)
+}
+
+// writeBounded is writeSegment under a byte bound; maxBytes <= 0 reads the environment.
+func writeBounded(dir string, data []byte, maxBytes int64) error {
 	// The reader skips a longer line and acknowledges past it, so refuse it here.
-	if len(data) > spool.MaxEventBytes {
-		return spool.ErrEventTooLarge
+	// It would read a newline as the end of the event, so refuse that too.
+	data, err := spool.CheckEvent(data)
+	if err != nil {
+		return err
+	}
+	if maxBytes <= 0 {
+		if maxBytes, err = spool.ParseMaxBytes(os.Getenv(spool.MaxMBEnv)); err != nil {
+			return err
+		}
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("SpoolWrite: mkdir %s: %w", dir, err)
@@ -104,6 +155,9 @@ func writeSegment(dir string, data []byte) error {
 	spoolMu.Lock()
 	defer spoolMu.Unlock()
 
+	if err := budget.Reserve(dir, spool.SegmentBytes(data), maxBytes); err != nil {
+		return err
+	}
 	seq, err := nextSeq(dir)
 	if err != nil {
 		return err

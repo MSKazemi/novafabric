@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Mapping
+import shutil
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -63,10 +65,12 @@ def _text(value: Any) -> str | None:
 
 
 def _model_placeholder(ev: dict[str, Any]) -> dict[str, Any]:
-    """A model call that ran live. Only what the replay observed: which provider
-    and surface -- never a request, a response, a timing or a status (the replay
-    did not see how it ended). Valid under the schemas' placeholder branch."""
-    extensions: dict[str, Any] = {RECORD_ROLE_EXT: ROLE_LOGICAL, PLACEHOLDER_EXT: "live"}
+    """A model call the replay let through. Only what it observed: which provider
+    and surface -- never a request, a response or a timing. A live call has no status
+    (the replay did not see how it ended); one the sandbox blocked is ``refused`` and
+    ``denied``. Valid under the schemas' placeholder branch."""
+    kind = "refused" if ev.get("blocked") else "live"
+    extensions: dict[str, Any] = {RECORD_ROLE_EXT: ROLE_LOGICAL, PLACEHOLDER_EXT: kind}
     surface = _text(ev.get("surface"))
     if surface is not None:
         extensions[REPLAY_SURFACE_EXT] = surface
@@ -78,6 +82,8 @@ def _model_placeholder(ev: dict[str, Any]) -> dict[str, Any]:
     provider = _text(ev.get("system")) or _text(ev.get("provider"))
     if provider is not None:
         record["gen_ai.system"] = provider
+    if kind != "live":
+        record["status"] = "denied"
     record["extensions"] = extensions
     return record
 
@@ -174,6 +180,27 @@ def _environment(
         return None
 
 
+def remove_unscanned_files(result_dir: Path) -> None:
+    """Remove all a replay wrote into its own *result_dir* but ``replay_result.yaml``."""
+    for path in result_dir.iterdir():
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
+        elif path.name != "replay_result.yaml":
+            path.unlink(missing_ok=True)
+
+
+@contextmanager
+def unmasked_removed(result_dir: Path, masking_pipeline: Any) -> Iterator[None]:
+    """A Ctrl-C or an exit while the capsule is written and masked leaves no file the
+    maskers have not been through: without the proof, all of them go."""
+    try:
+        yield
+    except BaseException:
+        if masking_pipeline is not None and not (result_dir / "redaction-proof.json").is_file():
+            remove_unscanned_files(result_dir)
+        raise
+
+
 def write_mocked_replay_capsule(
     *,
     result_dir: Path,
@@ -191,6 +218,7 @@ def write_mocked_replay_capsule(
     finished_at: str,
     finish: Callable[[Path | None], _T],
     command_environ: Mapping[str, str] | None = None,
+    masking_pipeline: Any = None,
 ) -> _T:
     """Write the mocked replay's capsule into *result_dir* and return what *finish* does.
 
@@ -207,53 +235,64 @@ def write_mocked_replay_capsule(
     # The same finalization as every in-process capsule (main secret scan, manifest
     # redaction, lineage, residual pass, evidence digests, manifest gate, opt-in seal):
     # a replay capsule holds replayed output, so it gets no weaker treatment.
-    writer = CapsuleWriter(run_id=result_dir.name, base_dir=result_dir.parent)
-    writer.open()
-    for name, data in (("stdout.txt", stdout), ("stderr.txt", stderr)):
-        if data:
-            writer.write_bytes(f"outputs/{name}", data)
-    served_models, served_tools = replayed_streams(model_calls, tool_calls, events)
-    writer.write_text("model-calls.jsonl", _jsonl(served_models))
-    writer.write_text("tool-calls.jsonl", _jsonl(served_tools))
-    env_lock = _environment(created_at, replay_id, command_environ)
-    if env_lock is not None:
-        writer.write_text("env.lock", yaml.dump(env_lock, allow_unicode=True))
-    manifest: dict[str, Any] = {
-        "run_id": replay_id,
-        "replay_mode": "mocked",
-        "replay_of_run_id": source_run_id,
-        "created_at": created_at,
-        "finished_at": finished_at,
-        "status": status,
-        "command": source_manifest.get("command", []),
-        "environment_ref": "env.lock" if env_lock is not None else None,
-        "model_calls_ref": "model-calls.jsonl",
-        "tool_calls_ref": "tool-calls.jsonl",
-        "redaction_proof_ref": "redaction-proof.json",
-        "replay_result_ref": "replay_result.yaml",
-        "model_call_count": len(served_models),
-        "tool_call_count": len(served_tools),
-        "exit_code": exit_code,
-    }
-    finished: list[_T] = []
-    failed: list[Exception] = []
-
-    def _last_file() -> None:
-        try:
-            finished.append(finish(result_dir))
-        except Exception as exc:  # finalization swallows it; the replay must not
-            failed.append(exc)
-            raise
-
-    finalize_in_process_capsule(
-        result_dir, manifest, run_id=replay_id, writer=writer, before_digests=_last_file
+    writer = CapsuleWriter(
+        run_id=result_dir.name, base_dir=result_dir.parent,
+        masked=masking_pipeline is not None,
     )
+    writer.open()
+    with unmasked_removed(result_dir, masking_pipeline):
+        for name, data in (("stdout.txt", stdout), ("stderr.txt", stderr)):
+            if data:
+                writer.write_bytes(f"outputs/{name}", data)
+        served_models, served_tools = replayed_streams(model_calls, tool_calls, events)
+        writer.write_text("model-calls.jsonl", _jsonl(served_models))
+        writer.write_text("tool-calls.jsonl", _jsonl(served_tools))
+        env_lock = _environment(created_at, replay_id, command_environ)
+        if env_lock is not None:
+            writer.write_text("env.lock", yaml.dump(env_lock, allow_unicode=True))
+        manifest: dict[str, Any] = {
+            "run_id": replay_id,
+            "replay_mode": "mocked",
+            "replay_of_run_id": source_run_id,
+            "created_at": created_at,
+            "finished_at": finished_at,
+            "status": status,
+            "command": source_manifest.get("command", []),
+            "environment_ref": "env.lock" if env_lock is not None else None,
+            "model_calls_ref": "model-calls.jsonl",
+            "tool_calls_ref": "tool-calls.jsonl",
+            "redaction_proof_ref": "redaction-proof.json",
+            "replay_result_ref": "replay_result.yaml",
+            "model_call_count": len(served_models),
+            "tool_call_count": len(served_tools),
+            "exit_code": exit_code,
+        }
+        finished: list[_T] = []
+        failed: list[Exception] = []
+
+        def _last_file() -> None:
+            try:
+                finished.append(finish(result_dir))
+            except Exception as exc:  # finalization swallows it; the replay must not
+                failed.append(exc)
+                raise
+
+        finalize_in_process_capsule(
+            result_dir, manifest, run_id=replay_id, writer=writer, before_digests=_last_file,
+            masking_pipeline=masking_pipeline,
+        )
     if failed:
         raise failed[0]
     scanned = (result_dir / "redaction-proof.json").is_file()
     if not scanned:  # never leave replayed output on disk unscanned
-        logger.warning("novafabric: replay capsule secret scan failed; output streams removed")
-        for name in ("stdout.txt", "stderr.txt"):
-            (result_dir / "outputs" / name).unlink(missing_ok=True)
+        if masking_pipeline is None:
+            logger.warning("novafabric: replay capsule secret scan failed; output streams removed")
+            for name in ("stdout.txt", "stderr.txt"):
+                (result_dir / "outputs" / name).unlink(missing_ok=True)
+        else:  # nor unmasked: the streams and env.lock go too
+            logger.warning(
+                "novafabric: replay capsule secret scan or masking failed; capsule removed"
+            )
+            remove_unscanned_files(result_dir)
     # Finalization stopped before the last file (the capsule is unsealed).
     return finished[0] if finished else finish(result_dir if scanned else None)

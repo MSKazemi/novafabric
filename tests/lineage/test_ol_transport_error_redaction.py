@@ -41,7 +41,7 @@ def test_userinfo_token_in_error_text_is_not_printed(
 ) -> None:
     _configure(monkeypatch, f"https://user:{_SECRET}@marquez.example:5000/base")
     exc = http.client.InvalidURL(f"nonnumeric port: '{_SECRET}@marquez.example'")
-    with patch("urllib.request.urlopen", _raise(exc)):
+    with patch("novafabric.lineage._ol_transport._open", _raise(exc)):
         emit_if_configured(_EVENTS)  # must not raise
     err = capsys.readouterr().err
     assert "OpenLineage HTTP emit" in err
@@ -69,7 +69,7 @@ def test_http_status_is_reported(
     url = f"https://marquez.example/api?key={_SECRET}"
     _configure(monkeypatch, url)
     exc = urllib.error.HTTPError(url, 401, "Unauthorized", http.client.HTTPMessage(), None)
-    with patch("urllib.request.urlopen", _raise(exc)):
+    with patch("novafabric.lineage._ol_transport._open", _raise(exc)):
         emit_if_configured(_EVENTS)
     err = capsys.readouterr().err
     assert "HTTP 401" in err
@@ -95,6 +95,6 @@ def test_each_response_is_closed() -> None:
         def __exit__(self, *args: object) -> None:
             closed.append(True)
 
-    with patch("urllib.request.urlopen", lambda req, timeout=5: _Response()):
+    with patch("novafabric.lineage._ol_transport._open", lambda req, timeout=5: _Response()):
         emit_http([{"eventType": "START"}, {"eventType": "COMPLETE"}], "http://m:5000")
     assert closed == [True, True]

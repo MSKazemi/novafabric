@@ -38,19 +38,28 @@ Accumulators (pure, provider-specific):
 
 from __future__ import annotations
 
+import atexit
 import contextvars
+import itertools
 import json
 import logging
+import os
 import time
 import types
-from collections.abc import Callable
+import weakref
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 
 from novafabric.capture._locks import CaptureLock, run_unblocked
-from novafabric.capture.event_recorder import current_scope
+from novafabric.capture.event_recorder import current_scope, get_current_writer
 from novafabric.capture.hooks._fail_open import MODEL_CALLS_STREAM
-from novafabric.capture.hooks._lifecycle import begin_call
+from novafabric.capture.hooks._lifecycle import (
+    CaptureWriter,
+    LiveCapture,
+    begin_call,
+    live_captures,
+)
 from novafabric.capture.hooks._stream_fragments import (
     STREAM_FRAGMENTS_EXT,
     EventOrder,
@@ -95,6 +104,11 @@ ANTHROPIC_STREAM_HELPER = "messages.stream"
 #: from a stream that ended before its terminal event, and on records captured
 #: before this key existed.
 RESPONSE_STATUS_EXT = "io.novafabric.response_status"
+
+#: Reverse-DNS extension key on a Chat Completions record: ``[[choice index, text]]``
+#: for each choice the provider refused. ``message.content`` stays as delivered
+#: (null); ``Message`` has no ``refusal`` field.
+REFUSAL_EXT = "io.novafabric.refusal"
 
 #: Largest ``RESPONSE_STATUS_EXT`` value (serialized JSON, characters) recorded.
 MAX_RESPONSE_STATUS_CHARS = 16 * 1024
@@ -175,7 +189,8 @@ class OpenAIChatStreamAccumulator:
             index = int(_get(choice, "index") or 0)
             state = self._choices.setdefault(
                 index,
-                {"role": "assistant", "content": [], "tool_calls": {}, "finish_reason": None},
+                {"role": "assistant", "content": [], "refusal": [], "tool_calls": {},
+                 "finish_reason": None},
             )
             delta = _get(choice, "delta")
             if _get(delta, "role"):
@@ -189,6 +204,8 @@ class OpenAIChatStreamAccumulator:
             if isinstance(_get(delta, "content"), str):
                 state["content"].append(_get(delta, "content"))
                 strings.append((index, None, _get(delta, "content")))
+            if isinstance(_get(delta, "refusal"), str):
+                state["refusal"].append(_get(delta, "refusal"))
             for call in _get(delta, "tool_calls") or []:
                 slot = state["tool_calls"].setdefault(
                     int(_get(call, "index") or 0), {"id": "", "name": "", "arguments": []}
@@ -236,6 +253,7 @@ class OpenAIChatStreamAccumulator:
                     role=state["role"],
                     content="".join(state["content"]) if state["content"] else None,
                     tool_calls=calls or None,
+                    refusal="".join(state["refusal"]) or None,
                 ),
                 finish_reason=state["finish_reason"],
             ))
@@ -383,6 +401,7 @@ class OpenAIResponsesStreamAccumulator:
         self.error_event: Any = None
         self._seed: Any = None
         self._text: list[str] = []
+        self._refusal: list[str] = []
         self._items: list[Any] = []
         self._item_indexes: list[int] = []
         self._text_indexes: set[int] = set()
@@ -408,6 +427,9 @@ class OpenAIResponsesStreamAccumulator:
             index = int(_get(event, "output_index") or 0)
             self._text_indexes.add(index)
             self._fragments.add([(0, None, _get(event, "delta") or "")])
+        elif kind == "response.refusal.delta":
+            # Joined with the text, as ``responses_choice`` does for a whole response.
+            self._refusal.append(_get(event, "delta") or "")
         elif kind == "response.function_call_arguments.delta":
             index = int(_get(event, "output_index") or 0)
             self._fragments.add([(0, index, _get(event, "delta") or "")])
@@ -439,11 +461,13 @@ class OpenAIResponsesStreamAccumulator:
         if self.final is not None:
             return self.final
         output: list[Any] = []
+        parts = []
         if self._text:
-            output.append(types.SimpleNamespace(
-                type="message", role="assistant",
-                content=[types.SimpleNamespace(type="output_text", text="".join(self._text))],
-            ))
+            parts.append(types.SimpleNamespace(type="output_text", text="".join(self._text)))
+        if self._refusal:
+            parts.append(types.SimpleNamespace(type="refusal", refusal="".join(self._refusal)))
+        if parts:
+            output.append(types.SimpleNamespace(type="message", role="assistant", content=parts))
         output.extend(self._items)
         return types.SimpleNamespace(
             id=_get(self._seed, "id"),
@@ -619,10 +643,43 @@ class CaptureBinding:
         self.context.copy().run(fn, *args)
 
 
+class ResponseNotRead(Exception):
+    """Not an error of the call: the read of its body never ended. Its capture ended
+    first, or the response was dropped and collected."""
+
+
+#: Raw-HTTP reads still open, in the order their calls were made: ``(process id, state)``.
+#: Weak, so that a response the workload drops is still collected and recorded then.
+_open_reads: dict[int, tuple[int, weakref.ReferenceType[_StreamState]]] = {}
+_open_ids = itertools.count()
+_exit_registered = False
+
+
+def end_open_reads(closing: Collection[LiveCapture] | None = None) -> None:
+    """Record each raw-HTTP read still open, as not read to its end.
+
+    *closing*: the captures being released, before their capsules close; ``None`` at
+    interpreter exit. A read made in no capture's scope ends with the last of them.
+    """
+    last = closing is not None and all(c in closing for c in live_captures())
+    # A copy: a collection while sorting can drop an entry.
+    for number, (pid, ref) in sorted(_open_reads.copy().items()):
+        state = ref()
+        # A forked child leaves its parent's reads to the parent.
+        if state is None or pid != os.getpid():
+            continue
+        if closing is None or state.belongs_to(closing, unbound=last):
+            _open_reads.pop(number, None)
+            state.finish(complete=False, error=ResponseNotRead())
+
+
 class _StreamState:
     def __init__(
         self, accumulator: Any, on_done: OnStreamDone, binding: CaptureBinding | None = None,
+        *, owed: bool = False,
     ) -> None:
+        """*owed*: a raw-HTTP read, to be recorded even if it never ends
+        (:func:`end_open_reads`)."""
         self._acc = accumulator
         self._on_done = on_done
         self._binding = binding if binding is not None else CaptureBinding.capture()
@@ -637,11 +694,33 @@ class _StreamState:
             self._binding.run(self._note_open)
         except Exception as exc:  # noqa: BLE001 -- capture must never fail the workload
             _log.debug("novafabric: could not note an open stream (%s)", type(exc).__name__)
+        self._number: int | None = None
+        if owed:
+            self._owe()
+
+    def _owe(self) -> None:
+        global _exit_registered
+        number = self._number = next(_open_ids)
+        _open_reads[number] = (
+            os.getpid(), weakref.ref(self, lambda _ref: _open_reads.pop(number, None)))
+        if not _exit_registered:
+            # ``nova capture`` never releases its child's capture. Registered at the
+            # first such read, so it runs before the handlers installed with the hooks.
+            _exit_registered = True
+            atexit.register(end_open_reads)
+
+    def belongs_to(self, captures: Collection[LiveCapture], *, unbound: bool) -> bool:
+        """True when this read's record is owed to one of *captures*; *unbound* answers
+        for a read made in no capture's scope."""
+        writer = self._binding.context.copy().run(get_current_writer, None)
+        return writer.capture in captures if isinstance(writer, CaptureWriter) else unbound
 
     def _note_open(self) -> None:
         self._call_done = begin_call(MODEL_CALLS_STREAM)
 
     def add(self, item: Any) -> None:
+        if self._done:  # recorded already: the workload may still be reading
+            return
         if self._first_ms is None:
             self._first_ms = int((time.monotonic() - self._t0) * 1000)
         self._count += 1
@@ -659,6 +738,8 @@ class _StreamState:
             if self._done:
                 return
             self._done = True
+        if self._number is not None:
+            _open_reads.pop(self._number, None)
         try:
             if not self._binding.is_live():
                 counted = self._call_done()

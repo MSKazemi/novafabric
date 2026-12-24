@@ -23,9 +23,9 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
-from novafabric.cli.assure_case import resolvable_digests_from
+from novafabric.cli._markup import safe as escape
+from novafabric.cli.assure_case import _misspelled_key, resolvable_digests_from
 
 console = Console()
 err_console = Console(stderr=True)
@@ -94,6 +94,16 @@ def assure_coverage_cmd(
         err_console.print("[red]Document must be a JSON object with a 'case' field.[/red]")
         raise typer.Exit(2)
 
+    misspelled = _misspelled_key(doc)
+    if misspelled is not None:
+        key, intended = misspelled
+        err_console.print(
+            f"[red]Unknown key[/red] '{escape(key)}': did you mean '{escape(intended)}'? "
+            "It would be ignored, so the document is refused.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(2)
+
     ledger: CurrencyLedger | None = None
     at: datetime | None = None
     try:
@@ -117,6 +127,26 @@ def assure_coverage_cmd(
     resolvable = resolvable_digests_from(doc)
     if resolvable is None:
         err_console.print("[red]'resolvable_digests' must be a list of strings.[/red]")
+        raise typer.Exit(2)
+
+    # The coverage walk tolerates a broken graph, so here it would report a goal as
+    # supported while part of its support is absent. Refuse it instead.
+    known: set[str] = set()
+    broken: list[str] = []
+    for node in case.nodes:
+        if node.id in known:
+            broken.append(f"duplicate node id {node.id!r}")
+        known.add(node.id)
+    broken += [
+        f"node {n.id!r} references unknown node {child!r}"
+        for n in case.nodes
+        for child in n.supported_by
+        if child not in known
+    ]
+    if broken:
+        err_console.print(
+            f"[red]Invalid coverage input:[/red] {escape('; '.join(broken[:5]))}", soft_wrap=True
+        )
         raise typer.Exit(2)
 
     coverage = compute_argument_coverage(

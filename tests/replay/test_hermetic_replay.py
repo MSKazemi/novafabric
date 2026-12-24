@@ -461,7 +461,6 @@ needs_strace = pytest.mark.skipif(shutil.which("strace") is None, reason="strace
 @needs_strace
 def test_killing_nova_kills_the_hermetic_workload(work: Workload) -> None:
     capsule = work.capture("beat")
-    beat = work.root / "beat"
     nova = subprocess.Popen(
         [sys.executable, "-c", "from novafabric.cli.main import app; app()",
          "replay", str(capsule), "-o", str(work.replays), "--hermetic"],
@@ -470,17 +469,28 @@ def test_killing_nova_kills_the_hermetic_workload(work: Workload) -> None:
         stderr=subprocess.DEVNULL,
     )
     try:
+        # The workload writes a private copy, so it is watched as a process.
         deadline = time.monotonic() + 60
-        while not beat.exists() and time.monotonic() < deadline and nova.poll() is None:
+        while not _running(work.agent) and time.monotonic() < deadline and nova.poll() is None:
             time.sleep(0.05)
-        assert beat.exists(), "the workload never started"
+        assert _running(work.agent), "the workload never started"
     finally:
         nova.kill()
         nova.wait()
     time.sleep(2)
-    size = beat.stat().st_size
-    time.sleep(1)
-    assert beat.stat().st_size == size, "the workload outlived nova"
+    assert not _running(work.agent), "the workload outlived nova"
+
+
+def _running(script: Path) -> bool:
+    """Whether a process has *script* as an argument of an interpreter (``nova`` does not)."""
+    for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            argv = cmdline.read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if os.fsencode(script) in argv[1:2]:
+            return True
+    return False
 
 
 @needs_sandbox
@@ -532,14 +542,14 @@ def test_served_model_calls_keep_working_inside_the_sandbox(work: Workload) -> N
 
 @needs_sandbox
 def test_a_workload_that_writes_under_its_cwd_replays_faithfully(work: Workload) -> None:
-    """The mode cuts off the network, not the workload's outputs (owner, 2026-11-20):
-    the working directory and the replay temp dir are writable, the host is not."""
+    """The workload can write its outputs; they land in a private copy of the working
+    directory, which the fidelity check reads."""
     capsule = work.capture("write-cwd")
     output = work.root / "output" / "result.json"
     output.unlink()
     result, doc = work.replay(capsule, "--hermetic")
     assert result.exit_code == 0, result.output
-    assert output.read_text() == '{"answer": 42}'  # written through to the host
+    assert not output.exists()  # written in the copy, never here
     assert work.observed == {"write-cwd": "ok"}
     assert doc["fidelity"]["verdict"] == "faithful", doc["fidelity"]
 
@@ -720,7 +730,7 @@ def test_landlock_serves_a_recorded_openai_call_faithfully(work: Workload) -> No
 
 
 @needs_landlock
-def test_landlock_lets_the_workload_write_its_cwd_and_nothing_else(
+def test_landlock_lets_the_workload_write_its_copy_and_nothing_else(
     work: Workload, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     outside = Path(sys.prefix) / f"nf-landlock-probe-{work.root.name}"
@@ -730,7 +740,7 @@ def test_landlock_lets_the_workload_write_its_cwd_and_nothing_else(
     output.unlink()
     result, doc = work.replay(capsule, *LANDLOCK)
     assert result.exit_code == 0, result.output
-    assert output.read_text() == '{"answer": 42}'
+    assert not output.exists()  # written in the copy, never here
     assert doc["fidelity"]["verdict"] == "faithful", doc["fidelity"]
 
     monkeypatch.setenv("STEPS", "write-cwd,write-outside")

@@ -22,6 +22,39 @@ A higher row is not implied by a lower one. Whether any of these meets a legal
 or regulatory requirement is a question for legal review; NovaFabric makes no
 such determination.
 
+## What verifiable EU data-location evidence would need
+
+**Status: future design.** NovaFabric has no command, API, capsule field or
+bundle section that collects or verifies the evidence below. This is the bar a
+claim such as "this data stayed in the EU" would have to meet.
+
+A claim can be checked only if it states its **scope**: which data (by digest, or
+by store and prefix), which copies, the time interval, what "EU" means (the list
+of regions or sites), and what was not examined. Outside that scope the answer is
+*unknown*, not *yes*.
+
+| What could put the data, or access to it, outside the EU | Evidence that would have to cover it |
+|---|---|
+| Primary storage and compute | Platform records of where each disk, bucket, database and compute node is, issued by the platform or site operator |
+| Backups, snapshots, replicas and failover targets | The complete list of copy targets and their locations, the replication and failover configuration, and logs for the interval |
+| Logs, traces, lineage, exports and telemetry | Destinations of every log, export and support bundle, including control-plane metadata and cross-jurisdiction lineage queries |
+| Reads and processing from outside | Identity, network and access policy, and access logs showing that no path bypasses them |
+| Operator, vendor and support access | Who can administer the platform, from where, under which contract, and the access records |
+| Encryption keys and key management | Where keys are held, who can use them, and the key-service policy and usage logs |
+| A stolen or misplaced signing key | Custody, rotation and revocation records for the key behind a site seal |
+| Deletion and retention | Policy and records showing what happens to every copy |
+
+For this to be verifiable rather than asserted, each piece of evidence also needs
+a named issuer, a way to authenticate the issuer, the scope and time interval it
+covers, and its stated limits. Independently evidenced residency further requires
+a party independent of the operator to have checked it.
+
+A provider's region name or a "sovereign cloud" offering is one input to the
+first row. It is not evidence for the others. None of this requires a cloud:
+on-premises and air-gapped sites can keep the same kinds of records. Location
+evidence also does not by itself answer whether a transfer, or an authority's
+request for access, is lawful (in the GDPR, see Articles 44–49).
+
 ## What the router does today
 
 A `JurisdictionRoutingAdapter` wraps your per-region WORM backends and routes

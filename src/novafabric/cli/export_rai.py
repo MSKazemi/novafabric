@@ -17,7 +17,8 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
-from rich.markup import escape
+
+from novafabric.cli._markup import safe as escape
 
 console = Console()
 err_console = Console(stderr=True)

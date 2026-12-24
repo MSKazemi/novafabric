@@ -60,7 +60,7 @@ from __future__ import annotations
 import os
 import stat
 import unicodedata
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Final
 
 __all__ = [
@@ -133,6 +133,33 @@ def _segment_problem(value: object) -> str | None:
 def is_safe_path_segment(value: object) -> bool:
     """True when *value* passes :func:`require_path_segment`."""
     return _segment_problem(value) is None
+
+
+#: A capsule store's own state directory, and where a delete that cannot use the
+#: sibling ``.deleting`` keeps capsules: ``<store>/.novafabric/deleting``.
+STORE_STATE_DIRNAME = ".novafabric"
+STORE_TOMBSTONE_PARTS = (STORE_STATE_DIRNAME, "deleting")
+
+
+def _folded(name: str) -> str:
+    """*name* as a case- or trailing-dot-insensitive file system would match it."""
+    return name.rstrip(" .").casefold()
+
+
+def is_reserved_store_name(name: str) -> bool:
+    """True for a name no capsule may be stored under: the store's own state
+    directory (and, stored as a capsule, ``nova``'s project configuration) or the
+    tombstone directory's name."""
+    return _folded(name) in (STORE_STATE_DIRNAME, ".deleting")
+
+
+def in_store_tombstones(rel: PurePath | str) -> bool:
+    """True when *rel*, a path relative to a store's root, is in its tombstone area.
+
+    What is there is being erased: no backup, scan or export may read it. Only the
+    store's own area counts: the same names deeper down are a capsule's data.
+    """
+    return tuple(_folded(p) for p in PurePath(rel).parts[:2]) == STORE_TOMBSTONE_PARTS
 
 
 def require_path_segment(value: object, field: str = "name") -> str:

@@ -59,7 +59,8 @@ serve — tools, the clock, the filesystem — can still differ.
 ## A workflow for a paper artifact
 
 **1. Capture the runs that produce every reported number.** One capsule per experiment.
-Failed runs produce complete capsules too, with `status: failure` — keep them; the negative
+Failed runs produce complete capsules too, with `status: failure` (`aborted` when a signal killed
+the run) — keep them; the negative
 results are part of the record.
 
 **2. Register the assets you depend on** so the capsule references stable identities rather
@@ -70,8 +71,9 @@ $ nova register model-spec.yaml       # name@version, pinned to a git SHA
 $ nova list
 ```
 
-**3. Seal and export.** An Evidence Bundle verifies **offline, with no NovaFabric
-installed** — only `sha256sum` and an `ed25519` verifier:
+**3. Seal and export.** An Evidence Bundle can be checked offline. `sha256sum` and an `ed25519`
+verifier check its file digests and signatures with no NovaFabric installed; `nova verify` runs
+the full check:
 
 ```console
 $ nova export-evidence ~/.novafabric/capsules/<run-id> \

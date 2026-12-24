@@ -579,7 +579,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    "lines": [
     "SecretScannerV0",
     "redact in place",
-    "rule pack 0.9.0",
+    "rule pack 0.11.0",
     "+ maskers (opt-in)"
    ],
    "mono": false,
@@ -1260,7 +1260,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    ],
    "caption": "intervention substitutes one event and writes a counterfactual capsule; it records whether the substitute reached the workload.",
    "color": "rep",
-   "detail": "<p>A substituted model response reaches the re-run; a substituted tool result does not, because tools run live, and <code>substitution_delivered_to_workload: false</code> says so. A capsule with no command to re-run (adapter, OTLP import) is refused by <code>mocked</code> before anything is spawned (exit 1, <code>CapsuleNotReplayable</code>).</p>",
+   "detail": "<p>A substituted model response reaches the re-run unless replay answers that call as recorded (wire bytes, a recorded error) or has nothing it can serve; a substituted tool result does not, because tools run live. <code>substitution_delivered_to_workload: false</code> says so. A capsule with no command to re-run (adapter, OTLP import) is refused by <code>mocked</code> before anything is spawned (exit 1, <code>CapsuleNotReplayable</code>).</p>",
    "edges": [
     "replay_diff"
    ],
@@ -1308,9 +1308,9 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     408,
     398
    ],
-   "caption": "With --assert-no-regressions: exit 0 no difference, 1 a difference, 2 could not compare (bad ref, malformed capsule file or lines).",
+   "caption": "With --assert-no-regressions: exit 0 no difference, 1 a difference, 2 could not compare (bad input or unfinished capture).",
    "color": "amb",
-   "detail": "<p>A ref that does not resolve, or an unreadable or malformed <code>capsule.yaml</code> or <code>env.lock</code>, exits 2 with or without the flag. Without a gate flag a difference is reported and exits 0. The JSON report carries <code>has_changes</code> and <code>skipped_malformed_lines</code>; <code>github-annotation</code> output turns any change into an <code>::error</code>.</p>",
+   "detail": "<p>A ref that does not resolve, or an unreadable or malformed <code>capsule.yaml</code> or <code>env.lock</code>, exits 2 with or without the flag. With the gate and no difference listed, an unfinished capture exits 2 too. Without a gate flag a difference is reported and exits 0. The JSON report carries <code>has_changes</code> and <code>skipped_malformed_lines</code>; <code>github-annotation</code> output turns any change into an <code>::error</code>.</p>",
    "edges": [
     "diff_gate"
    ],
@@ -1363,7 +1363,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    ],
    "caption": "nova export-evidence packs the capsule, a lineage subgraph and Ed25519-signed in-toto attestations into one ZIP.",
    "color": "ver",
-   "detail": "<p>Its <code>manifest.json</code> carries a verification recipe that needs only a SHA-256 tool and an Ed25519 verifier, so a third party can check it without NovaFabric. A capsule without <code>redaction-proof.json</code> cannot be exported.</p>",
+   "detail": "<p>Its <code>manifest.json</code> carries a verification recipe that needs only a SHA-256 tool, an Ed25519 verifier and some code, so a third party can check it without NovaFabric; nova verify runs all of it. A capsule without <code>redaction-proof.json</code> cannot be exported.</p>",
    "edges": [
     "verify_bundle"
    ],
@@ -2465,7 +2465,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     ],
     "caption": "replay_result.yaml records status, exit code and the replay_contract counters (served, unmatched, unconsumed, live network).",
     "color": "ver",
-    "detail": "<p><code>intervention</code> (experimental) runs the same machinery with one event substituted and records <code>substitution_delivered_to_workload</code>: a substituted model response reaches the re-run; a substituted tool result does not, because tools run live.</p>",
+    "detail": "<p><code>intervention</code> (experimental) runs the same machinery with one event substituted and records <code>substitution_delivered_to_workload</code>: a substituted model response reaches the re-run unless replay answers that call as recorded or has nothing it can serve; a substituted tool result does not, because tools run live.</p>",
     "edges": [
      "nres",
      "m4"

@@ -47,10 +47,10 @@ from typing import Annotated, Any
 import typer
 import yaml
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
 from novafabric import _bounded_yaml
+from novafabric.cli._markup import safe as escape
 from novafabric.cli.insurance import IN_MISSION_BOUNDARY, MAX_INPUT_BYTES, MAX_MANIFEST_BYTES
 
 console = Console()

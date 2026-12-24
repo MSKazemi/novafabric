@@ -119,6 +119,54 @@ violations contains msg if {
     msg := "tokens ceiling declared but token usage is unmeasured (require_measured => blocked_unmeasured)"
 }
 
+# --- ceilings the gate cannot read: never certified as met ------------------
+
+known_ceilings := {"total_cost", "cost_per_run", "energy_kwh", "tokens"}
+
+violations contains "budget_ceilings is not an object" if {
+    ceilings != null
+    not is_object(ceilings)
+}
+
+violations contains msg if {
+    is_object(ceilings)
+    some name, _ in ceilings
+    not name in known_ceilings
+    msg := sprintf("unknown budget ceiling %v", [name])
+}
+
+violations contains msg if {
+    some name in {"total_cost", "cost_per_run"}
+    value := ceilings[name]
+    not money_ceiling(value)
+    msg := sprintf("%v ceiling needs a currency string and a numeric amount", [name])
+}
+
+violations contains "energy_kwh ceiling is not a number" if {
+    value := ceilings.energy_kwh
+    not is_number(value)
+}
+
+violations contains "tokens ceiling needs a numeric limit and a known field" if {
+    value := ceilings.tokens
+    not token_ceiling(value)
+}
+
+violations contains msg if {
+    not mode in {"skip_unmeasured", "require_measured"}
+    msg := sprintf("unknown missing_evidence mode %v", [mode])
+}
+
+money_ceiling(c) if {
+    is_string(c.currency)
+    is_number(c.amount)
+}
+
+token_ceiling(c) if {
+    is_number(c.limit)
+    object.get(c, "field", "total_tokens") in {"total_tokens", "input_tokens", "output_tokens"}
+}
+
 # --- bookkeeping: what was actually compared vs skipped for lack of data ----
 
 checked contains "total_cost" if {

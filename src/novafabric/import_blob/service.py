@@ -32,6 +32,7 @@ import json
 import logging
 import shutil
 import sqlite3
+import tarfile
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -46,6 +47,7 @@ from novafabric._safe_path import (
     UnsafePathSegmentError,
     fsync_dir,
     fsync_tree,
+    is_reserved_store_name,
     is_safe_path_segment,
     safe_child,
 )
@@ -54,8 +56,9 @@ from novafabric.capture._ulid import new_ulid
 from novafabric.export_blob.destinations import LocalDirDestination
 from novafabric.export_blob.digest import compute_batch_digest
 from novafabric.export_blob.models import MANIFEST_FILENAME, ExportManifest
-from novafabric.export_blob.packing import CapsulePackError, pack_capsule
+from novafabric.export_blob.packing import CapsulePackError, member_statement, pack_capsule
 from novafabric.export_blob.service import VerifyStatus, verify_export_manifest
+from novafabric.import_blob import staging
 from novafabric.import_blob.models import (
     CollisionDetail,
     ImportCounts,
@@ -67,6 +70,7 @@ from novafabric.import_blob.models import (
 )
 from novafabric.import_blob.unpack import UnpackError, safe_extract_tar
 from novafabric.object_capsule_store.cas import compute_sha256
+from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict
 
 log = logging.getLogger(__name__)
 
@@ -208,6 +212,8 @@ def _unsafe_capsule_id_errors(manifest: ExportManifest, store_root: Path) -> lis
     for member in manifest.members:
         if hashes.setdefault(member.capsule_id, member.content_hash) != member.content_hash:
             errors.append(f"member {member.capsule_id!r}: listed twice with different content")
+        if is_reserved_store_name(member.capsule_id):
+            errors.append(f"member {member.capsule_id!r}: the name is reserved")
         try:
             safe_child(store_root, member.capsule_id, field="capsule_id")
         except (UnsafePathSegmentError, PathEscapeError) as exc:
@@ -271,7 +277,7 @@ def _reindex_capsule(
     the store is the source of truth, indexes are derived.
     """
     from novafabric.lineage._importer import index_capsule_lineage  # noqa: PLC0415
-    from novafabric.registry.runs_cache import upsert_run  # noqa: PLC0415
+    from novafabric.registry.runs_cache import rival_holder, upsert_run  # noqa: PLC0415
     from novafabric.serve.capsule_loader import load_capsule_manifest  # noqa: PLC0415
 
     capsule_id = capsule_dir.name
@@ -302,6 +308,13 @@ def _reindex_capsule(
             "novafabric_version": manifest.get("novafabric_version"),
             "capsule_path": str(capsule_dir.resolve()),
         }
+        holder = rival_holder(conn, str(summary["run_id"]), capsule_dir)
+        if holder is not None:
+            reindex_info.errors.append(
+                f"runs_cache {capsule_id}: run_id {summary['run_id']} is already held "
+                f"by capsule {holder.name}; not indexed"
+            )
+            return
         upsert_run(conn, summary)
         # Commit per capsule: holding a write transaction open across the
         # next capsule's lineage indexing (a separate connection on the same
@@ -458,6 +471,8 @@ def import_batch(
         if src_dir is None:
             return _refuse("INVALID", [layout_problem or "unreadable source"], EXIT_INVALID)
         _guard_source_not_in_store(src_dir, resolved_root)
+        if not dry_run:
+            staging.sweep(resolved_root)
 
         # Step 1 — source layout: manifest present and parses.
         manifest_path = src_dir / MANIFEST_FILENAME
@@ -520,7 +535,15 @@ def import_batch(
             if target.is_dir():
                 try:
                     local_hash = "sha256:" + compute_sha256(pack_capsule(target))
-                except (CapsulePackError, OSError) as exc:
+                    if local_hash != member.content_hash:
+                        # An export may add PAX headers (files left out, seal notes)
+                        # that unpacking does not keep: re-pack with the member's own.
+                        data = LocalDirDestination(src_dir).get_blob(member.content_hash)
+                        if data is not None and member.content_hash == "sha256:" + compute_sha256(
+                            pack_capsule(target, headers=member_statement(data))
+                        ):
+                            local_hash = member.content_hash
+                except (CapsulePackError, OSError, tarfile.TarError) as exc:
                     records[member.capsule_id] = MemberRecord(
                         capsule_id=member.capsule_id,
                         content_hash=member.content_hash,
@@ -553,10 +576,16 @@ def import_batch(
         member_by_id = {m.capsule_id: m for m in manifest.members}
         imported_dirs: list[Path] = []
 
-        # Step 7 — hardened staged unpack, atomic move (wet runs only, D3).
-        if not dry_run and to_import:
+        # Step 7 — hardened staged unpack and member checks, then atomic move (D3).
+        # A dry run unpacks and checks the same way, outside the store, and moves nothing.
+        if to_import:
             source_dest = LocalDirDestination(src_dir)
-            staging_root = resolved_root / ".import-staging" / import_id
+            scratch = tempfile.TemporaryDirectory(prefix="nova-import-dry-") if dry_run else None
+            lock: int | None = None
+            if scratch is None:
+                staging_root, lock = staging.claim(resolved_root, import_id)
+            else:
+                staging_root = Path(scratch.name)
             try:
                 staged: list[str] = []
                 parent_of: dict[str, str | None] = {}
@@ -582,6 +611,23 @@ def import_batch(
                         record.detail = str(exc)
                         shutil.rmtree(staged_dir, ignore_errors=True)
                         continue
+                    if not (staged_dir / "capsule.yaml").is_file():
+                        # Verified bytes, but not a run: moved into the store it
+                        # would be reported imported and then read by nothing.
+                        record.action = "failed"
+                        record.detail = "not a Run Capsule: no capsule.yaml"
+                        shutil.rmtree(staged_dir, ignore_errors=True)
+                        continue
+                    # Export hashes prove the bytes left the exporter unchanged, not
+                    # that they are the bytes that were sealed. Unsealed is allowed.
+                    seal = capsule_seal_verdict(staged_dir)
+                    if seal.coverage == "invalid":
+                        record.action = "failed"
+                        record.detail = f"broken seal: {seal.reason}" + (
+                            f" ({seal.detail})" if seal.detail else ""
+                        )
+                        shutil.rmtree(staged_dir, ignore_errors=True)
+                        continue
                     try:
                         parent_of[capsule_id] = _staged_parent_run_id(staged_dir)
                     except _bounded_yaml.YamlLimitError as exc:
@@ -589,7 +635,10 @@ def import_batch(
                         # the receipt says that readers will refuse it.
                         parent_of[capsule_id] = None
                         record.detail = f"capsule.yaml: {exc}"
-                    staged.append(capsule_id)
+                    if dry_run:
+                        shutil.rmtree(staged_dir, ignore_errors=True)  # bound scratch use
+                    else:
+                        staged.append(capsule_id)
 
                 # Atomic renames, parents before children (spec §Edge cases).
                 for capsule_id in _parents_first(staged, parent_of):
@@ -617,10 +666,10 @@ def import_batch(
                             f"orphan parent_run_id: {parent} (in neither the batch nor the store)"
                         )
             finally:
-                shutil.rmtree(staging_root, ignore_errors=True)
-                staging_parent = resolved_root / ".import-staging"
-                if staging_parent.is_dir() and not any(staging_parent.iterdir()):
-                    staging_parent.rmdir()
+                if scratch is None:
+                    staging.discard(resolved_root, import_id, lock)
+                else:
+                    scratch.cleanup()
 
         # Step 8 — reindex what is persistent (D6); the in-memory query index
         # self-scans and is intentionally untouched.

@@ -158,6 +158,7 @@ _RESULT_COUNTERS: Final[tuple[str, ...]] = (
 #: ``replay_contract`` counters copied as recorded: what was not served, or not observed.
 _CONTRACT_COUNTERS: Final[tuple[str, ...]] = (
     "model_calls_live",
+    "model_calls_blocked",
     "tool_calls_refused",
     "tool_calls_not_interceptable",
     "network_connections_live",
@@ -567,7 +568,7 @@ def _jsonl_counted(text: str | None) -> tuple[list[Any], int]:
     """``(records, unreadable_lines)`` of a JSONL stream; blank lines are neither."""
     records: list[Any] = []
     unreadable = 0
-    for line in (text or "").splitlines():
+    for line in (text or "").split("\n"):
         if line.strip():
             try:
                 records.append(json.loads(line))

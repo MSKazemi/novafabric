@@ -23,6 +23,7 @@ Reference: NIST AI 100-1 (January 2023) — AI Risk Management Framework.
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -34,6 +35,7 @@ from novafabric._capsule_fs import (
     read_capsule_member_or_none,
     read_required_capsule_member,
 )
+from novafabric._capsule_manifest import CapsuleManifestError
 from novafabric.compliance.capture_coverage import (
     NOT_CAPTURED_REASON,
     TOOL_PERMISSION_EVENTS_FILE,
@@ -51,6 +53,17 @@ NOT_CAPTURED_METHOD = "not_captured"
 
 RiskCategory = Literal["bias", "robustness", "transparency", "privacy", "safety", "reliability"]
 RMFFunction = Literal["GOVERN", "MAP", "MEASURE", "MANAGE"]
+
+
+def _unit_score(value: Any) -> float | None:
+    """*value* as a number from 0 to 1, else ``None`` (also for a boolean, NaN or Infinity)."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and 0.0 <= number <= 1.0 else None
 
 
 class RMFMetric(BaseModel):
@@ -168,7 +181,9 @@ class NISTAIRMFReporter:
         ]
         overall = sum(all_scores) / len(all_scores) if all_scores else None
 
-        risk_level = self._derive_risk_level(overall, metrics)
+        risk_level = self._derive_risk_level(
+            overall, metrics, measured=measure_score is not None
+        )
         completeness = "complete" if not missing else "partial"
 
         return NISTRMFReport(
@@ -218,18 +233,20 @@ class NISTAIRMFReporter:
                     read_capsule_member_or_none(audit_path, operation="compliance export") or ""
                 )
                 data = json.loads(capsule_text)
-                coverage = data.get("coverage_fraction", 0.0)
+                coverage = _unit_score(data.get("coverage_fraction"))
+                if coverage is None:
+                    raise ValueError("coverage_fraction is not a number from 0 to 1")
                 metrics.append(
                     RMFMetric(
                         metric_id="GV-1.1",
                         name="Policy Coverage",
                         rmf_function="GOVERN",
                         risk_category="transparency",
-                        value=float(coverage),
+                        value=coverage,
                         measurement_method="audit_coverage_json",
                         data_source="audit_coverage.json",
                         threshold=self._THRESHOLDS["transparency_coverage"],
-                        compliant=float(coverage) >= self._THRESHOLDS["transparency_coverage"],
+                        compliant=coverage >= self._THRESHOLDS["transparency_coverage"],
                     )
                 )
             except Exception:
@@ -285,7 +302,11 @@ class NISTAIRMFReporter:
             (
                 name
                 for name in (TOOL_PERMISSION_EVENTS_FILE, TOOL_PERMISSION_EVENTS_LEGACY_FILE)
+                # An empty stream records no permission decision.
                 if is_capsule_regular_file(capsule_dir, name)
+                and (read_capsule_member_or_none(
+                    capsule_dir / name, operation="compliance export"
+                ) or "").strip()
             ),
             None,
         )
@@ -360,10 +381,15 @@ class NISTAIRMFReporter:
                     for m in eval_metrics:
                         if m.get("value") is not None:
                             try:
-                                first_val = float(m["value"])
-                                break
+                                float(m["value"])
                             except (TypeError, ValueError):
-                                pass
+                                continue
+                            first_val = _unit_score(m["value"])
+                            break
+                    # A count, a percentage or Infinity is not a score against a 0-1
+                    # threshold: it is a gap, never a pass.
+                    if first_val is None:
+                        missing.append("eval_result.json:no_score_from_0_to_1")
                     metrics.append(
                         RMFMetric(
                             metric_id="MS-2.5",
@@ -375,8 +401,9 @@ class NISTAIRMFReporter:
                             data_source="eval_result.json",
                             threshold=self._THRESHOLDS["eval_coverage"],
                             compliant=(
-                                first_val is not None
-                                and first_val >= self._THRESHOLDS["eval_coverage"]
+                                None
+                                if first_val is None
+                                else first_val >= self._THRESHOLDS["eval_coverage"]
                             ),
                             notes=f"derived from {len(eval_metrics)} eval metrics",
                         )
@@ -397,7 +424,10 @@ class NISTAIRMFReporter:
                     or ""
                 )
                 data = json.loads(capsule_text)
-                reg_detected = data.get("regression_detected", True)
+                reg_detected = data.get("regression_detected")
+                # null, 0 or "" used to read as "no regression".
+                if not isinstance(reg_detected, bool):
+                    raise ValueError("regression_detected is not true or false")
                 metrics.append(
                     RMFMetric(
                         metric_id="MS-2.6",
@@ -484,14 +514,16 @@ class NISTAIRMFReporter:
         return metrics, missing
 
     def _derive_risk_level(
-        self, overall: float | None, metrics: list[RMFMetric]
+        self, overall: float | None, metrics: list[RMFMetric], *, measured: bool
     ) -> Literal["low", "medium", "high", "critical"]:
         if overall is None:
             return "high"
         non_compliant = sum(
             1 for m in metrics if m.compliant is False
         )
-        if overall >= 0.8 and non_compliant == 0:
+        # The average skips a function with no evidence, so without this a run
+        # that was never evaluated rates "low" on its seal and capture settings.
+        if overall >= 0.8 and non_compliant == 0 and measured:
             return "low"
         if overall >= 0.6 and non_compliant <= 1:
             return "medium"
@@ -511,4 +543,7 @@ class NISTAIRMFReporter:
 
         from novafabric import _bounded_yaml  # noqa: PLC0415
 
-        return _bounded_yaml.safe_load(text) or {}
+        manifest = _bounded_yaml.safe_load(text) or {}
+        if not isinstance(manifest, dict):
+            raise CapsuleManifestError("capsule.yaml is not a mapping", rel="capsule.yaml")
+        return manifest

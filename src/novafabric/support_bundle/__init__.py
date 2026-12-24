@@ -366,12 +366,15 @@ def render_manifest_text(
         "-----------------",
         f"- redaction ruleset {REDACTION_RULESET_VERSION}: values under secret-like keys "
         "(token, secret, password, key, dsn, credential, authorization, bearer, cookie, "
-        "passphrase, passwd), the value of an Authorization or Cookie header, "
+        "passphrase, passwd, pwd, pepper), the value after a secret command-line flag, "
+        "the secret part of a Slack or Discord webhook URL, "
+        "the value of an Authorization or Cookie header, "
         "Bearer and Basic credentials, JSON Web Tokens, private-key blocks (PEM and PGP), "
         "signature, token and ticket parameters in a URL query, the password of "
         "curl -u user:pass, "
         "known credential shapes and "
-        "the password in a URL (scheme://user:password@host) become [REDACTED]",
+        "the password in a URL (scheme://user:password@host) and a token alone in an "
+        "http(s) URL (https://token@host) become [REDACTED]",
         f"- local identity scrub {LOCAL_SCRUB_VERSION}: your home directory becomes ~, the "
         "user name after a home, scratch or tmp directory or in a user= field becomes "
         "[USER], and this computer's host name, as a whole word, becomes [HOSTNAME] "

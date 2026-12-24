@@ -30,15 +30,23 @@ from typing import Any
 #: v6 adds the ``ticket`` query parameter (the single-use evidence-download ticket
 #: of ``nova serve``) to the URL-query credentials.
 #: v7 adds Google API keys, GitLab tokens and Stripe live keys as value patterns.
-REDACTION_RULESET_VERSION = "v7"
+#: v8 redacts a quoted value under a secret-like key to its closing quote, not
+#: only to its first space.
+#: v9 adds the ``pwd``/``pepper`` keys (``PWD=`` in an ODBC string,
+#: ``NOVA_PII_PEPPER``), the value after a secret command-line flag
+#: (``--token <x>``) and the secret path of a Slack or Discord webhook URL.
+#: v10 adds a token alone in an http(s) URL (``https://<token>@host``).
+#: v11 adds Groq and Perplexity keys as value patterns.
+REDACTION_RULESET_VERSION = "v11"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
 
 #: The key-name fragments that mark a secret. v1 had the first six; v5 adds the
-#: HTTP credential carriers and two more password spellings.
+#: HTTP credential carriers and two more password spellings; v9 adds ``pwd`` and
+#: ``pepper``.
 _DENY_FRAGMENTS = (
-    "token|secret|password|key|dsn|credential|authorization|bearer|cookie|passphrase|passwd"
+    "token|secret|password|key|dsn|credential|authorization|bearer|cookie|passphrase|passwd|pwd|pepper"
 )
 
 #: Ruleset v1 — keys matching any of these fragments (case-insensitive)
@@ -68,7 +76,12 @@ _LINE_SECRET_RE = re.compile(
     + r"""))                                   # ... that contains a deny fragment
         [A-Za-z0-9_.\-]*+                      # the whole key
         ["']?\s*[=:]\s*                        # separator
-    )(["']?)([^\s"',;]+)""",
+    )(["'](?=[^\s,;"'])|)                      # group 2: the opening quote, or empty
+    (?:                                        # a quoted value runs to its closing
+        (?<=")(?:[^"\\\r\n]|\\.)++              # quote (or the end of the line when
+      | (?<=')(?:[^'\\\r\n]|\\.)++              # it was cut off), a bare one to the
+      | [^\s"',;]++                             # first space or delimiter
+    )""",
     re.IGNORECASE | re.VERBOSE,
 )
 
@@ -121,6 +134,30 @@ _QUERY_SECRET_RE = re.compile(
 #: for a plain user name (``psql -U nova``).
 _CLI_USER_PASSWORD_RE = re.compile(
     r"""((?<!\S)(?:-u|--user|--proxy-user)(?:\s+|=)["']?[^\s:"']+:)[^\s"']+"""
+)
+
+#: Ruleset v9 — a command-line flag whose *name ends* in a secret word, up to the
+#: value: a space (``--token x``) or, in a printed argv list, the quote and comma
+#: between two items. ``--token=x`` is the line rule's. ``--token-file`` and
+#: ``--password-stdin`` take no secret and do not match.
+_SECRET_FLAG = (
+    r"(?<![A-Za-z0-9_\-])--[A-Za-z0-9_\-]{0,64}?"
+    r"(?:token|secret|password|passwd|passphrase|pwd|pepper|(?:api|access|secret)[_-]?key)"
+)
+_SECRET_FLAG_RE = re.compile(_SECRET_FLAG, re.IGNORECASE)
+#: A bare value needs four characters and does not start the next flag.
+_FLAG_VALUE_RE = re.compile(
+    "(" + _SECRET_FLAG + r"""(?:["']\s*,\s*|[ \t]+))"""
+    r"""(?:(["'])(?:(?<=")[^"\r\n]+|(?<=')[^'\r\n]+)|(?![-\[<"'])[^\s"',;]{4,})""",
+    re.IGNORECASE,
+)
+
+#: Ruleset v9 — an incoming-webhook URL is itself the credential: its path holds
+#: the secret. The host and route stay, so the line says which service it was.
+_WEBHOOK_URL_RE = re.compile(
+    r"""((?:hooks\.slack(?:-gov)?\.com/(?:services|workflows|triggers)"""
+    r"""|discord(?:app)?\.com/api/webhooks)/)[^\s"'<>?#\[]+""",
+    re.IGNORECASE,
 )
 
 #: Ruleset v5 — ``Bearer <token>`` outside a header (``curl -H``, an error message).
@@ -197,6 +234,8 @@ _VALUE_SECRET_PATTERNS: tuple[tuple[str, str], ...] = (
     ("openai-api-key", r"sk-(?!ant-)[A-Za-z0-9]{20,60}"),
     ("huggingface-token", r"hf_[A-Za-z0-9]{34,50}"),
     ("replicate-api-key", r"r8_[A-Za-z0-9]{37}"),
+    ("groq-api-key", r"gsk_[A-Za-z0-9]{40,}"),
+    ("perplexity-api-key", r"pplx-[A-Za-z0-9]{40,}"),
     ("langfuse-key", r"pk-lf-[A-Za-z0-9\-]{30,50}"),
     ("langsmith-key", r"ls__[A-Za-z0-9]{40,60}"),
     ("weaviate-api-key", r"wcs_[A-Za-z0-9]{30,50}"),
@@ -226,6 +265,14 @@ _VALUE_SECRET_RE = re.compile(
 #: *last* ``@``, so a password with an unescaped ``@`` is covered in full; the
 #: scheme, user and host stay, so the value remains diagnosable.
 _URL_USERINFO_RE = re.compile(r"(://[^/\s:@]*:)[^\s/?#]+@")
+#: Ruleset v10 — a token alone as http(s) userinfo: 20+ characters mixing letters
+#: and digits, so a plain user name (``git@``, ``alice@``) stays.
+_URL_TOKEN_RE = re.compile(
+    # No word boundary before the scheme: in escaped log text the URL follows a
+    # letter (``\nhttps://``), and the capsule scanner catches it there.
+    r"(?i)(https?://)"
+    r"(?=[a-z_\-]{0,511}[0-9])(?=[0-9_\-]{0,511}[a-z])[a-z0-9_\-]{20,512}@"
+)
 
 
 def redact_value(value: Any) -> Any:
@@ -252,7 +299,12 @@ def redact_value(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         if len(value) == 2 and isinstance(value[0], str) and DENY_KEY_PATTERN.search(value[0]):
             return [value[0], REDACTED]
-        return [redact_value(item) for item in value]
+        items: list[Any] = []
+        after_flag = False
+        for item in value:
+            items.append(REDACTED if after_flag else redact_value(item))
+            after_flag = isinstance(item, str) and bool(_SECRET_FLAG_RE.fullmatch(item))
+        return items
     if isinstance(value, str):
         return redact_line(value)
     return value
@@ -277,7 +329,9 @@ def redact_line(line: str) -> str:
     Ruleset v5: a PEM private-key body, the whole value of an ``Authorization``
     or cookie header, ``Bearer <token>``, ``Basic <base64>``, a JSON Web Token,
     signature and token parameters in a URL query, and the password of
-    ``curl -u user:password``. Ruleset v6: the ``ticket`` query parameter. The header rule
+    ``curl -u user:password``. Ruleset v6: the ``ticket`` query parameter. Ruleset v8:
+    a quoted value under a secret-like key is redacted to its closing quote. Ruleset v9:
+    the value after a secret flag and the path of a webhook URL. The header rule
     runs before the key-driven rule, which would otherwise redact only the
     scheme word (``Bearer``) and keep the credential after it.
     """
@@ -287,8 +341,11 @@ def redact_line(line: str) -> str:
     line = _BASIC_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _QUERY_SECRET_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _CLI_USER_PASSWORD_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
+    line = _FLAG_VALUE_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
     line = _LINE_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}", line)
+    line = _WEBHOOK_URL_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
+    line = _URL_TOKEN_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", line)
     line = _JWT_RE.sub(REDACTED, line)
     return _VALUE_SECRET_RE.sub(REDACTED, line)
 

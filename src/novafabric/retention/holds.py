@@ -60,7 +60,9 @@ from pathlib import Path
 from typing import Any
 
 from novafabric import _paths
+from novafabric._lines import split_lines
 from novafabric._safe_path import atomic_write_bytes
+from novafabric.capture._line_append import append_line
 
 logger = logging.getLogger(__name__)
 
@@ -129,9 +131,26 @@ def legacy_cli_holds_root() -> Path:
     return Path.cwd() / ".novafabric" / "registries"
 
 
-def capsule_base_holds_root(capsule_dir: Path) -> Path:
-    """Where ``POST /api/holds`` wrote before unification: ``<capsule_dir>/../registries``."""
-    return capsule_dir.parent / "registries"
+def capsule_base_holds_roots(capsule_dir: Path) -> tuple[Path, ...]:
+    """Where ``POST /api/holds`` wrote before unification: beside the capsule store.
+
+    A store can be spelled so that "beside" means different directories (``.``,
+    ``..`` after a link), and a protection missed lets a delete through, so
+    every reading is searched: as written, as text, and as the filesystem
+    resolves it. Capsules live inside the store and must never act as a hold, so
+    nothing inside it is searched, with two exceptions that only ever refuse: a
+    store link whose storage is away, and a store written as ``.``, for which
+    "beside" as written is the store itself.
+    """
+    stores = [capsule_dir, Path(os.path.abspath(capsule_dir))]
+    try:
+        stores.append(capsule_dir.resolve())
+    except (OSError, RuntimeError):  # a link loop: the two readings above remain
+        pass
+    roots = [store.parent / "registries" for store in stores]
+    if unresolved_link_on_path(capsule_dir) is not None:
+        roots.append(capsule_dir / "registries")  # reads as unresolved
+    return tuple(dict.fromkeys(roots))
 
 
 def hold_roots(extra_roots: Iterable[Path] = ()) -> list[Path]:
@@ -401,7 +420,7 @@ def read_ledger(path: Path, registry: str) -> list[HoldRecord]:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         return [_corrupt(registry, path, f"unreadable: {exc}")]
-    return [_parse_line(line, registry, path) for line in text.splitlines() if line.strip()]
+    return [_parse_line(line, registry, path) for line in split_lines(text) if line.strip()]
 
 
 def _readable_file(path: Path) -> bool:
@@ -451,7 +470,9 @@ def _ledgers(
                 yield reg_dir.name, reg_dir, f"{reg_dir} {UNRESOLVED_LINK_REASON}"
                 continue
             path = reg_dir / HOLDS_FILENAME
-            if reg_dir.is_dir() and _ledger_entry(path):
+            # Not ``reg_dir.is_dir()`` first: since Python 3.14 it answers False
+            # when the entry cannot be examined, which would skip the registry.
+            if _ledger_entry(path):
                 yield reg_dir.name, path, None
 
 
@@ -559,9 +580,10 @@ def place_hold(
     )
     reg_dir = record.source.parent
     with _ledger_lock(reg_dir):
-        with record.source.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(record.as_dict()) + "\n")
-            f.flush()
+        # A torn last line is ended first: glued to it, this hold would be lost.
+        with record.source.open("a+b") as f:
+            line = (json.dumps(record.as_dict()) + "\n").encode("utf-8")
+            append_line(f, line, name=record.source.name)
             os.fsync(f.fileno())
     _audit(
         "hold.create",
@@ -575,7 +597,7 @@ def place_hold(
 def _release_in(path: Path, hold_id: str, released_at: str) -> bool:
     """Stamp ``released_at`` on every active copy of *hold_id* in one ledger."""
     with _ledger_lock(path.parent):
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = split_lines(path.read_text(encoding="utf-8"))
         out: list[str] = []
         changed = False
         for line in lines:

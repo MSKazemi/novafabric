@@ -36,6 +36,11 @@ from novafabric._safe_path import fsync_dir
 
 _HEADER_SIZE: int = 16
 _HEADER_VERSION: int = 1
+_MIB = 1024 * 1024
+#: ``checkpoint.json`` is a few dozen bytes; anything larger is not one.
+_MAX_CHECKPOINT_BYTES = 64 * 1024
+#: Go's "never acknowledged" sentinel (``math.MaxUint64``) and anything near it.
+_NEVER_ACKED = 2**63
 
 # ---------------------------------------------------------------------------
 # cffi load helpers
@@ -81,12 +86,17 @@ def _load_cffi_lib(lib_path: str) -> tuple[Any, Any]:
     ffi.cdef(
         """
         int SpoolWrite(const char *spool_dir, const char *event_json, int event_len);
+        int SpoolWriteBounded(const char *spool_dir, const char *event_json, int event_len,
+                              long long max_bytes);
         int SpoolDrain(const char *spool_dir);
         char *SpoolLastError(void);
         void free(void *ptr);
         """
     )
     lib: Any = ffi.dlopen(lib_path)
+    # A library built before the byte bound lacks this symbol: the AttributeError
+    # sends the caller to the pure-Python writer rather than write unbounded.
+    _ = lib.SpoolWriteBounded
     return ffi, lib
 
 
@@ -118,15 +128,12 @@ def _encode_segment_header(pid: int, seq: int, write_complete: bool) -> bytes:
 DEFAULT_MAX_FILES = 10_000
 #: Attempts to find a free sequence when other processes keep committing first.
 _MAX_COMMIT_ATTEMPTS = 1000
-#: ``checkpoint.json`` is a few dozen bytes; anything larger is not one.
-_MAX_CHECKPOINT_BYTES = 64 * 1024
-#: Go's "never acknowledged" sentinel (``math.MaxUint64``) and anything near it.
-_NEVER_ACKED = 2**63
 
 
-#: Largest event the Go reader accepts (``spool.MaxEventBytes``). It skips a longer
-#: line and acknowledges past it.
-MAX_EVENT_BYTES = 1 << 20
+#: Largest event a writer accepts (``spool.MaxEventBytes``): NATS' default 1 MiB payload
+#: limit less 4 KiB for the publish headers. The forwarder cannot send a larger one and
+#: stops at it.
+MAX_EVENT_BYTES = (1 << 20) - (4 << 10)
 
 
 class EventTooLargeError(OSError):
@@ -139,6 +146,194 @@ class SpoolFullError(OSError):
     Raised instead of evicting events no forwarder has drained; the caller counts
     the drop (review capture-runners-16).
     """
+
+
+class SpoolBytesFullError(SpoolFullError):
+    """The event would take the spool over its byte bound and none can be evicted."""
+
+
+#: Operator-set bound on the bytes of committed segments in one spool directory.
+SPOOL_MAX_MB_ENV = "NOVAFABRIC_SPOOL_MAX_MB"
+#: Default bound, in MiB. Small enough for a tmpfs ``$TMPDIR`` on a diskless node.
+DEFAULT_SPOOL_MAX_MB = 256
+#: Smallest accepted bound, in MiB. There is no "unbounded" value.
+MIN_SPOOL_MAX_MB = 16
+_MIB = 1024 * 1024
+#: Each committed segment carries a 16-byte header (collector/internal/spool/segment.go).
+_SEGMENT_HEADER_BYTES = 16
+#: After a rescan finds no room, further writes are refused without rescanning
+#: for this long; also how old the running byte total may get before a rescan
+#: picks up what other writers and the forwarder did.
+_RESCAN_INTERVAL_S = 1.0
+
+class SpoolSizeConfigError(ValueError):
+    """``NOVAFABRIC_SPOOL_MAX_MB`` (or ``max_mb=``) is not an integer >= 16."""
+
+
+def resolve_spool_max_mb(max_mb: int | str | None = None) -> int:
+    """Return the spool byte bound in MiB: *max_mb*, else the env var, else 256.
+
+    An empty environment value counts as unset. Anything else must be a decimal
+    integer of at least :data:`MIN_SPOOL_MAX_MB`.
+
+    Raises:
+        SpoolSizeConfigError: the value is not an integer, or is below the minimum.
+    """
+    raw: int | str | None = max_mb
+    source = "max_mb"
+    if raw is None:
+        raw = os.environ.get(SPOOL_MAX_MB_ENV)
+        source = SPOOL_MAX_MB_ENV
+        if raw is None or not raw.strip():
+            return DEFAULT_SPOOL_MAX_MB
+    if isinstance(raw, bool):
+        raise SpoolSizeConfigError(f"{source} must be an integer number of MiB, not a bool")
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not (text.isascii() and text.isdigit()):
+            raise SpoolSizeConfigError(
+                f"{source}={raw[:32]!r} is not a whole number of MiB "
+                f"(minimum {MIN_SPOOL_MAX_MB}, default {DEFAULT_SPOOL_MAX_MB})"
+            )
+        value = int(text)
+    elif isinstance(raw, int):
+        value = raw
+    else:
+        raise SpoolSizeConfigError(f"{source} must be an integer number of MiB")
+    if value < MIN_SPOOL_MAX_MB:
+        raise SpoolSizeConfigError(
+            f"{source}={value} is below the minimum of {MIN_SPOOL_MAX_MB} MiB; "
+            "there is no unbounded setting, set a larger number instead"
+        )
+    return value
+
+
+def _segment_bytes(data: bytes) -> int:
+    """On-disk size of the segment the spool commits for *data* (header + line)."""
+    return _SEGMENT_HEADER_BYTES + len(data) + (0 if data.endswith(b"\n") else 1)
+
+
+def _scan_segments(spool_dir: Path) -> list[tuple[int, Path, int]]:
+    """Committed ``<seq>.jsonl`` segments as ``(seq, path, size)``, oldest first.
+
+    Staging ``.jsonl.tmp`` files, ``checkpoint.json`` and anything that is not a
+    regular file are ignored. An unreadable directory reads as empty: the write
+    that follows fails on its own and is counted there.
+    """
+    found: list[tuple[int, Path, int]] = []
+    try:
+        with os.scandir(spool_dir) as entries:
+            for entry in entries:
+                name = entry.name
+                if not name.endswith(".jsonl"):
+                    continue
+                stem = name[: -len(".jsonl")]
+                if not (stem.isascii() and stem.isdigit()):
+                    continue
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    size = entry.stat(follow_symlinks=False).st_size
+                except OSError:
+                    continue  # removed under us (the forwarder reclaims acked segments)
+                found.append((int(stem), Path(entry.path), size))
+    except OSError:
+        return []
+    found.sort()
+    return found
+
+
+def _set_aside_bytes(spool_dir: Path) -> int:
+    """Bytes of the segments the forwarder set aside (``*.unreadable``).
+
+    They hold events that were never forwarded and nothing deletes them, so they
+    count toward the spool's bound.
+    """
+    total = 0
+    try:
+        with os.scandir(spool_dir) as entries:
+            for entry in entries:
+                if not entry.name.endswith(".unreadable"):
+                    continue
+                try:
+                    total += entry.stat(follow_symlinks=False).st_size
+                except OSError:
+                    continue  # moved by an operator while we looked
+    except OSError:
+        return 0
+    return total
+
+
+def _read_acked_seq(spool_dir: Path) -> int | None:
+    """The forwarder's last acknowledged sequence, or ``None`` (none, or unreadable).
+
+    The same rules as the pure-Python spool writer: an oversized, malformed or
+    sentinel checkpoint acknowledges nothing, so nothing is evicted on its word.
+    """
+    try:
+        with open(spool_dir / "checkpoint.json", "rb") as fh:
+            raw = fh.read(_MAX_CHECKPOINT_BYTES + 1)
+        doc = json.loads(raw) if len(raw) <= _MAX_CHECKPOINT_BYTES else None
+    except (OSError, ValueError):
+        return None
+    seq = doc.get("last_ack_seq") if isinstance(doc, dict) else None
+    if isinstance(seq, bool) or not isinstance(seq, int) or not 0 <= seq < _NEVER_ACKED:
+        return None
+    return seq
+
+
+class _ByteBudget:
+    """Keeps one spool directory under the byte bound (same rules as Go's ``spool.Budget``).
+
+    Acknowledged segments are evicted oldest-first, down to 90% of the bound; an
+    unforwarded or set-aside segment never is. The total is a running estimate,
+    so writers in several processes can overshoot by what they write within
+    :data:`_RESCAN_INTERVAL_S`. Not thread-safe: the writer's lock guards it.
+    """
+
+    def __init__(self, spool_dir: Path, max_bytes: int) -> None:
+        self._dir = spool_dir
+        self.max_bytes = max_bytes
+        self._total = 0
+        self._scanned_at: float | None = None
+        self._full_until = 0.0
+
+    def reserve(self, size: int) -> None:
+        """Account for a *size*-byte segment, or raise :class:`SpoolBytesFullError`."""
+        now = time.monotonic()
+        stale = self._scanned_at is None or now - self._scanned_at >= _RESCAN_INTERVAL_S
+        if stale or self._total + size > self.max_bytes:
+            if now < self._full_until or not self._rescan(size, now):
+                raise SpoolBytesFullError(
+                    f"spool {self._dir} is full ({self._total} bytes, bound {self.max_bytes}, "
+                    f"{SPOOL_MAX_MB_ENV}); the event is not written"
+                )
+        self._total += size
+
+    def _rescan(self, size: int, now: float) -> bool:
+        """Recount, evict if needed, and return whether *size* more bytes fit."""
+        segments = _scan_segments(self._dir)
+        total = sum(n for _, _, n in segments) + _set_aside_bytes(self._dir)
+        if total + size > self.max_bytes:
+            acked = _read_acked_seq(self._dir)
+            for seq, path, seg_size in segments:
+                if total + size <= self.max_bytes - self.max_bytes // 10:
+                    break
+                if acked is None or seq > acked:
+                    break  # oldest-first: everything from here on is unforwarded
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass  # the forwarder reclaimed it first
+                except OSError:
+                    break
+                total -= seg_size
+        self._total = total
+        self._scanned_at = now
+        if total + size > self.max_bytes:
+            self._full_until = now + _RESCAN_INTERVAL_S
+            return False
+        return True
 
 
 class _PurePythonSpool:
@@ -159,7 +354,14 @@ class _PurePythonSpool:
     works on NFS and Lustre).
     """
 
-    def __init__(self, spool_dir: Path, max_files: int = DEFAULT_MAX_FILES) -> None:
+    def __init__(
+        self,
+        spool_dir: Path,
+        max_files: int = DEFAULT_MAX_FILES,
+        max_mb: int | None = None,
+    ) -> None:
+        max_bytes = resolve_spool_max_mb(max_mb) * _MIB
+        self._budget = _ByteBudget(spool_dir, max_bytes)
         self._dir = spool_dir
         self._dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -190,6 +392,7 @@ class _PurePythonSpool:
             committed = self._committed()
             acked = self._acked_seq()
             self._make_room(committed, acked)
+            self._budget.reserve(_segment_bytes(data))
             floor = max([self._seq, *(n + 1 for n, _ in committed)])
             if acked is not None:
                 floor = max(floor, acked + 1)
@@ -306,7 +509,8 @@ class _PurePythonSpool:
 class _CFFISpool:
     """cffi-backed spool writer using libnovaspool.so."""
 
-    def __init__(self, spool_dir: Path, ffi: Any, lib: Any) -> None:
+    def __init__(self, spool_dir: Path, ffi: Any, lib: Any, max_bytes: int) -> None:
+        self._max_bytes = max_bytes
         self._dir = str(spool_dir)
         spool_dir.mkdir(parents=True, exist_ok=True)
         self._ffi = ffi
@@ -319,10 +523,11 @@ class _CFFISpool:
         else:
             data = event_json
 
-        rc = self._lib.SpoolWrite(
+        rc = self._lib.SpoolWriteBounded(
             self._ffi.new("char[]", self._dir.encode()),
             self._ffi.new("char[]", data),
             len(data),
+            self._max_bytes,
         )
         if rc != 0:
             err_ptr = self._lib.SpoolLastError()
@@ -330,6 +535,8 @@ class _CFFISpool:
                 err_msg = self._ffi.string(err_ptr).decode("utf-8", errors="replace")
             finally:
                 self._lib.free(err_ptr)
+            if rc == -2:
+                raise SpoolBytesFullError(f"SpoolWrite refused: {err_msg}")
             raise OSError(f"SpoolWrite failed: {err_msg}")
 
     def drain(self) -> None:
@@ -367,6 +574,13 @@ class NovaPySpool:
             evicted; with none, :meth:`write` raises :class:`SpoolFullError`.
             Applies to the pure-Python backend only. Defaults to
             :data:`DEFAULT_MAX_FILES`.
+        max_mb: Byte bound on the committed and set-aside segments, in MiB, with
+            either backend. Defaults to ``NOVAFABRIC_SPOOL_MAX_MB``, else 256;
+            minimum 16. When only unforwarded segments are left, :meth:`write`
+            raises :class:`SpoolBytesFullError` and counts it in :attr:`refused`.
+
+    Raises:
+        SpoolSizeConfigError: the bound is not an integer >= 16.
 
     Example::
 
@@ -381,7 +595,11 @@ class NovaPySpool:
         spool_dir: Union[str, Path],
         *,
         max_files: int = DEFAULT_MAX_FILES,
+        max_mb: int | None = None,
     ) -> None:
+        max_mb_value = resolve_spool_max_mb(max_mb)  # before the directory is touched
+        #: Writes refused because the spool was full (either bound).
+        self.refused = 0
         self._spool_dir = Path(spool_dir)
         from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
@@ -392,14 +610,16 @@ class NovaPySpool:
         if lib_path is not None:
             try:
                 ffi, lib = _load_cffi_lib(lib_path)
-                self._backend = _CFFISpool(self._spool_dir, ffi, lib)
+                self._backend = _CFFISpool(self._spool_dir, ffi, lib, max_mb_value * _MIB)
                 self._using_cffi = True
                 return
             except Exception:  # pragma: no cover
                 # cffi load failed — fall through to pure-Python backend.
                 pass
 
-        self._backend = _PurePythonSpool(self._spool_dir, max_files=max_files)
+        self._backend = _PurePythonSpool(
+            self._spool_dir, max_files=max_files, max_mb=max_mb_value
+        )
         self._using_cffi = False
 
     @property
@@ -417,18 +637,28 @@ class NovaPySpool:
             OSError: If the cffi backend returns an error.
             SpoolFullError: pure-Python backend, ``max_files`` unforwarded
                 segments are present (an :class:`OSError`).
+            SpoolBytesFullError: the byte bound is reached and no segment can be
+                evicted (a :class:`SpoolFullError`).
             EventTooLargeError: the event is over :data:`MAX_EVENT_BYTES`
                 (an :class:`OSError`).
-            ValueError: If ``event_json`` is empty.
+            ValueError: If ``event_json`` is empty, or has a newline anywhere but
+                at its end.
         """
         if not event_json:
             raise ValueError("event_json must be non-empty")
         data = event_json.encode("utf-8") if isinstance(event_json, str) else event_json
-        if len(data.removesuffix(b"\n")) > MAX_EVENT_BYTES:
+        line = data.removesuffix(b"\n")
+        if b"\n" in line:
+            raise ValueError("event_json has an embedded newline; a spool line is one event")
+        if len(line) > MAX_EVENT_BYTES:
             raise EventTooLargeError(
-                f"event is over {MAX_EVENT_BYTES} bytes; the forwarder could not read it"
+                f"event is over {MAX_EVENT_BYTES} bytes; the forwarder could not send it"
             )
-        self._backend.write(event_json)
+        try:
+            self._backend.write(event_json)
+        except SpoolFullError:
+            self.refused += 1
+            raise
 
     def drain(self) -> None:
         """Signal the spool to flush all pending events.

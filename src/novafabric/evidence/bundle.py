@@ -69,11 +69,17 @@ VERIFIER_INSTRUCTIONS = (
     "Verification recipe (no NovaFabric required):\n"
     "  1. Recompute manifest_hash: drop the field, canonicalize the rest as\n"
     "     sorted-key JSON with no whitespace, sha256 it, prefix with 'sha256:'.\n"
+    "     Canonical JSON here and in step 6 is ASCII: a character outside ASCII,\n"
+    "     and DEL, is written as \\uXXXX with lower-case hex (a surrogate pair above\n"
+    "     U+FFFF), as Python's json.dumps does by default and `jq -a` does.\n"
     "  2. For each artifact in `artifacts[]`, recompute sha256 of the file at\n"
     "     `path` inside the bundle and compare to `sha256`.\n"
     "  3. For each DSSE envelope in `attestations[]`, decode its payload, build\n"
     "     PAE = 'DSSEv1 LEN(type) SP type SP LEN(payload) SP payload', verify\n"
     "     using the public key in the matching `signatures[*].certificate_path`.\n"
+    "     Those keys come from the bundle. To check who signed, compare EVERY one\n"
+    "     with a key you obtained outside the bundle: one matching certificate says\n"
+    "     nothing about the other envelopes, which can be re-signed with any key.\n"
     "  4. Check each statement's subject digest. It must equal its attestation's\n"
     "     `subject_hashes`, and the digest of what its predicateType covers:\n"
     "     - runcapsule/v0: `subject.capsule_hash`, which step 5 recomputes;\n"
@@ -84,8 +90,11 @@ VERIFIER_INSTRUCTIONS = (
     "       sha256 of run-capsule/energy-receipts.jsonl.\n"
     "     In a capsule-set bundle `subject` is a list, and each run's files sit\n"
     "     under run-capsule/<run_id>/ and lineage-subgraph/<run_id>/.\n"
-    "     Files the capsule's seal does not cover are not in the bundle; the run\n"
-    "     statement lists them under `not_covered_by_seal`.\n"
+    "     Files the capsule's seal does not cover are not under run-capsule/; the\n"
+    "     run statement lists them under `not_covered_by_seal`. One listed with a\n"
+    "     `bundle_path` is carried there, outside the seal: derived/<path>, or\n"
+    "     derived/<run_id>/<path> in a set, with the listed sha256. The others are\n"
+    "     not in the bundle, and derived/ holds no other file.\n"
     "  5. Recompute the capsule root from the files under `run-capsule/`\n"
     "     (manifest.json is not signed). Order files by path components; leaf = sha256(0x02 ||\n"
     "     len(path) as 4-byte big-endian || path || sha256(content)); node =\n"
@@ -101,7 +110,7 @@ VERIFIER_INSTRUCTIONS = (
     "     signatures[]. If the run statement's predicate names this statement in\n"
     "     `members_statement`, it must be present. Bundles exported before this\n"
     "     statement existed carry neither: only steps 3-5 cover their files.\n"
-    "A successful check shows the files match what that key signed, not who holds it.\n"
+    "A successful check shows the files match what those keys signed, not who holds them.\n"
 )
 
 
@@ -150,6 +159,12 @@ def seal_notes_of(run_predicate: Mapping[str, Any]) -> list[str]:
             notes.append(
                 f"run {run_id}: not exported, not covered by the seal {named_files(left_out)}"
             )
+    unreadable = run_predicate.get("energy_receipts_unreadable_lines")
+    if isinstance(unreadable, int) and unreadable:
+        notes.append(
+            f"run {run_id}: energy-receipts.jsonl: {unreadable} line(s) are not a "
+            "readable receipt; carried as they are, not counted"
+        )
     coverage = run_predicate.get("seal_coverage")
     if isinstance(coverage, str):
         notes.append(f"run {run_id}: {coverage}")
@@ -395,17 +410,23 @@ def _dsse_signatures(document: object) -> list[str]:
 
 
 def _cyclonedx_digests(document: object) -> list[str]:
-    """``components[].hashes[].content`` of *document* (JSON objects read as their pairs)
-    when it is a CycloneDX BOM, for each entry that is a SHA-256 hash object and nothing
-    more, else nothing.
+    """``components[].hashes[].content`` and
+    ``components[].externalReferences[].hashes[].content`` of *document* (JSON objects read
+    as their pairs) when it is a CycloneDX BOM, for each entry that is a SHA-256 hash
+    object and nothing more, else nothing.
     """
     bom = _fields(document)
     if bom is None or bom.get("bomFormat") != "CycloneDX":
         return []
-    digests: list[str] = []
+    holders: list[object] = []
     components = bom.get("components")
     for component in components if isinstance(components, list) else []:
-        hashes = (_fields(component) or {}).get("hashes")
+        holders.append(component)
+        references = (_fields(component) or {}).get("externalReferences")
+        holders.extend(references if isinstance(references, list) else [])
+    digests: list[str] = []
+    for holder in holders:
+        hashes = (_fields(holder) or {}).get("hashes")
         for entry in hashes if isinstance(hashes, list) else []:
             found = _fields(entry, "alg", "content") or {}
             digest = found.get("content")
@@ -915,7 +936,9 @@ class EvidenceBundleBuilder:
             raise CapsuleSealRequiredError(capsule_dir or self._capsule_dir) from exc
         except CapsuleSealInvalidError as exc:
             # Name the capsule the caller asked for, not the staging directory.
-            raise CapsuleSealInvalidError(capsule_dir or self._capsule_dir, exc.reason) from exc
+            raise CapsuleSealInvalidError(
+                capsule_dir or self._capsule_dir, exc.reason, exc.detail
+            ) from exc
         if source in self._sealed and not sealed:
             # The seal was removed after validation: not the same as never sealed.
             raise CapsuleSealInvalidError(capsule_dir or self._capsule_dir)
@@ -1062,6 +1085,15 @@ class EvidenceBundleBuilder:
             run_predicate["not_covered_by_seal"] = excluded
         if seal_predates_file_digests(capsule_dir):
             run_predicate["seal_coverage"] = PRE_DIGEST_SEAL_NOTE
+        # Energy receipts are read here so the run statement can name a bad line.
+        energy_src = capsule_dir / "energy-receipts.jsonl"
+        energy: tuple[str, list[dict[str, Any]]] | None = None
+        if energy_src.exists() or energy_src.is_symlink():
+            energy_bytes = _read_regular_file(energy_src)
+            receipts, unreadable_lines = _read_receipt_lines(energy_bytes)
+            energy = (_sha256_bytes(energy_bytes), receipts)
+            if unreadable_lines:
+                run_predicate["energy_receipts_unreadable_lines"] = unreadable_lines
         self.seal_notes.extend(seal_notes_of(run_predicate))
         lineage_predicate = {
             "run_id": run_id,
@@ -1111,15 +1143,8 @@ class EvidenceBundleBuilder:
 
         # Energy-Anchored Receipts attestation (ADR-0093) — only when the
         # capsule carries energy receipts; additive, absent otherwise.
-        energy_src = capsule_dir / "energy-receipts.jsonl"
-        if energy_src.exists() or energy_src.is_symlink():
-            energy_bytes = _read_regular_file(energy_src)
-            energy_hash = _sha256_bytes(energy_bytes)
-            receipts = [
-                json.loads(line)
-                for line in energy_bytes.decode().splitlines()
-                if line.strip()
-            ]
+        if energy is not None:
+            energy_hash, receipts = energy
             sources = sorted(
                 {str(r.get("measurement_source")) for r in receipts if r}
             )
@@ -1325,6 +1350,25 @@ def _set_member_run_ids(capsule_dirs: Sequence[Path]) -> list[str]:
             )
         run_ids.append(run_id)
     return run_ids
+
+
+def _read_receipt_lines(data: bytes) -> tuple[list[dict[str, Any]], int]:
+    """``(receipts, unreadable)``: the lines that are a JSON object, and how many
+    others there are (a torn write, disk damage). The signed hash covers them all."""
+    receipts: list[dict[str, Any]] = []
+    unreadable = 0
+    for line in data.splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError):
+            record = None
+        if isinstance(record, dict):
+            receipts.append(record)
+        else:
+            unreadable += 1
+    return receipts, unreadable
 
 
 def _count_lines(path: Path) -> int:

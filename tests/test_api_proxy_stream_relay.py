@@ -174,9 +174,11 @@ def _records(tmp_path: Path, timeout: float = 5.0) -> list[dict[str, Any]]:
 
 def _post(port: int, body: bytes, version: str = "HTTP/1.1") -> http.client.HTTPResponse:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    headers = {"content-type": "application/json"}
     if version == "HTTP/1.0":
         conn._http_vsn, conn._http_vsn_str = 10, "HTTP/1.0"  # type: ignore[attr-defined]
-    conn.request("POST", "/v1/chat/completions", body, {"content-type": "application/json"})
+        headers["host"] = f"127.0.0.1:{port}"  # http.client adds it for 1.1 only
+    conn.request("POST", "/v1/chat/completions", body, headers)
     return conn.getresponse()
 
 
@@ -426,7 +428,7 @@ def test_a_client_reset_before_the_headers_still_leaves_one_record(
     port = proxy_for(upstream.base)
     client = socket.create_connection(("127.0.0.1", port), timeout=5)
     client.sendall(
-        b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+        b"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
         b"Content-Length: %d\r\n\r\n%s" % (len(STREAM_REQUEST), STREAM_REQUEST)
     )
     time.sleep(0.2)  # let the proxy forward the request upstream

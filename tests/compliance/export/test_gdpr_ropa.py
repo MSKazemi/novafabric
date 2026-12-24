@@ -56,21 +56,32 @@ class TestGDPRRoPAExporter:
         assert "controller_name" in entry.missing_fields
         assert "controller_contact" in entry.missing_fields
 
-    def test_build_ropa_entry_with_operator_config(self, capsule_dir: Path) -> None:
+    def test_build_ropa_entry_with_operator_config(
+        self, capsule_dir_with_redaction: Path
+    ) -> None:
         from novafabric.compliance.export.gdpr_ropa import GDPRRoPAExporter
 
         exporter = GDPRRoPAExporter(
             operator_config={
                 "controller_name": "Acme Corp",
                 "controller_contact": "dpo@acme.com",
+                "processing_purposes": ["support"],
+                "legal_basis": "contract",
+                "data_subject_categories": ["customers"],
             }
         )
-        entry = exporter.build_ropa_entry(capsule_dir)
+        entry = exporter.build_ropa_entry(capsule_dir_with_redaction)
 
         assert entry.controller_name == "Acme Corp"
         assert entry.controller_contact == "dpo@acme.com"
         assert entry.completeness == "complete"
         assert entry.missing_fields == []
+
+        # With no PII record, personal data was not examined: never "complete".
+        (capsule_dir_with_redaction / "redaction_manifest.json").unlink()
+        unexamined = exporter.build_ropa_entry(capsule_dir_with_redaction)
+        assert unexamined.completeness == "partial"
+        assert unexamined.missing_fields == ["personal_data_categories"]
 
     def test_an_unsealed_capsule_claims_no_signing(self, capsule_dir: Path) -> None:
         """Review compliance-privacy-12: DSSE signing was listed for every capsule."""

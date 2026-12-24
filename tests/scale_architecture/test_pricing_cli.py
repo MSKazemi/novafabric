@@ -403,6 +403,7 @@ class TestCostEstimate:
     def test_empty_capsule_reports_no_calls(self) -> None:
         capsule = Path.cwd() / "capsule"
         capsule.mkdir()
+        (capsule / "capsule.yaml").write_text("run_id: no-calls\n", encoding="utf-8")
         result = runner.invoke(cost_app, ["estimate", str(capsule)])
         assert result.exit_code == 0
         assert "(no model calls)" in result.output

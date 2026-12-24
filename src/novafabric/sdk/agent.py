@@ -17,6 +17,7 @@ from opentelemetry import trace
 
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._lines import split_lines
 from novafabric._paths import abbreviate_home
 from novafabric.capture.event_recorder import entered_scope
 from novafabric.capture.hooks._fail_open import note_capture_failure
@@ -98,7 +99,7 @@ def agent(
 
             @functools.wraps(fn)
             async def async_gen_wrapper(*args: Any, **kwargs: Any) -> Any:
-                with _agent_span(name, version):
+                with _ending(_start_agent_span(name, version)) as span:
                     capture = _SdkCapture.start(name, version, store, tags)
                     # Suspended between steps in the caller's context, so the
                     # capture's scope is entered for each step only (ADR-0224).
@@ -106,20 +107,20 @@ def agent(
                     agen = fn(*args, **kwargs)
                     failure: BaseException | None = None
                     try:
-                        with entered_scope(scope):
+                        with _entered_step(scope, span):
                             value = await agen.__anext__()
                         while True:
                             try:
                                 sent = yield value
                             except GeneratorExit:
-                                with entered_scope(scope):
+                                with _entered_step(scope, span):
                                     await agen.aclose()
                                 raise
                             except BaseException as exc:
-                                with entered_scope(scope):
+                                with _entered_step(scope, span):
                                     value = await agen.athrow(exc)
                             else:
-                                with entered_scope(scope):
+                                with _entered_step(scope, span):
                                     value = await agen.asend(sent)
                     except StopAsyncIteration:
                         return
@@ -138,12 +139,12 @@ def agent(
 
             @functools.wraps(fn)
             def gen_wrapper(*args: Any, **kwargs: Any) -> Any:
-                with _agent_span(name, version):
+                with _ending(_start_agent_span(name, version)) as span:
                     capture = _SdkCapture.start(name, version, store, tags)
                     scope = None if capture is None else capture.detach_scope()
                     failure: BaseException | None = None
                     try:
-                        return (yield from _stepped(fn(*args, **kwargs), scope))
+                        return (yield from _stepped(fn(*args, **kwargs), scope, span))
                     except GeneratorExit:
                         raise
                     except BaseException as exc:
@@ -157,36 +158,74 @@ def agent(
 
         @functools.wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            with _agent_span(name, version):
-                capture = _SdkCapture.start(name, version, store, tags)
-                if capture is None:
-                    return fn(*args, **kwargs)
-                try:
-                    result = fn(*args, **kwargs)
-                except BaseException as exc:
-                    capture.finish(exc)
-                    raise
-                capture.finish(None)
-                return result
+            span = _start_agent_span(name, version)
+            handed_over = False
+            try:
+                with trace.use_span(span):
+                    capture = _SdkCapture.start(name, version, store, tags)
+                    if capture is None:
+                        return fn(*args, **kwargs)
+                    try:
+                        result = fn(*args, **kwargs)
+                    except BaseException as exc:
+                        capture.finish(exc)
+                        raise
+                    # An async function behind a plain decorator (or an async
+                    # ``__call__``) is not a coroutine function to ``inspect``: what
+                    # comes back has not run, so the capture stays open for the await.
+                    if inspect.iscoroutine(result):
+                        handed_over = True
+                        scope = capture.detach_scope()
+                        return _awaited(result, capture, scope, span)
+                    capture.finish(None)
+                    return result
+            finally:
+                if not handed_over:
+                    span.end()
 
         return wrapper  # type: ignore[return-value]
 
     return decorator
 
 
-def _stepped(inner: Any, scope: Any) -> Any:
+async def _awaited(
+    coroutine: Any, capture: _SdkCapture, scope: Any, span: trace.Span
+) -> Any:
+    """Await *coroutine* inside *capture*, which records how it really ended."""
+    with trace.use_span(span, end_on_exit=True), entered_scope(scope):
+        try:
+            result = await guarded(coroutine)
+        except BaseException as exc:
+            capture.finish(exc)
+            raise
+        capture.finish(None)
+        return result
+
+
+@contextlib.contextmanager
+def _entered_step(scope: Any, span: trace.Span) -> Iterator[None]:
+    """One generator step: *scope* and *span* are current only for its duration."""
+    # The span's own context manager records the failure; here a StopIteration
+    # that merely ends the generator would be marked as an error.
+    with entered_scope(scope), trace.use_span(
+        span, record_exception=False, set_status_on_exception=False
+    ):
+        yield
+
+
+def _stepped(inner: Any, scope: Any, span: trace.Span) -> Any:
     """``yield from inner`` with *scope* entered only while *inner* runs."""
     resume, value = inner.send, None
     while True:
         try:
-            with entered_scope(scope):
+            with _entered_step(scope, span):
                 item = resume(value)
         except StopIteration as stop:
             return stop.value
         try:
             sent = yield item
         except GeneratorExit:
-            with entered_scope(scope):
+            with _entered_step(scope, span):
                 inner.close()
             raise
         except BaseException as exc:
@@ -195,14 +234,36 @@ def _stepped(inner: Any, scope: Any) -> Any:
             resume, value = inner.send, sent
 
 
+def _start_agent_span(agent_name: str, agent_version: str) -> trace.Span:
+    span = trace.get_tracer(__name__).start_span(f"novafabric.agent.{agent_name}")
+    span.set_attribute("gen_ai.agent.id", str(uuid.uuid4()))
+    span.set_attribute("gen_ai.agent.name", agent_name)
+    span.set_attribute("gen_ai.agent.version", agent_version)
+    return span
+
+
 @contextlib.contextmanager
 def _agent_span(agent_name: str, agent_version: str) -> Iterator[None]:
-    tracer = trace.get_tracer(__name__)
-    with tracer.start_as_current_span(f"novafabric.agent.{agent_name}") as span:
-        span.set_attribute("gen_ai.agent.id", str(uuid.uuid4()))
-        span.set_attribute("gen_ai.agent.name", agent_name)
-        span.set_attribute("gen_ai.agent.version", agent_version)
+    with trace.use_span(_start_agent_span(agent_name, agent_version), end_on_exit=True):
         yield
+
+
+@contextlib.contextmanager
+def _ending(span: trace.Span) -> Iterator[trace.Span]:
+    """End *span* on exit, marking a failure, without ever making it current.
+
+    A generator is suspended in its caller's context, so a span that is current
+    for its whole life would parent the caller's own spans under it, and two
+    interleaved generators would leave an ended span current for good.
+    """
+    try:
+        yield span
+    except Exception as exc:
+        span.record_exception(exc)
+        span.set_status(trace.StatusCode.ERROR, f"{type(exc).__name__}: {exc}")
+        raise
+    finally:
+        span.end()
 
 
 @dataclass(frozen=True)
@@ -477,4 +538,4 @@ def _host_info() -> dict[str, Any]:
 
 def _count_lines(cap_dir: Path) -> int:
     text = read_capsule_member_or_none(cap_dir / "tool-calls.jsonl", operation="the SDK")
-    return sum(1 for line in (text or "").splitlines() if line.strip())
+    return sum(1 for line in split_lines(text or "") if line.strip())

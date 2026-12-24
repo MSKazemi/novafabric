@@ -50,11 +50,11 @@ from typing import Annotated, Any
 import typer
 import yaml
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
 from novafabric import _bounded_yaml
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, FORCE_UNSEAL_HELP
+from novafabric.cli._markup import safe as escape
 
 app = typer.Typer(
     name="insurance",
@@ -199,7 +199,12 @@ def _declared_chain(doc: Any) -> list[Any]:
 def _existing_facet(manifest: dict[str, Any]) -> dict[str, Any]:
     facets = manifest.get("facets")
     block = facets.get("risk_transfer") if isinstance(facets, dict) else None
-    return dict(block) if isinstance(block, dict) else {}
+    if block is None:
+        return {}
+    if not isinstance(block, dict):
+        # Neither "not recorded" nor something --write may overwrite.
+        raise _InputError("facets.risk_transfer is not a mapping")
+    return dict(block)
 
 
 def _write(

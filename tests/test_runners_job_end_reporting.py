@@ -63,9 +63,9 @@ def _pbs(
     """The result and the job script (empty when ``qsub`` was never run)."""
     script = {"text": ""}
 
-    def fake(argv: list[str], **_: Any) -> subprocess.CompletedProcess[bytes]:
+    def fake(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[bytes]:
         if argv[0] == "qsub":
-            script["text"] = Path(argv[-1]).read_text()
+            script["text"] = kw["input"].decode()
         out = b"7.server\n" if argv[0] == "qsub" else qstat
         return subprocess.CompletedProcess(argv, 0, out, b"")
 

@@ -23,7 +23,9 @@ from collections.abc import Mapping, Sequence
 from pydantic import BaseModel
 
 #: Provenance node kinds whose change is a candidate drift root cause, by default.
-DEFAULT_KINDS: tuple[str, ...] = ("model", "prompt", "tool", "dataset")
+#: ``asset`` is what the lineage writer records for a consumed model, prompt, tool or
+#: dataset; the other four cover hand-written documents and other producers.
+DEFAULT_KINDS: tuple[str, ...] = ("asset", "model", "prompt", "tool", "dataset")
 
 
 class RootCauseChange(BaseModel):

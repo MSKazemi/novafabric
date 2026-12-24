@@ -38,6 +38,7 @@ Two rules sit on top of the table:
 
 - **A derived route is never weaker than its base.** `GET /api/reports/{report_id}/export` needs the scope of `GET /api/reports/{report_id}`: exporting `dashboard-audit` or `policy-audit` needs `audit`, exporting `api-key-inventory` needs `admin`, and an unknown report id needs `admin` (so a non-admin gets 403, not 404).
 - **Rego the server did not ship needs `admin`.** `POST /api/policy/check` with a non-blank `policy_source`, and `POST /api/policy/test` with a `bundle_path`, return **403** below `admin` (audited like any other denial). A `read` credential evaluates and tests the packaged policies only.
+- **A signing key the request names needs `admin`.** `POST /api/evidence/{run_id}` with a `key_path` returns **403** below `admin`; without it, `operate` exports with the server's default key.
 
 ### Server paths in responses
 
@@ -571,7 +572,7 @@ it applies:
 | Route | With an invalid seal |
 |---|---|
 | `GET /api/reports/run-history` | `seal_invalid: true` on the run's row; `seal_invalid_count` counts the rows of that page. The CSV always has a `seal_invalid` column |
-| `GET /api/reports/capsule-compare` | a `seal_invalid` row (`true`, `false`, or empty for a run that was not found) and `seal_invalid_count` |
+| `GET /api/reports/capsule-compare` | a `seal_invalid` row (`true` or `false`; a run that is not found is a `404`) and `seal_invalid_count` |
 | `GET /api/reports/executive-summary` | the runs stay in the totals; `seal_invalid_count` in the answer and a `seal_invalid_runs` column |
 | `GET /api/reports/cost-burn`, `GET /api/reports/throughput` | the runs stay in the totals; `seal_invalid_count` in the answer and a `seal_invalid_runs` column that says which agent or window holds them |
 | `GET /api/analytics/summary` | the runs stay in the totals; `seal_invalid_count` |
@@ -632,18 +633,18 @@ and counts the records as rejected (`partialSuccess`).
 |---|---|---|
 | `POST` | `/api/capsule-migrate` | Migrate a v0.1.x capsule directory to v1.0.0 format (ADR-0034 §6). `source` must be under a read root and `output` under a write root (see [Paths in requests](#paths-in-requests)). |
 | `POST` | `/api/otlp/v1/traces` | Ingest OTLP OTel GenAI spans into a run capsule (NF-034, experimental). The response lists the written capsules in `capsules`. With the server's `NOVA_OTLP_SPLIT_TRACES=1` (experimental) each trace gets its own capsule, up to 32 per request, and `capsule_id` is only the first written: see "One capsule per trace" in [user-guide.md](user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental). |
-| `POST` | `/api/otlp/v1/logs` | Ingest OTLP log records into the sidecar log store, never into a capsule (ADR-0293, experimental). The body is read bounded: over 16 MiB is a 413 before it is buffered. |
+| `POST` | `/api/otlp/v1/logs` | Ingest OTLP log records into the sidecar log store, never into a capsule (ADR-0293, experimental). The body is read bounded: over 16 MiB is a 413 before it is buffered. Both OTLP routes take `Content-Encoding: gzip` (one member; experimental): the cap applies to the decompressed bytes too, and another encoding is a 415 that names it. |
 | `GET` | `/api/runs` | list runs. With no runs index it can be partial: see [reads with no runs index](#reads-with-no-runs-index). |
 | `GET` | `/api/runs/cost-summary` | Return per-run token and cost totals from ClickHouse. |
 | `GET` | `/api/runs/search` | Cursor-based run listing. True keyset paging: the cursor seeks the index directly — O(page), no cursor-to-offset conversion (ADR-0199 B2). |
 | `GET` | `/api/runs/stream` | Server-Sent Events stream of new run summaries. A client more than 64 runs behind gets `event: resync` and the stream ends: reconnect and reload the run list. While no run arrives it sends `event: heartbeat` (`data: {}`) every 15 seconds; the dashboard treats a stream that has sent one and then stays silent for 45 seconds as dropped, reconnects and reloads the list. |
 | `GET` | `/api/runs/suggest-register` | Return asset registration suggestions derived from recent capsules. |
-| `DELETE` | `/api/runs/{run_id}` | Delete a capsule directory, subject to legal holds, WORM locks, seals and `deletion_mode: prohibited` in any registry's retention policy (409; the retention window is not applied here). |
+| `DELETE` | `/api/runs/{run_id}` | Delete a capsule directory, subject to legal holds, WORM locks, seals, and `deletion_mode: prohibited` and the retention window of any registry's retention policy (409; `force=true` skips the window only). Finishes a delete that was killed midway. |
 | `GET` | `/api/runs/{run_id}` | get run |
 | `GET` | `/api/runs/{run_id}/children` | Return parent capsule metadata + list of child capsule summaries. A sealed capsule's `status` and `exit_code` come from its signed payload (`.seal/manifest.dsse`), never from an unsealed `capsule.yaml`/`capsule.json` beside it. |
 | `GET` | `/api/runs/{run_id}/diagnose` | Attribute a failed run to its most likely responsible step. |
 | `GET` | `/api/runs/{run_id}/energy` | Energy-Anchored Action Receipts + conservation for a run (ADR-0093). |
-| `POST` | `/api/runs/{run_id}/export-system-card` | Generate and SEAL an auto-generated system/audit card. |
+| `POST` | `/api/runs/{run_id}/export-system-card` | Generate and SEAL an auto-generated system/audit card. A signed answer holds `card`, the DSSE envelope `sealed`, and `public_key_pem`, the public key that [`nova verify-envelope`](./cli-reference.md#nova-verify-envelope-envelopejson---key-pem) checks it with; the server writes no card file. |
 | `GET` | `/api/runs/{run_id}/file/{filepath:path}` | get run file |
 | `GET` | `/api/runs/{run_id}/forensics-timeline` | Reconstruct a deterministic forensics timeline from a run's sealed capsule (ADR-0155 D1; see note below). |
 | `GET` | `/api/runs/{run_id}/ledger` | Adversary-anchored ledger verification status (ADR-0094). |
@@ -698,6 +699,14 @@ One request reads at most 2,000 of them.
 | `/api/cost/report` | only capsules whose `model-calls.jsonl` was written inside the `days` window are read. If those are still over the limit, `totals` is `null`, `by_model` is empty and `aggregate.condition` is `truncated_source`. A `run_id` query reads that run only |
 
 Rebuild the index (`POST /api/admin/reindex-runs`) to list and count every run.
+
+*(Works today.)* A run whose `model-calls.jsonl` is present but is a link, is not a regular
+file or cannot be read is left out of `/api/cost/report`'s capsule total. `totals` and
+`aggregate.notes` then carry `unreadable_runs` (the number of runs left out),
+`notes.cost_is_lower_bound` and `totals.tokens_are_lower_bound` are `true`, and the server log
+names the runs. When no other call in the window has a cost, `cost_usd` is `null` and
+`aggregate.condition` is `absent_contributor`. The ClickHouse branch does not report this:
+such a run is never ingested.
 `/api/cost/report` does not use the runs index: choose a shorter window or one run, or use the
 ClickHouse store.
 
@@ -725,6 +734,12 @@ was found, and `complete` says whether that is conclusive. It is `false` exactly
 `nova diff --assert-no-regressions` would exit 2 because the comparison establishes no verdict. The top-level key is absent when the alignment is exact; the legacy
 `report.approximate_alignment` is then an empty list. See
 [`nova diff`](cli-reference.md#nova-diff-capsule-a-capsule-b).
+
+**Seal and capture flags** *(works today)*. When either run's capsule fails its seal check, or
+records `capture_incomplete` or `capture_tampered`, `GET /api/diff` still answers 200 and adds
+`trust` (`a` and `b`, each with `seal_check`, `seal_reason`, `capture_incomplete` and
+`capture_tampered`) and `trust_warnings`, one line per problem naming the run. Both keys are absent
+otherwise, which does not mean a run is sealed. The dashboard does not show them yet.
 
 **Comparison limits** *(works today)*. A shared server answers `GET /api/diff` with **413** when
 the two runs exceed any of these limits:
@@ -793,6 +808,12 @@ and sent from memory.
 capsule files, the cost report then computes no total and says which limit, and the seed leaves out
 that run's model calls and names it in `errors`.
 
+**Lineage routes** *(works today)*. `POST /api/kg/{detect,attack-path,blast-radius}` and
+`GET /api/lineage/{run_id}/emit-openlineage` load one run's `lineage.jsonl` whole. On a shared
+server, or a local one with any `--max-diff-*` limit set, a file over the record-file limits is
+answered **413** and no graph or event is built from part of it. `emit-openlineage` also holds
+`capsule.yaml` to the manifest limit. The `nova` command line has no such limit.
+
 **Audit routes** *(works today)*. `GET /api/compliance/audit/coverage` and
 `POST /api/compliance/audit/{report,bundle}` read each record stream a line at a time. On a shared
 server, or a local one with any `--max-diff-*` limit set, one record (or a
@@ -848,7 +869,7 @@ caps explicitly
 (the options or variables in the table), because the server then treats requests as local. An SSH tunnel to a loopback server counts as local.
 
 The message names the limit that was exceeded, its value and the `nova diff` command. **`nova diff`
-has no limit.** A pair over the record or byte limit is refused before it is loaded, and the same
+is not held to these limits** (only to the [per-stream record limit](cli-reference.md#environment-variables)). A pair over the record or byte limit is refused before it is loaded, and the same
 limits hold on what is read afterwards, so a run that is still being written cannot grow past them. On a shared server,
 comparing long agent runs therefore needs **the byte, record and value limits raised as the runs
 need, with server memory sized from the
@@ -907,6 +928,13 @@ record cut at the document limit or with one that could not be read: an empty
 the byte limit has `status: "unreadable"` in the run lists and is reported under
 any filter.
 
+Both content scopes return `truncated`: `true` when more runs matched than
+`limit`. They have no cursor, so raise `limit` (max 200) or narrow the search.
+
+In every scope `q` is a literal, case-insensitive substring of the run id or of
+the command (`%` and `_` match themselves). `total` and `total_approx` count
+everything the filters match, on every page.
+
 If the host SQLite lacks FTS5, content scopes return a `501` error envelope
 (`{"error": {"code": "fts5_unavailable", …}}`); `scope=meta` is unaffected.
 Postgres (`nova server`) parity is **planned** — no target version.
@@ -919,7 +947,8 @@ merge `nova forensics timeline` uses. **Honest scope:** it only reconstructs
 what the capsule already carries (run start/finish, model-call and
 tool-call events with a usable timestamp); a documented follow-on "incident →
 session → lineage collector" does not exist yet, so lineage coverage is
-always reported as a gap, never fabricated. Each source is capped
+always reported as a gap, never fabricated. A `capsule.yaml` timestamp may be
+quoted or unquoted; one with no timezone offset is a gap (works today). Each source is capped
 (`MAX_EVENTS_PER_SOURCE`); anything beyond the cap is a gap, not a silent drop.
 
 ## Assets & registry  (19)
@@ -935,10 +964,10 @@ always reported as a gap, never fabricated. Each source is capped
 | `POST` | `/api/assets/{asset_id}/eval` | Eval by UUID — resolves name+version from the registry then delegates. |
 | `GET` | `/api/assets/{asset_id}/eval-history` | eval history endpoint |
 | `POST` | `/api/assets/{asset_id}/promote` | Promote by UUID — resolves name+version from the registry then delegates (same ADR-0312 gate). |
-| `GET` | `/api/assets/{name}/diff` | asset spec diff endpoint |
+| `GET` | `/api/assets/{name}/diff` | Field diff of two registered specs (`from_version`, `to_version`). `true` and `1` differ; an added or removed empty object is listed (works today). `latest` means the newest registration; when the `latest` label names another version, `latest_notes` says so. |
 | `POST` | `/api/assets/{name}/rollback` | Roll back to the most recent version the registry's status history shows was in production (ADR-0312 D1); never to a version without production history. 409 when there is none; a gated target without a `promote_direct` allow is 403. |
 | `DELETE` | `/api/assets/{name}/{version}` | Hard-delete an asset from the registry (nova unregister). |
-| `GET` | `/api/assets/{name}/{version}` | get asset endpoint |
+| `GET` | `/api/assets/{name}/{version}` | One asset with its eval results. `latest` means the newest registration; when the `latest` label names another version, `latest_note` says so (works today). |
 | `POST` | `/api/assets/{name}/{version}/eval` | eval asset endpoint |
 | `POST` | `/api/assets/{name}/{version}/promote` | Single-actor promotion, gated exactly like `nova promote direct` (ADR-0312): `production` needs an explicit `promote_direct` policy allow (403 otherwise); `force` does not bypass it. |
 | `GET` | `/api/diff` | diff two runs; returns `summary` (changed/added/removed), `sections` (the `nova diff --output-format json` sections) and `has_changes` (the `--assert-no-regressions` property) beside the legacy `report`. Opt-in `limit`/`offset`; 413 above a comparison limit, 503 with `Retry-After` when the limit on comparisons at once is reached ([long runs](#long-runs-paging-and-the-comparison-limits)) |
@@ -956,8 +985,8 @@ always reported as a gap, never fabricated. Each source is capped
 | `POST` | `/api/lineage/import` | Import capsule lineage events into the store — mirrors `nova lineage import`. A capsule whose lineage cannot be imported gives `"ok": false` and is named in `invalid_runs`; the others are still imported. |
 | `GET` | `/api/lineage/provenance/{ref:path}` | lineage provenance |
 | `GET` | `/api/lineage/replay-chain/{run_id}` | lineage replay chain |
-| `GET` | `/api/lineage/time-travel/{ref:path}` | lineage time travel |
-| `GET` | `/api/lineage/{run_id}/emit-openlineage` | Return OpenLineage events for a capsule as JSON (nova lineage emit-openlineage). |
+| `GET` | `/api/lineage/time-travel/{ref:path}` | Lineage edges near a node as of `at`. A bare `name@version` means the local asset. `known` is `false` when the ref is not in the graph, so an empty `ancestors` list is not mistaken for "no edges". |
+| `GET` | `/api/lineage/{run_id}/emit-openlineage` | Return OpenLineage events for a capsule as JSON (nova lineage emit-openlineage). A capsule that cannot be exported answers `ok: false` with the reason in `error`. |
 
 ## Evidence & audit  (9)
 
@@ -967,7 +996,7 @@ always reported as a gap, never fabricated. Each source is capped
 | `GET` | `/api/evidence` | List Evidence Bundles (`*.zip` in the evidence directory), newest first. Only regular files are listed: a symlink or other special file named `*.zip` is skipped and not counted in `total`. `verified` is the verdict of the same verifier as `POST …/verify` under the operator trust list, cached per archive SHA-256 (a file-identity key reused a stale verdict on filesystems with 1 s timestamps; review r8); `run_ids` are the runs its verified run statements sign, `run_id` the signed run when exactly one verifies (else the bundle id), `signer_trust` as in `…/verify`, `members_signed` as in `…/verify`. `timestamp` comes from the bytes that were verified. `manifest.json` is read with a 64 MiB bound. Before 2026-10-23 `verified` compared a bare hash with the prefixed `manifest_hash` and was always false, and `run_id` was the unsigned manifest label. |
 | `GET` | `/api/evidence/completeness/{run_id}` | Compute the completeness assertion for a capsule. |
 | `GET` | `/api/evidence/{bundle_id}` | Bundle detail: manifest, decoded run statement, member list — the bundle's own content, shown as data — plus `verified`, `run_ids`, `run_id`, `signer_trust`, `members_signed` and `unsigned_members` from the shared verifier (as in the list). The archive is copied once into a private snapshot and the verdict and everything shown come from that copy, so a bundle rewritten in place during the request never shows forged content beside `verified: true` (review r8). `signing_key_fingerprint` is the `sha256:` fingerprint (SHA-256 of the SubjectPublicKeyInfo DER, as in `…/verify`'s `signer_fingerprints`) of the key whose signatures verified, `null` when none did or several keys signed; `signer_fingerprints` lists them. Before review r8 it hashed a `signatures/run.intoto.json.cert` member no bundle has, so it was always `null`. `run_id` is never the manifest's unsigned label. The ZIP is opened without following a link; a symlink, FIFO or other non-regular file returns 422, a missing bundle 404, a `manifest.json` over 64 MiB (or a run envelope over 16 MiB, or an archive over 1 GiB) 413. A run envelope that is not a JSON object gives `verified: false` with an empty `dsse_envelope`; a damaged archive member returns 422. |
-| `GET` | `/api/evidence/{bundle_id}/download` | Stream the bundle ZIP (`Content-Length` set, `Cache-Control: private, no-store`). Authenticated by the token (`Authorization: Bearer`; `?token=` is refused since v0.111.0) **or** by `?ticket=` from `POST …/download-ticket`: a used, expired or evicted ticket returns 401, as does one whose minting issued token was revoked; a ticket minted for another bundle returns 403 (and is spent). Read from a descriptor opened without following a link; a symlink, FIFO or other non-regular file returns 422 and no bytes, a missing bundle 404. |
+| `GET` | `/api/evidence/{bundle_id}/download` | Stream the bundle ZIP (`Content-Length` set, `Cache-Control: private, no-store`). Authenticated by the token (`Authorization: Bearer`; `?token=` is refused since v0.111.0) **or** by `?ticket=` from `POST …/download-ticket`: a used, expired or evicted ticket returns 401, as does one whose minting issued token was revoked or whose minting browser session has ended; a ticket minted for another bundle returns 403 (and is spent). Read from a descriptor opened without following a link; a symlink, FIFO or other non-regular file returns 422 and no bytes, a missing bundle 404. |
 | `POST` | `/api/evidence/{bundle_id}/download-ticket` | Mint a single-use download ticket (`read` scope; send the token as `Authorization: Bearer`). Returns `ticket`, `bundle_id`, `expires_in` (60) and `download_url` (server-relative, ticket included). The ticket is random (`secrets.token_urlsafe(32)`), bound to this bundle, accepted once within 60 s, stored and looked up only by its SHA-256 digest in memory, and lost on restart. Each minting credential holds at most 16 tickets (a 17th drops that credential's own oldest ticket), with a global cap of 256 as the backstop. Revoking the issued token that minted a ticket voids it; the server token has no record and cannot be revoked. A missing bundle returns 404 and an unsafe id 400, as on the download route; the response is `Cache-Control: private, no-store`. A `ticket=` value is redacted from `nova serve`'s logs and from support bundles like a `token=` value. |
 | `POST` | `/api/evidence/{bundle_id}/verify` | Verify an evidence bundle with the same verifier as `nova verify <bundle>.zip`: every artifact digest, no missing, extra or duplicate member, `manifest_hash`, every attestation's DSSE signature, and each signed subject recomputed from the bundle's own content, plus the RFC 3161 token and the local NovaSeal log. The verifying key ships inside the bundle, so `valid: true` proves consistency, not origin. `signer_trust` is `anchored` only when every signer is in the operator's trust list (`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, default `$NOVAFABRIC_HOME/evidence-trusted-keys.pem`); `unanchored` means no trust list is configured; `untrusted` (with `valid: false`) means a signer is not in it. A key in the request is never used. `run_ids` lists every run a verified run statement signs and `run_id` is that run when exactly one verified, else `null`; a manifest `subject`, label or top-level `run_id` that no verified statement signs fails the bundle. A bundle holding a capsule whose capture stopped part way (`metadata.capture_incomplete`) is `valid: false`, and `errors` names each such capsule copy, though its files and signatures check out (since v0.123.0; v0.122.0 and earlier releases pass it). `members_signed` is true when the bundle's members statement (`attestations/bundle.intoto.json`) covers every member and the manifest's fields; then a rewritten, added or removed member fails `valid`. A bundle exported before that statement existed can be `valid` with `members_signed: false`, and `unsigned_members` names what no signature covers (always `README.md`, `schemas/` and `manifest.json`) — signed content only, never fully verified ([details](architecture/sealing-and-verification.md#every-member-is-signed-works-today-review-r8)). The local NovaSeal log is checked only for signed runs; if `novaseal.yaml` cannot be loaded, or a signed run's local capsule is refused (403) or its check raises, then `log_integrity_ok` and `valid` are `false` and `errors` names the exception type. With no NovaSeal configuration, or no local sealed capsule, `log_integrity_ok` stays `null`. A token or run envelope that cannot be read (a corrupt compressed stream, say) gives `timestamp_ok: false` and `valid: false`, never an error status. An unusable configured trust list returns 500, a link or non-ZIP 422, a bundle over 1 GiB uncompressed (or a `manifest.json` over 64 MiB) 413. |
 | `POST` | `/api/evidence/{run_id}` | export evidence endpoint; 409, and no bundle, when the capsule's `.seal/` fails verification or was [removed](architecture/sealing-and-verification.md#a-removed-seal) from a run the log records, or, with `"require_seal": true` in the body (off by default), when the capsule has no `.seal` |
@@ -1089,6 +1118,10 @@ that dies answers `503`, one that raises answers `500`, never an empty result.
 | `GET` | `/api/assure/{run_id}` | Run OWASP Top 10 for LLM evidence checks against a capsule. |
 | `POST` | `/api/mcp/risk-report` | Generate a structured OWASP LLM risk report for an MCP manifest. |
 | `POST` | `/api/mcp/scan` | Scan an MCP server manifest for OWASP LLM supply-chain risks. |
+
+Both `/api/mcp/*` routes answer `422` when the JSON body repeats a key in one object, and scan
+nothing (works today). A client that parses a manifest before sending it has already dropped
+the repeat, which the dashboard's MCP panels do.
 
 ## Storage & infrastructure  (7)
 
@@ -1363,10 +1396,13 @@ and fails when:
 - anything was added and the version is not greater than the tag's;
 - the version is lower than the tag's.
 
-The baseline is the newest `v[0-9]*` tag reachable from the commit, excluding pre-release tags
-(any tag with a `-`, such as `v2.0.0-rc1`) and every tag on the commit itself. On a release
-tag's own CI run, the release is therefore compared with the release before it, not with
-itself.
+There are two baselines, and the commit must pass against both *(works today)*: the newest
+`v[0-9]*` tag reachable from the commit, and the highest such tag that does not contain the
+commit. They differ on a branch that lacks the latest release, which would otherwise be compared
+with an older one. Pre-release tags (any tag with a `-`, such as `v2.0.0-rc1`) and tags on the
+commit itself are never baselines. On a release tag's own CI run, the release is therefore
+compared with the release before it, not with itself. The comparison can only see tags that
+exist in the clone: fetch them first.
 
 A response field is a property path inside an operation's declared **2xx** response schema,
 with `$ref` resolved (for example `GET /api/runs/{run_id}/replayability 200: recorded_replays`).
@@ -1454,7 +1490,9 @@ document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
   `nova server usage export` as an attachment — `text/csv; charset=utf-8; header=present`
   (RFC 4180, formula-injection-safe cells) or `application/x-ndjson`, filename
   `nova-usage-<from>_<to>.<ext>`. Admin/auditor see every workspace; any other principal only
-  its membership workspaces (filtered, not 403). Bad period/format or a range wider than 120
+  its membership workspaces (filtered, not 403); a workspace slug used by more than one
+  organization is shown to admin/auditor only, on this route and on `GET /v0/usage`, because
+  usage is metered by slug. Bad period/format or a range wider than 120
   periods → `400` error envelope (`invalid_period` / `invalid_period_range` /
   `invalid_format`). Read-only (registry opened `mode=ro`, membership lookup included); a
   locked/unreadable registry → `503` (`usage_store_unavailable`), never an empty 200; not

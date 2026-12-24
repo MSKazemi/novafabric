@@ -12,6 +12,11 @@ graph before any value is built:
 * collections may nest at most :data:`MAX_DEPTH` levels, aliases followed;
 * a node may not contain itself.
 
+:func:`safe_load_capsule` differs in one way, and is for capsule manifests only:
+a timestamp or date loads as the text written, not as ``datetime``/``date``, so
+``created_at: 2026-07-24T10:00:00Z`` reads the same quoted or unquoted, like the
+JSON of a signed manifest. :func:`safe_load` keeps YAML's native types.
+
 A document without aliases is limited by the depth rule only, whatever its size.
 A refused document raises :class:`YamlLimitError`, a ``yaml.YAMLError``, so a
 caller that refuses unreadable YAML refuses it too. The depth rule raises the
@@ -30,9 +35,11 @@ __all__ = [
     "MAX_ALIAS_EXPANSION",
     "MAX_DEPTH",
     "BoundedSafeLoader",
+    "CapsuleManifestLoader",
     "YamlDepthError",
     "YamlLimitError",
     "safe_load",
+    "safe_load_capsule",
 ]
 
 #: Units (nodes plus scalar characters) that aliases and merge keys may add.
@@ -147,6 +154,28 @@ def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
         yaml.YAMLError: the document is not valid YAML.
     """
     loader = BoundedSafeLoader(stream)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
+class CapsuleManifestLoader(BoundedSafeLoader):
+    """:class:`BoundedSafeLoader` that leaves timestamps and dates as their text."""
+
+
+def _timestamp_as_text(loader: yaml.SafeLoader, node: yaml.ScalarNode) -> str:
+    # Built first and dropped: a value that names no instant must keep failing.
+    yaml.SafeLoader.yaml_constructors["tag:yaml.org,2002:timestamp"](loader, node)
+    return str(loader.construct_scalar(node))
+
+
+CapsuleManifestLoader.add_constructor("tag:yaml.org,2002:timestamp", _timestamp_as_text)
+
+
+def safe_load_capsule(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
+    """:func:`safe_load` for a capsule manifest: the same limits, dates as text."""
+    loader = CapsuleManifestLoader(stream)
     try:
         return loader.get_single_data()
     finally:

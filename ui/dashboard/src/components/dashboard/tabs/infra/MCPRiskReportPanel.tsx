@@ -104,8 +104,9 @@ export default function MCPRiskReportPanel() {
                   </tr>
                 </thead>
                 <tbody>
-                  {(result.tools ?? []).filter(t => t.findings.length > 0).map(tool => (
-                    <tr key={tool.tool_name} className="border-b border-[var(--color-border)] last:border-0 hover:bg-[var(--color-bg-sunken)]">
+                  {(result.tools ?? []).filter(t => t.findings.length > 0).map((tool, i) => (
+                    // Names can repeat (unnamed tools are all "unknown").
+                    <tr key={`${i}:${tool.tool_name}`} className="border-b border-[var(--color-border)] last:border-0 hover:bg-[var(--color-bg-sunken)]">
                       <td className="py-1 pr-3 text-[var(--color-text)] truncate max-w-[160px]">{tool.tool_name}</td>
                       <td className="py-1 pr-3 text-right text-[var(--color-text-faint)]">{tool.risk_score.toFixed(1)}</td>
                       <td className="py-1 pr-3">

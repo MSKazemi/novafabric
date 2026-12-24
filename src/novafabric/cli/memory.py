@@ -12,7 +12,9 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric._lines import split_lines
 from novafabric.capture.events import MemoryOperationEvent
+from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 from novafabric.lineage.memory import edges_for_events, readers_of, writers_of
@@ -58,7 +60,7 @@ def _load_events(capsule: Path) -> list[MemoryOperationEvent]:
         return []
     events: list[MemoryOperationEvent] = []
     skipped = 0
-    for line in path.read_text().splitlines():
+    for line in split_lines(path.read_text()):
         line = line.strip()
         if not line:
             continue
@@ -79,11 +81,11 @@ def _load_events(capsule: Path) -> list[MemoryOperationEvent]:
     return events
 
 
-def _require_capsule(capsule: Path) -> None:
+def _require_capsule(capsule: Path, command: str) -> None:
     if not capsule.is_dir():
         console.print(f"[red]error:[/red] not a capsule directory: {safe(capsule)}")
         raise typer.Exit(code=2)
-
+    require_readable_capsule(capsule, command, code=2, records=(MEMORY_EVENTS_FILE,))
 
 
 def _gather(capsules: list[Path]) -> tuple[list[Any], dict[str, int]]:
@@ -97,7 +99,7 @@ def _gather(capsules: list[Path]) -> tuple[list[Any], dict[str, int]]:
     edges: list[Any] = []
     with_operations = 0
     for capsule in capsules:
-        _require_capsule(capsule)
+        _require_capsule(capsule, "nova memory trace")
         events = _load_events(capsule)
         if events:
             with_operations += 1
@@ -130,7 +132,7 @@ def memory_lineage(
     output: _OutputArg = MemoryOutputFormat.text,
 ) -> None:
     """List the memory provenance edges implied by a capsule."""
-    _require_capsule(capsule)
+    _require_capsule(capsule, "nova memory lineage")
     edges = edges_for_events(_load_events(capsule))
 
     if output is MemoryOutputFormat.json:

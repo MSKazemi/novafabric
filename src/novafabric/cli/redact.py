@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
 import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NoReturn
 
 import typer
+import yaml
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
@@ -20,6 +23,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     replace_capsule_file,
 )
+from novafabric._safe_path import atomic_write_bytes, fsync_dir
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, is_sealed
 from novafabric.capsule._unseal import (
     PartlyUnsealedError,
@@ -34,6 +38,7 @@ from novafabric.capture.secrets import (
     SecretScannerV0,
     recompute_chain_hash,
 )
+from novafabric.cli._markup import safe as escape
 
 console = Console()
 err_console = Console(stderr=True)
@@ -162,17 +167,70 @@ def subject_proof_cmd(
 
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(report_json, encoding="utf-8")
-        console.print(
-            f"[green]✓[/green] redaction proof report written: {output} "
-            f"({len(report['records'])} records for subject)"
-        )
-        # Attempt NovaSeal document sealing (G-CROSS-004 / FR-03)
-        _try_seal_proof_report(output, report_json.encode("utf-8"))
+        with _proof_pair_lock(output.parent):
+            _write_proof_report(output, report_json.encode("utf-8"))
+            console.print(
+                f"[green]✓[/green] redaction proof report written: {output} "
+                f"({len(report['records'])} records for subject)"
+            )
+            # Attempt NovaSeal document sealing (G-CROSS-004 / FR-03)
+            _try_seal_proof_report(output, report_json.encode("utf-8"))
     else:
         # Plain stdout, never the Rich console: it wraps at the terminal width,
         # reads ``[...]`` as markup and colours numbers when colour is forced.
         typer.echo(report_json)
+
+
+@contextmanager
+def _proof_pair_lock(directory: Path) -> Iterator[None]:
+    """One writer of a report and its seal at a time (``flock`` on their directory).
+
+    Where the directory cannot be locked, the write runs unlocked.
+    """
+    try:
+        import fcntl  # noqa: PLC0415
+
+        fd = os.open(directory, os.O_RDONLY)
+    except (ImportError, OSError):
+        yield
+        return
+    try:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _write_proof_report(report_path: Path, data: bytes) -> None:
+    """Replace the report, never leaving the seal of an earlier report beside it.
+
+    The old seal is moved aside first, so a kill at any point leaves a report that
+    is unsealed or sealed by its own seal. A failed report write moves it back,
+    which writes no data and so also works on a full disk. A pipe or device
+    (``/dev/stdout``) is written as is.
+    """
+    if report_path.exists() and not report_path.is_file():
+        report_path.write_bytes(data)
+        return
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    seal_path = report_path.with_suffix(".seal.json")
+    aside = None
+    if seal_path.is_file():
+        check_export_target(seal_path)
+        aside = seal_path.with_name(f".nf-seal-{os.getpid()}.old")
+        os.replace(seal_path, aside)
+        fsync_dir(seal_path.parent)
+    try:
+        # Resolved, so a linked --output keeps its link and the target is replaced.
+        atomic_write_bytes(report_path.resolve(), data, mode=None)
+    except BaseException:
+        if aside is not None:
+            os.replace(aside, seal_path)
+        raise
+    if aside is not None:
+        aside.unlink(missing_ok=True)
 
 
 def _try_seal_proof_report(report_path: Path, proof_bytes: bytes) -> None:
@@ -191,7 +249,7 @@ def _try_seal_proof_report(report_path: Path, proof_bytes: bytes) -> None:
         console.print(f"[yellow]⚠[/yellow] NovaSeal unavailable — proof report not sealed: {exc}")
         return
 
-    if profile is None or profile.key_path is None or profile.cert_path is None:
+    if profile is None or profile.cert_path is None:
         # NovaSeal not configured; skip silently (not an error for typical usage)
         return
 
@@ -210,17 +268,26 @@ def _try_seal_proof_report(report_path: Path, proof_bytes: bytes) -> None:
             sort_keys=True,
             separators=(",", ":"),
         ).encode("utf-8")
+        # A KMS profile has no local key: it signs through its backend, as
+        # capture does.
+        backend = None
+        if profile.profile != "local":
+            from novafabric.trust.novaseal.config import build_signing_backend
+
+            backend = build_signing_backend(profile)
         dsse_bytes = create_envelope(
             payload,
-            profile.key_path,
+            profile.key_path or Path(),
             profile.cert_path,
             intent=SigningIntent.AUTHORED,
+            backend=backend,
         )
         seal_path = report_path.with_suffix(".seal.json")
         from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
         check_export_target(seal_path)
-        seal_path.write_bytes(dsse_bytes)
+        # Evidence: replaced in one step, never left half written.
+        atomic_write_bytes(seal_path, dsse_bytes, mode=None)
         console.print(f"[green]✓[/green] Proof report sealed: {seal_path}")
     except Exception as exc:
         console.print(
@@ -353,9 +420,15 @@ def _parse_overrides(items: list[str]) -> dict[str, str]:
 
 def _run_id_for_capsule(capsule_dir: Path) -> str:
     # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError.
-    manifest = _bounded_yaml.safe_load(
-        read_required_capsule_member(capsule_dir / "capsule.yaml", operation="nova redact") or ""
-    )
+    try:
+        manifest = _bounded_yaml.safe_load(
+            read_required_capsule_member(capsule_dir / "capsule.yaml", operation="nova redact")
+            or ""
+        )
+    except (yaml.YAMLError, UnicodeDecodeError) as exc:
+        raise typer.BadParameter(
+            f"capsule.yaml in {capsule_dir} cannot be read as YAML"
+        ) from exc
     run_id = manifest.get("run_id") if isinstance(manifest, dict) else None
     if not isinstance(run_id, str):
         raise typer.BadParameter(

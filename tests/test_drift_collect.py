@@ -785,3 +785,55 @@ def test_the_window_period_is_the_earliest_and_latest_run_not_the_lexical_ends()
     assert doc["window_meta"]["from"] == "2026-07-01T00:00:00Z"
     assert doc["window_meta"]["to"] == "2026-07-09T00:00:00Z"
     assert doc["window_meta"]["from"] <= doc["window_meta"]["to"]
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    # Failure case: a later pass must not hide an earlier fail. Success case:
+    # equal scores stay exactly equal, so a value at the threshold is not "below".
+    [([0.0, 1.0], 0.5), ([0.7, 0.7, 0.7], 0.7)],
+)
+def test_a_run_with_several_scores_of_one_name_carries_their_mean(
+    tmp_path: Path, values: list[float], expected: float
+) -> None:
+    d = _capsule(tmp_path, "run-1", created_at="2026-07-10T00:00:00Z")
+    lines = [
+        {**_score("q", v), "score_id": f"01HZZZZZZZZZZZZZZZZZZZZZZ{i}", "subject_kind": "span"}
+        for i, v in enumerate(values)
+    ]
+    (d / "scores.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+
+    (run,) = collect_runs(tmp_path, use_cache=False, now=NOW)
+
+    assert run.scores == {"q": expected}
+
+
+@pytest.mark.parametrize(
+    ("drifted_asset", "expected"), [("m@2", "sole_change"), ("m@1", "no_change")]
+)
+def test_root_cause_sees_an_asset_change_in_captured_lineage(
+    tmp_path: Path, drifted_asset: str, expected: str
+) -> None:
+    """The lineage writer records models and prompts as ``asset`` nodes."""
+    from novafabric.drift.root_cause import find_root_cause
+    from novafabric.lineage._importer import index_capsule_lineage
+    from novafabric.lineage._store import LineageStore
+    from novafabric.lineage._writer import LineageWriter
+
+    db = tmp_path / "lineage.db"
+    for run_id, asset in (("run-base", "m@1"), ("run-drift", drifted_asset)):
+        d = tmp_path / run_id
+        d.mkdir()
+        (d / "capsule.yaml").write_text(f"run_id: {run_id}\n")
+        (d / "assets.jsonl").write_text(
+            json.dumps({"asset_ref": asset, "registry": "local"}) + "\n"
+        )
+        writer = LineageWriter(d, run_id)
+        writer.write(writer.infer())
+        index_capsule_lineage(d, db_path=db)
+
+    doc = root_cause_document(
+        LineageStore(db), baseline_run="run-base", drifted_run="run-drift"
+    )
+
+    assert find_root_cause(doc["baseline"], doc["drifted"]).confidence == expected

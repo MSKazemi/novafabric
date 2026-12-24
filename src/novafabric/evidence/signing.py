@@ -13,6 +13,15 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 from novafabric._safe_path import atomic_write_bytes, write_private_file
 
 
+def signing_key_id(public_key: Ed25519PublicKey) -> str:
+    """The id NovaFabric puts in ``keyid``: ``sha256:`` over the public key's PEM."""
+    public_pem = public_key.public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    return "sha256:" + hashlib.sha256(public_pem).hexdigest()
+
+
 class LocalSigner:
     """Local ed25519 signer that satisfies the dsse_sign signer protocol."""
 
@@ -51,7 +60,7 @@ class LocalSigner:
             encoding=serialization.Encoding.PEM,
             format=serialization.PublicFormat.SubjectPublicKeyInfo,
         )
-        self.keyid: str = "sha256:" + hashlib.sha256(self._public_pem).hexdigest()
+        self.keyid: str = signing_key_id(self._public_key)
 
     def sign(self, data: bytes) -> bytes:
         return self._key.sign(data)

@@ -82,6 +82,7 @@ class _Cfg:
     host = "127.0.0.1"
     port = 7433
     backend = "sqlite"
+    db_path = None
     insecure_no_auth = True
     i_know_this_is_public = False
     i_accept_shared_capsule_store = False

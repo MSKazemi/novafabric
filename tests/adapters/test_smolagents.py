@@ -8,6 +8,7 @@ process-wide wire hooks are neutralised, because the adapter writes no model cal
 """
 from __future__ import annotations
 
+import copy
 import gc
 import json
 import subprocess
@@ -1033,3 +1034,43 @@ def test_hub_receipts_travel_in_a_real_adapter_manifest_and_the_schema_still_acc
     assert {k: v for k, v in with_receipts.items() if k != "extensions"} == {
         k: v for k, v in manifest.items() if k != "extensions"
     }
+
+
+@pytest.mark.parametrize("copier", [copy.copy, copy.deepcopy])
+def test_a_copy_of_a_wrapped_agent_runs_itself_and_stays_captured(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, copier: Callable[[Any], Any]
+) -> None:
+    from novafabric.adapters.smolagents import wrap_agent
+
+    backend = FakeBackend(monkeypatch)
+    original = wrap_agent(backend.agent([("final", "orig")], name="a"), data_dir=tmp_path)
+    clone = copier(original)
+    clone.script = [{"final": "copied"}]
+
+    assert clone.run("t") == "copied"
+    assert original.run("t") == "orig"
+    statuses = [
+        yaml.safe_load(path.read_text())["status"] for path in tmp_path.rglob("capsule.yaml")
+    ]
+    assert statuses == ["success"] * 2
+
+
+def test_a_deep_copy_runs_its_own_managed_agent_and_records_a_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from novafabric.adapters.smolagents import wrap_agent
+
+    backend = FakeBackend(monkeypatch)
+    sub = backend.agent([("final", "orig-sub")], name="sub")
+    root = backend.agent(
+        [("call", "sub", {"task": "t"}), ("final", "done")], managed=[sub], name="root"
+    )
+    clone = copy.deepcopy(wrap_agent(root, data_dir=tmp_path))
+    clone.managed_agents["sub"].script = [{"raise": RuntimeError("copy")}]
+    clone.script = [{"on_step": lambda agent: agent.managed_agents["sub"]("t"),
+                     "final": "unreached"}]
+
+    with pytest.raises(RuntimeError, match="copy"):
+        clone.run("t")
+    (capsule,) = tmp_path.rglob("capsule.yaml")
+    assert yaml.safe_load(capsule.read_text())["status"] == "failure"

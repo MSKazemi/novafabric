@@ -23,6 +23,7 @@ Anti-patterns explicitly forbidden by this runner (per ADR-0025
 """
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import shutil
@@ -30,7 +31,7 @@ import subprocess
 import time
 from typing import Any
 
-from novafabric.runners._env import forwardable_env
+from novafabric.runners._env import forwardable_env, scrub_client_output
 from novafabric.runners._image import (
     IMAGE_PROVENANCE_KEY,
     image_block,
@@ -244,6 +245,33 @@ class KubernetesRunner:
             return "kubectl get job returned JSON that is not an object"
         return doc
 
+    def _workload_end(self, job_name: str, namespace: str) -> tuple[int, str | None]:
+        """``(exit code, what killed it)`` of a failed Job's workload container.
+
+        ``(1, None)`` when the pod cannot say (evicted, deleted, lookup failed):
+        the run failed either way.
+        """
+        try:
+            done = subprocess.run(
+                [self._kubectl, "get", "pods", "-n", namespace,
+                 "-l", f"job-name={job_name}", "-o", "json"],
+                capture_output=True, timeout=10,
+            )
+            for pod in json.loads(done.stdout.decode(errors="replace"))["items"]:
+                for container in pod["status"]["containerStatuses"]:
+                    if container["name"] != "workload":
+                        continue
+                    end = container["state"]["terminated"]
+                    code = end["exitCode"]
+                    if type(code) is not int or code == 0:
+                        continue
+                    if end.get("reason") == "OOMKilled":
+                        return code, "OOMKilled"
+                    return code, f"signal {end['signal']}" if end.get("signal") else None
+        except Exception:  # noqa: BLE001 — the exit code must not cost the result
+            _log.warning("kubernetes runner: could not read the exit code of job %s", job_name)
+        return 1, None
+
     def _delete_job(self, job_name: str, namespace: str) -> dict[str, Any]:
         """``kubectl delete job`` (background propagation removes its pod); the outcome."""
         try:
@@ -397,6 +425,8 @@ class KubernetesRunner:
         if not isinstance(poll_interval, (int, float)) or poll_interval <= 0:
             poll_interval = 2.0
 
+        scrub = functools.partial(scrub_client_output, command=spec.command, extra_env=extra_env)
+
         # 1. Apply the Job manifest via stdin (no temp file, no race).
         try:
             apply = subprocess.run(
@@ -407,7 +437,7 @@ class KubernetesRunner:
         except subprocess.TimeoutExpired as exc:
             return RunnerJobResult(
                 exit_code=127, runner_status="failed_setup",
-                stderr=(exc.stderr or b""),
+                stderr=scrub(exc.stderr or b""),
                 runner_error=f"`kubectl apply` timed out: {exc}",
                 runner_metadata={"image": image, "namespace": namespace, "job_name": job_name},
             )
@@ -421,7 +451,7 @@ class KubernetesRunner:
         if apply.returncode != 0:
             return RunnerJobResult(
                 exit_code=125, runner_status="failed_setup",
-                stdout=apply.stdout, stderr=apply.stderr,
+                stdout=scrub(apply.stdout), stderr=scrub(apply.stderr),
                 runner_error="kubectl apply failed; see stderr",
                 runner_metadata={"image": image, "namespace": namespace, "job_name": job_name},
             )
@@ -572,7 +602,7 @@ class KubernetesRunner:
             ).encode()
 
         # 6. Best-effort cleanup of the Job (and its Pod).
-        self._delete_job(job_name, namespace)
+        deleted = self._delete_job(job_name, namespace)
 
         runner_metadata: dict[str, Any] = {
             "image": image, "namespace": namespace, "job_name": job_name,
@@ -608,6 +638,8 @@ class KubernetesRunner:
         )
 
         if not succeeded and not failed:
+            # Here the delete is the cancel: a refused one leaves the Job running.
+            runner_metadata.update(deleted)
             return RunnerJobResult(
                 exit_code=124, runner_status="timeout",
                 stdout=stdout_bytes, stderr=stderr_bytes,
@@ -619,18 +651,22 @@ class KubernetesRunner:
                     + (f" ({last_waiting[1]})" if last_waiting[1] else "")
                     if last_waiting and last_waiting[0] in _PULL_WAITING_REASONS
                     else ""
+                ) + (
+                    "" if deleted["cancelled"] else
+                    f"; job {job_name} could not be deleted and may still be running"
                 ),
                 runner_metadata=runner_metadata,
             )
 
-        # Job-level success/failure does not give us the workload exit
-        # code directly (kubectl doesn't surface it cleanly without a
-        # `kubectl get pod -o jsonpath=` ceremony). For the v0.6.1 first
-        # cut, we report 0 on succeeded and 1 on failed; getting the
-        # exact exit code is queued as a v0.6.x followup.
-        exit_code = 0 if succeeded else 1
+        exit_code, killed_by = 0, None
+        if not succeeded:  # the Job only says it failed; the pod says how
+            exit_code, killed_by = self._workload_end(job_name, namespace)
         return RunnerJobResult(
-            exit_code=exit_code, runner_status="completed",
+            exit_code=exit_code, runner_status="killed" if killed_by else "completed",
+            runner_error=(
+                f"the workload was killed ({killed_by}, exit code {exit_code})"
+                if killed_by else None
+            ),
             stdout=stdout_bytes, stderr=stderr_bytes,
             runner_metadata=runner_metadata,
         )

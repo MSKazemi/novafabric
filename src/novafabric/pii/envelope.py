@@ -45,6 +45,7 @@ Never logs plaintext, keys or raw subject ids.
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import hmac
 import json
@@ -58,6 +59,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import BaseModel, ConfigDict, Field
 
+from novafabric._lines import split_lines
 from novafabric.pii.dek.store import DataSubjectDEK, DEKStore
 
 ENVELOPE_VERSION = 1
@@ -347,20 +349,70 @@ def _render_obj(obj: Any, path: str, ref: str, keyring: EnvelopeKeyring | None,
     return obj
 
 
+_UTF16_SAMPLE_BYTES = 4096
+
+
+def utf16_encoding(head: bytes) -> str | None:
+    """``utf-16-le``/``utf-16-be`` when *head*, a file's start, reads as UTF-16 text.
+
+    Decided by a byte order mark, else by NULs in the high byte of most characters.
+    The sample must also decode to printable text, so that arrays of small integers
+    stay binary. The byte order is named, so a mark stays in the text and a rewrite
+    keeps it.
+    """
+    sample = head[: _UTF16_SAMPLE_BYTES]
+    half = len(sample) // 2
+    if not half:
+        return None
+    if sample.startswith(codecs.BOM_UTF16_LE):
+        encoding = "utf-16-le"
+    elif sample.startswith(codecs.BOM_UTF16_BE):
+        encoding = "utf-16-be"
+    else:
+        even, odd = sample[0 : 2 * half : 2].count(0), sample[1 : 2 * half : 2].count(0)
+        if odd >= 0.7 * half and even <= 0.1 * half:
+            encoding = "utf-16-le"
+        elif even >= 0.7 * half and odd <= 0.1 * half:
+            encoding = "utf-16-be"
+        else:
+            return None
+    try:
+        # Incremental: the sample may end inside a surrogate pair.
+        text = codecs.getincrementaldecoder(encoding)().decode(sample)
+    except UnicodeDecodeError:
+        return None
+    printable = sum(c.isprintable() or c in "\t\r\n\ufeff" for c in text)
+    return encoding if printable >= 0.95 * len(text) else None
+
+
 def decode_text(data: bytes) -> tuple[str, str] | None:
     """``(text, encoding)`` for a text artifact, or ``None`` for a binary one.
 
-    UTF-8 first; a file with no NUL byte that is not valid UTF-8 is read as
+    UTF-16 (see :func:`utf16_encoding`), then UTF-8; a file with no NUL byte that
+    is not valid UTF-8 is read as
     Latin-1, which maps every byte to one character and back, so rewriting it
     keeps every byte outside a protected span. Such files were read as binary and
     skipped, leaving the subject in plaintext (review compliance-privacy-17).
     """
+    utf16 = utf16_encoding(data)
+    if utf16 is not None:
+        try:
+            # Not final: a stray trailing byte (or half a pair) does not make the
+            # file binary. It is left out of the text; see ``utf16_tail``.
+            return codecs.getincrementaldecoder(utf16)().decode(data), utf16
+        except UnicodeDecodeError:
+            pass  # not UTF-16 past the sample
     if b"\x00" in data:
         return None
     try:
         return data.decode("utf-8"), "utf-8"
     except UnicodeDecodeError:
         return data.decode("latin-1"), "latin-1"
+
+
+def utf16_tail(data: bytes, text: str, encoding: str) -> bytes:
+    """The bytes of *data* after *text* that a UTF-16 rewrite must keep."""
+    return data[len(text.encode(encoding)) :] if encoding.startswith("utf-16") else b""
 
 
 def read_capsule_file(
@@ -386,7 +438,7 @@ def read_capsule_file(
     mode = _walk_mode(rel)
     if mode == "jsonl":
         records: list[Any] = []
-        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        for lineno, line in enumerate(split_lines(path.read_text(encoding="utf-8")), start=1):
             if not line.strip():
                 continue
             try:
@@ -406,7 +458,7 @@ def read_capsule_file(
     decoded = decode_text(path.read_bytes())
     text = decoded[0] if decoded is not None else path.read_text(encoding="utf-8")
     out: list[str] = []
-    for lineno, line in enumerate(text.splitlines(keepends=True), start=1):
+    for lineno, line in enumerate(split_lines(text, keepends=True), start=1):
         body = line.rstrip("\r\n")
         out.append(
             render_value(body, keyring=keyring, run_id=run_id, field_path=f"{rel}#L{lineno}")

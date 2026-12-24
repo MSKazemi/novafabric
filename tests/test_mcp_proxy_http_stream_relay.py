@@ -369,7 +369,7 @@ def test_a_client_reset_before_the_headers_still_leaves_one_record(
     port = proxy_for(upstream.base)
     client = socket.create_connection(("127.0.0.1", port), timeout=5)
     client.sendall(
-        b"POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+        b"POST /mcp HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
         b"Accept: application/json, text/event-stream\r\n"
         b"Content-Length: %d\r\n\r\n%s" % (len(CALL), CALL)
     )

@@ -46,6 +46,8 @@ from novafabric.hitl._records import (
     load_records,
     record_fail_open,
 )
+from novafabric.hitl.conversation import Turn, facet_from_capsule, resolve_turn
+from novafabric.hitl.handoff import same_party
 
 RECORD_KEY = "override"
 
@@ -126,11 +128,44 @@ class OverrideRecord(BaseModel):
         return self
 
 
+def overrider_matches_turn(record: OverrideRecord, anchored: Turn | None) -> bool | None:
+    """Whether ``overrider`` authored the human turn the override anchors to.
+
+    The same rule as a decision-context receipt's ``decided_by``: a human turn
+    names who spoke there, so another human recorded as correcting at it is a
+    misattribution. ``None`` (not checked, never a pass) when the turn does not
+    resolve or is an agent/system turn.
+    """
+    if anchored is None or anchored.role != "human":
+        return None
+    return same_party(anchored.author, record.overrider)
+
+
 def record_override(
     capsule: dict[str, Any], record: OverrideRecord | Mapping[str, Any]
 ) -> RecordOutcome:
-    """Attach an override to ``facets.conversation.override``; never raises."""
-    return record_fail_open(capsule, RECORD_KEY, OverrideRecord, record, unique_per_turn=False)
+    """Attach an override to ``facets.conversation.override``; never raises.
+
+    Not recorded when ``turn_ref`` is a human turn authored by someone other than
+    ``overrider``.
+    """
+    try:
+        validated = OverrideRecord.model_validate(record)
+        facet = facet_from_capsule(capsule)
+        anchored = resolve_turn(facet, validated.turn_ref) if facet is not None else None
+        if overrider_matches_turn(validated, anchored) is False:
+            return RecordOutcome(
+                capsule, False, "overrider is not the author of the human turn at turn_ref"
+            )
+    except Exception:  # noqa: BLE001 — record_fail_open logs and reports it
+        validated = None
+    return record_fail_open(
+        capsule,
+        RECORD_KEY,
+        OverrideRecord,
+        record if validated is None else validated,
+        unique_per_turn=False,
+    )
 
 
 def load_overrides(capsule: Mapping[str, Any]) -> LoadedRecords[OverrideRecord]:

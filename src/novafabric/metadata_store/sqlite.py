@@ -62,6 +62,18 @@ def _started_at_key(value: Any) -> str | None:
     return str(value)
 
 
+def remove_run_rows(conn: sqlite3.Connection, run_id: str) -> None:
+    """Remove a purged run's rows for **every** tenant. No commit.
+
+    For a local retention sweep, which has no tenant: the capsule is gone for all
+    of them. Tenant-scoped deletes go through :meth:`SQLiteMetadataStore.delete_run`.
+    """
+    present = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+    for table in ("runs", "capsules", "signatures"):
+        if table in present:
+            conn.execute(f"DELETE FROM {table} WHERE run_id = ?", (run_id,))  # noqa: S608
+
+
 class SQLiteMetadataStore(MetadataStore):
     """Dev-only, single-process SQLite implementation of MetadataStore.
 
@@ -282,6 +294,35 @@ class SQLiteMetadataStore(MetadataStore):
             conn.execute("DELETE FROM capsules WHERE run_id = ? AND tenant_id = ?", (rid, tid))
             conn.execute("DELETE FROM signatures WHERE run_id = ? AND tenant_id = ?", (rid, tid))
         return int(removed)
+
+    @contextmanager
+    def delete_run_undoable(self, run_id: UUID, tenant_id: UUID) -> Generator[int, None, None]:
+        """:meth:`delete_run`; put the rows back if the block raises.
+
+        ``delete_run`` commits at once here, and the block may write this same
+        file, so no transaction can be held open around it.
+        """
+        ids = (str(run_id), str(tenant_id))
+        with self._connect() as conn:
+            saved = {
+                table: conn.execute(
+                    f"SELECT * FROM {table} WHERE run_id = ? AND tenant_id = ?", ids  # noqa: S608
+                ).fetchall()
+                for table in ("runs", "capsules", "signatures")
+            }
+        removed = self.delete_run(run_id, tenant_id)
+        try:
+            yield removed
+        except BaseException:
+            with self._connect() as conn:
+                for table, rows in saved.items():
+                    for row in rows:
+                        conn.execute(
+                            f"INSERT OR IGNORE INTO {table} ({', '.join(row.keys())}) "  # noqa: S608
+                            f"VALUES ({', '.join('?' * len(row))})",
+                            tuple(row),
+                        )
+            raise
 
     @contextmanager
     def begin_tenant_context(self, tenant_id: UUID) -> Generator["SQLiteMetadataStore", None, None]:

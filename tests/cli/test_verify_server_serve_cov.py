@@ -293,6 +293,7 @@ class TestServerStart:
             host = "127.0.0.1"
             port = 7433
             backend = "sqlite"
+            db_path = None
             # ADR-0184 fields read by `nova server start`
             insecure_no_auth = False
             i_know_this_is_public = False
@@ -332,6 +333,7 @@ class TestServerStartWorkers:
         class _Cfg:
             host = "127.0.0.1"
             port = 7433
+            db_path = None
             insecure_no_auth = False
             i_know_this_is_public = False
             i_accept_shared_capsule_store = False

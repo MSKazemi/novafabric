@@ -1,0 +1,81 @@
+"""Usage is metered by workspace slug, which is unique only within an organization.
+
+A non-privileged viewer therefore sees a slug's rows only when it names one workspace.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("httpx")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from novafabric.server import usage, workspace_store  # noqa: E402
+from novafabric.server.api_keys import create_key  # noqa: E402
+from novafabric.server.app import create_app  # noqa: E402
+from novafabric.server.config import RateLimitsConfig, ServerConfig  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _close_anchors() -> Iterator[None]:
+    yield
+    usage.close_anchors()
+
+
+@pytest.fixture
+def db_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    db = tmp_path / "usage.db"
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(db))
+    monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(tmp_path / "capsules"))
+    return db
+
+
+def _seen(db: Path, *, shared: bool) -> dict[str, str]:
+    """The two usage answers for a reader of globex's ``dev`` and ``solo``."""
+    workspace_store.ensure_default(db_path=db)
+    acme = workspace_store.create_org("acme", "Acme", "t", db_path=db)
+    globex = workspace_store.create_org("globex", "Globex", "t", db_path=db)
+    if shared:
+        workspace_store.create_workspace(acme["id"], "dev", "Dev", "t", db_path=db)
+    key, _ = create_key("bob@x", ["reader"], actor="t", db_path=db)
+    for slug in ("dev", "solo"):
+        ws = workspace_store.create_workspace(globex["id"], slug, slug, "t", db_path=db)
+        workspace_store.add_membership("bob@x", "workspace", ws["id"], "reader", "t", db_path=db)
+    for slug, org in (("dev", "acme" if shared else "globex"), ("solo", "globex")):
+        usage.record_capsule_upload(
+            run_id=f"r-{slug}",
+            size_bytes=10,
+            attribution=usage.Attribution(workspace=slug, org=org, source="key"),
+            actor="t",
+            db_path=db,
+        )
+    config = ServerConfig(
+        db_path=str(db),
+        insecure_no_auth=True,
+        allow_shared_capsule_store=True,
+        rate_limits=RateLimitsConfig(enabled=False),
+    )
+    client = TestClient(create_app(config), base_url="http://127.0.0.1")
+    headers = {"Authorization": f"Bearer {key}"}
+    answers: dict[str, str] = {}
+    for url in ("/v0/usage", "/v0/usage/export"):
+        response = client.get(url, headers=headers)
+        assert response.status_code == 200
+        answers[url] = response.text
+    return answers
+
+
+def test_slug_naming_one_workspace_is_shown(db_path: Path) -> None:
+    for text in _seen(db_path, shared=False).values():
+        assert "dev" in text and "solo" in text
+
+
+def test_slug_shared_between_organizations_is_not_shown(db_path: Path) -> None:
+    for text in _seen(db_path, shared=True).values():
+        assert "solo" in text
+        assert "dev" not in text and "acme" not in text

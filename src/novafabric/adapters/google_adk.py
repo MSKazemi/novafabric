@@ -23,6 +23,7 @@ from typing import Any
 import yaml
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._lines import split_lines
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.capture._locks import CaptureLock
 from novafabric.capture.env import capture_environment, host_info
@@ -32,6 +33,7 @@ from novafabric.capture.hooks._lifecycle import finaliser_safe
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
 from novafabric.capture.record import _error_message
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
+from novafabric.capture.secrets import cut_after_redaction
 from novafabric.capture.teardown import TeardownSteps, novafabric_version, open_capsule_writer
 
 _log = logging.getLogger(__name__)
@@ -44,7 +46,7 @@ def _now() -> str:
 def _count_jsonl(path: Path) -> int:
     if not path.exists():
         return 0
-    return sum(1 for line in path.read_text().splitlines() if line.strip())
+    return sum(1 for line in split_lines(path.read_text()) if line.strip())
 
 
 #: Upper bound on invocations in flight through one plugin. A Runner serves
@@ -334,7 +336,7 @@ class NovaAdkPlugin:
         if error is not None:
             manifest["error"] = {
                 "type": type(error).__name__,
-                "message": _error_message(str(error)[:500], writer),
+                "message": _error_message(cut_after_redaction(str(error), 500), writer),
                 "traceback_ref": None,
             }
         attach_facet(manifest, run.invocation)

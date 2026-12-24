@@ -39,9 +39,10 @@ def export_c2pa_cmd(
 ) -> None:
     """Export a C2PA v2.3 provenance manifest from a capsule.
 
-    C2PA manifests document the AI origin of generated content. Required
-    for EU AI Act Art.50 transparency obligations for generative AI
-    (deadline 2026-08-02).
+    Writes an unsigned C2PA-shaped JSON manifest that records the AI origin of
+    a run's output. It can support EU AI Act Art.50 transparency work (from
+    2026-08-02); it is not a signed C2PA Content Credential, does not mark the
+    output itself, and does not by itself meet Art.50.
 
     Scope: single capsule.
 

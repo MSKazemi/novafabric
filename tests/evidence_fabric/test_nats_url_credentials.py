@@ -25,6 +25,11 @@ URL = f"nats://nova:{SECRET}@broker.example:4222"
         (f"tls://{SECRET}@broker:4222", "tls://***@broker:4222"),
         (f"nats://nova:ab@{SECRET}@broker:4222", "nats://***@broker:4222"),
         (f"nats://a:4222,nats://u:{SECRET}@b:4222", "nats://***@b:4222"),
+        # What precedes "://" is a scheme only if it is one: here it holds a password.
+        (f"nova:{SECRET}@a:4222,nats://u:p@b:4222", "***@b:4222"),
+        (f"{SECRET}@a:4222,tls://u@b:4222", "***@b:4222"),
+        (f"nova:{SECRET}://x@b:4222", "***@b:4222"),
+        (f"no route to nats://u:{SECRET}@b:4222", "no route to nats://***@b:4222"),
     ],
 )
 def test_redaction(url: str, shown: str) -> None:

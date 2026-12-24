@@ -56,7 +56,10 @@ _PURGE = RetentionBinding.model_validate(
 _SHRED = RetentionBinding.model_validate(
     {"id": "shred", "match": {"age": "P30D"}, "window": "P90D", "action": "crypto-shred"}
 )
-_PAYLOAD = json.dumps({"run_id": "cap-sealed", "evidence_digests": {}}).encode()
+# A signed date: an undated sealed manifest counts as age 0 and is never purged.
+_PAYLOAD = json.dumps(
+    {"run_id": "cap-sealed", "created_at": "2020-01-01T00:00:00+00:00", "evidence_digests": {}}
+).encode()
 
 
 def _capsule(

@@ -35,10 +35,10 @@ from typing import Annotated, Any
 import typer
 import yaml
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _bounded_yaml
 from novafabric.cli._markup import safe
+from novafabric.cli._markup import safe as escape
 
 console = Console()
 err_console = Console(stderr=True)

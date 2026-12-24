@@ -18,9 +18,14 @@ Both URL DSNs (``postgresql://user:pass@host:5432/db?…``, including an unescap
 
 from __future__ import annotations
 
+import re
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 _PASSWORD_ENV = "PGPASSWORD"
+
+#: What may stand before ``://`` in a log: a scheme the NATS client accepts, alone or
+#: after the words of an error message. Anything else may be a password.
+_BROKER_SCHEME = re.compile(r"(?:[^@,]*\s)?(?:nats|tls|wss?)", re.IGNORECASE)
 
 
 def redact_dsn(dsn: str) -> str:
@@ -157,6 +162,8 @@ def redact_url_credentials(url: str | None) -> str:
     Everything between the scheme and the last ``@`` is replaced, so a password
     holding ``@`` or ``,`` cannot leak its tail; of a list with credentials only
     the part after the last ``@`` survives. A URL without ``@`` is unchanged.
+    The scheme is shown only if it is one: of ``user:pass@a,nats://user:pass@b``
+    the text before ``://`` holds a password.
     """
     if url is None:
         return "None"
@@ -164,4 +171,5 @@ def redact_url_credentials(url: str | None) -> str:
     if not at:
         return url
     scheme, sep, _ = head.partition("://")
-    return f"{scheme + sep if sep else ''}***@{tail}"
+    shown = scheme + sep if sep and _BROKER_SCHEME.fullmatch(scheme) else ""
+    return f"{shown}***@{tail}"

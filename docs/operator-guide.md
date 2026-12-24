@@ -737,7 +737,8 @@ Kubernetes' message (for example `secret "llm-creds" not found`, which names the
 Secret, never a value). `ImagePullBackOff` and `ErrImagePull` are often transient,
 so they never end the run early; if one was the last reason seen, the timeout
 error names it. A pod lookup that fails is logged and the runner keeps polling the
-Job. A
+Job. If a run times out and the Job cannot be deleted, the capsule records
+`cancelled: false` with the reason, and the error says the Job may still be running. A
 `SECRET:KEY` is a reference, not a value: anything typed there is written into the
 Job object as a Secret name and key.
 
@@ -784,10 +785,17 @@ job-script template that puts the hook loader on `PYTHONPATH`. `lsf` pipes its
 script to `bsub` on stdin and never writes it to disk, because it carries the
 `extra_env` values (as for `slurm`, above). With `lsf`, a `PYTHONPATH` in `extra_env`
 is kept behind the hook loader, and the runner's `NOVAFABRIC_CAPSULE_DIR` and
-`NOVAFABRIC_SPAN_ID` take precedence over `extra_env`. `pbs` takes no `extra_env` and writes
-its script, which holds no values from your environment, to
-`nova-<run>.pbs` in the capsule directory for `qsub`. Arguments are single-quoted in
-both scripts, so the job sees them verbatim.
+`NOVAFABRIC_SPAN_ID` take precedence over `extra_env`. `pbs` treats `extra_env` the same
+way and pipes its script to `qsub` on stdin (works today, unit-tested only). It also keeps
+`nova-<run>.pbs` in the capsule directory: a copy with the `extra_env` values and the values
+of `--password`/`--token`/`--api-key` style arguments masked, not the file that was submitted.
+
+If `sbatch`, `bsub`, `qsub` or `kubectl apply` rejects a job and its message quotes the
+script or manifest, those argument values are masked in the recorded stdout and stderr, as
+are `extra_env` values of 8 characters or more or under a credential-like name (works today).
+Arguments are single-quoted in both scripts, so the job
+sees them verbatim. For `slurm`, `pbs` and `lsf`, an `output_dir` that cannot be created
+is a setup failure and nothing is submitted.
 
 ```bash
 nova capture --runner lsf \
@@ -811,7 +819,7 @@ nova capture --runner pbs \
 | resources | `resource_requirement` → `-R` | — |
 | poll | `poll_interval_s`, default 30.0 | `poll_interval_s`, default 30.0 |
 | logs | `output_dir`, default capsule dir | `output_dir`, default capsule dir |
-| environment | `extra_env`, exported in the stdin script (ADR-0311) | — (`#PBS -v` names only) |
+| environment | `extra_env`, exported in the stdin script (ADR-0311) | `extra_env`, exported in the stdin script |
 
 **Preconditions — not verified by the runner; the job fails loudly if wrong:**
 
@@ -837,12 +845,18 @@ covers the providers below out of the box:
 
 | Match pattern | Provider label |
 |---------------|---------------|
-| `api.openai.com` | `openai` |
+| `api.openai.com`, and `us.`, `eu.`, `au.`, `ca.`, `jp.`, `in.`, `sg.`, `kr.`, `gb.`, `ae.api.openai.com` | `openai` |
 | `api.anthropic.com` | `anthropic` |
-| `api.cohere.ai` | `cohere` |
-| `api.together.xyz` | `together` |
+| `api.cohere.com`, `api.cohere.ai` | `cohere` |
+| `api.together.ai`, `us-api.together.ai`, `api.together.xyz` | `together` |
+| `bedrock-runtime-fips.<region>.amazonaws.com`, `bedrock-mantle.<region>.api.aws` | `aws.bedrock` |
 | `api.mistral.ai` | `mistral` |
 | `api.replicate.com` | `replicate` |
+| `api.groq.com` | `groq` |
+| `openrouter.ai`, `eu.openrouter.ai` | `openrouter` |
+| `api.perplexity.ai` | `perplexity` |
+| `<resource>.openai.azure.com` | `azure.ai.openai` |
+| `<resource>.services.ai.azure.com` | `azure.ai.inference` |
 | `bedrock-runtime.` | `aws.bedrock` (all regions) |
 | `bedrock.` | `aws.bedrock` (control plane) |
 | `localhost:11434` | `ollama` |
@@ -1134,6 +1148,12 @@ Disabled by default. This is the only path that leaves the trust boundary.
 | `NOVAFABRIC_SERVER_WEBHOOKS_DELIVERY_RETENTION_DAYS` | `30` | Delivery-record age cap |
 | `NOVAFABRIC_SERVER_WEBHOOKS_DELIVERY_RETENTION_ROWS` | `10000` | Delivery-record row cap — whichever bites first |
 
+Webhooks are experimental. Disabling a webhook (`PATCH` with `"disabled": true`) also stops the
+retries of deliveries already queued for it: they end `failed` with `webhook is disabled; not sent`
+and can be redelivered after you enable it. A ping is still sent. A delivery-log database error is
+retried a few times and does not cancel a scheduled retry. If an event still cannot be queued, the
+server logs a warning and adds a `webhook.delivery` audit entry with `outcome: error`, `attempt: 0`.
+
 ### Usage metering
 
 | Variable | Default | Effect |
@@ -1232,7 +1252,7 @@ a field of the wrong type, a token count out of range) refuses the whole batch w
 | `NOVAFABRIC_SERVE_ALLOWED_HOSTS` | unset (loopback names only) | Comma-separated host names or IP addresses `nova serve` also answers under, for a reverse proxy that keeps the public `Host` (also `--allowed-host`). Exact match, no wildcards. [Allowed hosts](cli-reference.md#allowed-hosts) (**experimental**) |
 | `NOVAFABRIC_SERVE_DEV_CORS` | off | `1`, `true`, `yes` or `on` let a development dashboard on `localhost` or `127.0.0.1`, port 4321 or 4322, call `nova serve` cross-origin. [Development CORS](api-reference.md#cross-origin-dashboards-development-cors) (**experimental**) |
 | `NOVA_SERVE_MAX_FILE_BYTES` | `5000000` | `nova serve` per-file read cap |
-| `NOVA_SERVE_MAX_DIFF_CALLS` | none (local), `100000` (shared) | Largest comparison `nova serve`'s `GET /api/diff` answers, in model-call and tool-call records of both runs together (also `--max-diff-calls`); a larger one is a 413. `GET /api/runs/{id}` holds one run to it and to the limits below. `nova diff` has no limit |
+| `NOVA_SERVE_MAX_DIFF_CALLS` | none (local), `100000` (shared) | Largest comparison `nova serve`'s `GET /api/diff` answers, in model-call and tool-call records of both runs together (also `--max-diff-calls`); a larger one is a 413. `GET /api/runs/{id}` holds one run to it and to the limits below. `nova diff` is not held to it |
 | `NOVA_SERVE_MAX_DIFF_BYTES` | none (local), `60000000` (shared) | The same, in bytes of both runs' model-call and tool-call files, or of all of one run's record files for `GET /api/runs/{id}` (also `--max-diff-bytes`; a paged run read is refused above ten times this); either limit refuses. To compare long agent runs on a shared server, raise it and [size memory from the measurements](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate). [Local or shared](api-reference.md#long-runs-paging-and-the-comparison-limits) |
 | `NOVA_SERVE_MAX_DIFF_VALUES` | none (local), `2400000` (shared) | Most values one `GET /api/diff` parses, counted before parsing (also `--max-diff-values`; [how they are counted](api-reference.md#long-runs-paging-and-the-comparison-limits)) |
 | `NOVA_SERVE_MAX_DIFF_DEPTH` | none (local), `100` (shared) | Deepest nesting `GET /api/diff` parses (also `--max-diff-depth`) |
@@ -1653,7 +1673,7 @@ consults only the `<key-stem>-tokens.db` beside its own
 (`--expires-in`) either way; a service account's token also stops working at
 once when the account is disabled (`POST /v0/service-accounts/{id}/disable`),
 which also records the token minted at creation in that server's revocation
-registry.
+registry. API keys whose owner is `svc:<name>` of that account are refused too.
 
 ### Precedence
 

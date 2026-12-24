@@ -126,6 +126,10 @@ _SOURCE_COUNTER = {
 }
 
 
+#: receipt kinds that total a whole job or run
+_TOTAL_KINDS = {ActionKind.RUN, ActionKind.JOB_STEP}
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", use_enum_values=False)
 
@@ -298,6 +302,24 @@ class EnergyReceipt(_Model):
         return errors
 
 
+def without_enclosing_totals(receipts: Iterable[EnergyReceipt]) -> list[EnergyReceipt]:
+    """Drop job and run totals when the actions under them carry counter figures.
+
+    A job total already contains those actions, so adding both counts their
+    joules twice. With no such action figure, the totals are all there is and
+    every receipt is returned.
+    """
+    receipts = list(receipts)
+    if any(
+        r.action_ref.kind not in _TOTAL_KINDS
+        and r.confidence in _COUNTER_BACKED
+        and r.measured_joules is not None
+        for r in receipts
+    ):
+        return [r for r in receipts if r.action_ref.kind not in _TOTAL_KINDS]
+    return receipts
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -398,4 +420,5 @@ __all__: Sequence[str] = (
     "Seal",
     "declared_receipt",
     "unavailable_receipt",
+    "without_enclosing_totals",
 )

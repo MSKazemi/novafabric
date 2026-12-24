@@ -32,46 +32,41 @@ def run(client: Any, bucket: str, framework: str, backend: str, backend_version:
     error: str | None = None
     passed = False
 
-    # We test that the sequence: hold → attempt delete → release → behaviour changes
+    # hold → delete refused → release → delete succeeds
     try:
-        # Upload without WORM (plain object for legal hold test)
-        client.put_object(Bucket=bucket, Key=key, Body=data)
-        # Apply legal hold
-        client.put_object_legal_hold(Bucket=bucket, Key=key, LegalHold={"Status": "ON"})
+        # Upload without retention, so that only the hold can refuse the delete
+        put_resp = client.put_object(Bucket=bucket, Key=key, Body=data)
+        version = put_resp.get("VersionId")
+        target = {"VersionId": version} if version else {}
+        client.put_object_legal_hold(
+            Bucket=bucket, Key=key, LegalHold={"Status": "ON"}, **target
+        )
         request_sample = {"operation": "legal_hold_on", "key": key}
 
-        # Attempt deletion with hold ON — should fail
         delete_blocked = False
         try:
-            client.delete_object(Bucket=bucket, Key=key)
-            # Some backends allow delete with no retention lock even with legal hold
-            # For COMPLIANCE-backed WORM, this would be blocked
-            # We mark partial pass if backend doesn't enforce hold on non-locked objects
-            response_sample["note"] = (
-                "Backend did not block deletion with hold ON (may be non-compliant)"
-            )
+            client.delete_object(Bucket=bucket, Key=key, **target)
+            error = "Deletion succeeded with legal hold ON (expected blocked)"
         except Exception as del_exc:
             exc_str = str(del_exc)
             blocked_codes = ["AccessDenied", "403", "ObjectLocked"]
             if any(c in exc_str for c in blocked_codes):
                 delete_blocked = True
                 response_sample["hold_blocked_delete"] = True
+            else:
+                error = f"Unexpected deletion error: {exc_str[:200]}"
 
-        # Release hold
-        client.put_object_legal_hold(Bucket=bucket, Key=key, LegalHold={"Status": "OFF"})
-        response_sample["hold_released"] = True
-
-        # If deletion was blocked, verify release unlocks it
         if delete_blocked:
+            client.put_object_legal_hold(
+                Bucket=bucket, Key=key, LegalHold={"Status": "OFF"}, **target
+            )
+            response_sample["hold_released"] = True
             try:
-                client.delete_object(Bucket=bucket, Key=key)
+                client.delete_object(Bucket=bucket, Key=key, **target)
                 passed = True
                 response_sample["delete_after_release"] = "succeeded"
             except Exception as exc2:
                 error = f"Deletion still blocked after hold release: {exc2}"
-        else:
-            # Backend didn't enforce hold — note it but pass (varies by config)
-            passed = True
 
     except Exception as exc:
         error = f"Test failed: {exc}"

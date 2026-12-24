@@ -481,7 +481,8 @@ def _parse_instant(value: str | None) -> datetime | None:
     term it did not read, which by the absent-is-not-false rule yields no
     finding at all — rather than an ``expired_mandate`` finding invented from
     a formatting problem, or a hard failure that would cost the run its whole
-    reconciliation record (I-3, fail-open).
+    reconciliation record (I-3, fail-open). :func:`reconcile` does not mark such
+    a record reconciled.
     """
     if not value:
         return None
@@ -537,6 +538,9 @@ def reconcile(
 
     expiry = _parse_instant(authorized.expiry)
     observed_at = _parse_instant(observed.observed_at)
+    # Both sides stated a time, so there was an expiry to check. If it cannot be
+    # checked, the record must not read as reconciled.
+    expiry_unchecked = bool(authorized.expiry and observed.observed_at)
     if expiry is not None and observed_at is not None:
         compared.append("expiry")
         # Both instants must be comparable. A naive/aware mix raises in
@@ -547,6 +551,7 @@ def reconcile(
         except TypeError:
             compared.remove("expiry")
         else:
+            expiry_unchecked = False
             if expired:
                 discrepancies.append("expired_mandate")
 
@@ -558,7 +563,7 @@ def reconcile(
     return MandateReconciliation(
         authorized=authorized,
         observed=observed,
-        reconciled=bool(compared) and not discrepancies,
+        reconciled=bool(compared) and not discrepancies and not expiry_unchecked,
         discrepancies=discrepancies,
         compared=compared,
     )

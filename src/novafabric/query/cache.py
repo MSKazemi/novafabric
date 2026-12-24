@@ -142,6 +142,13 @@ def cache_db_path() -> Path:
     return nova_home() / "query-index.db"
 
 
+def forget_capsule(conn: sqlite3.Connection, capsule_dir: Path) -> None:
+    """Drop one capsule's cached rows (a purge). No commit."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'capsules'").fetchone():
+        key = f"{capsule_dir.parent.resolve()}/{capsule_dir.name}"
+        conn.execute("DELETE FROM capsules WHERE capsule_key = ?", (key,))
+
+
 def capsule_signature(capsule_dir: Path) -> str:
     """Return a change signature for one capsule directory.
 

@@ -30,6 +30,10 @@ Design constraints (apply to both modes):
   read whole first, and :meth:`MCPHttpProxy.serve_one_request_for_test` buffers.
 * **Stdlib + httpx only.** httpx is already a runtime dep; no new deps.
 
+The HTTP listener is for MCP clients, not web pages: a request whose ``Host`` or
+``Origin`` a browser page could have produced is refused with 403
+(:func:`novafabric.proxy._relay.browser_refusal`).
+
 Still out of scope: ``resources/read``, ``prompts/get``,
 ``sampling/createMessage``, ``elicitation/create``, multi-upstream
 routing, auth, message rewriting.
@@ -50,7 +54,12 @@ from novafabric.capture._ulid import new_ulid
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.hooks._mcp import mcp_tool_error
 from novafabric.mcp.exchanges import ExchangeTracker
-from novafabric.proxy._relay import HandlerSink, ResponseSink, read_request_body
+from novafabric.proxy._relay import (
+    HandlerSink,
+    ResponseSink,
+    browser_refusal,
+    read_request_body,
+)
 from novafabric.proxy._url import redacted_url, upstream_url_error
 from novafabric.proxy.api_proxy import _filter_forwarded_headers, _filter_response_headers
 
@@ -237,9 +246,10 @@ class MCPProxy:
     # ------------------------------------------------------------ inspection
 
     def _inspect_client_message(self, raw: bytes) -> None:
-        msg = _safe_parse(raw)
-        if not isinstance(msg, dict):
-            return
+        for msg in _messages(_safe_parse(raw)):
+            self._inspect_one(self._note_client_message, msg)
+
+    def _note_client_message(self, msg: dict[str, Any]) -> None:
         # SEP-2322 (NF-038 R3/R4): capture the client's inputResponses leg
         # before the tools/call filter below, which would otherwise drop it.
         self._capture_elicitation(msg, direction="client_to_server")
@@ -254,20 +264,41 @@ class MCPProxy:
             return
         if not isinstance(arguments, dict):
             arguments = {}
+        call = _PendingCall(
+            method=method,
+            name=name,
+            arguments=arguments,
+            request_envelope=msg,
+            started_at=_now(),
+            t0=time.monotonic(),
+        )
+        key = _id_key(rpc_id)
         with self._state.lock:
-            self._state.pending[str(rpc_id)] = _PendingCall(
-                method=method,
-                name=name,
-                arguments=arguments,
-                request_envelope=msg,
-                started_at=_now(),
-                t0=time.monotonic(),
+            displaced = self._state.pending.pop(key, None)
+            self._state.pending[key] = call
+        if displaced is not None:
+            # The client reused the id of a call still open: no later response
+            # can be told apart, so the earlier call is recorded now.
+            self._record_no_response(
+                displaced, "the client reused this request id before a response arrived"
             )
 
     def _inspect_server_message(self, raw: bytes) -> None:
-        msg = _safe_parse(raw)
-        if not isinstance(msg, dict):
-            return
+        for msg in _messages(_safe_parse(raw)):
+            self._inspect_one(self._note_server_message, msg)
+
+    @staticmethod
+    def _inspect_one(
+        inspect: Callable[[dict[str, Any]], None], msg: dict[str, Any]
+    ) -> None:
+        """Fail-open per message: one that cannot be recorded must not cost the
+        other messages of its batch."""
+        try:
+            inspect(msg)
+        except Exception as exc:  # noqa: BLE001 - noted; the pump goes on
+            note_capture_failure("mcp-proxy", "tool-calls", exc)
+
+    def _note_server_message(self, msg: dict[str, Any]) -> None:
         # SEP-2322 (NF-038 R3/R4): the server-initiated inputRequired leg is
         # a request, so it never matches the pending-response path below.
         self._capture_elicitation(msg, direction="server_to_client")
@@ -279,7 +310,7 @@ class MCPProxy:
         if "result" in msg and isinstance(msg.get("result"), dict):
             self._maybe_capture_initialize(msg["result"])
         with self._state.lock:
-            pending = self._state.pending.pop(str(rpc_id), None)
+            pending = self._pop_pending(rpc_id)
         if pending is None:
             return
         finished_at = _now()
@@ -292,6 +323,21 @@ class MCPProxy:
         )
         self._writer.append_tool_call(record)
 
+    def _pop_pending(self, rpc_id: Any) -> _PendingCall | None:
+        """The call *rpc_id* answers; the caller holds the state lock.
+
+        ``1`` and ``"1"`` are different ids. A server that answers ``"42"`` to
+        ``42`` is still matched when only one open call reads that way.
+        """
+        exact = self._state.pending.pop(_id_key(rpc_id), None)
+        if exact is not None:
+            return exact
+        close = [
+            key for key, call in self._state.pending.items()
+            if str(call.request_envelope.get("id")) == str(rpc_id)
+        ]
+        return self._state.pending.pop(close[0]) if len(close) == 1 else None
+
     def _record_unanswered(self) -> None:
         """Record every ``tools/call`` still without a response when the session ends:
         the server exited or crashed, or never answered a cancelled call. The call
@@ -300,22 +346,23 @@ class MCPProxy:
             unanswered = list(self._state.pending.values())
             self._state.pending.clear()
         for pending in unanswered:
-            try:
-                record = self._build_record(
-                    pending=pending,
-                    response_envelope={},
-                    finished_at=_now(),
-                    duration_ms=int((time.monotonic() - pending.t0) * 1000),
-                )
-                record["status"] = "error"
-                record["error"] = {
-                    "type": "NoResponse",
-                    "message": "the session ended without the response to this request",
-                    "traceback_ref": None,
-                }
-                self._writer.append_tool_call(record)
-            except Exception as exc:  # noqa: BLE001 - noted; the exit code still returns
-                note_capture_failure("mcp-proxy", "tool-calls", exc)
+            self._record_no_response(
+                pending, "the session ended without the response to this request"
+            )
+
+    def _record_no_response(self, pending: _PendingCall, message: str) -> None:
+        try:
+            record = self._build_record(
+                pending=pending,
+                response_envelope={},
+                finished_at=_now(),
+                duration_ms=int((time.monotonic() - pending.t0) * 1000),
+            )
+            record["status"] = "error"
+            record["error"] = {"type": "NoResponse", "message": message, "traceback_ref": None}
+            self._writer.append_tool_call(record)
+        except Exception as exc:  # noqa: BLE001 - noted; the exit code still returns
+            note_capture_failure("mcp-proxy", "tool-calls", exc)
 
     def _capture_elicitation(self, msg: dict[str, Any], *, direction: str) -> None:
         """Record one SEP-2322 leg, if this message is one (NF-038 R3–R5).
@@ -410,18 +457,24 @@ class MCPProxy:
             },
         }
         if is_error:
-            err = response_envelope.get("error") or {}
-            record["error"] = {
-                "type": "JsonRpcError",
-                "message": str(err.get("message", "")),
-                "traceback_ref": None,
-            }
+            record["error"] = _jsonrpc_error(response_envelope.get("error"))
         else:
             result = response_envelope.get("result")
             if isinstance(result, dict):
                 record["result"] = result
                 _mark_tool_error(record, result)
         return record
+
+
+def _jsonrpc_error(err: Any) -> dict[str, Any]:
+    """The record's ``error`` for a response carrying *err*, of whatever type: a peer
+    that sends ``"error": "invalid_token"`` must not cost the record of its call."""
+    message = err.get("message", "") if isinstance(err, dict) else err
+    return {
+        "type": "JsonRpcError",
+        "message": str(message if message is not None else ""),
+        "traceback_ref": None,
+    }
 
 
 def _mark_tool_error(record: dict[str, Any], result: dict[str, Any]) -> None:
@@ -444,6 +497,18 @@ def _is_tools_call(msg: Any) -> bool:
     )
 
 
+def _id_key(rpc_id: Any) -> str:
+    """A JSON-RPC id with its type kept: ``1`` and ``"1"`` differ."""
+    return json.dumps(rpc_id, sort_keys=True)
+
+
+def _messages(parsed: Any) -> list[dict[str, Any]]:
+    """The JSON-RPC messages of one line or body: one object, or a batch (an array,
+    allowed by MCP 2025-03-26). Anything else holds none."""
+    items = parsed if isinstance(parsed, list) else [parsed]
+    return [item for item in items if isinstance(item, dict)]
+
+
 def _safe_parse(raw: bytes) -> Any:
     """Parse a raw line as JSON; return None on any failure."""
     text = raw.strip()
@@ -461,6 +526,19 @@ def _safe_parse(raw: bytes) -> Any:
 # upstream MCP HTTP server. SSE responses are aggregated into one
 # tool-calls.jsonl record per tools/call (per the design committed in
 # v0.6.2 release notes).
+
+
+def _parse_http_request(raw: bytes) -> Any:
+    """:func:`_safe_parse` for the HTTP listener, where nothing else catches.
+
+    JSON too deeply nested, or with an integer longer than Python converts, is
+    still the client's message: it is forwarded, and noted as not recorded.
+    """
+    try:
+        return _safe_parse(raw)
+    except (ValueError, RecursionError) as exc:
+        note_capture_failure("mcp-proxy", "tool-calls", exc)
+        return None
 
 
 def _record_from_http_call(
@@ -530,14 +608,7 @@ def _record_from_http_call(
             "chunk_count": chunk_count,
         }
     if is_error:
-        err = response_envelope.get("error")
-        # An OAuth-style 401 body carries ``"error": "invalid_token"``, a string.
-        message = err.get("message", "") if isinstance(err, dict) else err
-        record["error"] = {
-            "type": "JsonRpcError",
-            "message": str(message if message is not None else ""),
-            "traceback_ref": None,
-        }
+        record["error"] = _jsonrpc_error(response_envelope.get("error"))
     else:
         result = response_envelope.get("result")
         if isinstance(result, dict):
@@ -569,16 +640,18 @@ def _aggregate_sse_for_response(body: bytes, request_id: Any) -> dict[str, Any]:
                 msg = json.loads(payload)
             except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
-            if _is_response_to(msg, request_id):
-                return msg
+            for item in _messages(msg):
+                if _is_response_to(item, request_id):
+                    return item
     # Trailing event without blank-line terminator.
     if chunks:
         try:
             msg = json.loads(b"".join(chunks))
         except (json.JSONDecodeError, UnicodeDecodeError):
             msg = None
-        if _is_response_to(msg, request_id):
-            return msg
+        for item in _messages(msg):
+            if _is_response_to(item, request_id):
+                return item
     return {}
 
 
@@ -596,6 +669,19 @@ def _is_response_to(msg: Any, request_id: Any) -> TypeGuard[dict[str, Any]]:
         and "id" in msg
         and str(msg["id"]) == str(request_id)
     )
+
+
+def _response_in(parsed: Any, request_id: Any, *, batched: bool) -> dict[str, Any]:
+    """The response to *request_id* in a JSON answer body, else an empty dict.
+
+    A lone request takes a lone object whatever its id. In a batch each call takes
+    the entry with its id, or the one error with a null id that refuses the batch.
+    """
+    if isinstance(parsed, dict) and (
+        not batched or (parsed.get("id") is None and "error" in parsed)
+    ):
+        return parsed
+    return next((m for m in _messages(parsed) if _is_response_to(m, request_id)), {})
 
 
 def _count_sse_events(body: bytes) -> int:
@@ -638,6 +724,7 @@ class MCPHttpProxy:
         writer: "CapsuleWriter",
         parent_span_id: str,
         upstream_timeout_s: float = 60.0,
+        allowed_hosts: frozenset[str] = frozenset(),
     ) -> None:
         if (problem := upstream_url_error(upstream_url)) is not None:
             raise ValueError(f"upstream_url {problem}")
@@ -647,6 +734,7 @@ class MCPHttpProxy:
         self._writer = writer
         self._parent_span_id = parent_span_id
         self._upstream_timeout_s = upstream_timeout_s
+        self._allowed_hosts = allowed_hosts
         self._state = _ProxyState()
         self._server: Any = None  # set in run()
 
@@ -687,7 +775,7 @@ class MCPHttpProxy:
         import httpx
 
         upstream_headers = self._upstream_headers(request_headers)
-        request_msg = _safe_parse(request_body)
+        request_msg = _parse_http_request(request_body)
 
         started_at = _now()
         t0 = time.monotonic()
@@ -729,10 +817,10 @@ class MCPHttpProxy:
         """
         import httpx
 
-        request_msg = _safe_parse(request_body)
+        request_msg = _parse_http_request(request_body)
         # Keep the bytes only for an answer the proxy reads: a long stream of
         # anything else is relayed without being held.
-        keep = _is_tools_call(request_msg) or _is_initialize(request_msg)
+        keep = any(_is_tools_call(m) or _is_initialize(m) for m in _messages(request_msg))
         started_at = _now()
         t0 = time.monotonic()
         relayed: list[bytes] = []
@@ -827,23 +915,30 @@ class MCPHttpProxy:
     def _unreachable(
         self, request_msg: Any, message: str, started_at: str, t0: float,
     ) -> bytes:
-        """The JSON-RPC error the client gets when the upstream gave no answer; a
-        ``tools/call`` is recorded with it."""
-        error_body = json.dumps({
+        """The JSON-RPC error the client gets when the upstream gave no answer (one
+        per request of a batch); each ``tools/call`` is recorded with its own."""
+        requests = [m for m in _messages(request_msg) if "method" in m and "id" in m]
+        errors = [
+            {"jsonrpc": "2.0", "id": m.get("id"), "error": {"code": -32000, "message": message}}
+            for m in requests
+        ]
+        for request, error in zip(requests, errors):
+            if _is_tools_call(request):
+                self._record_tools_call(
+                    request_msg=request,
+                    response_msg=error,
+                    started_at=started_at,
+                    duration_ms=int((time.monotonic() - t0) * 1000),
+                    streamed=False,
+                    chunk_count=0,
+                )
+        if isinstance(request_msg, list) and errors:
+            return json.dumps(errors).encode()
+        return json.dumps(errors[0] if errors else {
             "jsonrpc": "2.0",
             "id": request_msg.get("id") if isinstance(request_msg, dict) else None,
             "error": {"code": -32000, "message": message},
         }).encode()
-        if _is_tools_call(request_msg):
-            self._record_tools_call(
-                request_msg=request_msg,
-                response_msg=json.loads(error_body),
-                started_at=started_at,
-                duration_ms=int((time.monotonic() - t0) * 1000),
-                streamed=False,
-                chunk_count=0,
-            )
-        return error_body
 
     def _after_response(
         self,
@@ -855,8 +950,29 @@ class MCPHttpProxy:
         *,
         no_response: tuple[str, str, str] | None = None,
     ) -> None:
-        """Note the server identity from an ``initialize`` answer and record a
+        """Note the server identity from an ``initialize`` answer and record each
         ``tools/call``, from the answer body as the client received it."""
+        batched = isinstance(request_msg, list)
+        for message in _messages(request_msg):
+            try:
+                self._after_one(
+                    message, content_type, body_bytes, started_at, duration_ms,
+                    batched=batched, no_response=no_response,
+                )
+            except Exception as exc:  # noqa: BLE001 - one call never costs the others
+                note_capture_failure("mcp-proxy", "tool-calls", exc)
+
+    def _after_one(
+        self,
+        request_msg: dict[str, Any],
+        content_type: str,
+        body_bytes: bytes,
+        started_at: str,
+        duration_ms: int,
+        *,
+        batched: bool,
+        no_response: tuple[str, str, str] | None,
+    ) -> None:
         # Capture the initialize response's serverInfo so subsequent
         # tools/call records carry the right server identity.
         if _is_initialize(request_msg):
@@ -885,7 +1001,7 @@ class MCPHttpProxy:
                 parsed = json.loads(body_bytes)
             except (json.JSONDecodeError, UnicodeDecodeError):
                 parsed = {}
-            response_msg = parsed if isinstance(parsed, dict) else {}
+            response_msg = _response_in(parsed, request_msg.get("id"), batched=batched)
             chunk_count = 0
             streamed = False
 
@@ -943,9 +1059,8 @@ class MCPHttpProxy:
             }
         try:
             self._writer.append_tool_call(record)
-        except Exception:
-            # Bookkeeping failure must never break the proxy.
-            pass
+        except Exception as exc:  # noqa: BLE001 - bookkeeping never breaks the proxy
+            note_capture_failure("mcp-proxy", "tool-calls", exc)
 
     def _capture_initialize(self, result: dict[str, Any]) -> None:
         server_info = result.get("serverInfo")
@@ -973,6 +1088,13 @@ class MCPHttpProxy:
 
         class _Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:  # noqa: N802 — stdlib API
+                refusal = browser_refusal(
+                    self.headers, proxy_self._listen_host, proxy_self._allowed_hosts
+                )
+                if refusal is not None:
+                    _log.warning("mcp-proxy: refused a request: %s", refusal)
+                    self.send_error(403, refusal)
+                    return
                 body = read_request_body(self)
                 if body is None:
                     return

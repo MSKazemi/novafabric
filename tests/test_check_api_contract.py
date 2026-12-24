@@ -328,6 +328,39 @@ def test_baseline_is_the_latest_reachable_release_tag(
     assert "v1.1.0 1.1" in out
 
 
+def test_a_branch_without_the_latest_release_is_compared_with_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # v1.1.0 was released on a commit this branch does not contain: against the reachable
+    # v1.0.0 nothing changed, but the branch lacks an operation v1.1.0 published.
+    repo = _release(tmp_path, _spec_doc("1.0"), tag="v1.0.0")
+    fork = _git(repo, "rev-parse", "HEAD")
+    _write(repo, _spec_doc("1.1", ops={**_BASE_OPS, "GET /api/new": ["x"]}))
+    _commit(repo, "release 1.1")
+    _git(repo, "tag", "v1.1.0")
+    _git(repo, "update-ref", "refs/heads/main", fork)
+    _write(repo, _spec_doc("1.0"))
+    (repo / "README").write_text("branch\n")
+    code, out = _check(repo, capsys)
+    assert code == 1, out
+    assert "v1.1.0 1.1" in out and "went backwards" in out
+
+
+def test_an_older_commit_is_not_compared_with_the_release_that_contains_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _release(tmp_path, _spec_doc("1.0"), tag="v1.0.0")
+    (repo / "README").write_text("older\n")
+    older = _commit(repo, "between releases")
+    _write(repo, _spec_doc("1.1", ops={**_BASE_OPS, "GET /api/new": ["x"]}))
+    _commit(repo, "release 1.1")
+    _git(repo, "tag", "v1.1.0")
+    _git(repo, "reset", "-q", "--hard", older)
+    code, out = _check(repo, capsys, commit=False)  # a re-run of CI on the older commit
+    assert code == 0, out
+    assert "v1.1.0" not in out
+
+
 def test_a_tagged_head_is_compared_with_the_previous_release_not_itself(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

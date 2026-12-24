@@ -5,10 +5,12 @@ import stat
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from novafabric import _bounded_yaml
 
+#: Keys of ``retention-policy.yaml`` that the sweep reads, not :class:`RetentionPolicy`.
+_SWEEP_KEYS = frozenset({"bindings", "include_capture_capsules"})
 #: A retention policy is a few hundred bytes; anything past this is refused.
 MAX_POLICY_BYTES = 1 << 20
 _READ_CHUNK = 64 * 1024
@@ -65,6 +67,17 @@ class RetentionPolicy(BaseModel):
     retention_days: int
     deletion_mode: Literal["defensible", "prohibited"] = "defensible"
     legal_hold_ids: list[str] = []
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_unknown_keys(cls, data: object) -> object:
+        """A misspelt key left its protection off: ``deletion_mod: prohibited``
+        read as ``defensible`` and the capsules could be deleted."""
+        if isinstance(data, dict):
+            unknown = sorted(str(k) for k in set(data) - set(cls.model_fields) - _SWEEP_KEYS)
+            if unknown:
+                raise ValueError(f"unknown retention policy key(s): {', '.join(unknown)}")
+        return data
 
     @classmethod
     def from_yaml(cls, path: Path) -> "RetentionPolicy":

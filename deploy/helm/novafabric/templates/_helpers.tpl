@@ -162,6 +162,15 @@ replaces the path here, so no name is ever rendered twice.
   value: {{ $path | quote }}
 {{- end }}
 {{- end }}
+{{- /*
+Dashboard mode serves /data/capsules (--capsule-dir), outside NOVAFABRIC_HOME:
+name it, or `nova backup create` in the pod leaves the capsules out. Server mode
+keeps its store under the home.
+*/}}
+{{- if and (ne .Values.mode "server") (not (has "NOVAFABRIC_CAPSULE_DIR" $given)) }}
+- name: NOVAFABRIC_CAPSULE_DIR
+  value: "/data/capsules"
+{{- end }}
 {{- with .Values.extraEnv }}
 {{- toYaml . | nindent 0 }}
 {{- end }}

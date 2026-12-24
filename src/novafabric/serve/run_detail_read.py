@@ -337,6 +337,25 @@ def check_run(capsule_dir: Path, limits: ReadLimits) -> None:
                 read.hold(handle, call_file=name in (_MODEL_CALLS, _TOOL_CALLS))
 
 
+def check_lineage(capsule_dir: Path, limits: ReadLimits, *, manifest: bool) -> None:
+    """:func:`check_run` for a reader of ``lineage.jsonl`` alone.
+
+    The run's other record files are not counted: such a reader never loads them.
+    *manifest* holds ``capsule.yaml`` to its limit, for a reader that loads it too.
+
+    Raises:
+        ComparisonTooLargeError: a file exceeds one of *limits*.
+    """
+    read = RunRead(limits, 0, None)
+    if manifest:
+        with suppress(OSError, CapsuleEntryError):
+            read.manifest(capsule_dir, "capsule.yaml")
+    with suppress(OSError), _record_file(capsule_dir, "lineage.jsonl") as handle:
+        if handle is not None:
+            _refuse_oversize(handle, "lineage.jsonl", limits)
+            read.hold(handle, call_file=False)
+
+
 def _refuse_oversize(handle: BinaryIO, name: str, limits: ReadLimits) -> None:
     """Refuse an open file over the byte limit from its size, before reading it."""
     size = os.fstat(handle.fileno()).st_size
@@ -363,10 +382,13 @@ def read_bounded_file(capsule_dir: Path, name: str, limits: ReadLimits) -> bytes
     return data
 
 
-def bounded_model_calls(capsule_dir: Path, limits: ReadLimits) -> list[dict[str, Any]]:
+def bounded_model_calls(
+    capsule_dir: Path, limits: ReadLimits, *, required: bool = False
+) -> list[dict[str, Any]]:
     """Every record of the run's ``model-calls.jsonl``, held to *limits* as it is read.
 
-    A file that is absent, linked or unreadable has none.
+    A file that is absent, linked or unreadable has none. With *required*, a
+    failed read raises instead (the caller has checked that the file opens).
 
     Raises:
         ComparisonTooLargeError: the file exceeds one of *limits*.
@@ -378,6 +400,8 @@ def bounded_model_calls(capsule_dir: Path, limits: ReadLimits) -> list[dict[str,
             _refuse_oversize(handle, _MODEL_CALLS, limits)
         return RunRead(limits, 0, None).records(capsule_dir, _MODEL_CALLS)[0]
     except OSError as exc:
+        if required:
+            raise
         _log.warning(
             "capsule_file_not_read",
             extra={"capsule": str(capsule_dir), "file": _MODEL_CALLS, "reason": str(exc)},

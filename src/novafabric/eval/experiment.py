@@ -45,7 +45,7 @@ import stat
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -131,9 +131,14 @@ class ItemRun(BaseModel):
     capsule_ref: str = Field(min_length=1)
     score_ids: list[str] = Field(default_factory=list)
     status: ItemRunStatus = ItemRunStatus.OK
+    #: Why an item with an ``expected`` value got no score (``masked_output``).
+    #: Additive and optional: absent from every record without it.
+    not_scored: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def _check(self) -> ItemRun:
+        if self.not_scored is not None and self.score_ids:
+            raise ValueError("a run that is not scored must not carry score_ids")
         for score_id in self.score_ids:
             if not _ULID_RE.match(score_id):
                 raise ValueError(f"score_ids entry is not a valid ULID: {score_id!r}")
@@ -151,6 +156,33 @@ class MetricAggregate(BaseModel):
     value: float
     n: int = Field(ge=0)
     wilson: tuple[float, float] | None = None
+
+
+class ItemCounts(BaseModel):
+    """How many items an experiment tried, and how many its aggregate covers.
+
+    ``attempted == errored + not_evaluated + scored``. An aggregate is computed
+    over the scored items only; these counts keep it from looking complete.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    attempted: int = Field(ge=0)
+    errored: int = Field(ge=0)
+    not_evaluated: int = Field(ge=0)
+    scored: int = Field(ge=0)
+
+
+def count_items(runs: Sequence[ItemRun]) -> ItemCounts:
+    """The counts *runs* support: a run that did not error and has no score was not evaluated."""
+    errored = sum(1 for r in runs if r.status is ItemRunStatus.ERROR)
+    scored = sum(1 for r in runs if r.status is ItemRunStatus.OK and r.score_ids)
+    return ItemCounts(
+        attempted=len(runs),
+        errored=errored,
+        not_evaluated=len(runs) - errored - scored,
+        scored=scored,
+    )
 
 
 class Experiment(BaseModel):
@@ -174,6 +206,8 @@ class Experiment(BaseModel):
     target: ExperimentTarget
     runs: list[ItemRun]
     aggregate: list[MetricAggregate]
+    #: Additive and optional: absent from records written before it existed.
+    item_counts: ItemCounts | None = None
     status: Literal["running", "finalized"]
     created_at: str = Field(default_factory=_now_iso)
     score_config_ref: str | None = None
@@ -201,6 +235,8 @@ class Experiment(BaseModel):
                 "score_config_digest must be a 'sha256:<64hex>' digest: "
                 f"{self.score_config_digest!r}"
             )
+        if self.item_counts is not None and self.item_counts != count_items(self.runs):
+            raise ValueError("item_counts does not match the runs")
         if self.status == "running":
             if self.content_hash is not None or self.finalized_at is not None:
                 raise ValueError(

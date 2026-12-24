@@ -318,12 +318,15 @@ def test_gcs_put_uploads() -> None:
     bucket = MagicMock()
     blob = MagicMock()
     blob.generation = 12345
+    blob.retention_expiration_time = None
     bucket.blob.return_value = blob
     adapter = GCSWormAdapter(bucket=bucket)
     receipt = adapter.put("cap1", b"data", retention_days=30)
     assert receipt.backend_type == "gcs"
     assert receipt.backend_confirmation_token == "12345"
-    blob.upload_from_string.assert_called_once_with(b"data")
+    blob.upload_from_string.assert_called_once_with(
+        b"data", checksum="crc32c", if_generation_match=0
+    )
     assert blob.metadata == {SHA256_METADATA_KEY: hashlib.sha256(b"data").hexdigest()}
 
 
@@ -331,6 +334,7 @@ def test_gcs_put_generation_none_falls_back_to_empty_string() -> None:
     bucket = MagicMock()
     blob = MagicMock()
     blob.generation = None
+    blob.retention_expiration_time = None
     bucket.blob.return_value = blob
     adapter = GCSWormAdapter(bucket=bucket)
     receipt = adapter.put("cap1", b"data", retention_days=1)

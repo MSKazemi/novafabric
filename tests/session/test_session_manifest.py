@@ -422,3 +422,51 @@ class TestResolveAndStats:
         assert stats.turns == 0
         assert stats.total_duration_ms is None
         assert stats.cost_by_currency is None
+
+
+class TestPartialTotalsAreMarked:
+    """A total over some members is a lower bound and says so."""
+
+    def _show(self, tmp_path: Path, *extra: str) -> str:
+        from typer.testing import CliRunner
+
+        from novafabric.cli.session import session_app
+
+        manifest = load_session(self._session_id, root=tmp_path)
+        result = CliRunner().invoke(
+            session_app,
+            ["show", manifest.session_id, "--session-dir", str(tmp_path),
+             "--capsule-dir", str(tmp_path / "caps"), *extra],
+        )
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    def test_partial_totals_say_how_many_members_reported(self, tmp_path: Path) -> None:
+        manifest = _session_with_three_members(tmp_path)  # RUN_3 records no cost
+        self._session_id = manifest.session_id
+        import shutil
+
+        shutil.rmtree(tmp_path / "caps" / RUN_2)
+
+        out = self._show(tmp_path)
+        assert "duration=at least 3.0s, from 2 of 3 members" in out
+        assert "tokens=at least 200, from 2 of 3 members" in out
+        assert "cost=at least 0.2500 USD, from 1 of 3 members" in out
+
+        stats = json.loads(self._show(tmp_path, "--json"))["stats"]
+        assert stats["total_tokens"] == 200
+        assert stats["duration_reported_members"] == 2
+        assert stats["tokens_reported_members"] == 2
+        assert stats["cost_reported_members"] == 1
+
+    def test_complete_totals_are_not_marked(self, tmp_path: Path) -> None:
+        manifest = new_session()
+        save_session(manifest, root=tmp_path)
+        capsule = make_capsule(tmp_path / "caps", RUN_1, cost_usd=0.25)
+        add_member(manifest, capsule, root=tmp_path)
+        save_session(manifest, root=tmp_path)
+        self._session_id = manifest.session_id
+
+        out = self._show(tmp_path)
+        assert "at least" not in out
+        assert "tokens=100" in out

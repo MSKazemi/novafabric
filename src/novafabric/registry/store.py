@@ -6,7 +6,11 @@ import threading
 from pathlib import Path
 
 from novafabric._paths import registry_db_path
-from novafabric._sqlite_util import ensure_wal, refuse_database_in_sealed_capsule
+from novafabric._sqlite_util import (
+    add_column_if_missing,
+    ensure_wal,
+    refuse_database_in_sealed_capsule,
+)
 
 # Databases whose schema this process has already ensured. The DDL below is
 # all idempotent CREATE IF NOT EXISTS, but parsing + executing the script on
@@ -194,28 +198,40 @@ _ADDITIVE_COLUMNS: tuple[tuple[str, str, str], ...] = (
 #: Append-only lifecycle history (additive table). ``nova rollback`` restores a
 #: version without the ADR-0312 ``promote_direct`` gate only when this table shows
 #: it was in ``production`` before; any other target is gated like a direct promote.
-_STATUS_HISTORY_SQL = """
-CREATE TABLE IF NOT EXISTS asset_status_history (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    asset_name   TEXT NOT NULL,
-    version      TEXT NOT NULL,
-    from_status  TEXT,
-    to_status    TEXT NOT NULL,
-    changed_at   TEXT NOT NULL,
-    changed_by   TEXT NOT NULL,
-    via          TEXT NOT NULL,
-    asset_id     TEXT,
-    spec_sha256  TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_asset_status_history_name
-    ON asset_status_history(asset_name, to_status, changed_at DESC);
-CREATE TRIGGER IF NOT EXISTS trg_asset_status_history_no_update
-    BEFORE UPDATE ON asset_status_history
-    BEGIN SELECT RAISE(ABORT, 'asset_status_history is append-only'); END;
-CREATE TRIGGER IF NOT EXISTS trg_asset_status_history_no_delete
-    BEFORE DELETE ON asset_status_history
-    BEGIN SELECT RAISE(ABORT, 'asset_status_history is append-only'); END;
-"""
+_STATUS_HISTORY_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS asset_status_history (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        asset_name   TEXT NOT NULL,
+        version      TEXT NOT NULL,
+        from_status  TEXT,
+        to_status    TEXT NOT NULL,
+        changed_at   TEXT NOT NULL,
+        changed_by   TEXT NOT NULL,
+        via          TEXT NOT NULL,
+        asset_id     TEXT,
+        spec_sha256  TEXT
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_asset_status_history_name
+        ON asset_status_history(asset_name, to_status, changed_at DESC)
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS trg_asset_status_history_no_update
+        BEFORE UPDATE ON asset_status_history
+        BEGIN SELECT RAISE(ABORT, 'asset_status_history is append-only'); END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS trg_asset_status_history_no_delete
+        BEFORE DELETE ON asset_status_history
+        BEGIN SELECT RAISE(ABORT, 'asset_status_history is append-only'); END
+    """,
+)
+
+_STATUS_HISTORY_EXISTS_SQL = (
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'asset_status_history'"
+)
 
 
 def _ensure_status_history(conn: sqlite3.Connection) -> None:
@@ -227,30 +243,45 @@ def _ensure_status_history(conn: sqlite3.Connection) -> None:
     upgrade path working: today's production version can be rolled back to after a
     later release replaces it. A version archived *before* the upgrade has no
     evidence and goes through the ``promote_direct`` gate.
+
+    The table and its backfill are one transaction. The table's existence is what
+    says the backfill is done, so committing it alone (a lock timeout or a killed
+    process before the rows) would lose the backfill for good.
     """
-    existed = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'asset_status_history'"
-    ).fetchone()
-    conn.executescript(_STATUS_HISTORY_SQL)
-    if not existed:
-        # Positional access: init_schema may be handed a connection without Row factory.
-        for asset_id, name, version, spec_json, at, by in conn.execute(
-            "SELECT id, name, version, spec_json, COALESCE(promoted_at, created_at), "
-            "COALESCE(promoted_by, '') FROM assets WHERE status = 'production'"
-        ).fetchall():
-            record_status_change(
-                conn,
-                asset_name=name,
-                version=version,
-                from_status=None,
-                to_status="production",
-                changed_at=at,
-                changed_by=by,
-                via="backfill",
-                asset_id=asset_id,
-                spec_sha256=spec_digest(spec_json),
-            )
     conn.commit()
+    if not conn.execute(_STATUS_HISTORY_EXISTS_SQL).fetchone():
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        # Read again under the write lock: another process may have just created it.
+        existed = conn.execute(_STATUS_HISTORY_EXISTS_SQL).fetchone()
+        for statement in _STATUS_HISTORY_STATEMENTS:
+            conn.execute(statement)
+        if not existed:
+            _backfill_production_history(conn)
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _backfill_production_history(conn: sqlite3.Connection) -> None:
+    # Positional access: init_schema may be handed a connection without Row factory.
+    for asset_id, name, version, spec_json, at, by in conn.execute(
+        "SELECT id, name, version, spec_json, COALESCE(promoted_at, created_at), "
+        "COALESCE(promoted_by, '') FROM assets WHERE status = 'production'"
+    ).fetchall():
+        record_status_change(
+            conn,
+            asset_name=name,
+            version=version,
+            from_status=None,
+            to_status="production",
+            changed_at=at,
+            changed_by=by,
+            via="backfill",
+            asset_id=asset_id,
+            spec_sha256=spec_digest(spec_json),
+        )
 
 
 def spec_digest(spec_json: str) -> str:
@@ -296,5 +327,5 @@ def _ensure_additive_columns(conn: sqlite3.Connection) -> None:
     for table, column, col_type in _ADDITIVE_COLUMNS:
         existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
         if column not in existing:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
+            add_column_if_missing(conn, table, column, col_type)
     conn.commit()

@@ -25,35 +25,48 @@ import json
 import logging
 import os
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Union
 
 from novafabric._capsule_fs import read_capsule_text_or_none
+from novafabric._lines import split_lines
 from novafabric.capture._locks import CaptureLock
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.event_recorder import get_current_recorder
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.record_roles import read_logical_model_calls
-from novafabric.collector_cffi.spool import NovaPySpool
+from novafabric.collector_cffi.spool import (
+    _MIB,
+    DEFAULT_SPOOL_MAX_MB,
+    MIN_SPOOL_MAX_MB,
+    SPOOL_MAX_MB_ENV,
+    NovaPySpool,
+    SpoolBytesFullError,
+    SpoolSizeConfigError,
+    _read_acked_seq,
+    _scan_segments,
+    _segment_bytes,
+    _set_aside_bytes,
+    resolve_spool_max_mb,
+)
+from novafabric.cost.pricing_catalog import measured_tokens
 
 _log = logging.getLogger(__name__)
 
 _ENVELOPE_VERSION = "1"
 _SCHEMA_VERSION = "event-envelope/1"
 
-#: Operator-set bound on the bytes of committed segments in one spool directory.
-SPOOL_MAX_MB_ENV = "NOVAFABRIC_SPOOL_MAX_MB"
-#: Default bound, in MiB. Small enough for a tmpfs ``$TMPDIR`` on a diskless node.
-DEFAULT_SPOOL_MAX_MB = 256
-#: Smallest accepted bound, in MiB. There is no "unbounded" value.
-MIN_SPOOL_MAX_MB = 16
-_MIB = 1024 * 1024
-#: Each committed segment carries a 16-byte header (collector/internal/spool/segment.go).
-_SEGMENT_HEADER_BYTES = 16
-#: ``checkpoint.json`` is a few dozen bytes; anything larger is not one.
-_MAX_CHECKPOINT_BYTES = 64 * 1024
-#: Go's "never acknowledged" sentinel (``math.MaxUint64``) and anything near it.
-_NEVER_ACKED = 2**63
+__all__ = [
+    "DEFAULT_SPOOL_MAX_MB",
+    "MIN_SPOOL_MAX_MB",
+    "SPOOL_MAX_MB_ENV",
+    "SpoolSink",
+    "SpoolSizeConfigError",
+    "emit_call_events_from_capsule",
+    "resolve_spool_max_mb",
+]
+
 #: After a rescan finds the spool full of unforwarded segments, further writes
 #: are dropped without rescanning for this long, so a full spool costs one
 #: directory scan per interval rather than one per event.
@@ -62,120 +75,15 @@ _FULL_RECHECK_INTERVAL_S = 1.0
 _FULL_WARNING_INTERVAL_S = 60.0
 
 
-class SpoolSizeConfigError(ValueError):
-    """``NOVAFABRIC_SPOOL_MAX_MB`` (or ``max_mb=``) is not an integer >= 16."""
-
-
-def resolve_spool_max_mb(max_mb: int | str | None = None) -> int:
-    """Return the spool byte bound in MiB: *max_mb*, else the env var, else 256.
-
-    An empty environment value counts as unset. Anything else must be a decimal
-    integer of at least :data:`MIN_SPOOL_MAX_MB`.
-
-    Raises:
-        SpoolSizeConfigError: the value is not an integer, or is below the minimum.
-    """
-    raw: int | str | None = max_mb
-    source = "max_mb"
-    if raw is None:
-        raw = os.environ.get(SPOOL_MAX_MB_ENV)
-        source = SPOOL_MAX_MB_ENV
-        if raw is None or not raw.strip():
-            return DEFAULT_SPOOL_MAX_MB
-    if isinstance(raw, bool):
-        raise SpoolSizeConfigError(f"{source} must be an integer number of MiB, not a bool")
-    if isinstance(raw, str):
-        text = raw.strip()
-        if not (text.isascii() and text.isdigit()):
-            raise SpoolSizeConfigError(
-                f"{source}={raw[:32]!r} is not a whole number of MiB "
-                f"(minimum {MIN_SPOOL_MAX_MB}, default {DEFAULT_SPOOL_MAX_MB})"
-            )
-        value = int(text)
-    elif isinstance(raw, int):
-        value = raw
-    else:
-        raise SpoolSizeConfigError(f"{source} must be an integer number of MiB")
-    if value < MIN_SPOOL_MAX_MB:
-        raise SpoolSizeConfigError(
-            f"{source}={value} is below the minimum of {MIN_SPOOL_MAX_MB} MiB; "
-            "there is no unbounded setting, set a larger number instead"
-        )
-    return value
-
-
-def _segment_bytes(data: bytes) -> int:
-    """On-disk size of the segment the spool commits for *data* (header + line)."""
-    return _SEGMENT_HEADER_BYTES + len(data) + (0 if data.endswith(b"\n") else 1)
-
-
-def _scan_segments(spool_dir: Path) -> list[tuple[int, Path, int]]:
-    """Committed ``<seq>.jsonl`` segments as ``(seq, path, size)``, oldest first.
-
-    Staging ``.jsonl.tmp`` files, ``checkpoint.json`` and anything that is not a
-    regular file are ignored. An unreadable directory reads as empty: the write
-    that follows fails on its own and is counted there.
-    """
-    found: list[tuple[int, Path, int]] = []
-    try:
-        with os.scandir(spool_dir) as entries:
-            for entry in entries:
-                name = entry.name
-                if not name.endswith(".jsonl"):
-                    continue
-                stem = name[: -len(".jsonl")]
-                if not (stem.isascii() and stem.isdigit()):
-                    continue
-                try:
-                    if not entry.is_file(follow_symlinks=False):
-                        continue
-                    size = entry.stat(follow_symlinks=False).st_size
-                except OSError:
-                    continue  # removed under us (the forwarder reclaims acked segments)
-                found.append((int(stem), Path(entry.path), size))
-    except OSError:
-        return []
-    found.sort()
-    return found
-
-
-def _set_aside_bytes(spool_dir: Path) -> int:
-    """Bytes of the segments the forwarder set aside (``*.unreadable``).
-
-    They hold events that were never forwarded and nothing deletes them, so they
-    count toward the spool's bound.
-    """
-    total = 0
-    try:
-        with os.scandir(spool_dir) as entries:
-            for entry in entries:
-                if not entry.name.endswith(".unreadable"):
-                    continue
-                try:
-                    total += entry.stat(follow_symlinks=False).st_size
-                except OSError:
-                    continue  # moved by an operator while we looked
-    except OSError:
-        return 0
-    return total
-
-
-def _read_acked_seq(spool_dir: Path) -> int | None:
-    """The forwarder's last acknowledged sequence, or ``None`` (none, or unreadable).
-
-    The same rules as the pure-Python spool writer: an oversized, malformed or
-    sentinel checkpoint acknowledges nothing, so nothing is evicted on its word.
-    """
-    try:
-        with open(spool_dir / "checkpoint.json", "rb") as fh:
-            raw = fh.read(_MAX_CHECKPOINT_BYTES + 1)
-        doc = json.loads(raw) if len(raw) <= _MAX_CHECKPOINT_BYTES else None
-    except (OSError, ValueError):
+def _recorded_time(value: Any) -> str | None:
+    """*value* when it is an ISO-8601 time with a zone, else ``None``."""
+    if not isinstance(value, str) or "T" not in value:
         return None
-    seq = doc.get("last_ack_seq") if isinstance(doc, dict) else None
-    if isinstance(seq, bool) or not isinstance(seq, int) or not 0 <= seq < _NEVER_ACKED:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
         return None
-    return seq
+    return value if parsed.tzinfo is not None else None
 
 
 def _new_trace_id() -> str:
@@ -221,7 +129,7 @@ class SpoolSink:
         )
 
         try:
-            self._spool = NovaPySpool(self._spool_dir)
+            self._spool = NovaPySpool(self._spool_dir, max_mb=max_mb_value)
         except SealedCapsuleError as exc:
             say_skipped(str(exc))  # the orchestrator goes on without the sink
             raise
@@ -336,8 +244,12 @@ class SpoolSink:
         cluster_id: str | None = None,
         tenant_id: str | None = None,
         payload: dict[str, Any] | None = None,
+        started_at: str | None = None,
     ) -> None:
         """Build a schema-valid EventEnvelope v1 and write it to the spool.
+
+        *started_at* is when a re-emitted call happened; without it the envelope
+        is stamped with the time of emission.
 
         Fail-open: an error never blocks the agent workflow; the dropped event is
         logged as a warning and counted in :attr:`dropped` — review
@@ -360,7 +272,7 @@ class SpoolSink:
                 "agent_id": agent_id,
                 "cluster_id": cluster_id,
                 "tenant_id": tenant_id,
-                "started_at": _utc_now(),
+                "started_at": started_at or _utc_now(),
                 "payload": payload,
                 "payload_hash": None,
             }
@@ -370,7 +282,11 @@ class SpoolSink:
                 if not self._make_room(size):
                     self._note_full_drop()
                     return
-                self._spool.write(data)
+                try:
+                    self._spool.write(data)
+                except SpoolBytesFullError:
+                    self._note_full_drop()  # another writer filled it first
+                    return
                 self._spool_bytes += size
         except Exception as exc:  # noqa: BLE001 — fail-open: never block the workload
             self.dropped += 1
@@ -423,18 +339,20 @@ def emit_call_events_from_capsule(
             event_type = (
                 "ModelCallCompleted" if record.get("status") == "success" else "ModelCallFailed"
             )
+            input_tokens, output_tokens = measured_tokens(record)
             sink.emit_event(
                 event_type=event_type,
                 run_id=run_id,
                 agent_id=agent_id,
                 global_run_id=global_run_id,
+                started_at=_recorded_time(record.get("started_at")),
                 payload={
                     "model_id": model_id,
                     "provider": record.get("gen_ai.system"),
                     "status": record.get("status"),
                     "duration_ms": record.get("duration_ms"),
-                    "input_tokens": record.get("gen_ai.usage.input_tokens"),
-                    "output_tokens": record.get("gen_ai.usage.output_tokens"),
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
                 },
             )
     except OSError:
@@ -444,7 +362,7 @@ def emit_call_events_from_capsule(
         tool_text = read_capsule_text_or_none(
             capsule_dir, "tool-calls.jsonl", operation="spool re-emission"
         )
-        for line in (tool_text or "").splitlines():
+        for line in split_lines(tool_text or ""):
             line = line.strip()
             if not line:
                 continue
@@ -465,6 +383,7 @@ def emit_call_events_from_capsule(
                 run_id=run_id,
                 agent_id=agent_id,
                 global_run_id=global_run_id,
+                started_at=_recorded_time(record.get("started_at")),
                 payload={
                     "tool_name": tool_name,
                     "status": record.get("status"),

@@ -8,9 +8,9 @@ if TYPE_CHECKING:
 
 import yaml
 from pydantic import TypeAdapter, ValidationError
-from rich.markup import escape
 
 from novafabric._bounded_yaml import BoundedSafeLoader
+from novafabric.cli._markup import safe as escape
 from novafabric.spec.models import AssetSpec, AssetStatus, AssetType, BaseAssetSpec
 
 

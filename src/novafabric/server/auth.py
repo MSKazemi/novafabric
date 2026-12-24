@@ -342,8 +342,8 @@ def _try_api_key(request: Request) -> AuthContext | None:
     follow the existing paths unchanged). Raises ``_Unauthenticated`` when an
     ``nvfk_``-shaped key is malformed, unknown, revoked, or expired, or when
     its owner was de-provisioned by SCIM (``active: false`` or deleted;
-    ADR-0139). Raises ``RegistryUnavailableError`` when the registry cannot be
-    read.
+    ADR-0139) or is a disabled service account (spec I4). Raises
+    ``RegistryUnavailableError`` when the registry cannot be read.
     """
     auth_header = request.headers.get("Authorization", "")
     if not auth_header.startswith("Bearer "):
@@ -362,6 +362,19 @@ def _try_api_key(request: Request) -> AuthContext | None:
     if ctx is None:
         raise _unauthenticated("Invalid, revoked, or expired API key")
     _refuse_if_deprovisioned(ctx.subject, credential="API key", db_path=db_path)
+    if ctx.subject.startswith("svc:"):
+        # Spec I4 for keys. A svc: owner with no account record stays valid:
+        # `api-key create --owner` does not require one.
+        from novafabric.server import workspace_store
+
+        with registry_check("Service-account lookup"):
+            account = workspace_store.get_service_account_by_name(
+                ctx.subject.removeprefix("svc:"), db_path=db_path
+            )
+        if account is not None and account["disabled"]:
+            raise _unauthenticated(
+                f"API key refused: service account for subject {ctx.subject!r} is disabled"
+            )
     # ADR-0294 D2 (experimental, opt-in): a bound key used outside its
     # workspace is refused with 403 before any route runs. No-op by default.
     from novafabric.server.key_binding import enforce_key_binding

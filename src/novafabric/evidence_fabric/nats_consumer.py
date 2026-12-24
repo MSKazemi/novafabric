@@ -641,7 +641,9 @@ class NATSJetStreamConsumer:
         for i, raw in enumerate(raw_messages):
             try:
                 decoded: Any = json.loads(raw)
-            except (ValueError, UnicodeDecodeError) as exc:
+            # RecursionError: deeply nested JSON. It is not a ValueError, and raising out
+            # of here left the whole batch unsettled and redelivered with the bad event.
+            except (ValueError, RecursionError) as exc:
                 logger.warning("NATSJetStreamConsumer: failed to decode event: %s", exc)
                 failed.append(raw)
                 continue

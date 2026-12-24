@@ -33,14 +33,17 @@ points the server at another file (for example `/etc/novafabric/server.yaml`).
 `NOVAFABRIC_SERVER_*` environment variables override individual settings, and are held to the
 same bounds as the YAML keys: an out-of-range value (`NOVAFABRIC_SERVER_PORT=99999`,
 `NOVAFABRIC_SERVER_INGEST_MAX_CONCURRENT_UNPACK=0`) makes `nova server start` exit `2` with
-`Invalid server config`, naming the field. Secrets
+`Invalid server config`, naming the field. A boolean override (`NOVA_TLS_ENABLED` included) must
+be `1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`; any other value stops the server. Secrets
 are **environment-only** and stripped from YAML: `NOVAFABRIC_POSTGRES_DSN`,
 `NOVAFABRIC_OFFLINE_KEY_PATH`, `NOVAFABRIC_SCIM_TOKEN` and `NOVAFABRIC_SERVER_TOKEN`
 (`server/config.py::load_config`). A key no setting reads — a misspelling such as `rate_limit:`
 for `rate_limits:`, or `oidc.issuer_ur` — is ignored, so its setting stays at the default; the
 loader logs a warning naming every such key path (never its value), and one for each secret key
 found in the YAML, and `nova doctor` server preflight reports them as `WARN`. A future release
-may refuse unknown keys. See [Server Deployment Guide — Scenario 2](server-deployment.md) for the
+may refuse unknown keys. Under `tls`, `step_up` and `api_keys` this is already so: an unknown key
+stops the server and the message names it and the closest valid key. So does a top-level key one
+slip away from one of those three names (`tsl`, `stepup`, `api_key`). See [Server Deployment Guide — Scenario 2](server-deployment.md) for the
 Postgres backend and migration from SQLite.
 
 > **Local auth (ADR-0184, experimental — shipped 2026-07-16).** With OIDC
@@ -143,6 +146,15 @@ capsule store and removed when the job ends (an empty working directory and a te
 directory for the replay's own files), and reads only what its program needs. The server's working directory and the capsule's
 recorded one are not used, so a command that reads or writes files by a relative path
 does not find them, and the files it writes are discarded.
+
+**Masking.** A server replay uses the server's own `.novafabric/masking.yaml`
+(experimental, ADR-0135), read from the directory you started the server in, and never
+takes one from a capsule or a request. Its maskers run in the server process and mask the
+replay capsule and result. A config that cannot be loaded ends the job `aborted`
+(`MaskingPipelineError`) before the command runs; the job's readers get that fact only,
+and the server log says which file or module failed. An upload whose `run_id` is
+`.novafabric` is refused, so that a capsule store used as the server's directory cannot
+receive a configuration.
 
 **What a server replay can read.** The sandbox does not show the host's file system. It
 holds only:
@@ -402,6 +414,14 @@ registry schema change with no ROADMAP target).
   files and index never silently disagree, and a purge failure leaves hidden
   residue that is reaped after an hour. Also served by `nova serve`'s
   `DELETE /api/runs/{id}`.
+  When the capsule directory is its own mount, or its parent cannot be written,
+  the tombstone is `<capsule-dir>/.novafabric/deleting/` instead (works today;
+  removed once empty), and the `<data>/.deleting/` paths below mean that
+  directory. Backups and scans skip it (`nova backup create` names a
+  `*.inconsistent` entry left there in a `capsules-failed-delete: skipped`
+  coverage row), a symbolic link in its place is never
+  followed, and no capsule may be uploaded or imported as `.novafabric` or
+  `.deleting`.
   **If the rollback also fails** the response is 500 `delete_inconsistent`: the
   tombstone then holds the capsule's *only* copy. It is renamed to
   `<data>/.deleting/<run_id>.<epoch>.<hex>.inconsistent` (the exact path is in
@@ -419,6 +439,14 @@ registry schema change with no ROADMAP target).
   MetadataStore row or an unfinished-delete audit entry (`capsule_delete_failed`
   with no later `capsule_delete`), or if either source cannot be read. Only
   orphans whose index rows are gone are reaped after an hour.
+  **A delete whose server process was killed** (works today) leaves the capsule in
+  `<data>/.deleting/`, hidden from every reader; the reaper never removes it.
+  Call `DELETE /v0/capsules/{run_id}` again to finish it: the capsule is put back,
+  the hold, WORM, retention-policy and seal checks run again, and a refusal
+  moves it aside again. A delete that is still running is left alone. The bulk
+  route and `nova serve`'s `DELETE /api/runs/{id}` finish it the same way (a
+  bulk `dry_run` leaves it where it is), as does `nova capsule delete`. On
+  Windows, or a filesystem without `flock`, none of them picks it up.
 - `POST /v0/capsules/bulk-delete` — body
   `{"run_ids": [...], "dry_run": false}`; per-item outcomes
   (`deleted | held | not_found | invalid_id | duplicate | error`) plus
@@ -440,9 +468,14 @@ registry schema change with no ROADMAP target).
   that cannot be read or validated refuses with 409 `retention_policy_unavailable`; no flag
   overrides either. Registry-global, like holds, because these routes have no registry for a
   capsule. `nova capsule delete` applies the same registry-global check (naming another
-  `--registry` does not sidestep it). The retention *window* (`retention_days`) is not applied
-  here: `nova capsule delete --registry` and `nova retention` apply it; `nova retention apply
-  -r <r>` reads only its own registry's policies. **NovaSeal-sealed
+  `--registry` does not sidestep it). The retention *window* (`retention_days`,
+  experimental) is applied by these routes too, from **every** registry's policy: a capsule
+  whose age (from the manifest's `created_at`; unreadable counts as 0) is inside one refuses
+  with 409 `retention_window_active` (bulk: per-item `held`). `nova serve`'s `force=true`
+  and `nova capsule delete --force` skip only this check; the `/v0` routes have no override.
+  `nova capsule delete` applies the same longest window to the smaller of that age and `--age-days`; `nova retention apply
+  -r <r>` takes its bindings from registry `<r>`, and a `purge` also applies every
+  registry's window, `deletion_mode` and WORM locks (experimental). **NovaSeal-sealed
   capsules (`.seal/` present) refuse with 409 `sealed_capsule`** — fail closed: any
   `.seal` entry counts, including a regular file, a dangling symlink or one that cannot be
   statted, so a broken seal never makes a capsule deletable — unless
@@ -463,7 +496,7 @@ registry schema change with no ROADMAP target).
   `legal_hold_active` and `nova hold list` shows an active
   `__corrupt__:<registry>` hold — repair or remove the damaged line before retrying.
 - **Order of checks and a runnable probe** (experimental, ADR-0206 P2): hold, then WORM, then
-  retention policy (`deletion_mode`), then seal. The same function backs `DELETE /v0/capsules/{id}`, bulk delete and `nova serve`'s
+  retention policy (`deletion_mode`), then seal, then the retention window. The same function backs `DELETE /v0/capsules/{id}`, bulk delete and `nova serve`'s
   `DELETE /api/runs/{id}`. Against a throwaway directory (no server needed):
 
   ```python

@@ -58,6 +58,7 @@ from novafabric.capture.hooks._otel_genai import (
     extract_request_attributes,
 )
 from novafabric.capture.hooks._sdk_streams import (
+    REFUSAL_EXT,
     RESPONSE_STATUS_EXT,
     STREAM_ERROR_EVENT_EXT,
     OpenAIResponsesStreamAccumulator,
@@ -71,10 +72,11 @@ from novafabric.capture.hooks._tool_call_refs import (
     parse_tool_arguments,
 )
 from novafabric.capture.hooks._url_registry import load_url_registry
+from novafabric.capture.hooks._wire_usage import apply_usage
 from novafabric.cost.usage_types import usage_from_anthropic, usage_from_openai
 from novafabric.proxy._relay import HandlerSink as _HandlerSink
 from novafabric.proxy._relay import ResponseSink as _ResponseSink
-from novafabric.proxy._relay import read_request_body
+from novafabric.proxy._relay import browser_refusal, read_request_body
 from novafabric.proxy._url import split_userinfo, upstream_url_error
 
 if TYPE_CHECKING:
@@ -315,6 +317,12 @@ def _merge_openai_streaming_response(body: bytes) -> dict[str, Any]:
             if isinstance(role, str) and role:
                 slot["message"]["role"] = role
 
+            refusal_delta = delta.get("refusal")
+            if isinstance(refusal_delta, str) and refusal_delta:
+                slot["message"]["refusal"] = (
+                    slot["message"].get("refusal", "") + refusal_delta
+                )
+
             content_delta = delta.get("content")
             if isinstance(content_delta, str):
                 # OpenAI sends content as bare strings. Concatenate.
@@ -358,6 +366,10 @@ def _merge_openai_streaming_response(body: bytes) -> dict[str, Any]:
             if isinstance(finish, str) and finish:
                 slot["finish_reason"] = finish
 
+    for slot in choices.values():
+        # A refused choice delivered no content: null, not the empty accumulator.
+        if "refusal" in slot["message"] and not slot["message"].get("content"):
+            slot["message"]["content"] = None
     if choices:
         response["choices"] = [choices[i] for i in sorted(choices.keys())]
     return response
@@ -549,6 +561,7 @@ class ApiProxy:
         writer: "CapsuleWriter",
         parent_span_id: str,
         upstream_timeout_s: float = 60.0,
+        allowed_hosts: frozenset[str] = frozenset(),
     ) -> None:
         if (problem := upstream_url_error(upstream_url)) is not None:
             raise ValueError(f"upstream_url {problem}")
@@ -561,6 +574,7 @@ class ApiProxy:
         self._writer = writer
         self._parent_span_id = parent_span_id
         self._upstream_timeout_s = upstream_timeout_s
+        self._allowed_hosts = allowed_hosts
         self._registry = load_url_registry()
         self._client = _upstream_client(upstream_timeout_s)
         if credentials is not None:
@@ -878,8 +892,14 @@ class ApiProxy:
                 # canonical Message.tool_calls shape {id, name, arguments: object}
                 # -- the same one the SDK hooks write (issue #12).
                 dropped = 0
+                refusals: list[list[Any]] = []
                 for c in choices:
                     message_obj = c.get("message") if isinstance(c, dict) else None
+                    if isinstance(message_obj, dict):
+                        # Not a ``Message`` field (null on every other reply).
+                        refusal = message_obj.pop("refusal", None)
+                        if isinstance(refusal, str) and refusal:
+                            refusals.append([c.get("index", 0), refusal])
                     if isinstance(message_obj, dict) and "tool_calls" in message_obj:
                         refs, n_dropped = openai_tool_call_refs_with_dropped(message_obj)
                         dropped += n_dropped
@@ -888,6 +908,8 @@ class ApiProxy:
                         else:
                             del message_obj["tool_calls"]
                 note_dropped_tool_calls(record, dropped)
+                if refusals:
+                    record["extensions"][REFUSAL_EXT] = refusals
                 record["gen_ai.response.choices"] = choices
                 finish_reasons = [
                     c.get("finish_reason")
@@ -952,6 +974,10 @@ class ApiProxy:
                     usage_block = usage_from_anthropic(usage)
                 if usage_block is not None:
                     record["nova.usage"] = usage_block
+        # Gemini replies name neither ``model`` nor ``usage``; read them as the wire
+        # hooks do.
+        if gen_ai_system in ("gcp.gemini", "gcp.vertex_ai") and response_status < 400:
+            apply_usage(record, [response_body.decode("utf-8", errors="replace")])
         if upstream_error:
             record["error"] = {
                 "type": "UpstreamError",
@@ -979,6 +1005,13 @@ class ApiProxy:
 
         class _Handler(BaseHTTPRequestHandler):
             def _serve(self, method: str) -> None:
+                refusal = browser_refusal(
+                    self.headers, proxy_self._listen_host, proxy_self._allowed_hosts
+                )
+                if refusal is not None:
+                    _log.warning("api-proxy: refused a request: %s", refusal)
+                    self.send_error(403, refusal)
+                    return
                 body = read_request_body(self)
                 if body is None:
                     return

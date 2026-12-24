@@ -29,11 +29,11 @@ from typing import Annotated, Any, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
 from novafabric.cli._markup import safe
+from novafabric.cli._markup import safe as escape
 from novafabric.spec.models import AssetStatus
 from novafabric.spec.prompt_asset import PromptTemplate, variable_mismatch_warnings
 
@@ -211,6 +211,7 @@ def prompt_register_cmd(
     """
     from novafabric.registry.composition import CompositionError
     from novafabric.registry.prompts import (
+        PromptIntegrityError,
         PromptRegistrationError,
         frozen_ref,
         register_prompt_version,
@@ -235,7 +236,11 @@ def prompt_register_cmd(
     # the ADR-0115 register-time gate (cycle / depth / unknown ref).
     # DuplicateAssetError covers VersionReuseError (a production version number).
     except (
-        ValueError, PromptRegistrationError, CompositionError, DuplicateAssetError
+        ValueError,
+        PromptRegistrationError,
+        PromptIntegrityError,
+        CompositionError,
+        DuplicateAssetError,
     ) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]")
         raise typer.Exit(code=1) from None
@@ -479,6 +484,7 @@ def prompt_diff_cmd(
       nova prompt diff triage@6 triage@7 --output-format json
     """
     from novafabric.registry.prompts import PromptNotFoundError, get_prompt_version
+    from novafabric.registry.spec_diff import spec_field_diff
 
     records = []
     for ref in (ref_a, ref_b):
@@ -491,15 +497,7 @@ def prompt_diff_cmd(
     body_a, body_b = _body_view(records[0]), _body_view(records[1])
 
     if output_format == "json":
-        flat_a, flat_b = _flatten(body_a), _flatten(body_b)
-        all_keys = set(flat_a) | set(flat_b)
-        added = {k: flat_b[k] for k in sorted(all_keys) if k not in flat_a}
-        removed = {k: flat_a[k] for k in sorted(all_keys) if k not in flat_b}
-        changed = {
-            k: {"from": flat_a[k], "to": flat_b[k]}
-            for k in sorted(all_keys)
-            if k in flat_a and k in flat_b and flat_a[k] != flat_b[k]
-        }
+        added, removed, changed = spec_field_diff(body_a, body_b, expand_lists=True)
         typer.echo(
             json.dumps(
                 {
@@ -702,25 +700,6 @@ def prompt_tree_cmd(
             )
 
     _print_children(root["hash"], "")
-
-
-def _flatten(d: dict[str, Any], prefix: str = "") -> dict[str, Any]:
-    """Flatten nested dicts/lists into dotted-path keys for structured diff."""
-    result: dict[str, Any] = {}
-    for k, v in d.items():
-        key = f"{prefix}.{k}" if prefix else k
-        if isinstance(v, dict):
-            result.update(_flatten(v, key))
-        elif isinstance(v, list):
-            for i, item in enumerate(v):
-                item_key = f"{key}[{i}]"
-                if isinstance(item, dict):
-                    result.update(_flatten(item, item_key))
-                else:
-                    result[item_key] = item
-        else:
-            result[key] = v
-    return result
 
 
 @prompt_app.command("promote")

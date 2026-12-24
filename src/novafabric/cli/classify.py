@@ -28,12 +28,12 @@ import typer
 import yaml
 from pydantic import ValidationError
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import read_required_capsule_member
+from novafabric.cli._markup import safe as escape
 from novafabric.governance import AISystemRecord, ClassificationResult, RiskTierClassifier
 from novafabric.governance.capsule_record import CapsuleSystemError, record_from_manifest
 from novafabric.governance.classifier import _DEFAULT_VOCAB_DIR

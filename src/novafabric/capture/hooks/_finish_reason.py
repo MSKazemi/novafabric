@@ -32,6 +32,16 @@ _ANTHROPIC_TO_CANONICAL = {
     "refusal": "content_filter",
 }
 
+#: Cohere v2 chat ``finish_reason`` -> schema enum.
+_COHERE_TO_CANONICAL = {
+    "COMPLETE": "stop",
+    "STOP_SEQUENCE": "stop",
+    "MAX_TOKENS": "length",
+    "TOOL_CALL": "tool_calls",
+    "ERROR": "error",
+    "TIMEOUT": "error",
+}
+
 CANONICAL_FINISH_REASONS = frozenset(
     {"stop", "length", "content_filter", "tool_calls", "error"}
 )
@@ -51,11 +61,34 @@ def canonical_finish_reason(provider: str, raw: Any) -> str | None:
         if value in CANONICAL_FINISH_REASONS:
             return value
         return _ANTHROPIC_TO_CANONICAL.get(value, "stop")
+    if provider == "cohere":
+        return _COHERE_TO_CANONICAL.get(value)  # unknown: not invented
     # OpenAI's vocabulary is where the enum comes from; the legacy
     # ``function_call`` reason is the pre-tools spelling of ``tool_calls``.
     if value == "function_call":
         return "tool_calls"
     return value
+
+
+#: Spellings with one meaning in the enum whoever the provider is: the OTel GenAI
+#: conventions write ``tool_call``, the Vercel AI SDK ``tool-calls`` and
+#: ``content-filter``, OpenAI's pre-tools API ``function_call``.
+_SYNONYMS = {
+    **_ANTHROPIC_TO_CANONICAL,
+    "tool_call": "tool_calls",
+    "tool-calls": "tool_calls",
+    "function_call": "tool_calls",
+    "content-filter": "content_filter",
+}
+
+
+def known_finish_reason(raw: str) -> str | None:
+    """The enum value *raw* means, or ``None`` when it is not a known spelling.
+
+    For a reader that cannot tell which provider spoke (OTLP ingest), so unlike
+    :func:`canonical_finish_reason` it never falls back to ``stop``.
+    """
+    return raw if raw in CANONICAL_FINISH_REASONS else _SYNONYMS.get(raw)
 
 
 def attach_provider_finish_reasons(

@@ -26,6 +26,7 @@ from novafabric.masking._models import (
     load_masking_config,
 )
 from novafabric.masking._pipeline import MaskingPipeline
+from novafabric.masking._project import PROJECT_MASKING_CONFIG, load_project_pipeline
 from novafabric.masking._registry import (
     ENTRY_POINT_GROUP,
     LoadedMasker,
@@ -38,6 +39,7 @@ __all__ = [
     "DEFAULT_MAX_INPUT_BYTES",
     "DEFAULT_TIMEOUT_MS",
     "ENTRY_POINT_GROUP",
+    "PROJECT_MASKING_CONFIG",
     "UNCHANGED",
     "LoadedMasker",
     "MaskContext",
@@ -51,5 +53,6 @@ __all__ = [
     "MaskingPipeline",
     "load_maskers",
     "load_masking_config",
+    "load_project_pipeline",
     "resolve_masker",
 ]

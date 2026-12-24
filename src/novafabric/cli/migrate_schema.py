@@ -29,13 +29,13 @@ from typing import Annotated, List, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import find_capsule_links
-from novafabric._safe_path import atomic_write_bytes, fsync_dir
+from novafabric._safe_path import atomic_write_bytes, fsync_dir, is_reserved_store_name
 from novafabric.capsule._manifest_write import is_sealed
+from novafabric.cli._markup import safe as escape
 
 console = Console()
 
@@ -285,7 +285,7 @@ def migrate_capsule_dir(
         return report  # nothing to migrate
 
     for entry in sorted(capsule_dir.iterdir()):
-        if entry.is_dir():
+        if entry.is_dir() and not is_reserved_store_name(entry.name):
             result = migrate_capsule(entry, dry_run=dry_run, backup=backup)
             report.results.append(result)
 
@@ -302,6 +302,8 @@ def migrate_schema_cmd(
         Path | None,
         typer.Option(
             "--capsule-dir",
+            exists=True,
+            file_okay=False,
             help=(
                 "Root directory that contains one sub-directory per capsule. "
                 "Default: where `nova capture` writes — $NOVAFABRIC_CAPSULE_DIR, "

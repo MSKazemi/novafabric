@@ -41,7 +41,10 @@ function CheckRow({ id, label, ok, why }: { id: string; label: string; ok: boole
 export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {
   const [runId, setRunId] = useState('');
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<CapsuleVerifyResult | null>(null);
+  const [answer, setResult] = useState<CapsuleVerifyResult | null>(null);
+  // The id the result on screen was asked for: hidden once the field names another.
+  const [askedFor, setAskedFor] = useState('');
+  const result = askedFor === runId.trim() ? answer : null;
   const [error, setError] = useState<string | null>(null);
 
   const verify = useCallback(async () => {
@@ -50,6 +53,7 @@ export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {
     setLoading(true);
     setError(null);
     setResult(null);
+    setAskedFor(id);
     try {
       const r = await api.capsuleVerify(id);
       setResult(r);

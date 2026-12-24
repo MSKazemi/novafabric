@@ -147,6 +147,9 @@ def register_config(
     conn = get_connection(db_path)
     try:
         _ensure_table(conn)
+        # Take the write lock before reading: two writers that both read the same
+        # latest version would insert the same (name, version).
+        conn.execute("BEGIN IMMEDIATE")
         latest = _latest(conn, name)
         if latest is None:
             candidate = _candidate(version=1)
@@ -170,6 +173,7 @@ def register_config_record(config: ScoreConfig, db_path: Path | None = None) -> 
     conn = get_connection(db_path)
     try:
         _ensure_table(conn)
+        conn.execute("BEGIN IMMEDIATE")  # read and insert as one writer, as above
         row = conn.execute(
             "SELECT config_json FROM score_configs WHERE name = ? AND version = ?",
             (config.name, config.version),

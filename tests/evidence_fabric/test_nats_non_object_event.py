@@ -135,3 +135,15 @@ def test_drain_loop_acks_the_whole_batch_around_a_non_object(
     poison.nak.assert_not_awaited()
     acc.ingest_capsule_events.assert_called_once()
     assert consumer.dead_letter_count == 1
+
+
+def test_deeply_nested_json_is_dead_lettered_alone() -> None:
+    consumer = _consumer(MagicMock())
+    good = b'{"run_id":"a","event_type":"model_call"}'
+    deep = b"[" * 200_000 + b"]" * 200_000
+
+    settled = asyncio.run(consumer._process_raw([good, deep], redeliverable=True))
+
+    assert settled == [True, True]
+    assert consumer.stats["processed"] == 1
+    assert consumer.stats["dead_letter"] == 1

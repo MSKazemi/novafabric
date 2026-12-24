@@ -32,6 +32,7 @@ when the code moves.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from dataclasses import dataclass, field
 from html import escape
@@ -48,6 +49,12 @@ MATURITY = ("works today", "experimental", "planned", "future design")
 # The last tagged release. Steps marked ``unreleased`` describe behaviour on main
 # after it; bump this (and clear those flags) when the next release is cut.
 LAST_RELEASE = "v0.123.0"
+# Read from the scanner's source so the diagram cannot lag a rule change.
+RULE_PACK = re.findall(
+    r'^PACK_VERSION = "([^"]+)"',
+    (REPO / "src" / "novafabric" / "capture" / "secrets.py").read_text(encoding="utf-8"),
+    re.MULTILINE,
+)[0]
 
 WIDTH = 980
 SLOT_SECONDS = 3.4  # how long each step stays lit
@@ -771,8 +778,9 @@ REPLAY = Flow(
              "(served, unmatched, unconsumed, live network).",
              "<p><code>intervention</code> (experimental) runs the same machinery with one "
              "event substituted and records <code>substitution_delivered_to_workload</code>: "
-             "a substituted model response reaches the re-run; a substituted tool result "
-             "does not, because tools run live.</p>",
+             "a substituted model response reaches the re-run unless replay answers that "
+             "call as recorded or has nothing it can serve; a substituted tool result does "
+             "not, because tools run live.</p>",
              "replay/_result.py:write_replay_result · replay/_engine.py",
              "works today", "res", "ver"),
     ),
@@ -947,7 +955,7 @@ STORY = Flow(
              ("sitecustomize hooks", "sync · async · stream", "Responses API",
               "1 logical record/call"), "cap"),
         Node("scan", 406, 84, 170, 116, "Secret scan",
-             ("SecretScannerV0", "redact in place", "rule pack 0.9.0",
+             ("SecretScannerV0", "redact in place", f"rule pack {RULE_PACK}",
               "+ maskers (opt-in)"), "warn"),
         Node("capsule", 598, 84, 170, 264, "Run Capsule",
              ("capsule.yaml", "model-calls.jsonl", "tool-calls.jsonl", "trace.jsonl",
@@ -1208,8 +1216,9 @@ STORY = Flow(
             ("counterfactual",),
             "intervention substitutes one event and writes a counterfactual capsule; it "
             "records whether the substitute reached the workload.",
-            "<p>A substituted model response reaches the re-run; a substituted tool result "
-            "does not, because tools run live, and "
+            "<p>A substituted model response reaches the re-run unless replay answers that "
+            "call as recorded (wire bytes, a recorded error) or has nothing it can serve; a "
+            "substituted tool result does not, because tools run live. "
             "<code>substitution_delivered_to_workload: false</code> says so. A capsule with no "
             "command to re-run (adapter, OTLP import) is refused by <code>mocked</code> before "
             "anything is spawned (exit 1, <code>CapsuleNotReplayable</code>).</p>",
@@ -1230,10 +1239,11 @@ STORY = Flow(
         _ss("diff", "Gate CI on the exit code", ("diff", "gate"), ("diff_gate",),
             ("has_changes",),
             "With --assert-no-regressions: exit 0 no difference, 1 a difference, 2 could not "
-            "compare (bad ref, malformed capsule file or lines).",
+            "compare (bad input or unfinished capture).",
             "<p>A ref that does not resolve, or an unreadable or malformed "
             "<code>capsule.yaml</code> or <code>env.lock</code>, exits 2 with or without the "
-            "flag. Without a gate "
+            "flag. With the gate "
+            "and no difference listed, an unfinished capture exits 2 too. Without a gate "
             "flag a difference is reported and exits 0. The JSON report carries "
             "<code>has_changes</code> and <code>skipped_malformed_lines</code>; "
             "<code>github-annotation</code> output turns any change into an "
@@ -1255,8 +1265,9 @@ STORY = Flow(
             "nova export-evidence packs the capsule, a lineage subgraph and Ed25519-signed "
             "in-toto attestations into one ZIP.",
             "<p>Its <code>manifest.json</code> carries a verification recipe that needs only a "
-            "SHA-256 tool and an Ed25519 verifier, so a third party can check it without "
-            "NovaFabric. A capsule without <code>redaction-proof.json</code> cannot be "
+            "SHA-256 tool, an Ed25519 verifier and some code, so a third party can check it "
+            "without NovaFabric; nova verify runs all of it. A capsule without "
+            "<code>redaction-proof.json</code> cannot be "
             "exported.</p>",
             "cli/export_evidence.py:export_evidence_cmd · evidence/bundle.py:EvidenceBundleBuilder "
             "· evidence/intoto.py",

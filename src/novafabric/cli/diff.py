@@ -9,6 +9,7 @@ import typer
 from rich.console import Console
 
 from novafabric._capsule_fs import read_capsule_member_or_none
+from novafabric._oneline import printable
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.cli._output import emit_json
 from novafabric.eval.regression_diff import (
@@ -23,7 +24,11 @@ from novafabric.eval.scores import (
     ScoreValueType,
     effective_scores,
 )
-from novafabric.registry.service import AssetNotFoundError, get_asset
+from novafabric.registry.service import (
+    AssetNotFoundError,
+    get_asset,
+    latest_selector_note,
+)
 
 if TYPE_CHECKING:
     from novafabric.diff._report import DiffReport
@@ -45,18 +50,7 @@ def _plain(text: str) -> None:
     sequences at every bracket and digit, so ``(no variant)`` was not the text
     the terminal received.
     """
-    console.print(text, markup=False, highlight=False)
-
-
-def _flatten(d: dict[str, Any], prefix: str = "") -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for k, v in d.items():
-        key = f"{prefix}.{k}" if prefix else k
-        if isinstance(v, dict):
-            result.update(_flatten(v, key))
-        else:
-            result[key] = v
-    return result
+    console.print(printable(text), markup=False, highlight=False)
 
 
 #: Group label for a capsule that recorded no ADR-0116 variant block.
@@ -160,9 +154,9 @@ def _capsule_diff(
 ) -> None:
     from novafabric.diff._engine import CapsuleFileError, DiffEngine
     from novafabric.diff._format import (
+        _annotation_data,
         approximate_alignment_messages,
         format_github_annotations,
-        format_json,
         format_text,
         malformed_line_messages,
     )
@@ -232,6 +226,16 @@ def _capsule_diff(
     for message in (*malformed_line_messages(report), *approximate_alignment_messages(report)):
         typer.echo(f"warning: {message}", err=True)
 
+    # The comparison reads what is on disk now; say when that is not what was sealed.
+    from novafabric.trust.trust_flags import pair_trust  # noqa: PLC0415
+
+    trust = pair_trust(capsule_a, capsule_b, str(capsule_a), str(capsule_b))
+    trust_warnings = trust.get("trust_warnings", [])
+    for message in trust_warnings:
+        # An incomplete capture already has its own warning line above.
+        if ": capture_incomplete:" not in message:
+            typer.echo(f"warning: {message}", err=True)
+
     # ADR-0124 P3: opt-in agent-graph shape pre-check. Absent both flags, nothing
     # below changes — the default output stays byte-identical.
     shape = None
@@ -255,23 +259,24 @@ def _capsule_diff(
                 groups_key: groups,
                 cross_key: len(set(groups.values())) > 1,
                 "diff": report.as_dict(),
+                **trust,
             }
             if shape is not None:
                 payload["graph_shape"] = shape.to_document()
             if environment is not None:
                 payload["environment_filter"] = environment
             typer.echo(json.dumps(payload, indent=2))
-        elif shape is not None or environment is not None:
-            doc = report.as_dict()
+        else:
+            doc = {**report.as_dict(), **trust}
             if shape is not None:
                 doc["graph_shape"] = shape.to_document()
             if environment is not None:
                 doc["environment_filter"] = environment
             typer.echo(json.dumps(doc, indent=2))
-        else:
-            typer.echo(format_json(report))
     elif output_format == "github-annotation":
         typer.echo(format_github_annotations(report))
+        for message in trust_warnings:
+            typer.echo(f"::warning title=nova diff::{_annotation_data(message)}")
         if shape is not None:
             from novafabric.diff.graph_shape import format_graph_shape_annotations
 
@@ -297,12 +302,12 @@ def _capsule_diff(
             console.print("")
         # markup=False: output paths are workload-chosen file names, and Rich read
         # ``outputs/[bold]x.txt`` as markup and printed ``outputs/x.txt``.
-        console.print(format_text(report), markup=False, highlight=False)
+        _plain(format_text(report))
         if shape is not None:
             from novafabric.diff.graph_shape import format_graph_shape_text
 
             console.print("")
-            console.print(format_graph_shape_text(shape), markup=False, highlight=False)
+            _plain(format_graph_shape_text(shape))
 
     if assert_no_regressions:
         # Checked before has_changes: over an incomplete read neither "the runs
@@ -658,7 +663,7 @@ def diff_cmd(
 def _asset_diff_document(
     ref_a: str, ref_b: str, spec_a: dict[str, Any], spec_b: dict[str, Any]
 ) -> dict[str, Any]:
-    """Field-level diff of two flattened asset specs, as one JSON document.
+    """Field-level diff of two asset specs, as one JSON document.
 
     The keys are those of ``nova asset diff --output-format json`` (``ref_a``,
     ``ref_b``, ``identical``, ``added``, ``removed``, ``changed``), so the same
@@ -666,13 +671,9 @@ def _asset_diff_document(
     the property ``--assert-no-regressions`` reads (ADR-0303). A key present on
     one side only is added or removed even when its value is ``null``.
     """
-    added = {k: spec_b[k] for k in sorted(spec_b.keys() - spec_a.keys())}
-    removed = {k: spec_a[k] for k in sorted(spec_a.keys() - spec_b.keys())}
-    changed = {
-        k: {"from": spec_a[k], "to": spec_b[k]}
-        for k in sorted(spec_a.keys() & spec_b.keys())
-        if spec_a[k] != spec_b[k]
-    }
+    from novafabric.registry.spec_diff import spec_field_diff  # noqa: PLC0415
+
+    added, removed, changed = spec_field_diff(spec_a, spec_b)
     has_changes = bool(added or removed or changed)
     return {
         "ref_a": ref_a,
@@ -704,6 +705,13 @@ def _why_incomplete(report: DiffReport) -> str:
         return (
             "the alignment is approximate and listed no difference, which does not "
             "establish that the runs agree (exit 2)."
+        )
+    if report.incomplete_captures:
+        sides = " and ".join(side.upper() for side in report.incomplete_captures)
+        return (
+            f"the capture of run {sides} did not finish, so records may be missing and "
+            "no difference found does not establish that the runs agree (exit 2). "
+            "Re-capture the run."
         )
     return (
         f"the content of {report.content_not_comparable_count} call(s) is held as keyed "
@@ -738,11 +746,16 @@ def _asset_diff(
         console.print(str(exc), style="red", markup=False)
         raise typer.Exit(code=EXIT_CANNOT_COMPARE) from exc
 
+    for name, version, asset in ((name_a, version_a, asset_a), (name_b, version_b, asset_b)):
+        note = latest_selector_note(name, version, asset["version"])
+        if note:
+            typer.echo(note, err=True)
+
     doc = _asset_diff_document(
         ref_a,
         ref_b,
-        _flatten(json.loads(asset_a.get("spec_json") or "{}")),
-        _flatten(json.loads(asset_b.get("spec_json") or "{}")),
+        json.loads(asset_a.get("spec_json") or "{}"),
+        json.loads(asset_b.get("spec_json") or "{}"),
     )
     messages = _asset_diff_messages(doc)
 

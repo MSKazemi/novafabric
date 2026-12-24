@@ -43,9 +43,15 @@ signer's public key from the signer through a channel separate from the bundle.
 ## What it checks
 
 The same recipe as `nova verify <bundle>.zip` without `--tsa-ca-bundle`: artifact digests,
-missing, unlisted and duplicate members, `manifest_hash`, DSSE Ed25519 signatures, run and
-lineage subjects recomputed from the bundle's own files, the manifest's run claims, and the
-signed members statement.
+missing, unlisted and duplicate members, `manifest_hash`, DSSE Ed25519 signatures, the run,
+lineage, redaction and energy subjects against the bundle's own files, the manifest's run
+claims, the `derived/` files a run statement signs as carried, and the signed members
+statement. A bundle needs at least one verified run statement, and each certificate in it must
+be one PEM public key and nothing else.
+
+The page from an earlier release (v0.111.0 to v0.122.0) does not check the redaction or energy
+subjects or the carried files, and does not require a run statement, so it can answer PASSED on
+a bundle `nova verify` fails. Use a newer page, or `nova verify`.
 
 It also fails, as `nova verify` does, a bundle holding a capsule whose capture stopped part way
 (`metadata.capture_incomplete` in a capsule copy's `capsule.yaml` or signed manifest; since v0.123.0,
@@ -69,6 +75,8 @@ to. Verification says nothing about any of these.
 It does **not** check RFC 3161 timestamps, Sigstore or Rekor entries, certificate chains or
 revocation, NovaSeal seals inside the capsule copy, custody or admissibility blocks, JSON
 Schema conformance, or whether the captured content is true. Use `nova verify` for timestamps.
+
+It applies the [parse limits](../cli-reference.md) of `nova verify`.
 
 It refuses, as NOT VERIFIED, what `nova verify` may accept: bundles over 256 MiB, ZIP64
 archives, compression other than store or deflate, non-integer numbers in hashed JSON,

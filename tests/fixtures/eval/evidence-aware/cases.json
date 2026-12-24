@@ -23,7 +23,7 @@
       "metric": "task_pass",
       "baseline": [true, true, true, true, true, true, true, true, true, true, true, true],
       "candidate": [true, "error", "error", "error", "error", "error", "error", "error", "error", "error", "error", null],
-      "expected": {"justified": "insufficient", "verdict": "continue", "regression_detected": false}
+      "expected": {"justified": "insufficient", "verdict": "continue", "regression_detected": true}
     },
     "inverted_boolean": {
       "metric": "is_harmful",

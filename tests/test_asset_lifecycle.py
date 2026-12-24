@@ -266,7 +266,7 @@ class TestC12AssetDiff:
         finally:
             del os.environ["NOVAFABRIC_DB_PATH"]
 
-    def test_diff_unknown_asset_exits_1(self, tmp_path: Path) -> None:
+    def test_diff_unknown_asset_exits_2(self, tmp_path: Path) -> None:
         import os
         os.environ["NOVAFABRIC_DB_PATH"] = str(tmp_path / "reg.db")
         try:
@@ -274,7 +274,7 @@ class TestC12AssetDiff:
                 app,
                 ["asset", "diff", "ghost@1.0.0", "ghost@2.0.0"],
             )
-            assert result.exit_code == 1
+            assert result.exit_code == 2
         finally:
             del os.environ["NOVAFABRIC_DB_PATH"]
 

@@ -68,6 +68,8 @@ from typing import Final, Sequence
 
 import httpx
 
+from novafabric.proxy._url import redacted_url
+
 logger = logging.getLogger(__name__)
 
 # SHA-256 OID: 2.16.840.1.101.3.4.2.1  (id-sha256)
@@ -371,30 +373,41 @@ def add_rfc3161_timestamp(dsse_bytes: bytes, tsa_url: str) -> bytes:
             status, returns a PKIStatus other than granted/grantedWithMods,
             or returns a nonce that does not match the request nonce.
     """
+    # Imported here: rekor_client imports the novaseal package, which imports this module.
+    from novafabric.promote.rekor_client import tsa_refusal  # noqa: PLC0415
+    from novafabric.trust.novaseal.sigstore_signer import air_gapped  # noqa: PLC0415
+
+    refusal = tsa_refusal(tsa_url)
+    if refusal:
+        raise TimestampError(refusal)
+
     digest = hashlib.sha256(dsse_bytes).digest()
     ts_request, request_nonce = _build_timestamp_request(digest)
 
+    # A TSA URL may hold a password; these messages are logged by the sealer.
+    shown = redacted_url(tsa_url)
     try:
         response = httpx.post(
             tsa_url,
             content=ts_request,
             headers={"Content-Type": _TSQ_CONTENT_TYPE},
             timeout=_HTTP_TIMEOUT,
-            follow_redirects=True,
+            # A redirect could lead to the host refused above.
+            follow_redirects=not air_gapped(),
         )
     except httpx.TransportError as exc:
-        raise TimestampError(f"TSA unreachable at {tsa_url!r}: {exc}") from exc
+        raise TimestampError(f"TSA unreachable at {shown!r}: {exc}") from exc
     except httpx.HTTPError as exc:
-        raise TimestampError(f"TSA HTTP error from {tsa_url!r}: {exc}") from exc
+        raise TimestampError(f"TSA HTTP error from {shown!r}: {exc}") from exc
 
     if response.status_code != 200:
         raise TimestampError(
-            f"TSA returned HTTP {response.status_code} from {tsa_url!r}"
+            f"TSA returned HTTP {response.status_code} from {shown!r}"
         )
 
     tsr_der = response.content
     if not tsr_der:
-        raise TimestampError(f"TSA returned empty response from {tsa_url!r}")
+        raise TimestampError(f"TSA returned empty response from {shown!r}")
 
     pki_status = _parse_pki_status(tsr_der)
     if pki_status not in (0, 1):
@@ -407,7 +420,7 @@ def add_rfc3161_timestamp(dsse_bytes: bytes, tsa_url: str) -> bytes:
         }
         status_name = _STATUS_NAMES.get(pki_status, f"unknown({pki_status})")
         raise TimestampError(
-            f"TSA at {tsa_url!r} returned PKIStatus={pki_status} ({status_name}); "
+            f"TSA at {shown!r} returned PKIStatus={pki_status} ({status_name}); "
             "expected granted(0) or grantedWithMods(1)"
         )
 
@@ -452,7 +465,9 @@ def add_rfc3161_timestamp_with_fallback(
         try:
             return add_rfc3161_timestamp(dsse_bytes, url), url
         except TimestampError as exc:
-            logger.warning("TSA %r failed (%s); trying next fallback TSA", url, exc)
+            logger.warning(
+                "TSA %r failed (%s); trying next fallback TSA", redacted_url(url), exc
+            )
             last_exc = exc
             continue
 

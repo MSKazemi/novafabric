@@ -4,14 +4,62 @@ MCP proxy: a response written piece by piece through a stdlib
 """
 from __future__ import annotations
 
+import ipaddress
 from typing import Any, Protocol
+
+from novafabric.serve.allowed_hosts import is_allowed_host, is_own_origin
 
 #: Largest request body a proxy reads; the body is held in memory.
 MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024
 
 
+def browser_refusal(headers: Any, listen_host: str, allowed: frozenset[str]) -> str | None:
+    """Why a proxy listening on *listen_host* does not forward a request with *headers*.
+
+    Forwarding replaces ``Host`` and adds the upstream URL's credentials, so a page
+    in the user's browser must be stopped here: by ``Host`` when it rebinds its own
+    name to the listener, and by ``Origin`` when it asks across sites. A cross-site
+    ``GET`` (an image, a script, a navigation) carries no ``Origin``, so a
+    ``Sec-Fetch-Site`` other than ``same-origin`` or ``none`` is refused too. API and
+    MCP clients send neither header.
+    """
+    hosts = headers.get_all("Host", [])
+    listen = listen_host.lower()
+    named = allowed | ({listen} - {"", "0.0.0.0"})
+    if not is_allowed_host(hosts, named):
+        # On a network bind a client may use any address of this machine; an
+        # address, unlike a name, cannot be rebound.
+        network_bind = not (listen == "localhost" or listen.startswith("127."))
+        if not (network_bind and len(hosts) == 1 and _is_ip_host(hosts[0])):
+            return "Host not allowed (see --allowed-host)"
+    sites = headers.get_all("Sec-Fetch-Site", [])
+    if not is_own_origin(headers.get_all("Origin", []), hosts[0], allowed) or any(
+        site not in ("same-origin", "none") for site in sites
+    ):
+        return "cross-origin request refused"
+    return None
+
+
+def _is_ip_host(value: str) -> bool:
+    """True when the ``Host`` value is an IPv4 address, with or without a port."""
+    name, _, port = value.partition(":")
+    if port and not port.isdigit():
+        return False
+    try:
+        ipaddress.IPv4Address(name)  # the listener is IPv4 only
+    except ValueError:
+        return False
+    return True
+
+
 def read_request_body(handler: Any) -> bytes | None:
-    """The request body, or ``None`` after answering 400 or 413 without reading it."""
+    """The request body, or ``None`` after answering 400, 411 or 413 without
+    reading it."""
+    if handler.headers.get("Transfer-Encoding"):
+        # A chunked body is not decoded here; without this it was read as empty
+        # and an empty request was forwarded in its place.
+        handler.send_error(411, "a request body needs Content-Length")
+        return None
     try:
         length = int(handler.headers.get("Content-Length") or "0")
     except ValueError:

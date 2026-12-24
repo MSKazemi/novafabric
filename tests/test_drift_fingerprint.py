@@ -8,8 +8,13 @@ over the basis, not a dressed-up digest comparison.
 
 from __future__ import annotations
 
-import pytest
+import json
+from pathlib import Path
 
+import pytest
+from typer.testing import CliRunner
+
+from novafabric.cli.drift import app
 from novafabric.drift import fingerprint as fp_mod
 from novafabric.drift.fingerprint import (
     BASIS_SCORE_PROFILE,
@@ -362,3 +367,69 @@ def test_an_invalid_facet_is_reported_not_silently_dropped() -> None:
 def test_a_capsule_without_the_facet_reads_as_none() -> None:
     assert facet_from_capsule({"run_id": "run-1"}) is None
     assert facet_from_capsule({"facets": {}}) is None
+
+
+@pytest.mark.parametrize("scores", [None, [0.9]])
+def test_a_run_that_stopped_calling_tools_is_a_shift(scores: list[float] | None) -> None:
+    baseline = fingerprint_run("base", CALLS, scores=scores)
+    silent = fingerprint_run("run", [], scores=scores, calls_captured=True)
+
+    # A threshold the averaged distance stays under: the shift does not depend on it.
+    comparison = compare_fingerprints(silent, baseline, threshold=0.9)
+
+    assert comparison.shifted is True
+    assert comparison.note is not None and "no tool calls" in comparison.note
+
+
+def test_two_runs_with_no_tool_calls_are_stable() -> None:
+    a = fingerprint_run("a", [], calls_captured=True)
+    b = fingerprint_run("b", [], calls_captured=True)
+
+    comparison = compare_fingerprints(a, b, threshold=0.1)
+
+    assert (comparison.distance, comparison.shifted) == (0.0, False)
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_an_undeclared_empty_trajectory_is_unknown_never_stable(swap: bool) -> None:
+    """An empty list may mean nothing recorded tool calls, so equal scores prove nothing."""
+    sides = [
+        fingerprint_run("run", [], scores=[0.9]),
+        fingerprint_run("base", CALLS, scores=[0.9]),
+    ]
+    if swap:
+        sides.reverse()
+
+    comparison = compare_fingerprints(sides[0], sides[1], threshold=0.2)
+
+    assert (comparison.distance, comparison.shifted) == (None, None)
+    assert comparison.note is not None and "unknown" in comparison.note
+
+
+def test_missing_scores_are_unknown_but_a_measured_shift_still_counts() -> None:
+    baseline = fingerprint_run("base", CALLS, scores=[0.9])
+
+    same = compare_fingerprints(fingerprint_run("run", CALLS), baseline, threshold=0.2)
+    other = fingerprint_run("run", [{"name": "delete", "arguments": {}}])
+    changed = compare_fingerprints(other, baseline, threshold=0.2)
+
+    assert same.shifted is None
+    assert changed.shifted is True
+    assert changed.note is not None and "score-profile" in changed.note
+
+
+def test_cli_reads_calls_captured_and_refuses_a_non_boolean(tmp_path: Path) -> None:
+    doc = {
+        "run": {"run_id": "r", "calls": [], "calls_captured": True},
+        "baseline": {"run_id": "b", "calls": [{"name": "search", "arguments": {}}]},
+        "threshold": 0.9,
+    }
+    path = tmp_path / "fp.json"
+    path.write_text(json.dumps(doc))
+    ok = CliRunner().invoke(app, ["fingerprint", str(path)])
+    doc["run"]["calls_captured"] = "false"
+    path.write_text(json.dumps(doc))
+    bad = CliRunner().invoke(app, ["fingerprint", str(path)])
+
+    assert ok.exit_code == 0 and "SHIFTED" in ok.output and "no tool calls" in ok.output
+    assert bad.exit_code == 2

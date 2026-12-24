@@ -40,6 +40,18 @@ def test_a_sustained_drop_is_a_regression_and_fires() -> None:
     assert alarm.fired is True
 
 
+def test_early_healthy_outcomes_do_not_hide_later_failures() -> None:
+    """The window is oldest first and the newest outcomes are weighed first."""
+    alarm = evaluate(HEALTHY, [1] * 12 + [0] * 188)
+
+    assert alarm.fired is True
+    assert (alarm.window_successes, alarm.window_n) == (12, 200)
+
+
+def test_a_recovered_window_does_not_fire() -> None:
+    assert evaluate(HEALTHY, [0] * 40 + [1] * 40).fired is False
+
+
 def test_a_healthy_window_does_not_fire() -> None:
     alarm = evaluate(HEALTHY, HEALTHY)
 

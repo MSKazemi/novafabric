@@ -49,6 +49,13 @@ if [ -n "$REFS" ] && [ -e .git ]; then
       echo "pre-push: uncommitted changes would be tested instead of $rref. Commit or stash them first." >&2
       exit 1
     fi
+    # An untracked module or fixture is read by the tests but is not pushed.
+    if ! untracked=$(git ls-files --others --exclude-standard -- src tests scripts) \
+        || [ -n "$untracked" ]; then
+      echo "pre-push: untracked files would be tested but are not in $rref. Commit, remove or ignore them:" >&2
+      echo "$untracked" >&2
+      exit 1
+    fi
   done <<<"$REFS"
 fi
 export NOVA_GATE_REQUIRE="$REQUIRE"

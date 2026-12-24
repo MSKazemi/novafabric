@@ -168,3 +168,20 @@ def test_fts5_unavailable_message(
     )
     assert result.exit_code == 1
     assert "requires SQLite FTS5" in result.output
+
+
+@requires_fts5
+def test_a_cut_result_list_is_reported(env: dict[str, str]) -> None:
+    _make_capsule(Path(env["capsules"]), "run-bbb")
+    _search("--reindex", "--capsule-dir", env["capsules"], "--db-path", env["db"])
+
+    cut = _search("invoice", "--limit", "1", "--db-path", env["db"])
+    assert cut.exit_code == 0
+    assert "More runs match than the 1 shown" in cut.output
+    as_json = _search("invoice", "--limit", "1", "--json", "--db-path", env["db"])
+    assert json.loads(as_json.output)["truncated"] is True
+
+    whole = _search("invoice", "--limit", "2", "--db-path", env["db"])
+    assert "More runs match" not in whole.output
+    as_json = _search("invoice", "--limit", "2", "--json", "--db-path", env["db"])
+    assert json.loads(as_json.output)["truncated"] is False

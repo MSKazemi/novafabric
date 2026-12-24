@@ -280,7 +280,8 @@ No. Model-call capture stores the full request messages and response text in
 adapter, tool-hook and `record` paths keep (digests at `standard`, payloads at
 `forensic` and `air_gapped`) and what OTLP ingest keeps; only `forensic` also stores
 Anthropic `thinking` and other non-text, non-tool reply blocks. `minimal` behaves like
-`standard`, and `air_gapped` does not block the network. `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off` stops storing the
+`standard`, and `air_gapped` does not block the network
+(it refuses [only the public Sigstore services](ops/air-gapped-install.md#what-air_gapped-does-and-does-not-block)). `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off` stops storing the
 HTTP-layer response bodies of generic model hosts (not the OpenAI, Anthropic, Ollama
 and Bedrock surfaces), and request messages are stored either way. There is no
 setting today that leaves model-call content out of a capsule, so treat a capsule as
@@ -305,7 +306,11 @@ flags masked. That is why the project says *secret-scanned*, never
 - credentials of a provider that has no rule;
 - an AWS secret access key with no key name next to it (a bare 40-character value
   looks like any other identifier);
-- a pre-prefix Pinecone key, which is indistinguishable from a UUID.
+- a pre-prefix Pinecone key, which is indistinguishable from a UUID;
+- from pack 0.9.1, a 32-character passphrase or other secret made of CamelCase words,
+  letters only, ending in `Error`, `Exception` or `Warning`. It reads as an exception
+  class name, so the Mistral key rule, which used to catch it by shape, now leaves it. The
+  value after a `--password`-style flag in a recorded command is still masked.
 
 `redaction-proof.json` records what was scanned, what matched, and what was redacted.
 It is not proof that no secret remains. For other formats, add a masker (`--masker`,

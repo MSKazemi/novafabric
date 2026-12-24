@@ -30,7 +30,7 @@ from pydantic import BaseModel
 from novafabric.retention.holds import (
     HoldNotFoundError,
     InvalidRegistryNameError,
-    capsule_base_holds_root,
+    capsule_base_holds_roots,
     place_hold,
     read_holds,
 )
@@ -105,7 +105,7 @@ def build_holds_router(
     read and released from.
     """
     router = APIRouter(dependencies=[Depends(verify_token)], tags=["holds"])
-    legacy_roots = (capsule_base_holds_root(capsule_dir),)
+    legacy_roots = capsule_base_holds_roots(capsule_dir)
 
     @router.get(
         "/api/holds",

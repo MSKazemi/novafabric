@@ -118,8 +118,8 @@ def test_error_type_alone_marks_the_call_as_error() -> None:
     [
         ({"endTimeUnixNano": None}, "span_end_missing"),
         ({"endTimeUnixNano": "0"}, "span_end_missing"),
-        ({"endTimeUnixNano": "soon"}, "span_end_missing"),
-        ({"endTimeUnixNano": "9" * 25}, "span_end_missing"),
+        ({"endTimeUnixNano": "soon"}, "span_end_invalid"),
+        ({"endTimeUnixNano": "9" * 25}, "span_end_invalid"),
         ({"endTimeUnixNano": "1"}, "span_end_before_start"),
         ({"status": {"code": 7}}, "span_status_unrecognised"),
         ({"status": {"code": "STATUS_CODE_LATER"}}, "span_status_unrecognised"),

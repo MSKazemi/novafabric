@@ -16,12 +16,20 @@ Install the [server] extra to use: pip install novafabric[server]
 
 from __future__ import annotations
 
+import contextlib
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated, Optional
+from typing import TYPE_CHECKING, Annotated, Optional
 
 import typer
 
 from novafabric import _paths as _nf_paths
+from novafabric._safe_path import atomic_write_bytes
+
+if TYPE_CHECKING:
+    from novafabric.server.config import ServerConfig
 
 server_app = typer.Typer(
     name="server",
@@ -81,6 +89,8 @@ def start_cmd(
         typer.Option(
             "--port",
             "-p",
+            min=0,
+            max=65535,
             help="Bind port (default from config or 7433).",
         ),
     ] = None,
@@ -150,6 +160,9 @@ def start_cmd(
     token — printed at startup and stored at $NOVAFABRIC_HOME/.server-token
     (mode 0600); pin it via NOVAFABRIC_SERVER_TOKEN.
 
+    The postgres backend needs NOVAFABRIC_POSTGRES_DSN; without it the command
+    exits 2 and creates no database.
+
     Scope: run-time (long-running server process).
 
     \b
@@ -213,6 +226,10 @@ def start_cmd(
         cfg.i_know_this_is_public = True
     if i_accept_shared_capsule_store:
         cfg.i_accept_shared_capsule_store = True
+
+    if (problem := _start_input_problem(cfg, log_format)) is not None:
+        typer.echo(f"Refusing to start: {problem}", err=True)
+        raise typer.Exit(code=2)
 
     # ADR-0184: re-check after CLI overrides (assignment skips model validation).
     try:
@@ -327,6 +344,28 @@ def start_cmd(
             ssl_certfile=ssl_certfile,
             ssl_keyfile=ssl_keyfile,
         )
+
+
+def _start_input_problem(cfg: "ServerConfig", log_format: str) -> Optional[str]:
+    """Input the server used to start on, or fail on with a traceback."""
+    # An empty host binds every interface.
+    if not str(cfg.host).strip():
+        return "the bind host is empty; name one, e.g. 127.0.0.1."
+    if cfg.backend not in ("sqlite", "postgres"):
+        return f"unknown backend {cfg.backend!r}; choose 'sqlite' or 'postgres'."
+    if log_format.lower() not in ("text", "json"):
+        return f"unknown --log-format {log_format!r}; choose 'text' or 'json'."
+    db_path = Path(cfg.db_path) if cfg.db_path else _nf_paths.registry_db_path()
+    try:
+        with db_path.open("rb") as handle:
+            header = handle.read(16)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"the registry database {db_path} cannot be read ({exc.strerror})."
+    if header and header != b"SQLite format 3\x00":
+        return f"the registry database {db_path} is not a SQLite database."
+    return None
 
 
 def _launch_workers(
@@ -745,6 +784,10 @@ def assign_role_cmd(
         typer.echo(f"Invalid role '{role}'. Choose from: {roles_str}", err=True)
         raise typer.Exit(code=1)
 
+    # Imported before the write: it needs the server extra, and a missing extra
+    # must refuse the command, not fail it after the row is stored.
+    from novafabric.server.rbac import NOT_IN_FORCE_EXPLANATION, role_assignments_in_force
+
     try:
         from novafabric.server.rbac_store import assign_role
 
@@ -752,8 +795,6 @@ def assign_role_cmd(
     except Exception as exc:  # noqa: BLE001
         typer.echo(f"Failed to assign role: {exc}", err=True)
         raise typer.Exit(code=1)
-
-    from novafabric.server.rbac import NOT_IN_FORCE_EXPLANATION, role_assignments_in_force
 
     if role_assignments_in_force(db_path=db_path):
         typer.echo(f"Role '{role}' assigned to '{user}'.")
@@ -924,26 +965,50 @@ def scim_map_group_cmd(
             raise typer.Exit(code=1)
 
     path = config or default_config_path()
-    raw = (_bounded_yaml.safe_load(path.read_text()) or {}) if path.exists() else {}
-    scim = raw.get("scim") or {}
-    raw["scim"] = scim
-    mapping = scim.get("group_role_map") or {}
-    scim["group_role_map"] = mapping
-
-    if remove:
-        existed = mapping.pop(group, None) is not None
-        msg = (
-            f"Removed group→role mapping for '{group}'."
-            if existed
-            else f"No mapping existed for group '{group}'."
-        )
-    else:
-        mapping[group] = role
-        msg = f"Mapped group '{group}' → role '{role}'."
-
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    with _config_edit_lock(path):
+        raw = (_bounded_yaml.safe_load(path.read_text()) or {}) if path.exists() else {}
+        scim = raw.get("scim") or {}
+        raw["scim"] = scim
+        mapping = scim.get("group_role_map") or {}
+        scim["group_role_map"] = mapping
+
+        if remove:
+            existed = mapping.pop(group, None) is not None
+            msg = (
+                f"Removed group→role mapping for '{group}'."
+                if existed
+                else f"No mapping existed for group '{group}'."
+            )
+        else:
+            mapping[group] = role
+            msg = f"Mapped group '{group}' → role '{role}'."
+
+        # Resolved, so a linked config keeps its link and the target is replaced.
+        target = path.resolve()
+        atomic_write_bytes(
+            target,
+            yaml.safe_dump(raw, sort_keys=False).encode("utf-8"),
+            mode=stat.S_IMODE(target.stat().st_mode) if target.exists() else None,
+        )
     typer.echo(msg)
+
+
+@contextmanager
+def _config_edit_lock(path: Path) -> Iterator[None]:
+    """One editor of the server config at a time (``<config>.lock``).
+
+    Where ``flock`` is unavailable or refused, the edit runs unlocked.
+    """
+    try:
+        import fcntl  # noqa: PLC0415
+    except ImportError:  # pragma: no cover - POSIX only
+        yield
+        return
+    with open(path.with_name(path.name + ".lock"), "ab") as lock:
+        with contextlib.suppress(OSError):
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        yield
 
 
 # ---------------------------------------------------------------------------

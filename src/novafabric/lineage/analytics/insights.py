@@ -8,13 +8,16 @@ is reported as unavailable — never fabricated (ADR-0215 I-2).
 """
 from __future__ import annotations
 
+import html
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import networkx as nx  # type: ignore[import-untyped]
 
+from novafabric._oneline import visible
 from novafabric.lineage.analytics._graph import build_nx_graph
 from novafabric.lineage.analytics.centrality import (
     NodeMetric,
@@ -30,6 +33,8 @@ _NOTE = (
 )
 _COST_UNAVAILABLE_NOTE = "cost data unavailable (no cost records found)"
 _COST_KEYS = ("cost_usd", "total_cost_usd", "cost_total", "cost")
+#: Characters that open a link, image, code span, emphasis or table cell.
+_MARKDOWN_ACTIVE = re.compile(r"([\\`*\[\]|])")
 _ORPHAN_CAP = 20
 _COST_HOTSPOT_CAP = 5
 
@@ -67,15 +72,16 @@ class InsightsReport:
         }
 
     def to_markdown(self) -> str:
+        md = _md_text  # kinds, refs and model names come from capsules
         lines = ["# NovaFabric graph insights", ""]
         health = ", ".join(f"{k}={v}" for k, v in sorted(self.health.items()))
         lines += [f"**Health:** {health}", ""]
         lines += ["## Nodes by kind", ""]
         for kind, count in sorted(self.node_counts_by_kind.items()):
-            lines.append(f"- {kind}: {count}")
+            lines.append(f"- {md(kind)}: {count}")
         lines += ["", "## Edges by type", ""]
         for edge_type, count in sorted(self.edge_counts_by_type.items()):
-            lines.append(f"- {edge_type}: {count}")
+            lines.append(f"- {md(edge_type)}: {count}")
         lines += ["", "## Top hubs", ""]
         if self.top_hubs:
             lines.append("| kind | ref | in | out | pagerank | SPOF |")
@@ -83,7 +89,7 @@ class InsightsReport:
             for m in self.top_hubs:
                 spof = "yes" if m.is_articulation_point else ""
                 lines.append(
-                    f"| {m.kind} | {m.ref} | {m.degree_in} | {m.degree_out} "
+                    f"| {md(m.kind)} | {md(m.ref)} | {m.degree_in} | {m.degree_out} "
                     f"| {m.pagerank:.4f} | {spof} |"
                 )
         else:
@@ -92,14 +98,14 @@ class InsightsReport:
         if self.communities:
             for i, members in enumerate(self.communities):
                 lines.append(f"- community {i}: {len(members)} nodes — "
-                             + ", ".join(members[:6])
+                             + ", ".join(md(x) for x in members[:6])
                              + (" …" if len(members) > 6 else ""))
         else:
             lines.append("(none of size ≥ 2)")
         lines += ["", "## Orphans", ""]
         lines.append(
             f"{self.orphan_total} orphan node(s)"
-            + (": " + ", ".join(self.orphan_nodes) if self.orphan_nodes else "")
+            + (": " + ", ".join(map(md, self.orphan_nodes)) if self.orphan_nodes else "")
         )
         lines += ["", "## Cost hotspots", ""]
         if self.cost_hotspots:
@@ -110,11 +116,24 @@ class InsightsReport:
                     f"{cost:.4f} USD" if isinstance(cost, float)
                     else f"{h.get('estimated_tokens', '?')} tokens"
                 )
-                lines.append(f"- {label}: {detail}")
+                missing = h.get("calls_without_usage")
+                if missing and not isinstance(cost, float):
+                    detail = (
+                        "tokens unknown"
+                        if missing == h.get("calls")
+                        else f"at least {detail} ({missing} call(s) reported none)"
+                    )
+                lines.append(f"- {md(label)}: {md(detail)}")
         else:
-            lines.append(f"({self.cost_note})")
+            lines.append(f"({md(self.cost_note)})")
         lines += ["", f"_{self.note}_", ""]
         return "\n".join(lines)
+
+
+def _md_text(value: object) -> str:
+    """*value* as literal inline Markdown: one line, no HTML, links or table breaks."""
+    text = _MARKDOWN_ACTIVE.sub(r"\\\1", visible(value))
+    return html.escape(text, quote=False)
 
 
 def _payload_cost(payload: dict[str, Any]) -> float | None:
@@ -169,12 +188,20 @@ def _cost_from_duckdb(path: Path) -> tuple[list[dict[str, Any]] | None, str]:
         return None, f"cost source {path} ignored (duckdb extra not installed)"
     try:
         conn = duckdb.connect(str(path), read_only=True)
+        columns = {row[0] for row in conn.execute("DESCRIBE capsule_events").fetchall()}
+        # A database from before the column cannot say which calls had no count.
+        without = (
+            "COUNT(*) FILTER (WHERE usage_reported IS FALSE)"
+            if "usage_reported" in columns
+            else "NULL"
+        )
         rows = conn.execute(
-            """
+            f"""
             SELECT model,
                    COUNT(*) AS calls,
                    COALESCE(SUM(tokens_in), 0) + COALESCE(SUM(tokens_out), 0)
-                       AS estimated_tokens
+                       AS estimated_tokens,
+                   {without} AS calls_without_usage
             FROM capsule_events
             WHERE event_type = 'model_call' AND model IS NOT NULL AND model != ''
             GROUP BY model
@@ -189,8 +216,14 @@ def _cost_from_duckdb(path: Path) -> tuple[list[dict[str, Any]] | None, str]:
     if not rows:
         return None, f"cost source {path} holds no model_call events"
     hotspots = [
-        {"model": model, "calls": int(calls), "estimated_tokens": int(tokens)}
-        for model, calls, tokens in rows
+        {
+            "model": model,
+            "calls": int(calls),
+            "estimated_tokens": int(tokens),
+            # Non-zero: estimated_tokens is a lower bound. None: not known.
+            "calls_without_usage": None if missing is None else int(missing),
+        }
+        for model, calls, tokens, missing in rows
     ]
     return hotspots, f"cost aggregated from {path}"
 

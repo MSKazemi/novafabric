@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import stat
 from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timezone
@@ -44,7 +45,10 @@ PACK_NAME = "gitleaks-core-v0"
 # 0.8.1: no new rule; matching across terminal control sequences.
 # 0.9.0: `private-key` (PEM body), `jwt`, `bearer-token`, `slack-token`,
 #        `google-api-key`, `gitlab-token`, `stripe-live-key`, `url-access-token`.
-PACK_VERSION = "0.9.0"
+# 0.9.1: no new rule; `mistral-api-key` leaves a 32-letter exception class name.
+# 0.10.0: `url-token-userinfo`, a token alone in an http(s) URL (`https://<token>@host`).
+# 0.11.0: `groq-api-key` (`gsk_`) and `perplexity-api-key` (`pplx-`).
+PACK_VERSION = "0.11.0"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -75,6 +79,16 @@ def _token(first: str, token_class: str, body: str) -> re.Pattern[str]:
     return re.compile(f"(?=[{first}])" + _not_inside(token_class) + body)
 
 
+def _guarded(start: str, token_class: str, body: str) -> re.Pattern[str]:
+    """*body* bounded on the left, tried only where *start* matches.
+
+    *start* must be something every match of *body* begins with, so it changes no
+    match. Without it the look-behinds of the boundary are tried at every position of
+    a capsule, which was most of the time a scan took.
+    """
+    return re.compile(f"(?={start})" + _not_inside(token_class) + body)
+
+
 # Where control sequences were removed, a word may have been joined to the token,
 # so there a removal is a boundary too. A rule with a boundary carries what is
 # needed to check that: ``token`` (character class, length) of a fixed-length
@@ -85,8 +99,9 @@ _AWS_KEY_ID = r"(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}"
 # give characters back is linear however many whitespace characters follow a name.
 _GAP_MAX = 4096
 _AWS_NAME = r"(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?secret[_-]?key)"
+# A look-ahead first, as in :func:`_guarded`: every name starts with one of the two.
 _AWS_SECRET = (
-    _AWS_NAME
+    r"(?=(?i:[as]))" + _AWS_NAME
     # `name=value`, `name value`, and the two serialized argv forms:
     # `"name", "value"` (JSON) and `- name` / `- value` (YAML).
     + rf"(?:[\s\\\"']{{0,{_GAP_MAX}}}+[:=]{{1,{_GAP_MAX}}}+[\s\\\"']{{0,{_GAP_MAX}}}+"
@@ -116,7 +131,7 @@ _AWS_NAME_RAW = (
     rf"|{_word('aws')}{_SEP}{_word('secret')}{_SEP}{_word('key')})"
 )
 _AWS_LONG_GAP = re.compile(
-    _AWS_NAME_RAW
+    r"(?=[aAsS])" + _AWS_NAME_RAW
     + rf"((?:{SEQUENCE_PATTERN}|[\s\\\"':=,\-]){{{_GAP_MAX + 1},}}+)"
     # The word after the gap, up to the next key name: that name, with its own gap
     # and value, is what the next match (or the pattern) reads.
@@ -127,7 +142,14 @@ _GITHUB_TOKEN = r"gh[pousr]_[A-Za-z0-9]{36,}"
 _GITHUB_PAT = r"github_pat_[A-Za-z0-9_]{22,}"
 _COHERE = r"(?![0-9a-f]{40}(?![A-Za-z0-9]))[A-Za-z0-9]{40}"
 _TOGETHER = r"(?<!sha256:)(?<!outputs/)[0-9a-f]{64}"
-_MISTRAL = r"(?![0-9a-f]{32}(?![A-Za-z0-9]))[A-Za-z0-9]{32}"
+# CamelCase words ending as an exception class name does. Letters only, so that a
+# token with a digit stays a key.
+_EXCEPTION_NAME = r"(?:[A-Z]+[a-z]+)++(?:(?<=Error)|(?<=Exception)|(?<=Warning))"
+_MISTRAL = (
+    r"(?![0-9a-f]{32}(?![A-Za-z0-9]))"
+    rf"(?!{_EXCEPTION_NAME}(?![A-Za-z0-9]))"
+    r"[A-Za-z0-9]{32}"
+)
 # A PEM private-key body. The BEGIN line must be followed by a header line or 16 base64
 # characters, so prose that only names the BEGIN line is not a key. The body takes
 # base64 and line breaks, raw or written, so it cannot leave the string that holds it.
@@ -172,7 +194,7 @@ _STRIPE = r"(?:sk|rk)_live_[A-Za-z0-9]{16,}"
 # "bearer authentication" has not.
 _TOKEN68 = r"[A-Za-z0-9._~+/\-]"
 _BEARER = (
-    r"(?=[aAbB])(?:(?i:authorization)\\{0,8}[\"']?\s{0,8}[:=,]?\s{0,8}(?:\\{0,8}[\"'])?"
+    r"(?=(?i:authorization|bearer))(?:(?i:authorization)\\{0,8}[\"']?\s{0,8}[:=,]?\s{0,8}(?:\\{0,8}[\"'])?"
     r"(?i:bearer)[ \t]{1,8}(?=" + _TOKEN68 + r"{8})"
     r"|" + _not_inside("[A-Za-z0-9_]") + r"(?i:bearer)[ \t]{1,8}"
     r"(?=" + _TOKEN68 + r"{16})(?=[A-Za-z._~+/\-]{0,256}+[0-9]))"
@@ -210,6 +232,12 @@ _RULES: list[dict[str, Any]] = [
      "pattern": re.compile(r"hf_[A-Za-z0-9]{34,50}")},
     {"id": "replicate-api-key", "severity": "high",
      "pattern": re.compile(r"r8_[A-Za-z0-9]{37}")},
+    # Both vendors document the prefix only, so the floor of 40 is below the lengths
+    # other scanners report (52 and 48) and there is no upper bound.
+    {"id": "groq-api-key", "severity": "high",
+     "pattern": re.compile(r"gsk_[A-Za-z0-9]{40,}")},
+    {"id": "perplexity-api-key", "severity": "high",
+     "pattern": re.compile(r"pplx-[A-Za-z0-9]{40,}")},
     {"id": "langfuse-key", "severity": "medium",
      "pattern": re.compile(r"[ps]k-lf-[A-Za-z0-9\-]{30,50}")},
     {"id": "langsmith-key", "severity": "medium",
@@ -222,8 +250,8 @@ _RULES: list[dict[str, Any]] = [
     # account and is half of the credential pair.
     {"id": "aws-access-key-id", "severity": "high",
      "token": ("[A-Za-z0-9]", 20), "body": re.compile(_AWS_KEY_ID),
-     "pattern": re.compile(
-         _not_inside("[A-Za-z0-9]") + _AWS_KEY_ID + r"(?![A-Za-z0-9])"
+     "pattern": _guarded(
+         "A[3KSBC]", "[A-Za-z0-9]", _AWS_KEY_ID + r"(?![A-Za-z0-9])"
      )},
     # The secret access key has no prefix: alone it is any 40-char base64 run, so a
     # bare-value rule would redact digests and ids (the ADR-0261 failure class). It
@@ -239,10 +267,10 @@ _RULES: list[dict[str, Any]] = [
     # for the reason given above the Anthropic rule.
     {"id": "github-token", "severity": "critical",
      "body": re.compile(_GITHUB_TOKEN),
-     "pattern": re.compile(_not_inside("[A-Za-z0-9_]") + _GITHUB_TOKEN)},
+     "pattern": _guarded("gh[pousr]_", "[A-Za-z0-9_]", _GITHUB_TOKEN)},
     {"id": "github-fine-grained-pat", "severity": "critical",
      "body": re.compile(_GITHUB_PAT),
-     "pattern": re.compile(_not_inside("[A-Za-z0-9_]") + _GITHUB_PAT)},
+     "pattern": _guarded("github_pat_", "[A-Za-z0-9_]", _GITHUB_PAT)},
     # Pack 0.9.0. All of these stand before the shape-only rules below: a 32-, 40- or
     # 64-character run inside a key body or a token would be masked first, and the
     # rule for the whole value would then no longer match what is left.
@@ -271,20 +299,22 @@ _RULES: list[dict[str, Any]] = [
     # recall cost is not measurable. Same reasoning as ADR-0125 below.
     {"id": "cohere-api-key", "severity": "high",
      "token": ("[A-Za-z0-9]", 40), "body": re.compile(_COHERE), "shape_only": True,
-     "pattern": re.compile(_not_inside("[A-Za-z0-9]") + _COHERE + r"(?![A-Za-z0-9])")},
+     "pattern": _guarded("[A-Za-z0-9]{40}", "[A-Za-z0-9]", _COHERE + r"(?![A-Za-z0-9])")},
     # False-positive guard (pack 0.2.1, ADR-0125): a bare 64-hex string that is
     # a capsule content address — prefixed "sha256:" (Artifact/MediaPart
     # content_hash) or "outputs/" (content-addressed blob ref) — is NOT a
     # Together API key. Real keys never carry those prefixes.
     {"id": "together-api-key", "severity": "high",
      "token": ("[0-9a-f]", 64), "body": re.compile(_TOGETHER), "shape_only": True,
-     "pattern": re.compile(_not_inside("[0-9a-f]") + _TOGETHER + r"(?![0-9a-f])")},
+     "pattern": _guarded("[0-9a-f]{64}", "[0-9a-f]", _TOGETHER + r"(?![0-9a-f])")},
     # False-positive guard (pack 0.5.0, ADR-0261): a bare 32-character token that
     # is entirely lowercase hex is an MD5 digest, not a Mistral key. Recall cost
     # is (16/62)^32 ~ 4e-19.
+    # A second guard: an exception class name of 32 letters, which a captured
+    # traceback holds. About 5e-12 of all 32-character keys read as one.
     {"id": "mistral-api-key", "severity": "high",
      "token": ("[A-Za-z0-9]", 32), "body": re.compile(_MISTRAL), "shape_only": True,
-     "pattern": re.compile(_not_inside("[A-Za-z0-9]") + _MISTRAL + r"(?![A-Za-z0-9])")},
+     "pattern": _guarded("[A-Za-z0-9]{32}", "[A-Za-z0-9]", _MISTRAL + r"(?![A-Za-z0-9])")},
     # ADR-0261. This rule previously matched a bare UUID. A Pinecone legacy key
     # IS a UUID and a NovaFabric run id IS a UUID: they are structurally
     # identical, so no pattern can separate them, and the old rule therefore
@@ -303,16 +333,30 @@ _RULES: list[dict[str, Any]] = [
     # whitespace or a quote that ends the string around it, which also keeps a match
     # inside one URL and the scan linear: it starts at `://` and cannot run past the
     # next one. The greedy run ends at the last `@`. `\uXXXX` is a non-ASCII character
-    # in a serialized stream. A value that is already masked is not a password.
+    # in a serialized stream. A value that is already masked is not a password, and
+    # the colon inside a marker is not the one that ends a user name: the user part
+    # takes a whole marker or none of it.
     {"id": "url-password", "severity": "high",
      "secret_group": 1,
      "pattern": re.compile(
          r"://(?<=[A-Za-z0-9+.\-]://)"
-         r"[^\s:/?#\"<>\\]*:"
+         r"(?:[^\s:/?#\"<>\\\[]++"
+         r"|\[REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\]"
+         r"|\[(?!REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\]))*+:"
          r"(?!(?:\[REDACTED(?::[A-Za-z0-9:\-]+)?\]|\*+)@)"
          r"((?:[^\s/?#\"<>\\]|\\u[0-9a-fA-F]{4})"
          r"[^\s/?#\"<>\\]*(?:\\u[0-9a-fA-F]{4}[^\s/?#\"<>\\]*)*)"
          r"(?=@)"
+     )},
+    # A token alone as the userinfo of an http(s) URL. Alone there it looks like a
+    # user name, so it must be long and mix letters with digits: `git@`, `alice@`
+    # and every ssh URL stay. Bounded, and no `.`/`%`, which e-mail-like names use.
+    {"id": "url-token-userinfo", "severity": "high",
+     "secret_group": 1,
+     "pattern": re.compile(
+         r"://(?:(?<=(?i:http)://)|(?<=(?i:https)://))"
+         r"(?=[A-Za-z_\-]{0,511}[0-9])(?=[0-9_\-]{0,511}[A-Za-z])"
+         r"([A-Za-z0-9_\-]{20,512})(?=@)"
      )},
 ]
 
@@ -415,7 +459,7 @@ def _sha256(data: bytes) -> str:
 
 #: Rules whose match a person chose, so it can be guessed: a plain digest of it,
 #: kept in the proof or in a ``hash`` replacement, would let a reader try candidates.
-_GUESSABLE_RULES = frozenset({"url-password", "secret-flag-value"})
+_GUESSABLE_RULES = frozenset({"url-password", "url-token-userinfo", "secret-flag-value"})
 
 
 @functools.cache
@@ -1154,6 +1198,48 @@ def mask_secret_flag_values(argv: Sequence[str]) -> list[str]:
     return _mask_flag_values(argv, "mask")[0]
 
 
+def mask_flag_values_in_text(text: str, argv: Sequence[str], values: Sequence[str] = ()) -> str:
+    """*text* with every secret-flag value of *argv*, and each of *values*, masked.
+
+    For text that may quote the command, such as a submit client's error: without
+    the flag beside it nothing says a value is a password. A value is matched as
+    is, shell-quoted, JSON-escaped and with Kubernetes' ``$$``. A value under
+    :data:`_MIN_EVERYWHERE` characters is masked only where it follows a secret
+    flag: replaced everywhere, ``1`` would garble the whole text.
+    """
+    found = _mask_flag_values(argv, "mask")[1]
+    found += [(v, _replacement(str(_FLAG_RULE["id"]), "mask", v)) for v in values if v]
+    forms: dict[str, tuple[str, bool]] = {}
+    for value, marker in found:
+        short = len(value) < _MIN_EVERYWHERE and value not in values
+        for plain in (value, value.replace("$", "$$")):
+            for form in (plain, shlex.quote(plain), json.dumps(plain)[1:-1]):
+                forms[form] = (marker, short)
+    for form in sorted(forms, key=len, reverse=True):
+        marker, short = forms[form]
+        text = _mask_after_flag(text, form, marker) if short else text.replace(form, marker)
+    return text
+
+
+#: A secret-flag value shorter than this is masked at the flag position only.
+_MIN_EVERYWHERE = 4
+
+
+def _mask_after_flag(text: str, value: str, marker: str) -> str:
+    """*value* masked where a secret flag precedes it, however the command is quoted:
+    ``--token 1``, ``--token=1``, ``"--token", "1"`` or a YAML list.
+    """
+    pattern = (
+        r"(?<![\w-])(?P<flag>--?[A-Za-z][\w-]*)"
+        r"""(?P<gap>(?:=|\\?["']|,|\s|\\n|-\s)+)""" + re.escape(value) + r"(?![A-Za-z0-9_])"
+    )
+    return re.sub(
+        pattern,
+        lambda m: m["flag"] + m["gap"] + marker if _is_secret_flag(m["flag"]) else m[0],
+        text,
+    )
+
+
 def redact_record_line(line: str) -> str:
     """One serialized capsule record with every rule match masked, as finalisation does.
 
@@ -1174,6 +1260,17 @@ def redact_secrets_in_text(text: str, strategy: str = "mask") -> str:
     another is named; returns the redacted text.
     """
     return _redact(text, _RULES, lambda _id: strategy)
+
+
+def cut_after_redaction(text: str, limit: int) -> str:
+    """At most *limit* characters of *text*, for a record the scan reads later.
+
+    A cut can take the end off a secret, such as the ``@host`` of a URL password, so
+    that no rule matches what is left. A text that has to be cut is therefore redacted
+    first; the redaction proof then has no finding for it. A shorter one is returned
+    unchanged, for the finalize scan to redact and record.
+    """
+    return text if len(text) <= limit else redact_secrets_in_text(text)[:limit]
 
 
 def redact_json_strings(value: Any) -> Any:
@@ -1706,7 +1803,10 @@ class SecretScannerV0:
         if ref == "model-calls.jsonl":
             content = "\n".join(_shield_line(x, signatures) for x in content.split("\n"))
         findings = self._text_findings(content, kind, ref)
-        content = self._redact_text(content)
+        # No finding means no rule matched, so redacting would scan it all again
+        # to replace nothing.
+        if findings:
+            content = self._redact_text(content)
         for mark, signature in signatures.items():
             content = content.replace(mark, signature)
         redacted = content.encode("utf-8")

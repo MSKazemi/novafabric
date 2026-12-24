@@ -173,7 +173,14 @@ def send_email(
     """Deliver one message to a user-configured SMTP relay. Fail-safe: never raises."""
     try:
         with smtplib.SMTP(host, port, timeout=timeout) as smtp:
-            smtp.send_message(msg)
+            refused = smtp.send_message(msg)
+        if refused:
+            # smtplib raises only when every recipient is refused; a partial
+            # refusal comes back here. SMTP codes only: no addresses in the trail.
+            codes = ", ".join(sorted({str(reply[0]) for reply in refused.values()}))
+            error = f"{len(refused)} recipient(s) refused by the relay (SMTP {codes})"
+            logger.warning("alert email delivery failed host=%r port=%d: %s", host, port, error)
+            return DeliveryResult(ok=False, attempts=1, error=error, partial=True)
         return DeliveryResult(ok=True, attempts=1)
     except Exception as exc:  # noqa: BLE001 — fail-safe, mirrors WebhookSink
         logger.warning(

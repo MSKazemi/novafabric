@@ -291,6 +291,19 @@ def test_openinference_import_records_only_the_model_calls_that_happened() -> No
     assert "CANARY-DENYREASON" not in json.dumps(result.guardrail_events)
 
 
+def test_a_relay_refusal_record_names_the_refused_tool(tmp_path: Path) -> None:
+    capsule, _ = write_ingest_capsule_finalized(
+        ingest_otlp_json(_export("openinference")), tmp_path
+    )
+    (event,) = [
+        json.loads(line)
+        for line in (capsule / "guardrail_events.jsonl").read_text().splitlines()
+    ]
+    assert (event["guardrail_name"], event["outcome"]) == ("deny-delete", "blocked")
+    # The target's name only: Relay exports no call id for it, and the reason is text.
+    assert event["details"] == {"target_name": "delete_volume"}
+
+
 def test_a_span_without_an_end_time_is_not_recorded_as_success() -> None:
     payload = _export("gen_ai")
     span = _tool_span(payload, "call-ok")

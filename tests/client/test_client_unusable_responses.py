@@ -41,3 +41,16 @@ def test_a_score_created_with_an_unusable_body_raises_an_api_error() -> None:
     nc = _client(httpx.Response(201, content=b""))
     with pytest.raises(NovaFabricAPIError):
         nc.submit_score("r", {})
+
+
+def test_a_score_200_that_is_not_a_record_raises_an_api_error() -> None:
+    nc = _client(httpx.Response(200, content=b"<html>sign in</html>"))
+    with pytest.raises(NovaFabricAPIError) as info:
+        nc.submit_score("r", {})
+    assert (info.value.status, info.value.code) == (200, "invalid_response")
+
+
+def test_a_score_replay_has_no_data() -> None:
+    body = {"score": {"score_id": "s"}, "idempotent_replay": True}
+    result = _client(httpx.Response(200, json=body)).submit_score("r", {})
+    assert (result.meta.status, result.data) == (200, None)

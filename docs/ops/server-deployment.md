@@ -590,7 +590,15 @@ docker run -e NOVA_MODE=server \
 ```
 
 For OIDC, mount a `server.yaml` with an `oidc:` block at
-`~/.config/novafabric/server.yaml` of the container user (see Scenario 3).
+`/home/nova/.config/novafabric/server.yaml`, the container user's
+`~/.config/novafabric/server.yaml` (see Scenario 3). The file must be readable by uid 1000:
+add `-v "$PWD/server.yaml:/home/nova/.config/novafabric/server.yaml:ro"`.
+
+The image sets `NOVAFABRIC_HOME=/data/nova`, a volume, so the server token, keys and
+server-mode capsules are kept there; name it (`-v nova-data:/data/nova`) to reuse it in a
+new container. `/home/nova` is writable but is not a volume: what is written there, such as
+the trust keyring (`~/.config/novafabric/keyring`, moved with `NOVAFABRIC_KEYRING_DIR`),
+goes with the container.
 
 **With the bundled Compose file** (`deploy/docker/docker-compose.yml`), the
 DSNs are assembled from `NOVA_POSTGRES_PASSWORD`, which has no default: Compose
@@ -979,7 +987,9 @@ Further blocks, each documented with its feature: `capsule_store` and `ingest`
 acknowledgement flags `insecure_no_auth`, `i_know_this_is_public`,
 `i_accept_shared_capsule_store`, `demo_device_grant`. There are no `workers`,
 `base_url`, `log_level` or `otel_endpoint` keys — worker count is the
-`--workers` flag. Unknown keys are ignored silently, so check spelling.
+`--workers` flag. An unknown key under `tls`, `step_up` or `api_keys`, or a
+near-miss of one of those names, stops the server; any other unknown key is
+ignored with a warning in the log.
 
 **Environment overrides** are a fixed list, not one per key. The main ones:
 `NOVAFABRIC_SERVER_HOST`, `NOVAFABRIC_SERVER_PORT`, `NOVAFABRIC_SERVER_BACKEND`,
@@ -1027,6 +1037,16 @@ Env overrides: `NOVAFABRIC_SERVER_CAPSULE_STORE_BACKEND`, `_BUCKET`, `_PREFIX`,
 (it allows plain http beyond loopback). `NOVA_S3_*` variables never select this store. Credentials come from the usual AWS environment variables,
 files or instance role, never from the config file. The server needs to list,
 read and write objects under the prefix.
+
+**Rotating credentials.** The server leaves renewal to the AWS SDK. Credentials
+that carry an expiry (an instance or workload role, `credential_process` with
+`Expiration`) are renewed by the SDK without a restart. Treat static keys, from
+environment variables or a credentials file, as read once: restart the server
+after you rotate them. While the store refuses the credentials, requests that
+need it answer `503 capsule_store_unavailable`, a server does not start, and
+nothing is served from the local capsule directory. NovaFabric tests this
+against an in-process stand-in, not against a real S3 service or the SDK's own
+renewal.
 
 What changes with `backend: s3`:
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 import warnings
 from importlib.metadata import PackageNotFoundError, version
@@ -10,10 +11,12 @@ from typer.core import TyperGroup
 
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import CapsuleEntryError
+from novafabric._capsule_manifest import CapsuleManifestError
 from novafabric.buildinfo import detect_build
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.capsule.cli import capsule_phase3_app
 from novafabric.cli._community import VERSION_INVITE, hint_enabled
+from novafabric.cli._missing_extra import missing_extra_message
 from novafabric.cli._sealed_output import guard_output_options
 from novafabric.cli.a2a_card import app as a2a_card_app
 from novafabric.cli.a2a_objects import app as a2a_objects_app
@@ -201,6 +204,17 @@ def _version_callback(value: bool) -> None:
 EXIT_CAPSULE_FILE_UNUSABLE = 2
 
 
+def _input_error(exc: Exception) -> str:
+    """One line for an input that is missing, the wrong kind of file or not readable."""
+    if isinstance(exc, UnicodeDecodeError):
+        return f"an input file is not UTF-8 text ({exc.reason} at byte {exc.start})"
+    if isinstance(exc, OSError):
+        # A read through a file descriptor names the number, not the path.
+        named = f": {exc.filename}" if isinstance(exc.filename, (str, os.PathLike)) else ""
+        return f"{exc.strerror or exc}{named}"
+    return str(exc)
+
+
 class _NovaGroup(TyperGroup):
     """The root ``nova`` group: one fail-closed rule for every sub-command.
 
@@ -228,16 +242,31 @@ class _NovaGroup(TyperGroup):
 
     def invoke(self, ctx: Any) -> Any:  # typer's vendored click Context
         # Lazy: the gate imports the seal verifier, which `nova --help` does not need.
+        import yaml  # noqa: PLC0415
+
         from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
             CapsuleSealInvalidError,
             collect_export_notes,
         )
 
+        # Read now: dispatch clears these before the sub-command runs.
+        command = next(iter([*ctx._protected_args, *ctx.args]), None)
         with collect_export_notes() as notes:
             try:
                 return super().invoke(ctx)
             except (CapsuleEntryError, YamlLimitError) as exc:
                 typer.echo(f"error: {exc}", err=True)
+                raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from exc
+            except (
+                CapsuleManifestError,
+                UnicodeDecodeError,
+                FileNotFoundError,
+                IsADirectoryError,
+                NotADirectoryError,
+                yaml.YAMLError,
+            ) as exc:
+                # An input file that no command-specific check caught.
+                typer.echo(f"error: {_input_error(exc)}", err=True)
                 raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from exc
             except SealedCapsuleError as exc:
                 # A writer refused a directory or file inside a sealed capsule.
@@ -247,6 +276,13 @@ class _NovaGroup(TyperGroup):
                 # An export that carries files or signs refuses a broken seal.
                 typer.echo(f"error: {exc}", err=True)
                 raise typer.Exit(code=2) from exc
+            except ImportError as exc:
+                # A command that needs an extra this install does not have.
+                message = missing_extra_message(exc, command)
+                if message is None:
+                    raise
+                typer.echo(message, err=True)
+                raise typer.Exit(code=1) from exc
             finally:
                 # stderr: stdout may carry the exported document.
                 for note in notes:

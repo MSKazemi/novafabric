@@ -66,9 +66,7 @@ src/novafabric/cli/dashboard.py:export_cmd:3
 src/novafabric/cli/dashboard.py:show_cmd:2
 src/novafabric/cli/dashboard.py:validate_cmd:4
 src/novafabric/cli/dataset.py:provenance_card_cmd:3
-src/novafabric/cli/diagnose.py:_print_root_cause_search:3
-src/novafabric/cli/diagnose.py:_print_verification:16
-src/novafabric/cli/diagnose.py:diagnose_cmd:8
+src/novafabric/cli/diagnose.py:_print_verification:5
 src/novafabric/cli/diff.py:_run_media_diff:6
 src/novafabric/cli/diff.py:_run_significance:8
 src/novafabric/cli/doctor.py:_print_cve_report:16
@@ -144,7 +142,7 @@ src/novafabric/cli/export_retention.py:export_retention_cmd:3
 src/novafabric/cli/export_rocrate_science.py:export_rocrate_science_cmd:3
 src/novafabric/cli/export_transparency_register.py:export_transparency_register_cmd:11
 src/novafabric/cli/export_whistleblower.py:export_whistleblower_cmd:7
-src/novafabric/cli/forensics.py:timeline_cmd:13
+src/novafabric/cli/forensics.py:timeline_cmd:8
 src/novafabric/cli/frontier_safety.py:control_show:1
 src/novafabric/cli/frontier_safety.py:signal_list:4
 src/novafabric/cli/frontier_safety.py:tripwire_list:1
@@ -193,13 +191,12 @@ src/novafabric/cli/ledger.py:ledger_verify_cmd:4
 src/novafabric/cli/lineage.py:_exit_unknown_ref:2
 src/novafabric/cli/lineage.py:_parse_edge_types:2
 src/novafabric/cli/lineage.py:_print_import_result:4
-src/novafabric/cli/lineage.py:_render_column_facets:6
 src/novafabric/cli/lineage.py:_render_nodes_text:1
 src/novafabric/cli/lineage.py:emit_openlineage_cmd:4
 src/novafabric/cli/lineage.py:export_prov_cmd:4
 src/novafabric/cli/lineage.py:import_cmd:1
 src/novafabric/cli/lineage.py:replay_chain_cmd:1
-src/novafabric/cli/lineage.py:time_travel_cmd:10
+src/novafabric/cli/lineage.py:time_travel_cmd:4
 src/novafabric/cli/lineage_export_graph.py:export_graph_cmd:1
 src/novafabric/cli/lineage_migrate.py:migrate_cmd:2
 src/novafabric/cli/list_.py:list_cmd:1
@@ -236,7 +233,7 @@ src/novafabric/cli/provenance.py:bind:3
 src/novafabric/cli/provenance.py:show:1
 src/novafabric/cli/provenance.py:verify:2
 src/novafabric/cli/provenance.py:watermark_show:1
-src/novafabric/cli/rebuild.py:rebuild_metadata_db:8
+src/novafabric/cli/rebuild.py:rebuild_metadata_db:2
 src/novafabric/cli/redact.py:_read_proof:1
 src/novafabric/cli/redact.py:_try_seal_proof_report:4
 src/novafabric/cli/redact.py:redact_cmd:7
@@ -318,4 +315,4 @@ src/novafabric/cli/verify.py:_verify_export_manifest_cli:6
 src/novafabric/cli/verify.py:_verify_redaction_seal:8
 src/novafabric/cli/verify.py:_verify_sigstore:5
 src/novafabric/cli/verify.py:verify_cmd:6
-src/novafabric/cli/verify_envelope.py:verify_envelope_cmd:4
+src/novafabric/cli/verify_envelope.py:verify_envelope_cmd:2

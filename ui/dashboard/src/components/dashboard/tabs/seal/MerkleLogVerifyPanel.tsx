@@ -17,7 +17,10 @@ interface MerkleLogResult {
 export default function MerkleLogVerifyPanel({ runIds }: { runIds: string[] }) {
   const [capsuleId, setCapsuleId] = useState('');
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<MerkleLogResult | null>(null);
+  const [answer, setResult] = useState<MerkleLogResult | null>(null);
+  // The id the result on screen was asked for: hidden once the field names another.
+  const [askedFor, setAskedFor] = useState('');
+  const result = askedFor === capsuleId.trim() ? answer : null;
   const [error, setError] = useState<string | null>(null);
 
   const inputClass =
@@ -27,6 +30,7 @@ export default function MerkleLogVerifyPanel({ runIds }: { runIds: string[] }) {
     setLoading(true);
     setError(null);
     setResult(null);
+    setAskedFor(capsuleId.trim());
     try {
       const res = await api.sealLogVerify(capsuleId.trim() || undefined);
       setResult(res as MerkleLogResult);

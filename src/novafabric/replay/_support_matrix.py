@@ -650,7 +650,7 @@ ROWS: tuple[SurfaceRow, ...] = (
             "only when the capsule holds such a record; an httpx client "
             "with its own transport (`MockTransport`, a delegating `BaseTransport`, an "
             "`HTTPTransport` subclass overriding `handle_request`) is served before that "
-            "transport runs, each request served or counted once; one ordered "
+            "transport runs, each request served or counted once on its own thread; one ordered "
             "queue; a request that differs in method, `gen_ai.system`, path or canonical "
             "query/body is the `wire_request_mismatch` divergence (strict: refused, never "
             "live; `--permissive`: runs live, counted); headers are ignored; a recorded HTTP "

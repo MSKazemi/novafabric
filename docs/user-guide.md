@@ -19,7 +19,8 @@ once you are capturing, replaying, diffing, and auditing real runs.
 - How to query the **lineage graph** — provenance, blast-radius, replay-chain,
   time-travel — and emit OpenLineage events to a data catalog.
 - How to use the **trust layer** — redaction and signed Evidence Bundles an
-  auditor can verify offline with only `sha256sum` and an ed25519 verifier.
+  auditor can verify offline (digests and signatures with stock tools, the full check with
+  `nova verify`).
 - How to capture **non-Python clients** through the transparent MCP and API
   proxies, and how to manage assets through the local **Asset Registry**.
 - Which capabilities are **shipped and work today**, and which are **planned**
@@ -129,7 +130,8 @@ nova capture -- python script.py -v --config cfg.yaml
 
 NovaFabric's exit code mirrors the wrapped command's exit code. A command that
 exits 1 will cause `nova capture` to exit 1 — but **the capsule is still written
-on failure**, with `status: failure`, an `error` block, and the full artifacts.
+on failure**, with `status: failure`, an `error` block, and the full artifacts
+(a command killed by a signal is recorded with `status: aborted`).
 Capture never silently drops a run: success and failure are both evidence.
 
 On success:
@@ -344,11 +346,38 @@ toolkit exports functions, workflows and tasks all as `CHAIN`, so ingest also re
 - `TASK` and `CUSTOM` spans stay agent spans. A deployment that renames the `nat.` prefix
   (`NAT_SPAN_PREFIX`) is not recognised.
 
+**NeMo Relay** *(experimental; recorded from `nemo-relay` 0.11.3 and 1.0.1, OpenTelemetry file
+sink)*. **Export the `openinference` projection** if refusals matter: it is the only one of the
+three whose guardrail spans ingest can read. A refusal there becomes a `blocked` record named
+after the guardrail, with the refused tool in `details.target_name`. A target that is not
+shaped like a name (up to 256 letters, digits and `_.:/@+-`), or that matches a secret rule, is
+left out and the record says `details.target_name_withheld: true`. What an import does not
+show, and why:
+
+- **A tool that started and never ended** was in none of the three projections. Nothing else in
+  the export names it unless a model asked for it, so the run is not marked for it. Relay's
+  ATOF file has its start event, but ATOF is not an OTLP export and is refused.
+- **A refused call** gets no tool call record: Relay exports no tool span and no call id for
+  it. Where a model asked for the call, the run also says `tool_outcome_missing`.
+- **Marks** (`approval.denied` and Relay's own rejection mark) are span events, which are not
+  read. An application chooses a mark's name and data, so neither is a verdict.
+- **The `gen_ai` projection** says nothing about a guardrail span beyond its name, so a refusal
+  is not seen. A refused call that no model asked for then reads `success`.
+- **The `full` projection** has only `nemo_relay.*` attributes: nothing is imported and no
+  capsule is written.
+- **The producer's version** is not in the export.
+- **The rejection reason** is free text and is not copied.
+
 **NeMo Guardrails** *(experimental; recorded from `nemoguardrails` 0.25.0)*. A rail span
 (`guardrails.rail`) that blocked is recorded with its `rail.name`, `rail.type` and outcome, and
 the run is `partial`; the table below has the reason codes. The model call a self-check rail made
 stays `success`, because the call itself worked. Not recorded: rails that let the request through
 and action spans (only counted), a rail's decisions, reason and input, and span event content.
+`rail.stop` false says only that the rail did not stop the request, not that it passed it, so no
+`passed` record is made; an action span reports a step inside a rail, not a verdict. With
+`enable_content_capture`, Guardrails puts prompts, answers and user messages on span events.
+They are not imported at any capture level, and no digest of them is kept: each is one rendered
+string, not the role-tagged messages a model call record holds. Keep the export if you need them.
 A refusal that no rail marks with `rail.stop`, such as a dialog flow that only answers with a
 refusal, is not noticed.
 
@@ -363,11 +392,12 @@ when its producer reports a pass in one of these two ways:
 
 Any other `GUARDRAIL` span is recorded and the run is `partial`. The outcome is `blocked` only
 when the producer reports a block, and `error` otherwise. Where nothing reports that the check
-failed either, the record carries `"details": {"reason": "no_verdict_reported"}`: the check may
+failed either, the record's `details` carries `"reason": "no_verdict_reported"`: the check may
 well have passed.
 **That includes every check from a producer that reports no verdict**, even one that passed: the
 OpenAI Agents and Guardrails AI OpenInference instrumentations are two, so their runs read
-`partial` with `guardrail_outcome_unknown`. Only the span name and the outcome are recorded.
+`partial` with `guardrail_outcome_unknown`. Only the span name, the outcome and, from NeMo Relay,
+the checked target's name are recorded.
 
 **Not kept — keep the original export if you need any of this.**
 
@@ -388,9 +418,8 @@ OpenAI Agents and Guardrails AI OpenInference instrumentations are two, so their
   becomes two calls (and its tokens count twice). A span the exporter left out is
   noticed only if something else in the export points at it (see the table below).
   Compare against the exporter's own count if that matters.
-- Any check of value types: a wrong-typed attribute (say, a text token count) is
-  stored as sent, and `nova validate` accepts the capsule. Calls stay in the order
-  sent.
+- Any check of record schemas: `nova validate` does not check call records (see "The
+  record schemas" below). Calls stay in the order sent.
 - Span events, except for their severity.
 - Spans with nothing mappable (only counted), and agent or chain spans beyond the first
   one's name.
@@ -420,8 +449,25 @@ says something about the importing step, not about the agent.
 call's and the run's `status` (see the table below), `metadata.otlp.status_reasons`,
 `gen_ai.operation.name` when
 inferred from an OpenInference span kind (retriever and reranker spans become `embeddings`)
-or defaulted to `chat`, `tool_name` when taken from the span name, call counts and
-`lineage.jsonl`.
+or defaulted to `chat`, `tool_name` when taken from the span name or `unknown`, a
+`gen_ai.response.finish_reasons` spelling rewritten to the schema's value (`tool_call` to
+`tool_calls`; what was sent is kept in `extensions["io.novafabric.provider_finish_reasons"]`),
+call counts and `lineage.jsonl`.
+
+**Filled in by the importer** on each call record: `schema_version`, `semconv_version` (of
+the attribute names the record uses, not the exporter's), `parent_span_id` (the capsule's one
+ingest span, never the exported parent), and on tool calls `tool_version`, `tool_provider` and
+`mutation_class` as `unknown`, with `agent_call_id`, `arguments_schema_ref` and
+`result_schema_ref` null.
+
+**The record schemas.** An imported record often does not pass
+`model-call.schema.json` or `tool-call.schema.json` in full: a required field that the span
+does not report is left out, never filled with a guess. Tool records always lack
+`arguments`, `result`, `transport` and `mutates`; model records lack
+`gen_ai.request.messages` and `gen_ai.response.choices` in the default content mode. An
+operation name the schema does not list (`general`, say) is kept as sent. The schema lists
+OpenTelemetry's `generate_content`; releases before this change reject that name.
+`nova validate` does not check these records.
 
 **Recorded by NovaFabric at ingest:**
 
@@ -439,7 +485,7 @@ or defaulted to `chat`, `tool_name` when taken from the span name, call counts a
 | `working_directory` | A fixed NovaFabric placeholder, `(otlp-import)`. The directory the agent ran in is unknown |
 | `mutating_tool_count` | Always `0`. Ingest does not decide whether a tool changes anything, so `0` is **not** evidence that none did |
 | `command`, `inputs`, `outputs` | Empty because an import carries none, not because the run had none |
-| `created_at`, `finished_at`, `duration_ms` | From the earliest start and latest end of the mapped calls. With no start time, `created_at` is the ingest time; with no end time, `finished_at` equals `created_at`; `duration_ms` is then `0` |
+| `created_at`, `finished_at`, `duration_ms` | From the earliest start and latest end of the mapped calls. With no start time, `created_at` is the earliest end time, or the ingest time if there is none either; with no end time, `finished_at` equals `created_at`; `duration_ms` is then `0` |
 | the record in `trace.jsonl`, named by `trace_root_span_id` | A root span **NovaFabric makes itself**, named `novafabric.otlp_ingest`, to record the import. It is not a span from the export: its `status` is `error` when the run is `partial` and `ok` when it is `success`, and its attributes are the capture level and the span counts |
 
 **Unavailable** (not recorded, and not guessed): the command line and process output, span
@@ -456,6 +502,7 @@ lists the codes, comma separated; the codes hold no value from the export.
 |---|---|
 | Any span, recorded or not, with status `ERROR` or an `error.type` attribute | A recorded call is `error`. Run: `span_error`. The run is `partial`, not `failed`, because the export does not say whether the agent recovered |
 | A span with no usable end time, an end before its start, or a status code OTLP does not define (including `true`, `2.0` and `null`) | A model call is `partial`, a tool call `error` (its schema has no `partial`), both with `error.type: OTLPOutcomeUnknown`. Run: `span_end_missing`, `span_end_before_start`, `span_status_unrecognised` |
+| A `startTimeUnixNano` or `endTimeUnixNano` that is not a whole number of nanoseconds a date can hold (text, a fraction, `true`, negative, out of range). Absent, `null` and `0` mean unset, not malformed | That time is not recorded. Run: `span_start_invalid`, `span_end_invalid`. A malformed end also makes the call `partial` or `error`, as above |
 | A span with `novafabric.outcome: partial` (written by `--emit-otel-genai`) | A model call is `partial`, a tool call `error`. Run: `span_partial`. The attribute never makes a span successful |
 | A span names a parent that is not in the export (unless its `flags` say the parent is remote) | Run: `parent_span_missing`. A run split across several exports gives this |
 | A model asked for a tool call and no tool span has that call id (without an id: that tool name) | Run: `tool_outcome_missing`. Tool spans that carry no call id give this too |
@@ -481,12 +528,15 @@ collector may put unrelated traces into one. Start the server with
 must be `1`, and a request cannot change it.
 
 - Spans are grouped by `traceId`; spans without one (or with the all-zero id) form one group.
-  Each group with at least one GenAI span gets its own capsule, and the statuses and reasons in
+  Trace and span ids are hex, so ingest compares them without regard to letter case, here and
+  in the table above. Each group with at least one GenAI span gets its own capsule, and the statuses and reasons in
   the table above are evaluated inside the group.
 - Sessions do not split: a trace with two session ids keeps `multiple_sessions`.
 - A request with more than 32 trace ids is not split. It becomes one capsule, `partial` with
   `multiple_traces`, as with the setting off. Nothing is refused or dropped.
 - A trace sent in two requests stays two capsules. Capsules are never appended to.
+- The same export sent twice makes two capsules: ingest does not deduplicate requests, and a
+  capsule records no trace id or request digest to match them by.
 - Resource attributes are not a split key: two tenants' traces in one request are kept apart
   only if their trace ids differ.
 
@@ -507,7 +557,10 @@ one of several capsules. A response never names a capsule that was not written: 
 could not be written is an entry with `"capsule_id": null` and a `write_error`, and the server
 log names the id that was attempted. The request is still a 200 if at least one capsule was
 written, so that the exporter does not send the written ones again; if none was written it is
-a 500. **Check `write_error`: a 200 is not proof that every trace was stored.**
+a 500. When a capsule was not written, the JSON answer also carries the OTLP field
+`partialSuccess`, with `rejectedSpans` and an `errorMessage`. The answer is JSON also for a
+protobuf request, so a protobuf exporter may not read it.
+**Check `write_error` or `partialSuccess`: a 200 is not proof that every trace was stored.**
 
 Each capsule is scanned, sealed and, with a timestamp authority configured, timestamped on its
 own, one after another, before the request is answered. A split request therefore takes
@@ -553,6 +606,11 @@ Content attributes are stored only at `NOVA_CAPTURE_LEVEL=forensic` or `air_gapp
 only when the export carries them. The usual secret scan runs before the capsule is
 finalized and rewrites matches, so a stored value can differ from the export; it is not a
 general PII filter.
+
+Both OTLP routes accept `Content-Encoding: gzip` (**experimental**), which many exporters
+send by default. The 16 MiB cap applies to the bytes sent and to the decompressed bytes
+(413 past either). A gzip body must be a single member (400 otherwise), and any other
+encoding is a 415 that names it.
 
 Standalone OTLP *logs* (`resourceLogs`) are ingested by `POST /api/otlp/v1/logs`
 (**experimental**, ADR-0293; OTLP/JSON, or OTLP/protobuf with the `otlp` extra). They are
@@ -695,7 +753,7 @@ nova capture --runner slurm \
 > runs as you, on your machine, and keeps your full environment. Every other
 > runner sends the workload somewhere else, so it receives **only** `NOVAFABRIC_*`
 > variables — plus `PATH` for `slurm`, and anything you name explicitly in
-> `extra_env` for `docker`, `kubernetes`, `slurm` and `lsf`:
+> `extra_env` for `docker`, `kubernetes`, `slurm`, `lsf` and `pbs`:
 >
 > ```bash
 > nova capture --runner kubernetes \
@@ -776,8 +834,8 @@ Adapters exist for twelve frameworks (the `smolagents` one is new in v0.109.0). 
 | Framework | Entry point | Wraps |
 |---|---|---|
 | LangGraph | `wrap_langgraph(graph)` | a compiled graph |
-| AutoGen | `wrap_autogen(agent)` | an agent (`initiate_chat`, `a_initiate_chat`) |
-| CrewAI | `wrap_crewai(crew)` | a crew (`kickoff`, `kickoff_async`) |
+| AutoGen | `wrap_autogen(agent)` | an agent (`initiate_chat`, `a_initiate_chat`; `run` / `run_iter` and their async twins, with or without a recipient) |
+| CrewAI | `wrap_crewai(crew)` | a crew (`kickoff`, `kickoff_async`, `akickoff`; the `*_for_each*` fan-outs write one capsule per input) |
 | DSPy | `wrap_dspy(program)` | a program (`forward` / `__call__`, `aforward` / `acall`) |
 | LlamaIndex | `wrap_llamaindex(engine)` | a query/chat engine or agent |
 | Pydantic AI | `wrap_pydantic_ai(agent)` | an `Agent` |
@@ -797,7 +855,9 @@ records into the outer capsule.
 An A2A call or a Google ADK invocation that ends without the framework telling the
 adapter (a transport error in A2A, an outside cancellation such as a timeout in ADK) is
 closed when the task that made it ends, as `status: partial` with
-`metadata.partial_reason` `cancelled` or `no_final_response`.
+`metadata.partial_reason` `cancelled` or `no_final_response`. An A2A call whose task
+is still running or waiting for you when the response arrives is `partial` too, not a
+success ([A2A statuses](cli-reference.md)).
 
 **Evidence and sealing (since v0.105.0).** Every adapter finalizes its
 capsule through the same path as `nova capture`: secret scan, manifest redaction,
@@ -877,7 +937,8 @@ pass the tools through `novafabric.adapters.langchain_tools.wrap_tools([...], {"
 and give the result to both `bind_tools` and `ToolNode`. Under capture each tool call is
 recorded (payloads at `NOVA_CAPTURE_LEVEL=forensic`); under `nova replay` the recorded
 body result is returned — LangChain still builds the `ToolMessage` — and the tool body
-never runs. Unmatched or unservable calls are refused (fail closed), and the mutation class
+never runs. A tool that returns a `ToolMessage` with `status="error"` is recorded as
+`status: error` and is still served (experimental). Unmatched or unservable calls are refused (fail closed), and the mutation class
 that gates `--permissive` and `replay.yaml` `allow: true` is declared in `wrap_tools`.
 **Limits:** LangChain has no hook that can answer a call for every caller, so each copy's
 class is a generated subclass of the tool's class — NovaFabric's construction, checked
@@ -1127,7 +1188,7 @@ own. The settings are in
 
 ## Replay and diff
 
-This is the core of "replayable AI infrastructure." Tracing tells you what
+This is the core of NovaFabric. Tracing tells you what
 happened; replay tells you whether a past run can be re-executed under controlled
 conditions, and diff tells you exactly what changed between two runs. Every
 replay writes a `replay_result.yaml` report; `mocked` and `intervention` also write a replay
@@ -1245,8 +1306,12 @@ unsupported surface (`parse`, legacy completions, `with_raw_response`), an MCP o
 `record.tool` call with no recorded result (the live tool is not run), a
 `record.tool` call whose record cannot be served (`tool_result_not_servable`), or a
 recorded response that is never requested makes the replay `failure` with a
-`divergence_reason`. `--permissive` keeps the older warn-and-continue behaviour and
-only reports — except that an unmatched MCP or `record.tool` call runs live only if
+`divergence_reason`. A model request with no recorded answer is not sent, also when
+it goes around the SDK to a model-API path such as `/v1/chat/completions` on any
+host (experimental;
+[which requests, and what is not detected](architecture/replay-modes.md#the-mocked-replay-contract-adr-0300-adr-0304)).
+`--permissive` keeps the older warn-and-continue behaviour: it sends such a request,
+prints it and only reports — except that an unmatched MCP or `record.tool` call runs live only if
 a safety-ladder flag permits its `mutation_class` (the decorator's declared class;
 every MCP call counts as `unknown`, so it needs `--allow-unknown-mutation`).
 *Changed in v0.105.0 (ADR-0306):* `--permissive` alone used to run every unmatched
@@ -1310,6 +1375,12 @@ Results land in `$NOVAFABRIC_HOME/replays/<replay-ulid>/replay_result.yaml`. Use
 | `exact` | No | Read-only analysis | Not re-executed | `exact_eligible` + `exact_reasons[]` | Determinism / compliance check |
 | `mocked` | Yes (refused for a capsule with no command) | OpenAI Chat Completions / Responses API and Anthropic Messages, sync or async, streamed or not: from the capsule, recorded errors raised again; unsupported surfaces refused | MCP `call_tool`: from the capsule or refused; other tools **live** | Replay result + divergence report | CI / regression |
 | `intervention` (experimental) | Yes, under mocked semantics | From the capsule, with one substituted event | Other tools **live**; a substituted tool result is not delivered | Replay result + counterfactual capsule | Counterfactual root cause |
+
+**Refusals** (works today). When an OpenAI chat model refuses, the record keeps `content: null`
+and `status: success`, and holds the text in `extensions["io.novafabric.refusal"]` as
+`[choice index, text]` pairs. Mocked replay serves it back as `message.refusal`; a streamed
+refusal is served in one delta. The Responses API records a refusal's text as the message
+`content`, so mocked replay serves it as output text, not as a refusal part.
 
 ---
 
@@ -1380,7 +1451,8 @@ nova diff --group-by variant runs/arm-a/ runs/arm-b/
 Wald SPRT test over stored boolean-outcome scores instead of a structural diff —
 a distinct mode with no positional capsule refs. It reports Wilson confidence
 intervals for both sides and exits non-zero on a statistically significant
-regression:
+regression. All candidate outcomes are weighed, so their order in the file does not
+change the verdict:
 
 ```bash
 nova diff --significance --baseline base/ --candidate cand/ --metric task_pass
@@ -1679,8 +1751,9 @@ deliberate, recorded decision, never a silent one.
 Build a signed **Evidence Bundle** ZIP from a capsule. The bundle is a
 self-contained, verifiable archive: a copy of the capsule, its lineage edges, the JSON schemas, Ed25519-signed in-toto DSSE attestations, and a `manifest.json` with a SHA-256 for every file plus the verification recipe
 ([full list](architecture/sealing-and-verification.md#what-is-in-the-bundle)).
-A reviewer can verify the bundle with nothing but `sha256sum` and an
-ed25519 verifier — **no NovaFabric runtime required.** This is the primitive
+`sha256sum` and an ed25519 verifier check the listed files' digests and the signatures with no
+NovaFabric runtime. That alone does not show that no file was added or the manifest edited:
+`nova verify bundle.zip` does, and `nova verify` on `run-capsule/` checks the capsule's own seal. This is the primitive
 that makes a capsule portable audit evidence you own.
 
 **Generate a signing key** (one time): `nova init` writes an Ed25519 pair to
@@ -1718,6 +1791,9 @@ nova export-evidence <capsule> \
   known only by length and alphabet do not read two random values: a DSSE envelope's
   `signatures[].sig` in the form of an ed25519 signature, and the `content` of a SHA-256 hash
   object in a CycloneDX document's `components[].hashes[]`.
+  Carrying applies to `nova export-evidence` for a single capsule only; no other export
+  (capsule sets, the dashboard, the server) carries these files. `nova verify` in 0.107.0 and
+  0.114.0 passes a carrying bundle without any note that it holds files the seal does not cover.
 - `--timestamp` / `--timestamp-url URL` / `--timestamp-optional` — opt-in RFC 3161
   timestamp of the bundle (off by default; see `nova export-evidence --help`)
 - `--sigstore` — publish the run attestation's DSSE envelope to a Rekor transparency
@@ -1856,6 +1932,19 @@ appended. There is no `redaction-proof.json` for such a capsule, and the scan ha
 [limits of the rule pack](architecture/run-capsule.md#what-the-scanner-detects-and-what-it-does-not).
 
 **Status: experimental.** The API may change.
+
+**HTTP mode refuses browser pages (works today), in `nova api-proxy` too.** A request is forwarded only if its
+`Host` is a loopback name, the `--listen` host, a name given with `--allowed-host`, or —
+on a network bind such as `0.0.0.0` — an IPv4 address; and if it has no `Origin` header
+or one naming that same host and port (or an `--allowed-host`); and if it has no
+`Sec-Fetch-Site` header or one saying `same-origin` or `none`, which also stops a page on
+another port or subdomain. Anything else gets 403. MCP and LLM API clients send neither
+header. A browser adds `Sec-Fetch-Site` only for `https`, `localhost` and loopback
+addresses, so on a plain-HTTP network bind a cross-site `GET` without `Origin` is still
+forwarded. A client that reaches the proxy by another name (a
+container or service name) needs `--allowed-host NAME`. There is no client
+authentication: anyone who can open a connection to the listener can use it, so keep it
+on `127.0.0.1` unless the network is trusted.
 
 ---
 
@@ -2607,8 +2696,8 @@ runs locally today, offline, with no accounts and no telemetry.
   after a change, and run `nova diff --assert-no-regressions`. Add
   `nova scan-secrets --fail-on high` as a second gate.
 - **Produce audit evidence** — `nova redact` then `nova export-evidence`, and
-  hand the ZIP to a reviewer who verifies it with only `sha256sum` and an
-  ed25519 verifier.
+  hand the ZIP to a reviewer who runs `nova verify` on it (`sha256sum` and an ed25519 verifier
+  alone check only digests and signatures).
 - **Understand impact before a change** — run `nova lineage blast-radius` on the
   asset you are about to update.
 

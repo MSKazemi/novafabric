@@ -15,6 +15,7 @@ from typing import Any
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import iter_capsule_dirs, read_capsule_text_or_none
+from novafabric._lines import split_lines
 from novafabric.capture.record_roles import read_logical_model_calls
 
 _SEMVER_RE = re.compile(
@@ -31,6 +32,18 @@ def _read_stream(capsule_dir: Path, name: str) -> str:
     """A capsule file's text, or ``""`` when it is missing, a link or not a regular file."""
     text = read_capsule_text_or_none(capsule_dir, name, operation="suggest-register")
     return text or ""
+
+
+def _refuse_damaged_model_calls(capsule_dir: Path) -> None:
+    """Raise ``ValueError`` on a ``model-calls.jsonl`` line that is not a JSON object.
+
+    The analyser's reader drops such a line, so a damaged stream would otherwise
+    read as "nothing to register".
+    """
+    text = _read_stream(capsule_dir, "model-calls.jsonl")
+    for number, line in enumerate(split_lines(text), 1):
+        if line.strip() and not isinstance(json.loads(line), dict):
+            raise ValueError(f"model-calls.jsonl line {number} is not a JSON object")
 
 
 def _yaml_str(value: str) -> str:
@@ -83,8 +96,13 @@ class SuggestionEngine:
         base_dir: Path,
         db_path: Path | None = None,
         limit: int = 10,
+        refuse_damaged: bool = False,
     ) -> list[RegistrationSuggestion]:
-        """Aggregate suggestions across the most recent *limit* capsules."""
+        """Aggregate suggestions across the most recent *limit* capsules.
+
+        With *refuse_damaged*, a damaged ``model-calls.jsonl`` raises instead of
+        being analysed without its unreadable lines.
+        """
         if not base_dir.exists():
             return []
         # Never a linked entry, and no file below is read through a link.
@@ -96,6 +114,8 @@ class SuggestionEngine:
 
         merged: dict[tuple[str, str, str], RegistrationSuggestion] = {}
         for cdir in capsule_dirs:
+            if refuse_damaged:
+                _refuse_damaged_model_calls(cdir)
             for s in self.analyze(cdir, db_path=None):
                 # Two dated releases of one model share a name, not a version.
                 key = (s.asset_type, s.detected_name, s.detected_version)
@@ -159,7 +179,7 @@ class SuggestionEngine:
             return []
 
         info: dict[str, dict[str, Any]] = {}
-        for line in _read_stream(capsule_dir, "tool-calls.jsonl").splitlines():
+        for line in split_lines(_read_stream(capsule_dir, "tool-calls.jsonl")):
             if not line.strip():
                 continue
             try:
@@ -208,6 +228,9 @@ class SuggestionEngine:
         except _bounded_yaml.YamlLimitError:
             raise
         except Exception:
+            return []
+
+        if not isinstance(manifest, dict):
             return []
 
         command: list[str] = manifest.get("command", [])
@@ -259,7 +282,7 @@ class SuggestionEngine:
         if not path.exists():
             return []
         names: set[str] = set()
-        for line in _read_stream(capsule_dir, "tool-calls.jsonl").splitlines():
+        for line in split_lines(_read_stream(capsule_dir, "tool-calls.jsonl")):
             if not line.strip():
                 continue
             try:

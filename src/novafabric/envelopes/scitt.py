@@ -118,8 +118,12 @@ def _check_bundle(path: Path) -> tuple[str, BundleVerification]:
     return digest, outcome
 
 
-def _reference_payload(path: Path) -> dict[str, Any]:
-    digest, outcome = _check_bundle(path)
+def _reference_payload(digest: str, outcome: BundleVerification) -> dict[str, Any]:
+    """What a statement says about one verified bundle: built here, compared on verify.
+
+    Released versions signed exactly these derivations, so changing one would stop
+    their statements verifying against their own bundles.
+    """
     manifest = outcome.manifest
     raw = manifest.get("subject")
     subjects = [
@@ -168,7 +172,7 @@ def sign_evidence_bundle(
         raise ScittError("subject must not be empty")
     if algorithm not in (ALG_ED25519, ALG_EDDSA):
         raise ScittError(f"unsupported COSE algorithm {algorithm}")
-    reference = _reference_payload(Path(bundle_path))
+    reference = _reference_payload(*_check_bundle(Path(bundle_path)))
     sub = subject or f"urn:novafabric:evidence-bundle:{reference['bundle_id']}"
     try:
         protected = _cbor.encode(
@@ -218,8 +222,9 @@ def verify_signed_statement(
 
     *public_pem* is required: the statement carries only a key identifier, and a
     signature is meaningful only under a key obtained out of band. With
-    *bundle_path* the bundle's file digest and manifest hash must equal the
-    signed ones and the bundle must pass its own verification recipe.
+    *bundle_path* the bundle must pass its own verification recipe, and its file
+    digest, manifest hash, id, subjects, signer fingerprints and members-signed
+    flag must equal the signed ones.
 
     Raises:
         ScittError: on any failed check.
@@ -269,11 +274,22 @@ def verify_signed_statement(
     ):
         raise ScittError("the payload is not an Evidence Bundle reference")
     if bundle_path is not None:
-        digest, outcome = _check_bundle(Path(bundle_path))
-        if digest != reference.get("bundle_sha256"):
+        actual = _reference_payload(*_check_bundle(Path(bundle_path)))
+        if actual["bundle_sha256"] != reference.get("bundle_sha256"):
             raise ScittError("the Evidence Bundle is not the one the statement signs")
-        if outcome.manifest.get("manifest_hash") != reference.get("manifest_hash"):
+        if actual["manifest_hash"] != reference.get("manifest_hash"):
             raise ScittError("the bundle manifest hash differs from the signed one")
+        for field in (
+            "bundle_id",
+            "subjects",
+            "bundle_signer_fingerprints",
+            "bundle_members_signed",
+        ):
+            # Compared as JSON text: ``1 == True`` in Python. A missing field differs.
+            if field not in reference or json.dumps(reference[field], sort_keys=True) != (
+                json.dumps(actual[field], sort_keys=True)
+            ):
+                raise ScittError(f"the signed {field} differs from what the bundle holds")
     receipts = unprotected.get(_RECEIPTS, [])
     return StatementVerification(
         issuer=issuer,

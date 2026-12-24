@@ -107,6 +107,7 @@
     },
     "exit_code": {
       "type": "integer",
+      "description": "3 = significant regression, or a per_item entry with a baseline value and no candidate value; 0 otherwise.",
       "enum": [
         0,
         3

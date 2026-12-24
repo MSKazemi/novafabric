@@ -20,8 +20,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from novafabric._safe_path import is_reserved_store_name
 from novafabric.cost.pricing_catalog import (
     load_merged_catalog,
+    tokens_incomplete,
     usd_cost_for_model_call_record,
 )
 
@@ -86,6 +88,9 @@ CREATE TABLE IF NOT EXISTS nova.cost_events (
     -- that was never established, so an aggregate can say so instead of
     -- contradicting the capsule schema's "skipped, never counted as 0".
     priced        UInt8 DEFAULT 1,
+    -- 0 = the call's token counts are absent or partial; the columns hold 0 or
+    -- the part that was reported, so a sum over them is a lower bound.
+    tokens_reported UInt8 DEFAULT 1,
     recorded_at   DateTime DEFAULT now()
 ) ENGINE = MergeTree()
 ORDER BY (tenant_id, recorded_at, run_id, model_call_id);
@@ -123,6 +128,8 @@ _MIGRATIONS: list[str] = [
     # would fabricate an unpriced verdict for data that may well have been
     # priced. Rows written from here on carry the truth.
     "ALTER TABLE nova.cost_events ADD COLUMN IF NOT EXISTS priced UInt8 DEFAULT 1;",
+    # Rows written before this flag default to 1, as for ``priced``.
+    "ALTER TABLE nova.cost_events ADD COLUMN IF NOT EXISTS tokens_reported UInt8 DEFAULT 1;",
 ]
 
 
@@ -166,10 +173,21 @@ def ingest_capsule(run_id: str, capsule_dir: Path, tenant_id: str = "default") -
 
     Returns the number of rows inserted.  Skips runs already present in
     ClickHouse (idempotent via deduplication on run_id + model_call_id).
+
+    Raises:
+        CapsuleRequiredFileError: ``model-calls.jsonl`` is present but is a link,
+            a special file or unreadable. A run without one inserts nothing.
     """
+    from novafabric.capture.record_roles import read_logical_model_calls
+
     mcalls_path = capsule_dir / "model-calls.jsonl"
-    if not mcalls_path.exists():
+    try:
+        mcalls_path.lstat()
+    except FileNotFoundError:
         return 0
+    # ADR-0305: one cost event per logical call; transport records are skipped.
+    # Required: an unreadable file is a failed run, never a run with no calls.
+    events = read_logical_model_calls(mcalls_path, required=True)
 
     client = _get_client()
 
@@ -186,11 +204,8 @@ def ingest_capsule(run_id: str, capsule_dir: Path, tenant_id: str = "default") -
     existing = {row[0] for row in result.result_rows}
 
     rows: list[tuple[Any, ...]] = []
-    from novafabric.capture.record_roles import read_logical_model_calls
-
     catalog = load_merged_catalog()
-    # ADR-0305: one cost event per logical call; transport records are skipped.
-    for ev in read_logical_model_calls(mcalls_path):
+    for ev in events:
         call_id: str = ev.get("model_call_id", "")
         if call_id in existing:
             continue
@@ -231,6 +246,7 @@ def ingest_capsule(run_id: str, capsule_dir: Path, tenant_id: str = "default") -
                 cached_tokens,
                 cost_usd,
                 priced,
+                0 if tokens_incomplete(ev) else 1,
             )
         )
 
@@ -252,6 +268,7 @@ def ingest_capsule(run_id: str, capsule_dir: Path, tenant_id: str = "default") -
             "cached_tokens",
             "cost_usd",
             "priced",
+            "tokens_reported",
         ],
     )
     log.info("cost: ingested %d model-call rows for run %s", len(rows), run_id)
@@ -272,7 +289,7 @@ def ingest_all_capsules(
 
     results: dict[str, int] = {}
     for capsule_dir in sorted(capsules_root.iterdir()):
-        if not capsule_dir.is_dir():
+        if not capsule_dir.is_dir() or is_reserved_store_name(capsule_dir.name):
             continue
         run_id = capsule_dir.name
         try:
@@ -315,7 +332,8 @@ def cost_report(
             sum(cached_tokens) AS total_cached,
             sum(cost_usd)      AS total_cost,
             count()            AS total_calls,
-            countIf(priced = 0) AS unpriced_calls
+            countIf(priced = 0) AS unpriced_calls,
+            countIf(tokens_reported = 0) AS calls_without_tokens
         FROM nova.cost_events
         WHERE {base_filter}
     """
@@ -337,7 +355,7 @@ def cost_report(
 
     totals_res = client.query(totals_sql, parameters=params)
     totals_row = (
-        totals_res.result_rows[0] if totals_res.result_rows else (0, 0, 0, 0.0, 0, 0)
+        totals_res.result_rows[0] if totals_res.result_rows else (0, 0, 0, 0.0, 0, 0, 0)
     )
     # ADR-0234 D2: an unpriced call contributed cost_usd = 0.0 because no price
     # is known, not because it was free. Read per-call coverage so the report can
@@ -399,6 +417,14 @@ def cost_report(
             # nova.usage / usage_totals blocks remain the absent-vs-zero truth.
             "cached_tokens": int(totals_row[2]),
             "cost_usd": cost_usd,
+            **(
+                {
+                    "calls_without_tokens": int(totals_row[6]),
+                    "tokens_are_lower_bound": bool(totals_row[6]),
+                }
+                if len(totals_row) > 6
+                else {}
+            ),
         },
         "by_model": by_model,
     }
@@ -425,6 +451,9 @@ def query_cost_report(
         (it was always ``countMerge`` over call rows) and is kept because it is
         a public CSV/JSON field.
 
+        ``unpriced_calls`` and ``calls_without_tokens`` count the calls that add
+        nothing (or only part) to the sums; both are ``None`` when unreadable.
+
     Raises:
         RuntimeError: if NOVA_CLICKHOUSE_URL is not set.
     """
@@ -450,8 +479,11 @@ def query_cost_report(
         parameters={"tenant_id": tenant_id, "since_days": since_days},
     )
 
+    # Nothing to qualify in an empty report.
+    gaps = _report_gaps(client, tenant_id, since_days) if result.result_rows else {}
     rows = []
     for row in result.result_rows:
+        gap = None if gaps is None else gaps.get((row[0], str(row[1])), (0, 0))
         rows.append(
             {
                 "model_id": row[0],
@@ -461,6 +493,39 @@ def query_cost_report(
                 "completion_tokens": int(row[4]),
                 "call_count": int(row[5]),
                 "run_count": int(row[5]),
+                "unpriced_calls": None if gap is None else gap[0],
+                "calls_without_tokens": None if gap is None else gap[1],
             }
         )
     return rows
+
+
+def _report_gaps(
+    client: Any, tenant_id: str, since_days: int
+) -> dict[tuple[str, str], tuple[int, int]] | None:
+    """``(unpriced, without tokens)`` per (model, date); ``None`` if unreadable.
+
+    The materialized view carries neither flag, so they come from the raw table.
+    """
+    sql = """
+        SELECT
+            model_id,
+            toDate(recorded_at)           AS date,
+            countIf(priced = 0)           AS unpriced_calls,
+            countIf(tokens_reported = 0)  AS calls_without_tokens
+        FROM nova.cost_events
+        WHERE tenant_id = {tenant_id:String}
+          AND toDate(recorded_at) >= today() - toIntervalDay(toInt32({since_days:Int32}))
+        GROUP BY model_id, date
+    """
+    try:
+        result = client.query(
+            sql, parameters={"tenant_id": tenant_id, "since_days": since_days}
+        )
+        return {
+            (model, str(date)): (int(unpriced), int(no_tokens))
+            for model, date, unpriced, no_tokens in result.result_rows
+        }
+    except Exception as exc:  # noqa: BLE001 — a table from before these columns
+        log.warning("cost: could not read unpriced calls: %s", exc)
+        return None

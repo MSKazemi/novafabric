@@ -308,3 +308,69 @@ def test_bytes_the_library_already_decoded_are_recorded_as_they_are(encoding: st
     sink.decoded = False  # now the compressed bytes themselves: nothing here inflates them
     sink.add(b"\x00\x01")
     assert sink.chunks == [] and sink.not_recorded is not None
+
+
+# Cohere's native v2 chat API, shapes as in docs.cohere.com/reference/chat and chat-stream.
+COHERE_URL = "https://api.cohere.com/v2/chat"
+COHERE_USAGE = {
+    "billed_units": {"input_tokens": 5, "output_tokens": 26},
+    "tokens": {"input_tokens": 71, "output_tokens": 26},
+    "cached_tokens": 4,
+}
+COHERE_BODY: dict[str, Any] = {
+    "id": "c14c80c3", "finish_reason": "MAX_TOKENS",
+    "message": {"role": "assistant", "content": [{"type": "text", "text": "hi"}]},
+    "usage": COHERE_USAGE,
+}
+COHERE_NOVA_USAGE = {
+    "input_tokens": 71, "output_tokens": 26, "cached_tokens": 4,
+    "extra": {"billed_input_tokens": 5, "billed_output_tokens": 26},
+}
+COHERE_SSE = _sse(
+    {"type": "message-start", "id": "29f1", "delta": {"message": {"role": "assistant"}}},
+    {"type": "content-delta", "index": 0, "delta": {"message": {"content": {"text": "hi"}}}},
+    {"type": "message-end", "delta": {"finish_reason": "COMPLETE", "usage": COHERE_USAGE}},
+)
+
+
+def test_cohere_buffered(capsule: Path) -> None:
+    with _client(httpx.Response(200, json=COHERE_BODY)) as client:
+        client.post(COHERE_URL, json={
+            "model": "command-a-03-2025", "messages": [{"role": "user", "content": "q"}],
+            "p": 0.5, "k": 40, "max_tokens": 9, "stop_sequences": ["x"]})
+    record = _record(capsule)
+    assert record["gen_ai.system"] == "cohere"
+    assert record["gen_ai.request.model"] == "command-a-03-2025"
+    assert record["gen_ai.request.messages"] == [{"role": "user", "content": "q"}]
+    assert record["gen_ai.request.top_p"] == 0.5
+    assert record["gen_ai.request.top_k"] == 40
+    assert record["gen_ai.request.max_tokens"] == 9
+    assert record["gen_ai.request.stop_sequences"] == ["x"]
+    assert record["gen_ai.usage.input_tokens"] == 71
+    assert record["gen_ai.usage.output_tokens"] == 26
+    assert record["nova.usage"] == COHERE_NOVA_USAGE
+    assert record["gen_ai.response.finish_reasons"] == ["length"]
+    assert record["extensions"]["io.novafabric.provider_finish_reasons"] == ["MAX_TOKENS"]
+
+
+def test_cohere_stream(capsule: Path) -> None:
+    _stream(COHERE_URL, COHERE_SSE)
+    record = _record(capsule)
+    assert record["nova.usage"] == COHERE_NOVA_USAGE
+    assert record["gen_ai.response.finish_reasons"] == ["stop"]
+
+
+def test_cohere_cut_stream_invents_nothing(capsule: Path) -> None:
+    _stream(COHERE_URL, COHERE_SSE, read=2)
+    record = _record(capsule)
+    assert "nova.usage" not in record
+    assert record["gen_ai.usage.output_tokens"] == 0
+    assert "gen_ai.response.finish_reasons" not in record
+
+
+def test_p_and_k_are_cohere_names_only(capsule: Path) -> None:
+    with _client(httpx.Response(200, json=OPENAI_BODY)) as client:
+        client.post(OPENAI_URL, json={"model": "m", "messages": [], "p": 0.5, "k": 40})
+    record = _record(capsule)
+    assert "gen_ai.request.top_p" not in record
+    assert "gen_ai.request.top_k" not in record

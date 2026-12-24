@@ -15,6 +15,7 @@ from typing import Any
 
 import typer
 
+from novafabric._oneline import printable
 from novafabric.events.emitter import ENV_LOG, build_emitter_from_env
 from novafabric.events.model import EventType, LifecycleEvent, Subject, SubjectKind
 
@@ -85,7 +86,7 @@ def _summary(record: dict[str, Any]) -> str:
         f"{subject.get('kind', '?')}:{subject.get('ref', '?')}"
     )
     # A JSON string may hold a lone surrogate, which cannot be encoded.
-    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+    return printable(text)
 
 
 @events_app.command("tail")
@@ -127,6 +128,7 @@ def events_tail_cmd(
     except OSError as exc:
         typer.echo(f"Error: could not read events log: {exc}", err=True)
         raise typer.Exit(1) from exc
+    readable = unreadable = 0
     for i, raw in enumerate(content.splitlines(), 1):
         raw = raw.strip()
         if not raw:
@@ -134,7 +136,9 @@ def events_tail_cmd(
         parsed = _parse_line(raw)
         if parsed is None:
             typer.echo(f"Warning: skipping malformed line {i}", err=True)
+            unreadable += 1
             continue
+        readable += 1
         record, line = parsed
         if type_ and record.get("type") != type_:
             continue
@@ -143,6 +147,11 @@ def events_tail_cmd(
             if occurred is None or occurred < since_ts:
                 continue
         records.append((record, line))
+
+    # A torn line is skipped; a file with nothing else is not an events log.
+    if unreadable and not readable:
+        typer.echo(f"Error: no line of {path} is an event record", err=True)
+        raise typer.Exit(1)
 
     if last > 0:
         records = records[-last:]

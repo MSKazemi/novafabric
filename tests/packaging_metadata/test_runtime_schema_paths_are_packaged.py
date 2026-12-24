@@ -51,6 +51,9 @@ def _ships_to(target: str) -> bool:
     if target in _force_include().values():
         return True
     relative = target.removeprefix("novafabric/")
+    # A glob ships only what is there: `schemas/*.json` does not conjure a file.
+    if not (SRC / relative).is_file():
+        return False
     for glob in _include_globs():
         if Path(glob.removeprefix("src/novafabric/")).match(relative) or Path(
             "src/novafabric/" + relative
@@ -94,6 +97,21 @@ def test_export_manifest_schema_is_packaged_and_preferred() -> None:
     assert "_locate_export_manifest_schema" in source
     body = source.split("def _locate_export_manifest_schema", 1)[1]
     assert body.index("packaged") < body.index("parents[3]"), "packaged path must be tried first"
+
+
+def test_event_schema_the_api_names_is_packaged() -> None:
+    """The API says this schema is shipped; only `schemas/` in the repo had it."""
+    source = (SRC / "serve" / "app.py").read_text(encoding="utf-8")
+    spec = "schemas/capsule-event-v1.schema.json"
+    assert f'"spec_path": "{spec}"' in source
+    assert _ships_to(f"novafabric/{spec}"), f"nothing ships to novafabric/{spec}"
+
+
+def test_missing_kuzu_hint_works_for_a_pip_install() -> None:
+    """`uv sync` needs a checkout; an installed user can only `pip install`."""
+    from novafabric.kg.spkg import graph_store
+
+    assert "pip install 'novafabric[spkg]'" in graph_store._MISSING
 
 
 def test_force_include_sources_exist() -> None:

@@ -139,6 +139,54 @@ class ConsistencyResult:
     root_version: int = ROOT_VERSION_V1
 
 
+def _removed_leaf_errors(largest_head: int | None, leaf_count: int) -> list[str]:
+    """An error when a stored tree head covers more leaves than the log holds.
+
+    The head at the remaining size still matches after trailing leaves are deleted,
+    so this is the only sign left in the log. It does not survive the heads being
+    deleted too: that needs a root recorded outside the log (``--old-root``).
+    """
+    if largest_head is None or largest_head <= leaf_count:
+        return []
+    return [
+        f"a stored tree head covers {largest_head} leaves but the log holds "
+        f"{leaf_count}: leaves were removed"
+    ]
+
+
+def _earlier_head_errors(
+    heads: Mapping[int, str], leaf_hashes: list[str], root_version: int
+) -> list[str]:
+    """Errors for the stored heads of sizes below the current one.
+
+    Every append stores the head of its size in the same transaction, so a head
+    that is absent or differs was removed, or the leaves below it changed. The one
+    other source is the unlocked Postgres append of v0.107.0 and earlier (see
+    ``_PG_RACE_NOTE``). Comparing only the newest head misses a rewrite that also
+    replaced that one.
+    """
+    missing: list[int] = []
+    wrong: list[int] = []
+    roots = _prefix_roots(leaf_hashes[:-1], root_version)
+    for size, root in enumerate(roots, start=1):
+        if size not in heads:
+            missing.append(size)
+        elif heads[size] != root:
+            wrong.append(size)
+    errors: list[str] = []
+    if missing:
+        errors.append(
+            f"no tree_head found for size {missing[0]} "
+            f"({len(missing)} earlier size(s) have none)"
+        )
+    if wrong:
+        errors.append(
+            f"root mismatch at size {wrong[0]}: the stored head is not the root of the "
+            f"first {wrong[0]} leaves ({len(wrong)} earlier head(s) differ)"
+        )
+    return errors
+
+
 def root_version_of(record: Mapping[str, Any]) -> int:
     """Return the ``root_version`` a record declares — absent (or null) means v1.
 
@@ -290,6 +338,39 @@ def merkle_layers(
             nodes = [_node_hash(nodes[i], nodes[i + 1]) for i in range(0, len(nodes), 2)]
         layers.append(list(nodes))
     return layers
+
+
+def _prefix_roots(leaf_hashes: list[str], root_version: int) -> Iterator[str]:
+    """Yield the root of the first 1, 2, … n leaves, in O(n log n) hashes in total.
+
+    Holds the roots of the perfect subtrees tiling the leaves seen so far, and
+    folds them for each size under *root_version*'s padding rule.
+    """
+    version = _check_root_version(root_version)
+    stack: list[tuple[int, str]] = []
+    for leaf in leaf_hashes:
+        height, digest = 0, leaf
+        while stack and stack[-1][0] == height:
+            digest = _node_hash(stack.pop()[1], digest)
+            height += 1
+        stack.append((height, digest))
+        yield _fold_subtrees(stack, version)
+
+
+def _fold_subtrees(stack: list[tuple[int, str]], version: int) -> str:
+    """Fold subtree roots (strictly decreasing height, not empty) into the tree root.
+
+    v2 (RFC 6962) joins them as they are. v1 first raises the right-hand
+    accumulator to its left neighbour's height with ``H(r, r)`` duplication.
+    """
+    height, current = stack[-1]
+    for target_height, left in reversed(stack[:-1]):
+        while version == ROOT_VERSION_V1 and height < target_height:
+            current = _node_hash(current, current)
+            height += 1
+        current = _node_hash(left, current)
+        height += 1
+    return current
 
 
 # ---------------------------------------------------------------------------
@@ -492,15 +573,7 @@ def _root_from_parts(parts: list[dict[str, Any]]) -> str:
             h_right, right = stack.pop()
             _h_left, left = stack.pop()
             stack.append((h_right + 1, _node_hash(left, right)))
-    height, current = stack.pop()
-    while stack:
-        target_height, left = stack.pop()
-        while height < target_height:
-            current = _node_hash(current, current)
-            height += 1
-        current = _node_hash(left, current)
-        height += 1
-    return current
+    return _fold_subtrees(stack, ROOT_VERSION_V1)
 
 
 def _verify_consistency_v1(
@@ -1234,7 +1307,7 @@ class MerkleLog:
 
     @_one_state
     def verify_consistency(self) -> ConsistencyResult:
-        """Recompute all leaf hashes and root; compare against stored tree heads.
+        """Recompute all leaf hashes and roots; compare against every stored tree head.
 
         Returns a :class:`ConsistencyResult` describing whether the log is
         internally consistent. An empty log is always consistent. The root is
@@ -1260,6 +1333,9 @@ class MerkleLog:
         leaf_hashes = [row[1] for row in rows]
         computed_root = compute_root(leaf_hashes, root_version=version)
 
+        heads = dict(self._conn.execute("SELECT tree_size, root_hash FROM tree_heads"))
+        errors.extend(_earlier_head_errors(heads, leaf_hashes, version))
+
         stored_head = self._conn.execute(
             "SELECT root_hash FROM tree_heads WHERE tree_size = ?",
             (len(rows),),
@@ -1273,6 +1349,9 @@ class MerkleLog:
                 f"stored={stored_head[0][:16]}… "
                 f"computed={computed_root[:16]}…"
             )
+
+        top = self._conn.execute("SELECT MAX(tree_size) FROM tree_heads").fetchone()[0]
+        errors.extend(_removed_leaf_errors(top, len(rows)))
 
         mixed = self._heads_of_other_versions(version)
         if mixed > 0:
@@ -1340,6 +1419,13 @@ CREATE TRIGGER reject_leaf_update
 """
 
 _SAMPLE_SIZE = 1_000  # leaves spot-checked in verify_consistency() fast path
+
+#: Added after an earlier-head error on Postgres. It stays an error: nothing stored
+#: says which release wrote a head, so tolerating it would tolerate a rewrite.
+_PG_RACE_NOTE = (
+    "concurrent appends by NovaFabric v0.107.0 or earlier could also leave earlier "
+    "heads missing or different; the log alone cannot tell that from a rewrite"
+)
 
 
 class PostgresMerkleLog:
@@ -1682,7 +1768,8 @@ class PostgresMerkleLog:
         """Verify Merkle log consistency.
 
         Fast path (default): spot-checks up to SAMPLE_SIZE random leaves, then
-        reads all leaf_hashes (not entry_json) to recompute and verify the root.
+        reads all leaf_hashes (not entry_json) to recompute the root of every size
+        and compare each with its stored tree head.
         "Fast" is relative to ``full=True`` only — the root pass is O(N) and
         measures ~1.9 s at 1M entries.  That pass is the guarantee and is never
         sampled (ADR-0268); the former Scale-S4 target of p99 < 200 ms is
@@ -1695,13 +1782,23 @@ class PostgresMerkleLog:
         errors: list[str] = []
         version = self.root_version
 
+        # The largest head is read before the leaves are counted: a head is committed
+        # with its leaf, so an append running meanwhile cannot put it above the count.
+        with self._conn.cursor() as cur:
+            cur.execute("SELECT MAX(tree_size) FROM nova_seal_tree_heads")
+            top_row = cur.fetchone()
         with self._conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) FROM nova_seal_leaves")
             leaf_count: int = int(cur.fetchone()[0])
+        errors.extend(_removed_leaf_errors(top_row[0] if top_row else None, leaf_count))
 
         if leaf_count == 0:
             return ConsistencyResult(
-                leaf_count=0, root_hash=_empty_hash(), consistent=True, root_version=version
+                leaf_count=0,
+                root_hash=_empty_hash(),
+                consistent=not errors,
+                errors=errors,
+                root_version=version,
             )
 
         # ------ Sampled spot-check (fast path always runs) ------
@@ -1770,6 +1867,13 @@ class PostgresMerkleLog:
             all_leaf_hashes: list[str] = [row[0] for row in cur.fetchall()]
 
         computed_root = compute_root(all_leaf_hashes, root_version=version)
+
+        with self._conn.cursor() as cur:
+            cur.execute("SELECT tree_size, root_hash FROM nova_seal_tree_heads")
+            heads: dict[int, str] = {int(size): str(root) for size, root in cur.fetchall()}
+        earlier = _earlier_head_errors(heads, all_leaf_hashes, version)
+        if earlier:
+            errors.extend([*earlier, _PG_RACE_NOTE])
 
         with self._conn.cursor() as cur:
             cur.execute(

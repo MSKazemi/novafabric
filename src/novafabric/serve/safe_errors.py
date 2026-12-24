@@ -57,11 +57,14 @@ def _refuse_broken_seal(exc: BaseException, *, where: str) -> None:
         return
     from fastapi import HTTPException  # noqa: PLC0415 — serve only
 
-    problem = (
-        "had its .seal removed and no record explains it"
-        if exc.reason == "seal_removed"
-        else "carries a .seal that does not verify"
-    )
+    from novafabric.trust.novaseal.removed_seal import CANNOT_TELL_SEALED  # noqa: PLC0415
+
+    if exc.detail == CANNOT_TELL_SEALED:
+        problem = "has a damaged capsule.yaml, so it cannot be told whether it was sealed"
+    elif exc.reason == "seal_removed":
+        problem = "had its .seal removed and no record explains it"
+    else:
+        problem = "carries a .seal that does not verify"
 
     raise HTTPException(
         status_code=409,

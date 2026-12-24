@@ -12,7 +12,12 @@ from unittest.mock import patch
 import pytest
 from test_promote_significance_gate import _allow_engine, _register_agent, _seed_eval_sequence
 
-from novafabric.registry.service import PromotionBlockedError, promote_asset
+from novafabric.registry.service import (
+    PromotionBlockedError,
+    _latest_eval_score,
+    promote_asset,
+)
+from novafabric.registry.store import get_connection
 from novafabric.spec.models import AssetStatus
 
 
@@ -43,6 +48,41 @@ def test_no_eval_at_all_is_still_blocked(tmp_db: Path, fixtures_dir: Path) -> No
         _promote(tmp_db)
 
 
+def _seed_suites(tmp_db: Path, asset_id: str, results: list[tuple[str, int]]) -> None:
+    """One row per ``(suite_name, passed)``, in the order given."""
+    conn = get_connection(tmp_db)
+    try:
+        for i, (suite, passed) in enumerate(results):
+            conn.execute(
+                "INSERT INTO eval_results (id, asset_id, suite_name, passed, score_json, run_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (f"r{i}", asset_id, suite, passed, "{}", f"2026-06-11T00:00:{i:02d}+00:00"),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_a_passing_suite_does_not_hide_a_failing_one(tmp_db: Path, fixtures_dir: Path) -> None:
+    asset_id = _register_agent(tmp_db, fixtures_dir)
+    _seed_suites(tmp_db, asset_id, [("safety", 0), ("smoke", 1)])
+    conn = get_connection(tmp_db)
+    try:
+        assert _latest_eval_score(conn, asset_id) == 0.0
+    finally:
+        conn.close()
+    with pytest.raises(PromotionBlockedError, match="most recent evaluation must pass"):
+        _promote(tmp_db)
+
+
+def test_every_suite_passing_on_its_latest_run_clears_it(
+    tmp_db: Path, fixtures_dir: Path
+) -> None:
+    asset_id = _register_agent(tmp_db, fixtures_dir)
+    _seed_suites(tmp_db, asset_id, [("safety", 0), ("smoke", 1), ("safety", 1), ("smoke", 1)])
+    assert _promote(tmp_db)["status"] == "staging"
+
+
 def test_force_still_overrides(tmp_db: Path, fixtures_dir: Path) -> None:
     asset_id = _register_agent(tmp_db, fixtures_dir)
     _seed_eval_sequence(tmp_db, asset_id, [1, 0])
@@ -56,3 +96,23 @@ def test_the_significance_gate_keeps_judging_the_whole_sequence(
     asset_id = _register_agent(tmp_db, fixtures_dir)
     _seed_eval_sequence(tmp_db, asset_id, [1] * 29 + [0])
     assert _promote(tmp_db, significance_gate=True)["status"] == "staging"
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        [("smoke", 1), ("smoke", 0)],
+        [("smoke", 1)] * 5 + [("smoke", 0)],
+        # Another suite's passes must not dilute the failing suite's evidence.
+        [("safety", 1), ("safety", 0)] + [("smoke", 1)] * 40,
+    ],
+)
+def test_the_significance_gate_does_not_clear_an_unproven_newer_failure(
+    tmp_db: Path, fixtures_dir: Path, results: list[tuple[str, int]]
+) -> None:
+    # Too few passes for the SPRT to call the newer failure noise: opting into the
+    # significance gate must not accept what the default gate refuses on an old pass.
+    asset_id = _register_agent(tmp_db, fixtures_dir)
+    _seed_suites(tmp_db, asset_id, results)
+    with pytest.raises(PromotionBlockedError, match="newer evaluation failed"):
+        _promote(tmp_db, significance_gate=True)

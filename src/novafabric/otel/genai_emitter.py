@@ -28,7 +28,8 @@ carries:
 
 Message/choice **content** is omitted by default; only when ``capture_content=True`` is
 it routed through the ADR-0009 redaction gate by :mod:`novafabric.otel.content_bridge`.
-Nothing is invented: a span exists only for a recorded model/tool call.
+Nothing is invented: a span exists only for the run, a recorded model/tool call, or a
+``trace.jsonl`` span that one of those calls names as an ancestor (``parent_span_id``).
 
 **Severity projection (ADR-0127 P4, experimental).** When a recorded model/tool call
 carries a canonical ``log_level``, its span gains the OTel logs ``SeverityNumber``
@@ -46,14 +47,16 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_capsule_member_or_none
+from novafabric._lines import split_lines
 from novafabric.capture.log_level import InvalidLogLevelError, to_otel_severity
 from novafabric.capture.record_roles import logical_model_calls
+from novafabric.cost.pricing_catalog import measured_tokens
 from novafabric.otel.content_bridge import bridge_messages
 
 #: version of the capsule ↔ OTel GenAI mapping table (R3).
@@ -66,6 +69,7 @@ SEVERITY_TEXT_ATTR = "novafabric.severity_text"
 
 _MATURITY_STABLE = "stable"
 _MATURITY_DEV = "development"
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 def _hex(seed: str, n: int) -> str:
@@ -78,9 +82,14 @@ def _unix_nano(ts: Any) -> int:
         return 0
     try:
         dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    except ValueError:
+        if dt.tzinfo is None:
+            dt = dt.astimezone()  # a naive time is local, as timestamp() reads it
+    except (ValueError, OverflowError):
         return 0
-    return int(dt.timestamp() * 1_000_000_000)
+    # Integer arithmetic: seconds since 1970 as a float, times 1e9, landed just
+    # under half of all microsecond times, so a re-import truncated them by 1 us.
+    since = dt - _EPOCH
+    return (since.days * 86_400 + since.seconds) * 1_000_000_000 + since.microseconds * 1000
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -98,7 +107,7 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     if text is None:
         return []
     out: list[dict[str, Any]] = []
-    for line in text.splitlines():
+    for line in split_lines(text):
         line = line.strip()
         if not line:
             continue
@@ -183,13 +192,71 @@ def _span(
     return span
 
 
+class _ParentSpans:
+    """The recorded ``trace.jsonl`` spans between the run and its calls.
+
+    A span is emitted only when a call descends from it. The ``invoke_agent`` span
+    stands for the run's own parentless span, and takes the place of a parent that
+    is not recorded or that closes a cycle (``trace.jsonl`` is untrusted).
+    """
+
+    def __init__(
+        self, records: list[dict[str, Any]], *, run_id: str, root: Any,
+        trace_id: str, agent_span_id: str,
+    ) -> None:
+        self._recorded: dict[str, dict[str, Any]] = {
+            rec["span_id"]: rec
+            for rec in records
+            if isinstance(rec.get("span_id"), str)
+            and isinstance(rec.get("parent_span_id"), str)
+            and rec["span_id"] != root
+        }
+        self._run_id = run_id
+        self._trace_id = trace_id
+        self._agent_span_id = agent_span_id
+        self._ids: dict[str, str] = {}
+        self.spans: list[dict[str, Any]] = []
+
+    def span_id_for(self, parent: Any) -> str:
+        """The emitted id a call recorded under *parent* hangs from."""
+        chain: dict[str, None] = {}  # insertion-ordered, and a set for cycles
+        while (
+            isinstance(parent, str)
+            and parent in self._recorded
+            and parent not in self._ids
+            and parent not in chain
+        ):
+            chain[parent] = None
+            parent = self._recorded[parent]["parent_span_id"]
+        above = self._ids.get(parent) if isinstance(parent, str) else None
+        above = above or self._agent_span_id
+        for recorded_id in reversed(chain):
+            rec = self._recorded[recorded_id]
+            span = _span(
+                name=str(rec.get("name") or "span"),
+                kind="SPAN_KIND_INTERNAL",
+                trace_id=self._trace_id,
+                span_id=_hex(f"{self._run_id}:span:{recorded_id}", 16),
+                parent_span_id=above,
+                start=rec.get("started_at"),
+                end=rec.get("finished_at"),
+                attributes={"novafabric.semconv_maturity": _MATURITY_DEV},
+            )
+            span.update(_status_fields(rec.get("status"), ("error",)))
+            self.spans.append(span)
+            above = self._ids[recorded_id] = span["spanId"]
+        return above
+
+
 def emit_spans(
     capsule_dir: str | Path, *, capture_content: bool = False
 ) -> list[dict[str, Any]]:
     """Emit OTLP-shaped OTel GenAI spans for a stored capsule (NF-032).
 
     Returns a root ``invoke_agent`` span followed by one ``chat`` client span per
-    recorded model call and one ``execute_tool`` span per recorded tool call. With
+    recorded model call and one ``execute_tool`` span per recorded tool call, then the
+    ``trace.jsonl`` spans those calls descend from, so the recorded parent links
+    survive (a parent that is not a recorded span falls back to the root). With
     ``capture_content`` false (default) no message/choice content is attached (R7 of the
     content-opt-in gate); when true, content is redacted+bounded via the content bridge.
     Model/tool spans whose record carries a ``log_level`` also get the OTel severity
@@ -237,6 +304,14 @@ def emit_spans(
     spans[0].update(_status_fields(manifest.get("status"), _RUN_FAILURES))
     spans[0]["attributes"].update(_outcome_attributes(manifest.get("status")))
 
+    parents = _ParentSpans(
+        _read_jsonl(capsule_dir / "trace.jsonl"),
+        run_id=run_id,
+        root=manifest.get("trace_root_span_id"),
+        trace_id=trace_id,
+        agent_span_id=agent_span_id,
+    )
+
     # LLM client spans (Stable semconv) from model-calls.jsonl -- one span per
     # logical call (ADR-0305: transport records are wire attempts, not calls).
     model_calls = logical_model_calls(_read_jsonl(capsule_dir / "model-calls.jsonl"))
@@ -248,12 +323,14 @@ def emit_spans(
                 "gen_ai.operation.name",
                 "gen_ai.request.model",
                 "gen_ai.response.model",
-                "gen_ai.usage.input_tokens",
-                "gen_ai.usage.output_tokens",
                 "gen_ai.response.finish_reasons",
             )
             if key in rec
         }
+        # Omitted when unreported: a receiver would read 0 as a measurement.
+        for name, count in zip(("input_tokens", "output_tokens"), measured_tokens(rec)):
+            if count is not None:
+                attrs[f"gen_ai.usage.{name}"] = count
         attrs.setdefault("gen_ai.operation.name", "chat")
         attrs["novafabric.semconv_maturity"] = _MATURITY_STABLE
         attrs.update(_severity_attributes(rec))
@@ -267,7 +344,7 @@ def emit_spans(
                 kind="SPAN_KIND_CLIENT",
                 trace_id=trace_id,
                 span_id=_hex(f"{run_id}:model:{i}", 16),
-                parent_span_id=agent_span_id,
+                parent_span_id=parents.span_id_for(rec.get("parent_span_id")),
                 start=rec.get("started_at"),
                 end=rec.get("finished_at"),
                 attributes=attrs,
@@ -284,7 +361,7 @@ def emit_spans(
                 kind="SPAN_KIND_INTERNAL",
                 trace_id=trace_id,
                 span_id=_hex(f"{run_id}:tool:{i}", 16),
-                parent_span_id=agent_span_id,
+                parent_span_id=parents.span_id_for(rec.get("parent_span_id")),
                 start=rec.get("started_at"),
                 end=rec.get("finished_at"),
                 attributes={
@@ -298,4 +375,5 @@ def emit_spans(
         )
         spans[-1].update(_status_fields(rec.get("status"), _CALL_FAILURES))
 
+    spans.extend(parents.spans)
     return spans

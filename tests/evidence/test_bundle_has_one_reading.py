@@ -14,6 +14,7 @@ import stat
 import struct
 import zipfile
 from pathlib import Path
+from typing import IO
 
 import pytest
 import yaml
@@ -34,6 +35,7 @@ from typer.testing import CliRunner
 
 from novafabric.cli.export_evidence import _rewrite_zip_entry
 from novafabric.cli.main import app
+from novafabric.evidence import zip_layout
 from novafabric.evidence.bundle import EvidenceBundleBuilder
 from novafabric.evidence.bundle_verify import verify_bundle_archive
 from novafabric.evidence.signing import LocalSigner, generate_keypair
@@ -393,3 +395,22 @@ def test_zip64_fields_that_no_value_needs_are_refused(monkeypatch: pytest.Monkey
     problems = _layout(data)
 
     assert [p for p in problems if p.startswith(_OUTSIDE)], problems
+
+
+def test_the_scan_stops_at_the_first_overlap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Directory entries that share bytes must not each be inflated."""
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("a", b"x" * 1024)
+        zf.filelist.extend([zf.filelist[0]] * 50)
+    inflated: list[str] = []
+    check = zip_layout._check_stream
+
+    def counted(handle: IO[bytes], info: zipfile.ZipInfo, found: list[str]) -> None:
+        inflated.append(info.filename)
+        check(handle, info, found)
+
+    monkeypatch.setattr(zip_layout, "_check_stream", counted)
+    with zipfile.ZipFile(data) as zf:
+        assert zip_layout.layout_problems(zf) == [zip_layout.OUTSIDE]
+    assert inflated == ["a"]

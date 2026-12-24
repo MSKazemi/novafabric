@@ -33,6 +33,7 @@ Plain-English guides for engineers at every level. Read in any order.
 | Tutorial | What you learn |
 |---|---|
 | [NovaFabric vs Langfuse](novafabric-vs-langfuse.md) | Where they overlap, where they differ, honest assessment of what each does better |
+| [Use NovaFabric next to Langfuse](use-novafabric-with-langfuse.md) | Capture, verify and export one run over OTLP, with a local stand-in receiver (experimental) |
 
 ---
 

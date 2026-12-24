@@ -249,6 +249,16 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _lock_for_write(conn: sqlite3.Connection) -> None:
+    """Take the write lock before reading the state a decision is made from.
+
+    Without it two writers both judge the old state and the later one overwrites
+    the earlier: an approval applied a move another checker had just rejected.
+    Closing without a commit rolls back.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+
+
 def _open(db_path: Path | None) -> sqlite3.Connection:
     conn = _labels._open(db_path)
     ensure_protected_schema(conn)
@@ -379,9 +389,11 @@ def active_protection(
 
     Called by :func:`novafabric.registry.labels.set_label` (lazy import) to
     refuse direct sets on protected labels; ensures its own schema so a
-    pre-0114 database answers "free" instead of erroring.
+    pre-0114 database answers "free" instead of erroring. Inside a transaction
+    the caller must have ensured the schema: ``executescript`` would commit.
     """
-    ensure_protected_schema(conn)
+    if not conn.in_transaction:
+        ensure_protected_schema(conn)
     row = _protection_row(conn, asset_name, label)
     if row is None or not row["protected"]:
         return None
@@ -424,6 +436,7 @@ def protect_label(
         raise ValueError("required_approvals must be >= 1")
     conn = _open(db_path)
     try:
+        _lock_for_write(conn)
         current = _protection_row(conn, asset_name, label)
         if is_protection_relaxation(
             current,
@@ -667,6 +680,7 @@ def propose_protection_change(
     trust = trust_list or load_signer_trust_list()
     conn = _open(db_path)
     try:
+        _lock_for_write(conn)
         current = _protection_row(conn, asset_name, label)
         if current is None or not current["protected"]:
             raise NotProtectedError(
@@ -845,6 +859,7 @@ def approve_protection_change(
     trust = trust_list or load_signer_trust_list()
     conn = _open(db_path)
     try:
+        _lock_for_write(conn)
         row = _get_change_row(conn, asset_name, change_id)
         if row is None or row["label"] != label:
             raise ProtectionChangeNotFoundError(
@@ -1050,10 +1065,15 @@ def propose_move(
         raise ReservedLabelError(
             "'latest' is auto-maintained by the registry and cannot be moved."
         )
+    if expires_at is not None and _expiry_instant(expires_at) is None:
+        raise ValueError(
+            f"expires_at {expires_at!r} must be ISO 8601 with a UTC offset"
+        )
     # Fail closed before touching the registry: no trust list, no maker-checker.
     trust = trust_list or load_signer_trust_list()
     conn = _open(db_path)
     try:
+        _lock_for_write(conn)
         config_row = _protection_row(conn, asset_name, label)
         if config_row is None or not config_row["protected"]:
             raise NotProtectedError(
@@ -1158,12 +1178,31 @@ def _expire_stale_moves(
     conn: sqlite3.Connection, asset_name: str, label: str
 ) -> None:
     """Lazy transition: past ``expires_at`` a pending move becomes expired."""
-    conn.execute(
-        "UPDATE asset_label_pending_moves SET state = 'expired' "
+    now = datetime.fromisoformat(_now())
+    stored = conn.execute(
+        "SELECT DISTINCT expires_at FROM asset_label_pending_moves "
         "WHERE asset_name = ? AND label = ? AND state = 'pending' "
-        "AND expires_at IS NOT NULL AND expires_at < ?",
-        (asset_name, label, _now()),
-    )
+        "AND expires_at IS NOT NULL",
+        (asset_name, label),
+    ).fetchall()
+    for (expires_at,) in stored:
+        end = _expiry_instant(expires_at)
+        if end is None or end < now:
+            conn.execute(
+                "UPDATE asset_label_pending_moves SET state = 'expired' "
+                "WHERE asset_name = ? AND label = ? AND state = 'pending' "
+                "AND expires_at = ?",
+                (asset_name, label, expires_at),
+            )
+
+
+def _expiry_instant(value: object) -> datetime | None:
+    """*value* as an instant; ``None`` if it is unreadable or has no offset."""
+    try:
+        end = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return end if end.tzinfo is not None else None
 
 
 #: Upper bound on a ``policy_ref`` Rego file. Policies are kilobytes; the bound
@@ -1379,8 +1418,10 @@ def approve_move(
             raise PendingMoveNotFoundError(
                 f"No move '{move_id}' found for label '{label}' on '{asset_name}'."
             )
+        _lock_for_write(conn)
         _expire_stale_moves(conn, asset_name, label)
-        conn.commit()
+        conn.commit()  # an expiry stands even when this decision is refused below
+        _lock_for_write(conn)
         row = _get_move_row(conn, asset_name, move_id)
         assert row is not None  # no_delete trigger guarantees the row remains
         if row["state"] in TERMINAL_MOVE_STATES:

@@ -486,3 +486,16 @@ def test_a_link_at_the_crate_name_is_replaced_not_written_through(
     with pytest.raises(UnsafeOutputNameError, match="symbolic link"):
         export_science_rocrate(capsule, out_dir)
     assert victim.read_bytes() == b"precious"
+
+
+def test_damaged_receipt_block_is_refused_not_dropped(
+    capsule_factory: Callable[..., Path], tmp_path: Path
+) -> None:
+    capsule = capsule_factory(receipt_kwargs=FULL_RECEIPT)
+    shutil.rmtree(capsule / ".seal")  # not about the seal; an edited one refuses
+    path = capsule / "capsule.yaml"
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
+    manifest["facets"]["science_provenance"]["reproducibility_receipt"] = ["damaged"]
+    path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    with pytest.raises(ScienceProvenanceError, match="not a mapping"):
+        export_science_rocrate(capsule, tmp_path / "o")

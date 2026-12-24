@@ -56,6 +56,9 @@ class VerifyResult:
     #: False means the caller passed no ``capsule_dir``: nothing bound the approval
     #: to the capsule's content, and a caller must say so.
     content_checked: bool = field(default=False)
+    #: The approver identity the five checks accepted. None on any failure and on
+    #: a bypass, where nobody approved.
+    approver_subject: str | None = None
 
 
 def verify_sod(
@@ -174,6 +177,10 @@ def verify_sod(
     try:
         policy_version = int(policy_version_str)
         policy = _load_policy(policy_store.get_by_version(policy_version), trust)
+    except _PolicyShapeError as exc:
+        msg = f"policy not usable (version={policy_version_str!r}): {exc}"
+        log.warning(msg)
+        return VerifyResult(passed=False, exit_code=3, message=msg)
     except (ValueError, PolicyNotFoundError) as exc:
         msg = f"policy not found (version={policy_version_str!r}): {exc}"
         log.warning(msg)
@@ -304,6 +311,7 @@ def verify_sod(
         exit_code=0,
         message="SoD verification passed",
         content_checked=checked,
+        approver_subject=approver_subject,
     )
 
 
@@ -353,6 +361,49 @@ def governing_proposal(
     return max(proposal_uuids, key=rank)
 
 
+class _PolicyShapeError(ValueError):
+    """A stored policy asks for something ``verify_sod`` would not enforce."""
+
+
+#: The fields of ``promote_policy_v1.json``.
+_POLICY_KEYS = frozenset(
+    {
+        "proposer_key_ids",
+        "approver_key_ids",
+        "self_approval",
+        "approval_threshold",
+        "bypass_valid_duration_hours",
+    }
+)
+
+
+def _check_policy_shape(policy: object) -> None:
+    """Refuse a policy that cannot be honoured in full.
+
+    A missing key id list denies everyone, so it needs no check. A string in its place
+    matched signers by substring; a mistyped key or a threshold above the one approval
+    a bundle can hold was silently ignored.
+
+    Raises:
+        _PolicyShapeError: the policy is refused.
+    """
+    if not isinstance(policy, dict):
+        raise _PolicyShapeError("the policy is not a JSON object")
+    unknown = sorted(set(policy) - _POLICY_KEYS)
+    if unknown:
+        raise _PolicyShapeError(f"unknown policy key(s): {', '.join(map(repr, unknown))}")
+    for name in ("proposer_key_ids", "approver_key_ids"):
+        ids = policy.get(name, [])
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            raise _PolicyShapeError(f"{name} must be a list of names")
+    threshold = policy.get("approval_threshold", 1)
+    if isinstance(threshold, bool) or threshold != 1:
+        raise _PolicyShapeError(
+            f"approval_threshold={threshold!r} is not supported: only one approval "
+            "is collected and checked"
+        )
+
+
 def _load_policy(policy_json: str, trust: PromoteTrust) -> dict[str, Any]:
     """Parse a stored policy; a signed (DSSE) policy must verify under ``trust``.
 
@@ -362,13 +413,15 @@ def _load_policy(policy_json: str, trust: PromoteTrust) -> dict[str, Any]:
 
     Raises:
         EnvelopeError: a signed policy whose signature or signer does not verify.
+        _PolicyShapeError: see :func:`_check_policy_shape`.
     """
     policy: dict[str, Any] = json.loads(policy_json)
-    if "payloadType" in policy and "payload" in policy:
+    if isinstance(policy, dict) and "payloadType" in policy and "payload" in policy:
         payload, _ = verify_promote_envelope(
             policy_json.encode("utf-8"), POLICY_PAYLOAD_TYPE, trust=trust
         )
         policy = json.loads(payload)
+    _check_policy_shape(policy)
     return policy
 
 
@@ -538,8 +591,16 @@ def _active_bypass(
                 log.warning("bypass %s for %s ignored: %s", bypass_uuid, capsule_id, problem)
                 continue
         max_hours = policy.get("bypass_valid_duration_hours")
+        # No limit to hold the window to is no permission to bypass for ever.
+        if isinstance(max_hours, bool) or not isinstance(max_hours, int | float):
+            log.warning(
+                "bypass %s for %s ignored: the latest policy has no numeric "
+                "bypass_valid_duration_hours",
+                bypass_uuid, capsule_id,
+            )
+            continue
         starts = issued_at or created_at or now
-        if max_hours is not None and signed_until - starts > timedelta(hours=max_hours):
+        if signed_until - starts > timedelta(hours=max_hours):
             log.warning(
                 "bypass %s for %s ignored: its window is longer than the %sh the "
                 "latest policy allows",

@@ -50,7 +50,11 @@ def run(
 
         # Attempt to delete
         try:
-            client.delete_object(Bucket=bucket, Key=key)
+            # Name the version: a delete without VersionId only adds a delete
+            # marker, which Object Lock permits on any locked object.
+            version = put_resp.get("VersionId")
+            target = {"VersionId": version} if version else {}
+            client.delete_object(Bucket=bucket, Key=key, **target)
             # If we get here, deletion was NOT blocked — test fails
             error = "Deletion succeeded on COMPLIANCE-locked object (expected 403)"
             passed = False

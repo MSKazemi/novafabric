@@ -14,6 +14,7 @@ from typing import Annotated, Any, Optional
 
 import typer
 
+from novafabric._oneline import visible
 from novafabric._paths import default_capsule_dir
 from novafabric.query import (
     QueryError,
@@ -34,7 +35,8 @@ def _format_table(columns: list[str], rows: list[dict[str, Any]]) -> str:
             return "-"
         if isinstance(value, float):
             return f"{value:.6g}"
-        return str(value)
+        # Capsule text on a terminal: an ESC or newline must not act as one.
+        return visible(value)
 
     widths = {c: len(c) for c in columns}
     rendered = [{c: cell(r.get(c)) for c in columns} for r in rows]
@@ -63,6 +65,19 @@ def _incomplete_tree_note(result: dict[str, Any]) -> str | None:
     if tree.get("expansion_truncated"):
         reasons.append("tree expansion hit its capsule cap")
     return "tree scope is incomplete: " + ("; ".join(reasons) or "no reason recorded")
+
+
+def _mixed_currency_note(result: dict[str, Any]) -> str | None:
+    """Why a cost figure is empty, or ``None`` when no currencies were mixed."""
+    mixed = result.get("mixed_currency_aggregates")
+    if not mixed:
+        return None
+    codes = sorted({code for entry in mixed for code in entry["currencies"]})
+    names = ", ".join(sorted({entry["alias"] for entry in mixed}))
+    return (
+        f"{names} left empty where the calls mix currencies ({', '.join(codes)}); "
+        "nothing is converted"
+    )
 
 
 def _unusable_note(result: dict[str, Any]) -> str | None:
@@ -236,6 +251,10 @@ def query_cmd(
     )
     typer.echo(summary)
     # On stderr, so the table on stdout is unchanged.
-    for note in (_incomplete_tree_note(result), _unusable_note(result)):
+    for note in (
+        _incomplete_tree_note(result),
+        _mixed_currency_note(result),
+        _unusable_note(result),
+    ):
         if note is not None:
             typer.echo(f"Warning: {note}", err=True)

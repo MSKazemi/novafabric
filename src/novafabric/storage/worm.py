@@ -10,6 +10,22 @@ from pydantic import AwareDatetime, BaseModel
 #: Object metadata key the cloud adapters store the content's sha256 hex digest under.
 SHA256_METADATA_KEY = "sha256"
 
+class WormContentMismatchError(Exception):
+    """The stored bytes no longer match the digest recorded when they were put."""
+
+    def __init__(self, capsule_id: str) -> None:
+        super().__init__(f"{capsule_id!r}: stored content does not match its recorded sha256")
+        self.capsule_id = capsule_id
+
+
+class WormContentConflictError(Exception):
+    """A put under an existing id with other bytes. The stored object is unchanged."""
+
+    def __init__(self, capsule_id: str) -> None:
+        super().__init__(f"{capsule_id!r} is already stored with different content")
+        self.capsule_id = capsule_id
+
+
 #: Read size when a cloud adapter stream-hashes an object (memory stays bounded).
 HASH_CHUNK_BYTES = 1024 * 1024
 
@@ -21,7 +37,8 @@ IntegrityStatus = Literal["ok", "unverified", "mismatch", "missing", "error"]
 class WormReceipt(BaseModel):
     capsule_id: str
     backend_type: str          # "s3" | "azure" | "gcs" | "local"
-    locked_until: AwareDatetime
+    #: ``None`` when the backend reports no retention date: the object is not locked.
+    locked_until: AwareDatetime | None
     backend_confirmation_token: str   # S3 ETag, Azure versionId, GCS generation, or local row-id
 
 

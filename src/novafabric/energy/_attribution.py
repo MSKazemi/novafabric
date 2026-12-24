@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import socket
+import sys
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
@@ -24,6 +25,7 @@ from novafabric._capsule_fs import (
     open_capsule_member_for_write,
     read_required_capsule_member,
 )
+from novafabric._lines import split_lines
 from novafabric.capsule.ulid_util import new_ulid
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.energy._readers import _RAPL_BASE, probe_counters
@@ -40,6 +42,7 @@ from novafabric.energy._receipt import (
     MeasurementSource,
     _now_iso,
     unavailable_receipt,
+    without_enclosing_totals,
 )
 from novafabric.energy._sampler import SAMPLES_FILE
 
@@ -65,7 +68,7 @@ def _iter_jsonl(path: Path) -> Iterator[dict[str, object]]:
     capsule_text = read_required_capsule_member(path, operation="energy attribution")
     if capsule_text is None:
         return
-    for line in capsule_text.splitlines():
+    for line in split_lines(capsule_text):
         line = line.strip()
         if not line:
             continue
@@ -121,23 +124,25 @@ def _action_wall_clock_s(record: dict[str, object]) -> float | None:
     """Best-effort wall-clock seconds for an action.
 
     Prefers an explicit ``duration_ms``/``duration_s``; else differences two
-    ISO-8601 ``started``/``finished`` timestamps. Returns ``None`` when no
-    timing is recorded (caller falls back to an even split).
+    ISO-8601 ``started_at``/``finished_at`` (or ``started``/``finished``)
+    timestamps. Returns ``None`` when no usable timing is recorded.
     """
     for key, scale in (("duration_ms", 1000.0), ("duration_s", 1.0)):
         value = record.get(key)
-        if isinstance(value, (int, float)) and value >= 0:
-            return float(value) / scale
-    started, finished = record.get("started"), record.get("finished")
-    if isinstance(started, str) and isinstance(finished, str):
-        try:
-            t0 = datetime.fromisoformat(started)
-            t1 = datetime.fromisoformat(finished)
-        except ValueError:
-            return None
-        delta = (t1 - t0).total_seconds()
-        if delta >= 0:
-            return delta
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if 0 <= value <= sys.float_info.max:
+                return float(value) / scale
+    for start_key, end_key in (("started_at", "finished_at"), ("started", "finished")):
+        started, finished = record.get(start_key), record.get(end_key)
+        if isinstance(started, str) and isinstance(finished, str):
+            try:
+                t0 = datetime.fromisoformat(started)
+                t1 = datetime.fromisoformat(finished)
+                delta = (t1 - t0).total_seconds()
+            except (ValueError, TypeError):  # TypeError: naive mixed with aware
+                continue
+            if delta >= 0:
+                return delta
     return None
 
 
@@ -151,6 +156,9 @@ def _integrate_node_joules(capsule_dir: Path) -> tuple[float, CounterName] | Non
     recorded) cannot be integrated honestly: the result is ``None``, the
     "no node total" signal that triggers the unavailable fallback — never a guess
     (an earlier version added 2**63 µJ, ~9.2 TJ, per wrap; review misc-3-01).
+    A domain missing from one sample is bridged from its last reading. One that
+    is missing from the first or the last sample has an unknown share of the run,
+    so there is no node total either.
     Returns ``(joules, counter)`` or ``None`` when no usable pair exists.
 
     Raises:
@@ -180,19 +188,23 @@ def _integrate_node_joules(capsule_dir: Path) -> tuple[float, CounterName] | Non
             readings.append((counters, ranges))
     if len(readings) < 2:
         return None
-    total_uj = 0
-    for (prev, _), (cur, ranges) in zip(readings, readings[1:]):
-        for domain, start in prev.items():
-            if domain not in cur:
-                continue
-            delta = cur[domain] - start
-            if delta < 0:
-                wrap = ranges.get(domain)
-                if not wrap or wrap <= 0:
-                    return None
-                delta += wrap
-            total_uj += delta
     start_domains = readings[0][0]
+    seen = set().union(*(counters for counters, _ in readings))
+    if seen - set(start_domains) or seen - set(readings[-1][0]):
+        return None
+    total_uj = 0
+    last: dict[str, int] = {}
+    for counters, ranges in readings:
+        for domain, value in counters.items():
+            if domain in last:
+                delta = value - last[domain]
+                if delta < 0:
+                    wrap = ranges.get(domain)
+                    if not wrap or wrap <= 0:
+                        return None
+                    delta += wrap
+                total_uj += delta
+            last[domain] = value
     counter = (
         CounterName.RAPL_DRAM
         if all("dram" in d.lower() for d in start_domains)
@@ -212,6 +224,7 @@ def _apportioned_receipt(
     source: MeasurementSource,
     counters_available: list[CounterName],
     wall_clock_s: float | None,
+    basis: str,
 ) -> EnergyReceipt:
     """Build an honest *apportioned* (time-share) receipt.
 
@@ -232,7 +245,7 @@ def _apportioned_receipt(
         attribution_method=AttributionMethod.TIME_SHARE,
         attribution_basis=(
             f"time_share: {fraction:.6f} of {joules:.6f} J node total "
-            f"(wall-clock fraction)"
+            f"({basis})"
         ),
         carbon_g_co2e=None,
         grid_intensity_g_per_kwh=None,
@@ -270,7 +283,9 @@ def attest_capsule_with_samples(
 
     When ``energy-samples.jsonl`` yields a usable node joule total, every action
     gets an ``apportioned``/``time_share`` receipt whose share is its wall-clock
-    fraction of the run (even split when no action has timing). When no usable
+    fraction of the run (even split when no action has timing). An action with no
+    timing among timed ones gets an even ``1/n`` share, never zero, and the
+    timed actions share the rest by wall clock. When no usable
     total exists (no samples, or all gap markers), each action gets the honest
     ``unavailable`` receipt — unchanged behaviour.
     """
@@ -308,12 +323,19 @@ def attest_capsule_with_samples(
 
     total_wall = sum(w for _, w in actions if w is not None)
     n = len(actions)
+    timed = sum(1 for _, w in actions if w is not None)
     receipts: list[EnergyReceipt] = []
     for ref, wall in actions:
-        if total_wall > 0:
-            fraction = (wall / total_wall) if wall is not None else 0.0
+        # Unknown timing is not zero time: an untimed action keeps an even share.
+        if total_wall <= 0:
+            fraction, basis = 1.0 / n, "even share: no wall-clock time recorded"
+        elif wall is None:
+            fraction, basis = 1.0 / n, "even share: this action has no timing"
         else:
-            fraction = 1.0 / n
+            fraction = (timed / n) * (wall / total_wall)
+            basis = "wall-clock fraction"
+            if timed < n:
+                basis += f" of the {timed} of {n} actions with timing"
         receipts.append(
             _apportioned_receipt(
                 action_ref=ref,
@@ -325,6 +347,7 @@ def attest_capsule_with_samples(
                 source=source,
                 counters_available=[counter],
                 wall_clock_s=wall,
+                basis=basis,
             )
         )
     return receipts
@@ -409,7 +432,7 @@ def load_receipts_strict(capsule_dir: Path) -> list[EnergyReceipt]:
         capsule_dir / RECEIPTS_FILE, operation="energy attribution", errors="strict"
     )
     receipts: list[EnergyReceipt] = []
-    for number, line in enumerate((text or "").splitlines(), start=1):
+    for number, line in enumerate(split_lines(text or ""), start=1):
         if not line.strip():
             continue
         try:
@@ -494,6 +517,9 @@ def split_receipts_by_agent(
 ) -> AgentEnergySplit:
     """Group ADR-0093 receipts into per-agent millijoules (NF-141).
 
+    A job or run total recorded beside measured actions is left out, since it
+    already contains them (:func:`without_enclosing_totals`).
+
     ``agent_of`` maps a receipt to the agent that performed its action; the
     mapping lives with the caller because receipts carry an ``action_ref``,
     not an ``agent_id``, and only the team graph knows which agent ran which
@@ -515,7 +541,7 @@ def split_receipts_by_agent(
     total = 0
     estimated = 0
     all_measured = True
-    for receipt in receipts:
+    for receipt in without_enclosing_totals(receipts):
         if receipt.measured_joules is None:
             continue
         milli = joules_to_millijoules(receipt.measured_joules)

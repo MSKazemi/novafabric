@@ -8,8 +8,14 @@ from typing import Any
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member, replace_capsule_file
+from novafabric._lines import split_lines
 from novafabric.lineage._facets import attach_column_facets, facets_from_tool_calls
-from novafabric.lineage._types import LineageEdge, default_emitter
+from novafabric.lineage._types import (
+    LineageEdge,
+    consumed_edge_id,
+    default_emitter,
+    unique_consumed,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +69,7 @@ def _source_records(text: str, name: str, run_id: str) -> list[dict[str, Any]]:
     """The JSON objects of *text*, warning once with the count of lines that are not."""
     records: list[dict[str, Any]] = []
     unusable = 0
-    for line in text.splitlines():
+    for line in split_lines(text):
         if not line.strip():
             continue
         record = _json_object(line)
@@ -153,11 +159,14 @@ class LineageWriter:
             facets: dict[str, Any] | None = None
             if status_at_consumption is not None:
                 facets = {"status_at_consumption": status_at_consumption}
+            source = {"kind": "run", "run_id": self._run_id}
+            target = {"kind": "asset", "asset_ref": asset_ref, "registry": registry}
             edges.append(
                 LineageEdge(
+                    edge_id=consumed_edge_id(self._run_id, source, target, facets),
                     edge_type="consumed",
-                    source={"kind": "run", "run_id": self._run_id},
-                    target={"kind": "asset", "asset_ref": asset_ref, "registry": registry},
+                    source=source,
+                    target=target,
                     confidence="observed",
                     capsule_run_id=self._run_id,
                     emitter={"name": "novafabric", "version": self._version},
@@ -165,7 +174,7 @@ class LineageWriter:
                     facets=facets,
                 )
             )
-        return edges
+        return unique_consumed(edges)
 
     def _produced_by_edges(self) -> list[LineageEdge]:
         edges: list[LineageEdge] = []

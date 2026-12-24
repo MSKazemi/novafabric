@@ -47,6 +47,7 @@ from novafabric.session.manifest import (
     load_session,
     new_session,
     save_session,
+    session_lock,
     session_manifest_path,
     sessions_root,
 )
@@ -117,6 +118,7 @@ __all__ = [
     "replay_session",
     "resolve_members",
     "save_session",
+    "session_lock",
     "session_manifest_path",
     "session_stats",
     "sessions_root",

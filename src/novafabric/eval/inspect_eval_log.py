@@ -38,7 +38,6 @@ import io
 import json
 import os
 import re
-import stat
 import struct
 import zipfile
 import zlib
@@ -56,6 +55,7 @@ from novafabric._capsule_fs import (
     refuse_capsule_links,
     replace_capsule_file,
 )
+from novafabric._json_depth import NestingTooDeepError, check_nesting
 from novafabric._safe_path import atomic_write_bytes
 from novafabric.capsule._manifest_write import is_sealed
 from novafabric.capture.secrets import (
@@ -71,6 +71,7 @@ from novafabric.eval.inspect_interop import (
     _digest,
     export_inspect_log,
     import_inspect_data,
+    read_log_bytes,
 )
 from novafabric.eval.scores import SCORES_FILENAME, append_score
 from novafabric.evidence.bundle_verify import ARCHIVE_OPEN_ERRORS, MEMBER_READ_ERRORS
@@ -122,17 +123,6 @@ class EvalImportReport:
 
 def _sha256(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
-
-
-def _read_archive(path: Path, limit: int) -> bytes:
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-    with os.fdopen(fd, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise InspectLogError(f"{path} is not a regular file")
-        data = handle.read(limit + 1)
-    if len(data) > limit:
-        raise InspectLogError(f"{path} is larger than {limit} bytes")
-    return data
 
 
 def _unsafe_name(name: str) -> bool:
@@ -208,7 +198,11 @@ def _read_member(zf: zipfile.ZipFile, source: BinaryIO, info: zipfile.ZipInfo) -
 
 def _json(data: bytes, name: str) -> Any:
     try:
-        return json.loads(data)
+        value = json.loads(data)
+        check_nesting(value)
+        return value
+    except NestingTooDeepError as exc:
+        raise InspectLogError(f"{name}: {exc}") from exc
     except (ValueError, RecursionError) as exc:
         raise InspectLogError(f"{name} is not valid JSON") from exc
 
@@ -271,7 +265,7 @@ def _import_archive(
         refuse_capsule_links(capsule_dir, operation="eval import")
     if os.path.lexists(capsule_dir / EVAL_LEDGER_PATH):
         raise InspectLogError(f"{capsule_dir} already holds an .eval import")
-    blob = _read_archive(src, limits.max_archive_bytes)
+    blob = read_log_bytes(src, limits.max_archive_bytes)
     stream = io.BytesIO(blob)
     try:
         zf = zipfile.ZipFile(stream)

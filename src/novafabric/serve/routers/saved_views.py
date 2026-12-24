@@ -81,7 +81,7 @@ _DISPLAY_TO_SORT: Final[dict[tuple[str, str], str]] = {
 }
 
 _STATUS_CHIPS: Final[frozenset[str]] = frozenset(
-    {"all", "running", "success", "failure", "error"}
+    {"all", "running", "success", "failure", "error", "aborted"}
 )
 
 

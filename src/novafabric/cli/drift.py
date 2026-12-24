@@ -20,9 +20,9 @@ from typing import Annotated, Any
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric.assure._honesty import HONESTY_LINE
+from novafabric.cli._markup import safe as escape
 
 app = typer.Typer(
     name="drift",
@@ -389,10 +389,14 @@ def fingerprint(
         scores = block.get("scores")
         if scores is not None and not isinstance(scores, list):
             raise ValueError(f"`{what}.scores` must be an array")
+        captured = block.get("calls_captured", False)
+        if not isinstance(captured, bool):
+            raise ValueError(f"`{what}.calls_captured` must be true or false")
         return fingerprint_run(
             str(block.get("run_id", what)),
             calls,
             scores=[float(s) for s in scores] if scores else None,
+            calls_captured=captured,
             commutable=commutable,
             idempotent=idempotent,
         )
@@ -439,6 +443,8 @@ def fingerprint(
                 console.print(
                     f"    {escape(component.component)}: {component.distance:.4f}"
                 )
+            if comparison.note:
+                console.print(f"  note: {escape(comparison.note)}", soft_wrap=True)
 
     _honesty(json_out=False)
     raise typer.Exit(0)

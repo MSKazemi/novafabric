@@ -33,7 +33,7 @@ from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
-from novafabric.capture.hooks._sdk_streams import API_SURFACE_EXT
+from novafabric.capture.hooks._sdk_streams import API_SURFACE_EXT, ResponseNotRead
 from novafabric.capture.hooks._wire_usage import apply_usage
 from novafabric.capture.run_settings import WIRE_RESPONSES_ENV, run_settings
 
@@ -45,6 +45,9 @@ WIRE_RESPONSE_EXT = "io.novafabric.wire.response"
 #: Reverse-DNS extension key (additive, optional): the SDK method a wire call was made
 #: through, when mocked replay refuses that method and so never serves the record.
 UNSERVED_SURFACE_EXT = "io.novafabric.unserved_sdk_surface"
+#: Reverse-DNS extension key: ``true`` on a wire record whose response body raised
+#: part-way. Replay reads it so that such a record takes no SDK queue position.
+STREAM_FAILED_EXT = "io.novafabric.stream_failed"
 #: The values capture writes there (the dispatcher's names for the refused methods).
 UNSERVED_SDK_SURFACES: frozenset[str] = frozenset(
     f"anthropic.beta.messages.{method}"
@@ -228,10 +231,11 @@ class WireBodySink:
 
     def __init__(
         self, *, encoding: str = "", library_decodes: Collection[str] = (),
-        decompressor: Any = None,
+        decompressor: Any = None, not_recorded: str | None = None,
     ) -> None:
         self.chunks: list[str] = []
-        self.not_recorded: str | None = None
+        #: Set from the start when only the read's outcome is wanted, not the body.
+        self.not_recorded = not_recorded
         #: Whether the next ``add`` receives bytes the library already decoded.
         self.decoded = False
         self._chars = 0
@@ -375,6 +379,42 @@ class WireBodySink:
     # ``_StreamState`` accumulator protocol (``add`` above, ``response`` here).
     def response(self) -> WireBodySink:
         return self
+
+
+#: ``response_not_recorded`` of a response still unread when its capture ended.
+BODY_NOT_READ = "the response body was not read to its end before capture ended"
+
+
+def read_failure_reason(error: BaseException | None) -> str | None:
+    """Why *error*, how a body's read ended, leaves no response to record."""
+    if error is None:
+        return None
+    if isinstance(error, ResponseNotRead):
+        return BODY_NOT_READ
+    return f"the response stream failed part-way ({type(error).__name__})"
+
+
+def mark_read_error(record: dict[str, Any], error: BaseException) -> None:
+    """Mark *record* for a body read that did not end.
+
+    It raised part-way: the call failed, whatever its HTTP status. The exception's
+    text is left out: it can quote body bytes. Or capture ended first
+    (:class:`ResponseNotRead`): ``partial``, neither a success nor a failed call. A
+    workload that stops reading early and closes the response gets neither.
+    """
+    if isinstance(error, ResponseNotRead):
+        if record.get("status") == "success":
+            record["status"] = "partial"
+        record.setdefault("extensions", {})[RESPONSE_NOT_RECORDED_EXT] = BODY_NOT_READ
+        return
+    kind = type(error).__name__
+    record["status"] = "error"
+    record["error"] = {
+        "type": kind,
+        "message": f"the response stream failed part-way ({kind})",
+        "traceback_ref": None,
+    }
+    record.setdefault("extensions", {})[STREAM_FAILED_EXT] = True
 
 
 def mark_generic(record: dict[str, Any], method: str, url: str, body: bytes | str | None) -> None:

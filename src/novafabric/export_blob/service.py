@@ -30,7 +30,7 @@ import tarfile
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, time, timezone
 from enum import Enum
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -118,7 +118,13 @@ def _now_rfc3339() -> str:
     )
 
 
-def _parse_ts(value: str) -> datetime | None:
+def _parse_ts(value: str, *, end_of_day: bool = False) -> datetime | None:
+    """*value* in UTC, or ``None``. ``end_of_day`` reads a bare date as its last instant."""
+    if end_of_day:
+        try:
+            return datetime.combine(date.fromisoformat(value), time.max, tzinfo=timezone.utc)
+        except ValueError:
+            pass
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
@@ -250,7 +256,7 @@ def select_capsules(
     since_ts = _parse_ts(since) if since else None
     if since and since_ts is None:
         raise ExportSelectionError(f"invalid --since timestamp: {since!r}")
-    until_ts = _parse_ts(until) if until else None
+    until_ts = _parse_ts(until, end_of_day=True) if until else None
     if until and until_ts is None:
         raise ExportSelectionError(f"invalid --until timestamp: {until!r}")
 
@@ -523,9 +529,10 @@ def export_batch(
 ) -> ExportResult:
     """Write the frozen member set content-addressed, then the signed manifest last.
 
-    Idempotent and resumable (spec §Export 2/4): blobs whose CAS address already
-    exists at *dest* are skipped, and the manifest — the completion marker — is
-    the final object written. Source capsules are never mutated.
+    Idempotent and resumable (spec §Export 2/4): a blob already at *dest* whose
+    bytes match its CAS address is skipped (a damaged one is written again, except
+    under *worm*, where it is reported in ``unlocked``), and the manifest — the
+    completion marker — is the final object written. Source capsules are never mutated.
 
     Under *worm*, a skipped blob is checked and locked in place. If any cannot
     be, they are returned in ``unlocked``, listed under the manifest's
@@ -614,12 +621,19 @@ def export_batch(
     unlocked: dict[str, str] = {}
     for content_hash, data in sorted(payloads.items()):
         if dest.blob_exists(content_hash):
-            skipped += 1
             if worm is not None:
-                reason = dest.lock_blob(content_hash)
+                skipped += 1
+                reason = dest.lock_blob(content_hash)  # checks the bytes itself
                 if reason is not None:
                     unlocked[content_hash] = reason
-            continue
+                continue
+            # The name alone proves nothing: a truncated or altered blob skipped
+            # here would be signed into a manifest that can never verify.
+            present = dest.get_blob(content_hash)
+            if present is not None and "sha256:" + compute_sha256(present) == content_hash:
+                skipped += 1
+                continue
+            log.warning("blob %s at the destination is damaged; writing it again", content_hash)
         dest.put_blob(content_hash, data, worm=worm is not None)
         written += 1
 

@@ -25,9 +25,9 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
-from rich.markup import escape
 from rich.table import Table
 
+from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 from novafabric.session import (
     SessionError,
@@ -44,6 +44,7 @@ from novafabric.session import (
     replay_session,
     resolve_members,
     save_session,
+    session_lock,
     session_stats,
     verify_session_bundle,
     write_session_replay_result,
@@ -86,6 +87,13 @@ def _fmt_cost(cost: dict[str, float] | None) -> str:
     if not cost:
         return "-"
     return "  ".join(f"{amount:.4f} {currency}" for currency, amount in sorted(cost.items()))
+
+
+def _fmt_total(text: str, reported: int, members: int) -> str:
+    """Mark a total that only some members contributed to as a lower bound."""
+    if text == "-" or reported >= members:
+        return text
+    return f"at least {text}, from {reported} of {members} members"
 
 
 @session_app.command("new")
@@ -168,9 +176,12 @@ def add_cmd(
             )
             raise typer.Exit(code=1)
     try:
-        manifest = load_session(session_id, root=session_dir)
-        member = add_member(manifest, capsule_dir, root=session_dir, role=role, reopen=reopen)
-        save_session(manifest, root=session_dir)
+        with session_lock(session_id, root=session_dir):
+            manifest = load_session(session_id, root=session_dir)
+            member = add_member(
+                manifest, capsule_dir, root=session_dir, role=role, reopen=reopen
+            )
+            save_session(manifest, root=session_dir)
     except SessionError as exc:
         console.print(f"[red]Session error:[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
@@ -472,12 +483,29 @@ def show_cmd(
             escape(r.member.role or "-"),
         )
     console.print(table)
+    duration = _fmt_total(
+        _fmt_duration(stats.total_duration_ms), stats.duration_reported_members, stats.turns
+    )
+    tokens = _fmt_total(
+        str(stats.total_tokens) if stats.total_tokens is not None else "-",
+        stats.tokens_reported_members,
+        stats.turns,
+    )
+    cost = _fmt_total(
+        _fmt_cost(stats.cost_by_currency), stats.cost_reported_members, stats.turns
+    )
+    if stats.cost_by_currency and stats.cost_unpriced_calls:
+        cost += f" (partial: {stats.cost_unpriced_calls} model call(s) with no recorded cost)"
+    if stats.cost_unreadable_members:
+        cost += (
+            f" (incomplete: model calls of {stats.cost_unreadable_members} "
+            "turn(s) could not be read)"
+        )
     console.print(
         f"turns={stats.turns}  resolved={stats.resolved}  "
         f"missing={stats.missing}  tampered={stats.tampered}  "
-        f"duration={_fmt_duration(stats.total_duration_ms)}  "
-        f"tokens={stats.total_tokens if stats.total_tokens is not None else '-'}  "
-        f"cost={_fmt_cost(stats.cost_by_currency)}"
+        f"duration={duration}  tokens={tokens}  cost={cost}",
+        soft_wrap=True,
     )
 
 

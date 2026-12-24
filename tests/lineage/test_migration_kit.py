@@ -13,6 +13,7 @@ import pytest
 
 from novafabric.lineage._types import LineageEdge
 from novafabric.lineage.backends.sqlite import SqliteLineageStore
+from novafabric.lineage.migration import kit
 from novafabric.lineage.migration.kit import (
     MigrationDivergenceError,
     _edges_from_capsule_bytes,
@@ -434,3 +435,169 @@ class TestMigrateFromOcs:
         )
         assert result["diverged"] == 0
         assert result["committed"] is True
+
+
+@pytest.mark.parametrize(("limit", "value"), [("MAX_LINEAGE_BYTES", 3), ("MAX_LINEAGE_EDGES", 1)])
+def test_lineage_over_a_limit_is_unreadable_not_loaded(
+    monkeypatch: pytest.MonkeyPatch, limit: str, value: int
+) -> None:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("lineage.jsonl", "{}\n{}\n")
+    assert kit._read_capsule_lineage(buf.getvalue(), "r")[2] is True
+    monkeypatch.setattr(kit, limit, value)
+    assert kit._read_capsule_lineage(buf.getvalue(), "r") == ([], 0, False)
+
+
+def test_a_lineage_line_with_too_many_values_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(kit, "MAX_LINEAGE_LINE_VALUES", 5)
+    line = '{"source": {"a": [1, 2, 3, 4, 5]}}\n{}\n'
+    edges, skipped = kit._parse_lineage_jsonl(line, "r")
+    assert (len(edges), skipped) == (1, 1)
+
+
+def test_a_lineage_file_over_the_value_total_is_unreadable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("lineage.jsonl", '{"source": {"a": [1, 2]}}\n' * 3)
+    assert kit._read_capsule_lineage(buf.getvalue(), "r")[2] is True
+    monkeypatch.setattr(kit, "MAX_LINEAGE_VALUES", 10)
+    assert kit._read_capsule_lineage(buf.getvalue(), "r") == ([], 0, False)
+
+
+@pytest.mark.parametrize(
+    "limit", ["MAX_MIGRATION_EDGES", "MAX_MIGRATION_BYTES", "MAX_MIGRATION_VALUES"]
+)
+def test_a_commit_over_a_total_writes_nothing_and_a_dry_run_counts(
+    monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("lineage.jsonl", "{}\n{}\n")
+    ocs, dest = MagicMock(), MagicMock()
+    ocs.list_capsules.return_value = ["u1", "u2"]
+    ocs.get_capsule.return_value = buf.getvalue()
+    monkeypatch.setattr(kit, limit, 3)
+    with pytest.raises(kit.MigrationTooLargeError):
+        migrate_from_ocs(ocs, "t", dest, run_ids=["r"], validate=False, commit=True)
+    dest.insert.assert_not_called()
+    assert migrate_from_ocs(ocs, "t", dest, run_ids=["r"])["loaded"] == 4
+
+
+def _refused_capsule(limit: str, monkeypatch: pytest.MonkeyPatch) -> bytes:
+    """A capsule that is read and then refused by the per-capsule *limit*."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        # One unusable line, then enough values to pass the lowered limit.
+        zf.writestr("lineage.jsonl", "not json\n" + '{"source": {"a": [1, 2]}}\n' * 3)
+    monkeypatch.setattr(kit, limit, {"MAX_LINEAGE_VALUES": 10}.get(limit, 2))
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("per_capsule", "total"),
+    [
+        ("MAX_LINEAGE_VALUES", "MAX_MIGRATION_VALUES"),
+        ("MAX_LINEAGE_VALUES", "MAX_MIGRATION_BYTES"),
+        ("MAX_LINEAGE_EDGES", "MAX_MIGRATION_BYTES"),
+        ("MAX_LINEAGE_BYTES", "MAX_MIGRATION_BYTES"),
+    ],
+)
+def test_refused_capsules_count_toward_the_totals_of_one_commit(
+    monkeypatch: pytest.MonkeyPatch, per_capsule: str, total: str
+) -> None:
+    ocs, dest = MagicMock(), MagicMock()
+    ocs.list_capsules.return_value = ["u1", "u2", "u3"]
+    ocs.get_capsule.return_value = _refused_capsule(per_capsule, monkeypatch)
+    usage: dict[str, int] = {}
+    assert kit._read_capsule_lineage(ocs.get_capsule.return_value, "r", usage)[2] is False
+    key = "values" if total == "MAX_MIGRATION_VALUES" else "bytes"
+    assert usage[key] > 0
+    # Room for one refused capsule, not for two.
+    monkeypatch.setattr(kit, total, usage[key])
+    with pytest.raises(kit.MigrationTooLargeError):
+        migrate_from_ocs(ocs, "t", dest, run_ids=["r"], validate=False, commit=True)
+    assert ocs.get_capsule.call_count == 2
+    dest.insert.assert_not_called()
+
+
+def test_refused_capsules_within_the_totals_are_reported_with_their_skipped_lines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ocs, dest = MagicMock(), MagicMock()
+    ocs.list_capsules.return_value = ["u1", "u2"]
+    ocs.get_capsule.return_value = _refused_capsule("MAX_LINEAGE_VALUES", monkeypatch)
+    result = migrate_from_ocs(ocs, "t", dest, run_ids=["r"], validate=False, commit=True)
+    assert result["capsules_unreadable"] == ["r:u1", "r:u2"]
+    assert (result["capsules_scanned"], result["loaded"], result["skipped_lines"]) == (2, 0, 2)
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
+        {"name": ["a", "b"]},  # not an edge file at all
+        {  # edge columns, but one row names no edge
+            "edge_id": ["e1", None],
+            "edge_type": ["contains", "contains"],
+            "source_run_id": ["a", "a"],
+            "target_run_id": ["b", "c"],
+        },
+    ],
+)
+def test_migrate_refuses_parquet_that_holds_no_edge_records(
+    tmp_path: Path, columns: dict
+) -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    source = tmp_path / "wrong.parquet"
+    pq.write_table(pa.table(columns), source)
+    target = _make_target(tmp_path)
+    with pytest.raises(ValueError, match="edge_id"):
+        _call_migrate(source, target, commit=True)
+    assert not (tmp_path / "target.db").exists()
+
+
+@pytest.mark.parametrize("with_node_columns", [True, False], ids=["new-file", "old-file"])
+def test_migrate_keeps_node_kinds_from_parquet(
+    tmp_path: Path, with_node_columns: bool
+) -> None:
+    import pyarrow.parquet as pq
+
+    asset = {"kind": "asset", "registry": "local", "asset_ref": "m@1"}
+    edge = {
+        "edge_id": "e1",
+        "edge_type": "uses",
+        "source": {"kind": "run", "run_id": "r1"},
+        "target": asset,
+    }
+    jsonl = tmp_path / "edges.jsonl"
+    jsonl.write_text(json.dumps(edge) + "\n")
+    source = jsonl_to_parquet(jsonl, tmp_path / "edges.parquet")
+    if not with_node_columns:
+        table = pq.read_table(source).drop_columns(["source_node", "target_node"])
+        pq.write_table(table, source)
+    target = MagicMock()
+    _call_migrate(source, target, validate=False, commit=True)
+    written = target.insert.call_args.args[0]
+    assert written.source == {"kind": "run", "run_id": "r1"}
+    if with_node_columns:
+        assert written.target == asset
+    else:
+        assert written.target["kind"] == "run"
+
+
+def test_migrate_refuses_a_damaged_node_column(tmp_path: Path) -> None:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    columns = {name: ["x"] for name in ("edge_id", "edge_type", "source_run_id")}
+    columns |= {"target_run_id": ["y"], "source_node": ["[1]"]}
+    source = tmp_path / "damaged.parquet"
+    pq.write_table(pa.table(columns), source)
+    target = MagicMock()
+    with pytest.raises(ValueError, match="source_node"):
+        _call_migrate(source, target, commit=True)
+    target.insert.assert_not_called()

@@ -88,7 +88,7 @@ stages in order:
    workload's exit code is unchanged.
 9. **Seal**, if configured. See step 2 below.
 
-Steps 5–8 work today. Detection is rule-based (`gitleaks-core-v0`, pack 0.9.0),
+Steps 5–8 work today. Detection is rule-based (`gitleaks-core-v0`, pack 0.11.0),
 so a secret in a format no rule matches is not found. For example, a bare AWS
 secret access key is matched only when its key name is next to it, and a password
 outside a `user:password@` URL is matched only as the value of a secret flag in a
@@ -96,7 +96,8 @@ recorded command.
 The full list:
 [what the scanner does not detect](run-capsule.md#what-the-scanner-detects-and-what-it-does-not).
 
-A failed workload still produces a complete capsule with `status: failure`. A
+A failed workload still produces a complete capsule with `status: failure`, or
+`status: aborted` when a signal killed it. A
 workload the runner could not start at all (for example a mistyped command, which
 `runners/_local.py` reports as `command not found: <name>`) is recorded with
 `error.type: WorkloadNotStarted` rather than `NonZeroExit` (since v0.105.0). If a NovaFabric
@@ -108,8 +109,9 @@ ingest (`otel/genai_ingest.py`) call the same two steps through
 `finalize_in_process_capsule`, after writing `env.lock` and `replay.yaml` and
 running the step-5 scan (since v0.105.0). Their capsules
 therefore get the residual pass, `lineage.jsonl`, `evidence_digests` and, when a
-signing profile exists, a seal. Configured maskers are a `nova capture` option
-and do not run there. A finalization failure in that path never fails the wrapped
+signing profile exists, a seal. Configured maskers do not run in those writers.
+Mocked and intervention replay capsules go through the same function and do run
+the maskers of the project's `.novafabric/masking.yaml`. A finalization failure in that path never fails the wrapped
 call (or, for OTLP ingest, drop the ingested data): the capsule is left unsealed
 and `metadata.finalization_error` says why.
 See [Run Capsule anatomy](run-capsule.md#capsules-written-inside-a-framework-call).
@@ -196,7 +198,7 @@ unresolvable capsule ref exits 1, malformed lines are dropped silently, a malfor
 |---|---|
 | `0` | no difference, or a difference reported without a gate flag |
 | `1` | `--assert-no-regressions` found a difference (`has_changes`), or `--assert-same-shape` found a shape change; nothing else |
-| `2` | the comparison could not be made: an unresolvable capsule ref, an unknown asset ref, a usage error, `--environment` excluded a capsule, an unreadable or malformed `capsule.yaml`/`env.lock` (any format, gate or not), `--assert-same-shape` could not build a graph or skipped malformed graph-source lines, or `--assert-no-regressions` read skipped malformed lines (checked before `has_changes`) |
+| `2` | the comparison could not be made: an unresolvable capsule ref, an unknown asset ref, a usage error, `--environment` excluded a capsule, an unreadable or malformed `capsule.yaml`/`env.lock` (any format, gate or not), `--assert-same-shape` could not build a graph or skipped malformed graph-source lines, `--assert-no-regressions` read skipped malformed lines (checked before `has_changes`), or `--assert-no-regressions` listed no difference and either capture did not finish |
 | `3` | `--significance` found a statistically significant regression |
 
 ```mermaid

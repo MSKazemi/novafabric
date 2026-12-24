@@ -9,7 +9,8 @@ NOT rsync artifacts; it relies entirely on the shared FS.
 
 This implementation follows the same pattern as :class:`SlurmRunner`:
 1. Write a PBS job script to a temporary file inside the capsule dir.
-2. Submit via ``qsub <script.pbs>`` and parse the returned job ID.
+2. Submit it on ``qsub``'s stdin and parse the returned job ID. The file in the
+   capsule dir is a masked copy: it is on a shared filesystem and gets sealed.
 3. Poll ``qstat -f <job_id>`` until the job enters a terminal state.
 4. Read per-job stdout/stderr files written by PBS.
 
@@ -32,6 +33,7 @@ Live-cluster validation is a separate acceptance gate (see ROADMAP).
 """
 from __future__ import annotations
 
+import functools
 import re
 import shlex
 import shutil
@@ -40,7 +42,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from novafabric.runners._options import directive_value
+from novafabric.capture.secrets import mask_secret_flag_values
+from novafabric.runners._env import scrub_client_output, shell_safe_env
+from novafabric.runners._options import coerce_str_dict, directive_value
 from novafabric.runners._poll import (
     cancel_after_deadline,
     cancel_on_interrupt,
@@ -75,7 +79,7 @@ _PBS_SCRIPT_TEMPLATE = """\
 
 cd "$PBS_O_WORKDIR"
 
-# NovaFabric sitecustomize injection — enables wire-level capture on compute node
+{extra_exports}# NovaFabric sitecustomize injection — enables wire-level capture on compute node
 export PYTHONPATH={sitecustomize_dir}:"$PYTHONPATH"
 export NOVAFABRIC_CAPSULE_DIR={capsule_dir}
 export NOVAFABRIC_SPAN_ID={span_id}
@@ -101,6 +105,9 @@ class PBSRunner:
     - ``job_name`` (str) — PBS job name (``-N``). Default: ``"nova-{run_id[:8]}"``.
     - ``poll_interval_s`` (float) — qstat poll interval in seconds. Default 30.0.
     - ``output_dir`` (str) — directory for stdout/stderr logs. Default: capsule dir.
+    - ``extra_env`` (dict or ``"K=V,K2=V2"``) — variables exported in the job
+      (ADR-0311). They travel in the job script on ``qsub``'s stdin, never in argv;
+      the copy kept in the capsule has their values masked.
 
     **Required preconditions** (not verified — the job will fail loudly if wrong):
     - ``capsule_dir`` must be on a shared filesystem visible to every PBS compute node.
@@ -189,7 +196,13 @@ class PBSRunner:
             return RunnerJobResult(
                 exit_code=127, runner_status="failed_setup", runner_error=str(exc)
             )
-        output_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            output_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:  # raising here would leave the capsule unfinalised
+            return RunnerJobResult(
+                exit_code=127, runner_status="failed_setup",
+                runner_error=f"could not create output_dir {output_dir}: {exc}",
+            )
 
         poll_interval = opts.get("poll_interval_s", 30.0)
         if not isinstance(poll_interval, (int, float)) or poll_interval <= 0:
@@ -208,10 +221,16 @@ class PBSRunner:
                 ),
             )
 
-        # 2. Build and write the PBS job script.
-        command_str = " ".join(_shell_quote(a) for a in spec.command)
+        # 2. Build the PBS job script, and write the copy that stays in the capsule.
+        try:
+            extra_env = shell_safe_env(coerce_str_dict(opts.get("extra_env"), name="extra_env"))
+        except ValueError as exc:
+            return RunnerJobResult(
+                exit_code=127, runner_status="failed_setup", runner_error=str(exc)
+            )
         span_id = spec.env.get("NOVAFABRIC_SPAN_ID", "0" * 16)
-        script_content = _PBS_SCRIPT_TEMPLATE.format(
+        render = functools.partial(
+            _PBS_SCRIPT_TEMPLATE.format,
             job_name=job_name,
             nodes=nodes,
             ppn=ppn,
@@ -223,12 +242,19 @@ class PBSRunner:
             sitecustomize_dir=_shell_quote(str(spec.capsule_dir)),
             capsule_dir=_shell_quote(str(spec.capsule_dir)),
             span_id=_shell_quote(span_id),
-            command=command_str,
         )
-
+        script_content = render(
+            command=" ".join(_shell_quote(a) for a in spec.command),
+            extra_exports=_exports(extra_env),
+        )
+        # The kept copy is sealed evidence on a shared filesystem: no secret values.
+        recorded = render(
+            command=" ".join(_shell_quote(a) for a in mask_secret_flag_values(spec.command)),
+            extra_exports=_exports(dict.fromkeys(extra_env, "[REDACTED:extra_env]")),
+        )
         script_path = spec.capsule_dir / f"nova-{spec.run_id[:8]}.pbs"
         try:
-            script_path.write_text(script_content)
+            script_path.write_text(recorded)
         except OSError as exc:
             return RunnerJobResult(
                 exit_code=127,
@@ -236,10 +262,12 @@ class PBSRunner:
                 runner_error=f"Could not write PBS job script to {script_path}: {exc}",
             )
 
-        # 3. Submit via qsub.
+        # 3. Submit via qsub, which reads the script from stdin when none is named.
+        scrub = functools.partial(scrub_client_output, command=spec.command, extra_env=extra_env)
         try:
             sub = subprocess.run(
-                [self._qsub, str(script_path)],
+                [self._qsub],
+                input=script_content.encode(),
                 capture_output=True,
                 timeout=30,
             )
@@ -247,7 +275,7 @@ class PBSRunner:
             return RunnerJobResult(
                 exit_code=127,
                 runner_status="failed_setup",
-                stderr=(exc.stderr or b""),
+                stderr=scrub(exc.stderr or b""),
                 runner_error=f"`qsub` timed out: {exc}",
             )
         except OSError as exc:
@@ -261,8 +289,8 @@ class PBSRunner:
             return RunnerJobResult(
                 exit_code=125,
                 runner_status="failed_setup",
-                stdout=sub.stdout,
-                stderr=sub.stderr,
+                stdout=scrub(sub.stdout),
+                stderr=scrub(sub.stderr),
                 runner_error="qsub submission failed; see stderr",
             )
 
@@ -271,8 +299,8 @@ class PBSRunner:
             return RunnerJobResult(
                 exit_code=125,
                 runner_status="failed_setup",
-                stdout=sub.stdout,
-                stderr=sub.stderr,
+                stdout=scrub(sub.stdout),
+                stderr=scrub(sub.stderr),
                 runner_error="could not parse job ID from qsub output",
             )
 
@@ -459,6 +487,12 @@ class PBSRunner:
 def _log_paths(output_dir: Path, run_id: str) -> tuple[Path, Path]:
     """This run's stdout and stderr log files (the ``#PBS -o`` / ``-e`` targets)."""
     return output_dir / f"stdout.{run_id}.log", output_dir / f"stderr.{run_id}.log"
+
+
+def _exports(env: dict[str, str]) -> str:
+    """``export NAME=value`` lines for names already checked by ``shell_safe_env``."""
+    return "".join(f"export {k}={_shell_quote(v)}\n" for k, v in env.items())
+
 
 def _shell_quote(arg: str) -> str:
     """POSIX-shell quoting (``shlex.quote``, as SlurmRunner and LSFRunner).

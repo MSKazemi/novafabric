@@ -14,7 +14,7 @@ import logging
 import os
 import zipfile
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable
+from typing import IO, Any, AsyncIterator, Callable, Iterator
 
 from novafabric._capsule_fs import (
     CapsuleEntryError,
@@ -22,7 +22,14 @@ from novafabric._capsule_fs import (
     open_capsule_file,
     read_capsule_text_or_none,
 )
-from novafabric.capture.record_roles import non_counting_model_call_ids
+from novafabric._lines import split_lines
+from novafabric._safe_path import in_store_tombstones
+from novafabric.capture.record_roles import (
+    as_counted,
+    classify_model_calls,
+    non_counting_model_call_ids,
+    role_projection,
+)
 from novafabric.kg.capsule_ingest import (
     FALLBACK_EVENT_FILE,
     PREFERRED_EVENT_FILES,
@@ -55,6 +62,7 @@ def _walk_no_follow(base: Path) -> list[Path]:
     out: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
         here = Path(dirpath)
+        dirnames[:] = [d for d in dirnames if not in_store_tombstones((here / d).relative_to(base))]
         for name in dirnames:
             if not (here / name).is_symlink():
                 out.append(here / name)
@@ -62,6 +70,23 @@ def _walk_no_follow(base: Path) -> list[Path]:
             if name.endswith(".zip"):
                 out.append(here / name)
     return sorted(out)
+
+
+def _member_lines(fh: IO[bytes]) -> Iterator[str]:
+    """The non-blank lines of a zip member."""
+    for line in fh:
+        text = line.decode("utf-8", errors="replace").strip()
+        if text:
+            yield text
+
+
+def _role_input(line: str) -> Any:
+    """What the ADR-0305 classifier reads of *line*, at a fixed size per record."""
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        return ""
+    return role_projection(record) if isinstance(record, dict) else ""
 
 
 class CapsuleEventConsumer:
@@ -121,15 +146,19 @@ class CapsuleEventConsumer:
             non_counting_model_call_ids(jsonl_path)
             if jsonl_path.name == "model-calls.jsonl" else set()
         )
-        for line in text.splitlines():
+        for line in split_lines(text):
             line = line.strip()
             if not line:
                 continue
             try:
                 event = json.loads(line)
-                if isinstance(event, dict) and event.get("model_call_id") not in transport:
-                    yield event
-            except json.JSONDecodeError as exc:
+                if isinstance(event, dict):
+                    call_id = event.get("model_call_id")
+                    if not (isinstance(call_id, str) and call_id in transport):
+                        if jsonl_path.name == "model-calls.jsonl" and isinstance(call_id, str):
+                            event = as_counted(event)
+                        yield event
+            except (ValueError, RecursionError) as exc:
                 logger.debug("CapsuleEventConsumer: skipping bad JSON in %s: %s", jsonl_path, exc)
 
     async def _iter_from_zip(self, zip_path: Path) -> AsyncIterator[dict[str, Any]]:
@@ -153,16 +182,21 @@ class CapsuleEventConsumer:
                 for fname in wanted:
                     matches = _match(fname)
                     if matches:
+                        # ADR-0305, as for a directory: transport records are not calls.
+                        counts: list[bool] | None = None
+                        if fname == "model-calls.jsonl":
+                            with zf.open(matches[0]) as fh:
+                                slim = [_role_input(text) for text in _member_lines(fh)]
+                            counts = [r.counts for r in classify_model_calls(slim)]
                         with zf.open(matches[0]) as fh:
-                            for line in fh:
-                                line_str = line.decode("utf-8", errors="replace").strip()
-                                if not line_str:
+                            for index, line_str in enumerate(_member_lines(fh)):
+                                if counts is not None and not counts[index]:
                                     continue
                                 try:
                                     event = json.loads(line_str)
                                     if isinstance(event, dict):
-                                        yield event
-                                except json.JSONDecodeError as exc:
+                                        yield event if counts is None else as_counted(event)
+                                except (ValueError, RecursionError) as exc:
                                     logger.debug(
                                         "CapsuleEventConsumer: bad JSON in %s/%s: %s",
                                         zip_path,
@@ -242,7 +276,7 @@ class CapsuleEventConsumer:
                             await msg.ack()
                         else:
                             unacked.append(msg)
-                    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                    except (ValueError, RecursionError) as exc:
                         # Not nak(): an undecodable payload never decodes, and a
                         # nak'd message is redelivered at once — a drain that
                         # never ends. term() drops it from the consumer for good.

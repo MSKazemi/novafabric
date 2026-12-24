@@ -105,13 +105,28 @@ class AirGappedError(RuntimeError):
 
 
 def air_gapped() -> bool:
-    """Whether the capture level is ``air_gapped``, spelt exactly, as for capture."""
+    """Whether outbound calls are refused.
+
+    True for ``air_gapped``, spelt exactly, and for a level that is not recognised.
+    """
     from novafabric.policies.capture_level import (  # noqa: PLC0415
         CaptureLevel,
         CaptureLevelPolicy,
+        unrecognised_level_error,
     )
 
+    if unrecognised_level_error() is not None:
+        return True
     return CaptureLevelPolicy.from_env().level is CaptureLevel.AIR_GAPPED
+
+
+def air_gapped_reason() -> str:
+    """Why :func:`air_gapped` is true, for the error a user sees."""
+    from novafabric.policies.capture_level import (  # noqa: PLC0415
+        unrecognised_level_error,
+    )
+
+    return unrecognised_level_error() or AIR_GAPPED_REASON
 
 
 class NoAmbientCredentialError(RuntimeError):
@@ -167,7 +182,7 @@ def fetch_trust_root() -> None:
         TrustRootUnavailableError: it could not be fetched.
     """
     if air_gapped():
-        raise TrustRootUnavailableError(f"{AIR_GAPPED_REASON}, so no trust root is fetched")
+        raise TrustRootUnavailableError(f"{air_gapped_reason()}, so no trust root is fetched")
     url = _tuf_cache()[0]
     log.warning("fetching the Sigstore trust root from %s", urlsplit(url).hostname)
     try:
@@ -191,7 +206,7 @@ def _load_verifier(cached_only: bool) -> tuple[Any, bool]:
     failure = "there is no cached trust root"
     if air_gapped():
         cached_only = True
-        failure = f"{failure}, and {AIR_GAPPED_REASON}"
+        failure = f"{failure}, and {air_gapped_reason()}"
     if not cached_only:
         try:
             return Verifier.production(), False
@@ -270,7 +285,7 @@ class SigstoreSigner:
         """
         # First of all: even looking for an ambient credential can be a request.
         if air_gapped():
-            raise AirGappedError(f"Not signed: {AIR_GAPPED_REASON}")
+            raise AirGappedError(f"Not signed: {air_gapped_reason()}")
         try:
             from sigstore.models import ClientTrustConfig
             from sigstore.oidc import IdentityToken, Issuer, detect_credential
@@ -428,13 +443,15 @@ class SigstoreBundleStore:
         Returns:
             ``Path`` to the written bundle file.
         """
+        from novafabric._safe_path import atomic_write_bytes  # noqa: PLC0415
         from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
         check_export_directory(home)
         bundle_dir = home / _BUNDLE_DIR_NAME
         bundle_dir.mkdir(parents=True, exist_ok=True)
         bundle_path = bundle_dir / f"{capsule_id}.bundle.json"
-        bundle_path.write_text(json.dumps(bundle_dict, indent=2), encoding="utf-8")
+        data = json.dumps(bundle_dict, indent=2).encode("utf-8")
+        atomic_write_bytes(bundle_path, data, mode=None)
         log.debug("Sigstore bundle stored: %s", bundle_path)
         return bundle_path
 

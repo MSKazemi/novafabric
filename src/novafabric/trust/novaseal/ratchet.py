@@ -31,6 +31,7 @@ from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from pydantic import BaseModel
 
+from novafabric._lines import split_lines
 from novafabric._paths import nova_home
 from novafabric._safe_path import (
     UnsafePathSegmentError,
@@ -284,7 +285,7 @@ class EpochRegistry:
                 f"epoch registry unreadable ({self._path.name}): {type(exc).__name__}"
             ) from exc
         records: list[EpochRecord] = []
-        for lineno, line in enumerate(text.splitlines(), start=1):
+        for lineno, line in enumerate(split_lines(text), start=1):
             line = line.strip()
             if not line:
                 continue

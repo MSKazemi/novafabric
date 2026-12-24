@@ -36,11 +36,11 @@ from typing import Any
 import typer
 import yaml
 from rich.console import Console
-from rich.markup import escape
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+from novafabric.cli._markup import safe as escape
 from novafabric.hitl._records import RecordDefect, dangling_refs, duplicate_turn_ids
 from novafabric.hitl.acted_as import bindings_for_turn, delegation_from_capsule
 from novafabric.hitl.conversation import (
@@ -55,7 +55,7 @@ from novafabric.hitl.decision_context import (
     verify_decision_contexts,
 )
 from novafabric.hitl.handoff import check_handoff_run, check_handoff_signature, load_handoffs
-from novafabric.hitl.override import load_overrides
+from novafabric.hitl.override import load_overrides, overrider_matches_turn
 from novafabric.hitl.rationale import load_rationales
 
 console = Console()
@@ -384,7 +384,8 @@ def override_list(
 ) -> None:
     """List human overrides of agent actions, in stored order.
 
-    Exits 1 when an override is malformed or its turn_ref does not resolve.
+    Exits 1 when an override is malformed, its turn_ref does not resolve, or its
+    overrider is not the author of the human turn at turn_ref.
 
     \b
     Examples:
@@ -393,16 +394,30 @@ def override_list(
     cap, facet = _load_or_exit(capsule)
     loaded = load_overrides(cap)
     dangling = set(dangling_refs(facet, [r.turn_ref for _, r in loaded.records]))
+    authors = {
+        i: overrider_matches_turn(
+            r, resolve_turn(facet, r.turn_ref) if facet is not None else None
+        )
+        for i, r in loaded.records
+    }
     rows = [
-        {"index": i, **r.model_dump(exclude_none=True), "turn_resolves": r.turn_ref not in dangling}
+        {
+            "index": i,
+            **r.model_dump(exclude_none=True),
+            "turn_resolves": r.turn_ref not in dangling,
+            "overrider_is_turn_author": authors[i],
+        }
         for i, r in loaded.records
     ]
+    misattributed = any(value is False for value in authors.values())
     if as_json:
         _emit_json({"overrides": rows, "defects": _defects_json(loaded.defects)})
     else:
         console.print(f"Overrides: {len(rows)}", highlight=False)
         for i, r in loaded.records:
             flag = " [red]DANGLING turn_ref[/red]" if r.turn_ref in dangling else ""
+            if authors[i] is False:
+                flag += " [red]overrider did not author this turn[/red]"
             console.print(
                 f"  [{i}] turn={escape(r.turn_ref)} overrider={escape(r.overrider)} "
                 f"reason={r.reason} "
@@ -412,7 +427,8 @@ def override_list(
             )
         _print_defects(loaded.defects, "override")
         _notice()
-    raise typer.Exit(EXIT_DEFECTIVE if dangling or loaded.defects else EXIT_OK)
+    failed = dangling or loaded.defects or misattributed
+    raise typer.Exit(EXIT_DEFECTIVE if failed else EXIT_OK)
 
 
 # ── rationale ─────────────────────────────────────────────────────────────

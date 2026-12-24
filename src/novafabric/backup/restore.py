@@ -55,7 +55,7 @@ import tarfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import IO, TYPE_CHECKING, Iterator, Optional
+from typing import IO, TYPE_CHECKING, Iterator, Optional, Sequence
 
 if TYPE_CHECKING:  # pragma: no cover
     from novafabric.object_capsule_store.worm.base import WormAdapter
@@ -66,6 +66,9 @@ from novafabric._sqlite_util import read_database, refuse_database_in_sealed_cap
 from novafabric.backup.coverage import (
     CAPSULE_DIR_ARC,
     CAPSULE_DIR_ORIGIN,
+    ERASURE_QUEUE_DB,
+    RECORD_PATHS,
+    REGISTRIES_DIR,
     default_audit_log_path,
     resolve_origin_root,
     strip_external_prefix,
@@ -94,6 +97,10 @@ from novafabric.capsule._manifest_write import SealedCapsuleError, check_export_
 
 #: Where displaced pre-existing data goes under the home when ``force`` is used.
 _PRE_RESTORE_PREFIX = ".pre-restore-"
+
+#: Files SQLite and DuckDB keep beside a database that hold part of its content.
+#: They move aside with it: one left behind is replayed into the restored database.
+_DB_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal", ".wal")
 
 #: Retention decision-log event type carrying RetentionActionRecord payloads.
 _RETENTION_EVENT = "retention.action"
@@ -292,9 +299,31 @@ def restore_backup(
         (m for m in restorable if is_pg and m.path == _PG_DUMP_MEMBER), None
     )
     restorable = [m for m in restorable if m is not pg_dump_member]
+    # Holds, WORM locks and policies only get added back, never rolled back: a
+    # hold placed after the backup must survive a restore.
+    live_registry_files = {
+        m.path for m in restorable if _is_registry_member(m) and os.path.lexists(home / m.path)
+    }
+    # Erasure and import records follow the same rule.
+    live_records = {
+        m.path for m in restorable if _is_record_member(m) and os.path.lexists(home / m.path)
+    }
+
+    # Read before anything is moved aside: moving the home can take a store, or
+    # the link to it, out of reach of the holds beside it.
+    held_before = _active_hold_ids(home, capsule_dir)
 
     # --- 2. prepare the target home (and external destinations) -------------
-    home_paths = [m.path for m in restorable if m.origin == "home"]
+    # A record is never moved aside (its top-level directory holds other things).
+    # An absent queue database is listed so that stale sidecars of it are.
+    home_paths = [
+        m.path
+        for m in restorable
+        if m.origin == "home"
+        and not _is_registry_member(m)
+        and (not _is_record_member(m) or m.path == ERASURE_QUEUE_DB)
+        and m.path not in live_records
+    ]
     moved_aside = _prepare_home(home, home_paths, force=force)
     moved_aside = _prepare_external(
         home, restorable, roots, force=force, pre_restore=moved_aside
@@ -314,15 +343,27 @@ def restore_backup(
     # ADR-0217 D4: the database analogue of move-aside is a safety dump.
     if is_pg and target_tables > 0:
         if moved_aside is None:
-            timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            moved_aside = home / f"{_PRE_RESTORE_PREFIX}{timestamp}"
+            moved_aside = _new_aside_dir(home)
         steps.append(_safety_dump_db(resolved_dsn or "", moved_aside))
         if not steps[-1].ok:
             return _failed_result(verdict, home, steps, moved_aside)
 
     # --- 3. extract members (manifest-listed paths only) --------------------
+    restorable = [
+        m for m in restorable if m.path not in live_registry_files | live_records
+    ]
     extracted = _extract_members(set_path, home, restorable, roots)
     detail = f"{extracted} member(s) extracted"
+    if live_registry_files:
+        detail += (
+            f"; {len(live_registry_files)} live {REGISTRIES_DIR}/ file(s) kept, not "
+            "overwritten (holds, WORM locks and policies are never rolled back)"
+        )
+    if live_records:
+        detail += (
+            f"; {len(live_records)} live erasure and import record file(s) kept, not "
+            "overwritten"
+        )
     recreated = _recreate_required_capsule_dirs(home, restorable, roots)
     if recreated:
         detail += (
@@ -365,18 +406,24 @@ def restore_backup(
     # restore replays the shreds it brought along. CRUCIALLY, when a LIVE
     # audit log was moved aside by --force, it is a superset of the restored
     # (older) one — shreds applied AFTER the backup was taken live only there.
-    # Both logs are replayed; replay is idempotent, so the union is safe and
-    # the only correct choice (D4: shredded stays shredded).
+    # The same holds for the log every EARLIER --force restore into this home
+    # moved aside: the log restored over it never held those shreds. All are
+    # replayed; replay is idempotent, so the union is safe and the only correct
+    # choice (D4: shredded stays shredded).
     decision_logs: list[Path] = []
     if decision_log_path is not None:
         decision_logs.append(decision_log_path)
     else:
         decision_logs.append(audit_log_path or default_audit_log_path())
-    if moved_aside is not None:
-        aside_audit = moved_aside / "external" / "audit" / "audit.jsonl"
-        if aside_audit.is_file():
-            decision_logs.append(aside_audit)
-    steps.append(_replay_crypto_shreds(home, decision_logs))
+    decision_logs.extend(_aside_audit_logs(home))
+    steps.append(
+        _replay_crypto_shreds(
+            home,
+            decision_logs,
+            capsule_dir=roots.get("capsule_dir"),
+            held_before=held_before,
+        )
+    )
 
     # --- 6. ratchet epoch-regression handling (ADR-0216 D5) -----------------
     steps.append(_ratchet_advance(home))
@@ -545,14 +592,23 @@ def _prepare_external(
                 "hash-chained audit log). Pass --force to move it aside."
             )
         if pre_restore is None:
-            timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            pre_restore = home / f"{_PRE_RESTORE_PREFIX}{timestamp}"
+            pre_restore = _new_aside_dir(home)
         aside = pre_restore / "external" / member.origin / strip_external_prefix(member.path)
         aside.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(dst), str(aside))
         fsync_dir(dst.parent)
         fsync_dir(aside.parent)
     return pre_restore
+
+
+def _is_registry_member(member: BackupMember) -> bool:
+    parts = PurePosixPath(member.path).parts
+    return member.origin == "home" and parts[:1] == (REGISTRIES_DIR,)
+
+
+def _is_record_member(member: BackupMember) -> bool:
+    path = PurePosixPath(member.path)
+    return member.origin == "home" and any(path.is_relative_to(p) for p in RECORD_PATHS)
 
 
 def _prepare_home(home: Path, member_paths: list[str], *, force: bool) -> Optional[Path]:
@@ -567,20 +623,42 @@ def _prepare_home(home: Path, member_paths: list[str], *, force: bool) -> Option
             f"{_PRE_RESTORE_PREFIX}<timestamp>/ directory."
         )
 
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    pre_restore = home / f"{_PRE_RESTORE_PREFIX}{timestamp}"
+    pre_restore: Optional[Path] = None
     top_level = {PurePosixPath(p).parts[0] for p in member_paths}
-    moved = False
-    for name in sorted(top_level):
+    sidecars = {
+        name + suffix
+        for name in top_level
+        if name.endswith((".db", ".duckdb"))
+        for suffix in _DB_SIDECAR_SUFFIXES
+    }
+    for name in sorted(top_level | sidecars):
         existing = home / name
-        if existing.exists():
-            pre_restore.mkdir(parents=True, exist_ok=True)
+        if os.path.lexists(existing):
+            if pre_restore is None:
+                pre_restore = _new_aside_dir(home)
             shutil.move(str(existing), str(pre_restore / name))
-            moved = True
-    if moved:
+    if pre_restore is not None:
         fsync_dir(home)
         fsync_dir(pre_restore)
-    return pre_restore if moved else None
+    return pre_restore
+
+
+def _new_aside_dir(home: Path) -> Path:
+    """Create a ``.pre-restore-…/`` directory no other restore has used.
+
+    The timestamp has one-second resolution. Reusing a directory would move this
+    restore's data over what an earlier one kept there, so a name already taken
+    gets a ``-NN`` suffix; the exclusive ``mkdir`` also holds between processes.
+    """
+    stem = f"{_PRE_RESTORE_PREFIX}{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
+    path = home / stem
+    for attempt in range(2, 101):
+        try:
+            path.mkdir()
+            return path
+        except FileExistsError:
+            path = home / f"{stem}-{attempt:02d}"
+    raise RestoreError(f"No unused {stem} directory under {home}; retry in a second.")
 
 
 def _extract_members(
@@ -736,7 +814,11 @@ def _run_migrations(home: Path) -> RestoreStepResult:
 
 
 def _replay_crypto_shreds(
-    home: Path, decision_log_paths: Path | list[Path]
+    home: Path,
+    decision_log_paths: Path | list[Path],
+    *,
+    capsule_dir: Optional[Path] = None,
+    held_before: Sequence[str] = (),
 ) -> RestoreStepResult:
     """Re-apply every applied CRYPTO_SHRED from the retention decision log(s) (D4).
 
@@ -865,7 +947,7 @@ def _replay_crypto_shreds(
         if record.get("reason") == "no_dek":
             noop += 1  # nothing was ever shredded for this record
             continue
-        subject_id = _resolve_subject(record)
+        subject_id = _resolve_subject(record, home)
         if subject_id is None:
             unresolved.append(str(record.get("record_id") or record.get("item_id")))
             continue
@@ -875,7 +957,7 @@ def _replay_crypto_shreds(
             continue
         if exists:
             if hold_ids is None:
-                hold_ids = _active_hold_ids(home)
+                hold_ids = _holds_binding_replay(home, capsule_dir, held_before)
             if hold_ids:
                 held.append(str(record.get("item_id")))
                 continue
@@ -902,7 +984,7 @@ def _replay_crypto_shreds(
             )
         for subject_id, fingerprint in matched:
             if hold_ids is None:
-                hold_ids = _active_hold_ids(home)
+                hold_ids = _holds_binding_replay(home, capsule_dir, held_before)
             if hold_ids:
                 held.append(f"erasure {fingerprint[:19]}")
                 continue
@@ -1998,6 +2080,11 @@ def _read_shred_records(decision_log_path: Path) -> Optional[list[dict[str, obje
     return records
 
 
+def _aside_audit_logs(home: Path) -> list[Path]:
+    """The audit log each ``--force`` restore into *home* moved aside (replay is a union)."""
+    return sorted(home.glob(f"{_PRE_RESTORE_PREFIX}*/external/audit/audit.jsonl"))
+
+
 def _iter_log_entries(log_path: Path) -> Iterator[Optional[dict[str, object]]]:
     """Every non-blank line of an audit log: its JSON object, or None when unparsed.
 
@@ -2108,29 +2195,50 @@ def _audit_chain_errors(log_path: Path) -> list[str]:
         return [f"unreadable: {exc}"]
 
 
-def _active_hold_ids(home: Path) -> list[str]:
+def _holds_binding_replay(
+    home: Path, capsule_dir: Optional[Path], held_before: Sequence[str]
+) -> list[str]:
+    """Holds in force before the restore moved anything, plus those in force now."""
+    return list(dict.fromkeys([*held_before, *_active_hold_ids(home, capsule_dir)]))
+
+
+def _active_hold_ids(home: Path, capsule_dir: Optional[Path] = None) -> list[str]:
     """Active legal holds that bind this deployment or the restored home.
 
     The unified hold store (canonical ``$NOVAFABRIC_HOME/registries``, the legacy
-    working-directory root) plus the restored home's own ``registries/``. Holds are
+    working-directory root), the restored home's own ``registries/`` and the old
+    locations beside the capsule store (the deployment's, and *capsule_dir* when
+    the restore writes elsewhere). Holds are
     registry-global today, as for every other deletion path. Fails closed: a
     ledger that cannot be read counts as a hold.
     """
-    from novafabric.retention.holds import active_hold_ids  # noqa: PLC0415
+    from novafabric._paths import capsule_dir_for_home  # noqa: PLC0415
+    from novafabric.retention.holds import (  # noqa: PLC0415
+        active_hold_ids,
+        capsule_base_holds_roots,
+    )
 
+    stores = [capsule_dir_for_home(home)]
+    if capsule_dir is not None:
+        stores.append(capsule_dir)
+    roots = [home / "registries"]
+    for store in stores:
+        roots.extend(capsule_base_holds_roots(store))
     try:
-        return active_hold_ids(extra_roots=[home / "registries"])
+        return active_hold_ids(extra_roots=roots)
     except OSError as exc:
         return [f"__unreadable__:{exc.__class__.__name__}"]
 
 
-def _resolve_subject(record: dict[str, object]) -> Optional[str]:
+def _resolve_subject(record: dict[str, object], home: Path) -> Optional[str]:
     """Data-subject id for a shred record, via its erasure receipt.
 
     The receipt path comes from the log, so the receipt must belong to the record:
     a regular file (a symbolic link is refused) named ``<item_id>.receipt.json``,
     the name both receipt writers give it (``retention.actions`` and
-    ``pii.erasure_queue``).
+    ``pii.erasure_queue``). The log records an absolute path; when nothing is
+    there (another machine, another home) the same name is read from the restored
+    home's ``evidence/erasure/``.
     """
     receipt_ref = record.get("erasure_receipt_ref")
     item_id = record.get("item_id")
@@ -2141,6 +2249,8 @@ def _resolve_subject(record: dict[str, object]) -> Optional[str]:
     receipt_path = Path(receipt_ref)
     if receipt_path.name != f"{item_id}.receipt.json":
         return None
+    if not os.path.lexists(receipt_path):
+        receipt_path = home / "evidence" / "erasure" / receipt_path.name
     if receipt_path.is_symlink() or not receipt_path.is_file():
         return None
     try:

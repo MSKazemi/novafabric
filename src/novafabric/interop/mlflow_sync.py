@@ -21,8 +21,12 @@ responses, environment, command, paths, host names, metrics or job outcome are
 sent, and the capsule is only read.
 
 The run is found again by its capsule run id tag, so publishing twice creates one
-run. That lookup is not a lock: MLflow has no unique constraint, so two publishes
-of the same capsule running at the same moment can both create a run.
+run. MLflow has no unique constraint, so a write also holds an exclusive ``flock`` on
+``.<capsule run id>.mlflow-publish.lock`` beside the capsule directory, from the
+lookup to the last check. A second publisher does not wait: it gets
+``publish_in_progress``. The lock reaches only publishers that open that same file
+on a filesystem that enforces ``flock`` between them; a platform without ``fcntl``
+(Windows) publishes without a lock. See docs/integrations/mlflow.md.
 
 As in :mod:`novafabric.interop.mlflow_link`, ``MLFLOW_TRACKING_URI`` is not
 consulted and ``mlflow`` is an optional import.
@@ -31,6 +35,8 @@ consulted and ``mlflow`` is an optional import.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -45,6 +51,7 @@ from novafabric.interop.mlflow_link import (
     _capsule_identity,
     _default_client,
     _describe_source,
+    _exclusive_lock,
 )
 
 _log = logging.getLogger(__name__)
@@ -71,6 +78,8 @@ PublishStatus = Literal[
     "conflict",
     "run_deleted",
     "run_unavailable",
+    "publish_in_progress",
+    "lock_unavailable",
     "write_failed",
     "terminate_failed",
     "readback_failed",
@@ -158,6 +167,21 @@ def _end_record(client: SyncClient, run_id: str) -> bool:
     return True
 
 
+@contextmanager
+def _publish_lock(capsule_dir: Path, capsule_run_id: str) -> Iterator[PublishStatus | None]:
+    """Yield ``None`` while this caller may write, else the status that says why not.
+
+    The file is beside the capsule, so the capsule is not changed.
+    """
+    # capsule_run_id matched _ID_RE, so it is a plain file name part.
+    path = capsule_dir.resolve().parent / f".{capsule_run_id}.mlflow-publish.lock"
+    with _exclusive_lock(path) as refused:
+        if refused is None:
+            yield None
+        else:
+            yield "publish_in_progress" if refused == "busy" else "lock_unavailable"
+
+
 def publish_run(
     capsule_dir: str | Path,
     *,
@@ -170,7 +194,8 @@ def publish_run(
 
     An existing run with the same capsule run id and another digest is a
     ``conflict``; a deleted one is not recreated. A remote failure is reported in
-    ``status``, not raised, and publishing again is safe.
+    ``status``, not raised, and publishing again is safe. Without the publish lock
+    (see the module docstring) nothing is looked up or written; a dry run takes none.
 
     Raises:
         MlflowLinkError: bad experiment id, unusable or unfinished capsule,
@@ -203,6 +228,26 @@ def publish_run(
 
     if client is None:
         return receipt("local_only")
+
+    def publish() -> MlflowPublishReceipt:
+        return _publish_to(client, experiment_id, capsule_run_id, tags, dry_run, receipt)
+
+    if dry_run:
+        return publish()
+    with _publish_lock(Path(capsule_dir), capsule_run_id) as refused:
+        return receipt(refused) if refused else publish()
+
+
+def _publish_to(
+    client: SyncClient,
+    experiment_id: str,
+    capsule_run_id: str,
+    tags: dict[str, str],
+    dry_run: bool,
+    receipt: Callable[..., MlflowPublishReceipt],
+) -> MlflowPublishReceipt:
+    """Look the run up and, unless *dry_run*, create or finish it."""
+    digest = tags[TAG_CAPSULE_DIGEST]
     try:
         # capsule_run_id matched _ID_RE, so it cannot break out of the quotes.
         found = list(
