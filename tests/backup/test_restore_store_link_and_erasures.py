@@ -17,6 +17,7 @@ import pytest
 from typer.testing import CliRunner
 
 from novafabric.backup import create_backup, restore_backup
+from novafabric.backup.coverage import HOME_CAPSULE_TREES
 from novafabric.backup.restore import RestoreError, _not_before, _purged_ids
 from novafabric.cli.main import app
 from novafabric.lineage._store import LineageStore
@@ -90,12 +91,12 @@ def _ledger(root: Path, hold_id: str, *, released_at: str | None = None) -> Path
     return path
 
 
-def _link_the_store(home: Path, tmp_path: Path) -> Path:
-    """Move ``<home>/capsules`` to other storage behind a link; return that storage."""
+def _link_the_store(home: Path, tmp_path: Path, tree: str = "capsules") -> Path:
+    """Move ``<home>/<tree>`` to other storage behind a link; return that storage."""
     disk = tmp_path / "mnt" / "x"
-    disk.mkdir(parents=True)
-    (home / "capsules").rename(disk / "capsules")
-    (home / "capsules").symlink_to(disk / "capsules")
+    disk.mkdir(parents=True, exist_ok=True)
+    (home / tree).rename(disk / tree)
+    (home / tree).symlink_to(disk / tree)
     return disk
 
 
@@ -228,6 +229,147 @@ def test_a_broken_external_store_link_refuses_before_anything_moves(
         restore_backup(archive, home=home, force=True)
 
     assert sorted(p.name for p in home.iterdir()) == before
+
+
+# -- the same for every capsule tree of the home ------------------------------
+
+
+def _deletable(store: Path, run_id: str) -> Path:
+    capsule = _capsule(store, run_id)
+    (capsule / "capsule.yaml").write_text(f"run_id: {run_id}\n")  # what delete looks for
+    return capsule
+
+
+def _exit_code(*args: str) -> int:
+    return CliRunner().invoke(app, list(args), catch_exceptions=False).exit_code
+
+
+def _delete_run(store: Path, run_id: str) -> int:
+    return _exit_code(
+        "capsule", "delete", run_id, "-r", "prod", "--force", "--capsule-dir", str(store)
+    )
+
+
+def _erase_run(store: Path) -> int:
+    return _exit_code(
+        "pii", "erase", "subj", "--retention-months", "0", "--capsule-dir", str(store)
+    )
+
+
+def _has_key(home: Path) -> bool:
+    deks = DEKStore(home / "dek.db")
+    try:
+        return deks.get_dek("subj") is not None
+    finally:
+        deks.close()
+
+
+@pytest.mark.parametrize("chain", [False, True])
+@pytest.mark.parametrize("tree", HOME_CAPSULE_TREES)
+def test_every_tree_keeps_its_holds_over_repeated_restores(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tree: str, chain: bool
+) -> None:
+    if tree == "capsules":  # capture writes elsewhere; the home's tree still counts
+        monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(tmp_path / "data" / "capsules"))
+        _capsule(tmp_path / "data" / "capsules", "other")
+    store = home / tree
+    _deletable(store, "run1")
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    disk = _link_the_store(home, tmp_path, tree)
+    if chain:
+        hop = tmp_path / "hop" / tree
+        hop.parent.mkdir()
+        hop.symlink_to(disk / tree)
+        store.unlink()
+        store.symlink_to(hop)
+    _ledger(disk / "registries", "hold-beside")
+    assert _delete_run(store, "run1") != 0
+    assert _erase_run(store) == 3
+
+    for _ in range(2):
+        result = restore_backup(archive, home=home, force=True)
+
+        assert result.ok, [s for s in result.steps if not s.ok]
+        assert not store.is_symlink()
+        # Both are tried before either is judged: (delete refused, erase exit code).
+        assert (_delete_run(store, "run1") != 0, _erase_run(store)) == (True, 3)
+        assert (store / "run1" / "capsule.yaml").is_file()
+        assert _has_key(home)
+        assert active_hold_ids() == ["hold-beside"]
+
+    # Released, it binds nothing any more.
+    release_hold("hold-beside", actor="test")
+    assert _delete_run(store, "run1") == 0
+    assert not (store / "run1").exists()
+    assert _erase_run(store) == 0
+    assert not _has_key(home)
+
+
+def test_without_an_active_hold_a_run_can_be_deleted_after_the_restore(
+    home: Path, tmp_path: Path
+) -> None:
+    _deletable(home / "runs", "run1")
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    disk = _link_the_store(home, tmp_path, "runs")
+    _ledger(disk / "registries", "hold-old", released_at="2026-01-01T00:00:00+00:00")
+
+    result = restore_backup(archive, home=home, force=True)
+
+    assert result.ok, [s for s in result.steps if not s.ok]
+    assert "legal hold" not in _step(result, "prepare-home")
+    assert _delete_run(home / "runs", "run1") == 0
+    assert _erase_run(home / "runs") == 0
+
+
+def test_an_erasure_is_not_replayed_over_a_hold_beside_the_runs(
+    home: Path, tmp_path: Path
+) -> None:
+    _deletable(home / "runs", "run1")
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    receipt = _erase(home)
+    assert isinstance(receipt, ErasureReceipt)
+    audit_erasure("subj", receipt, actor="test", via="nova pii erase")
+    disk = _link_the_store(home, tmp_path, "runs")
+    _ledger(disk / "registries", "hold-beside")
+
+    result = restore_backup(archive, home=home, force=True)
+
+    assert "crypto-shred-replay" in [s.name for s in result.steps if not s.ok]
+    assert _has_key(home)
+
+
+def test_trees_on_the_same_storage_have_their_holds_copied_once(
+    home: Path, tmp_path: Path
+) -> None:
+    for tree in HOME_CAPSULE_TREES:
+        _capsule(home / tree, f"in-{tree}")
+    archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
+    for tree in HOME_CAPSULE_TREES:
+        disk = _link_the_store(home, tmp_path, tree)
+    _ledger(disk / "registries", "hold-beside")
+    (disk / "registries" / "reg" / "worm.db").write_bytes(b"")
+    alias = tmp_path / "alias"  # another spelling of the same place
+    alias.symlink_to(disk)
+
+    result = restore_backup(archive, home=home, force=True, capsule_dir=alias / "capsules")
+
+    detail = _step(result, "prepare-home")
+    assert "1 legal hold record(s)" in detail
+    assert detail.count("worm.db") == 1
+    ledger = home / "registries" / "reg" / "holds.jsonl"
+    assert len(ledger.read_text().splitlines()) == 1
+
+
+def test_a_backup_names_the_holds_beside_linked_runs(home: Path, tmp_path: Path) -> None:
+    _capsule(home / "runs", "run1")
+    disk = _link_the_store(home, tmp_path, "runs")
+    _ledger(disk / "registries", "hold-beside")
+
+    result = create_backup(tmp_path / "set.tar.gz", home=home)
+
+    row = next(c for c in result.manifest.coverage if c.component == "legacy-holds")
+    assert row.status == "skipped"
+    assert str(disk / "registries") in (row.detail or "")
 
 
 # -- capsules that a retention purge erased ----------------------------------

@@ -502,7 +502,8 @@ files aside together with it.
     `nova kg ingest --all --path <graph file>`. Counts that did not come from capsules
     (`--source nats`) are not rebuilt; they stay only in the set.
 - **Legal holds beside a linked capsule store.** Older servers wrote holds beside the store. When
-  `--force` replaces a link on the way to the store, the active holds there are first copied into
+  `--force` replaces a link on the way to a store (`<home>/capsules`, `<home>/runs` or the
+  configured one), the active holds there are first copied into
   `<home>/registries/`, and the `prepare-home` step says so. If such a location cannot be read
   (storage not mounted), a hold named `hold-unread-…` is placed instead and keeps deletion
   refused: check the holds there, then `nova hold release <id>`. WORM locks and retention

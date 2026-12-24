@@ -76,8 +76,10 @@ from novafabric.backup.coverage import (
     CAPSULE_DIR_ARC,
     CAPSULE_DIR_ORIGIN,
     ERASURE_QUEUE_DB,
+    HOME_CAPSULE_TREES,
     RECORD_PATHS,
     REGISTRIES_DIR,
+    capsule_stores,
     default_audit_log_path,
     resolve_origin_root,
     strip_external_prefix,
@@ -139,8 +141,6 @@ CAPSULE_REQUIRED_DIRS: tuple[str, ...] = ("inputs", "outputs")
 #: A directory holding this file is a capsule root (the marker ``nova validate`` uses).
 _CAPSULE_MARKER = "capsule.yaml"
 
-#: Home-origin trees that hold capsules (``create._CAPSULE_DIRS``).
-_HOME_CAPSULE_TREES = ("capsules", "runs")
 
 
 class RestoreError(Exception):
@@ -475,7 +475,7 @@ def restore_backup(
     steps.append(_run_migrations(home))
     index_dbs = {m.path for m in restorable} & {"registry.db", "metadata.db"}
     if erased and (index_dbs or is_pg):
-        stores = {home / name for name in _HOME_CAPSULE_TREES} | {
+        stores = {home / name for name in HOME_CAPSULE_TREES} | {
             resolve_origin_root(CAPSULE_DIR_ORIGIN, home, capsule_dir=capsule_dir)
         }
         steps.append(
@@ -788,26 +788,23 @@ def _carry_holds_from_replaced_store(
 ) -> _CarriedHolds:
     """Copy holds that moving *moving* aside would take out of every reader's sight.
 
-    Holds written by older servers sit beside the capsule store. When the store is
-    reached through a link this restore replaces, nothing points at them
-    afterwards, so their active lines go into ``<home>/registries`` first. A
-    location that cannot be read becomes a hold of its own, in every registry the
-    restored home has: in doubt, a hold stays in force.
+    Holds written by older servers sit beside the capsule store. When a store
+    (:func:`capsule_stores`) is reached through a link this restore replaces,
+    nothing points at them afterwards, so their active lines go into
+    ``<home>/registries`` first. A location that cannot be read becomes a hold of
+    its own, in every registry the restored home has: in doubt, a hold stays in
+    force.
     """
-    from novafabric._paths import capsule_dir_for_home  # noqa: PLC0415
-
-    stores = [capsule_dir_for_home(home)]
-    if capsule_dir is not None:
-        stores.append(capsule_dir)
     replaced = [home / name for name in moving]
     canonical = home / REGISTRIES_DIR
-    old_roots = [
-        root
-        for store in stores
-        if _reached_through(store, replaced)
-        for root in capsule_base_holds_roots(store)
-        if os.path.realpath(root) != os.path.realpath(canonical)
-    ]
+    # By real path: stores that share a parent must not have their holds copied twice.
+    by_real_path: dict[str, Path] = {}
+    for store in capsule_stores(home, capsule_dir):
+        if _reached_through(store, replaced):
+            for root in capsule_base_holds_roots(store):
+                by_real_path.setdefault(os.path.realpath(root), root)
+    by_real_path.pop(os.path.realpath(canonical), None)
+    old_roots = list(by_real_path.values())
     if not old_roots:
         return _CarriedHolds({})
     try:
@@ -848,7 +845,7 @@ def _carry_holds_from_replaced_store(
         ) from exc
     left = [
         str(path)
-        for root in dict.fromkeys(old_roots)
+        for root in old_roots
         for name in (WORM_DB_FILENAME, RETENTION_POLICY_FILENAME)
         # A root that cannot be listed yields nothing here; the hold above covers it.
         for path in sorted(root.glob(f"*/{name}"))
@@ -931,7 +928,7 @@ def _not_before(stamp: object, since: str) -> bool:
 def _erased_capsule(member: BackupMember, erased: set[str]) -> Optional[str]:
     """The erased run id whose capsule or stored scores *member* is part of."""
     parts = PurePosixPath(member.path).parts
-    if member.origin == "home" and parts[:1] and parts[0] in (*_HOME_CAPSULE_TREES, "scores"):
+    if member.origin == "home" and parts[:1] and parts[0] in (*HOME_CAPSULE_TREES, "scores"):
         rest = parts[1:]
     elif member.origin == CAPSULE_DIR_ORIGIN and parts[:2] == PurePosixPath(CAPSULE_DIR_ARC).parts:
         rest = parts[2:]
@@ -1100,7 +1097,7 @@ def _conflicting_copies(
 def _capsule_tree_root(member: BackupMember) -> Optional[PurePosixPath]:
     """The capsule-tree prefix a member's path is under, or ``None``."""
     path = PurePosixPath(member.path)
-    if member.origin == "home" and path.parts[:1] and path.parts[0] in _HOME_CAPSULE_TREES:
+    if member.origin == "home" and path.parts[:1] and path.parts[0] in HOME_CAPSULE_TREES:
         return PurePosixPath(path.parts[0])
     if member.origin == CAPSULE_DIR_ORIGIN and member.path.startswith(f"{CAPSULE_DIR_ARC}/"):
         return PurePosixPath(CAPSULE_DIR_ARC)
@@ -2604,22 +2601,14 @@ def _active_hold_ids(home: Path, capsule_dir: Optional[Path] = None) -> list[str
 
     The unified hold store (canonical ``$NOVAFABRIC_HOME/registries``, the legacy
     working-directory root), the restored home's own ``registries/`` and the old
-    locations beside the capsule store (the deployment's, and *capsule_dir* when
-    the restore writes elsewhere). Holds are
+    locations beside every capsule store (:func:`capsule_stores`). Holds are
     registry-global today, as for every other deletion path. Fails closed: a
     ledger that cannot be read counts as a hold.
     """
-    from novafabric._paths import capsule_dir_for_home  # noqa: PLC0415
-    from novafabric.retention.holds import (  # noqa: PLC0415
-        active_hold_ids,
-        capsule_base_holds_roots,
-    )
+    from novafabric.retention.holds import active_hold_ids  # noqa: PLC0415
 
-    stores = [capsule_dir_for_home(home)]
-    if capsule_dir is not None:
-        stores.append(capsule_dir)
-    roots = [home / "registries"]
-    for store in stores:
+    roots = [home / REGISTRIES_DIR]
+    for store in capsule_stores(home, capsule_dir):
         roots.extend(capsule_base_holds_roots(store))
     try:
         return active_hold_ids(extra_roots=roots)

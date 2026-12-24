@@ -54,6 +54,7 @@ from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.backup.coverage import (
     CAPSULE_DIR_ARC,
     CAPSULE_DIR_ORIGIN,
+    HOME_CAPSULE_TREES,
     CoverageError,
     collect_extended_components,
     copy_tree_files,
@@ -83,9 +84,6 @@ MANIFEST_NAME = "manifest.json"
 
 #: In-archive name of the DSSE envelope over the manifest body, when signed.
 MANIFEST_DSSE_NAME = "manifest.dsse.json"
-
-#: Capsule directories backed up from the NovaFabric home, when present.
-_CAPSULE_DIRS = ("capsules", "runs")
 
 _DENY_SUFFIXES = (".pem", ".key")
 _DENY_NAMES = frozenset({".serve-token", ".server-token", ".env"})
@@ -328,7 +326,7 @@ def create_backup(
         # bucket is the durability layer, the listing below is the proof.
         capsule_members = 0
         omitted_files: list[str] = []
-        capsule_dirs = _CAPSULE_DIRS if manifest_profile != PROFILE_MANIFEST_ONLY else ()
+        capsule_dirs = HOME_CAPSULE_TREES if manifest_profile != PROFILE_MANIFEST_ONLY else ()
         for dirname in capsule_dirs:
             src_dir = home / dirname
             if not src_dir.is_dir():
@@ -397,7 +395,7 @@ def create_backup(
                         ),
                     )
                 )
-            stores = [home / name for name in _CAPSULE_DIRS]
+            stores = [home / name for name in HOME_CAPSULE_TREES]
             if external_capsules is not None:
                 stores.append(external_capsules)
             stranded = _only_copies_left_out(stores)
@@ -601,7 +599,7 @@ def _unarchived_sibling_store(home: Path, external: Optional[Path]) -> Optional[
     if home.resolve() == (Path.home() / ".novafabric").resolve():
         return None
     sibling = home.parent / "capsules"
-    archived = [home / name for name in _CAPSULE_DIRS] + ([external] if external else [])
+    archived = [home / name for name in HOME_CAPSULE_TREES] + ([external] if external else [])
     if sibling.resolve() in {path.resolve() for path in archived}:
         return None
     return sibling if first_capsule(sibling) is not None else None
@@ -617,7 +615,7 @@ def _external_capsule_dir(home: Path, capsule_dir: Optional[Path]) -> Optional[P
     if not resolved.is_dir():
         return None
     target = resolved.resolve()
-    if any(target == (home / name).resolve() for name in _CAPSULE_DIRS):
+    if any(target == (home / name).resolve() for name in HOME_CAPSULE_TREES):
         return None
     return resolved
 
@@ -631,7 +629,7 @@ def _missing_capsule_store(home: Path, capsule_dir: Optional[Path]) -> Optional[
     resolved = (capsule_dir or capsule_dir_for_home(home)).expanduser()
     if resolved.is_dir():
         return None
-    if resolved.resolve() in {(home / name).resolve() for name in _CAPSULE_DIRS}:
+    if resolved.resolve() in {(home / name).resolve() for name in HOME_CAPSULE_TREES}:
         return None
     return resolved
 
