@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
 import sqlite3
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import typer
@@ -71,11 +74,51 @@ def _print_under(head: Text, value: object, *, to: Console) -> None:
     Wrapped at the edge of the terminal, padding in a signed text could put words of its
     choice at the start of a line.
     """
-    width = max(to.width - head.cell_len, 20)
-    lines = Text(visible_text(value)).wrap(to, width, overflow="fold")
-    for line in lines or [Text()]:
-        to.print(head + line, soft_wrap=True)
+    for row in _rows(visible_text(value), max(to.width - head.cell_len, 20)):
+        to.print(head + Text(row), soft_wrap=True)
         head = Text(" " * head.cell_len)
+
+
+def _rows(text: str, width: int) -> list[str]:
+    """*text* in pieces that no terminal of *width* columns wraps again, cut after a space.
+
+    How wide a terminal draws a character outside ASCII depends on the terminal, so each
+    counts as two columns, the most that one gets. Such text may wrap early, never late.
+    """
+    rows, start = [], 0
+    while start < len(text):
+        used, end = 0, start
+        while end < len(text) and used + (columns := 1 if text[end].isascii() else 2) <= width:
+            used, end = used + columns, end + 1
+        if end < len(text):
+            end = text.rfind(" ", start, end) + 1 or end
+        rows.append(text[start:end])
+        start = end
+    return rows or [""]
+
+
+class _LogUnder(logging.Handler):
+    """Prints a warning of the log as the seal commands print signed text.
+
+    It can repeat stored text too. Without a handler Python writes it to stderr as it is.
+    """
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            _print_under(Text("Warning: ", style="yellow"), self.format(record), to=err_console)
+        except Exception:  # noqa: BLE001 -- what logging does: a log line stops no command
+            self.handleError(record)
+
+
+@contextmanager
+def _log_under() -> Iterator[None]:
+    """Print the warnings of NovaFabric's log through :class:`_LogUnder` meanwhile."""
+    handler, logger = _LogUnder(logging.WARNING), logging.getLogger("novafabric")
+    logger.addHandler(handler)
+    try:
+        yield
+    finally:
+        logger.removeHandler(handler)
 
 
 def _print_field(label: str, value: object) -> None:
@@ -488,6 +531,7 @@ def seal_propose_cmd(
 
 
 @seal_app.command("approve")
+@_log_under()
 def seal_approve_cmd(
     proposal_uuid: str = typer.Argument(..., help="Proposal UUID to approve"),
     capsule_id: str = typer.Option(
@@ -730,6 +774,7 @@ def _parse_duration_hours(duration: str) -> int:
 
 
 @seal_app.command("verify")
+@_log_under()
 def seal_verify_cmd(
     capsule_id: str = typer.Argument(
         ..., help="Run id of the capsule to verify, or the capsule directory path"
