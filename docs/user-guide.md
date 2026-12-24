@@ -605,7 +605,10 @@ does not report is left out, never filled with a guess. Tool records always lack
 model records lack
 `gen_ai.request.messages` and `gen_ai.response.choices` in the default content mode, and in
 `full` mode when the messages do not convert as described above. An
-operation name the schema does not list (`general`, say) is kept as sent. The schema lists
+operation name the schema does not list (`general`, say) is kept as sent. A token count
+the span does not report is left out too, and the record is valid without it as long as
+`nova.usage` is present and does not state that count; releases before this change require
+both counts. The schema lists
 OpenTelemetry's `generate_content`; releases before this change reject that name.
 `nova validate` does not check these records.
 

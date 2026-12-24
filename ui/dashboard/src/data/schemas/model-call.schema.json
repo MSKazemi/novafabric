@@ -12,7 +12,7 @@
   ],
   "allOf": [
     {
-      "$comment": "ADR-0321 (additive, optional). A record marked extensions['io.novafabric.replay_placeholder'] is a replay capsule placeholder for a call a mocked replay did not serve (it ran live, was refused, or matched nothing): it carries only what the replay observed, so the fields it could not observe are not required. Every record without the mark needs every field, exactly as before.",
+      "$comment": "ADR-0321 (additive, optional). A record marked extensions['io.novafabric.replay_placeholder'] is a replay capsule placeholder for a call a mocked replay did not serve (it ran live, was refused, or matched nothing): it carries only what the replay observed, so the fields it could not observe are not required. Every record without the mark needs every field, except as 'else' says of the two token counts.",
       "if": {
         "required": ["extensions"],
         "properties": {"extensions": {"required": ["io.novafabric.replay_placeholder"]}}
@@ -32,9 +32,28 @@
           "gen_ai.operation.name",
           "gen_ai.request.messages",
           "gen_ai.response.choices",
-          "gen_ai.usage.input_tokens",
-          "gen_ai.usage.output_tokens",
           "status"
+        ],
+        "$comment": "A record imported over OTLP leaves out a token count its source did not report. gen_ai.usage.input_tokens and output_tokens may each be absent only when nova.usage is there and does not state that count, so the absence is said, never silent. Every other record needs both, as before. Additive: no record that was valid is refused.",
+        "allOf": [
+          {
+            "anyOf": [
+              {"required": ["gen_ai.usage.input_tokens"]},
+              {
+                "required": ["nova.usage"],
+                "properties": {"nova.usage": {"not": {"required": ["input_tokens"]}}}
+              }
+            ]
+          },
+          {
+            "anyOf": [
+              {"required": ["gen_ai.usage.output_tokens"]},
+              {
+                "required": ["nova.usage"],
+                "properties": {"nova.usage": {"not": {"required": ["output_tokens"]}}}
+              }
+            ]
+          }
         ]
       }
     }
