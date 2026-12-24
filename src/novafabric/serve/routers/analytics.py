@@ -32,6 +32,7 @@ into a refusal.
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,13 @@ _FAILED_STATUSES_SQL = "status IS NOT NULL AND status != 'success'"
 #: Below this many durations a bucket's p95 is flagged as resting on a small
 #: sample. It is still the exact percentile of what was measured.
 MIN_PERCENTILE_SAMPLES = 20
+
+#: SQLite page cache of the connections that read the window, in KiB. The queries walk
+#: a date index and fetch one row per entry. When the rows were not stored in date order
+#: (an import, a reindex) neighbouring entries lie on different pages, and with SQLite's
+#: 2 MB default a table larger than that is read from disk about once per row. An upper
+#: bound, not a reservation: a small index uses only the pages it has.
+PAGE_CACHE_KIB = 16 * 1024
 
 
 def _percentile(sorted_values: list[float], q: float) -> float | None:
@@ -204,9 +212,14 @@ def build_analytics_router(
             durations_by_bucket,
         )
 
+        def _connect() -> sqlite3.Connection:
+            conn = get_connection(db_path)
+            conn.execute(f"PRAGMA cache_size = -{PAGE_CACHE_KIB}")
+            return conn
+
         # Outside the watermark cache: a seal can break while no index row changes.
         def _seal_fields() -> dict[str, int]:
-            conn = get_connection(db_path)
+            conn = _connect()
             try:
                 paths = capsule_paths_in_window(conn, since=since, until=until)
             finally:
@@ -215,7 +228,7 @@ def build_analytics_router(
 
         def _compute() -> tuple[dict[str, Any], int]:
             # Whole sqlite lifecycle inside the worker thread (B4).
-            conn = get_connection(db_path)
+            conn = _connect()
             try:
                 init_schema(conn)
                 ensure_runs_cache(conn)
