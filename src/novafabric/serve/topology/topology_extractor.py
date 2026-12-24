@@ -4,24 +4,34 @@ Listens for agent lifecycle events, runs Louvain clustering when the edge
 set changes by ≥ 10%, writes cluster layers to ClusterStore, and enqueues
 TDP delta events on the DeltaBuffer.
 
-Deviation from build prompt: FA2 layout uses networkx spring_layout as a
-v0.1 approximation (FA2 is browser-side only in this Python implementation).
+The clusters are laid out in ``cluster_layout`` (FA2 runs only in the browser). A pass that
+fails says so in ``problem``, which the server passes on to the viewer.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Callable
+from collections import defaultdict
+from typing import Any, Callable, Literal
 
 import networkx as nx  # type: ignore[import-untyped]
 
+from novafabric.serve.topology.cluster_layout import (
+    group_nodes,
+    members_around,
+    place_clusters,
+)
 from novafabric.serve.topology.cluster_store import ClusterStore
 from novafabric.serve.topology.delta_buffer import DeltaBuffer
 
 logger = logging.getLogger(__name__)
 
 _LOUVAIN_TRIGGER_RATIO = 0.10  # 10% edge change triggers re-pass
+
+#: What the last pass could not do. ``layout``: the clusters are right, their places are a
+#: stand-in. ``grouping``: the stored clusters are those of the last pass that worked.
+Problem = Literal["layout", "grouping"]
 
 
 class TopologyExtractor:
@@ -49,6 +59,8 @@ class TopologyExtractor:
 
         self._edges_at_last_pass = 0
         self._louvain_running = False
+        self._pass_wanted = False
+        self.problem: Problem | None = None
 
         # Optional: hook for testing — called after each Louvain pass
         self.on_louvain_complete: Callable[[], None] | None = None
@@ -142,120 +154,119 @@ class TopologyExtractor:
             asyncio.run(self.run_louvain_pass())
 
     async def run_louvain_pass(self) -> None:
+        """Group and lay out the graph as it is now.
+
+        Asked for during a pass, it is done by that pass's caller afterwards: the running
+        one started from an older graph and would leave the newer nodes out.
+        """
         if self._louvain_running:
+            self._pass_wanted = True
             return
         self._louvain_running = True
         try:
-            await asyncio.get_event_loop().run_in_executor(None, self._louvain_sync)
+            while True:
+                self._pass_wanted = False
+                size = (self.node_count(), self.edge_count())
+                # Copied here, on the thread that changes the graph.
+                nodes = {n: dict(attrs) for n, attrs in self._graph.nodes(data=True)}
+                edges = [
+                    (u, v, str(data.get("edge_type", "calls")))
+                    for u, v, data in self._graph.edges(data=True)
+                ]
+                await asyncio.get_running_loop().run_in_executor(
+                    None, self._louvain_sync, nodes, edges
+                )
+                if not self._pass_wanted or size == (self.node_count(), self.edge_count()):
+                    break
         finally:
             self._louvain_running = False
         if self.on_louvain_complete:
             self.on_louvain_complete()
 
-    def _louvain_sync(self) -> None:
+    def _louvain_sync(
+        self, nodes: dict[str, dict[str, Any]], edges: list[tuple[str, str, str]]
+    ) -> None:
         """Run Louvain + layout and write cluster layer (blocking, runs in thread pool)."""
-        if self._graph.number_of_nodes() == 0:
+        if not nodes:
             return
-
-        import community as community_louvain  # type: ignore[import-untyped]  # python-louvain
-
-        # Louvain requires undirected graph
-        ug = self._graph.to_undirected()
+        before = self.problem
         try:
-            partition = community_louvain.best_partition(
-                ug, resolution=self._resolution, random_state=42
-            )
+            computed = self._group_and_store(nodes, edges)
         except Exception as exc:
-            logger.warning("Louvain failed: %s — skipping cluster pass", exc)
+            logger.warning("topology grouping failed: %s; the last clusters stay", exc)
+            self.problem = "grouping"
+            if before != self.problem:
+                # The viewer reads the clusters again, and with them that they are old.
+                self._delta_buffer.enqueue({"type": "topology_reset"})
             return
+        self.problem = None if computed else "layout"
+        self._edges_at_last_pass = len(edges)
+        # Notify all clients: topology was reset
+        self._delta_buffer.enqueue({"type": "topology_reset"})
+
+    def _group_and_store(
+        self, nodes: dict[str, dict[str, Any]], edges: list[tuple[str, str, str]]
+    ) -> bool:
+        """Write the new cluster layer. False: its positions are a stand-in."""
+        partition = group_nodes(nodes, ((u, v) for u, v, _ in edges), self._resolution)
 
         # Collapse all degree-0 nodes into one shared "misc" cluster so the
         # dashboard shows a single super-node for unconnected runs rather than
         # one singleton per node.
         if self._collapse_isolated:
-            degrees = dict(ug.degree())
-            isolated = [n for n in ug.nodes() if degrees.get(n, 0) == 0]
-            if isolated:
-                connected_cids = [
-                    partition[n] for n in ug.nodes() if degrees.get(n, 0) > 0
-                ]
-                misc_cid = (max(connected_cids) + 1) if connected_cids else 0
-                for n in isolated:
+            linked = {n for u, v, _ in edges for n in (u, v)}
+            misc_cid = max((partition[n] for n in linked), default=-1) + 1
+            for n in nodes:
+                if n not in linked:
                     partition[n] = misc_cid
 
-        # Compute positions via spring layout (networkx — v0.1 FA2 approximation)
-        try:
-            pos = nx.spring_layout(ug, seed=42, k=1.5)
-        except Exception:
-            pos = dict.fromkeys(ug.nodes(), (0.0, 0.0))
-
-        # Build cluster metadata
-        from collections import defaultdict
         cluster_nodes: dict[int, list[str]] = defaultdict(list)
-        for node, cid in partition.items():
-            cluster_nodes[cid].append(node)
+        for node in sorted(nodes):
+            cluster_nodes[partition[node]].append(node)
 
-        # Count inter-cluster edges
+        links: dict[tuple[int, int], int] = defaultdict(int)
         inter_cluster: dict[int, int] = defaultdict(int)
-        for u, v in self._graph.edges():
-            cu, cv = partition.get(u, -1), partition.get(v, -1)
+        for u, v, _ in edges:
+            cu, cv = partition[u], partition[v]
             if cu != cv:
+                links[(cu, cv)] += 1
                 inter_cluster[cu] += 1
                 inter_cluster[cv] += 1
 
-        # Compute centroids
+        placement = place_clusters({c: len(m) for c, m in cluster_nodes.items()}, links)
+
         cluster_rows: list[dict[str, object]] = []
         agent_nodes: list[dict[str, object]] = []
-        for cid, nodes in cluster_nodes.items():
-            xs = [pos[n][0] for n in nodes if n in pos]
-            ys = [pos[n][1] for n in nodes if n in pos]
-            cx = sum(xs) / len(xs) if xs else 0.0
-            cy = sum(ys) / len(ys) if ys else 0.0
+        for cid, members in cluster_nodes.items():
+            centre = placement.centres[cid]
             cluster_rows.append({
                 "cluster_id": cid,
-                "centroid_x": cx,
-                "centroid_y": cy,
-                "agent_count": len(nodes),
+                "centroid_x": centre[0],
+                "centroid_y": centre[1],
+                "agent_count": len(members),
                 "inter_cluster_edges": inter_cluster.get(cid, 0),
             })
-            for node in nodes:
-                x, y = pos.get(node, (cx, cy))
-                attrs = self._graph.nodes[node]
+            for node, (x, y) in zip(members, members_around(centre, len(members)), strict=True):
+                attrs = nodes[node]
                 agent_nodes.append({
                     "node_id": node,
                     "agent_type": attrs.get("agent_type", "unknown"),
                     "status": attrs.get("status", "idle"),
                     "cluster_id": cid,
-                    "pos_x": float(x),
-                    "pos_y": float(y),
+                    "pos_x": x,
+                    "pos_y": y,
                 })
 
-        # Write to ClusterStore (sync wrapper around async methods)
-        # Build agent_edges
-        agent_edge_rows: list[dict[str, object]] = []
-        for u, v, data in self._graph.edges(data=True):
-            cu = partition.get(u, -1)
-            agent_edge_rows.append({
-                "source_id": u,
-                "target_id": v,
-                "edge_type": data.get("edge_type", "calls"),
-                "cluster_id": cu,
-            })
+        agent_edge_rows: list[dict[str, object]] = [
+            {"source_id": u, "target_id": v, "edge_type": kind, "cluster_id": partition[u]}
+            for u, v, kind in edges
+        ]
 
         # Write synchronously via threading.Lock (safe from ThreadPoolExecutor).
         # asyncio.run() / run_coroutine_threadsafe both deadlock here because the
         # main event loop is blocked waiting for this executor task to finish.
-        try:
-            self._cluster_store.write_all_sync(cluster_rows, agent_nodes, agent_edge_rows)
-        except Exception as exc:
-            logger.warning("ClusterStore write failed: %s", exc)
-
-        self._edges_at_last_pass = self._graph.number_of_edges()
-
-        # Notify all clients: topology was reset
-        self._delta_buffer.enqueue({"type": "topology_reset"})
+        self._cluster_store.write_all_sync(cluster_rows, agent_nodes, agent_edge_rows)
         logger.info(
-            "Louvain re-pass complete: %d clusters, %d nodes",
-            len(cluster_rows),
-            len(agent_nodes),
+            "Louvain re-pass complete: %d clusters, %d nodes", len(cluster_rows), len(agent_nodes)
         )
+        return placement.computed

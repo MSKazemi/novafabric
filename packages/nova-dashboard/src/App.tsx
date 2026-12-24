@@ -37,6 +37,7 @@ import {
 } from "./auth/serveToken.js";
 import {
   clusterEdgesUrl,
+  TOPOLOGY_PROBLEM_HEADER,
   clustersUrl,
   metricsSseUrl,
   mintStreamTicket,
@@ -69,6 +70,16 @@ export const TOPOLOGY_NOT_ENABLED =
   "Live topology is not enabled on this server: it answers HTTP 404 for the topology routes, " +
   "which nova serve mounts only when started with --topology.";
 export const TOPOLOGY_ENABLE_COMMAND = "nova serve --experimental --topology";
+
+/** What the server says it could not do with the graph (the values of the header). */
+export const SERVER_PROBLEMS: Record<string, string> = {
+  layout:
+    "The server could not compute the layout. The clusters are right, but they are placed on a " +
+    "plain spiral: where they stand and how close they are means nothing.",
+  grouping:
+    "The server could not group the graph anew. The clusters are those of the last time it " +
+    "worked, or none if it never did; newer runs may be missing.",
+};
 
 /** A failed request that carries its HTTP status. */
 class HttpError extends Error {
@@ -112,6 +123,7 @@ export default function App(): React.ReactElement {
   const [mismatch, setMismatch] = useState<string | null>(null);
   const [graphProblem, setGraphProblem] = useState<GraphProblem | null>(null);
   const [graphLoading, setGraphLoading] = useState(false);
+  const [serverProblem, setServerProblem] = useState<string | null>(null);
   // Counts the times the server's clusters may have changed: the list views read again.
   const [listVersion, setListVersion] = useState(0);
   const loadGraphRef = useRef<(() => void) | null>(null);
@@ -201,6 +213,7 @@ export default function App(): React.ReactElement {
         if (again) model.applyDeltaBatch([{ type: "topology_reset", seq: 0 }]);
         model.applyClusterLayer(buf);
         clustersRead = true;
+        setServerProblem(layer.headers.get(TOPOLOGY_PROBLEM_HEADER));
         graphShown = true;
         if (held !== null) {
           if (held.length > 0) model.applyDeltaBatch(held);
@@ -423,6 +436,23 @@ export default function App(): React.ReactElement {
           }}
         >
           {STREAM_DOWN_NOTICE}
+        </div>
+      )}
+
+      {/* The lists show the same clusters, so an old grouping concerns them too. */}
+      {serverProblem && SERVER_PROBLEMS[serverProblem] && (serverProblem !== "layout" || isGraph) && (
+        <div
+          role="alert"
+          style={{
+            padding: "6px 12px",
+            background: "#fffbeb",
+            borderBottom: "1px solid #e5e7eb",
+            color: "#374151",
+            fontSize: 12,
+            fontFamily: "monospace",
+          }}
+        >
+          {SERVER_PROBLEMS[serverProblem]}
         </div>
       )}
 

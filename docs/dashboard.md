@@ -1182,8 +1182,19 @@ does not do this yet)*. The viewer keeps the last good data on screen and says w
 - **3D view:** a failed window list or snapshot can be retried. A closed live connection
   is stated in words, because a newer window then does not show itself.
 
+- **The server could not lay out or group the graph:** the viewer says so. After a failed
+  layout the clusters stand on a plain spiral, and their places mean nothing; after a failed
+  grouping the clusters are those of the last grouping that worked.
+
 The viewer reads the clusters again by itself when the server regroups them and when a
 dropped topology stream reconnects. Such a reload closes clusters that you had expanded.
+
+**Where the clusters stand** *(works today on the server; keeping an expanded cluster's members in
+their own area needs the rebuilt viewer bundle)*. The server lays out the clusters, not every node,
+so a graph of any size needs no extra package. The same graph always gets the same places, and no two
+clusters share one. Up to 400 clusters, linked clusters pull each other closer; above that they
+stand on a spiral, linked clusters one after the other. The members of a cluster that you expand
+stay in its own area.
 
 **On a server without `--topology`** *(works today)*. `nova serve` mounts the topology
 routes only with `--topology`. Started without it, it still serves the `/topology/`

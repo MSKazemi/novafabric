@@ -52,6 +52,39 @@ CREATE TABLE IF NOT EXISTS agent_edges (
 """
 
 
+#: The columns of each table, with the value of one that a row may leave out.
+_REQUIRED: Any = object()
+_COLUMNS: dict[str, dict[str, Any]] = {
+    "cluster_layer": dict.fromkeys(
+        ("cluster_id", "centroid_x", "centroid_y", "agent_count", "inter_cluster_edges"), _REQUIRED
+    ),
+    "agent_nodes": {
+        "node_id": _REQUIRED, "agent_type": "unknown", "status": "idle",
+        "cluster_id": _REQUIRED, "pos_x": 0.0, "pos_y": 0.0,
+    },
+    "agent_edges": {
+        "source_id": _REQUIRED, "target_id": _REQUIRED, "edge_type": "calls",
+        "cluster_id": _REQUIRED,
+    },
+}
+
+
+def _insert(conn: duckdb.DuckDBPyConnection, table: str, rows: list[dict[str, Any]]) -> None:
+    """Insert or replace *rows* by column, in one statement.
+
+    One statement per row took about 27 ms each, so a graph of 10,000 nodes was minutes old
+    before a reader saw it.
+    """
+    if not rows:
+        return
+    columns = [
+        [row[name] if default is _REQUIRED else row.get(name, default) for row in rows]
+        for name, default in _COLUMNS[table].items()
+    ]
+    values = ", ".join("unnest(?)" for _ in columns)
+    conn.execute(f"INSERT OR REPLACE INTO {table} SELECT {values}", columns)
+
+
 def _default_db_path() -> Path:
     env = os.environ.get("NOVA_DASHBOARD_DUCKDB_PATH")
     if env:
@@ -109,25 +142,11 @@ class ClusterStore:
     ) -> None:
         with self._writing() as conn:
             conn.execute("DELETE FROM cluster_layer")
-            for c in clusters:
-                conn.execute(
-                    "INSERT OR REPLACE INTO cluster_layer VALUES (?, ?, ?, ?, ?)",
-                    [c["cluster_id"], c["centroid_x"], c["centroid_y"],
-                     c["agent_count"], c["inter_cluster_edges"]],
-                )
+            _insert(conn, "cluster_layer", clusters)
             conn.execute("DELETE FROM agent_nodes")
-            for n in nodes:
-                conn.execute(
-                    "INSERT OR REPLACE INTO agent_nodes VALUES (?, ?, ?, ?, ?, ?)",
-                    [n["node_id"], n.get("agent_type", "unknown"), n.get("status", "idle"),
-                     n["cluster_id"], n.get("pos_x", 0.0), n.get("pos_y", 0.0)],
-                )
+            _insert(conn, "agent_nodes", nodes)
             conn.execute("DELETE FROM agent_edges")
-            for e in edges:
-                conn.execute(
-                    "INSERT OR REPLACE INTO agent_edges VALUES (?, ?, ?, ?)",
-                    [e["source_id"], e["target_id"], e.get("edge_type", "calls"), e["cluster_id"]],
-                )
+            _insert(conn, "agent_edges", edges)
 
     # ------------------------------------------------------------------
     # Writes from async code
@@ -136,36 +155,15 @@ class ClusterStore:
     async def write_cluster_layer(self, clusters: list[dict[str, Any]]) -> None:
         with self._writing() as conn:
             conn.execute("DELETE FROM cluster_layer")
-            if clusters:
-                for c in clusters:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO cluster_layer VALUES (?, ?, ?, ?, ?)",
-                        [c["cluster_id"], c["centroid_x"], c["centroid_y"],
-                         c["agent_count"], c["inter_cluster_edges"]],
-                    )
+            _insert(conn, "cluster_layer", clusters)
 
     async def write_agent_nodes(self, nodes: list[dict[str, Any]]) -> None:
         with self._writing() as conn:
-            for n in nodes:
-                conn.execute(
-                    "INSERT OR REPLACE INTO agent_nodes VALUES (?, ?, ?, ?, ?, ?)",
-                    [
-                        n["node_id"],
-                        n.get("agent_type", "unknown"),
-                        n.get("status", "idle"),
-                        n["cluster_id"],
-                        n.get("pos_x", 0.0),
-                        n.get("pos_y", 0.0),
-                    ],
-                )
+            _insert(conn, "agent_nodes", nodes)
 
     async def write_agent_edges(self, edges: list[dict[str, Any]]) -> None:
         with self._writing() as conn:
-            for e in edges:
-                conn.execute(
-                    "INSERT OR REPLACE INTO agent_edges VALUES (?, ?, ?, ?)",
-                    [e["source_id"], e["target_id"], e.get("edge_type", "calls"), e["cluster_id"]],
-                )
+            _insert(conn, "agent_edges", edges)
 
     # ------------------------------------------------------------------
     # Reads (Arrow IPC)
@@ -191,12 +189,12 @@ class ClusterStore:
     def fetch_subgraph_arrow(self, cluster_id: int) -> tuple[bytes, bytes]:
         node_rows = self._read(
             "SELECT node_id, agent_type, status, cluster_id, pos_x, pos_y "
-            "FROM agent_nodes WHERE cluster_id = ?",
+            "FROM agent_nodes WHERE cluster_id = ? ORDER BY node_id",
             [cluster_id],
         )
         edge_rows = self._read(
             "SELECT source_id, target_id, edge_type, cluster_id "
-            "FROM agent_edges WHERE cluster_id = ?",
+            "FROM agent_edges WHERE cluster_id = ? ORDER BY source_id, target_id",
             [cluster_id],
         )
 

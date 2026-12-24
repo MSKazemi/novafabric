@@ -5,8 +5,9 @@
  * attribute for pinning (NOT the D3-force {fx, fy} convention).
  *
  * Protocol:
- *   receive: { type: "settle", newNodeIds: string[], graphSnapshot: SerializedGraph }
- *   send:    { type: "settled", positions: Record<string, { x: number; y: number }> }
+ *   receive: { type: "settle", clusterId: number, newNodeIds: string[], graphSnapshot: SerializedGraph }
+ *   send:    { type: "settled", clusterId: number, positions: Record<string, { x: number; y: number }> }
+ *              (the new nodes only: the others do not move)
  *            | { type: "error", message: string }
  */
 
@@ -16,12 +17,14 @@ import type { SerializedGraph } from "graphology-types";
 
 interface SettleRequest {
   type: "settle";
+  clusterId: number;
   newNodeIds: string[];
   graphSnapshot: SerializedGraph;
 }
 
 interface SettledResponse {
   type: "settled";
+  clusterId: number;
   positions: Record<string, { x: number; y: number }>;
 }
 
@@ -31,7 +34,7 @@ interface ErrorResponse {
 }
 
 self.onmessage = (ev: MessageEvent<SettleRequest>) => {
-  const { type, newNodeIds, graphSnapshot } = ev.data;
+  const { type, clusterId, newNodeIds, graphSnapshot } = ev.data;
   if (type !== "settle") return;
 
   try {
@@ -60,14 +63,14 @@ self.onmessage = (ev: MessageEvent<SettleRequest>) => {
     });
 
     const positions: Record<string, { x: number; y: number }> = {};
-    graph.forEachNode((nodeId) => {
+    for (const nodeId of newNodeIds) {
       positions[nodeId] = {
         x: graph.getNodeAttribute(nodeId, "x") as number,
         y: graph.getNodeAttribute(nodeId, "y") as number,
       };
-    });
+    }
 
-    const response: SettledResponse = { type: "settled", positions };
+    const response: SettledResponse = { type: "settled", clusterId, positions };
     self.postMessage(response);
   } catch (err) {
     const response: ErrorResponse = {
