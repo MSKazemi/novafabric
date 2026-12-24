@@ -48,7 +48,7 @@ def export_rocrate_cmd(
 
     out_path = Path(output) if output else capsule_dir.parent / f"{capsule_dir.name}.rocrate.zip"
 
-    require_readable_capsule(capsule_dir, "nova export-rocrate")
+    require_readable_capsule(capsule_dir, "nova export-rocrate", seal_checked=True)
     try:
         written = export_ro_crate(capsule_dir, out_path)
     except (

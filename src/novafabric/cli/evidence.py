@@ -7,6 +7,7 @@ signed variants use the same local Ed25519 key as ``nova export-evidence``.
 from __future__ import annotations
 
 import json
+import shlex
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
@@ -35,7 +36,9 @@ from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import check_chosen_output
 from novafabric.cli.evidence_runai import runai_app
 from novafabric.compliance.export._seal_guard import (
+    ReportSeal,
     StrictCoverageError,
+    broken_seal,
     refuse_uncovered,
 )
 from novafabric.evidence.admissibility import (
@@ -150,6 +153,19 @@ def _require_covered(capsule_dir: Path) -> None:
         raise typer.Exit(code=1) from exc
 
 
+def _say_broken_seal(capsule_dir: Path) -> ReportSeal:
+    """What an unsigned report says about a seal that does not verify, also on stderr."""
+    seal = broken_seal(capsule_dir)
+    if seal.broken:
+        typer.echo(
+            f"Finding: the seal of {printable(capsule_dir.name)} does not verify (reason: "
+            f"{seal.reason}), so what this report counts may have been changed. Run "
+            f"`nova verify {printable(shlex.quote(str(capsule_dir)))}` for the reasons.",
+            err=True,
+        )
+    return seal
+
+
 def _require_anchorable(
     capsule_dir: Path, signer: LocalSigner, root_public_pem: bytes | None = None
 ) -> None:
@@ -224,6 +240,10 @@ def evidence_completeness_cmd(
     window, and active hooks — so "no events" is distinguishable from
     "not captured".
 
+    It is an account of what is there, not a check: exit code 0 does not say
+    that the evidence is sound. A seal that does not verify is reported on
+    stderr and as seal_status in the unsigned JSON; with --key nothing is signed.
+
     Scope: single capsule.
 
     \b
@@ -242,10 +262,13 @@ def evidence_completeness_cmd(
     # --coverage reports what is missing, so it runs on a damaged capsule. An empty
     # manifest with --key is refused below, by the signer's own message.
     if not coverage and (key is None or (capsule_dir / "capsule.yaml").stat().st_size):
-        require_readable_capsule(capsule_dir, "nova evidence completeness")
+        require_readable_capsule(
+            capsule_dir, "nova evidence completeness", seal_checked=True
+        )
     if coverage:
         report = compute_coverage(capsule_dir, run_id=_run_id(capsule_dir))
-        payload = report.model_dump_json(indent=2)
+        # Added only when there is something to say, so the plain report keeps its shape.
+        document = report.model_dump(mode="json") | _say_broken_seal(capsule_dir).fields()
         if mlflow_run is not None:
             from novafabric.interop.mlflow_compare import compare_run  # noqa: PLC0415
             from novafabric.interop.mlflow_link import MlflowLinkError  # noqa: PLC0415
@@ -255,10 +278,8 @@ def evidence_completeness_cmd(
             except MlflowLinkError as exc:
                 console.print(f"[red]✗[/red] Not compared with MLflow: {safe(exc)}")
                 raise typer.Exit(code=2) from exc
-            # Only when asked for, so the plain report keeps its shape.
-            document = report.model_dump(mode="json")
             document["mlflow"] = compared.model_dump(mode="json")
-            payload = json.dumps(document, indent=2)
+        payload = json.dumps(document, indent=2, ensure_ascii=False)
         if output:
             _write_output(output, payload + "\n")
             console.print(f"Wrote coverage report to {safe(output)}")
@@ -267,7 +288,9 @@ def evidence_completeness_cmd(
         return
     assertion = compute_completeness(capsule_dir, run_id=_run_id(capsule_dir))
     if key is None:
-        payload = assertion.model_dump_json(indent=2)
+        # Beside the assertion, never in it: a signed one has no such fields.
+        document = assertion.model_dump(mode="json") | _say_broken_seal(capsule_dir).fields()
+        payload = json.dumps(document, indent=2, ensure_ascii=False)
         if output:
             _write_output(output, payload + "\n")
             console.print(f"Wrote unsigned assertion to {safe(output)}")
@@ -729,7 +752,7 @@ def evidence_bind_custody_cmd(
       nova evidence bind-custody path/to/capsule -o custody.json
     """
     capsule_dir = _resolve_capsule(capsule)
-    require_readable_capsule(capsule_dir, "nova evidence bind-custody")
+    require_readable_capsule(capsule_dir, "nova evidence bind-custody", seal_checked=True)
     # Signed or not, the block asserts how the capsule was acquired.
     _require_covered(capsule_dir)
     custodian = None

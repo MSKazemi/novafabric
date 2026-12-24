@@ -28,6 +28,7 @@ The card is unsigned text. It is a pointer to the verify command, not evidence.
 from __future__ import annotations
 
 import html
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -211,13 +212,15 @@ def build_proof_card(
     except SealConfigError as exc:
         raise ProofCardError(f"the NovaSeal config cannot be used: {exc}") from exc
 
+    # A link, a file or an unreadable entry counts: `nova verify` fails it too.
+    sealed = os.path.lexists(directory / ".seal")
     try:
         manifest = read_capsule_manifest(directory, operation="proof card")
     except CapsuleManifestError:
         manifest = None
-        if not (directory / ".seal").exists():
+        if not sealed:
             raise ProofCardError("the capsule manifest cannot be read") from None
-    if manifest is None and not (directory / ".seal").exists():
+    if manifest is None and not sealed:
         raise ProofCardError("not a capsule: no manifest and no seal")
 
     verdict: Verdict
@@ -226,7 +229,7 @@ def build_proof_card(
     # needs the same ones to reproduce the result.
     used_ca, used_tsa = ca_bundle is not None, tsa_ca_bundle is not None
     try:
-        if (directory / ".seal").exists() or (directory / ".seal").is_symlink():
+        if sealed:
             report = verify_capsule(
                 directory,
                 profile,

@@ -1242,7 +1242,7 @@ class EvidenceScope:
                     {
                         "root": index,
                         "capsule": name,
-                        "sealed": is_capsule_regular_file(directory, ".seal/manifest.dsse"),
+                        "sealed": os.path.lexists(directory / ".seal"),
                     }
                 )
             if next_cursor is not None:
@@ -1315,7 +1315,10 @@ class EvidenceScope:
         verifies: an edited payload is not what was signed.
         """
         try:
-            manifest = read_capsule_manifest(directory, operation=_OPERATION)
+            # Every tool that reads through here returns _tampered_flag.
+            manifest = read_capsule_manifest(
+                directory, operation=_OPERATION, flags_unusable_seal=True
+            )
             if manifest is not None and manifest.sealed:
                 manifest = EvidenceScope._signed_manifest(directory)
         except CapsuleManifestError as exc:
