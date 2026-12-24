@@ -113,6 +113,11 @@ def test_libpq_args_reads_a_dsn_as_libpq_does(dsn: str, password: str, clean: st
     "postgresql://password@db/nova?options=-c%20app.password%3Dx&application_name=a;b%3Dc",
     "postgresql://a:1,b:,[::1]:3/nova",
     "postgresql://",
+    "host=a,b,c port=5432,,5433",
+    "host=a,b port=' 5432 , 5433 '",
+    "host=db port=''",
+    "postgresql:///nova?host=a,b&port=1%2C2&connect_timeout=-1",
+    "hostaddr=fe80::1%eth0 require_auth=!md5,!password target_session_attrs=read-write",
 ])
 def test_a_url_without_a_password_is_unchanged(dsn: str) -> None:
     assert libpq_args(dsn) == (dsn, {})
@@ -168,6 +173,20 @@ REFUSED = [
     "postgresql://nova@db/nova?sslmode=require;password=hidden",
     "postgresql://nova@db/nova?port=5432%3Bpassword%3Dhidden",
     "postgresql://nova;password=hidden@db/nova",
+    # A misspelled secret, in a key whose value has a fixed form.
+    "port=5432;pass=hidden",
+    "port=5432;passphrase=hidden",
+    "port=5432;password:hidden",
+    "port=5432;password%3Dhidden",
+    "port=5432;user=nova:hidden",
+    "host=db port='5432 hidden'",
+    "host=db port=5432,hidden",
+    "sslmode=require;pass:hidden",
+    "host=db connect_timeout=2&pass:hidden",
+    "host=db keepalives=pass=hidden",
+    "hostaddr=10.0.0.1;pass:hidden",
+    "postgresql://nova@db/nova?port=5432;pass:hidden",
+    "postgresql://nova@db/nova?sslmode=require%3Bpass%3Dhidden",
 ]
 
 
@@ -262,7 +281,10 @@ def test_pg_dump_argv_carries_no_password(tmp_path: Path) -> None:
     assert seen["env"]["PGPASSWORD"] == SECRET
 
 
-@pytest.mark.parametrize("dsn", ["port=5432;password=hidden", "sslmode=require;password=hidden"])
+@pytest.mark.parametrize("dsn", [
+    "port=5432;password=hidden", "sslmode=require;password=hidden",
+    "port=5432;pass=hidden", "sslmode=require;pass:hidden",
+])
 def test_pg_dump_is_not_started_with_a_password_in_another_value(tmp_path: Path, dsn: str) -> None:
     from novafabric.backup import create
 

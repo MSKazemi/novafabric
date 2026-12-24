@@ -8347,7 +8347,8 @@ most 10 000 entries, 2 GiB uncompressed, and a 100:1 compression ratio (past 1 M
 larger one fails to extract (`INVALID`) before its bytes are written. A pax or GNU
 long-name header over 1 MiB is refused before it is read; so are extended headers of over
 16 MiB together, global ones of over 1 MiB together, a sparse entry, and a chain of
-extended headers too deep to parse. Releases up to
+extended headers too deep to parse. If a sparse entry is refused, pack the export again
+without sparse entries (GNU `tar`: without `--sparse`); the content stays the same. Releases up to
 v0.107.0 had no bounds, so a small compression bomb filled the disk or killed the CLI.
 
 `export-manifest.json` is read up to 64 MiB and each member blob up to 2 GiB (works today).

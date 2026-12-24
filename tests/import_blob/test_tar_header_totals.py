@@ -49,7 +49,7 @@ def test_tarfile_still_has_the_hooks_the_bounds_rely_on(name: str) -> None:
 
 @pytest.mark.parametrize("form", sorted(SPARSE))
 def test_a_sparse_entry_is_refused_before_its_map_is_read(form: str, tmp_path: Path) -> None:
-    with pytest.raises(UnpackError, match="sparse"):
+    with pytest.raises(UnpackError, match="pack it again without sparse entries"):
         safe_extract_tar(SPARSE[form] + END, tmp_path / "out")
 
 
