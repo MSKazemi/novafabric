@@ -123,7 +123,8 @@ for receipt in found.receipts:
 - **Order.** Receipts are listed by try number, whatever order they arrived in.
   Two capsules for one try are both kept and named in `conflicting_tries`.
 - **Rejected files.** `rejected` counts malformed or misfiled files anywhere in
-  the store. A receipt that was removed is not detected.
+  the store, and receipts with an identifier, path or time longer than one that
+  `record` writes. A receipt that was removed is not detected.
 - **Format.** New receipts have schema version 0.2.0, which adds the optional
   `deployment`. Receipts of version 0.1.0 are still read. An older copy of this
   package rejects 0.2.0, so update the readers first.
