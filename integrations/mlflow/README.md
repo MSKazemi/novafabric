@@ -1,12 +1,13 @@
 # Check the MLflow functions on a real MLflow
 
 **Status: experimental.** Run on 2026-12-24 against MLflow 3.19.0 on one Linux machine, with
-NovaFabric installed from a built wheel: all 21 checks passed.
+NovaFabric installed from a built wheel: all 21 checks of that day passed. The check of MLflow issues
+was added later and **has not been run yet**.
 
 This folder holds a test, not an integration: installing NovaFabric does not install any of it.
 To use the functions, read the [MLflow guide](../../docs/integrations/mlflow.md).
 
-`live/check.py` captures six synthetic runs while no server exists (no key, no paid model), starts
+`live/check.py` captures synthetic runs while no server exists (no key, no paid model), starts
 an MLflow tracking server, calls NovaFabric's functions and reads the results back through MLflow's
 REST API. It prints `PASS` or `FAIL` per check and exits 0 only if every check passes:
 
@@ -27,6 +28,11 @@ REST API. It prints `PASS` or `FAIL` per check and exits 0 only if every check p
 - score receipts of an MLflow evaluation with a deterministic scorer, and a score changed later
 - trace import: MLflow's own OTLP exporter to `nova serve`, with and without the GenAI attributes,
   with a wrong token, and the same request twice
+- MLflow issues made by hand, never by a detector: from an issue to its traces and on to the capsules.
+  Two bugs, a wrong answer and a tool error that the agent ignored, are replayed with the old and the
+  fixed code of the [trace-to-fix example](../../examples/mlflow-trace-to-fix/README.md); a trace known
+  only from its import is refused; a trace without a captured run is named as such; the issues stay
+  unchanged; with the server down the search is an error, not "no traces"
 - a proof card logged on a run: read back, then its command run with the server stopped, on a copy of
   the capsule and without the signing key; an edited copy is refused
 - a wrong password and a user without permission, on a second server with MLflow's basic login

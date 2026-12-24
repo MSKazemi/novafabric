@@ -387,7 +387,8 @@ $W/airflow-venv/bin/python integrations/airflow/live/overhead.py \
 ```
 
 It calls the operators directly, so Airflow's scheduling and its XCom requests are not in the
-numbers. `--work` must be a new or empty folder on a disk.
+numbers. `--work` must be a new or empty folder on a disk. The file from `--out` holds every sample,
+the versions and the machine. Measure on a machine that does nothing else.
 
 A comparison with Airflow alone and with OpenLineage is prepared but has not been run:
 [method and harness](compare/README.md).
