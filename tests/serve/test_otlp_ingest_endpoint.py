@@ -304,23 +304,33 @@ def test_otlp_ingest_is_sealed_and_verifies_with_a_signing_profile(
     assert manifest["metadata"]["capture_level"] == "ingested-otlp"
 
 
-def test_otlp_ingest_finalization_failure_keeps_the_data_and_says_why(
+def test_otlp_ingest_finalization_failure_keeps_the_data_and_logs_why(
     client: TestClient,
     capsule_base: Path,
     seal_profile: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     from novafabric.capture import finalize as finalize_mod
 
     def _broken(capsule_dir: Path) -> dict:
-        raise RuntimeError(f"disk on fire {_GH_TOKEN}")
+        raise RuntimeError(f"disk on fire at {capsule_dir} {_GH_TOKEN}")
 
     monkeypatch.setattr(finalize_mod, "evidence_digests", _broken)
-    body = _post(client, _valid_payload())
-    assert body["sealed"] is False
-    assert "disk on fire" in body["finalization_error"]
-    assert _GH_TOKEN[4:20] not in body["finalization_error"]  # redacted
-    cdir = capsule_base / body["capsule_id"]
+    for again in (False, True):  # the same request again: the kept capsule's answer
+        caplog.clear()
+        body = _post(client, _valid_payload())
+        assert ("received_again" in body) is again
+        assert body["sealed"] is False
+        cdir = capsule_base / body["capsule_id"]
+        said = body["finalization_error"]
+        assert said.startswith(f"finalizing capsule {body['capsule_id']} failed (details in")
+        assert "disk on fire" not in said and str(capsule_base) not in said
+        # The log has the reason, under the reference in the answer.
+        ref = said.rpartition("error ref ")[2].rstrip(")")
+        (line,) = [r.getMessage() for r in caplog.records if f"[error ref {ref}]" in r.getMessage()]
+        assert f"disk on fire at {cdir}" in line
+        assert _GH_TOKEN[4:20] not in line  # redacted
     assert not (cdir / ".seal").exists()
     manifest = yaml.safe_load((cdir / "capsule.yaml").read_text())
     assert "disk on fire" in manifest["metadata"]["finalization_error"]

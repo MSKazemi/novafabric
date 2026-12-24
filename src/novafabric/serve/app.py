@@ -404,6 +404,20 @@ def _profile_refusal_text(exc: ValueError) -> str:
     )
 
 
+def _unfinalized_text(capsule_id: str, reason: str) -> str:
+    """The client text for an ingested capsule that was left unsealed.
+
+    *reason* quotes the exception: an OS error, or a seal configuration or timestamp
+    server that failed. The log gets it with the redaction ``metadata.finalization_error``
+    has, which knows secret shapes that the log's own rules do not.
+    """
+    from novafabric.capture.secrets import redact_secrets_in_text  # noqa: PLC0415
+
+    return withheld_text(
+        redact_secrets_in_text(reason), where=f"finalizing capsule {capsule_id}"
+    )
+
+
 def _validate_bundle_id(bundle_id: str) -> None:
     """Reject any evidence bundle_id that is not a safe path segment."""
     if not _BUNDLE_ID_RE.match(bundle_id):
@@ -4815,7 +4829,11 @@ def create_app(
                         )
                         error = (manifest.get("metadata") or {}).get("finalization_error")
                         if error:
-                            finalization_errors.append(str(error))
+                            finalization_errors.append(
+                                await asyncio.to_thread(
+                                    _unfinalized_text, cdir.name, str(error)
+                                )
+                            )
                         continue
                 # Scan + digest + optional seal (a TSA round trip) off the event loop.
                 # The id is chosen here so a write that raises is still audited by
@@ -4860,14 +4878,9 @@ def create_app(
                     _otlp_capsule_entry(cdir.name, finalized.manifest, result, finalized.sealed)
                 )
                 if finalized.unsealed_reason is not None:
-                    from novafabric.capture.secrets import (  # noqa: PLC0415
-                        redact_secrets_in_text,
-                    )
-
-                    # The same redacted reason metadata.finalization_error records.
                     finalization_errors.append(
                         await asyncio.to_thread(
-                            redact_secrets_in_text, finalized.unsealed_reason
+                            _unfinalized_text, cdir.name, finalized.unsealed_reason
                         )
                     )
             if first_failure is not None and not stored:
@@ -11355,6 +11368,8 @@ def create_app(
         """
         import json as _json
 
+        from pydantic import ValidationError as _PydanticValidationError  # noqa: PLC0415
+
         try:
             from novafabric.compliance.audit.models import AuditReport
         except ImportError as exc:
@@ -11390,11 +11405,14 @@ def create_app(
                 "note": note,
                 "errors": [],
             }
+        except _PydanticValidationError as exc:  # what is wrong in the caller's own report
+            problem = str(exc)
         except Exception as exc:  # noqa: BLE001
-            return {
-                "ok": False, "valid": False, "checked": "schema", "note": note,
-                "errors": [str(exc)],
-            }
+            problem = client_error_text(exc, where="audit report check")
+        return {
+            "ok": False, "valid": False, "checked": "schema", "note": note,
+            "errors": [problem],
+        }
 
     # ---------- Assurance — OWASP LLM evidence report (E-10 / nova assure) ----------
 

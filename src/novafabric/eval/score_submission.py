@@ -389,11 +389,11 @@ def submit_request(
     # cannot be read, which refuses below, after the replay check.
     try:
         destination: ScoreTarget | None = score_target(root, store_checked=seen.is_current())
-        no_place = ""
+        no_place = shown = ""
     except ScoreSealBrokenError as exc:  # before any read: not even a replay is answered
         raise CapsuleSealBrokenError(str(exc)) from exc
     except ScoreStoreError as exc:
-        destination, no_place = None, str(exc)
+        destination, no_place, shown = None, str(exc), exc.public_message
     try:
         existing = seen.read()
     except ValueError as exc:  # a record no reader accepts (e.g. a pre-fix NaN, eval-02)
@@ -426,7 +426,7 @@ def submit_request(
 
     # After the replay check: re-submitting a stored record writes nothing.
     if destination is None:
-        raise CapsuleSealedError(no_place)
+        raise CapsuleSealedError(no_place, public_message=shown)
 
     # Rule 5 — a correction must point at a record present in the same log, and
     # correct that record: same metric name, same subject. Every reader drops the
