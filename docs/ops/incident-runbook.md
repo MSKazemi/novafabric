@@ -116,6 +116,10 @@ given back afterwards.
 3. `VACUUM` at the end of these two commands needs free space in proportion to the databases. If it does not
    fit, a warning names the database; the delete stands.
 
+A delete is also refused, with the capsule whole, when the audit log cannot be written for
+another reason: its path is a directory, a pipe or a device, or a file that the user cannot read and
+write. The error of the command names the log. Correct the path or its permissions, then retry.
+
 How much is needed grows with the registry database. In one measurement on a 45 KB registry (Linux, tmpfs),
 `nova capsule delete` was refused with 108 KiB free and worked with 120 KiB.
 
