@@ -451,7 +451,7 @@ class TestHooksRecordNovaUsage:
             "cache_write_tokens": 320,
         }
 
-    def test_openai_hook_omits_block_when_no_usage(self, tmp_path: Path) -> None:
+    def test_openai_hook_writes_an_empty_block_when_no_usage(self, tmp_path: Path) -> None:
         from novafabric.capture.hooks._openai import OpenAIHook
 
         hook = OpenAIHook(writer=self._writer(tmp_path), parent_span_id="0" * 16)
@@ -463,7 +463,7 @@ class TestHooksRecordNovaUsage:
         hook._intercept(MagicMock(return_value=fake_response), model="gpt-4o", messages=[])
 
         record = _model_calls(tmp_path, self.RUN_ID)[0]
-        assert "nova.usage" not in record  # absence = today's behavior
+        assert record["nova.usage"] == {}
 
     def test_hook_record_with_usage_validates_against_model_call_schema(
         self, tmp_path: Path

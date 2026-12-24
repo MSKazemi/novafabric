@@ -1,0 +1,40 @@
+# Reads the capsules after the Ray cluster is gone. The volume is mounted read-only.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: capsule-export
+  namespace: nova-rayjob
+spec:
+  serviceAccountName: rayjob-workload
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Never
+  activeDeadlineSeconds: 900
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 100
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: export
+      image: novafabric-rayjob:local
+      imagePullPolicy: Never
+      command: [sleep, "900"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      resources:
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {cpu: 500m, memory: 256Mi}
+      volumeMounts:
+        - name: capsules
+          mountPath: /capsules
+          readOnly: true
+  volumes:
+    - name: capsules
+      persistentVolumeClaim:
+        claimName: capsules
+        readOnly: true

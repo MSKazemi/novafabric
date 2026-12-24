@@ -163,7 +163,7 @@ included.
 or a cost the provider reported. `query_cost_report` therefore prices all input tokens at the full
 input price. `nova cost estimate` reads the capsule, which has both.
 
-### Events stored up to v0.123.0
+### Events stored up to v0.122.0
 
 Both accumulators read the flat fields only. Each envelope was stored under the tenant `default`,
 at the time of ingestion, without its model, tool or tokens, and without a warning. So its calls
@@ -396,8 +396,8 @@ never calls that code, so the variable has no effect on it. The same is true of
 | File | Written by | Meaning |
 |---|---|---|
 | `<seq>.jsonl` | the spool writers | One committed segment: a 16-byte header (writer PID, 64-bit sequence, complete flag, version 1, little-endian) followed by JSONL events. `<seq>` is 20 zero-padded digits |
-| `<seq>.<pid>.<random>.jsonl.staged` | the spool writers | An event being written. A writer that is killed leaves it, and no other writer touches it. When the forwarder starts, a staged file older than 5 minutes is committed if its header says the write completed (under the next free `<seq>` if its own is taken), and deleted if the write did not complete. One the forwarder cannot read or commit is kept, with a warning. Forwarders up to v0.123.0 do not know this name: they neither send nor delete the file, and a newer one sends it |
-| `<seq>[.<pid>].jsonl.tmp` | spool writers up to v0.123.0 | The same, under the old name. The forwarder still recovers it |
+| `<seq>.<pid>.<random>.jsonl.staged` | the spool writers | An event being written. A writer that is killed leaves it, and no other writer touches it. When the forwarder starts, a staged file older than 5 minutes is committed if its header says the write completed (under the next free `<seq>` if its own is taken), and deleted if the write did not complete. One the forwarder cannot read or commit is kept, with a warning. Forwarders up to v0.122.0 do not know this name: they neither send nor delete the file, and a newer one sends it |
+| `<seq>[.<pid>].jsonl.tmp` | spool writers up to v0.122.0 | The same, under the old name. The forwarder still recovers it |
 | `checkpoint.json` | the forwarder | The last acknowledged sequence and offset |
 | `forwarder.lock` | the forwarder | Empty. The running forwarder holds a lock on it and on the spool directory; it stays when the forwarder ends. If the disk has no room for the file, the lock on the directory is the only one (over NFS that one does not hold between nodes). Do not delete it while one runs: a second one could then start |
 | `<seq>.jsonl.<unix-nanos>.unreadable` | the forwarder | A committed segment whose content it cannot take (unknown header version, unfinished header, a line over 1 MiB). It is renamed aside with a warning that names it, and **its events are not forwarded** (of a segment with thousands of events, those before the bad line may have been). Nothing deletes it, and its bytes count toward the spool's size bound, so enough of them make writers drop new events. To re-send one after fixing it, move it into an **empty** spool directory as `<seq>.jsonl`; renamed back in place after the checkpoint has passed it, it counts as acknowledged and is deleted unsent |

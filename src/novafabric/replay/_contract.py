@@ -1220,6 +1220,8 @@ class ReplayContractReport:
     #: Tool calls a served model reply asked for that the capsule holds no result for,
     #: by (tool name, outcome): ``_undeclared_tools``.
     undeclared_tools: dict[tuple[str, str], int] = field(default_factory=dict)
+    #: Of those, by name: a served MCP tool that may be the same one.
+    undeclared_similar: dict[str, str] = field(default_factory=dict)
     tool_calls_mocked: int = 0
     tool_calls_live: int = 0
     tool_calls_unmatched: int = 0
@@ -1821,6 +1823,7 @@ def summarize(
                     consumed_unserved[surface] = consumed_unserved.get(surface, 0) + 1
 
     report.undeclared_tools = undeclared.counts()
+    report.undeclared_similar = undeclared.similar()
 
     # A line the replayed process could not write leaves the log short of what it did.
     lost = incomplete_divergence(events)

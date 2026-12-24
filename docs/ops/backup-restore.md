@@ -45,9 +45,38 @@ tar czf novafabric-local-$(date +%F).tar.gz \
 there instead of `~/.novafabric/capsules/`. `nova backup create` (Part 2) covers both
 automatically.
 
-Restore = untar to the same paths, then verify (see §1.5). If you cannot stop
-the writer, use SQLite's online backup (`sqlite3 ~/.novafabric/registry.db
-".backup 'registry-backup.db'"`), which is safe against a live database.
+Restore = with everything stopped, delete `registry.db-wal` and `registry.db-shm`, untar to the
+same paths, then verify (see §1.5). If you cannot stop the writer, use `nova backup create`, or
+SQLite's online backup (`sqlite3 ~/.novafabric/registry.db ".backup 'registry-backup.db'"`):
+both are safe against a live database.
+
+<a id="copy-or-replace-the-registry-file"></a>
+**Copy or replace `registry.db` by hand only while the server is stopped.** New commits first go to
+`registry.db-wal`, and SQLite reads that file over whatever `registry.db` is beside it. Both servers
+move the commits into `registry.db` one to two seconds after the last write (works today), which
+narrows the risk and does not remove it:
+
+| While the server runs | Registry idle | Written to a moment ago |
+|---|---|---|
+| `cp registry.db elsewhere` | complete | **recent commits are missing**, without an error |
+| `cp saved.db registry.db` or `mv` | the saved content is served; until the server lets the old file go, about two seconds, requests can fail with "malformed" | **undone or mixed**: the old commits are applied over the saved file, also after the server stops |
+
+The server cannot prevent this. When it sees the file replaced, removed or written over, it logs an error,
+`the registry … was replaced while this server runs`. From then until it is started again it does not hold
+the registry open. The next request can still apply old commits from `registry.db-wal` to the new file, so
+do not go on with that file: stop the server, delete `registry.db-wal` and `registry.db-shm` if they are
+still there, put the saved file in place **again**, and start the server. A file overwritten with `cp` while
+commits were still in `registry.db-wal` cannot be told from normal work, so there is no error for it.
+
+**Never delete `registry.db-wal` or `registry.db-shm` while the server runs.** Commits that are only in
+`registry.db-wal`, those of the last seconds, are lost, and for about a second requests that write can fail
+with "disk I/O error". The server then logs `the -wal or -shm file of the registry … was removed or
+replaced`; later commits are kept. Restart it.
+
+A normal stop moves every commit into `registry.db` and removes both files, unless one of these errors was
+logged or another program has the registry open. After a crash
+(not a normal stop), `registry.db-wal` can hold commits: copy it together with `registry.db`, or use
+`nova backup create`.
 
 ### 1.2 Server mode (Postgres)
 
@@ -129,9 +158,9 @@ dropping the schema would drop the extension, which the dump may not recreate. R
 such a set into a new, empty database instead. `public` gets back its owner, grants
 and comment.
 
-**From the Compose stack (works today, walked by hand on the source-tree stack; no workflow
-runs it).** From the repository root, with the stack running. The DSN, the home and the
-capsule store are set in the container:
+**From the Compose stack (works today; `scripts/compose_nova_smoke.py` runs the backup, and a
+restore into a second PostgreSQL, in CI).** From the repository root, with the stack
+running. The DSN, the home and the capsule store are set in the container:
 
 ```bash
 C="docker compose -f deploy/docker/docker-compose.yml"

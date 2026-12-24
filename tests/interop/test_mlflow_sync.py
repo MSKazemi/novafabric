@@ -333,6 +333,20 @@ def test_unterminated_record_is_finished_by_the_next_publish(capsule: Path) -> N
     assert len(client.creates) == 1
 
 
+def test_the_receipt_counts_the_runs_with_the_capsules_tags(capsule: Path) -> None:
+    client = FakeClient()
+    first = _publish(capsule, client)
+    assert first.matching_runs is None  # created, not found
+    assert _publish(capsule, client).matching_runs == 1
+    tags = dict(client.runs[first.mlflow_run_id].data.tags)
+    client.add(tags, status="FINISHED", stage="deleted")
+    assert _publish(capsule, client).matching_runs == 1
+    client.add(tags, status="FINISHED")
+    again = _publish(capsule, client)
+    assert (again.status, again.matching_runs) == ("already_published", 2)
+    assert len(client.creates) == 1
+
+
 def test_a_linked_run_that_publish_did_not_create_is_never_terminated(capsule: Path) -> None:
     client = FakeClient()
     run_id = client.add({}, status="RUNNING")

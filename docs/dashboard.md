@@ -350,7 +350,9 @@ or written.
   attempts.
 - **Long runs are read in parts** *(experimental)*. The first 1,000 records of each kind are shown
   at once, and the view reads on up to 10,000 by itself. A longer run says how many of its records
-  are loaded and has a button for the next 10,000. Until all are loaded, a view that finds no
+  are loaded and has a button for the next 10,000. The Trace view stops after the first 1,000 (see
+  [Long traces](#long-traces)). A link to an event that is not loaded yet reads on, up to 50,000
+  records of each kind, until the event is there. Until all are loaded, a view that finds no
   failed call says that one may be missing, and a linked event that is not there may be in the
   part not loaded. If the run changes meanwhile, the view asks you to read it again instead of
   joining parts that do not fit. This uses `limit` and `offset` of `GET /api/runs/{id}`; a server
@@ -732,7 +734,8 @@ successful copy through a status message.
 
 Each row's command comes from one table of checks that `nova verify` re-checks; a check the
 CLI does not re-check would read *No CLI equivalent* rather than borrow a generic command
-(today every listed check has one; capture completeness uses `nova validate`). When the capture stopped part way, the list also offers
+(today every listed check has one; capture completeness uses `nova validate`, and is not
+*Passed* when a line of the record is not valid JSON or the server could not check). When the capture stopped part way, the list also offers
 `nova validate <capsule_dir>`, the command that re-checks completeness, with a copy button;
 the summary and the JSON export carry it too.
 
@@ -1876,8 +1879,15 @@ drawn whole, as before.
   failure** scroll to the call wherever it is. The selected and the focused row stay in the page
   while they are out of view.
 - **Screen readers** — each row says its place in the whole list, not among the drawn rows.
+- **Loaded in part** — a run opened in the Trace view loads its first 1,000 records of each kind
+  (model calls, tool calls, spans) and no more by itself. The view says how many of how many are
+  shown, and **Load more** reads the next 2,000 of each. The focused row, the selected call and
+  the search text stay as they are. Until all are loaded, counts, the search, **Jump to first
+  failure** and the Swimlane's wall-clock are about the loaded calls and say so, and an empty
+  stretch of the timeline can hold calls that are not loaded. Opening another view of the run,
+  such as Events, reads on as described under *Long runs are read in parts*.
 
-The Swimlane still draws every bar.
+The Swimlane still draws a bar for every loaded call.
 
 ### Swimlane tab
 
@@ -2212,7 +2222,9 @@ drawn with), and the p95 line on the Analytics tab is mixed the same way. The sa
 The live topology viewer has its own fixed colours. The selected view button, the pause button and the
 labels of mid-size clusters in the treemap were white on `#3b82f6` (3.68:1) and are now on `#2563eb` (5.17:1);
 the error text, the time under the slider and the *LIVE* button when paused were 3.31–4.04:1 and are now at
-least 6.18:1. No test measures the viewer's colours yet.
+least 6.18:1. A test in the viewer's package
+(`test/topology/hardcoded-colours.test.ts`) counts its hard-coded colours per file so that they cannot
+grow; none measures their contrast yet.
 
 20 % is the strongest status-colour background the test allows under status text on a plain
 background. A badge inside a box that is itself tinted uses less, because the two tints add up: 12 % in an
@@ -2228,7 +2240,8 @@ it is now declared as the pending amber. The Admin confirm dialog's danger butto
 fill, 1.93:1 on the dark theme's red; they and the hovered **place hold** button now use
 `--color-on-status` (dark text in the dark theme, white in the light theme), and the Admin and
 Tokens accent buttons use `--color-accent-fg` instead of white
-(1.28–2.06:1 on the dark accents before).
+(1.28–2.06:1 on the dark accents before). The Admin confirm dialog has since become the
+dashboard's shared one, whose danger button is outlined instead of filled.
 
 Form fields have their own edge token. A field's resting border is the boundary that identifies
 the control, so SC 1.4.11 applies to it; it used `--color-border` (1.15–1.42:1) until it got

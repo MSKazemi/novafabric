@@ -120,7 +120,8 @@ def test_unknown_model_and_call_without_usage_are_unpriced() -> None:
 
 
 def test_malformed_cached_count_is_ignored() -> None:
-    for usage in ("nope", {"cached_tokens": -5}, {"cached_tokens": 2**70}):
+    stated = {"input_tokens": 1000, "output_tokens": 0}
+    for usage in ("nope", {**stated, "cached_tokens": -5}, {**stated, "cached_tokens": 2**70}):
         row = _run([_event(CACHED_MODEL, tokens_in=1000, tokens_out=0, **{"nova.usage": usage})])
         assert row[CACHED_MODEL]["cost_usd"] == pytest.approx(0.005)
 

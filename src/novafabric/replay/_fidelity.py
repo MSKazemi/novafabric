@@ -1280,7 +1280,7 @@ def _undeclared_check(report: ReplayContractReport) -> FidelityCheck | None:
         return None
     return FidelityCheck(
         "undeclared_tool_calls", None, 0, _listed(list(dict.fromkeys(n for n, _ in counts))),
-        note_for(counts), enforced=report.undeclared_deciding,
+        note_for(counts, report.undeclared_similar), enforced=report.undeclared_deciding,
     )
 
 

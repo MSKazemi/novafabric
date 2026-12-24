@@ -330,7 +330,8 @@ def test_openai_compatible_async_and_failed_calls_are_recorded_and_served(
     assert {r["gen_ai.request.model"] for r in calls} == {"mistral-small-latest"}
 
     replay = _replay(run, tmp_path / "replays")
-    _assert_faithful(run, replay, model_calls=len(OPENAI_MORE_PLAN))
+    _assert_served(run, replay, model_calls=len(OPENAI_MORE_PLAN))
+    _assert_only_the_unanswered_tool_is_open(replay, "get_weather")
     _assert_no_key_in(OPENAI_KEY, run.capsule, tmp_path / "replays")
 
 
@@ -548,7 +549,7 @@ def test_gemini_records_name_the_model_and_usage(gemini_run: Run) -> None:
         assert record["nova.usage"] == {
             "input_tokens": 7, "output_tokens": 3, "total_tokens": 10}
     # The 429 and the 500 reported no usage.
-    assert "nova.usage" not in records[3] and "nova.usage" not in records[5]
+    assert records[3]["nova.usage"] == records[5]["nova.usage"] == {}
 
 
 def test_gemini_on_an_unregistered_base_url_is_never_reported_faithful(
@@ -612,7 +613,8 @@ def test_gemini_async_stream_and_tool_calls_are_served_at_forensic(
     assert stream == {"parts": ["Bon", "jour."]}
     assert tool["function_call"] == ["get_weather", {"city": "Paris"}]
     replay = _replay(run, tmp_path / "replays")
-    _assert_faithful(run, replay, model_calls=2)
+    _assert_served(run, replay, model_calls=2)
+    _assert_only_the_unanswered_tool_is_open(replay, "get_weather")
     _assert_no_key_in(GEMINI_KEY, run.capsule, tmp_path / "replays")
 
 

@@ -48,6 +48,7 @@ from novafabric.capture.hooks._tool_call_refs import (
     note_dropped_tool_calls,
     parse_tool_arguments,
 )
+from novafabric.cost.usage_types import usage_from_bedrock
 
 BEDROCK_SYSTEM = "aws.bedrock"
 BEDROCK_CONVERSE_SURFACE = "aws.bedrock.converse"
@@ -444,6 +445,7 @@ def apply_response(
         attach_provider_finish_reasons(record, [str(folded.stop_reason)], [finish])
     record["gen_ai.usage.input_tokens"] = _count(folded.usage.get("inputTokens"))
     record["gen_ai.usage.output_tokens"] = _count(folded.usage.get("outputTokens"))
+    record["nova.usage"] = usage_from_bedrock(folded.usage)
     if folded.final is not None:
         extensions[BEDROCK_FINAL_EXT] = folded.final
     note_dropped_tool_calls(record, dropped)

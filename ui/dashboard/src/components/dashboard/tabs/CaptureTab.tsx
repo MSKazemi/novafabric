@@ -113,7 +113,7 @@ COPY . .`}</pre>
           Two options not shown in the command builder (multi-value): <code className="font-mono">--runner-option extra_volumes=host:container:opts</code> for additional volume mounts, and <code className="font-mono">--runner-option extra_env=KEY=VALUE</code> to inject extra environment variables beyond NOVAFABRIC_* vars.
         </p>
         <p className="text-[11px] text-[var(--color-text-faint)] leading-relaxed">
-          You can also set default runner options in <code className="font-mono">.novafabric/runners.yaml</code> so you don&apos;t need to pass <code className="font-mono">--runner-option</code> on every invocation.
+          Pass <code className="font-mono">--runner-option</code> on every invocation; there is no file for default runner options.
         </p>
         <p className="text-[11px] text-[var(--color-text-faint)] italic">
           Docker runner options (image, network, workdir, user) are surfaced in the Commands tab &rarr; nova capture &rarr; runner=docker.

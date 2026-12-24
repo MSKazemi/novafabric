@@ -1418,8 +1418,12 @@ def create_app(
             daemon=True, name="nova-serve-stats-refresh",
         )
         _refresh_thread.start()
+        from novafabric.registry.hold import registry_held_open  # noqa: PLC0415
+
         try:
-            yield
+            # Reads must go on when the volume fills up.
+            with registry_held_open(_db_path):
+                yield
         finally:
             # Stop the stats thread first so it is not mid-poll on the watcher.
             _stats_stop.set()
@@ -2058,6 +2062,7 @@ def create_app(
         metrics_response,
         readiness_response,
         resolve_route_template,
+        storage_checks,
     )
 
     _http_metrics = maybe_http_metrics("serve")
@@ -2122,14 +2127,30 @@ def create_app(
     async def livez() -> dict[str, str]:
         return livez_payload()
 
+    def _written_paths() -> list[Path]:
+        from novafabric.audit import resolve_audit_log_path  # noqa: PLC0415
+        from novafabric.registry.store import get_db_path  # noqa: PLC0415
+
+        paths = [(db_path or get_db_path()).parent, resolve_audit_log_path()]
+        # The dashboard may serve a store it can only read: then a full or read-only
+        # volume there stops nothing.
+        if os.access(capsule_dir, os.W_OK):
+            paths.append(capsule_dir)
+        return paths
+
+    _storage_checks = storage_checks(_written_paths)
+
+    # Not async: the checks wait for a file or a volume, and on the event loop that
+    # would hold up /livez too, which gets the pod killed.
     @app.get("/readyz", include_in_schema=False)
-    async def readyz() -> JSONResponse:
+    def readyz() -> JSONResponse:
         # metrics= feeds nova_readyz_check_status{app="serve"} (audit L4); it
         # is None without prometheus_client, which is the existing no-op.
         return readiness_response(
             {
                 "db": lambda: check_sqlite_db(db_path),
                 "migrations": lambda: check_migrations_sqlite(db_path),
+                **_storage_checks,
                 # serve has no object-store configuration surface — spec: skipped.
                 "object_store": lambda: CHECK_SKIPPED,
             },
@@ -2572,8 +2593,9 @@ def create_app(
                     ),
                     remedy=(
                         "set NOVA_CLICKHOUSE_URL to a reachable ClickHouse instance "
-                        "and run `nova cost ingest`, or read per-run cost from the "
-                        "capsule's cost facet instead"
+                        "and restart `nova serve`, which then copies the costs there "
+                        "every two minutes, or read per-run cost from the capsule's "
+                        "cost facet instead"
                     ),
                 ).as_dict(),
             }
@@ -9287,7 +9309,7 @@ def create_app(
                     apart = {
                         note: sum(int(v["calls"]) for v in found[tenant].values())
                         for note, tenant in (
-                            # Up to v0.123.0 every event without a tenant went here.
+                            # Up to v0.122.0 every event without a tenant went here.
                             ("default_tenant_calls", DEFAULT_TENANT),
                             ("unknown_tenant_calls", UNKNOWN_TENANT),
                         )
@@ -9351,7 +9373,8 @@ def create_app(
                         ),
                         remedy=(
                             "choose a shorter window or one run id, or set "
-                            "NOVA_CLICKHOUSE_URL and run `nova cost ingest`"
+                            "NOVA_CLICKHOUSE_URL and restart `nova serve`, which then "
+                            "copies the costs there every two minutes"
                         ),
                         capsules=exc.capsules,
                         limit=exc.limit,
@@ -9432,7 +9455,7 @@ def create_app(
                 ),
                 remedy=(
                     "those calls can belong to another tenant, so they are not added; check "
-                    "NOVA_COLLECTOR_TENANT, and see 'Events stored up to v0.123.0' in the "
+                    "NOVA_COLLECTOR_TENANT, and see 'Events stored up to v0.122.0' in the "
                     "collector reference"
                 ),
                 backend=_backend,
@@ -10460,6 +10483,7 @@ def create_app(
         )
         from novafabric.retention.external import ExternalStores  # noqa: PLC0415
         from novafabric.server import capsule_delete, capsule_index  # noqa: PLC0415
+        from novafabric.server.errors import StorageWriteError  # noqa: PLC0415
 
         # One safe path segment, the same rule as DELETE /v0/capsules and every
         # other run route: never ``.``, ``..``, a separator, NUL or a control
@@ -10541,14 +10565,22 @@ def create_app(
                 ),
             )
         except capsule_delete.DeleteFailedError as exc:
-            audit.append(
-                action="capsule_delete_failed",
-                args={"run_id": run_id, "code": exc.code, **exc.details},
-                cli_equivalent=f"nova capsule delete {run_id}",
-                actor_token_fp=actor_fp,
-                result="error",
-                error=str(exc),
-            )
+            try:
+                audit.append(
+                    action="capsule_delete_failed",
+                    args={"run_id": run_id, "code": exc.code, **exc.details},
+                    cli_equivalent=f"nova capsule delete {run_id}",
+                    actor_token_fp=actor_fp,
+                    result="error",
+                    error=str(exc),
+                )
+            except OSError as lost:  # often what made the delete fail: a full volume
+                logger.error("delete of %r failed and is not in the audit log: %s", run_id, lost)
+            refused = StorageWriteError.of_delete(exc)
+            if refused is not None:
+                raise HTTPException(
+                    status_code=refused.status_code, detail=f"{refused.code}: {refused}"
+                ) from exc
             # The message carries server paths and the wrapped OS / index error: keep the
             # stable code a client branches on, withhold the prose (it is in the log).
             raise HTTPException(
@@ -14042,19 +14074,24 @@ def create_app(
             seals=_seal_listing,
         )
         invalid = sum(1 for row in rows if row.get(SEAL_INVALID_FIELD))
+        # Without the index there is no next page to ask for, so what is left out is said.
+        notes = [cut.as_dict()["reason"]] if cut else []
+        if after is None and next_after is None and total is not None and total > len(rows):
+            notes.append(_reports.cut_note(len(rows)))
         payload: dict[str, Any] = {
             **SealCounts(invalid=invalid).fields(),  # of the rows on this page
             "columns": cols,
             "rows": rows,
             "count": len(rows),
-            "total": total,
+            "total": None if cut else total,  # not known when only some runs were read
             "next_cursor": (
                 _encode_cursor(next_after[0], next_after[1]) if next_after else None
             ),
         }
         if cut:
             payload["truncation"] = cut.as_dict()
-            payload["notes"] = [payload["truncation"]["reason"]]  # the dashboard shows these
+        if notes:
+            payload.update(truncated=True, notes=notes)  # the dashboard shows the notes
         return payload
 
     def _runs_index_refusal() -> Any:
@@ -14776,11 +14813,14 @@ def _evidence_facts(
     than empty.
     """
     import hashlib  # noqa: PLC0415
+    import io  # noqa: PLC0415
 
     from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file  # noqa: PLC0415
     from novafabric._capsule_incomplete import (  # noqa: PLC0415
         incomplete_capsule_kind,
         incomplete_capsule_message,
+        not_json_lines,
+        streams_to_check,
     )
     from novafabric.diff._engine import ComparisonTooLargeError, ReadLimits  # noqa: PLC0415
     from novafabric.serve.run_detail_read import read_bounded_file  # noqa: PLC0415
@@ -14815,6 +14855,18 @@ def _evidence_facts(
     for root, _dirs, files in os.walk(cdir / "inputs", followlinks=False):
         inputs += sum(1 for name in files if not os.path.islink(os.path.join(root, name)))
 
+    # None: a stream could not be read, is over a bound or was left out of the list,
+    # so nobody looked.
+    not_json = 0
+    streams, left_out = streams_to_check(cdir)
+    all_read = left_out is None
+    for stream in streams if all_read else []:
+        data = _bytes(stream)
+        if data is None:
+            all_read = False
+            break
+        not_json += not_json_lines(io.BytesIO(data), torn_too=True)[0]
+
     kind = incomplete_capsule_kind(cdir)
     return {
         "redaction_proof": {
@@ -14826,6 +14878,7 @@ def _evidence_facts(
         },
         "recorded_inputs": {"input_files": inputs, "asset_records": assets},
         "capture_incomplete": None if kind is None else incomplete_capsule_message(kind, cdir),
+        "unreadable_lines": not_json if all_read else None,
     }
 
 

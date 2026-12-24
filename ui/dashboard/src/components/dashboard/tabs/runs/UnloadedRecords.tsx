@@ -5,7 +5,7 @@
  */
 import type { FullCapsule } from '../../../../lib/api';
 import Button from '../../../ui/primitives/Button';
-import { AUTO_RECORDS, readUpTo, unloadedLists } from './runPages';
+import { readUpTo, unloadedLists } from './runPages';
 import type { RunRest } from './useRunDetail';
 
 const fmt = (n: number) => n.toLocaleString('en-US');
@@ -26,6 +26,7 @@ export default function UnloadedRecords({ capsule, rest }: { capsule: FullCapsul
           <span key={l.list}>{i > 0 ? ', ' : ''}{fmt(l.held)} of {fmt(l.total)} {l.noun}</span>
         ))}. The lists below show only what is loaded.
       </p>
+      {rest.seeking && <p>The linked event is not among them yet; reading on to find it.</p>}
       {rest.error !== null && (
         <p role="alert" className="text-[var(--color-status-failure)]">Could not load more: {rest.error}</p>
       )}
@@ -34,7 +35,7 @@ export default function UnloadedRecords({ capsule, rest }: { capsule: FullCapsul
       )}
       {/* aria-disabled, not disabled: the button keeps focus while it loads. */}
       <Button size="sm" variant="secondary" aria-disabled={rest.loading} onClick={rest.onLoad}>
-        {rest.loading ? 'Loading more records…' : rest.changed ? 'Read the run again' : `Load ${fmt(Math.min(left, AUTO_RECORDS))} more records of each`}
+        {rest.loading ? 'Loading more records…' : rest.changed ? 'Read the run again' : `Load ${fmt(Math.min(left, rest.step))} more records of each`}
       </Button>
     </section>
   );

@@ -19,13 +19,15 @@ from __future__ import annotations
 
 import errno
 import io
+import logging
 import lzma
 import shutil
 import tempfile
 import time as _time
 import zipfile
 import zlib
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
@@ -33,7 +35,14 @@ from typing import IO, Any
 from fastapi import UploadFile
 
 from novafabric.server.config import IngestConfig
-from novafabric.server.errors import BadRequestError, PayloadTooLargeError, ValidationError
+from novafabric.server.errors import (
+    BadRequestError,
+    PayloadTooLargeError,
+    StorageWriteError,
+    ValidationError,
+)
+
+logger = logging.getLogger(__name__)
 
 # ``details.reason`` vocabulary (closed set, spec v0).
 REASON_ENTRY_COUNT = "entry_count"
@@ -128,6 +137,23 @@ def _read_member_chunk(src: IO[bytes], size: int, info: zipfile.ZipInfo) -> byte
         if info.compress_type == zipfile.ZIP_BZIP2:
             raise _unreadable_member(info.filename, str(exc) or "corrupt bzip2 data") from exc
         raise
+
+
+@contextmanager
+def storage_refusals() -> Iterator[None]:
+    """Report a full or read-only store as :class:`StorageWriteError` (507 / 503).
+
+    Every path an ingest writes is the server's own, so these errors never describe
+    the uploaded archive. Any other ``OSError`` (a broken disk) propagates: a 500.
+    """
+    try:
+        yield
+    except OSError as exc:
+        refused = StorageWriteError.of(exc)
+        if refused is None:
+            raise
+        logger.warning("capsule upload refused, the store cannot be written: %s", exc)
+        raise refused from exc
 
 
 # --------------------------------------------------------------------------- #
@@ -229,16 +255,19 @@ async def spool_upload(
     and must delete it on every exit path. Raises
     :class:`PayloadTooLargeError` the moment the byte count exceeds
     ``max_upload_bytes`` — this holds even when ``Content-Length`` is absent
-    or lies; the partial spool is removed before raising.
+    or lies. The partial spool is removed on every error.
     """
     spool_dir.mkdir(parents=True, exist_ok=True)
     cap = limits.max_upload_bytes
     received = 0
-    with tempfile.NamedTemporaryFile(
+    fh = tempfile.NamedTemporaryFile(  # noqa: SIM115 — closed below, inside the try
         dir=spool_dir, suffix=".spool", delete=False
-    ) as fh:
-        spool_path = Path(fh.name)
-        try:
+    )
+    spool_path = Path(fh.name)
+    try:
+        # The close is inside the try: it writes the last buffered bytes, so on a full
+        # volume it is the close that fails, and the spool file must go then too.
+        with fh:
             while True:
                 chunk = await upload.read(limits.spool_chunk_bytes)
                 if not chunk:
@@ -247,10 +276,9 @@ async def spool_upload(
                 if cap and received > cap:
                     raise _too_large(cap, received)
                 fh.write(chunk)
-        except BaseException:
-            fh.close()
-            spool_path.unlink(missing_ok=True)
-            raise
+    except BaseException:
+        spool_path.unlink(missing_ok=True)
+        raise
     return spool_path, received
 
 
@@ -351,7 +379,7 @@ def archive_strip_top(names: Iterable[str]) -> bool:
     """Whether one leading path component may be dropped from every member.
 
     True only when every *file* member shares a single top-level directory —
-    the ``<run_id>/capsule.yaml`` layout produced by ``nova capsule export``,
+    the ``<run_id>/capsule.yaml`` layout of an archived capsule directory,
     where that directory is packaging and not part of the capsule.
 
     Any member sitting at the archive root, or a second distinct top-level

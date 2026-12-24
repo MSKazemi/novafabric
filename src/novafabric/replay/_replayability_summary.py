@@ -191,12 +191,9 @@ def _tool_names(records: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 def _version() -> str:
-    try:
-        from importlib.metadata import version
+    from novafabric import __version__
 
-        return version("novafabric")
-    except Exception:  # noqa: BLE001 -- a version label never fails the summary
-        return "unknown"
+    return __version__
 
 
 # ── the parts ────────────────────────────────────────────────────────────────

@@ -99,7 +99,7 @@ def test_a_stream_without_a_terminal_event_keeps_what_arrived(tmp_path: Path) ->
     assert choice["message"]["tool_calls"][0]["id"] == "call_1"
     assert choice["finish_reason"] is None
     assert "gen_ai.response.finish_reasons" not in record
-    assert "nova.usage" not in record
+    assert record["nova.usage"] == {}
     assert "io.novafabric.response_status" not in record["extensions"]
 
 

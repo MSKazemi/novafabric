@@ -1235,6 +1235,8 @@ export interface CapsuleVerifyResult {
   recorded_inputs?: { input_files: number; asset_records: number | null };
   /** Why the capture did not finish; null when it did. */
   capture_incomplete?: string | null;
+  /** Stream lines that are not JSON objects; null when a stream could not be checked. */
+  unreadable_lines?: number | null;
 }
 
 // ---------- OpenLineage export result (v0.26.5) ----------

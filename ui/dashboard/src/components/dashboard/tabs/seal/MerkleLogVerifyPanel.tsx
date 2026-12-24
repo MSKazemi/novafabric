@@ -41,9 +41,8 @@ export default function MerkleLogVerifyPanel({ runIds }: { runIds: string[] }) {
     }
   }, [capsuleId]);
 
-  const cliCmd = capsuleId.trim()
-    ? `nova seal log verify --capsule-id ${capsuleId.trim()}`
-    : 'nova seal log verify';
+  // The CLI verifies the whole log; it has no option for one capsule.
+  const cliCmd = 'nova seal log verify';
 
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">

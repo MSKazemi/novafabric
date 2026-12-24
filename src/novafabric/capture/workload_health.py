@@ -59,7 +59,6 @@ import itertools
 import json
 import logging
 import os
-import threading
 import time
 from collections import deque
 from contextlib import suppress
@@ -74,6 +73,7 @@ from novafabric._capsule_fs import (
     open_capsule_file_for_write,
     read_capsule_file,
 )
+from novafabric.capture._locks import CaptureBusy, CaptureLock
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import EventRecorder, get_process_recorder
 from novafabric.capture.streams import CAPSULE_STREAMS
@@ -227,7 +227,7 @@ class ProxyAccounts:
         self._running = capsule_dir / f"{_PROXY_MARKER}{self._id}{_SUFFIX}"
         #: When each answer was vouched for, oldest first, and its file.
         self._answers: deque[tuple[float, Path]] = deque()
-        self._answers_lock = threading.Lock()
+        self._answers_lock = CaptureLock()
         #: Look which answers are still unused when there are more than this.
         self._look_at = _MAX_UNUSED_ANSWERS
         self._forgotten = 0
@@ -261,7 +261,9 @@ class ProxyAccounts:
         proof = self._capsule_dir / _answer_marker(token)
         try:
             _write_handoff(self._capsule_dir, proof.name, {})
-            with self._answers_lock:
+            with self._answers_lock as held:
+                if not held:
+                    raise CaptureBusy("proxy answers")
                 self._drop_old_answers(proof)
         except Exception as exc:  # noqa: BLE001 -- the answer goes out either way
             with suppress(OSError):

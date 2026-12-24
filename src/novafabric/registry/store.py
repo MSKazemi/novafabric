@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import sqlite3
 import threading
 from pathlib import Path
@@ -13,6 +14,8 @@ from novafabric._sqlite_util import (
     naming_database,
     refuse_database_in_sealed_capsule,
 )
+
+logger = logging.getLogger(__name__)
 
 # Databases whose schema this process has already ensured. The DDL below is
 # all idempotent CREATE IF NOT EXISTS, but parsing + executing the script on

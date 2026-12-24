@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Check ``novafabric-airflow`` and ``examples/airflow-dag`` on a real Airflow 3.
 
+The join to MLflow runs is checked on a real MLflow server.
+
 Prints ``PASS`` or ``FAIL`` per check and exits 1 on any ``FAIL``. Run it on a
-throwaway machine: it installs Airflow into a virtual environment and starts
-``airflow standalone``, open to anyone who can reach this machine's loopback.
+throwaway machine: it installs Airflow and MLflow into virtual environments and starts
+``airflow standalone`` and ``mlflow server``, open to anyone who can reach this
+machine's loopback.
 
 The network is needed for the installation only. Afterwards the HTTP proxy
 variables point at a closed port, so that a client that honours them cannot
@@ -13,6 +16,7 @@ leave the machine. Standard library only.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import secrets
@@ -33,16 +37,21 @@ from typing import Any
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "integrations" / "airflow" / "src"))
 
-from novafabric_airflow import completeness, lineage, receipts  # noqa: E402
+from novafabric_airflow import completeness, lineage, mlflow_join, receipts  # noqa: E402
 
 AIRFLOW_VERSION = "3.4.1"
+MLFLOW_VERSION = "3.19.0"
+NOVA_SIDE = REPO / "integrations" / "mlflow" / "live" / "nova_side.py"
 CONSTRAINTS = (
     "https://raw.githubusercontent.com/apache/airflow/"
     f"constraints-{AIRFLOW_VERSION}/constraints-{sys.version_info[0]}.{sys.version_info[1]}.txt"
 )
 # Made up, and in two pieces so that no secret scanner reports this file.
 FAKE_TOKEN = "sk-" + "ant-" + "A1b2C3d4" * 5
+CONF_TOKEN = "glpat-" + "aB3dE5gH7jK9mN1pQ2rS"
+CONNECTION_PASSWORD = "Pw" + "9xK2mQ7vL4"
 SECRET_RUN_ID = "rerun-" + "ghp" + "_" + "a1B2" * 9
+ENVIRONMENTS = ("nova-venv", "airflow-venv", "mlflow-venv")
 START_TIMEOUT_S = 240
 RUN_TIMEOUT_S = 420
 
@@ -63,7 +72,7 @@ def expect(actual: object, wanted: object, what: str) -> None:
 
 
 class Live:
-    """The two environments, the running Airflow and the DAG runs."""
+    """The environments, the running Airflow and the DAG runs."""
 
     def __init__(self, work: Path) -> None:
         self.work = work
@@ -73,10 +82,13 @@ class Live:
         self.airflow = str(work / "airflow-venv" / "bin" / "airflow")
         self.airflow_python = str(work / "airflow-venv" / "bin" / "python")
         self.ca = str(work / "nova-home" / "keys" / "novaseal" / "ca.crt.pem")
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            self.port = probe.getsockname()[1]
+        self.mlflow_python = str(work / "mlflow-venv" / "bin" / "python")
+        self.port, self.mlflow_port = _free_ports()
         self.api = f"http://127.0.0.1:{self.port}"
+        self.mlflow_url = f"http://127.0.0.1:{self.mlflow_port}"
+        self.mlflow: subprocess.Popen[bytes] | None = None
+        self.experiment = ""
+        self.mlflow_receipts: list[dict[str, Any]] = []
         self.token: str | None = None
         self.runs: dict[str, str] = {}
         self.server: subprocess.Popen[bytes] | None = None
@@ -124,13 +136,16 @@ class Live:
             "NOVA_DEMO_NOVA": self.nova,
             "NOVA_DEMO_CAPSULE_ROOT": str(self.root / "demo-capsules"),
             "DEMO_FAKE_TOKEN": FAKE_TOKEN,
+            "AIRFLOW_CONN_NOVA_LIVE": f"postgres://demo:{CONNECTION_PASSWORD}@127.0.0.1:9/x",
+            "MLFLOW_DISABLE_TELEMETRY": "true",
+            "MLFLOW_DISABLE_AGENT_HINT": "1",
         })
         return env
 
     # -- set-up ----------------------------------------------------------------
 
     def install(self, nova_wheel: str | None) -> None:
-        for name in ("nova-venv", "airflow-venv"):
+        for name in ENVIRONMENTS:
             _run([sys.executable, "-m", "venv", str(self.work / name)])
         pip = [self.nova_python, "-m", "pip", "install", "--quiet"]
         if nova_wheel is None:
@@ -139,6 +154,8 @@ class Live:
             (built,) = (self.work / "dist").glob("novafabric-*.whl")
             nova_wheel = str(built)
         _run([*pip, nova_wheel])
+        # NovaFabric with MLflow, as on the host that publishes; Airflow's stays without both.
+        _run([self.mlflow_python, *pip[1:], f"{nova_wheel}[otlp]", f"mlflow=={MLFLOW_VERSION}"])
         pip[0] = self.airflow_python
         _run([*pip, f"apache-airflow=={AIRFLOW_VERSION}",
               "apache-airflow-providers-openlineage", "--constraint", CONSTRAINTS])
@@ -148,7 +165,7 @@ class Live:
         _run([*pip, str(source), "--constraint", CONSTRAINTS])
 
     def prepare(self) -> None:
-        for path in ("home", "nova-home", "airflow-home", "dags", "evidence/capsules",
+        for path in ("home", "nova-home", "airflow-home", "dags", "mlflow", "evidence/capsules",
                      "evidence/receipts", "evidence/demo-capsules"):
             (self.work / path).mkdir(parents=True)
         for source in (REPO / "examples" / "airflow-dag").glob("*.py"):
@@ -166,7 +183,7 @@ class Live:
             stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
         )
         wanted = ("nova_live_operators", "nova_live_interrupt", "nova_live_gate",
-                  "novafabric_synthetic_agent")
+                  "nova_live_daily", "nova_live_security", "novafabric_synthetic_agent")
 
         def ready() -> bool:
             assert self.server is not None
@@ -191,7 +208,34 @@ class Live:
                 print(json.dumps(self.call("GET", "/api/v2/importErrors"), indent=1))
             raise
 
+    def start_mlflow(self) -> None:
+        folder = self.work / "mlflow"
+        with (folder / "server.log").open("wb") as log:
+            self.mlflow = subprocess.Popen(
+                [self.mlflow_python, "-m", "mlflow", "server", "--backend-store-uri",
+                 f"sqlite:///{folder / 'mlflow.db'}", "--artifacts-destination",
+                 str(folder / "artifacts"), "--host", "127.0.0.1", "--port",
+                 str(self.mlflow_port), "--workers", "1"],
+                env=self.env, stdin=subprocess.DEVNULL, stdout=log,
+                stderr=subprocess.STDOUT, start_new_session=True)
+
+        def ready() -> bool:
+            assert self.mlflow is not None
+            if self.mlflow.poll() is not None:
+                raise RuntimeError(f"mlflow server exited {self.mlflow.returncode}")
+            try:
+                self.experiment = self.tracking(
+                    "experiments/create", {"name": "nova-live"})["experiment_id"]
+            except OSError:  # not listening yet
+                return False
+            return True
+
+        _until(ready, START_TIMEOUT_S, "the MLflow server")
+
     def stop(self) -> None:
+        if self.mlflow is not None and self.mlflow.poll() is None:
+            os.killpg(self.mlflow.pid, signal.SIGKILL)
+            self.mlflow.wait(timeout=30)
         if self.server is None or self.server.poll() is not None:
             return
         self.server.send_signal(signal.SIGINT)
@@ -202,10 +246,12 @@ class Live:
 
     # -- Airflow's REST API ----------------------------------------------------
 
-    def call(self, method: str, path: str, body: object = None) -> Any:
-        request = urllib.request.Request(self.api + path, method=method)
+    def call(
+        self, method: str, path: str, body: object = None, url: str | None = None
+    ) -> Any:
+        request = urllib.request.Request((url or self.api) + path, method=method)
         request.add_header("Content-Type", "application/json")
-        if self.token:
+        if self.token and url is None:
             request.add_header("Authorization", f"Bearer {self.token}")
         data = None if body is None else json.dumps(body).encode()
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -239,22 +285,66 @@ class Live:
         actual = {task: states.get((task, -1), ("absent", 0))[0] for task in wanted}
         expect(actual, wanted, f"task states of {name}")
 
-    def reference(self, task_id: str) -> dict[str, Any]:
+    def reference(self, task_id: str, name: str = "operators") -> dict[str, Any]:
         value = self.call(
-            "GET", f"{self.runs['operators']}/taskInstances/{task_id}"
+            "GET", f"{self.runs[name]}/taskInstances/{task_id}"
             "/xcomEntries/nova_evidence")["value"]
         decoded = json.loads(value) if isinstance(value, str) else value
         assert isinstance(decoded, dict)
         return decoded
 
+    # -- MLflow ----------------------------------------------------------------
+
+    def tracking(self, path: str, body: object) -> Any:
+        return self.call("POST", f"/api/2.0/mlflow/{path}", body, self.mlflow_url)
+
+    def own_run(self) -> str:
+        """An MLflow run that a user made without NovaFabric."""
+        made = self.tracking("runs/create", {"experiment_id": self.experiment, "start_time": 1})
+        return str(made["run"]["info"]["run_id"])
+
+    def carriers(self, capsule_run_id: str) -> list[str]:
+        """The active MLflow runs that carry this capsule's run id, from MLflow itself."""
+        found = self.tracking("runs/search", {
+            "experiment_ids": [self.experiment], "max_results": 100,
+            "filter": f"tags.`novafabric.capsule.run_id` = '{capsule_run_id}'"})
+        return [run["info"]["run_id"] for run in found.get("runs", [])]
+
+    def nova_side(self, requests: list[tuple[str, list[str], dict[str, Any]]]) -> list[Any]:
+        """The receipts of NovaFabric's own functions, run beside MLflow."""
+        done = subprocess.run(
+            [self.mlflow_python, str(NOVA_SIDE)], env=self.env, capture_output=True, text=True,
+            input="".join(json.dumps(request) + "\n" for request in requests),
+            check=False, timeout=300)
+        answers = [json.loads(line) for line in done.stdout.splitlines()]
+        if len(answers) != len(requests) or not all("value" in a for a in answers):
+            raise RuntimeError(f"nova_side: {answers}\n{done.stderr[-2000:]}")
+        return [answer["value"] for answer in answers]
+
+    def joined(self, name: str) -> dict[tuple[str, int, int], mlflow_join.Row]:
+        """The join of one DAG run with every MLflow receipt and the scheduler's task list."""
+        dag_id, run_id = self.ids(name)
+        states = completeness.task_states(self.pages(name), dag_id=dag_id, dag_run_id=run_id)
+        report = mlflow_join.join_run(
+            str(self.root / "receipts"), str(self.root / "capsules"), self.mlflow_receipts,
+            dag_id=dag_id, dag_run_id=run_id, states=states)
+        expect((report.missing_tries_checked, report.rejected_airflow, report.rejected_mlflow),
+               (True, 0, 0), "task list and rejected receipts")
+        return {(t.task_id, t.map_index, t.row.try_number): t.row for t in report.rows}
+
     # -- evidence --------------------------------------------------------------
+
+    def ids(self, name: str) -> tuple[str, str]:
+        """The DAG id and the DAG run id."""
+        dag_id, _, run_id = self.runs[name].removeprefix("/api/v2/dags/").partition("/dagRuns/")
+        return dag_id, urllib.parse.unquote(run_id)
 
     def tries(
         self, name: str, task_id: str, map_index: int = -1, deployment: str | None = None
     ) -> receipts.Loaded:
-        dag_id, _, run_id = self.runs[name].removeprefix("/api/v2/dags/").partition("/dagRuns/")
+        dag_id, run_id = self.ids(name)
         return receipts.load(
-            str(self.root / "receipts"), dag_id=dag_id, dag_run_id=urllib.parse.unquote(run_id),
+            str(self.root / "receipts"), dag_id=dag_id, dag_run_id=run_id,
             task_id=task_id, map_index=map_index, deployment=deployment)
 
     def capsule_of(self, name: str, task_id: str) -> Path:
@@ -265,6 +355,13 @@ class Live:
         return subprocess.run(
             [self.nova, *arguments], env=self.env, capture_output=True, check=False, timeout=120,
         ).returncode == 0
+
+
+def _free_ports() -> tuple[int, int]:
+    with socket.socket() as first, socket.socket() as second:
+        first.bind(("127.0.0.1", 0))
+        second.bind(("127.0.0.1", 0))
+        return first.getsockname()[1], second.getsockname()[1]
 
 
 def _run(argv: list[str], env: dict[str, str] | None = None) -> str:
@@ -391,6 +488,48 @@ def _(live: Live) -> None:
     expect(leaks, [], "files with the token")
 
 
+@check("hostile-values", "conf, params and a run id with shell text or a dash stay one argument")
+def _(live: Live) -> None:
+    marker = live.root / "hostile-ran"
+    text = (f"--output-dir=/nowhere; touch {marker} $(touch {marker}) `touch {marker}`"
+            f"\ntouch {marker}\n{{{{ 7 * 7 }}}} '\"")
+    live.trigger("security", "nova_live_security", "--help",
+                 {"text": text, "option": "--", "token": CONF_TOKEN})
+    _until(lambda: live.call("GET", live.runs["security"])["state"] in ("success", "failed"),
+           RUN_TIMEOUT_S, "the end of the security run")
+    live.expect_states("security", {"hostile": "success"})
+    received = json.loads((live.root / "hostile.json").read_text(encoding="utf-8"))
+    expect(received, [text, text, "--help", "--"], "arguments of the command")
+    expect(marker.exists(), False, "a shell ran one of the values")
+    expect(live.nova_ok("validate", str(live.capsule_of("security", "hostile"))), True,
+           "nova validate")
+
+
+@check("token-routes", "tokens from conf and a connection reach the command and no evidence")
+def _(live: Live) -> None:
+    live.expect_states("security", {"tokens": "success"})
+    received = json.loads((live.root / "tokens.json").read_text(encoding="utf-8"))
+    expect((len(received), received[0], received[2]),
+           (4, *(hashlib.sha256(t.encode()).hexdigest()
+                 for t in (CONF_TOKEN, CONNECTION_PASSWORD))), "what the command got")
+    capsule = live.capsule_of("security", "tokens")
+    if "[REDACTED" not in (capsule / "outputs" / "stdout.txt").read_text(encoding="utf-8"):
+        raise AssertionError("the command printed no token, so this checks nothing")
+    dag_id, run_id = live.ids("security")
+    (row,) = lineage.correlate(
+        str(live.root / "receipts"), str(live.root / "capsules"), dag_id=dag_id,
+        dag_run_id=run_id, task_id="tokens", map_index=-1, nova=live.nova).rows
+    expect(row.state, lineage.MATCHED, "lineage")
+    texts = {"events": json.dumps(row.events),
+             "xcom": json.dumps(live.reference("tokens", "security"))}
+    for folder in (live.root, live.work / "airflow-home" / "logs"):
+        texts |= {str(p): p.read_bytes().decode("utf-8", "replace")
+                  for p in folder.rglob("*") if p.is_file()}
+    leaks = sorted(where for where, text in texts.items()
+                   if CONF_TOKEN in text or CONNECTION_PASSWORD in text)
+    expect(leaks, [], "places with a token")
+
+
 # -- checks: interruption ------------------------------------------------------
 
 
@@ -513,6 +652,66 @@ def _(live: Live) -> None:
     expect(named, {run_id}, "parent run")
 
 
+# -- checks: the join to MLflow --------------------------------------------------
+
+
+def _expect_joined(live: Live, name: str, tries: list[tuple[str, int, int]]) -> list[str]:
+    """Each try is joined to the one run that MLflow itself shows; return those runs."""
+    rows = live.joined(name)
+    named = []
+    for key in tries:
+        row = rows[key]
+        expect((row.state, row.reason), (mlflow_join.JOINED, None), f"{key} of {name}")
+        (mine,) = [r for r in live.tries(name, key[0], key[1]).receipts if r.try_number == key[2]]
+        expect((row.capsule_run_id, row.capsule_digest),
+               (mine.capsule_run_id, mine.capsule_digest), f"capsule of {key}")
+        expect(live.carriers(mine.capsule_run_id), [row.mlflow_run_id], f"MLflow run of {key}")
+        named.append(str(row.mlflow_run_id))
+    return named
+
+
+@check("join-tries", "each try and map index joins its own capsule and MLflow run")
+def _(live: Live) -> None:
+    named = _expect_joined(live, "operators",
+                           [("failing", -1, 1), ("failing", -1, 2), ("mapped", 0, 1)])
+    expect(len(set(named)), 3, "different MLflow runs")
+
+
+@check("join-backfill", "a backfill and a run by hand of one task are never merged")
+def _(live: Live) -> None:
+    named = [run for name in ("daily", "backfill-0", "backfill-1")
+             for run in _expect_joined(live, name, [("daily", -1, 1)])]
+    expect(len(set(named)), 3, "different MLflow runs")
+
+
+@check("join-other-dag", "failed tasks of another DAG join there and nowhere else")
+def _(live: Live) -> None:
+    named = _expect_joined(live, "interrupt", [("timeout", -1, 1), ("killed", -1, 1)])
+    theirs = {row.mlflow_run_id for row in live.joined("operators").values()} - {None}
+    expect((len(set(named)), set(named) & theirs), (2, set()), "runs of the DAG, and shared ones")
+
+
+@check("join-missing", "a missing side is UNKNOWN with its reason, and no task is guessed")
+def _(live: Live) -> None:
+    rows = live.joined("operators")
+    expect({key: (rows[key].state, rows[key].reason)
+            for key in (("ok", -1, 1), ("uncaptured", -1, 1), ("unrelated", -1, 1))},
+           {("ok", -1, 1): (mlflow_join.UNKNOWN, "no_mlflow_receipt"),
+            ("uncaptured", -1, 1): (mlflow_join.UNKNOWN, "no_airflow_receipt"),
+            ("unrelated", -1, 1): (mlflow_join.UNKNOWN, "no_airflow_receipt")}, "rows")
+    expect(sorted(key for key, row in rows.items() if row.state == mlflow_join.JOINED),
+           [("failing", -1, 1), ("failing", -1, 2), ("mapped", 0, 1)], "joined tries")
+
+
+@check("join-two-candidates", "with two MLflow runs for one capsule none is picked")
+def _(live: Live) -> None:
+    (mine,) = live.tries("operators", "mapped", 1).receipts
+    expect(len(live.carriers(mine.capsule_run_id)), 2, "runs that MLflow itself shows")
+    row = live.joined("operators")["mapped", 1, 1]
+    expect((row.state, row.reason, row.mlflow_run_id),
+           (mlflow_join.CONFLICT, "several_mlflow_runs", None), "row")
+
+
 # ------------------------------------------------------------------------------
 
 
@@ -527,8 +726,22 @@ def drive(live: Live) -> None:
     live.trigger("example", "novafabric_synthetic_agent", "example", {})
     for name, damage in (("complete", ""), ("withheld", "withhold"), ("changed", "edit")):
         live.trigger(f"gate-{name}", "nova_live_gate", name, {"damage": damage})
+    live.trigger("daily", "nova_live_daily", "by-hand", {})
+    live.call("POST", "/api/v2/backfills", {
+        "dag_id": "nova_live_daily", "from_date": "2026-01-02T00:00:00Z",
+        "to_date": "2026-01-03T00:00:00Z"})
     _until((live.root / "killed.pid").exists, RUN_TIMEOUT_S, "the agent to kill")
     live.call("PATCH", f"{live.runs['interrupt']}/taskInstances/killed", {"new_state": "failed"})
+
+    def backfilled() -> bool:
+        runs = live.call("GET", "/api/v2/dags/nova_live_daily/dagRuns?limit=100")["dag_runs"]
+        ids = sorted(r["dag_run_id"] for r in runs if r["run_type"] == "backfill")
+        for number, run_id in enumerate(ids):
+            live.runs[f"backfill-{number}"] = (
+                f"/api/v2/dags/nova_live_daily/dagRuns/{urllib.parse.quote(run_id)}")
+        return len(ids) == 2
+
+    _until(backfilled, RUN_TIMEOUT_S, "the two runs of the backfill")
 
     def ended() -> bool:
         return all(live.call("GET", path)["state"] in ("success", "failed")
@@ -537,22 +750,61 @@ def drive(live: Live) -> None:
     _until(ended, RUN_TIMEOUT_S, "the end of every DAG run")
 
 
+def publish(live: Live) -> None:
+    """Give MLflow the ids of the capsules, and keep the receipts of that.
+
+    ``ok`` is left out, and two runs of the user's own are linked to ``mapped[1]``.
+    """
+    live.start_mlflow()
+    where = {"tracking_uri": live.mlflow_url, "dry_run": False}
+    into = {**where, "experiment_id": live.experiment}
+
+    def capsules(name: str, task_id: str, map_index: int = -1) -> list[str]:
+        _until(lambda: bool(live.tries(name, task_id, map_index).receipts), 60,
+               f"a receipt of {task_id}")
+        return [str(live.root / "capsules" / r.capsule_path)
+                for r in live.tries(name, task_id, map_index).receipts]
+
+    first, *later = capsules("operators", "failing")
+    for name, task_id in (("daily", "daily"), ("backfill-0", "daily"), ("backfill-1", "daily"),
+                          ("interrupt", "timeout"), ("interrupt", "killed")):
+        later += capsules(name, task_id)
+    later += capsules("operators", "mapped", 0)
+    (twice,) = capsules("operators", "mapped", 1)
+    receipts_of = live.nova_side([
+        ("link", [first, live.own_run()], where),
+        *(("publish", [capsule], into) for capsule in later),
+        ("publish", [later[0]], into),  # again: the run is found, not created
+        ("link", [twice, live.own_run()], where),
+        ("link", [twice, live.own_run()], where),
+        ("publish", [twice], into),
+    ])
+    expect([r["status"] for r in receipts_of],
+           [*["published"] * (len(later) + 1), "already_published", "published", "published",
+            "already_published"], "statuses")
+    # Without the two link receipts, which name two runs, only the count tells.
+    live.mlflow_receipts = [*receipts_of[:-3], receipts_of[-1]]
+    (live.work / "mlflow" / "receipts.json").write_text(
+        json.dumps(receipts_of, indent=1), encoding="utf-8")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--work", type=Path, default=Path.home() / "nova-airflow-live",
                         help="folder for everything this writes; on a disk, not tmpfs")
     parser.add_argument("--nova-wheel", help="wheel to test; default: built from this checkout")
     parser.add_argument("--reuse", action="store_true",
-                        help="use the two environments an earlier run left in --work")
+                        help="use the environments an earlier run left in --work")
     args = parser.parse_args()
     if sys.version_info < (3, 12):
         parser.error("Python 3.12 or later is needed")
     work = args.work.resolve()
     if args.reuse:
-        if not all((work / name).is_dir() for name in ("nova-venv", "airflow-venv")):
+        if not all((work / name).is_dir() for name in ENVIRONMENTS):
             parser.error(f"{work} holds no environments to reuse")
         for path in work.iterdir():  # only what an earlier run of this script wrote
-            if path.name in ("home", "nova-home", "airflow-home", "dags", "evidence", "edited"):
+            if path.name in ("home", "nova-home", "airflow-home", "dags", "evidence", "edited",
+                             "mlflow"):
                 shutil.rmtree(path)
             elif path.name in ("openlineage.ndjson", "standalone.log"):
                 path.unlink()
@@ -566,7 +818,7 @@ def main() -> int:
     try:
         steps: list[tuple[str, Callable[[], None]]] = [
             ("prepare", live.prepare), ("start", live.start),
-            ("run the DAGs", lambda: drive(live)),
+            ("run the DAGs", lambda: drive(live)), ("publish to MLflow", lambda: publish(live)),
         ]
         if not args.reuse:
             steps.insert(0, ("install", lambda: live.install(args.nova_wheel)))
@@ -577,7 +829,7 @@ def main() -> int:
             except Exception:
                 failed += 1
                 print(f"FAIL  set-up: {step}\n{traceback.format_exc()}", flush=True)
-                if step != "run the DAGs":
+                if step not in ("run the DAGs", "publish to MLflow"):
                     print(f"FAIL: set-up failed, no check was run; everything is in {work}")
                     return 1
                 # Some runs may have ended: each check says what it could not find.

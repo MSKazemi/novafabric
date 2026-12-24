@@ -89,7 +89,8 @@ def test_proof_pack_has_correct_name(tmp_path: Path) -> None:
     # + url-token-userinfo (pack 0.10.0)
     # + groq-api-key, perplexity-api-key (pack 0.11.0)
     # + url-credential (pack 0.12.0)
-    assert proof["packs"][0]["rules_count"] == 31
+    # + together-prefixed-key (pack 0.13.0)
+    assert proof["packs"][0]["rules_count"] == 32
 
 
 def test_findings_dont_store_secret(tmp_path: Path) -> None:

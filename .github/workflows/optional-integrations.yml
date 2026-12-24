@@ -36,6 +36,10 @@ jobs:
             package: ray
             path: tests/adapters/test_ray_core_adapter.py
             select: test_live_
+          - suite: ray-train
+            package: ray[train]
+            path: tests/adapters/test_ray_train_failures.py
+            select: test_live_
           - suite: mlflow
             package: mlflow
             path: tests/interop/test_mlflow_link.py
@@ -96,7 +100,7 @@ jobs:
           PACKAGE: ${{ matrix.package }}
         run: |
           uv pip install --python .venv/bin/python --upgrade "$PACKAGE"
-          uv pip show --python .venv/bin/python "${PACKAGE%%==*}"
+          uv pip show --python .venv/bin/python "${PACKAGE%%[=[]*}"
 
       # .venv/bin/python, not `uv run`: `uv run` would sync the environment back to the
       # lock, and Ray copies a `uv run` driver's command into its workers.

@@ -151,8 +151,10 @@ for (const width of [390, 640] as const) {
       await gotoDashboard(page, 'tab=runs&run=run-001&view=trace');
       const timeline = page.getByText('timeline', { exact: true });
       expect((await boxOf(timeline)).width).toBeGreaterThan(80);
-      const dur = await boxOf(page.getByText('dur', { exact: true }));
-      expect(dur.x + dur.width).toBeLessThanOrEqual(width);
+      // The columns may scroll sideways in their own box.
+      const dur = page.getByText('dur', { exact: true });
+      await dur.scrollIntoViewIfNeeded();
+      await expect(dur).toBeInViewport({ ratio: 1 });
     });
 
     test('Run files: the list of runs to compare with is not cut off', async ({ page }) => {

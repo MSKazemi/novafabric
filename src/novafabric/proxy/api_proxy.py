@@ -86,7 +86,11 @@ from novafabric.capture.hooks._url_registry import load_url_registry
 from novafabric.capture.hooks._wire_usage import apply_usage
 from novafabric.capture.record_roles import sdk_call_scope
 from novafabric.capture.workload_health import ProxyAccounts
-from novafabric.cost.usage_types import usage_from_anthropic, usage_from_openai
+from novafabric.cost.usage_types import (
+    usage_from_anthropic,
+    usage_from_openai,
+    usage_from_openai_responses,
+)
 from novafabric.proxy._relay import HandlerSink as _HandlerSink
 from novafabric.proxy._relay import ResponseSink as _ResponseSink
 from novafabric.proxy._relay import browser_refusal, read_request_body
@@ -397,18 +401,6 @@ def _field(obj: Any, key: str) -> Any:
     return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
 
 
-def _responses_usage(usage: dict[str, Any]) -> dict[str, Any] | None:
-    """``nova.usage`` for a Responses API usage block: the Chat Completions counts
-    under other names."""
-    chat_names = {
-        "input_tokens": "prompt_tokens",
-        "output_tokens": "completion_tokens",
-        "input_tokens_details": "prompt_tokens_details",
-        "output_tokens_details": "completion_tokens_details",
-    }
-    return usage_from_openai({chat_names.get(k, k): v for k, v in usage.items()})
-
-
 def _record_responses_reply(
     record: dict[str, Any], content_type: str, body: bytes,
 ) -> None:
@@ -448,9 +440,7 @@ def _record_responses_reply(
         for field in ("input_tokens", "output_tokens"):
             if isinstance(usage.get(field), int):
                 record[f"gen_ai.usage.{field}"] = usage[field]
-        usage_block = _responses_usage(usage)
-        if usage_block is not None:
-            record["nova.usage"] = usage_block
+        record["nova.usage"] = usage_from_openai_responses(usage) or {}
 
     error: Any = None
     if _field(response, "status") == "failed":
@@ -1032,13 +1022,9 @@ class ApiProxy:
                 elif isinstance(usage.get("output_tokens"), int):
                     record["gen_ai.usage.output_tokens"] = usage["output_tokens"]
                 # ADR-0132: cache and reasoning counts, which the two scalars lose.
-                usage_block = None
-                if "prompt_tokens" in usage:
-                    usage_block = usage_from_openai(usage)
-                elif "content" in merged:
-                    usage_block = usage_from_anthropic(usage)
-                if usage_block is not None:
-                    record["nova.usage"] = usage_block
+                openai_names = "prompt_tokens" in usage or "completion_tokens" in usage
+                read = usage_from_openai if openai_names else usage_from_anthropic
+                record["nova.usage"] = read(usage) or {}
         # Gemini replies name neither ``model`` nor ``usage``; read them as the wire
         # hooks do.
         if gen_ai_system in ("gcp.gemini", "gcp.vertex_ai") and response_status < 400:

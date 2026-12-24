@@ -92,7 +92,14 @@ Helm (`Recreate`) and the Ansible role already stop, migrate and start in this o
 | Ansible with nginx: the access log has no query string and no Referer. Adapt log parsers. | `tail` the access log |
 | Helm: the application pod has a new label, `novafabric.ai/component: app`. | `kubectl get pods -l novafabric.ai/component=app` |
 | Slurm: `prolog.sh` and `epilog.sh` read `/etc/novafabric/env`, which every user of the node can read. Keep secrets out of it. | `ls -l /etc/novafabric/env` |
+| `nova replay --require-faithful` exits 4 when the workload ran a tool for which the capsule holds no result; v0.122.0 called such a replay `faithful`. Record the tool with `record.tool` or `wrap_tools` and capture again with `NOVA_CAPTURE_LEVEL=forensic`, or stop before it runs with `--refuse-undeclared`. | the output names the tool as `[LIVE]` or `[LIVE?]` |
+| A run with a record line that is not valid JSON is no longer called complete. Its safety case is contested, its EU AI Act, NIS2, GDPR and NIST AI RMF reports say `partial`, and `event_counts` of `nova evidence completeness` leaves the line out. `nova validate` still exits 0. | `nova validate <capsule>` names the file and the lines |
+| The OTLP import reads the Langfuse SDK's own spans, which it skipped before. New imports can show more model and tool calls, tokens and cost than earlier ones of the same program. | import one trace and compare its call counts |
+| MCP tool calls carry the server's name in more cases (MCP 2026-07-28, `mcp` 2.x). Change filters that look for `mcp://unknown`. | `grep -o '"tool_provider": *"[^"]*"' <capsule>/tool-calls.jsonl` |
+| The first query with a time window on a shared `nova serve` is slower, because it checks every manifest once. A run whose `capsule.yaml` is not valid is now listed whatever its date. | `unusable_capsules` in the answer; `nova validate` on each |
 | Redaction knows more secret formats. Make support bundles again before you share them. | `nova support-bundle` |
+| Redaction does not change capsules that exist. An AWS secret key in XML, Markdown or after `=>`, or a private key inside a binary file, can still be in them. Look before you share them, and replace a key you find. `nova scan-secrets` only reads the findings of the capture, so it does not show these. | `grep -raliE 'secret_?access_?key\|PRIVATE KEY-----' <capsule store>` lists files to look at |
+| A new capsule leaves out a binary file that holds such a key. Do not rely on finding that file in `outputs/`. | `redaction-proof.json` lists it with the strategy `drop` |
 
 Then run the general checks in [§8](#8-post-upgrade-verification).
 
@@ -108,7 +115,15 @@ on SQLite). The image, the chart and the systemd unit run it first, so they do n
 | 3. Stop every server, then follow [Back to v0.122.0](#back-to-v01220-from-metadatastore-v006): restore the backup, or undo the one migration by hand. That section also explains a false `Restore FAILED` of v0.122.0. | `nova db upgrade` of v0.122.0 exits 0 |
 | 4. Keep HTTPS on names that used it (see After). | `curl -I https://<name>/livez` |
 
-Capsules written by this release can be read by v0.122.0. The extra ClickHouse table and column do no harm.
+v0.122.0 reads the capsules written by this release, with two exceptions; keep this release installed for them:
+
+- Its `nova validate` rejects the capsule of a requeued Slurm job (`'restart_count' was unexpected`). The capsule is not
+  damaged.
+- It cannot read a `scores.jsonl` that holds feedback imported from MLflow (`external_ref`: `Extra inputs are not
+  permitted`).
+
+v0.122.0 also verifies an Evidence Bundle from `nova evidence export-selection` without saying that it holds only some of
+the runs. Tell a reviewer who uses it to read the bundle's `README.md`. The extra ClickHouse table and column do no harm.
 
 ---
 

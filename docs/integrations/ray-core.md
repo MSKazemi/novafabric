@@ -56,7 +56,8 @@ argument name is still refused by Ray with its usual `TypeError`.
 
 On the node that ran the task, in `data_dir` if you pass one, else the usual adapter store of that
 worker process. Nothing is sent anywhere. On a multi-node cluster, collect the directories
-yourself or point `data_dir` at shared storage.
+yourself or point `data_dir` at shared storage. [Ray Core on KubeRay](kuberay-rayjob.md) shows this
+with a RayJob and a volume.
 
 ## What a capsule says
 

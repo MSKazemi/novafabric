@@ -7,7 +7,9 @@ the capsules, then publishes and links them to a **simulated** MLflow, with an
 outage, a lost response, an altered tag and a tampered copy. It also imports an
 invented OTLP trace to set a natively captured capsule beside an imported one.
 
-Writes ``OUTPUT_DIR/report.json``. All data is invented. Nothing is timed.
+Writes ``OUTPUT_DIR/report.json``, compares it with ``EXPECTED`` and exits 1 on a
+difference. All data is invented. ``seconds`` in the report is how long each step
+took in this one run, process starts included: not a benchmark.
 """
 
 from __future__ import annotations
@@ -17,6 +19,8 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
+import time
 from pathlib import Path
 from typing import Any
 
@@ -27,9 +31,27 @@ NOT_RUN = (
     "mlflow_evaluate",
     "mlflow_tracing",
     "nova_serve",
-    "installed_wheel",
     "performance_study",
 )
+# What the README says each step shows.
+_VALID = {"exit_code": 0, "sealed": True, "valid": True}
+EXPECTED: dict[str, Any] = {
+    "verify": {"baseline": _VALID, "regressed": _VALID},
+    "decision": {"baseline": "no-action", "regressed": "page-oncall"},
+    "link": {"dry_run": "dry_run", "write": "published"},
+    "outage": {
+        "publish_during": "run_unavailable",
+        "capsule_valid_during": True,
+        "publish_after": "published",
+        "publish_again": "already_published",
+    },
+    "lost_response": {"first": "write_failed", "retry": "already_published"},
+    "tampered_capsule": {
+        "verify": {"exit_code": 1, "sealed": True, "valid": False},
+        "link_refused": True,
+    },
+    "altered_tag": {"capsule_matches": True, "tag_state": "differs", "relink": "conflict"},
+}
 # What a tracing tool might have recorded about the same kind of run. Invented.
 OTLP_TRACE: dict[str, Any] = {
     "resourceSpans": [
@@ -110,6 +132,39 @@ def _origin(capsule: Path) -> dict[str, Any]:
     }
 
 
+class _Steps:
+    """Wall-clock seconds from the end of one step to the end of the next."""
+
+    def __init__(self) -> None:
+        self.seconds: dict[str, float] = {}
+        self._last = time.monotonic()
+
+    def done(self, name: str) -> None:
+        now = time.monotonic()
+        self.seconds[name] = round(now - self._last, 2)
+        self._last = now
+
+
+def _novafabric() -> dict[str, str]:
+    """The version that ran, and whether it was installed or read from a source tree."""
+    import novafabric
+
+    package = Path(novafabric.__file__).resolve()
+    installed = package.is_relative_to(Path(sysconfig.get_path("purelib")).resolve())
+    return {"version": novafabric.__version__, "from": "installed" if installed else "source tree"}
+
+
+def unexpected(report: dict[str, Any]) -> list[str]:
+    """The steps of *report* that did not show what the README says."""
+    wrong = [f"{k}: {report[k]!r}, not {v!r}" for k, v in EXPECTED.items() if report[k] != v]
+    if report["diff"]["changed_tools"] != ["read_threshold"]:
+        wrong.append(f"diff: changed tools are {report['diff']['changed_tools']!r}")
+    levels = {name: origin["capture_level"] for name, origin in report["origin"].items()}
+    if levels != {"native": None, "imported": "ingested-otlp"}:
+        wrong.append(f"origin: the capture levels are {levels!r}")
+    return wrong
+
+
 def _flow(out: Path) -> dict[str, Any]:
     """The demo itself. Runs in the isolated child process that ``run`` starts."""
     from simulated_mlflow import SimulatedMlflow
@@ -124,11 +179,15 @@ def _flow(out: Path) -> dict[str, Any]:
     from novafabric.interop.mlflow_sync import publish_run
     from novafabric.otel import ingest_otlp_json, write_ingest_capsule
 
+    steps = _Steps()
     _ok(_nova("seal", "init"))  # a local, self-asserted key under NOVAFABRIC_HOME
+    steps.done("seal init")
     baseline, regressed = _capture(out, "baseline"), _capture(out, "regressed")
+    steps.done("capture twice")
     diff = json.loads(_ok(_nova("diff", "--json", baseline, regressed)))
     report: dict[str, Any] = {
         "mlflow": "simulated",
+        "novafabric": _novafabric(),
         "capsules": {"baseline": str(baseline), "regressed": str(regressed)},
         "verify": {"baseline": _verify(baseline), "regressed": _verify(regressed)},
         "decision": {
@@ -145,6 +204,7 @@ def _flow(out: Path) -> dict[str, Any]:
         },
     }
 
+    steps.done("diff and verify")
     sim = SimulatedMlflow()
 
     # An existing run: link it. A dry run is the default.
@@ -153,6 +213,7 @@ def _flow(out: Path) -> dict[str, Any]:
     linked = link_run(baseline, native_run, client=sim, dry_run=False)
     write_receipt(linked, out / "link-receipt.json", capsule_dir=baseline)
     report["link"] = {"dry_run": preview.status, "write": linked.status}
+    steps.done("link")
 
     # Outage: nothing is created, the capsule is unaffected, a later publish works.
     def publish(capsule: Path) -> str:
@@ -170,6 +231,7 @@ def _flow(out: Path) -> dict[str, Any]:
         "publish_after": publish(regressed),
         "publish_again": publish(regressed),
     }
+    steps.done("outage")
 
     # Imported from OTLP: another capsule, of lower fidelity than a native capture.
     imported = write_ingest_capsule(ingest_otlp_json(OTLP_TRACE), out / "capsules" / "imported")
@@ -177,6 +239,7 @@ def _flow(out: Path) -> dict[str, Any]:
     report["lost_response"] = {"first": publish(imported), "retry": publish(imported)}
     report["origin"] = {"native": _origin(baseline), "imported": _origin(imported)}
     report["mlflow_tags"] = {run_id: dict(run.data.tags) for run_id, run in sim.runs.items()}
+    steps.done("import and lost response")
 
     # Tamper, local: change the recorded output in a copy.
     tampered = out / "tampered"
@@ -197,6 +260,8 @@ def _flow(out: Path) -> dict[str, Any]:
         "tag_state": check.tag_state,
         "relink": link_run(baseline, native_run, client=sim, dry_run=False).status,
     }
+    steps.done("tamper")
+    report["seconds"] = steps.seconds
     report["not_run"] = list(NOT_RUN)
     return report
 
@@ -236,8 +301,16 @@ def main(argv: list[str]) -> int:
     if len(argv) != 1:
         sys.stderr.write("usage: run.py OUTPUT_DIR (a directory that does not exist)\n")
         return 2
-    sys.stdout.write(json.dumps(run(Path(argv[0])), indent=2) + "\n")
-    return 0
+    try:
+        report = run(Path(argv[0]))
+    except FileExistsError:
+        sys.stderr.write(f"{argv[0]} exists already; name a new directory\n")
+        return 2
+    sys.stdout.write(json.dumps(report, indent=2) + "\n")
+    wrong = unexpected(report)
+    for line in ["Not as the README says:", *wrong] if wrong else ["Every step was as expected."]:
+        sys.stderr.write(line + "\n")
+    return 1 if wrong else 0
 
 
 if __name__ == "__main__":

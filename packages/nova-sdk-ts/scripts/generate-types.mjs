@@ -16,6 +16,17 @@
  * silently repaired: it means the server is describing something it does not
  * define.
  *
+ * The generator is pinned to openapi-typescript 7.13.0 (MIT): it is the last
+ * release, its maintainers stopped on 2026-09-19 (openapi-typescript issue 2874).
+ * Two replacements were run offline on api/openapi.yaml on 2026-12-24:
+ *   - openapi-typesafe 1.0.0-rc.16 (MIT, a fork with the same Node API): the same
+ *     types line for line, with TypeScript 5.9.3 and 7.1.2. Not taken yet: it has
+ *     release candidates only, and one npm maintainer. Switch when 1.0.0 is out and
+ *     `npm run check:drift` still shows no difference below the banner.
+ *   - @hey-api/openapi-ts 0.99.0 (MIT): one export per schema and operation, and no
+ *     `paths`, `components` or `operations`, which src/index.ts exports to users.
+ *     Not a replacement.
+ *
  * Usage: node scripts/generate-types.mjs [output-path]
  */
 import { readFileSync, writeFileSync } from "node:fs";

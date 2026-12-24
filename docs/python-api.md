@@ -374,8 +374,9 @@ written, at every capture level; the asset's content is not.
   `$NOVAFABRIC_HOME/registry.db`). It does not know which text your code then
   sent to the model: it records what the registry resolved when you called it.
 - MCP servers and skills are not registry asset types, so this does not cover
-  them (for a skill's text, see [`record.skill`](#recordskillref-path)). An MCP tool call records the `serverInfo` version when the server sends
-  one, and `"unknown"` otherwise.
+  them (for a skill's text, see [`record.skill`](#recordskillref-path)). An MCP tool call records the server's name and version when the server sends
+  them, and `"unknown"` otherwise, and a digest of the tool's definition
+  ([details](cli-reference.md#nova-mcp-proxy-experimental-v05x)).
 
 ### `record.skill(ref, path)`
 
@@ -410,8 +411,17 @@ if check and check["status"] != "match":
 
 `signature` is always `none`: registry assets are not signed. `match` says the
 file equals what your local registry holds, not who wrote it, and anyone who can
-write that registry can change both. It does not show that the agent used the
+write that registry can change both. `match` does not mean safe either: an
+instruction that was hidden in the file when you registered it still matches.
+`nova prompt register` warns about invisible Unicode characters, but not about
+comments or look-alike letters. An instruction added later, in a comment or in
+invisible Unicode characters, is `changed`. The check does not show that the agent used the
 file, or followed it. Outside capture the call does nothing and returns `None`.
+
+`nova diff` says when the file differs between two runs, also under the same registry version
+([details](cli-reference.md#nova-diff-capsule-a-capsule-b)).
+
+[`examples/skill-check`](../examples/skill-check/) is a runnable demo.
 
 ### `record.wrap_retriever(fn, *, vector_store, collection=None, operation="query")`
 
@@ -1721,4 +1731,5 @@ no source supplies a level; `span_status` is an OTel span status (`ERROR` / `OK`
 - **The five primitives** — Asset Registry, Run Capsule, Replay, Lineage, and
   Evidence Bundle. Each has a public JSON Schema; the capsule is the source of
   truth; the run index and capture-written lineage edges are rebuildable from it. The
-  asset registry and its declared `depends_on` edges are not: back up `registry.db`.
+  asset registry and its declared `depends_on` edges are not: back them up with
+  `nova backup create`, or [stop the server before you copy `registry.db`](ops/backup-restore.md#copy-or-replace-the-registry-file).

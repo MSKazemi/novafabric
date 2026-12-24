@@ -26,6 +26,7 @@ import EventInspector from './EventInspector';
 import EvidenceNotice from './EvidenceNotice';
 import UnloadedRecords from './UnloadedRecords';
 import { RUN_DETAIL_ID } from './useRunFocus';
+import { traceTotals, unloadedLists } from './runPages';
 import type { RunRest } from './useRunDetail';
 import { runEventsFor } from './eventModel';
 import Button from '../../../ui/primitives/Button';
@@ -36,6 +37,7 @@ import type { DetailView, ReplayResult, RunAction } from './types';
 import InvestigationLinks from '../../InvestigationLinks';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../../lib/investigationContext';
 import type { DiffPair } from '../../../../lib/diffUrlState';
+import { useBeforeHistoryMove } from '../../../../lib/useUrlState';
 import SkippedLineageNote from './SkippedLineageNote';
 import SealInvalidBadge from './SealInvalidBadge';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
@@ -112,10 +114,19 @@ export default function RunInspector({
   onCompareReplay,
   selectedEventKey,
   onSelectEvent,
-  rest,
+  rest: runRest,
   onClose,
   onInvestigate,
 }: RunInspectorProps) {
+  // The last part takes the button that asked for it away: keep the focus in the run.
+  const askedMore = useRef(false);
+  const rest = runRest && { ...runRest, onLoad: () => { askedMore.current = true; runRest.onLoad(); } };
+  const whole = capsule !== null && unloadedLists(capsule).length === 0;
+  useEffect(() => {
+    if (!whole || !askedMore.current) return;
+    askedMore.current = false;
+    if (document.activeElement === document.body) document.getElementById(RUN_DETAIL_ID)?.focus({ preventScroll: true });
+  }, [whole]);
   // #268 — set by "Open in Events" / "Show in trace": the view they open takes
   // focus once (its selected row), so focus does not fall to <body> when the
   // clicked button unmounts. A plain URL load or view switch leaves it null.
@@ -127,17 +138,14 @@ export default function RunInspector({
   // Back and Forward between events of the trace: focus on a call follows the selection.
   const traceRef = useRef<HTMLDivElement>(null);
   const runId = capsule?.run_id;
-  useEffect(() => {
-    const onPop = () => {
-      const q = new URLSearchParams(window.location.search);
-      const key = q.get('event') ?? '';
-      if (!capsule || q.get('run') !== runId || key === '' || key === selectedEventKey) return;
-      if (!traceRef.current?.contains(document.activeElement)) return;
-      if (traceSelection(capsule, key).notDrawn === null) setArrival('trace');
-    };
-    window.addEventListener('popstate', onPop, true);
-    return () => window.removeEventListener('popstate', onPop, true);
-  }, [capsule, runId, selectedEventKey]);
+  useEffect(() => { askedMore.current = false; }, [selected?.run_id]);
+  useBeforeHistoryMove(() => {
+    const q = new URLSearchParams(window.location.search);
+    const key = q.get('event') ?? '';
+    if (!capsule || q.get('run') !== runId || key === '' || key === selectedEventKey) return;
+    if (!traceRef.current?.contains(document.activeElement)) return;
+    if (traceSelection(capsule, key).notDrawn === null) setArrival('trace');
+  });
   return (
     <section
       id={RUN_DETAIL_ID}
@@ -255,7 +263,13 @@ export default function RunInspector({
             onOpen={onInvestigate}
           />
           {incomplete && <CaptureIncompleteNotice capsulePath={capsule.capsule_path} recordedStatus={recordedStatus} />}
-          {rest && <UnloadedRecords capsule={capsule} rest={rest} />}
+          {/* In the Trace view a failed part is said at the end of the trace, once. */}
+          {rest && (
+            <UnloadedRecords
+              capsule={capsule}
+              rest={detailView === 'trace' && traceTotals(capsule) ? { ...rest, error: null } : rest}
+            />
+          )}
           <EvidenceNotice capsule={capsule} onOpenIntegrity={() => setDetailView('integrity')} />
           <RunFailureBanner
             run={selected}
@@ -290,12 +304,18 @@ export default function RunInspector({
           {detailView === 'trace' && (() => {
             // #268 — every trace tab and the Events view share the `?event=` selection.
             const sel = traceSelection(capsule, traceKey);
+            const totals = traceTotals(capsule);
             return (
               <div ref={traceRef}>
               <TraceView
                 trace={capsule.trace}
                 modelCalls={capsule.model_calls}
                 toolCalls={capsule.tool_calls}
+                part={totals ? {
+                  totals,
+                  // After a change the notice above asks to read the run again.
+                  more: rest && !rest.changed ? { load: rest.onLoad, loading: rest.loading, error: rest.error } : undefined,
+                } : undefined}
                 sync={onSelectEvent ? {
                   rows: sel.rows,
                   selectedKey: traceKey,
@@ -529,7 +549,7 @@ function ValidateDistributedBlock({
       )}
 
       <p className="text-2xs font-mono text-[var(--color-text-faint)]">
-        CLI: <code>nova validate-distributed {runId}</code>
+        CLI: <code>nova run validate-distributed {'<capsule-dir>'}</code>
       </p>
     </div>
   );

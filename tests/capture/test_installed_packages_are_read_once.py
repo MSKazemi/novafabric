@@ -56,6 +56,26 @@ def test_the_metadata_is_read_once_for_many_capsules(monkeypatch: pytest.MonkeyP
     assert len(reads) == 1
 
 
+def test_the_metadata_file_of_a_package_is_parsed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``Distribution.metadata`` parses the whole file, long description included, at each read."""
+    reads: list[str] = []
+
+    class Counted:
+        def __init__(self, name: str) -> None:
+            self._name = name
+
+        @property
+        def metadata(self) -> dict[str, str]:
+            reads.append(self._name)
+            return {"Name": self._name, "Version": "1.0"}
+
+    monkeypatch.setattr(
+        importlib.metadata, "distributions", lambda: [Counted("beta"), Counted("alpha")]
+    )
+    assert [p["name"] for p in env._installed_packages()] == ["alpha", "beta"]
+    assert reads == ["beta", "alpha"]
+
+
 def test_a_package_installed_after_the_first_read_is_listed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

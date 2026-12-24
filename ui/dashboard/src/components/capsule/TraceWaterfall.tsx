@@ -14,7 +14,8 @@ import {
   minOf,
 } from '../../lib/traceUtils';
 import { QUIET_TEXT_ON_TINT } from '../../lib/quietText';
-import { WINDOW_ABOVE } from './rowFind';
+import { WINDOW_ABOVE, uniqueKeys } from './rowFind';
+import { loadedCount, type TracePart } from './tracePart';
 import WindowedRows from './WindowedRows';
 import { callOutcome, durationText, recordedDuration } from './callFacts';
 
@@ -62,7 +63,6 @@ export type FirstFailureTarget =
   | { kind: 'found'; key: string; label: string }
   | { kind: 'none'; message: string };
 
-/** DOM id of a call row for an event key (used to scroll it into view). */
 /** A ruler tick. A long trace is counted in seconds: in ms the labels ran into each other. */
 export function rulerLabel(ms: number, totalMs: number): string {
   if (totalMs < 10_000) return `${Math.round(ms)}ms`;
@@ -70,6 +70,7 @@ export function rulerLabel(ms: number, totalMs: number): string {
   return totalMs < 100_000 ? `${Number(s.toFixed(1))}s` : `${Math.round(s)}s`;
 }
 
+/** DOM id of a call row for an event key (used to scroll it into view). */
 export function traceRowId(key: string): string {
   return `trace-row-${key.replace(/[^A-Za-z0-9_-]/g, '_')}`;
 }
@@ -294,11 +295,6 @@ const NONE_COLLAPSED: ReadonlySet<string> = new Set();
 /** Height of a row in the windowed list: the 28px bar row and its divider. */
 const ROW_PX = 29;
 
-// On a phone the two fixed columns took the whole width and no bar was visible. The agent
-// is also in the legend and in the event's details.
-const NAME_COL = 'shrink-0 w-32 sm:w-60';
-const AGENT_COL = 'hidden sm:block shrink-0 w-24';
-
 function SpanRow({
   node,
   rootDuration,
@@ -358,8 +354,8 @@ function SpanRow({
     >
       {/* Label column */}
       <div
-        className={clsx(NAME_COL, 'flex items-center gap-1 pr-2 truncate')}
-        style={{ paddingLeft: `${node.depth * 14 + 8}px` }}
+        className="shrink-0 flex items-center gap-1 pr-2 truncate"
+        style={{ width: '240px', paddingLeft: `${node.depth * 14 + 8}px` }}
       >
         {hasChildren ? (
           <button
@@ -417,7 +413,7 @@ function SpanRow({
       </div>
 
       {/* Agent label column */}
-      <div className={clsx(AGENT_COL, 'px-1 truncate')}>
+      <div className="shrink-0 w-24 px-1 truncate">
         {node.agent && node.depth > 0 && (
           <span
             className="text-[9px] font-mono truncate"
@@ -464,11 +460,13 @@ interface TraceWaterfallProps {
   trace: unknown[];
   modelCalls: unknown[];
   toolCalls: unknown[];
+  /** Set when only the first records of the run are loaded. */
+  part?: TracePart;
   /** Selection shared with the Events view (#268); omitted = read-only waterfall. */
   sync?: TraceSync;
 }
 
-export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: TraceWaterfallProps) {
+export default function TraceWaterfall({ trace, modelCalls, toolCalls, part, sync }: TraceWaterfallProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [announcement, setAnnouncement] = useState('');
 
@@ -499,6 +497,7 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
     [selectedKey, root],
   );
   const rows = useMemo(() => visibleRows(root, collapsed), [root, collapsed]);
+  const keys = useMemo(() => uniqueKeys(rows.map(node => `${node.kind}:${node.id}`)), [rows]);
   const total = useMemo(() => visibleRows(root, NONE_COLLAPSED).length, [root]);
   // By the whole tree, not by what is open: collapsing must not swap the list
   // under the focused button.
@@ -562,6 +561,7 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
     </p>
   ) : null;
 
+  const spansNotLoaded = !!part && part.totals.spans > trace.length;
   if (!root) {
     return (
       <div>
@@ -569,7 +569,9 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
         {notDrawnNote}
         <div className="p-8 text-center">
           <p className="text-sm text-[var(--color-text-muted)]">
-            {trace.length === 0
+            {spansNotLoaded
+              ? `The root span is not among the trace spans loaded so far (${loadedCount(trace.length, part.totals.spans)}), so the tree cannot be drawn yet. The Thread shows the loaded calls without it.`
+              : trace.length === 0
               ? 'No trace spans recorded in this capsule.'
               : `${trace.length} span${trace.length === 1 ? ' is' : 's are'} recorded, but no root span, so the tree cannot be drawn.`}
           </p>
@@ -621,15 +623,15 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
       )}
       {undrawn > 0 && (
         <p className="px-2 mb-2 text-[10px] text-[var(--color-text-muted)]" data-testid="trace-undrawn">
-          {undrawn} of {trace.length} spans {undrawn === 1 ? 'is' : 'are'} not drawn: no recorded parent links {undrawn === 1 ? 'it' : 'them'} to the root span shown.
+          {undrawn} of {trace.length} {spansNotLoaded && 'loaded '}spans {undrawn === 1 ? 'is' : 'are'} not drawn: no {spansNotLoaded ? 'loaded' : 'recorded'} parent links {undrawn === 1 ? 'it' : 'them'} to the root span shown.
         </p>
       )}
       {/* Stats bar */}
       <div className="flex items-center gap-4 px-2 py-2 mb-2 text-[10px] font-mono text-[var(--color-text-faint)]">
         <span>total: <strong className="text-[var(--color-text)]">{root.timed ? `${totalMs}ms` : root.durationText}</strong></span>
-        <span>spans: {trace.length}</span>
-        <span>models: {modelCalls.length}</span>
-        <span>tools: {toolCalls.length}</span>
+        <span>spans: {loadedCount(trace.length, part?.totals.spans)}</span>
+        <span>models: {loadedCount(modelCalls.length, part?.totals.modelCalls)}</span>
+        <span>tools: {loadedCount(toolCalls.length, part?.totals.toolCalls)}</span>
       </div>
 
       {/* Legend */}
@@ -658,54 +660,60 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
         ))}
       </div>
 
-      {/* Timeline ruler */}
-      <div className={clsx('flex border-b border-[var(--color-border)] mb-1 pb-1 text-[9px] font-mono text-[var(--color-text-faint)]', besideScrollBar, windowed && 'h-5')}>
-        <div className={NAME_COL} />
-        <div className={AGENT_COL} />
-        <div className="flex-1 relative">
-          {ticks.map(t => (
-            <span
-              key={t.pct}
-              className="absolute transform -translate-x-1/2"
-              title={t.exact}
-              style={{ left: `${t.pct}%` }}
-            >
-              {t.label}
-            </span>
-          ))}
-        </div>
-        <div className="shrink-0 w-16" />
-      </div>
+      {/* The columns need this width. On a phone they scroll sideways in here, not the open run. */}
+      <div className="overflow-x-auto">
+        <div className="min-w-[520px]">
+          {/* Timeline ruler */}
+          <div className={clsx('flex border-b border-[var(--color-border)] mb-1 pb-1 text-[9px] font-mono text-[var(--color-text-faint)]', besideScrollBar, windowed && 'h-5')}>
+            <div className="shrink-0" style={{ width: '240px' }} />
+            <div className="shrink-0 w-24" />
+            <div className="flex-1 relative">
+              {ticks.map(t => (
+                <span
+                  key={t.pct}
+                  className="absolute transform -translate-x-1/2"
+                  title={t.exact}
+                  style={{ left: `${t.pct}%` }}
+                >
+                  {t.label}
+                </span>
+              ))}
+            </div>
+            <div className="shrink-0 w-16" />
+          </div>
 
-      {/* Column headers */}
-      <div className={clsx('flex items-center text-[9px] font-mono text-[var(--color-text-faint)] uppercase tracking-wider px-2 py-1 border-b border-[var(--color-border)]', besideScrollBar)}>
-        <div className={NAME_COL}>span</div>
-        <div className={AGENT_COL}>agent</div>
-        <div className="flex-1">timeline</div>
-        <div className="shrink-0 w-16 text-right">dur</div>
-      </div>
+          {/* Column headers */}
+          <div className={clsx('flex items-center text-[9px] font-mono text-[var(--color-text-faint)] uppercase tracking-wider px-2 py-1 border-b border-[var(--color-border)]', besideScrollBar)}>
+            <div className="shrink-0" style={{ width: '240px' }}>span</div>
+            <div className="shrink-0 w-24">agent</div>
+            <div className="flex-1">timeline</div>
+            <div className="shrink-0 w-16 text-right">dur</div>
+          </div>
 
-      {/* Span rows */}
-      {windowed ? (
-        <WindowedRows
-          label="Trace rows"
-          count={rows.length}
-          rowHeight={ROW_PX}
-          selectedKey={selectedKey}
-          selectedIndex={selectedIndex}
-          textOf={textOf}
-          nameOf={i => rows[i].event?.label ?? rows[i].name}
-          hasControl={i => rows[i].children.length > 0 || !!(sync && rows[i].event)}
-          hiddenCount={total - rows.length}
-          renderRow={(i, tabIndex) => (
-            <div className="border-b border-[var(--color-border)]">{drawRow(rows[i], tabIndex)}</div>
+          {/* Span rows */}
+          {windowed ? (
+            <WindowedRows
+              label="Trace rows"
+              keys={keys}
+              partial={!!part}
+              rowHeight={ROW_PX}
+              selectedKey={selectedKey}
+              selectedIndex={selectedIndex}
+              textOf={textOf}
+              nameOf={i => rows[i].event?.label ?? rows[i].name}
+              hasControl={i => rows[i].children.length > 0 || !!(sync && rows[i].event)}
+              hiddenCount={total - rows.length}
+              renderRow={(i, tabIndex) => (
+                <div className="border-b border-[var(--color-border)]">{drawRow(rows[i], tabIndex)}</div>
+              )}
+            />
+          ) : (
+            <div className="divide-y divide-[var(--color-border)] rounded border border-[var(--color-border)] overflow-hidden mt-1">
+              {rows.map(node => drawRow(node))}
+            </div>
           )}
-        />
-      ) : (
-        <div className="divide-y divide-[var(--color-border)] rounded border border-[var(--color-border)] overflow-hidden mt-1">
-          {rows.map(node => drawRow(node))}
         </div>
-      )}
+      </div>
     </div>
   );
 }

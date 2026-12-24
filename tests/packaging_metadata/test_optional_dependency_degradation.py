@@ -599,14 +599,16 @@ def test_server_only_dependency_is_declared_once_in_the_server_extra(
 def test_jwt_is_not_imported_on_any_core_cli_path() -> None:
     """The check that justified the move — run, not assumed.
 
-    Exactly the mistake ADR-0222 avoided for `networkx`, which *is* imported at
-    CLI start-up and therefore stayed in core.
+    Exactly the mistake ADR-0222 avoided for `networkx`, which `nova --help` *does*
+    import and which therefore stayed in core. Reading ``registered_commands`` loads
+    every command, as ``--help`` does.
     """
     import subprocess
     import sys as _sys
 
     probe = (
         "import sys, novafabric.cli.main;"
+        "novafabric.cli.main.app.registered_commands;"
         "print(int('jwt' in sys.modules));"
         "print(int(any(m.split('.')[0] == 'multipart' for m in sys.modules)))"
     )
@@ -614,7 +616,7 @@ def test_jwt_is_not_imported_on_any_core_cli_path() -> None:
         [_sys.executable, "-c", probe], capture_output=True, text=True, check=True
     ).stdout.split()
     assert out == ["0", "0"], (
-        "importing the CLI now pulls in jwt/multipart, so they are core-reachable "
+        "loading the CLI now pulls in jwt/multipart, so they are core-reachable "
         "and must go back into the core dependency list"
     )
 

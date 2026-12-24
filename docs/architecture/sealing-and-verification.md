@@ -535,6 +535,9 @@ holding a bundle whose README said "Verified by the EU AI Office" and whose
   anchor pins who signed the run, lineage and redaction statements, not the files no
   statement covers.
 
+What the signatures do not prove: the file permissions that `unzip` sets. They come from ZIP
+fields that no signature covers; the names and contents of the members are covered.
+
 A run statement also records what the capsule's seal did not cover, and verifiers report it
 without failing the bundle: `redaction_check` (LLM02 `skipped (unsafe)`: the operator waived a
 redaction proof the seal does not cover, and the bundle then has no redaction statement for that

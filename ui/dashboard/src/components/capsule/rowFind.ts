@@ -38,6 +38,23 @@ export function rowForKey(key: string, from: number, count: number, page: number
   return to === null ? null : Math.max(0, Math.min(count - 1, to));
 }
 
+/** `keys` with later duplicates suffixed, so that each names one row. */
+export function uniqueKeys(keys: readonly string[]): string[] {
+  const seen = new Map<string, number>();
+  return keys.map(key => {
+    const n = seen.get(key) ?? 0;
+    seen.set(key, n + 1);
+    return n === 0 ? key : `${key}~~${n}`;
+  });
+}
+
+/** Where the row `at` is among `keys`, which may have changed since; near its old place when it is gone. */
+export function rowOfKey(keys: readonly string[], at: { row: number; key: string }): number {
+  if (keys[at.row] === at.key) return at.row;
+  const row = keys.indexOf(at.key);
+  return row >= 0 ? row : Math.max(0, Math.min(keys.length - 1, at.row));
+}
+
 /** `drawn` plus the rows that must stay drawn (selected, focused, found), ascending, each once. */
 export function withKept(drawn: readonly number[], keep: readonly number[], count: number): number[] {
   const all = new Set(drawn);

@@ -1344,11 +1344,12 @@ def inspect_capsule(path: str) -> tuple[str, str, list[str]]:
     """``(directory name, marker, problems)`` of one stored run, read from the disk."""
     import yaml
 
+    from novafabric._bounded_yaml import safe_load
+
     capsule = Path(path)
     problems: list[str] = []
     try:
-        loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-        manifest = yaml.load((capsule / "capsule.yaml").read_bytes(), Loader=loader)  # noqa: S506
+        manifest = safe_load((capsule / "capsule.yaml").read_bytes())
         mode = manifest.get("capture_mode")
         for name, entry in manifest["evidence_digests"].items():
             if _sha256_file(capsule / name) != entry["sha256"]:

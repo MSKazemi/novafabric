@@ -532,6 +532,9 @@ lists the codes, comma separated; the codes hold no value from the export.
 | More than one trace id, or more than one `gen_ai.conversation.id` or `session.id` | **One** capsule holding all of them (by default; see "One capsule per trace" below). Run: `multiple_traces`, `multiple_sessions`. With several trace ids, `metadata.otlp.trace_count` says how many, and `trace.jsonl` has one `novafabric.otlp_ingest.trace` span per trace that has a call, with that trace's own times; each call's `parent_span_id` names its trace's span. The manifest's `duration_ms`, the token totals and `otlp.agent_name` do not separate them, and a guardrail record does not say which trace it is from. A collector that batches unrelated traces gives this |
 | A span with an end time and no status | `success`: OpenTelemetry leaves the status unset on a normal end. It does **not** show the operation did what it was meant to |
 | A span that is left out and that nothing else points at | Its call is absent. Nothing reports the gap |
+| One trace sent in several requests | One capsule per request, never joined. A part whose parent span is in another request says `parent_span_missing`; a part that names no absent parent, such as the first one, can read `success`, and nothing in it says that more of the trace exists |
+| A span link (`links`) | Not followed, not kept and not reported, whether it names a span of this export, of another capsule or of nothing |
+| An attribute that names a run or a capsule (`novafabric.run_id`, …) | Not used: the capsule gets its own new `run_id` and no parent run. The attribute is kept like any other unknown one, as something the sender said |
 | A NeMo Guardrails rail span with `rail.stop` true: the rail blocked the request | A `GuardrailEvaluated` record in `guardrail_events.jsonl`, outcome `blocked`. Run: `guardrail_blocked` |
 | A NeMo Guardrails rail span that failed, has no usable end time, or whose `rail.stop` is not `true` or `false` | The same record, outcome `error`. Run: `guardrail_outcome_unknown` |
 | An OpenInference `GUARDRAIL` span whose producer reports that it stopped the request | The same record, outcome `blocked`. Run: `guardrail_blocked` |
@@ -1558,7 +1561,8 @@ The edges are also indexed into a local SQLite graph at
 is a derived index** — if you lose it, run `nova lineage import <runs-dir>`; the
 `lineage.jsonl` files inside the capsules are the source of truth. The asset registry
 in that file, and the dependency edges declared at asset registration, are not in any
-capsule: back up `registry.db`.
+capsule: back them up with `nova backup create`. To copy or replace `registry.db` by hand,
+[stop the server first](ops/backup-restore.md#copy-or-replace-the-registry-file).
 
 ---
 

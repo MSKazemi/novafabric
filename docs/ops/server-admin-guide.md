@@ -367,7 +367,8 @@ server never gains an organization it would refuse to restart with.
   switch off (the default), plan capacity accordingly.
 - **Health and self-observability** (**experimental**,
   [ADR-0182](../decisions.md)): `GET /health` and `GET /livez` (unauthenticated
-  liveness), `GET /readyz` (database and migration-head checks; its
+  liveness), `GET /readyz` (database and migration-head checks, which give 503, and disk-space and
+  writable-storage checks, which only report `degraded`; its
   `object_store` check always reports `skipped`, because the server has no
   object-store configuration surface yet), `GET /v0/version` (`reader` role) and
   Prometheus `GET /metrics` (`reader` role unless `observability.metrics_exempt:
@@ -448,6 +449,11 @@ registry schema change with no ROADMAP target).
   files and index never silently disagree, and a purge failure leaves hidden
   residue that is reaped after an hour. Also served by `nova serve`'s
   `DELETE /api/runs/{id}`.
+  **On a full volume** the answer is 507 `storage_full` (503 `storage_not_writable` on a
+  read-only one) and the capsule is kept: a delete first needs a little space for its marker, the
+  index and its audit entry. So a volume that is completely full cannot be freed through the API.
+  Free a few megabytes outside NovaFabric or grow the volume, then delete. If the capsule was
+  deleted and only the audit entry could not be written, the answer is 500 `audit_append_failed`.
   When the capsule directory is its own mount, or its parent cannot be written,
   the tombstone is `<capsule-dir>/.novafabric/deleting/` instead (works today;
   removed once empty), and the `<data>/.deleting/` paths below mean that
@@ -594,6 +600,7 @@ run, by default 100,000 records, 60 MB of record files, 2,400,000 values, 100 le
 | `GET /api/filter/runs`, `/api/filter/suggest` ¹ | the same runs and calls, newest first | `truncated`, `incomplete_reasons` |
 | Evaluation, policy and seal reports | newest 500 rows | `truncated`, `notes`, `-partial.csv` |
 | Evidence inventory | newest 10,000 bundles | same |
+| Run history as HTML or PDF | newest 10,000 matching runs | a note in the file; the CSV holds all of them |
 | Alert digest | 1,000 rows; last 8 MiB of each log | same |
 | Dashboard audit report | 5,000 entries; last 8 MiB of the log | same |
 | `GET /api/audit`, one page | 2,000 entries; 8 MiB of the log | `next_cursor` goes on; a larger entry is a placeholder (`too_large`, `offset`, `size`) |

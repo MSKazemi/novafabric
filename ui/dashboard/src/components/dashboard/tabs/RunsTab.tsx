@@ -135,9 +135,13 @@ export default function RunsTab({
   const filterActive = filterText.trim() !== '';
   const filtered = useFilteredRuns({ filter: filterText.trim(), scope, since, until, refreshTick });
 
-  // The open run's records, read in parts when there are many (ADR-0339).
+  // The open run's records, read in parts when there are many (ADR-0339). The Trace
+  // view opens on the first part and leaves the rest to the user.
   const selectedId = selected?.run_id ?? null;
-  const { capsule, error: detailError, rest } = useRunDetail(selectedId);
+  const { capsule, error: detailError, rest } = useRunDetail(selectedId, {
+    hold: detailView === 'trace',
+    seek: eventParam,
+  });
 
   // A run can only have children if it's a distributed (parent/worker) capsule.
   // For ordinary single-process runs the "Children" tab is meaningless and
@@ -201,13 +205,13 @@ export default function RunsTab({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runParam]);
 
-  // A deep-linked run starts as a stub; swap in the real summary once listed.
-  useEffect(() => {
-    if (!selected || selected.capsule_path) return;
-    const pool = [...(runs ?? []), ...(filtered.result?.items ?? [])];
-    const full = pool.find(r => r.run_id === selected.run_id);
-    if (full) setSelectedState(full);
-  }, [runs, filtered.result, selected]);
+  // A deep-linked run starts as a stub; swap in the real summary once listed. While
+  // rendering, not after it: the summary's notices are above the trace, and would push
+  // a linked call that was just scrolled into view out of it again.
+  if (selected && !selected.capsule_path) {
+    const full = [...(runs ?? []), ...(filtered.result?.items ?? [])].find(r => r.run_id === selected.run_id);
+    if (full && full !== selected) setSelectedState(full);
+  }
 
   // Keyboard: j/k to move selection in the run list
   useEffect(() => {

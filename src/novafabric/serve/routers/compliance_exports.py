@@ -33,8 +33,9 @@ mutates state (it does not) but because disclosure artifacts leave the trust
 boundary. The audit sink is an injected callable (the ``serve`` app passes
 ``novafabric.serve.audit.append``) so this module never reaches into app
 internals. Errors: unknown kind → 404, missing/mistyped required field → 422,
-builder refusal (``ValueError``/``TypeError``/``KeyError``) → 400 with the
-message, missing optional dependency → 501 with an install hint.
+builder refusal (a plain ``ValueError``) → 400 with the message, any other
+``ValueError``/``TypeError``/``KeyError`` → 400 with a fixed text and an error
+reference, missing optional dependency → 501 with an install hint.
 """
 
 from __future__ import annotations
@@ -722,8 +723,16 @@ def build_compliance_exports_router(
                 "(pip install 'novafabric[compliance]').",
             ) from exc
         except (ValueError, TypeError, KeyError) as exc:
-            _audit("error", error=str(exc))
-            detail = _bounded_refusal(str(exc), values)
+            if type(exc) is ValueError:  # a sentence the builder wrote for the caller
+                _audit("error", error=str(exc))
+                detail = _bounded_refusal(str(exc), values)
+            else:  # text of Python or a library, which can also quote the payload
+                _audit("error", error=type(exc).__name__)
+                detail = client_error_text(
+                    exc,
+                    where=f"export '{kind}'",
+                    message="a field does not hold the structure this export needs",
+                )
             raise HTTPException(status_code=400, detail=detail) from exc
 
         _audit("ok")

@@ -15,11 +15,13 @@ from typer.testing import CliRunner, Result
 from novafabric.cli.main import app
 from novafabric.compliance.incident.handover import (
     BUNDLE_SIGNER,
+    CAUSE_DOES_NOT_PROVE,
     DOES_NOT_PROVE,
     OPERATOR,
     PREDICATE_HANDOVER,
     TEXT_SOURCES,
 )
+from novafabric.compliance.incident.handover_check import cause_lines
 from novafabric.evidence.intoto import INTOTO_STATEMENT_TYPE, dsse_sign
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 
@@ -227,6 +229,21 @@ def test_a_malformed_list_of_files_is_a_stated_failure(received: _Received, subj
     assert "list of files is malformed" in result.output
 
 
+@pytest.mark.parametrize("output", ["text", "report"])
+def test_a_described_bundle_that_is_not_in_the_list_of_files_fails(
+    received: _Received, output: str
+) -> None:
+    statement = _statement(received.a, received.b)
+    del statement["subject"][1]
+    received.sign(statement)
+
+    result = received.check(received.a, extra=("--format", output))
+
+    assert result.exit_code == 1, result.output
+    assert "not in its list of files: b.zip" in result.output
+    assert "all of them and no other" not in result.output
+
+
 def test_the_report_says_who_stated_what_and_what_was_checked(received: _Received) -> None:
     links = [{"kind": "approval", "ref": "CHG-1", "source": OPERATOR}]
     received.sign(_statement(received.a, received.b, links=links))
@@ -279,3 +296,57 @@ def test_the_report_does_not_trust_the_signer_for_its_limits_or_its_lines(
         assert limit in out
     # The one-line form tells the two apart as well.
     assert "states no cause" not in received.check().output
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ({}, "called supported, but no evidence for it is in this handover"),
+        ({"evidence": [{"kind": "run", "ref": "run-z"}]}, "NOT among the evidence"),
+        (
+            {"evidence": [{"kind": "run", "ref": "run-a"}, {"kind": "bundle", "ref": "c.zip"}]},
+            "called supported, but not all of its evidence is in this handover",
+        ),
+        ({"evidence": ["run-a", 7]}, "called supported, but no evidence"),
+        ({"evidence": "run-a"}, "called supported, but no evidence"),
+        ({"basis": "proved"}, "neither hypothesis nor supported"),
+        ({"basis": ["supported"]}, "neither hypothesis nor supported"),
+        ({"source": BUNDLE_SIGNER}, "own fields disagree"),
+    ],
+)
+def test_a_cause_signed_by_another_tool_is_neither_believed_nor_relabelled(
+    tmp_path: Path, change: dict[str, Any], said: str
+) -> None:
+    """Signed, but not something ``nova incident handover`` would have written."""
+    (bundle := tmp_path / "a.zip").write_bytes(b"bundle a")
+    stated = {"text": "x\n  proved\x1b[2J", "basis": "supported", "source": OPERATOR, **change}
+
+    lines = cause_lines(_statement(bundle, cause=OPERATOR, stated_cause=stated))
+
+    assert said in " | ".join(lines)
+    assert lines[0].startswith("the operator claims a cause, basis ")
+    assert str(stated["basis"]) in lines[0] and "not checked: x\\n" in lines[0]
+    assert not any("\n" in line or "\x1b" in line for line in lines)
+
+
+@pytest.mark.parametrize("stated", [None, "the vendor", {}])
+def test_a_malformed_cause_is_not_read_as_no_cause(tmp_path: Path, stated: Any) -> None:
+    text = " | ".join(cause_lines(_statement(stated_cause=stated)))
+
+    assert "states no cause" not in text
+    assert "own fields disagree" in text
+
+
+def test_both_outputs_show_a_cause_of_another_tool_with_our_limit(received: _Received) -> None:
+    stated = {"text": "x", "basis": "supported", "source": OPERATOR, "verdict": "proved"}
+    received.sign(_statement(received.a, cause=OPERATOR, stated_cause=stated))
+
+    text = received.check(received.a)
+    report = received.check(received.a, extra=("--format", "report"))
+
+    for result in (text, report):
+        assert result.exit_code == 0, result.output
+        assert "basis supported, not checked: x" in result.output
+        assert "called supported, but no evidence for it" in result.output
+    assert f"  - {CAUSE_DOES_NOT_PROVE}\n" in report.output
+    assert "does not know, not shown: stated_cause.verdict" in report.output

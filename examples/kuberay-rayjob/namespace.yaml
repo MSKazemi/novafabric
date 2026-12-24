@@ -1,0 +1,32 @@
+# Applied before the KubeRay operator, which is installed into the same namespace.
+#
+# The namespace enforces the "restricted" Pod Security Standard, so the API server refuses a
+# pod that runs as root, is privileged or keeps a capability: the operator, Ray and export pods.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nova-rayjob
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+# No Role is bound to it: the workload never talks to the Kubernetes API.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rayjob-workload
+  namespace: nova-rayjob
+automountServiceAccountToken: false
+---
+# One node, one writer node: ReadWriteOnce is enough on kind. Ray pods on several nodes
+# need a ReadWriteMany class, or a volume per node that you collect yourself.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: capsules
+  namespace: nova-rayjob
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi

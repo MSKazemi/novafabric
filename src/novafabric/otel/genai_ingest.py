@@ -1571,6 +1571,14 @@ def _map_spans(
                 continue
             # kept for the reader, but never presented as measured usage
             _carry(key, event.pop(key), unmapped, gate, result)
+        if kind == "model":
+            # What the source reported, as every writer states it; a missing count is
+            # left out here and above, never filled with a 0.
+            event["nova.usage"] = {
+                key.removeprefix("gen_ai.usage."): event[key]
+                for key in _USAGE_KEYS
+                if key in event
+            }
         for key in sorted(_FIELD_TYPES.keys() & event.keys()):
             if not _FIELD_TYPES[key](event[key]):
                 _carry(key, event.pop(key), unmapped, gate, result)
@@ -1775,10 +1783,7 @@ def write_ingest_capsule_finalized(
     ingested record — unsealed, and ``metadata.finalization_error`` says why.
     Returns the capsule directory and what finalization did.
     """
-    from importlib.metadata import version as _pkg_version
-
-    import yaml
-
+    from novafabric import __version__, _fast_yaml
     from novafabric.capture._ulid import new_span_id, new_ulid
     from novafabric.capture.capsule import CapsuleWriter
     from novafabric.capture.env import capture_environment, dump_env_lock, host_info
@@ -1863,7 +1868,7 @@ def write_ingest_capsule_finalized(
     # The schema defines this one as the run's start, equal to the capsule's created_at.
     env_lock["runtime"]["wallclock_at_start"] = created_at
     writer.write_text("env.lock", dump_env_lock(env_lock))
-    writer.write_text("replay.yaml", yaml.dump(minimal_replay_policy(), allow_unicode=True))
+    writer.write_text("replay.yaml", _fast_yaml.dump(minimal_replay_policy()))
 
     metadata = {
         "capture_level": CAPTURE_LEVEL,
@@ -1911,7 +1916,7 @@ def write_ingest_capsule_finalized(
         "status": "partial" if reasons else "success",
         "command": [],  # SDK/ingest-driven run — no argv (schema-sanctioned).
         "capture_mode": "otel-import",
-        "novafabric_version": _pkg_version("novafabric"),
+        "novafabric_version": __version__,
         "working_directory": working_dir,
         # ADR-0307: the spans ran elsewhere, so the importer's own Slurm job
         # (if any) is not this run's job.
