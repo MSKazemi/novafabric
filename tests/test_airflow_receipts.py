@@ -393,3 +393,37 @@ def test_a_reference_into_another_tenants_capsules_is_not_read(tmp_path: Path) -
     # Nor can one be recorded: the capsule is not below the tenant's own root.
     linked = ours / "attempt" / RUN_ID
     assert receipts.record(ATTEMPT, str(linked), str(ours), str(store)) is None
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ("'2027-01-04T00:00:01.000000Z'", "'2027-01-04T00:00:02.000000Z'", True),
+        ("2027-01-04T01:00:01+01:00", '"2027-01-04T00:00:02Z"', True),
+        ("'2027-01-04T00:00:02.000000Z'", "'2027-01-04T00:00:01.000000Z'", False),
+        ("'2027-01-04T00:00:01.000000Z'", "'2027-01-04T00:00:01.000000Z'", False),
+        ("'2027-01-04T00:00:01.000000Z'", "'2027-01-04T00:00:02'", False),  # no time zone
+        ("'2027-01-04T00:00:01.000000Z'", "yesterday", False),
+        ("'2027-01-04T00:00:01.000000Z'", None, False),
+        ("'2027-01-04T00:00:01Z'", "'2027-01-04T00:00:02Z'\ncreated_at: '2027-01-04T00:00:03Z'",
+         False),
+    ],
+)
+def test_tries_are_in_order_only_if_each_capsule_started_later(
+    tmp_path: Path, first: str, second: str | None, expected: bool
+) -> None:
+    capsules, store = _roots(tmp_path)
+    found = []
+    for number, name, start in ((1, "A", first), (2, "B", second)):
+        capsule = _capsule(capsules, name)
+        if start is not None:
+            with (capsule / "capsule.yaml").open("a", encoding="utf-8") as manifest:
+                manifest.write(f"created_at: {start}\n")
+        found.append(_record(store, capsules, capsule, replace(ATTEMPT, try_number=number)))
+    # The order they are given in does not matter.
+    assert receipts.tries_in_order(found, str(capsules)) is expected
+    assert receipts.tries_in_order(found[::-1], str(capsules)) is expected
+    # One try has nothing to be compared with.
+    assert receipts.tries_in_order(found[1:], str(capsules)) is True
+    shutil.rmtree(capsules / "attempt" / "B")
+    assert receipts.tries_in_order(found, str(capsules)) is False

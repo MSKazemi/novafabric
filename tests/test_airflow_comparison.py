@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -227,6 +228,47 @@ def test_numbers_and_the_table() -> None:
     assert "| q | c | 1 correct, 1 wrong | not asked |" in score.table(cells, ["a", "b"])
 
 
+def test_the_costs_name_the_offline_check_and_the_spread_of_the_rounds() -> None:
+    def one(arm: str, seconds: list[float], checks: list[float]) -> dict[str, Any]:
+        cost = {"seconds": seconds, "own_store_bytes": 1, "task_log_bytes": 1}
+        return {"arm": arm, "cells": [], "cost": {arm: cost}, "verify_seconds": checks}
+
+    rounds = [
+        one("airflow", [0.1], []),
+        one("novafabric", [1.0, 1.1, 1.2], [0.3, 0.4]),
+        one("novafabric", [2.0, 2.1, 2.2], [0.5]),
+    ]
+    step = {"seconds": 1.0, "bytes": 1, "packages": 1}
+    steps = dict.fromkeys(("openlineage", "novafabric", "novafabric-provider"), step)
+    costs, text = run.summary(rounds, {"steps": steps})
+    ours = costs["novafabric"]
+    assert (ours["offline_checks"], ours["offline_check_p50_s"]) == (3, 0.4)
+    assert (ours["task_p50_s_lowest_round"], ours["task_p50_s_highest_round"]) == (1.1, 2.1)
+    assert "| offline_check_p50_s | none | 0.400 |" in text
+
+
+def test_the_stores_and_the_truth_are_kept_but_no_key(tmp_path: Path) -> None:
+    kept = {
+        "round-1-novafabric/stores/incident_captured/novafabric/ca.crt.pem",
+        "round-1-novafabric/root/incident_captured/truth.ndjson",
+    }
+    for name in (*kept, "round-1-novafabric/nova-home/keys/novaseal/key.pem"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    with tarfile.open(run.keep_stores(tmp_path)) as archive:
+        assert {m.name for m in archive.getmembers() if m.isfile()} == kept
+
+
+def test_the_result_names_the_commit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    if (REPO / ".git").exists():
+        source = run._source()
+        assert len(source["commit"]) == 40
+        assert source["modified"] in (True, False)
+    monkeypatch.setattr(run.check, "REPO", tmp_path)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    assert run._source() == {"commit": None, "modified": None}
+
+
 def test_the_set_up_that_is_counted_is_the_set_up_that_is_used(tmp_path: Path) -> None:
     source = (COMPARE / "compare_dags.py").read_text(encoding="utf-8")
     assert all(score.code_lines(source, arm) > 0 for arm in run.ARMS)
@@ -247,7 +289,7 @@ def test_every_setting_has_a_source_in_the_method_page() -> None:
             assert "](" in row, what
 
 
-def test_a_third_party_finds_each_change_but_not_swapped_receipts(tmp_path: Path) -> None:
+def test_a_third_party_finds_each_change(tmp_path: Path) -> None:
     """Real captures and a real ``nova verify``, without Airflow."""
     nova = str(Path(sys.executable).with_name("nova"))
     home = tmp_path / "home"
@@ -289,6 +331,5 @@ def test_a_third_party_finds_each_change_but_not_swapped_receipts(tmp_path: Path
     live: Any = SimpleNamespace(nova=nova, nova_python=sys.executable, env=env)
     cells, _ = run.ask_altered("novafabric", "novafabric", root, live, scratch)
     answers = {c.case: c.result for c in cells}
-    assert answers["untouched"] == answers["outcome edited"] == score.CORRECT
-    # A receipt is unsigned: nobody notices that two of them were swapped.
-    assert [c for c, r in answers.items() if r == score.WRONG] == ["tries swapped"]
+    # Also the swapped tries, by the start times that the seal covers.
+    assert answers == dict.fromkeys(dict(run.CHANGES), score.CORRECT)

@@ -25,7 +25,7 @@ import re
 import stat
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,6 +33,9 @@ from pathlib import Path
 from novafabric_airflow.evidence import Attempt
 
 log = logging.getLogger(__name__)
+
+#: A key of the manifest's top level: PyYAML indents every line that is inside a value.
+_STARTED_RE = re.compile(r"""^created_at: (["']?)([0-9T:.Z+-]+)\1[ \t]*$""", re.M)
 
 SCHEMA_VERSION = "0.2.0"
 #: Before ``deployment`` existed.
@@ -424,3 +427,35 @@ def check_receipt(receipt: Receipt, capsule_root: str) -> str:
     except (OSError, ValueError, RuntimeError):  # RuntimeError: a loop of links, Python 3.12
         return UNAVAILABLE
     return VERIFIED if actual == receipt.capsule_digest else MISMATCH
+
+
+def _started(receipt: Receipt, capsule_root: str) -> datetime | None:
+    """When the capsule says its run started, or None if that cannot be read."""
+    try:
+        text = (Path(capsule_root) / receipt.capsule_path / "capsule.yaml").read_text("utf-8")
+        ((_, value),) = _STARTED_RE.findall(text)
+        started = datetime.fromisoformat(value)
+    except (OSError, ValueError):
+        return None
+    return started if started.tzinfo is not None else None
+
+
+def tries_in_order(found: Iterable[Receipt], capsule_root: str) -> bool:
+    """Whether each later try of one task instance has a capsule that started later.
+
+    A capsule does not name its try, and a receipt is unsigned, so capsules that were
+    exchanged between tries still verify. Their start times are under the seal, and
+    Airflow starts a try only after the one before. False also when a start cannot be
+    read, and when the clocks of two workers disagree by more than the time between the
+    tries: it is a reason to look, not a proof. Check seals and digests separately.
+
+    One try alone is always in order: a capsule of another task is not noticed here.
+    """
+    ordered = sorted(found, key=lambda r: r.try_number)
+    if len(ordered) < 2:
+        return True
+    starts = [_started(r, capsule_root) for r in ordered]
+    return all(
+        a is not None and b is not None and a < b
+        for a, b in zip(starts, starts[1:], strict=False)
+    )
