@@ -110,7 +110,7 @@
           }
         }
       },
-      "description": "Environment differences between recorded env.lock and current runtime."
+      "description": "Environment differences between recorded env.lock and current runtime. A forensic, semantic or intervention replay also names here each call stream with lines it could not read (field is the file name)."
     },
     "model_calls_mocked": {
       "type": "integer",

@@ -921,7 +921,8 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> tuple[dict[str, Any], 
         modes["exact"]["notes"].append("schema_drift_not_checked")
     with entry_files_unread():
         for code, _message in exact_findings(
-            env_lock if isinstance(env_lock, dict) else {}, model_calls, None, manifest
+            env_lock if isinstance(env_lock, dict) else {}, model_calls, None, manifest,
+            unreadable=skipped,
         ):
             if not any(b["code"] == code for b in modes["exact"]["blockers"]):
                 block("exact", code)

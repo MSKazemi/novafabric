@@ -1340,6 +1340,17 @@ def _coverage_check(report: ReplayContractReport) -> FidelityCheck | None:
     )
 
 
+def unread_lines_note(unreadable: Mapping[str, int]) -> str:
+    """The files and line counts a replay left out, worded the same in every mode."""
+    lines = ", ".join(
+        f"{n} line{'' if n == 1 else 's'} of {name}" for name, n in unreadable.items()
+    )
+    return (
+        f"{lines} could not be read and had no part in this replay, so a recorded "
+        "call may be missing from it"
+    )
+
+
 def _records_read_check(unreadable: Mapping[str, int] | None) -> FidelityCheck | None:
     """``None`` when every line of the recorded call streams was read.
 
@@ -1348,13 +1359,9 @@ def _records_read_check(unreadable: Mapping[str, int] | None) -> FidelityCheck |
     """
     if not unreadable:
         return None
-    lines = ", ".join(
-        f"{n} line{'' if n == 1 else 's'} of {name}" for name, n in unreadable.items()
-    )
     return FidelityCheck(
         "recorded_calls_read", None,
-        note=f"{lines} could not be read and had no part in this replay, so a recorded "
-        "call may be missing from it and from this comparison",
+        note=f"{unread_lines_note(unreadable)} and from this comparison",
     )
 
 
