@@ -178,7 +178,8 @@ call timeout, so the server evaluates none. When a tool call declares `arguments
 something else blocks it; `nova replay --mode exact` does the check. A line of a call stream that is not
 valid JSON is left out, as `nova replay` leaves it out: the answer then counts such lines per file
 in `skipped_lines`, and every mode carries the note `call_lines_not_read`, because a blocker that
-the lost call would have caused cannot be seen. Its seal check is `nova replay`'s own,
+the lost call would have caused cannot be seen. `exact` also carries it as a blocker, because
+`nova replay --mode exact` finds such a capsule not eligible. Its seal check is `nova replay`'s own,
 so it reads this host's NovaSeal configuration and log. When a file it needs cannot be read,
 `modes` holds only `status` and `blockers`.
 

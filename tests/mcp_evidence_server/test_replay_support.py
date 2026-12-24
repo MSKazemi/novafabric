@@ -156,4 +156,9 @@ def test_a_call_line_that_is_not_json_is_counted_not_silently_skipped(runs: Path
     broken = _scope(runs).replay_support("r1")
     assert broken["skipped_lines"] == {"tool-calls.jsonl": 2}
     assert all("call_lines_not_read" in m["notes"] for m in broken["modes"].values())
+    # `nova replay --mode exact` refuses such a capsule, so this answer does too.
+    assert "call_lines_not_read" not in _codes(whole, "exact")
+    assert "call_lines_not_read" in _codes(broken, "exact")
+    assert broken["modes"]["exact"]["status"] == "blocked"
+    assert "call_lines_not_read" not in _codes(broken, "forensic")
     assert SECRET not in json.dumps(broken)
