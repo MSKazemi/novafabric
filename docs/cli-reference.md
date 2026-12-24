@@ -10074,12 +10074,16 @@ nova doctor --troubleshoot
 ```
 
 With `--troubleshoot` (**experimental**): one line each for the storage backend, the `serve`
-extra, a `nova serve` on `127.0.0.1:4321`, the seal config and the dashboard token, marked
+extra, a `nova serve` on `127.0.0.1:4321`, the seal config, crashes while closing the
+[knowledge-graph store](#the-graph-in-nova-serve-isolation-and-recovery) and the dashboard token, marked
 `OK`, `FAILED`, `ABSENT` (not set up or not running) or `UNKNOWN`, with the next step. It is
 read-only and offline: the only connections are that loopback request and whatever the
 configured storage backend needs. The report prints no path, value or driver error text, and
 the token is never read. It exits 1 on any `FAILED`. Other notes that `nova doctor` prints on
 every run can still appear after or before the report, and can name paths.
+
+A recorded crash of the knowledge-graph worker is printed on every run. It does not change
+the exit code.
 
 With `--check-tokens`: reports how many serve-token records still store the secret itself
 rather than only a fingerprint. ADR-0252 stopped writing the secret, but could not rewrite
@@ -14177,7 +14181,7 @@ The dashboard's KG reads open the store read-only, with the same fallback as
 for writing: if one of them ends the worker, the graph is off for reads too (see
 below for how long).
 
-If a worker dies (while working or while closing the store), stops responding for
+If a worker dies (except as described next for closing the store), stops responding for
 five minutes, cannot be started, or cannot open the store, the server pauses the
 graph, logs one `Knowledge graph paused` error and keeps serving. The KG routes
 answer `503` with `KG unavailable: <reason>`, which says when the next try is. The
@@ -14188,10 +14192,21 @@ graph stays off until `nova serve` is restarted. A store that another process ho
 (for example a running `nova kg ingest`) also answers `503`, but does not count as a
 failure and is tried again. Shutting the server down ends the worker too.
 
-The cause of a crash while closing the store in the Kuzu library is not established
-(it has not been reproduced with synthetic stores of up to 420 MB). Everything the
-worker wrote was committed to the store's log before it closed. If failures keep
-happening, recover the store as described below.
+**A crash while closing the store** is treated apart when the write had already finished
+(works today). Its commits are in the store's log by then, so the server starts up to
+three new workers, one after the other, to read the store. If one can, the write counts
+as done, the graph stays on, and the server logs the crash. If none can, the graph is
+paused as above and the capsules are not marked as ingested. `nova doctor` reports how
+often this happened to the default store or the one `NOVA_KG_PATH` names. The count is
+kept in `<store>.close-crashes.json` beside the store and starts again with a new store.
+A purge is never reported as done after such a crash.
+
+One cause is known. Releases before 0.115.0 could open the store twice in one process,
+which damages it, and KuzuDB (0.11.3, its last release) can then crash in the checkpoint
+it runs on close, even in a release that opens the store once. A damaged store can still
+answer `store_health: ok`, and it can stop opening at any later write. Nothing here
+repairs it: **if a release before 0.115.0 ever wrote to your store, rebuild it as
+described below.** Other causes are not ruled out.
 
 To report such a crash, send the server's log and, if you can, the store files. The
 log holds the sizes of the store files after each failure and, for a segmentation

@@ -12,7 +12,9 @@ from typing import Any
 
 import pytest
 
+from novafabric.kg.close_crashes import read_close_crashes
 from novafabric.kg.isolated import (
+    CLOSE_CHECK_ATTEMPTS,
     WORKER_COMMAND,
     IsolatedKG,
     KGBusyError,
@@ -121,6 +123,157 @@ def test_a_failed_worker_records_the_size_of_the_store_files(
             kg.call(path, "status")
     expected = "g.kuzu 7 bytes, g.kuzu.wal 3 bytes." if present else "failure: none."
     assert expected in caplog.text
+
+
+#: A write that finished and committed, and then crashed closing the store.
+_DONE_THEN_CRASHED = (
+    _reply({"type": "progress", "item": "01CAPSULE"})
+    + _reply({"type": "closing", "value": "written"})
+    + "os.kill(os.getpid(), signal.SIGSEGV)\n"
+)
+
+
+def _close_crash(tmp_path: Path, *checks: str) -> str:
+    """The first worker crashes as above; the next ones run *checks*, the last repeating."""
+    body = f"n = len(open({str(tmp_path / 'spawned')!r}).read())\n"
+    for number, script in enumerate((_DONE_THEN_CRASHED, *checks), start=1):
+        test = "True" if number > len(checks) else f"n == {number}"
+        lines = "".join(f"    {line}\n" for line in script.splitlines())
+        body += f"if {test}:\n{lines}    sys.exit(0)\n"
+    return body
+
+
+_HEALTHY = _reply({"type": "result", "value": {"store_health": "ok"}})
+
+
+def test_a_finished_write_is_kept_when_closing_the_store_crashes(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    kg, spawned = _fake(tmp_path, _close_crash(tmp_path, _HEALTHY))
+    path = tmp_path / "g.kuzu"
+
+    with caplog.at_level(logging.ERROR, logger="novafabric.kg.isolated"):
+        assert kg.call(path, "ingest", {"dirs": []}) == "written"
+
+    assert spawned.read_text() == "xx"  # the write, and one worker that read the store
+    assert kg.disabled_reason is None
+    assert "SIGSEGV while closing the store, after its work was committed" in caplog.text
+    assert "graph stays on" in caplog.text
+    assert "store so far: 1." in caplog.text
+    recorded = read_close_crashes(path)
+    assert recorded is not None and recorded.count == 1
+
+
+def test_a_store_no_new_worker_can_read_is_paused_after_a_bounded_number_of_tries(
+    tmp_path: Path,
+) -> None:
+    unopenable = _reply({"type": "error", "kind": "open", "message": "SECRET-DETAIL"})
+    kg, spawned = _fake(tmp_path, _close_crash(tmp_path, unopenable))
+
+    with pytest.raises(KGUnavailableError, match="could not read the store") as raised:
+        kg.call(tmp_path / "g.kuzu", "ingest", {"dirs": []})
+
+    assert spawned.read_text() == "x" * (1 + CLOSE_CHECK_ATTEMPTS)
+    assert "SIGSEGV while closing the store" in str(raised.value)
+    assert "SECRET-DETAIL" not in str(raised.value)
+    assert kg.disabled_reason is not None
+
+
+def test_an_unhealthy_answer_does_not_confirm_the_store(tmp_path: Path) -> None:
+    unhealthy = _reply(
+        {"type": "result", "value": {"store_health": "error", "error": "bad page"}}
+    )
+    kg, _ = _fake(tmp_path, _close_crash(tmp_path, unhealthy))
+    with pytest.raises(KGUnavailableError, match="could not read the store"):
+        kg.call(tmp_path / "g.kuzu", "ingest", {"dirs": []})
+
+
+def test_the_store_is_read_again_when_the_first_new_worker_dies(tmp_path: Path) -> None:
+    dies = "os.kill(os.getpid(), signal.SIGSEGV)\n"
+    kg, spawned = _fake(tmp_path, _close_crash(tmp_path, dies, _HEALTHY))
+    assert kg.call(tmp_path / "g.kuzu", "ingest", {"dirs": []}) == "written"
+    assert spawned.read_text() == "xxx"
+
+
+def test_a_store_locked_after_a_close_crash_is_busy_not_paused(tmp_path: Path) -> None:
+    locked = _reply({"type": "error", "kind": "busy", "message": "locked"})
+    kg, _ = _fake(tmp_path, _close_crash(tmp_path, locked))
+    with pytest.raises(KGBusyError):
+        kg.call(tmp_path / "g.kuzu", "ingest", {"dirs": []})
+    assert kg.disabled_reason is None
+
+
+def test_a_crash_while_working_is_still_a_failure(tmp_path: Path) -> None:
+    body = _reply({"type": "progress", "item": "01CAPSULE"}) + (
+        "os.kill(os.getpid(), signal.SIGSEGV)\n"
+    )
+    kg, spawned = _fake(tmp_path, body)
+    with pytest.raises(KGUnavailableError, match="while ingesting capsule 01CAPSULE"):
+        kg.call(tmp_path / "g.kuzu", "ingest", {"dirs": []})
+    assert spawned.read_text() == "x"  # no second worker: nothing finished
+    assert kg.disabled_reason is not None
+    assert read_close_crashes(tmp_path / "g.kuzu") is None
+
+
+#: The real worker, which segfaults instead of closing a store it opened for writing.
+_DIES_CLOSING = """
+import os, signal
+from novafabric.kg import worker
+
+class Dying(worker.KGStore):
+    def __init__(self, path, *, read_only=False):
+        super().__init__(path, read_only=read_only)
+        self._dies = not read_only
+
+    def close(self):
+        if self._dies:
+            os.kill(os.getpid(), signal.SIGSEGV)
+        super().close()
+
+worker.KGStore = Dying
+worker.main()
+"""
+
+
+def test_real_writes_survive_a_worker_that_dies_closing_the_store(tmp_path: Path) -> None:
+    pytest.importorskip("kuzu")
+    capsule = tmp_path / "run-1"
+    capsule.mkdir()
+    (capsule / "capsule.yaml").write_text("run_id: run-1\n", encoding="utf-8")
+    event = {"event_type": "ModelCallCompleted", "agent_id": "a", "model_id": "m",
+             "capsule_id": "run-1"}
+    (capsule / "events.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+    path = tmp_path / "g.kuzu"
+    kg = IsolatedKG(command=(sys.executable, "-P", "-c", _DIES_CLOSING))
+
+    reply = kg.call(path, "ingest", {"dirs": [str(capsule)]})
+
+    assert "error" not in reply["items"][0], reply
+    status = IsolatedKG().call(path, "status")  # an ordinary worker, a clean close
+    assert status["store_health"] == "ok"
+    assert status["edge_count"] == 1
+    assert status["node_counts"]["Agent"] == 1
+    recorded = read_close_crashes(path)
+    assert recorded is not None and recorded.count == 1
+    # A purge is not reported done on the strength of the log alone.
+    with pytest.raises(KGUnavailableError, match="while closing the store"):
+        kg.call(path, "forget_run", {"keys": ["run-1"]})
+
+
+def test_a_new_store_starts_without_the_crash_record_of_an_earlier_one(
+    tmp_path: Path,
+) -> None:
+    pytest.importorskip("kuzu")
+    from novafabric.kg.close_crashes import record_close_crash
+    from novafabric.kg.store import KGStore
+
+    path = tmp_path / "g.kuzu"
+    assert [record_close_crash(path), record_close_crash(path)] == [1, 2]
+    KGStore(path).close()
+    assert read_close_crashes(path) is None
+    record_close_crash(path)
+    KGStore(path).close()  # the same store again: its record stays
+    assert read_close_crashes(path) is not None
 
 
 def _crash_while_closing_first(spawned: Path) -> str:
