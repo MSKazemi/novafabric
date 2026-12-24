@@ -19,7 +19,8 @@ Invariants, each one a way the bundle could regress:
   no root-relative link into a page the bundle no longer has;
 * explanatory links leave for ``https://novafabric.ai`` as plain external links
   — never required to operate locally — and point at docs the public site
-  really renders.
+  really renders;
+* the release the dashboard says it was built from is the release that ships it.
 
 The checks read the bundle through ``importlib.resources``, i.e. through the
 importable ``novafabric`` package: the source tree under an editable install,
@@ -88,6 +89,26 @@ def test_every_asset_the_dashboard_shell_names_exists() -> None:
     assert refs, "the dashboard shell references no /_astro/ assets — wrong file?"
     missing = sorted(r for r in refs if not (STATIC / "_astro" / r).is_file())
     assert not missing, f"dashboard shell references assets the bundle lacks: {missing}"
+
+
+def _bundle_names_release(version: str) -> bool:
+    """Whether a chunk holds *version* as a whole string literal (the build puts it there)."""
+    literal = re.compile(rf"""(["'`]){re.escape(version)}\1""")
+    return any(literal.search(_text(f)) for f in (STATIC / "_astro").glob("*.js"))
+
+
+def test_the_dashboard_says_the_release_it_ships_in() -> None:
+    """"About this console" and the version notice name the release the bundle was built from.
+
+    A version bump without a rebuild would ship a dashboard that names the last release.
+    """
+    with (REPO / "pyproject.toml").open("rb") as fh:
+        version = tomllib.load(fh)["project"]["version"]
+    assert _bundle_names_release(version), (
+        f"no chunk in {STATIC / '_astro'} names release {version}: the bundle is from another "
+        "release — run `npm run build:dashboard` in ui/dashboard/ after the version bump"
+    )
+    assert not _bundle_names_release(f"{version}.0")  # the check can fail
 
 
 def test_no_chunk_imports_or_styles_reference_a_missing_asset() -> None:

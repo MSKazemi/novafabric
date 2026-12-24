@@ -8,7 +8,7 @@ import ConfirmDialog from '../../ui/ConfirmDialog';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
 import SuggestionsNotice from '../../ui/SuggestionsNotice';
-import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
+import { FEATURE_CAPABILITY, mayRead } from '../../../lib/featureGate';
 import { useSuggestions } from '../../../lib/useSuggestions';
 
 function HoldRow({
@@ -201,6 +201,7 @@ export default function HoldsTab({
   const releaseGate = useActionAvailability(FEATURE_CAPABILITY.holdRelease);
   // Unique registry-like prefixes of the registered asset names, as suggestions.
   const assetRegistries = useSuggestions(async () => {
+    if (!(await mayRead('registry'))) return [];
     const r = await api.listAssets({ limit: 500 });
     const names = new Set<string>();
     r.assets.forEach(a => {

@@ -7,7 +7,7 @@ import {
 // #283: the launcher checks /api/version before opening a view the server does not mount.
 import TopologyLauncher, { requestTopology } from './TopologyLauncher';
 import { TabCapabilityGate } from '../ui/CapabilityGate';
-import { TAB_CAPABILITY, forgetCapabilities, primeCapabilities } from '../../lib/featureGate';
+import { TAB_CAPABILITY, forgetCapabilities, mayRead, primeCapabilities } from '../../lib/featureGate';
 import Sidebar, { type Tab, ALL_TABS, NAV_GROUPS, SHORTCUT_TAB, TAB_SHORTCUT } from './Sidebar';
 import ConnectPanel from './ConnectPanel';
 import { classifySupportFailure, type ConnectFailure } from '../../lib/supportFailure';
@@ -29,7 +29,7 @@ import { useServerReachable } from '../../lib/useServerReachable';
 import { diffHref, parseRunIds, recallDiffPair, type DiffPair } from '../../lib/diffUrlState';
 import { dropStoredInputs } from '../../lib/signOutMemory';
 import { ToastProvider, useToast } from '../../lib/ToastContext';
-import { ignoreSingleKeyShortcut, isTypingTarget, keyboardHelpOpen, singleKeyShortcutsEnabled } from '../../lib/shortcuts';
+import { ignoreSingleKeyShortcut, isTypingTarget, keyboardHelpOpen, modalDialogOpen, singleKeyShortcutsEnabled } from '../../lib/shortcuts';
 
 // Tabs are code-split: each becomes its own chunk, loaded on first navigation
 // instead of shipping all ~20 in the initial bundle.
@@ -272,14 +272,14 @@ function DashboardInner() {
     else forgetCapabilities();
   }, [connected]);
 
-  // Populate sidebar counts on connect
+  // Populate sidebar counts on connect. A list this server does not serve is not asked for: no badge.
   useEffect(() => {
     if (!connected) return;
     let live = true;
     Promise.all([
       api.getStats().catch(() => null),
-      api.listHolds().catch(() => null),
-      api.incidentList().catch(() => null),
+      mayRead('holds').then(ok => (ok ? api.listHolds() : null)).catch(() => null),
+      mayRead('incidents').then(ok => (ok ? api.incidentList() : null)).catch(() => null),
     ]).then(([stats, holds, incidents]) => {
       if (!live) return; // signed out meanwhile
       setStoreRunCount(typeof stats?.run_count === 'number' ? stats.run_count : null);
@@ -308,10 +308,13 @@ function DashboardInner() {
       if (gTimer) clearTimeout(gTimer);
     };
     function onKey(e: KeyboardEvent) {
-      // Cmd/Ctrl+K opens the command palette from anywhere, even inside inputs.
+      // Cmd/Ctrl+K opens the command palette from anywhere, even inside inputs, but not over
+      // another dialog: a jump to another view would throw that dialog away, and with it a
+      // token that is shown only once. The help overlay holds nothing to lose.
       if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
-        setShowPalette(p => !p);
+        const overDialog = modalDialogOpen() && !keyboardHelpOpen();
+        setShowPalette(p => !p && !overDialog);
         return;
       }
       if (isTypingTarget(e.target)) return;
