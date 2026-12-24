@@ -27,7 +27,7 @@ from novafabric.capture.secrets import (
     redact_secrets_in_text,
     rules_newer_than,
 )
-from novafabric.replay._contract import ToolCallMatcher
+from novafabric.replay._contract import ToolCallMatcher, normalized_arg_hash
 from novafabric.replay._echo_recovery import recover_tool_results_from_echo
 from novafabric.replay._recorded_pack import (
     RECORDED_PACK_EXT,
@@ -41,8 +41,10 @@ _BODY = "Ab3dEf6hIj" * 3 + "Kl3mNp"
 _HEX = "0123456789abcdef"
 PASSWORD = "hunter2" + "Correct!"
 OTHER = "Zq7Rt9" + "Lm2Nb4"
-#: The pack before `named-secret-value`.
+#: A pack before `named-secret-value`. No release had it.
 OLD = "0.13.2"
+#: The pack of the last release before `named-secret-value`.
+RELEASED = "0.9.0"
 
 #: One value of each shape a rule knows, as it can stand after a name.
 KNOWN = {
@@ -137,10 +139,25 @@ def test_a_colour_code_elsewhere_in_the_line_changes_nothing(tmp_path: Path) -> 
     assert ToolCallMatcher([record]).match(None, "sh", arguments).record is record
 
 
-def test_a_value_after_a_name_in_a_list_is_masked_as_in_the_stored_line(tmp_path: Path) -> None:
-    value = ["token:", PASSWORD, "token: " + PASSWORD]
-    record = _scanned({**_record("x"), "arguments": {"args": value}}, tmp_path)
-    assert redact_json_strings({"args": value}) == record["arguments"]
+@pytest.mark.parametrize(
+    "value",
+    [
+        ["token:", PASSWORD, "token: " + PASSWORD],
+        ["API_TOKEN:", KNOWN["github-token"]],
+        "token=" + KNOWN["github-token"] + ".",
+        "clone with GITHUB_TOKEN=" + KNOWN["github-token"] + "@git.example/org/repo",
+        "password=" + KNOWN["mistral-api-key"] + "!" + PASSWORD,
+        "password=" + KNOWN["groq-api-key"] + "\x1b[0mAPI_TOKEN=\"" + PASSWORD + '"',
+    ],
+)
+def test_a_value_after_a_name_is_compared_as_in_the_stored_line(
+    value: object, tmp_path: Path
+) -> None:
+    """The structure can hide more than the stored line does; both sides then hide it."""
+    arguments = {"args": value}
+    record = _scanned({**_record("x"), "arguments": arguments}, tmp_path)
+    assert redact_json_strings(arguments) == redact_json_strings(record["arguments"])
+    assert ToolCallMatcher([record]).match(None, "sh", arguments).record is record
 
 
 @pytest.mark.parametrize("depth", [1, 2, 3, 4, 5])
@@ -181,7 +198,21 @@ def test_a_changed_value_is_seen_in_an_older_capsule() -> None:
     assert compare_request(record, _sent("secret=web-tls-2")) == ["messages"]
     match = ToolCallMatcher([record]).match(None, "sh", {"cmd": "secret=web-tls-2"})
     assert match.record is None
-    assert match.reason == "the tool was recorded, but not with these arguments"
+    assert "could not be compared" not in str(match.reason)
+
+
+@pytest.mark.parametrize("pack", [RELEASED, "0.12.0", OLD])
+def test_an_equal_digest_is_not_called_other_arguments(pack: str) -> None:
+    """Pack 0.14.0 reads `auth=` in a URL: an older one took the digest over the clear value."""
+    arguments = {"url": "https://api.example/v1?auth=" + PASSWORD}
+    record = _digest_only({}, pack)
+    record["extensions"][codec.ARGUMENTS_DIGEST_EXT] = normalized_arg_hash(arguments)
+    match = ToolCallMatcher(mark_recorded_pack([record], pack)).match(None, "sh", arguments)
+    if pack == RELEASED:  # it had no `url-credential`, so its rules are repeated here
+        assert match.record is not None
+    else:
+        assert match.record is None
+        assert "could not be compared" in str(match.reason) and pack in str(match.reason)
 
 
 def _digest_only(arguments: dict[str, Any], pack: str) -> dict[str, Any]:
@@ -239,16 +270,22 @@ def test_a_result_of_an_older_capsule_is_recovered(pack: str) -> None:
     models[0]["gen_ai.request.messages"][0]["content"] = "something else"  # type: ignore[index]
     (kept,) = recover_tool_results_from_echo([record], models, pack=pack)
     reason = kept["extensions"][codec.NOT_SERVABLE_REASON_EXT]
-    assert ("may also be equal" in reason) is (pack != OLD)
+    assert "may also be equal" in reason
 
 
 def test_the_recorded_pack_is_read_from_the_proof() -> None:
     proof = {"packs": [{"version": OLD}]}
-    assert recorded_pack(proof, [_record("token=x")]) == OLD
+    assert recorded_pack(proof) == OLD
     assert recorded_pack_of_text(json.dumps(proof)) == OLD
-    # Redacted again by a newer release: its rules were applied.
-    again = [_record("token=[REDACTED:named-secret-value]")]
-    assert recorded_pack(proof, [], again) is None
+    # Redacted again by a newer release: its rules were applied to the records.
+    finding = {"rule_id": "named-secret-value", "target_ref": "tool-calls.jsonl"}
+    assert recorded_pack({**proof, "findings": [finding]}) is None
+    for other in (
+        {**finding, "rule_id": "github-token"}, {**finding, "target_ref": "outputs/stdout.txt"},
+        {}, 3, {"rule_id": ["x"], "target_ref": {}},
+    ):
+        assert recorded_pack({**proof, "findings": [other]}) == OLD
+    assert recorded_pack({**proof, "findings": 3}) == OLD
     for other in (None, {}, {"packs": []}, {"packs": [3]}, {"packs": [{"version": PACK_VERSION}]}):
         assert recorded_pack(other) is None
     for text in (None, "", "[", "[]", "3"):

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from novafabric.capture._tool_codec import redacted_arguments_digest
 from novafabric.capture.secrets import (
     _RULES,
     SecretScannerV0,
@@ -18,10 +19,12 @@ from novafabric.capture.secrets import (
     redact_secrets_in_text,
     scan_text_rule_ids,
 )
+from novafabric.eval.inspect_interop import import_inspect_data
 
 KEY = "nova_test" + "_sk_1234567890_should_be_redacted"
 PASSWORD = "hunter2" + "Correct!"
 MARK = "[REDACTED:named-secret-value]"
+GITHUB = "ghp_" + "Ab3dEf6hIj" * 3 + "Kl3mNp"
 
 
 @pytest.mark.parametrize(
@@ -102,6 +105,66 @@ def test_a_stored_line_and_its_structure_are_masked_alike(value: object) -> None
         assert json.loads(line) == redact_json_strings({"v": value})
 
 
+@pytest.mark.parametrize("name", ["token:", "X-Api-Key:", "password: ", "DB_PASSWORD:"])
+def test_a_value_after_a_name_with_a_colon_is_masked_in_a_structure(name: str) -> None:
+    """The digests of tool arguments and MCP payloads, and what an import keeps."""
+    assert redact_json_strings({name: PASSWORD}) == {name: MARK}
+    assert redact_json_strings(["-H", name, PASSWORD]) == ["-H", name, MARK]
+    assert redacted_arguments_digest({name: PASSWORD}) == redacted_arguments_digest({name: KEY})
+
+
+def test_a_value_after_a_name_with_a_colon_is_masked_in_the_manifest(tmp_path: Path) -> None:
+    manifest = {
+        "command": ["curl", "-H", "X-Api-Key:", PASSWORD],
+        "labels": {"token:": PASSWORD},
+        "env": ["API_TOKEN:", GITHUB],
+    }
+    scanner = SecretScannerV0(capsule_dir=tmp_path, run_id="01TEST")
+    redacted, _target, _findings = scanner.redact_manifest(manifest)
+    assert redacted == {
+        "command": ["curl", "-H", "X-Api-Key:", MARK],
+        "labels": {"token:": MARK},
+        "env": ["API_TOKEN:", "[REDACTED:github-token]"],
+    }
+
+
+def test_a_value_after_a_name_with_a_colon_is_masked_in_an_import() -> None:
+    log = json.loads((Path(__file__).parent.parent / "fixtures/inspect_log_valid.json").read_text())
+    log["eval"]["config"] = {"X-Api-Key:": PASSWORD, "header": ["token:", PASSWORD]}
+    imported = import_inspect_data(log, "log.json").model_dump_json()
+    assert "X-Api-Key:" in imported and PASSWORD not in imported
+
+
+@pytest.mark.parametrize("known", [GITHUB, "Ab3dEf6hIj" * 3 + "Kl"], ids=["prefix", "shape only"])
+def test_the_rest_of_a_value_that_starts_like_a_key_is_masked_in_a_structure(known: str) -> None:
+    text = f"password={known}!{PASSWORD} x"
+    assert redact_json_strings({"cmd": text}) == {"cmd": f"password={MARK} x"}
+    # Only punctuation is left: the rule that knows the key names it, as in a stored line.
+    masked = str(redact_json_strings({"cmd": f"password={known}. x"})["cmd"])
+    assert masked == redact_secrets_in_text(f"password={known}. x") and MARK not in masked
+
+
+@pytest.mark.parametrize("escape", ["\x1b[0m", "\x1b[0m\x1b[1m", "\x1b[K"])
+@pytest.mark.parametrize("name", ["GITHUB_TOKEN=", "client_secret: ", "DB_PASSWORD = "])
+def test_a_colour_code_between_a_key_and_the_next_name(escape: str, name: str) -> None:
+    """The key's match runs on over the code into the name, which then anchors nothing."""
+    text = f'API_KEY={GITHUB}{escape}{name}"{PASSWORD}" x'
+    nested = {"s": json.dumps({"out": text})}
+    for masked in (
+        redact_secrets_in_text(text), redact_secrets_in_text(json.dumps({"out": text})),
+        json.dumps(redact_json_strings({"out": text})), json.dumps(redact_json_strings(nested)),
+    ):
+        assert PASSWORD not in masked and GITHUB not in masked
+        assert MARK in masked
+
+
+def test_a_split_key_after_a_taken_name_is_masked_whole() -> None:
+    split = GITHUB[:12] + "\x1b[1m" + GITHUB[12:]
+    text = f'password={GITHUB}client_secret="{split}" x'
+    for masked in (redact_secrets_in_text(text), str(redact_json_strings({"o": text}))):
+        assert GITHUB[:12] not in masked and GITHUB[12:] not in masked
+
+
 def test_a_binary_with_a_named_value_is_kept(tmp_path: Path) -> None:
     (tmp_path / "outputs").mkdir()
     blob = tmp_path / "outputs" / "blob.bin"
@@ -126,6 +189,19 @@ def test_a_5_mb_line_takes_linear_time(unit: str) -> None:
         return time.process_time() - start
 
     small, large = cpu(1_250_000), cpu(5_000_000)
+    assert large < 30
+    assert large <= 12 * max(small, 0.05), (small, large)
+
+
+@pytest.mark.parametrize("unit", [GITHUB + "password=", GITHUB + "\x1b[0mapi_key="])
+def test_keys_that_run_on_into_names_take_linear_time(unit: str) -> None:
+    def cpu(size: int) -> float:
+        text = (unit * (size // len(unit) + 1))[:size]
+        start = time.process_time()
+        redact_json_strings({"cmd": text})
+        return time.process_time() - start
+
+    small, large = cpu(100_000), cpu(400_000)
     assert large < 30
     assert large <= 12 * max(small, 0.05), (small, large)
 
