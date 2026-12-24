@@ -704,6 +704,20 @@ def _migrate_table(
     sql = (
         f"INSERT INTO {table} ({col_names}) VALUES ({placeholders}) {on_conflict}"  # noqa: S608
     )
+    key_indexes: tuple[int, ...] = ()
+    if table == "runs":
+        # The Postgres key also holds started_at, so ON CONFLICT let a run that was already
+        # there under another start time in a second time. And the column is NOT NULL there,
+        # while the SQLite store keeps a run registered without a start time as NULL:
+        # register_run's rule applies, the time of writing.
+        values = ", ".join(
+            "COALESCE(%s, CURRENT_TIMESTAMP)" if col == "started_at" else "%s" for col in columns
+        )
+        sql = (
+            f"INSERT INTO runs ({col_names}) SELECT {values} WHERE NOT EXISTS "  # noqa: S608
+            f"(SELECT 1 FROM runs WHERE run_id = %s AND tenant_id = %s) {on_conflict}"
+        )
+        key_indexes = (columns.index("run_id"), columns.index("tenant_id"))
 
     total_written = 0
     # Batch insert
@@ -711,8 +725,9 @@ def _migrate_table(
         batch = [tuple(row) for row in rows[i : i + batch_size]]
         with pg_conn.transaction():
             for row_vals in batch:
-                # 0 when ON CONFLICT DO NOTHING skipped a row already there.
-                total_written += pg_conn.execute(sql, row_vals).rowcount
+                # 0 when the row was already there and was skipped.
+                params = row_vals + tuple(row_vals[k] for k in key_indexes)
+                total_written += pg_conn.execute(sql, params).rowcount
 
     # Commit explicitly. psycopg3 starts an implicit transaction on the first bare
     # execute() — the `SELECT * FROM {table}` read above does exactly that — after

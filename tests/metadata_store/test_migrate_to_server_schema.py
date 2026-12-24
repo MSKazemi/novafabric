@@ -80,3 +80,35 @@ def test_pg_an_id_the_server_cannot_hold_is_a_named_failure(
     assert isinstance(result.exception, SystemExit), result.exception
     assert "FAIL runs" in result.output
     assert "PASS" not in result.output
+
+
+def test_pg_a_run_without_a_start_time_is_migrated_once(
+    postgres_url: str, tmp_path: Path
+) -> None:
+    PostgresMetadataStore(postgres_url).bootstrap()
+    run_id, tenant = uuid.uuid4(), uuid.uuid4()
+    source = _source(tmp_path, run_id, tenant)
+
+    for _ in range(2):
+        result = _migrate(source, postgres_url)
+        assert result.exit_code == 0, result.output
+
+    rows = _runs(postgres_url, tenant)
+    assert [row["run_id"] for row in rows] == [run_id]
+    assert rows[0]["started_at"] is not None
+
+
+def test_pg_a_run_the_server_already_has_is_not_added_again(
+    postgres_url: str, tmp_path: Path
+) -> None:
+    store = PostgresMetadataStore(postgres_url)
+    store.bootstrap()
+    run_id, tenant = uuid.uuid4(), uuid.uuid4()
+    with store.begin_tenant_context(tenant) as ctx:
+        ctx.register_run(run_id, tenant)
+    source = _source(tmp_path, run_id, tenant, started_at="2026-10-01T10:00:00+00:00")
+
+    result = _migrate(source, postgres_url)
+
+    assert result.exit_code == 0, result.output
+    assert len(_runs(postgres_url, tenant)) == 1
