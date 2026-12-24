@@ -47,16 +47,25 @@ found in more than one of them is an error naming every match, never a silent pi
 from __future__ import annotations
 
 import os
+import shlex
 import sys
 from collections.abc import Callable
 from pathlib import Path
 
+from novafabric._capsule_incomplete import (
+    RECOVERED_NAME,
+    holds_unredacted_streams,
+    incomplete_capsule_kind,
+    recovery_needs_legacy,
+    unfinished_call_text,
+)
 from novafabric._paths import adapter_default_runs_dir, default_capsule_dir, project_runs_dir
 from novafabric._safe_path import is_safe_path_segment
 
 __all__ = [
     "AmbiguousCapsuleRefError",
     "CapsuleRefError",
+    "UnfinishedCapsuleRefError",
     "capsule_path_field",
     "capsule_run_id",
     "resolve_capsule_ref",
@@ -83,6 +92,18 @@ class AmbiguousCapsuleRefError(CapsuleRefError):
     def __init__(self, message: str, matches: list[Path]) -> None:
         super().__init__(message)
         self.matches = matches
+
+
+class UnfinishedCapsuleRefError(CapsuleRefError):
+    """The reference names a run whose capture never wrote ``capsule.yaml``.
+
+    Its folder is there, so "no capsule" would send the user looking for a wrong path.
+    ``path`` is that folder, for a command that reports on an unfinished run itself.
+    """
+
+    def __init__(self, ref: str, path: Path) -> None:
+        super().__init__(_unfinished_message(ref, path))
+        self.path = path
 
 
 def _is_capsule_dir(path: Path) -> bool:
@@ -133,6 +154,7 @@ def resolve_capsule_ref(
 
     Raises:
         AmbiguousCapsuleRefError: the id exists in more than one searched store.
+        UnfinishedCapsuleRefError: the folder is there, but its capture never finished.
         CapsuleRefError: with a message naming every directory that was searched.
     """
     candidate = Path(ref)
@@ -160,6 +182,10 @@ def resolve_capsule_ref(
                 )
             return found
 
+    in_stores = [d / candidate.name for d in searched] if looks_like_id else []
+    for path in (candidate, *in_stores):
+        if incomplete_capsule_kind(path) == "no-manifest":
+            raise UnfinishedCapsuleRefError(str(ref), path)
     raise CapsuleRefError(_not_found_message(str(ref), searched, looks_like_id=looks_like_id))
 
 
@@ -183,14 +209,16 @@ def capsule_run_id(ref: str, *, capsule_dir: Path | None = None) -> str:
 
     Raises:
         CapsuleRefError: ``ref`` is a path (not one safe name) that names no
-            capsule, or names a directory whose name cannot be a run id.
+            finished capsule, or names a directory whose name cannot be a run id.
     """
     text = str(ref)
     try:
         found = resolve_capsule_ref(ref, capsule_dir=capsule_dir, notify=lambda _msg: None)
-    except CapsuleRefError:  # also AmbiguousCapsuleRefError: the id is still the key
+    except CapsuleRefError as exc:  # also AmbiguousCapsuleRefError: the id is still the key
         if is_safe_path_segment(text):
             return text
+        if isinstance(exc, UnfinishedCapsuleRefError):
+            raise
         raise CapsuleRefError(
             f"capsule id must be a run id, not a path: no capsule at {text}"
         ) from None
@@ -211,6 +239,42 @@ def _ambiguous_message(ref: str, matches: list[Path]) -> str:
     )
 
 
+def _unfinished_message(ref: str, path: Path) -> str:
+    """Say that the run is there but unfinished, and what can be done about it."""
+    from novafabric.capture import _run_lock  # noqa: PLC0415
+
+    real = path.resolve()
+    lock = _run_lock.lock_path(real.parent, real.name)
+    if os.path.lexists(lock) and (_run_lock.is_held(lock) or _run_lock.group_alive(lock)):
+        return (
+            f"Run '{ref}' has not finished: {path} has no capsule.yaml yet, and its "
+            "capture is still running.\n"
+            "  Try again when it has ended."
+        )
+    head = (
+        f"Run '{ref}' never finished: the folder {path} exists, but it has no capsule.yaml "
+        "(the capture was killed, or a write failed)."
+    )
+    call = unfinished_call_text(path)
+    if call is not None:
+        head += f"\n  The call recorded at its start: {call}"
+    if os.path.lexists(path / RECOVERED_NAME):
+        return f"{head}\n  It was recovered already and stays incomplete: capture the run again."
+    if not holds_unredacted_streams(path):
+        return f"{head}\n  It recorded nothing, so there is nothing to recover."
+    command = "nova doctor --recover"
+    if real.parent != default_capsule_dir().resolve():
+        command += f" --capsules {shlex.quote(str(real.parent))}"
+    when = ""
+    if recovery_needs_legacy(path):
+        command, when = f"{command} --legacy", " once nothing writes to it any more"
+    return (
+        f"{head}\n"
+        f"  To recover what was recorded{when}, with its secrets masked: {command}\n"
+        "  It stays incomplete, so a command that needs a finished run still refuses it."
+    )
+
+
 def _not_found_message(ref: str, searched: list[Path], *, looks_like_id: bool) -> str:
     """Say which of the two lookups failed, and where to look.
 
@@ -220,13 +284,14 @@ def _not_found_message(ref: str, searched: list[Path], *, looks_like_id: bool) -
     at and a hint that names a command which does not exist is worse than none.
     """
     if not looks_like_id:
-        return f"No capsule at path: {ref}"
+        there = "\n  The folder exists, but it has no capsule.yaml." if Path(ref).is_dir() else ""
+        return f"No capsule at path: {ref}{there}"
 
     base, *fallbacks = searched
     also = "".join(f"\n  Also searched (adapter/SDK default): {d}" for d in fallbacks)
     return (
         f"No capsule found for '{ref}'.\n"
-        f"  Not a directory here, and no run with that id in: {base}"
+        f"  Not a capsule directory here, and no run with that id in: {base}"
         f"{also}\n"
         f"  Captured runs live there — check the id, pass the capsule directory path, "
         f"or set NOVAFABRIC_CAPSULE_DIR if they are stored elsewhere."

@@ -24,7 +24,13 @@ from typing import Callable, Optional
 
 from novafabric import _capsule_fs
 from novafabric._capsule_fs import CapsuleLinkError, open_capsule_file
-from novafabric._paths import capsule_dir_for_home
+from novafabric._paths import (
+    capsule_dir_for_home,
+    looks_like_url,
+    nova_home,
+    seal_data_dir,
+    seal_fallback_data_dirs,
+)
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.audit import AuditLog, resolve_audit_log_path
 from novafabric.backup.models import BackupMember, CoverageEntry, MemberOrigin
@@ -130,8 +136,23 @@ UNARCHIVED_STORES: tuple[str, ...] = (
     "otlp-logs",
     "otlp-requests",
     "policy",
+    "promote",
     "replays",
     "sessions",
+)
+
+#: Variables that move a store out of the home, and where the set looks for it. Their
+#: target is never archived, so it is named (``_report_moved_stores``).
+MOVED_STORES: tuple[tuple[str, str], ...] = (
+    ("NOVAFABRIC_DASHBOARD_AUDIT_FILE", "dashboard-audit.jsonl"),
+    ("NOVAFABRIC_DB_PATH", "registry.db"),
+    ("NOVAFABRIC_EVIDENCE_DIR", "evidence"),
+    ("NOVAFABRIC_INCIDENTS_DB_PATH", "incidents.db"),
+    ("NOVAFABRIC_JOBS_DB", "jobs.db"),
+    ("NOVAFABRIC_METADATA_DB_PATH", "metadata.db"),
+    ("NOVAFABRIC_RATCHET_DIR", "seal/ratchet"),
+    ("NOVAFABRIC_SESSION_DIR", "sessions"),
+    ("NOVAFABRIC_SPOOL_DIR", "spool"),
 )
 
 RATCHET_REL = PurePosixPath("seal/ratchet")
@@ -445,6 +466,7 @@ def collect_extended_components(
     )
     out.append(_report_legacy_holds(home))
     out.extend(_report_unarchived_stores(home))
+    out.extend(_report_moved_stores(home))
 
     return out
 
@@ -675,15 +697,58 @@ def _report_unarchived_stores(home: Path) -> list[CollectedComponent]:
     ]
 
 
+def _report_moved_stores(home: Path) -> list[CollectedComponent]:
+    """One row naming the stores this deployment keeps outside the home; none if none.
+
+    A set reads each store at its place in the home. A variable that moves it left it out
+    with a row that said ``absent``, or with no row at all (signed Evidence Bundles).
+    """
+    found: list[str] = []
+    for variable, rel in MOVED_STORES:
+        value = os.environ.get(variable, "").strip()
+        if not value or looks_like_url(value):
+            continue
+        path = Path(value).expanduser()
+        if path.resolve() != (home / rel).resolve() and _is_or_holds_file(path):
+            found.append(f"{path} ({variable})")
+    # The promote store is outside the default home unless NOVAFABRIC_HOME is set.
+    if home.resolve() == nova_home().resolve():
+        base = seal_data_dir()
+        for root in (base, *seal_fallback_data_dirs(base)):
+            path = root / "promote"
+            if path.resolve() != (home / "promote").resolve() and _is_or_holds_file(path):
+                found.append(f"{path} (signed promotion bundles)")
+    if not found:
+        return []
+    return [
+        CollectedComponent(
+            members=[],
+            coverage=CoverageEntry(
+                component="stores-outside-home-not-backed-up",
+                status="excluded",
+                detail=(
+                    f"NOT in this set: {', '.join(found)}; a restore will not bring them "
+                    "back, so back them up yourself"
+                ),
+            ),
+        )
+    ]
+
+
 def _holds_unarchived_file(home: Path, name: str) -> bool:
     """Whether ``<home>/<name>`` is or holds a file that no other component archives."""
-    path = home / name
+    return _is_or_holds_file(home / name, archived=home / "evidence" / "erasure")
+
+
+def _is_or_holds_file(path: Path, *, archived: Optional[Path] = None) -> bool:
+    """Whether *path* is or holds a file outside *archived*."""
     if not path.is_dir():
         return path.exists()
     unreadable: list[OSError] = []
     for dirpath, dirnames, filenames in os.walk(path, onerror=unreadable.append):
-        if Path(dirpath) == home / "evidence" and "erasure" in dirnames:
-            dirnames.remove("erasure")  # receipts are the erasure-receipts component
+        if archived is not None and Path(dirpath) == archived.parent:
+            # receipts are the erasure-receipts component
+            dirnames[:] = [name for name in dirnames if name != archived.name]
         if filenames:
             return True
     return bool(unreadable)  # cannot tell it is empty, so say it is there
