@@ -483,15 +483,33 @@ published.
   names the subject, and needs no `NOVA_PII_PEPPER`. The replay fingerprints
   every restored DEK row and destroys any whose fingerprint was logged, under
   the same chain and hold rules. Before this, a backup taken before such an
-  erasure brought the key back and the restore reported success. An erasure
-  logged before fingerprints were recorded cannot be matched to a key: the step
-  counts it in its detail and does not fail. The log does not name those
-  subjects (by design), so take them from your own erasure records — the
-  receipts `nova pii erase --output` wrote, or `$NOVAFABRIC_HOME/evidence/erasure/`
-  for queue erasures — and run `nova pii erase` again for any whose key came
-  back. An erasure whose audit entry could not be written (the route logs
-  `audit append failed`) is not replayed either. A key the replay must destroy
+  erasure brought the key back and the restore reported success. A key the replay must destroy
   but cannot (the DEK store is unreadable or read-only) fails the step.
+
+  **A completed erasure without a logged fingerprint is not undone in silence**
+  (experimental, new in this release). This is an erasure logged before v0.111.0, or
+  one recorded only in the erasure queue `erasure.db` because its audit entry could not
+  be written. When there is one, the restore adds an `erasure-record-check` step. The
+  queue is read from the restored home and from `$NOVAFABRIC_HOME`:
+  - If a verified audit entry carries the hash of a queue receipt, and the restored key of
+    that receipt's subject is older than the erasure, the key is destroyed again. An
+    active legal hold stops this and fails the step. A key made after the erasure is a
+    new one and is kept.
+  - If only the queue row says so, nothing is destroyed. When the subject's older key is
+    back, the step fails and names the request id. `nova pii erasure-queue list` shows the
+    requests; run `nova pii erase` again for those subjects.
+  - If an entry names no key and no receipt explains it, the step fails when the erasure
+    is newer than the set and the restored store holds a key older than the erasure. The log
+    does not name the subject (by design), so the step gives the entry's id and time.
+    Take the subject from your own records, the receipts `nova pii erase --output` wrote
+    or `$NOVAFABRIC_HOME/evidence/erasure/`, and run `nova pii erase` again. Restoring the
+    same set again fails again: the log entry stays as it is. A set taken after the
+    erasure is not affected.
+
+  An erasure destroys the subject's key and deletes no capsule, so the restore removes no
+  capsule for it. An erasure made with `nova pii erase` or `POST /api/compliance/pii/erase`
+  whose audit entry could not be written has no record a restore can read: keep its
+  receipt, and erase again after restoring an older set.
 - `nova restore <set.tar.gz> --dsn <target> [--force] [--home PATH]` —
   **pg-dump profile (experimental, ADR-0217)**: the automated §1.2 restore,
   auto-detected from the manifest — verified set, pre-flight + safety dump,
@@ -627,8 +645,9 @@ validates too.
 > every key the audit log records as destroyed — sweep shreds and fingerprinted
 > erasures alike (the replay also reads the audit log every `--force` restore into that home
 > moved aside, under `.pre-restore-*/external/audit/`, so shreds applied *after*
-> the backup survive repeated restores of an older set; keep those directories). An
-> erasure logged before key fingerprints were recorded is counted, not replayed.
+> the backup survive repeated restores of an older set; keep those directories). A
+> completed erasure without a logged fingerprint is destroyed again only when a queue
+> receipt proves which key it was; otherwise the restore fails and names it.
 
 **Key policy (ADR-0216 D4):** signing keys (`keyring`, `novaseal.yaml` +
 PEMs) stay excluded by default. A full-DR set needs the **dual opt-in**:
@@ -747,7 +766,8 @@ crypto-shred-replay: decision log hash chain does not verify:
   ```
 
   **This skips the crypto-shred replay entirely.** No shred and no logged
-  erasure is re-applied, so a key destroyed after the backup was taken comes
+  erasure is re-applied (one recorded in the erasure queue still fails the restore when its key
+  is back), so a key destroyed after the backup was taken comes
   back from the backup, and the data it protected is readable again. Use it only
   when you have established that no crypto-shred or erasure happened after the
   backup was taken, or when you will re-apply each one by hand afterwards

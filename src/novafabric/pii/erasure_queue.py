@@ -632,6 +632,10 @@ def execute_request(
                 "prior_request_id": prior.request_id,
                 "prior_receipt_sha256": prior.receipt_sha256,
             }
+            # The key destroyed then, so a restore can match this record too.
+            fingerprint = (prior.receipt or {}).get("dek_fingerprint")
+            if isinstance(fingerprint, str):
+                receipt["dek_fingerprint"] = fingerprint
             final = queue.finalize(
                 record.request_id, state=STATE_COMPLETED, receipt=receipt
             )
