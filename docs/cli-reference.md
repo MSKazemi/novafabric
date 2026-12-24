@@ -12101,6 +12101,11 @@ there never brings the capsule back: the store is named under `not_erased` inste
 failures in a row a store is not tried again in the same `retention apply` or bulk delete. Those
 two purge up to 20 deleted capsules together, and write the audit entries of the group after it: a
 process that is killed (SIGKILL, power loss) at that moment loses those entries, not the deletes.
+An audit entry that cannot be written (a full disk) does not cost the group its other entries, and
+nothing more is deleted after that group. `retention apply` then fails with the first error. A bulk
+delete still answers 200: a capsule that was deleted without its entry reports `error` with code
+`audit_append_failed`, one that was therefore kept reports `audit_unavailable`, and the top-level
+`audit_errors` counts the entries that are missing, the batch's own summary entry included.
 
 - **Which runs go.** Both stores keep the run, and are named, when the capsule's manifest names
   another run than its directory, and when another capsule in the same store has or may have the

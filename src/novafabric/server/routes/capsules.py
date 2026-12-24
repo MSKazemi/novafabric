@@ -969,6 +969,17 @@ def _bulk_delete(
             known=known, left=rows_left, external=external,
         )
 
+    audit_errors: list[str] = []  # one per audit entry that could not be written
+
+    def _audit(**entry: Any) -> str | None:
+        """Append one audit entry. A failure is returned and reported, not raised."""
+        try:
+            _audit_append(**entry)
+        except Exception as exc:  # noqa: BLE001 — the deletes are done; report them
+            audit_errors.append(client_error_text(exc, where="bulk delete: writing the audit log"))
+            return audit_errors[-1]
+        return None
+
     def _finish_waiting() -> None:
         """Purge the waiting runs from the external stores; audit each with the result."""
         done, waiting[:] = list(waiting), []
@@ -982,7 +993,7 @@ def _bulk_delete(
                     cleared=external.cleared(run_id),
                 )
                 left.update(dict.fromkeys(kept))
-                _audit_append(
+                failure = _audit(
                     action="capsule_delete",
                     args={
                         "run_id": run_id, "via": "bulk", "bulk_id": bulk_id,
@@ -992,6 +1003,19 @@ def _bulk_delete(
                     cli_equivalent=f"nova capsule delete {run_id}",
                     actor_token_fp=auth.subject,
                 )
+                if failure is not None:
+                    _deleted_but(
+                        run_id, "audit_append_failed",
+                        f"the capsule was deleted, but its audit entry was not written: {failure}",
+                    )
+
+    def _deleted_but(run_id: str, code: str, message: str) -> None:
+        """Turn the ``deleted`` result of *run_id* into an error that says so."""
+        for item in results:
+            if item["outcome"] == "deleted" and item["run_id"] == run_id:
+                item.update(outcome="error", code=code, message=message)
+                counts["deleted"] -= 1
+                counts["errors"] += 1
 
     conn = capsule_index.open_index(db_path)
     try:
@@ -1055,6 +1079,15 @@ def _bulk_delete(
                 results.append({"run_id": run_id, "outcome": "deleted"})
                 counts["deleted"] += 1
                 continue
+            if audit_errors:
+                # Deletion is evidence: nothing more goes once an entry was lost.
+                results.append({
+                    "run_id": run_id, "outcome": "error", "code": "audit_unavailable",
+                    "message": "not deleted: an earlier audit entry of this batch "
+                    "could not be written",
+                })
+                counts["errors"] += 1
+                continue
             try:
                 # Not in the batch purge (put back above): purge it on its own.
                 graph = ready.get(run_id) or graph_entry(capsule_dir / run_id)
@@ -1095,16 +1128,12 @@ def _bulk_delete(
             forget_in_knowledge_graph(list(gone.values()))
         except Exception as exc:  # noqa: BLE001 — the capsules are gone: say what is left
             reason = client_error_text(exc, where="bulk delete: purging the graph again")
-            for item in results:
-                if item["outcome"] == "deleted" and item["run_id"] in gone:
-                    item.update(
-                        outcome="error",
-                        code="graph_purge_failed",
-                        message="the capsule was deleted, but the knowledge graph may "
-                        f"still hold the run: {reason}",
-                    )
-                    counts["deleted"] -= 1
-                    counts["errors"] += 1
+            for run_id in gone:
+                _deleted_but(
+                    run_id, "graph_purge_failed",
+                    "the capsule was deleted, but the knowledge graph may "
+                    f"still hold the run: {reason}",
+                )
             left["knowledge-graph"] = None
         try:
             set_ingest_tracked(batch, False)
@@ -1132,13 +1161,19 @@ def _bulk_delete(
         "duplicate": counts["duplicate"],
         "dry_run": body.dry_run,
     }
-    _audit_append(
+    _audit(
         action="capsule_bulk_delete",
         args={"bulk_id": bulk_id, **summary, **({"not_erased": list(left)} if left else {})},
         cli_equivalent="nova capsule delete … (bulk)",
         actor_token_fp=auth.subject,
     )
-    return {"results": results, "summary": summary, **({"not_erased": list(left)} if left else {})}
+    return {
+        "results": results,
+        "summary": summary,
+        **({"not_erased": list(left)} if left else {}),
+        # The entries of the batch, its summary entry included.
+        **({"audit_errors": len(audit_errors)} if audit_errors else {}),
+    }
 
 
 # ---------- external score submission (ADR-0119, experimental) ----------
