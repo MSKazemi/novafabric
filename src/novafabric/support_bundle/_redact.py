@@ -121,6 +121,14 @@ def _inner_apostrophe(ends: str = "") -> str:
 #: ``=`` that ends the text around it looks the same, and costs nothing but a shorter value.
 _QUOTED_PARAM = r"""(?:&|\\u0026|%(?:25)*+26)[A-Za-z0-9_.\-]{1,64}+=\\*+["']"""
 
+#: Ruleset v20 — an arrow, ``:=`` or ``==`` between a name and its value, as Ruby, PHP and Perl
+#: print a hash (``:password => "x"``). ``>`` may be escaped as in JSON or HTML.
+_ARROW_HEAD = r"(?:>|\\++u003[eE]|&gt;)"
+_TRUE_ARROW = rf"(?:[=:~\-]{{1,3}}+{_ARROW_HEAD}|[→⇒➔➜⟶⟹↦])"
+_ARROW = rf"(?:{_TRUE_ARROW}|(?::=|={{2,3}}+)(?!{_ARROW_HEAD}))"
+#: PHP prints ``[password] => x``, but ``environ[token] == x`` is code.
+_AFTER_NAME = rf"""(?:\\*+["'])?(?:\s*{_ARROW}|\]\s*{_TRUE_ARROW})"""
+
 #: Ruleset v2 — line-level form of the same deny classes, for free-text log
 #: lines: any ``<something-token/secret/…> = value`` or ``…: value`` pair has
 #: its value replaced. Applied by :func:`redact_line` to every log line
@@ -135,14 +143,14 @@ _QUOTED_PARAM = r"""(?:&|\\u0026|%(?:25)*+26)[A-Za-z0-9_.\-]{1,64}+=\\*+["']"""
 #: scanned a bounded number of times. The suffix is possessive (``*+``) because
 #: none of the separator characters is a key character, so giving one back can
 #: never produce a match.
-_LINE_SECRET_RE = re.compile(
-    r"""(
+_LINE_SECRET = (
+    r"""(?ix)(
         (?<![A-Za-z0-9_.\-])                   # start of a run of key characters
         (?=[A-Za-z0-9_.\-]*?(?:"""
     + _DENY_FRAGMENTS
     + r"""))                                   # ... that contains a deny fragment
         [A-Za-z0-9_.\-]*+                      # the whole key
-        (?:\\*+["'])?\s*[=:]\s*                 # separator; v20: the quote may be escaped
+        (?:SEPARATOR)\s*
     )(["'](?=[^\s,;"'])|)                      # group 2: the opening quote, or empty
     (?:                                        # a quoted value runs to its closing
         (?<=")(?:[^"\\\r\n]|\\.)++              # quote (or the end of the line when
@@ -153,8 +161,18 @@ _LINE_SECRET_RE = re.compile(
     + r""")[^\s"',;]|"""
     + _inner_apostrophe()
     + r""")*+
-    )""",
-    re.IGNORECASE | re.VERBOSE,
+    )"""
+)
+#: v20: the quote after the name may be escaped.
+_LINE_SECRET_RE = re.compile(_LINE_SECRET.replace("SEPARATOR", r"""(?:\\*+["'])?\s*[=:]"""))
+#: The rest of an arrow whose first character that rule took for the separator, and the
+#: backslash of an escaped quote after it.
+_ARROW_REST_RE = re.compile(
+    rf"""(?<=[=:])(?:[=:~\-]{{0,2}}+{_ARROW_HEAD}|={{1,2}})(?:\\++(?=["']))?"""
+)
+#: The dash of ``password->x`` was read as part of the name.
+_ARROW_SECRET_RE = re.compile(
+    _LINE_SECRET.replace("SEPARATOR", rf"{_AFTER_NAME}|(?<=-){_ARROW_HEAD}")
 )
 
 #: Ruleset v20 — a secret-like key whose value is a list, an object, a tuple or a string with
@@ -162,7 +180,8 @@ _LINE_SECRET_RE = re.compile(
 #: ``:`` any string counts, also one that starts with a space, a comma or a quote.
 _SECRET_STRUCTURE_RE = re.compile(
     r"(?<![A-Za-z0-9_.\-])(?=[A-Za-z0-9_.\-]*?(?:" + _DENY_FRAGMENTS + r"))[A-Za-z0-9_.\-]*+"
-    r"""(?:(?:\\*+["'])?\s*[=:]\s*(?=\\++["']|[\[({])|\\*+["']\s*:\s*(?=["']))"""
+    rf"""(?:(?:{_AFTER_NAME}|(?:\\*+["'])?\s*[=:]|(?<=-){_ARROW_HEAD})\s*(?=\\++["']|[\[({{])"""
+    rf"""|\\*+["'](?:\s*(?:{_ARROW}|:)|\]\s*{_TRUE_ARROW})\s*(?=["']))"""
     r"""(?P<quote>\\*+["'])?""",
     re.IGNORECASE,
 )
@@ -196,6 +215,12 @@ _HEADER_SECRET_RE = re.compile(
     )
     (?:(\\?["'])[^"'\\\r\n]*|[^\r\n]+)""",
     re.IGNORECASE | re.VERBOSE,
+)
+#: The same after an arrow that does not start with ``=`` or ``:``, always to the end of the line.
+_HEADER_ARROW_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:authorization|set[_-]cookie|cookie)"
+    rf"""(?:\\?["'])?\]?\s*{_TRUE_ARROW}\s*([^\r\n]+)""",
+    re.IGNORECASE,
 )
 
 #: Ruleset v5 — a signature or credential carried in a URL query string: the
@@ -786,7 +811,15 @@ def _mask_spans(text: str, spans: list[tuple[int, int]]) -> str:
 
 def _named_spans(text: str) -> list[tuple[int, int]]:
     """Where the values are that a key, a parameter or a URL names as secret."""
-    spans = [(m.end(2), m.end()) for m in _LINE_SECRET_RE.finditer(text)]
+    spans: list[tuple[int, int]] = []
+    for found in _LINE_SECRET_RE.finditer(text):
+        rest = _ARROW_REST_RE.match(text, found.end(2))
+        start = rest.end() if rest else found.end(2)
+        if start < found.end():
+            spans.append((start, found.end()))
+    # Apart, so that ``abctoken== password: x`` is read both ways and hides no name.
+    spans += [(m.end(2), m.end()) for m in _ARROW_SECRET_RE.finditer(text)]
+    spans += [m.span(1) for m in _HEADER_ARROW_RE.finditer(text)]
     spans += _secret_structure_spans(text) + _encoded_parameter_spans(text)
     return spans + _encoded_url_password_spans(text) + _url_password_spans(text)
 
