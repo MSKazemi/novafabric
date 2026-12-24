@@ -30,6 +30,7 @@ UNKNOWN = "UNKNOWN"
 _UNKNOWN_REASONS = frozenset({
     "scheduler_unavailable", "receipt_store_unavailable", "unreadable_receipt",
     "check_unavailable", "not_finished", "try_number_out_of_range", "deployment_unknown",
+    "may_have_reattached",
 })
 #: A task instance asks for one capsule per try; this bounds that work.
 _MAX_TRIES = 1000
@@ -51,6 +52,9 @@ class Policy:
     """Task ids that may end ``skipped`` without a capsule."""
     not_captured: frozenset[str] = frozenset()
     """Task ids that write no capsule, such as the gate itself."""
+    may_reattach: frozenset[str] = frozenset()
+    """Task ids whose retry may reconnect to the job an earlier try started, such as a
+    pod, so that one capsule can cover several tries. Never makes a run ``PASS``."""
     require_seal: bool = True
     ca_bundle: str | None = None
     """Which signer is accepted; without it any signer passes."""
@@ -109,6 +113,8 @@ class Report:
     may_skip: tuple[str, ...] = ()
     not_captured: tuple[str, ...] = ()
     """The policy's two exceptions, sorted, so that a reader of a ``PASS`` sees them."""
+    may_reattach: tuple[str, ...] = ()
+    """The tasks for which a try without a capsule can be ``may_have_reattached``."""
 
     def to_dict(self) -> dict[str, object]:
         """Fit for XCom or a task log."""
@@ -179,6 +185,11 @@ def evaluate(
     then ``UNKNOWN``. Every try up to the reported one needs exactly one capsule.
     With *deployment*, only receipts that name it count. A receipt of this run is
     ``deployment_unknown`` if only one of it and the caller names a deployment.
+
+    A try without a capsule is ``missing_capsule``. For a task in
+    ``policy.may_reattach`` it is ``may_have_reattached`` if another try of the same
+    instance has a capsule that passed: nothing here tells a job that outlived its
+    try from a capsule that was lost.
     """
     findings: list[Finding] = []
     passed: list[Reference] = []
@@ -190,6 +201,7 @@ def evaluate(
             dag_id, dag_run_id, verdict, tuple(findings), tuple(passed),
             policy.require_seal, bool(policy.ca_bundle), deployment,
             tuple(sorted(policy.may_skip)), tuple(sorted(policy.not_captured)),
+            tuple(sorted(policy.may_reattach)),
         )
 
     if observed is None:
@@ -254,6 +266,7 @@ def evaluate(
             findings.append(Finding("never_ran", *key))
         else:
             findings.append(Finding("not_finished", *key))
+        reasons: dict[int, str | None] = {}
         for number in sorted(tries.keys() | set(required)):
             if (*key, number) in unclear_tries:
                 continue  # its capsule, or a second one: it cannot be told
@@ -270,13 +283,18 @@ def evaluate(
                 reason = "shared_capsule"
             else:
                 reason = _check(candidates[0], capsule_root, policy, nova)
-            if reason:
-                findings.append(Finding(reason, *key, number))
-            else:
+            reasons[number] = reason
+            if reason is None:
                 receipt = candidates[0]
                 passed.append(Reference(
                     *key, number, receipt.capsule_run_id, receipt.capsule_digest
                 ))
+        reattachable = key[0] in policy.may_reattach and None in reasons.values()
+        for number, reason in reasons.items():
+            if reason == "missing_capsule" and reattachable:
+                reason = "may_have_reattached"
+            if reason:
+                findings.append(Finding(reason, *key, number))
     return report()
 
 

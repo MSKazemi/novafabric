@@ -44,8 +44,8 @@ KNOWN_FIELDS: Final[frozenset[str]] = frozenset({
 _PREFIX: Final[str] = "io.novafabric."
 #: The extensions NovaFabric writes, without their common prefix.
 KNOWN_EXTENSIONS: Final[frozenset[str]] = frozenset({
-    "adk_function_call_id", "adk_tool_class", "api_surface", "arguments_digest", "bedrock.blocks",
-    "bedrock.events", "bedrock.final", "bedrock.http_error", "bedrock.request",
+    "adk_function_call_id", "adk_tool_class", "airflow", "api_surface", "arguments_digest",
+    "bedrock.blocks", "bedrock.events", "bedrock.final", "bedrock.http_error", "bedrock.request",
     "bedrock.response_headers", "capture_method", "content", "content_blocks",
     "content_blocks_not_recorded", "echo_recovery", "exception_builtin", "ignored_arguments",
     "langchain_result_kind", "langchain_tool_call_id", "langchain_tool_class",

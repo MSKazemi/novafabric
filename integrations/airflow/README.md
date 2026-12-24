@@ -207,14 +207,21 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
 | Verdict | Reasons in `report.findings` |
 |---|---|
 | `FAIL` | `missing_capsule`, `capsule_unavailable` (gone or unreadable), `capsule_changed`, `capsule_invalid` (rejected by `nova`, including a bad signature, or not in that try's directory under the capsule root), `conflicting_capsules`, `shared_capsule`, `unexpected_instance`, `unexpected_try`, `not_reported`, `reported_twice`, `removed`, `never_ran`, `no_attempt` (finished without a try, for example marked by hand), `skipped_not_allowed` |
-| `UNKNOWN` | `scheduler_unavailable`, `receipt_store_unavailable`, `unreadable_receipt`, `deployment_unknown`, `check_unavailable` (no `nova`, or it timed out), `not_finished`, `try_number_out_of_range` (over 1000) |
+| `UNKNOWN` | `scheduler_unavailable`, `receipt_store_unavailable`, `unreadable_receipt`, `deployment_unknown`, `check_unavailable` (no `nova`, or it timed out), `not_finished`, `try_number_out_of_range` (over 1000), `may_have_reattached` (see below) |
 
 - **`PASS` is about evidence, not success.** A failed task with its capsule is
   complete. Use Airflow trigger rules for task success.
 - **Any unreadable receipt in the store** gives `UNKNOWN`, also for other DAG
   runs, because it cannot be told whose it is.
 - `report.to_dict()` holds identifiers, digests and reasons, no capsule content. It also
-  lists the policy's exceptions, `may_skip` and `not_captured`.
+  lists the policy's exceptions, `may_skip`, `not_captured` and `may_reattach`.
+- **A retry can reconnect to the job of an earlier try**, as `KubernetesPodOperator` does
+  with a pod that still runs. If you capture inside the pod and write the receipt yourself,
+  one capsule then covers two tries, and the other try is `missing_capsule`. Name such
+  tasks in `may_reattach`: if another try of the same task instance has an accepted capsule, the try
+  without one is `may_have_reattached` and the verdict `UNKNOWN`. It is never `PASS`, because the
+  gate cannot tell this from a lost capsule. Checked with made receipts, not with a real pod.
+  The operators in this package do not reconnect.
 - **Source trust.** The expected set and task states are only as good as where you
   got them. Receipts are unsigned, and a seal does not name the task: without
   `ca_bundle` a self-made key passes. A forged receipt cannot claim a capsule where
