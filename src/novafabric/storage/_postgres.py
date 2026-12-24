@@ -108,7 +108,8 @@ def connect_failure(psycopg: Any, dsn: str, exc: Exception) -> str:
     if secrets is None:
         return (
             f"cannot connect to Postgres at {target} ({kind}); the DSN is malformed: "
-            "percent-encode special characters in its password"
+            "percent-encode special characters in its password, and separate key=value "
+            "pairs with spaces"
         )
     message = str(exc)
     for secret in secrets:

@@ -85,6 +85,10 @@ def test_a_user_name_with_an_at_sign_keeps_host_and_database() -> None:
      "postgresql://db?application_name=me%40h"),
     ("postgresql://nova:hidden@db/nova?sslrootcert=/home/me@corp/ca.pem", "hidden",
      "postgresql://nova@db/nova?sslrootcert=/home/me%40corp/ca.pem"),
+    # The value of a password is never read as pairs.
+    ("host=db password=a;password=hidden", "a;password=hidden", "host=db"),
+    ("postgresql://nova:a;password=hidden@db/nova", "a;password=hidden",
+     "postgresql://nova@db/nova"),
     ("postgresql://us@er:hidden@db/nova", "hidden", "postgresql://us%40er@db/nova"),
     ("postgres://:hidden@[::1]:5432,b:1/nova", "hidden", "postgres://[::1]:5432,b:1/nova"),
 ])
@@ -104,6 +108,9 @@ def test_libpq_args_reads_a_dsn_as_libpq_does(dsn: str, password: str, clean: st
     "postgresql://nova@db/region%3Deu",
     "postgresql://nova@db/password_store",
     "host=db dbname='key=1 password'",
+    "host=db port=5432 sslmode=require options='-c password_encryption=md5 -c app.password=x'",
+    "host=db user=password application_name='nova; a=b' sslrootcert=/etc/password/ca.pem",
+    "postgresql://password@db/nova?options=-c%20app.password%3Dx&application_name=a;b%3Dc",
     "postgresql://a:1,b:,[::1]:3/nova",
     "postgresql://",
 ])
@@ -148,6 +155,19 @@ REFUSED = [
     "postgresql://db/nova&password=hidden",
     "postgresql://db/?dbname=host%3Ddb%20password%3Dhidden",
     "postgresql://host%3Ddb%20password%3Dhidden/nova",
+    # Pairs with another separator than a space: libpq reads one value and repeats it.
+    "port=5432;password=hidden",
+    "sslmode=require;password=hidden",
+    "host=db port=5432;user=nova;Password=hidden",
+    "user=nova;password=hidden host=db",
+    "host=db connect_timeout=2&pwd=hidden",
+    "host=db application_name=nova,password=hidden",
+    "host=db sslrootcert=/etc/ca.pem;password=hidden",
+    "host=db options='-c a=b;password=hidden'",
+    "host=db sslpassword=other;password=hidden",
+    "postgresql://nova@db/nova?sslmode=require;password=hidden",
+    "postgresql://nova@db/nova?port=5432%3Bpassword%3Dhidden",
+    "postgresql://nova;password=hidden@db/nova",
 ]
 
 
@@ -200,6 +220,8 @@ def test_no_error_text_is_shown_when_libpq_reads_the_password_elsewhere(dsn: str
         _postgres._read_failure(dsn, error),
     ):
         assert "hidden" not in shown
+    assert "pairs with spaces" in create._database_error_text(error, dsn)
+    assert "pairs with spaces" in _postgres.connect_failure(object(), dsn, error)
 
 
 def test_every_option_that_libpq_marks_as_secret_is_known() -> None:
@@ -238,6 +260,18 @@ def test_pg_dump_argv_carries_no_password(tmp_path: Path) -> None:
         create._run_pg_dump(f"postgresql://nova:{SECRET.replace('@', '%40')}@db/nova", tmp_path / "d")
     assert not any("ter2" in a for a in seen["argv"])
     assert seen["env"]["PGPASSWORD"] == SECRET
+
+
+@pytest.mark.parametrize("dsn", ["port=5432;password=hidden", "sslmode=require;password=hidden"])
+def test_pg_dump_is_not_started_with_a_password_in_another_value(tmp_path: Path, dsn: str) -> None:
+    from novafabric.backup import create
+
+    with patch.object(create.shutil, "which", return_value="/usr/bin/pg_dump"), \
+            patch.object(create.subprocess, "run") as run, \
+            pytest.raises(create.BackupCreateError, match="with spaces") as caught:
+        create._run_pg_dump(dsn, tmp_path / "d")
+    run.assert_not_called()
+    assert "hidden" not in str(caught.value)
 
 
 def test_the_migration_banner_shows_no_password() -> None:
