@@ -944,6 +944,11 @@ class FollowResult:
     chain_errors: list[str] = field(default_factory=list)
     chain_error_count: int = 0
     rotations: int = 0
+    #: As in :class:`ExportResult`. Line numbers restart when the log is rotated.
+    unreadable_count: int = 0
+    unreadable_lines: list[int] = field(default_factory=list)
+    #: The last line, when it has no line ending yet: held back, not streamed.
+    unterminated_line: int | None = None
 
 
 class _TailReader:
@@ -1073,6 +1078,11 @@ class _TailReader:
             pass
         return lines, False, []
 
+    @property
+    def unterminated_line(self) -> int | None:
+        """The number of the line held back because it has no line ending yet."""
+        return self.lineno + 1 if self._pending.strip() else None
+
     def close(self) -> None:
         if self._fh is not None:
             self._fh.close()
@@ -1089,6 +1099,7 @@ def follow_entries(
     poll_interval: float = 1.0,
     stop: Callable[[], bool] | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    on_unreadable: Callable[[int], None] | None = None,
 ) -> FollowResult:
     """Continuously render new entries from *source* to *out* (ADR-0191 D3).
 
@@ -1108,6 +1119,9 @@ def follow_entries(
     *stop* is polled each cycle so a caller (or a test) can end the loop;
     *sleep* is injectable for the same reason. Both default to "run until
     interrupted".
+
+    *on_unreadable* gets the number of each line that cannot be read, when it is
+    met: a follower that is killed never returns its result.
     """
     _check_source(source)
     if fmt not in ("jsonl", "ocsf", "cef"):
@@ -1139,8 +1153,11 @@ def follow_entries(
                 if i == 1:  # the old file's tail is consumed before the restart
                     verifier.reset(f"{src_path.name} rotated or truncated")
                 for lineno, raw_line in batch:
+                    unreadable_before = verifier.unreadable_count
                     record = verifier.consume_bytes(raw_line, lineno)
                     if record is None:
+                        if on_unreadable and verifier.unreadable_count > unreadable_before:
+                            on_unreadable(lineno)
                         continue
                     out.write(render_record(record, source=source, fmt=fmt) + "\n")
                     emitted += 1
@@ -1158,4 +1175,7 @@ def follow_entries(
         chain_errors=verifier.errors,
         chain_error_count=verifier.error_count,
         rotations=reader.rotations,
+        unreadable_count=verifier.unreadable_count,
+        unreadable_lines=verifier.unreadable_lines,
+        unterminated_line=reader.unterminated_line,
     )
