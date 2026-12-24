@@ -1,12 +1,13 @@
 # Ray Core tasks and actors (experimental)
 
-An opt-in decorator that writes one Run Capsule for each execution of a Ray task or actor method.
-Ray is not a NovaFabric dependency; install it yourself (`pip install "ray>=2.61"`).
+An opt-in decorator that writes one Run Capsule for each observed execution of a Ray task or
+actor method. Ray is not a NovaFabric dependency; install it yourself (`pip install "ray>=2.61"`).
 
 **Tested with Ray 2.61.0** on Python 3.12, one local node: tasks, nested tasks, retries, a worker
-crash, actor restarts, reused workers, and plain, `async def` and inherited actor methods. No other Ray version was tested. In
-NovaFabric 0.122.0 and earlier, passing `nova_context` to an **actor method** fails with a
-`TypeError`; tasks are not affected.
+crash, actor restarts, reused workers, and plain, `async def` and inherited actor methods. No other
+Ray version was tested. A model call inside a task was only checked by calling a decorated function
+without Ray, not inside a real Ray worker. In NovaFabric 0.122.0 and earlier, passing `nova_context`
+to an **actor method** fails with a `TypeError`; tasks are not affected.
 
 ```python
 import ray
@@ -100,7 +101,7 @@ after another:
 ## Grouping attempts (experimental)
 
 `aggregate_ray_attempts` reads capsule directories you collected and groups them by `logical_id`.
-It writes nothing and does not need Ray.
+It writes nothing and does not need Ray. It first ships in 0.124.0.
 
 ```python
 from pathlib import Path
@@ -146,8 +147,9 @@ print(report.completeness)
 
 ## When the capsule store is not reachable
 
-- A call that starts while `data_dir` cannot be written runs without a capsule. It is not written
-  later: the work goes on, the record of that call is lost.
+- A call that starts while `data_dir` cannot be written runs without a capsule. The worker's log has
+  a warning; no counter keeps the loss. The capsule is not written later: the work goes on, the
+  record of that call is lost.
 - The report then names the call in `missing_logical_ids`, but only when you pass the ids you sent as
   `expected_logical_ids`. Without them the answer is at best `unknown`.
 - A late capsule needs no repair step: run `aggregate_ray_attempts` again over what you have now.
