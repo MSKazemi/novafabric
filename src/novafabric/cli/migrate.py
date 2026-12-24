@@ -24,6 +24,7 @@ from rich.table import Table
 from novafabric import _paths as _nf_paths
 from novafabric._dsn import redact_dsn
 from novafabric.cli._markup import safe
+from novafabric.cli._path_arg import require_local_path
 from novafabric.storage._migration import MigrationSummary, run_migration
 
 console = Console()
@@ -79,6 +80,8 @@ def migrate_to_postgres_cmd(
       nova migrate-to-postgres --target postgresql://user:pass@localhost/nova
       NOVAFABRIC_POSTGRES_DSN=postgresql://user:pass@localhost/nova nova migrate-to-postgres
     """
+    require_local_path(source, "--source")
+    require_local_path(log, "--log")
     if not dry_run and not target:
         console.print(
             "[red]Error:[/red] --target <postgres-dsn> is required "
@@ -116,7 +119,7 @@ def migrate_to_postgres_cmd(
             log_path=log,
         )
     except ConnectionError as exc:
-        console.print(f"[red]Connection error:[/red] {exc}")
+        console.print(f"[red]Connection error:[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=2) from exc
     except RuntimeError as exc:
         console.print(f"[red]Error:[/red] {exc}")

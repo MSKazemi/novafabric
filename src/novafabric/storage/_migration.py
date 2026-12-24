@@ -449,7 +449,10 @@ def _execute_migration(
     try:
         pg_conn = psycopg.connect(target_dsn)
     except Exception as exc:
-        raise ConnectionError(f"Cannot connect to Postgres: {exc}") from exc
+        from novafabric.storage._postgres import connect_failure  # noqa: PLC0415
+
+        # libpq quotes the part of the DSN it cannot parse, password included.
+        raise ConnectionError(connect_failure(psycopg, target_dsn, exc)) from None
 
     try:
         with pg_conn:
