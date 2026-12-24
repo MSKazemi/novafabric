@@ -969,7 +969,8 @@ class _TailReader:
       ``logrotate`` does by default) has no such ambiguity;
     - **partial lines** — a line without a trailing newline is a half-written
       record; it is held in a buffer and completed on a later cycle instead
-      of being parsed as corrupt.
+      of being parsed as corrupt. When the file is rotated or truncated first,
+      it is handed over as it is, so the consumer streams it or reports it.
 
     The file is read as bytes and each line is returned undecoded, so a line
     that is not UTF-8 is the consumer's chain error on that line, never an
@@ -1042,6 +1043,14 @@ class _TailReader:
                 self._pending = b""
         return lines
 
+    def _take_held_back(self) -> list[tuple[int, bytes]]:
+        """The line without a line ending, once its file is left and none can arrive."""
+        if not self._pending:
+            return []
+        self.lineno += 1
+        line, self._pending = self._pending, b""
+        return [(self.lineno, line)]
+
     def read_available(
         self,
     ) -> tuple[list[tuple[int, bytes]], bool, list[tuple[int, bytes]]]:
@@ -1062,7 +1071,7 @@ class _TailReader:
         current = self._identity_of(self._path)
         if current is not None and current != self._identity:
             # Renamed/replaced: drain the old handle, then follow the new file.
-            lines += self._drain()
+            lines += self._drain() + self._take_held_back()
             self.close()
             self._open(from_start=True)
             self.rotations += 1
@@ -1070,6 +1079,7 @@ class _TailReader:
         try:
             size = self._path.stat().st_size
             if self._fh is not None and size < self._fh.tell():
+                lines += self._take_held_back()
                 self.close()
                 self._open(from_start=True)
                 self.rotations += 1

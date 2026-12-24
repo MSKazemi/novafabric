@@ -123,3 +123,46 @@ def test_the_follow_command_prints_each_line_as_it_is_met(
     assert code == 0
     assert said.index("line 1 could not be read") < said.index("streamed 1 entry")
     assert "1 line(s) could not be read and are not in the stream: line(s) 1" in said
+
+
+@pytest.mark.parametrize("how", ["rename", "truncate"])
+@pytest.mark.parametrize(
+    ("held_back", "emitted", "unreadable"),
+    [(GOOD[:20], 2, [2]), (GOOD, 3, []), (b"", 2, [])],
+    ids=["torn", "whole-record", "nothing"],
+)
+def test_a_held_back_line_is_settled_when_the_log_is_rotated(
+    how: str, held_back: bytes, emitted: int, unreadable: list[int]
+) -> None:
+    """No line ending can still arrive: a whole record is streamed, a torn one is named."""
+    path = _write(GOOD + b"\n" + held_back)
+    seen: list[int] = []
+    idle = 0
+
+    def sleep(_seconds: float) -> None:
+        nonlocal idle
+        idle += 1
+        if idle == 1 and how == "rename":
+            path.rename(path.with_suffix(".1"))
+            path.write_bytes(GOOD + b"\n")
+        elif idle == 1:
+            path.write_bytes(b"")
+        elif idle == 2 and how == "truncate":
+            with path.open("ab") as fh:
+                fh.write(GOOD + b"\n")
+
+    result = siem_export.follow_entries(
+        source="dashboard",
+        fmt="jsonl",
+        out=io.StringIO(),
+        path=path,
+        from_start=True,
+        stop=lambda: idle == 3,
+        sleep=sleep,
+        on_unreadable=seen.append,
+    )
+
+    assert result.rotations == 1
+    assert result.entries_emitted == emitted
+    assert seen == result.unreadable_lines == unreadable
+    assert result.unterminated_line is None

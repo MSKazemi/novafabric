@@ -12508,7 +12508,8 @@ indistinguishable from an append by size alone, and those entries are missed.
 
 A line that cannot be read is left out and reported on stderr as in `export`: the count and the
 first 20 line numbers, when the command ends. With `--follow` each such line is also named when it
-is met. A last line with no line ending yet is held back, and named when the command ends. In the
+is met. A last line with no line ending yet is held back, and named when the command ends. If the
+log is rotated or truncated first, that line is streamed if it is a whole entry, else reported. In the
 `dashboard` log these messages are the only sign and the exit code stays `0`. Line numbers start
 again after a rotation.
 
