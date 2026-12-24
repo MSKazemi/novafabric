@@ -2,7 +2,9 @@
  * Reading a long run in parts (ADR-0339). `GET /api/runs/{id}?limit=&offset=`
  * returns the same slice of every record list and, in `page.totals`, how long
  * each list is. The Runs view shows the first part at once, reads on by itself
- * up to {@link AUTO_RECORDS} records per list, and past that asks the user.
+ * up to {@link AUTO_RECORDS} records per list, and past that asks the user. The
+ * Trace view stops after the first part, and a linked event is looked for in the
+ * parts that follow, up to {@link SEEK_RECORDS}.
  *
  * A held run is one `FullCapsule` whose `page.limit` is how far every list has
  * been read. Without `page` the run was read whole (a server that does not page
@@ -14,6 +16,10 @@ import type { FullCapsule } from '../../../../lib/api';
 export const FIRST_RECORDS = 1_000;
 /** Read without asking, and per "Load more" after that. The server's largest part. */
 export const AUTO_RECORDS = 10_000;
+/** Per "Load more" in the Trace view, as in the Diff view. */
+export const TRACE_RECORDS = 2_000;
+/** How far the parts are read, without asking, to find a linked event. */
+export const SEEK_RECORDS = 50_000;
 
 export type PagedList = 'trace' | 'model_calls' | 'transport_model_calls' | 'tool_calls' | 'lineage' | 'assets';
 
@@ -62,6 +68,36 @@ export function unloadedLists(capsule: FullCapsule): UnloadedList[] {
     .map(list => ({ list, held: held(capsule, list), total: totalOf(capsule, list) }))
     .filter(l => l.total > upTo)
     .map(l => ({ ...l, noun: LIST_NAMES[l.list][l.total === 1 ? 0 : 1] }));
+}
+
+/** The list whose records an event key (`<stream>:<record id>`) is about; null for no such stream. */
+function listOfKey(key: string): PagedList | null {
+  const stream = key.slice(0, Math.max(0, key.indexOf(':')));
+  return stream === 'model' ? 'model_calls' : stream === 'tool' ? 'tool_calls' : stream === 'transport' ? 'transport_model_calls' : null;
+}
+
+/** True when the event of `key`, which is not among the held ones, can still be in a part not read. */
+export function mayBeUnloaded(capsule: FullCapsule, key: string): boolean {
+  const list = listOfKey(key);
+  return list !== null && unloadedLists(capsule).some(l => l.list === list);
+}
+
+/** How many records of each list to read next without being asked; 0 to stop. */
+export function nextPart(capsule: FullCapsule, { hold, seeking }: { hold: boolean; seeking: boolean }): number {
+  if (unloadedLists(capsule).length === 0) return 0;
+  const from = readUpTo(capsule) ?? 0;
+  if (from < AUTO_RECORDS && (seeking || !hold)) return AUTO_RECORDS - from;
+  return seeking ? Math.max(0, Math.min(AUTO_RECORDS, SEEK_RECORDS - from)) : 0;
+}
+
+/** Records of the lists the Trace view draws, as the run has them; null when all are loaded. */
+export function traceTotals(capsule: FullCapsule): { spans: number; modelCalls: number; toolCalls: number } | null {
+  if (!unloadedLists(capsule).some(l => l.list === 'trace' || l.list === 'model_calls' || l.list === 'tool_calls')) return null;
+  return {
+    spans: totalOf(capsule, 'trace'),
+    modelCalls: totalOf(capsule, 'model_calls'),
+    toolCalls: totalOf(capsule, 'tool_calls'),
+  };
 }
 
 /** How many call records (the events of the run) have not been read yet. */

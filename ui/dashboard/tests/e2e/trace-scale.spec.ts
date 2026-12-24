@@ -144,3 +144,86 @@ test('the ruler lines up with the bars beside the scroll bar', async ({ page }) 
   expect(Math.abs(start.x + start.width / 2 - bar.x)).toBeLessThanOrEqual(3);
   expect(Math.abs(end.x + end.width / 2 - (bar.x + bar.width))).toBeLessThanOrEqual(3);
 });
+
+/**
+ * The same run from a server that pages, as `nova serve` does: the Trace view
+ * opens on the first 1,000 records of each kind and reads on only when asked, or
+ * to find a linked call. The figures of the whole run ("before") and of the first
+ * part ("after") are printed; only counts are checked, never times.
+ */
+test.describe('a run read in parts', () => {
+  const FIRST = 1_000;
+  const capsule = {
+    ...largeCapsule(RUN, CALLS),
+    trace: [{ span_id: 'S0', name: 'nova.capture', started_at: '2026-01-01T00:00:00Z', duration_ms: CALLS * 1_500 }],
+  };
+  const LISTS = ['trace', 'model_calls', 'transport_model_calls', 'tool_calls', 'lineage', 'assets'] as const;
+  const models = capsule.model_calls.length;
+  const tools = capsule.tool_calls.length;
+  type Reads = { offsets: number[]; bytes: number };
+
+  /** Opens the trace; `paged` false answers with the whole run whatever is asked. */
+  async function open(page: Page, paged: boolean, event = ''): Promise<Reads & { shownMs: number }> {
+    const reads: Reads = { offsets: [], bytes: 0 };
+    await mockApi(page, {});
+    await page.route(url => url.pathname === `/api/runs/${RUN}`, route => {
+      const query = new URL(route.request().url()).searchParams;
+      const [offset, limit] = [Number(query.get('offset') ?? 0), Number(query.get('limit') ?? CALLS)];
+      const lists = capsule as unknown as Record<string, unknown[] | undefined>;
+      const body = JSON.stringify(!paged ? capsule : {
+        ...capsule,
+        ...Object.fromEntries(LISTS.map(name => [name, (lists[name] ?? []).slice(offset, offset + limit)])),
+        page: { offset, limit, totals: Object.fromEntries(LISTS.map(name => [name, (lists[name] ?? []).length])) },
+      });
+      reads.offsets.push(offset);
+      reads.bytes += Buffer.byteLength(body);
+      return route.fulfill({ status: 200, contentType: 'application/json', body });
+    });
+    await routeRunSearch(page, 100, 50);
+    const start = Date.now();
+    await gotoDashboard(page, `tab=runs&run=${RUN}&view=trace${event && `&event=${encodeURIComponent(event)}`}`);
+    await expect(rows(page).first()).toBeVisible();
+    const shownMs = Date.now() - start;
+    await settle(page);
+    return Object.assign(reads, { shownMs });
+  }
+
+  test.beforeEach(() => { test.setTimeout(120_000); });
+
+  for (const [name, paged] of [['before: whole run', false], ['after: first part', true]] as const) {
+    test(`figures, ${name}`, async ({ page }) => {
+      const reads = await open(page, paged);
+      const loaded = Number(await rows(page).first().getAttribute('aria-setsize'));
+      console.log(`trace-paging ${JSON.stringify({
+        name, calls: CALLS, requests: reads.offsets.length, bytes: reads.bytes, rowsLoaded: loaded,
+        elements: await mountedElements(page), pageOpenToRowsMs: reads.shownMs,
+      })}`);
+      expect(reads.offsets).toEqual([0]);
+      expect(loaded).toBe(paged ? 2 * FIRST + 1 : CALLS + 1);
+    });
+  }
+
+  test('says what is loaded, and loads the rest on request with the selection kept', async ({ page }) => {
+    const reads = await open(page, true, 'tool:tc-10');
+    const notice = page.getByTestId('trace-part');
+    await expect(notice).toContainText(`the first 1,000 of ${models.toLocaleString('en-US')} model calls`);
+    await expect(notice).toContainText(`the first 1,000 of ${tools.toLocaleString('en-US')} tool calls`);
+    await notice.getByRole('button', { name: 'Load more' }).click();
+    await expect(notice).toHaveCount(0);
+    await expect(rows(page).first()).toHaveAttribute('aria-setsize', String(CALLS + 1));
+    expect(reads.offsets).toEqual([0, FIRST]);
+    // The button left with the last part: the focus stays in the run.
+    await expect(page.getByRole('region', { name: 'Run detail' })).toBeFocused();
+    await expect(box(page).locator('[aria-current="true"]')).toHaveCount(1);
+    expect(new URL(page.url()).searchParams.get('event')).toBe('tool:tc-10');
+  });
+
+  test('a link to a call in a later part reads on, opens on it and shows it', async ({ page }) => {
+    const reads = await open(page, true, `model:mc-${models - 1}`);
+    const current = box(page).locator('[aria-current="true"]');
+    await expect(rows(page).filter({ has: current })).toHaveCount(1);
+    await expectInBox(page, current);
+    await expect(page.getByTestId('trace-not-drawn')).toHaveCount(0);
+    expect(reads.offsets).toEqual([0, FIRST]);
+  });
+});

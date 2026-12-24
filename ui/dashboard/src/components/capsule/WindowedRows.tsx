@@ -6,6 +6,7 @@
  *   `?event=`, "Jump to first failure" and focus never point at a missing row;
  * - the list is one Tab stop: arrow keys, Page Up/Down, Home and End move
  *   between rows, drawn or not; Tab goes through the current row's controls;
+ * - a row keeps its key when more of the run is loaded, and with it the focus;
  * - each row says its place in the whole list (`aria-posinset`/`aria-setsize`);
  * - "Find in trace" searches every row, which the browser's find cannot.
  */
@@ -19,7 +20,7 @@ import {
 import { clsx } from 'clsx';
 import Button from '../ui/primitives/Button';
 import Input from '../ui/primitives/Input';
-import { matchingRows, rowForKey, stepMatch, withKept } from './rowFind';
+import { matchingRows, rowForKey, rowOfKey, stepMatch, withKept } from './rowFind';
 
 /** Height of the box, and what is assumed where nothing can be measured (a hidden tab, jsdom). */
 const BOX_PX = 600;
@@ -27,7 +28,8 @@ const BOX_PX = 600;
 export interface WindowedRowsProps {
   /** Spoken name of the list. */
   label: string;
-  count: number;
+  /** One key per row, unique, the same for a row whatever is loaded around it. Keep it stable between renders. */
+  keys: readonly string[];
   /** Row height in px; a first guess when `measured`. */
   rowHeight: number;
   /** Rows differ in height: measure each one once it is drawn. */
@@ -45,17 +47,23 @@ export interface WindowedRowsProps {
   renderRow: (index: number, tabIndex: 0 | -1) => ReactNode;
   /** Rows inside collapsed spans: not listed, so not searched. */
   hiddenCount?: number;
+  /** The run has records that are not loaded: they are not listed, so not searched. */
+  partial?: boolean;
   /** What `textOf` leaves out of a row, said beside the search result. */
   searchNote?: string;
 }
 
 export default function WindowedRows({
-  label, count, rowHeight, measured = false, selectedKey, selectedIndex,
-  textOf, nameOf, hasControl, renderRow, hiddenCount = 0, searchNote,
+  label, keys, rowHeight, measured = false, selectedKey, selectedIndex,
+  textOf, nameOf, hasControl, renderRow, hiddenCount = 0, partial = false, searchNote,
 }: WindowedRowsProps) {
   const boxRef = useRef<HTMLDivElement>(null);
-  const [activeRow, setActiveRow] = useState(Math.max(0, selectedIndex));
-  const active = Math.min(activeRow, Math.max(0, count - 1));
+  const count = keys.length;
+  // Held by key: records loaded later can come before the row.
+  const placeOf = (row: number) => ({ row, key: keys[row] ?? '' });
+  const [at, setAt] = useState(() => placeOf(Math.max(0, selectedIndex)));
+  const active = useMemo(() => rowOfKey(keys, at), [keys, at]);
+  const setActiveRow = (row: number) => setAt(placeOf(row));
 
   const [query, setQuery] = useState('');
   // A found row is an index, so it means nothing once the rows are others.
@@ -77,6 +85,7 @@ export default function WindowedRows({
     count,
     getScrollElement: () => boxRef.current,
     estimateSize: () => rowHeight,
+    getItemKey: useCallback((i: number) => keys[i] ?? i, [keys]),
     overscan: 8,
     rangeExtractor,
     initialRect: { width: 0, height: BOX_PX },
@@ -173,15 +182,16 @@ export default function WindowedRows({
         <Button size="sm" disabled={matches.length === 0} onClick={() => step(1)} aria-label="Next match">Next</Button>
         <p role="status" data-testid="trace-find-status" className="text-2xs text-[var(--color-text-muted)]">
           {searching && (matches.length === 0
-            ? 'No row matches.'
+            ? partial ? 'No loaded row matches.' : 'No row matches.'
             : position < 0 ? `${matches.length} matching rows` : `${position + 1} of ${matches.length}`)}
           {searching && position >= 0 && (
             <span className="sr-only">{`: ${nameOf(foundRow)}, row ${foundRow + 1} of ${count}`}</span>
           )}
           {searching && hiddenCount > 0 && ` (${hiddenCount} rows in collapsed spans not searched)`}
+          {searching && partial && ' (calls that are not loaded are not searched)'}
           {searching && searchNote && ` ${searchNote}`}
         </p>
-        <span className="ml-auto text-2xs text-[var(--color-text-muted)]">{count} rows</span>
+        <span className="ml-auto text-2xs text-[var(--color-text-muted)]">{count} rows{partial && ' loaded'}</span>
       </div>
       <div
         ref={boxRef}

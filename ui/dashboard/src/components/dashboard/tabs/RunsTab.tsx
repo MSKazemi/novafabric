@@ -135,9 +135,13 @@ export default function RunsTab({
   const filterActive = filterText.trim() !== '';
   const filtered = useFilteredRuns({ filter: filterText.trim(), scope, since, until, refreshTick });
 
-  // The open run's records, read in parts when there are many (ADR-0339).
+  // The open run's records, read in parts when there are many (ADR-0339). The Trace
+  // view opens on the first part and leaves the rest to the user.
   const selectedId = selected?.run_id ?? null;
-  const { capsule, error: detailError, rest } = useRunDetail(selectedId);
+  const { capsule, error: detailError, rest } = useRunDetail(selectedId, {
+    hold: detailView === 'trace',
+    seek: eventParam,
+  });
 
   // A run can only have children if it's a distributed (parent/worker) capsule.
   // For ordinary single-process runs the "Children" tab is meaningless and

@@ -350,7 +350,9 @@ or written.
   attempts.
 - **Long runs are read in parts** *(experimental)*. The first 1,000 records of each kind are shown
   at once, and the view reads on up to 10,000 by itself. A longer run says how many of its records
-  are loaded and has a button for the next 10,000. Until all are loaded, a view that finds no
+  are loaded and has a button for the next 10,000. The Trace view stops after the first 1,000 (see
+  [Long traces](#long-traces)). A link to an event that is not loaded yet reads on, up to 50,000
+  records of each kind, until the event is there. Until all are loaded, a view that finds no
   failed call says that one may be missing, and a linked event that is not there may be in the
   part not loaded. If the run changes meanwhile, the view asks you to read it again instead of
   joining parts that do not fit. This uses `limit` and `offset` of `GET /api/runs/{id}`; a server
@@ -1876,8 +1878,15 @@ drawn whole, as before.
   failure** scroll to the call wherever it is. The selected and the focused row stay in the page
   while they are out of view.
 - **Screen readers** — each row says its place in the whole list, not among the drawn rows.
+- **Loaded in part** — a run opened in the Trace view loads its first 1,000 records of each kind
+  (model calls, tool calls, spans) and no more by itself. The view says how many of how many are
+  shown, and **Load more** reads the next 2,000 of each. The focused row, the selected call and
+  the search text stay as they are. Until all are loaded, counts, the search, **Jump to first
+  failure** and the Swimlane's wall-clock are about the loaded calls and say so, and an empty
+  stretch of the timeline can hold calls that are not loaded. Opening another view of the run,
+  such as Events, reads on as described under *Long runs are read in parts*.
 
-The Swimlane still draws every bar.
+The Swimlane still draws a bar for every loaded call.
 
 ### Swimlane tab
 

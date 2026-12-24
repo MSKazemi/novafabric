@@ -28,12 +28,12 @@ import EvidenceNotice from '@/components/dashboard/tabs/runs/EvidenceNotice';
 import EventInspector from '@/components/dashboard/tabs/runs/EventInspector';
 import UnloadedRecords from '@/components/dashboard/tabs/runs/UnloadedRecords';
 import { RunFailureBanner } from '@/components/dashboard/tabs/runs/FailurePanels';
-import { useRunDetail } from '@/components/dashboard/tabs/runs/useRunDetail';
-import { addPart, unloadedCalls } from '@/components/dashboard/tabs/runs/runPages';
+import { useRunDetail, type RunReading } from '@/components/dashboard/tabs/runs/useRunDetail';
+import { SEEK_RECORDS, addPart, unloadedCalls } from '@/components/dashboard/tabs/runs/runPages';
 import { callCountDifferences, runFailure } from '@/components/dashboard/tabs/runs/eventModel';
 
-function Detail({ runId, event = '' }: { runId: string | null; event?: string }) {
-  const { capsule, error, rest } = useRunDetail(runId);
+function Detail({ runId, event = '', reading }: { runId: string | null; event?: string; reading?: RunReading }) {
+  const { capsule, error, rest } = useRunDetail(runId, reading);
   if (error) return <p role="alert">{error}</p>;
   if (!capsule) return <p>loading</p>;
   return (
@@ -142,6 +142,54 @@ describe('reading a long run in parts', () => {
     await waitFor(() => expect(held()).toBe('2'));
     await act(async () => late(part(1_500, { limit: 9_000, offset: 1_000 })));
     expect(held()).toBe('2');
+  });
+
+  const asked = () => getRun.mock.calls.map(c => c[1]);
+
+  it('holds at the first part for the Trace view, and reads on when it is left', async () => {
+    const { rerender } = render(<Detail runId="LONG" reading={{ hold: true }} />);
+    const more = await screen.findByRole('button', { name: 'Load 2,000 more records of each' });
+    expect(held()).toBe('1000');
+    await act(async () => { fireEvent.click(more); });
+    expect(held()).toBe('3000');
+    expect(asked()).toEqual([{ limit: 1_000, offset: 0 }, { limit: 2_000, offset: 1_000 }]);
+    rerender(<Detail runId="LONG" reading={{ hold: false }} />);
+    await waitFor(() => expect(held()).toBe('10000'));
+    expect(asked().at(-1)).toEqual({ limit: 7_000, offset: 3_000 });
+  });
+
+  it('reads on for a linked event, never calls it missing meanwhile, and stops once it is there', async () => {
+    getRun.mockImplementation(async (_id, page) => part(40_000, page));
+    render(<Detail runId="LONG" event="tool:T12400" reading={{ hold: true, seek: 'tool:T12400' }} />);
+    expect(await screen.findByText(/reading on to find it/)).toBeTruthy();
+    await waitFor(() => expect(held()).toBe('20000'));
+    expect(screen.queryByText(/reading on to find it/)).toBeNull();
+    expect(screen.queryByTestId('event-missing')).toBeNull();
+    expect(asked()).toHaveLength(3);
+  });
+
+  it('stops looking at the bound, and at once for a stream that is whole', async () => {
+    getRun.mockImplementation(async (_id, page) => part(60_000, page));
+    const { unmount } = render(<Detail runId="LONG" event="tool:GONE" reading={{ hold: true, seek: 'tool:GONE' }} />);
+    await waitFor(() => expect(held()).toBe(String(SEEK_RECORDS)));
+    expect(await screen.findByTestId('event-missing')).toHaveTextContent('not among the records loaded so far');
+    expect(asked()).toHaveLength(6);
+    unmount();
+
+    getRun.mockClear();
+    render(<Detail runId="LONG" reading={{ hold: true, seek: 'model:GONE' }} />);
+    await waitFor(() => expect(held()).toBe('1000'));
+    expect(asked()).toHaveLength(1);
+  });
+
+  it('does not ask again by itself after a part failed', async () => {
+    getRun.mockImplementation(async (_id, page) => {
+      if (page.offset > 0) throw new Error('connection lost');
+      return part(TOTAL, page);
+    });
+    render(<Detail runId="LONG" reading={{ hold: true, seek: 'tool:T12400' }} />);
+    expect(await screen.findByText('Could not load more: connection lost')).toBeTruthy();
+    expect(asked()).toHaveLength(2);
   });
 
   it('joins only the part that follows', () => {
