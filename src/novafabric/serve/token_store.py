@@ -78,21 +78,30 @@ def digest(token: str) -> str:
     return "sha256:" + hashlib.sha256(token.encode()).hexdigest()
 
 
+def record_of(line: str) -> dict[str, Any] | None:
+    """The record *line* holds, or ``None`` when it is damaged.
+
+    JSON can spell a lone surrogate (``"\\ud800"``). No digest is made of one and no answer
+    can carry it, so a line that holds one is damaged too.
+    """
+    try:
+        line.encode("utf-8")
+        record = json.loads(line)
+        if "\\ud" in line.lower():
+            json.dumps(record, ensure_ascii=False).encode("utf-8")
+    except (ValueError, RecursionError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
 def _read_lines(path: Path) -> list[tuple[str, dict[str, Any] | None]]:
     """Each line of the store with its record, or ``None`` for a line that holds none.
 
     A byte that is not UTF-8 damages its own line only: decoded strictly, it refused every
     issued token. ``surrogateescape`` keeps the byte, so :func:`_write_lines` writes it back.
     """
-    lines: list[tuple[str, dict[str, Any] | None]] = []
-    for line in split_lines(path.read_bytes().decode("utf-8", "surrogateescape")):
-        try:
-            line.encode("utf-8")
-            record = json.loads(line)
-        except (ValueError, RecursionError):
-            record = None
-        lines.append((line, record if isinstance(record, dict) else None))
-    return lines
+    text = path.read_bytes().decode("utf-8", "surrogateescape")
+    return [(line, record_of(line)) for line in split_lines(text)]
 
 
 def load() -> list[dict[str, Any]]:
@@ -252,6 +261,10 @@ def issue(
         raise ValueError(f"ttl_s must be a positive, finite number of seconds; not {ttl_s!r}")
     from novafabric.serve.authz import Scope, grantable_scopes
 
+    try:
+        label.encode("utf-8")
+    except UnicodeEncodeError:  # its line would read as damaged: see record_of
+        raise ValueError("the label holds a character that is not valid Unicode") from None
     try:
         parsed = Scope(scope)
     except ValueError as exc:

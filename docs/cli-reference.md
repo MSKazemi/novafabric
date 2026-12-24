@@ -431,6 +431,16 @@ nova seal init                   # optional next step: local, self-asserted seal
 > **Note:** docker-compose users do not need `nova init`.  The container entrypoint
 > handles first-boot setup automatically.
 
+### Stored records that cannot be read (works today)
+
+A row of the registry can be damaged by a partial restore or a manual edit. `promote direct`, `unregister`
+(also with `--force`), `eval agent` and a `rollback` to a version that was never in production then change nothing,
+print one line on stderr and exit 1, for example
+`error: a stored asset cannot be read (the record is 'my-agent@1.0.0')`. `hold release` does the same for a
+hold ledger that is not UTF-8 text, when no other ledger has the hold, and names the ledger. The line never
+repeats what is stored. `nova serve` answers 422 for the same records
+([API reference](api-reference.md)).
+
 ### Lines that cannot be read (works today)
 
 A line of a capsule file that is not a JSON object holds no record, so a report leaves it out

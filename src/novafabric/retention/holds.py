@@ -545,7 +545,7 @@ def _parse_line(line: str, registry: str, path: Path) -> HoldRecord:
             released_at=None if released is None else str(released),
             source=path,
         )
-    except (ValueError, KeyError, TypeError) as exc:
+    except (ValueError, KeyError, TypeError, RecursionError) as exc:
         return _corrupt(registry, path, f"{type(exc).__name__}: {exc}")
 
 
@@ -897,7 +897,7 @@ def _release_in(path: Path, hold_id: str, released_at: str) -> bool:
                 continue
             try:
                 raw = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 out.append(line)  # kept verbatim: still reads as a (corrupt) hold
                 continue
             if (
