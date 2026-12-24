@@ -346,24 +346,23 @@ no manifest and exits 0. `evidence completeness --coverage` reports what is miss
 runs on a damaged capsule.
 
 The commands above that do not verify the seal themselves, and `pii status`, the `kg` commands that
-take a capsule, `energy attest`, `eval inter-rater` and `eval contamination-check`, treat a broken
-seal like this:
+take a capsule, `energy attest`, `eval inter-rater`, `eval contamination-check`, `eval offline`,
+`comment list`, `comment thread` and the reading `provenance` commands, treat a broken seal like this:
 
 - **The signed manifest cannot be read** (a file or a link at `.seal`, no permission, or a damaged
   `.seal/manifest.dsse`): refused with the exit code in the table and the name of `nova verify`.
-  `pii status` exits `1`; `kg`, `energy attest`, `eval inter-rater` and `eval contamination-check`
-  exit `2`.
+  `pii status` exits `1`; the others that are not in the table exit `2`.
 - **The seal does not verify** (for example a file edited after sealing, or `.seal/` deleted when this
   host's NovaSeal log holds the seal): stderr says `Finding: the seal of … does not verify` with the
   reason code. The report is still written and its exit code does not change; the finding is not in
-  the JSON on stdout. Two commands whose exit code is a verdict do not pass such a capsule:
-  `energy verify` exits `3` and `eval contamination-check` exits `4`.
+  the JSON on stdout. Commands whose exit code is a verdict do not pass such a capsule:
+  `energy verify` exits `3`, `eval contamination-check` exits `4` and `provenance verify --strict`
+  exits `1`.
 - **`.seal/` holds no signed manifest**: `capsule.yaml` is read, a warning says that no seal vouches
   for it, and the finding above follows. `nova query` and the other readers of the manifest log the
   same warning once for each capsule.
 
 To know this the command reads every sealed file, so it takes longer on a large sealed capsule.
-`eval offline`, `provenance show` and `comment list` do not check the seal.
 
 `lineage emit-openlineage` also refuses a manifest with no `run_id`, and checks every capsule of a
 `runs/` directory before it emits any. `lineage import` indexes the other capsules of a `runs/`
@@ -3718,7 +3717,7 @@ Key options:
 - `--write` changes nothing while a legal hold or WORM lock covers the capsule (exit `1`,
   experimental), and leaves one audit entry; see
   [Commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml)
-- `--strict` (`verify` only) — exit `1` when any binding is not established
+- `--strict` (`verify` only) — exit `1` when any binding is not established or the capsule's seal does not verify
 - `--json` — emit as JSON, including on the empty path
 
 **`cert_chain_ok` is always `unknown`, and never inferred from a signature.** The signer's

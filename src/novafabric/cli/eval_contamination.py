@@ -32,8 +32,8 @@ from rich.table import Table
 
 from novafabric.cli._capsule_check import (
     require_readable_capsule,
+    require_readable_seal,
     say_broken_seal,
-    unusable_seal_problem,
 )
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
@@ -106,12 +106,10 @@ def contamination_check_cmd(
             raise typer.BadParameter(f"could not parse registry: {exc}") from exc
 
     results = check_contamination(capsule, reg)
-    if results:  # a flagged facet keeps its exit 4, even beside a damaged manifest
-        problem = None if is_flagged(results) else unusable_seal_problem(capsule)
-        if problem is not None:
-            typer.echo(f"error: {problem}", err=True)
-            raise typer.Exit(code=2)
+    if is_flagged(results):  # keeps its exit 4, even beside a damaged manifest or seal
         sound = not say_broken_seal(capsule)
+    elif results:
+        sound = require_readable_seal(capsule, code=2)
     else:
         sound = require_readable_capsule(
             capsule,

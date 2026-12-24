@@ -41,7 +41,7 @@ from novafabric.capsule.comments import (
     read_comments,
     resolve_thread,
 )
-from novafabric.cli._capsule_check import require_readable_capsule
+from novafabric.cli._capsule_check import require_readable_capsule, require_readable_seal
 from novafabric.cli._sealed_output import sealed_default_refusal
 
 app = typer.Typer(
@@ -62,7 +62,9 @@ def _default_author() -> str:
         return "unknown"
 
 
-def _resolve_subject(subject: str, capsule: Path | None) -> tuple[str, Path | None]:
+def _resolve_subject(
+    subject: str, capsule: Path | None, *, reading: bool = False
+) -> tuple[str, Path | None]:
     """Resolve a ``--subject`` ref to ``(sha256 digest, capsule directory)``.
 
     Accepts a capsule path (resolved to its stable root digest) or a
@@ -70,6 +72,9 @@ def _resolve_subject(subject: str, capsule: Path | None) -> tuple[str, Path | No
     An ``asset://<type>/<name>@<version>`` ref is returned verbatim with no
     capsule directory: asset comments live in the registry's
     ``asset_comments`` table, not in a capsule log (ADR-0121 P3).
+
+    *reading* also says when the capsule's seal does not verify, and exits 2 for one that
+    cannot be read. (``add`` takes no sealed capsule.)
     """
     if subject.startswith("asset://"):
         return subject, None
@@ -81,6 +86,8 @@ def _resolve_subject(subject: str, capsule: Path | None) -> tuple[str, Path | No
                 err=True,
             )
             raise typer.Exit(code=2)
+        if reading:
+            require_readable_seal(capsule, code=2)
         return subject, capsule
     path = Path(subject)
     if not path.is_dir():
@@ -90,6 +97,8 @@ def _resolve_subject(subject: str, capsule: Path | None) -> tuple[str, Path | No
             err=True,
         )
         raise typer.Exit(code=2)
+    if reading:
+        require_readable_seal(path, code=2)
     try:
         return capsule_subject_digest(path), path
     except CapsuleEntryError as exc:
@@ -283,7 +292,7 @@ def comment_list_cmd(
       nova comment list --subject sha256:9f2c... --capsule runs/01HX.../ --json
       nova comment list --subject runs/01HX.../ --all
     """
-    digest, capsule_dir = _resolve_subject(subject, capsule)
+    digest, capsule_dir = _resolve_subject(subject, capsule, reading=True)
     try:
         comments = _load_comments(digest, capsule_dir)
     except ValueError as exc:
@@ -348,7 +357,7 @@ def comment_thread_cmd(
       nova comment thread cmt_01HX... --subject .novafabric/runs/01HX.../
       nova comment thread cmt_01HX... --subject runs/01HX.../ --json
     """
-    digest, capsule_dir = _resolve_subject(subject, capsule)
+    digest, capsule_dir = _resolve_subject(subject, capsule, reading=True)
     try:
         comments = _load_comments(digest, capsule_dir)
     except ValueError as exc:

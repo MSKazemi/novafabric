@@ -24,6 +24,7 @@ from rich.table import Table
 from novafabric._oneline import printable
 from novafabric.cli._capsule_check import (
     require_readable_capsule,
+    require_readable_seal,
     say_broken_seal,
     unusable_seal_problem,
 )
@@ -432,11 +433,7 @@ def kg_ingest_cmd(
         )
         raise typer.Exit(1)
     if source == "local-dir" and capsule_dir is not None:  # before the store is created
-        problem = unusable_seal_problem(capsule_dir)
-        if problem is not None:
-            typer.echo(f"error: {problem}", err=True)
-            raise typer.Exit(2)
-        say_broken_seal(capsule_dir)
+        require_readable_seal(capsule_dir, code=2)
 
     import asyncio
     from typing import Any as _Any

@@ -1,6 +1,6 @@
 """A report that does not verify the seal itself still says when the seal does not verify.
 
-It is written and its exit code stays: it is an account of what the capsule holds. The two
+It is written and its exit code stays: it is an account of what the capsule holds. The
 commands whose exit code is a verdict do not pass such a capsule.
 """
 
@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from _sealed_capsule import seal_home, sealed_capsule, unusable_seal
@@ -34,6 +35,15 @@ REPORTS: dict[str, int] = {
     "memory lineage {cap}": 2,
     "memory trace {cap} --key k": 2,
     "provenance bind --capsule {cap}": 2,
+    "provenance show --capsule {cap}": 2,
+    "provenance show --capsule {cap} --json": 2,
+    "provenance verify --capsule {cap}": 2,
+    "provenance output --capsule {cap}": 2,
+    "provenance watermark show --capsule {cap}": 2,
+    "comment list --subject {cap}": 2,
+    "comment list --subject sha256:00 --capsule {cap} --json": 2,
+    "eval offline --capsule {cap} --check coverage --declared-tools a": 2,
+    "eval offline --capsule {cap} --check coverage --declared-tools a --json": 2,
 }
 EVERY = pytest.mark.parametrize("command", REPORTS)
 FACET = FACET_DIRNAME.as_posix() + "/mmlu.json"
@@ -129,7 +139,12 @@ def test_a_bulk_ingest_names_the_edited_capsule_only(capsule: Path) -> None:
 
 @pytest.mark.parametrize(
     ("command", "code"),
-    [("energy verify {cap}", 3), ("eval contamination-check {cap} --json", 4)],
+    [
+        ("energy verify {cap}", 3),
+        ("eval contamination-check {cap} --json", 4),
+        ("provenance verify --capsule {cap} --strict", 1),
+        ("provenance verify --capsule {cap} --strict --json", 1),
+    ],
 )
 def test_a_command_whose_exit_code_is_a_verdict_does_not_pass_it(
     capsule: Path, command: str, code: int
@@ -140,7 +155,36 @@ def test_a_command_whose_exit_code_is_a_verdict_does_not_pass_it(
     assert result.exit_code == code, result.output
     assert "does not verify" in _said(result)
     if "--json" in command:
-        assert json.loads(result.stdout)[0]["status"] == "current"
+        json.loads(result.stdout)  # still one document
+
+
+def test_a_strict_check_of_bound_media_does_not_pass_it(
+    capsule: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.trust.provenance import c2pa_bind
+
+    # A facet whose bindings are all established: only the seal is left to fail the check.
+    facet = SimpleNamespace(entries=[])
+    monkeypatch.setattr(c2pa_bind, "facet_from_capsule", lambda _manifest: facet)
+    monkeypatch.setattr(c2pa_bind, "recheck_facet", lambda *_args, **_kw: (facet, []))
+    strict = "provenance verify --strict --capsule {cap}"
+    assert _run(strict, capsule).exit_code == 0
+    _edit(capsule)
+    for extra in ("", " --json"):
+        result = _run("provenance verify --capsule {cap}" + extra, capsule)
+        assert result.exit_code == 0, result.output
+        assert _said(result).count("does not verify") == 1
+        assert _run(strict + extra, capsule).exit_code == 1
+
+
+def test_a_comment_thread_names_it_too(capsule: Path) -> None:
+    command = "comment thread cmt_none --subject {cap}"
+    assert "does not verify" not in _run(command, capsule).stderr
+    _edit(capsule)
+    assert _said(_run(command, capsule)).count("does not verify") == 1
+    with unusable_seal(capsule, "file"):
+        result = _run(command, capsule)
+    assert result.exit_code == 2 and "seal cannot be read" in _said(result)
 
 
 @pytest.mark.parametrize("kind", ["file", "envelope-no-access"])

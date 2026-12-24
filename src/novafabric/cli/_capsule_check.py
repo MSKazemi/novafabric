@@ -40,6 +40,7 @@ __all__ = [
     "capsule_problem",
     "echo_skipped_lines",
     "require_readable_capsule",
+    "require_readable_seal",
     "say_broken_seal",
     "say_seal_finding",
     "unusable_seal_problem",
@@ -95,6 +96,18 @@ def unusable_seal_problem(capsule_dir: Path) -> str | None:
             shown = shlex.quote(str(capsule_dir))
             return f"the capsule's seal cannot be read; run `nova verify {shown}` for the reasons"
     return None
+
+
+def require_readable_seal(capsule_dir: Path, *, code: int) -> bool:
+    """The seal half of :func:`require_readable_capsule`, which has the same return value.
+
+    For a command with an answer of its own for a missing or damaged manifest.
+    """
+    problem = unusable_seal_problem(capsule_dir)
+    if problem is not None:
+        typer.echo(f"error: {problem}", err=True)
+        raise typer.Exit(code=code)
+    return not say_broken_seal(capsule_dir)
 
 
 def say_broken_seal(capsule_dir: Path, *, run_log: ConfiguredLog | None = None) -> bool:
