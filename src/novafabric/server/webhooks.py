@@ -41,7 +41,7 @@ from typing import Any
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from novafabric._decode_error import without_document
-from novafabric._stored_record import reading_stored_record, stored_json
+from novafabric._stored_record import StoredRecordError, reading_stored_record, stored_json
 from novafabric.capture._ulid import new_ulid
 from novafabric.events.hygiene import redact_url, sanitize_stored_error
 from novafabric.events.model import EventType
@@ -752,11 +752,17 @@ def create_webhook(
 
 
 def list_webhooks(
-    *, db_path: Path | None = None, limit: int | None = None, workspace: str | None = None
+    *,
+    db_path: Path | None = None,
+    limit: int | None = None,
+    workspace: str | None = None,
+    damaged: list[tuple[dict[str, Any], StoredRecordError]] | None = None,
 ) -> list[dict[str, Any]]:
     """Return subscription metadata rows — never secrets or ciphertexts.
 
-    At most *limit*, of *workspace* only when it is given.
+    At most *limit*, of *workspace* only when it is given. A row that cannot be read raises
+    :class:`StoredRecordError`; with a *damaged* list it is added there instead, with no
+    event filter, and the other rows are returned.
     """
     conn = _get_conn(db_path)
     try:
@@ -767,7 +773,15 @@ def list_webhooks(
         ).fetchall()
     finally:
         conn.close()
-    return [_row_to_record(row) for row in rows]
+    if damaged is None:
+        return [_row_to_record(row) for row in rows]
+    records = []
+    for row in rows:
+        try:
+            records.append(_row_to_record(row))
+        except StoredRecordError as exc:
+            damaged.append((_row_to_record({**dict(row), "event_types": None}), exc))
+    return records
 
 
 def get_webhook(hook_id: str, *, db_path: Path | None = None) -> dict[str, Any]:

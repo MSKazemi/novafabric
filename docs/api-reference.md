@@ -464,6 +464,17 @@ record refuses the whole list, so a list never leaves a record out without sayin
 | `nova server` | a replay job | `/v0/replays/{replay_id}`, `/v0/replays/{replay_id}/events` |
 | `nova server` | a SCIM user | `/scim/v2/Users`, `/scim/v2/Users/{user_id}` (in the SCIM error shape) |
 
+A damaged record does not block the actions that take access away:
+
+- `DELETE /v0/api-keys/{key_id}` revokes any key, the damaged one too. `POST /v0/api-keys/{key_id}/rotate`
+  works for the other keys; the damaged one answers 422 and nothing is written, because its successor would
+  copy the damage. Revoke it and create a new key.
+- SCIM `PATCH` and `DELETE` on a user work when the stored e-mails cannot be read, and so do group changes
+  with that user as a member. The `PATCH` answer then has no `emails`, and the server log names the user.
+- A webhook whose event filter cannot be read gets no events. The audit log records each event it may have
+  missed (`event not queued for delivery`), and the other webhooks get theirs. Set `event_types` with
+  `PATCH /v0/webhooks/{hook_id}` to repair it.
+
 Some fields have a fallback instead, and the route still answers 200: the payload of a lineage node or
 edge and the context of a review item read as empty, an erasure receipt reads as
 `{"kind": "unparseable_receipt"}`, and an evaluation score reads as `null`. `GET /api/admin/api-keys`

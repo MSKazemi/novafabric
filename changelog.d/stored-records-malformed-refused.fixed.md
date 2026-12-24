@@ -10,3 +10,8 @@ section: Fixed
   `/scim/v2/Users`. They now answer a fixed text with an error reference, and the server log names the record in most
   cases. Both API contracts list the 422. `GET /api/lineage/edges`, and the fields that already fell back to an empty
   value when they were not JSON, now do so for any JSON of the wrong type or nested too deeply.
+- **One damaged API key, user or webhook no longer blocks the others on `nova server`** (works today). When one key row
+  held roles that were not JSON, `DELETE /v0/api-keys/{key_id}` and the rotate route failed for every key; revoking now
+  works for all of them, the damaged one included. A SCIM user whose stored e-mails cannot be read can be deactivated
+  and deleted, and a group change with that user as a member reaches the other members. A webhook with a damaged event
+  filter no longer stops delivery to the others: only that webhook is skipped, and the audit log says so.

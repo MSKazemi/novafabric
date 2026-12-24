@@ -62,12 +62,11 @@ def _with_status(row: dict[str, Any]) -> dict[str, Any]:
 
 def _enforce_bound_key(request: Request, auth: AuthContext, key_id: str) -> None:
     """Refuse a workspace-bound key another key outside its workspace."""
-    target = next(
-        (r for r in api_keys.list_keys(db_path=_db_path(request)) if r["key_id"] == key_id),
-        None,
-    )
-    if target is not None:  # an unknown id is the caller's 404
-        enforce_bound_credential(request, auth, target["workspace"])
+    try:
+        workspace = api_keys.key_workspace(key_id, db_path=_db_path(request))
+    except api_keys.UnknownKeyError:
+        return  # the caller's 404
+    enforce_bound_credential(request, auth, workspace)
 
 
 @router.post(
@@ -116,7 +115,7 @@ async def list_api_keys(
     return {"api_keys": rows, "total": len(rows), "truncated": len(found) > MAX_LIST_ROWS}
 
 
-@router.delete("/{key_id}", responses=answers(200, ApiKeyRevoked, 404, 422))
+@router.delete("/{key_id}", responses=answers(200, ApiKeyRevoked, 404))
 async def revoke_api_key(
     key_id: str,
     request: Request,

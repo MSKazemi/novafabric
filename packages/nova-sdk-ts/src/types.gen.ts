@@ -3779,13 +3779,13 @@ export interface operations {
                     "application/scim+json": components["schemas"]["ScimErrorBody"];
                 };
             };
-            /** @description The stored user cannot be read; the server log names it. */
+            /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
             429: components["responses"]["TooManyRequests"];
@@ -3884,13 +3884,13 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
-            /** @description The stored user cannot be read; the server log names it. */
+            /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/scim+json": components["schemas"]["ScimErrorBody"];
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
             429: components["responses"]["TooManyRequests"];
@@ -4214,13 +4214,13 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description The request does not match its schema (`detail`), or its content is refused. */
+            /** @description Validation Error */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"] | components["schemas"]["ErrorEnvelope"];
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
             429: components["responses"]["TooManyRequests"];

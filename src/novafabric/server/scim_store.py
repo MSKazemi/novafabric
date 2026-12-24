@@ -51,7 +51,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from novafabric._stored_record import reading_stored_record, stored_json
+from novafabric._stored_record import StoredRecordError, reading_stored_record, stored_json
 from novafabric.capture._ulid import new_ulid
 
 logger = logging.getLogger(__name__)
@@ -165,14 +165,22 @@ def _stored_emails(user_id: str, stored: str | None) -> list[dict[str, Any]]:
     return emails
 
 
-def _row_to_user(row: sqlite3.Row) -> ScimUser:
+def _row_to_user(row: sqlite3.Row, *, need_emails: bool = True) -> ScimUser:
+    """The user of *row*. Without *need_emails*, emails that cannot be read are left out."""
+    try:
+        emails = _stored_emails(row["id"], row["emails"])
+    except StoredRecordError as exc:
+        if need_emails:
+            raise
+        emails = []
+        logger.warning("SCIM user %s: going on without the emails: %s", row["id"], exc)
     return ScimUser(
         id=row["id"],
         user_name=row["user_name"],
         active=bool(row["active"]),
         external_id=row["external_id"],
         display_name=row["display_name"],
-        emails=_stored_emails(row["id"], row["emails"]),
+        emails=emails,
         created=row["created"],
         last_modified=row["last_modified"],
     )
@@ -239,14 +247,20 @@ def create_user(
     return user
 
 
-def get_user(user_id: str, *, db_path: Path | None = None) -> ScimUser | None:
-    """Return the user with *user_id*, or None."""
+def get_user(
+    user_id: str, *, need_emails: bool = True, db_path: Path | None = None
+) -> ScimUser | None:
+    """Return the user with *user_id*, or None.
+
+    ``need_emails=False`` is for the actions on a user: damaged emails must not keep a
+    subject active. They are then left out, with a warning in the log, instead of raising.
+    """
     conn = _get_conn(db_path, read=True)
     try:
         row = conn.execute(
             "SELECT * FROM scim_users WHERE id = ?", (user_id,)
         ).fetchone()
-        return _row_to_user(row) if row else None
+        return _row_to_user(row, need_emails=need_emails) if row else None
     finally:
         conn.close()
 
@@ -299,14 +313,15 @@ def update_user(
 ) -> ScimUser | None:
     """Apply *changes* (keys: active, display_name, external_id) to a user.
 
-    Returns the updated user, or None if *user_id* does not exist.
+    Returns the updated user, or None if *user_id* does not exist. The change is stored by
+    then, so emails that cannot be read are left out of the answer and do not fail it.
     """
     allowed = {"active", "display_name", "external_id"}
     unknown = set(changes) - allowed
     if unknown:
         raise ValueError(f"unsupported scim_users columns: {sorted(unknown)}")
     if not changes:
-        return get_user(user_id, db_path=db_path)
+        return get_user(user_id, need_emails=False, db_path=db_path)
     sets = ", ".join(f"{key} = ?" for key in changes)
     params: list[Any] = [
         int(v) if isinstance(v, bool) else v for v in changes.values()
@@ -322,7 +337,7 @@ def update_user(
             return None
     finally:
         conn.close()
-    return get_user(user_id, db_path=db_path)
+    return get_user(user_id, need_emails=False, db_path=db_path)
 
 
 def is_deprovisioned(user_name: str, *, db_path: Path | None = None) -> bool:
@@ -766,7 +781,7 @@ def last_admin_stranded(
 
     losing: list[str] = []
     for user_id, names in group_names_after.items():
-        user = get_user(user_id, db_path=db_path)
+        user = get_user(user_id, need_emails=False, db_path=db_path)
         if user is None:
             continue
         desired = resolve_roles(names, mapping) if user.active else set()

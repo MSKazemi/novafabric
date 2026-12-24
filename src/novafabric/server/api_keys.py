@@ -551,6 +551,25 @@ def list_keys(
     return out
 
 
+def key_workspace(key_id: str, *, db_path: Path | None = None) -> str | None:
+    """The workspace *key_id* is bound to. Raises :class:`UnknownKeyError` if absent.
+
+    Reads nothing else, so a damaged row blocks no action on a key: revoking one must work
+    whatever its row, or another one, holds.
+    """
+    conn = _get_conn(db_path, read=True)
+    try:
+        row = conn.execute(
+            "SELECT workspace FROM api_keys WHERE key_id = ?", (key_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise UnknownKeyError(f"API key '{key_id}' not found")
+    workspace: str | None = row["workspace"]
+    return workspace
+
+
 def count_keys(*, db_path: Path | None = None) -> int:
     """Return the total number of API keys in the store (any status)."""
     conn = _get_conn(db_path, read=True)
@@ -614,7 +633,8 @@ def rotate_key(
     ``overlap_seconds`` window (default: ``NOVA_API_KEY_ROTATE_OVERLAP_S`` →
     24h); after it elapses the predecessor is auto-revoked at verify time (no
     background job). Raises :class:`UnknownKeyError` if the predecessor is
-    absent and :class:`RevokedKeyError` if it is already revoked or already
+    absent, :class:`~novafabric._stored_record.StoredRecordError` if its row cannot be
+    read, and :class:`RevokedKeyError` if it is already revoked or already
     rotated: a key rotates once, so a retried rotation can neither extend the
     predecessor's window nor orphan a still-valid successor. Raises
     :class:`RotateOverlapError`, before anything is written, when the window is
@@ -638,6 +658,12 @@ def rotate_key(
             raise RevokedKeyError(f"API key '{key_id}' is revoked; cannot rotate")
         if pred["rotated_to"] is not None:
             raise RevokedKeyError(_already_rotated(key_id, pred["rotated_to"]))
+        # Read before anything is written: the successor would copy the damage, and
+        # its secret would be lost with the error.
+        with reading_stored_record("a stored API key", key_id):
+            role_list = stored_json(pred["roles"], list)
+            if pred["expires_at"]:
+                datetime.fromisoformat(pred["expires_at"])
 
         successor_id = _insert_key(
             conn,
@@ -660,7 +686,6 @@ def rotate_key(
             conn.commit()
             raise RevokedKeyError(_already_rotated(key_id, None))
         conn.commit()
-        role_list = list(json.loads(pred["roles"]))
         record: dict[str, Any] = {
             "key_id": successor_id,
             "owner": pred["owner"],

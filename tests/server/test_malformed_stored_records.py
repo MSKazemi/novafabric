@@ -92,6 +92,17 @@ def _policy(api: Api) -> Seeded:
     return _merkle_db_path(), "promote_policy", "id", "1", [("/v0/seal/policy", {})]
 
 
+def _damage(seeded: Seeded, column: str, stored: str) -> None:
+    db_path, table, key_column, key, _reads = seeded
+    connection = sqlite3.connect(db_path)
+    changed = connection.execute(
+        f"UPDATE {table} SET {column} = ? WHERE {key_column} = ?", (stored, key)
+    ).rowcount
+    connection.commit()
+    connection.close()
+    assert changed == 1
+
+
 CASES: list[tuple[Callable[[Api], Seeded], str, str, str]] = [
     (_api_key, "roles", NOT_JSON, "a stored API key"),
     (_api_key, "roles", f'{{"{MARKER}": 1}}', "a stored API key"),
@@ -126,18 +137,13 @@ def test_a_malformed_record_is_refused_with_a_fixed_text(
     what: str,
 ) -> None:
     api = Api(home)
-    db_path, table, key_column, key, reads = seed(api)
+    seeded = seed(api)
+    key, reads = seeded[3], seeded[4]
     caller = "scim" if seed is _scim_user else "admin"
     for template, names in reads:
         api.call("GET", template, 200, caller=caller, **names)
 
-    connection = sqlite3.connect(db_path)
-    changed = connection.execute(
-        f"UPDATE {table} SET {column} = ? WHERE {key_column} = ?", (stored, key)
-    ).rowcount
-    connection.commit()
-    connection.close()
-    assert changed == 1
+    _damage(seeded, column, stored)
 
     for template, names in reads:
         caplog.clear()
@@ -151,6 +157,121 @@ def test_a_malformed_record_is_refused_with_a_fixed_text(
         assert len(logged) == 1
         if seed is not _policy:
             assert key in logged[0], "the log does not say which record"
+
+
+DAMAGED_LISTS = [NOT_JSON, f'{{"{MARKER}": 1}}', f'"{MARKER}"', "null"]
+
+
+@pytest.mark.parametrize("stored", DAMAGED_LISTS)
+def test_a_damaged_api_key_does_not_block_the_others_or_its_own_revocation(
+    home: Path,  # noqa: F811
+    stored: str,
+) -> None:
+    from novafabric.server import api_keys
+
+    api = Api(home)
+    seeded = _api_key(api)
+    damaged = seeded[3]
+    listed = api_keys.list_keys(db_path=api.db_path)
+    ids = {key["owner"].partition("@")[0]: key["key_id"] for key in listed}
+    _damage(seeded, "roles", stored)
+
+    api.call("POST", "/v0/api-keys/{key_id}/rotate", 201, key_id=ids["writer"])
+    api.call("DELETE", "/v0/api-keys/{key_id}", 200, key_id=ids["auditor"])
+    assert api_keys.verify_key(api.keys["auditor"], db_path=api.db_path) is None
+
+    count = api_keys.count_keys(db_path=api.db_path)
+    answer = api.call("POST", "/v0/api-keys/{key_id}/rotate", 422, key_id=damaged)
+    assert re.match(REFUSED.format("a stored API key"), _text(answer)), answer.text
+    assert api_keys.count_keys(db_path=api.db_path) == count, "a refused rotation made a key"
+
+    api.call("DELETE", "/v0/api-keys/{key_id}", 200, key_id=damaged)
+    api.call("DELETE", "/v0/api-keys/{key_id}", 404, key_id="none-such")
+    api.check()
+    assert api_keys.verify_key(api.keys["reader"], db_path=api.db_path) is None
+    row = sqlite3.connect(api.db_path).execute(
+        "SELECT revoked_at, rotated_to FROM api_keys WHERE key_id = ?", (damaged,)
+    ).fetchone()
+    assert row[0] is not None and row[1] is None
+
+
+def test_a_key_with_a_damaged_expiry_is_not_copied_by_a_rotation(home: Path) -> None:  # noqa: F811
+    api = Api(home)
+    seeded = _api_key(api)
+    _damage(seeded, "expires_at", MARKER)
+    answer = api.call("POST", "/v0/api-keys/{key_id}/rotate", 422, key_id=seeded[3])
+    api.check()
+    assert MARKER not in answer.text
+
+
+def _patch(path: str, value: Any) -> dict[str, Any]:
+    return {
+        "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+        "Operations": [{"op": "replace", "path": path, "value": value}],
+    }
+
+
+@pytest.mark.parametrize("stored", DAMAGED_LISTS)
+def test_a_damaged_user_can_be_deactivated_and_deleted(
+    home: Path,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
+    stored: str,
+) -> None:
+    from novafabric.server import rbac_store, scim_store
+
+    api = Api(home)
+    seeded = _scim_user(api)
+    one = {"caller": "scim", "user_id": seeded[3]}
+    for subject, role in (("ann", "writer"), ("bob", "admin")):
+        rbac_store.assign_role(subject, role, assigned_by="test", db_path=api.db_path)
+    _damage(seeded, "emails", stored)
+
+    with caplog.at_level(logging.WARNING):
+        answer = api.call(
+            "PATCH", "/scim/v2/Users/{user_id}", 200, json=_patch("active", False), **one
+        )
+    assert answer.json()["active"] is False
+    assert "emails" not in answer.json()
+    assert [m for m in caplog.messages if seeded[3] in m], "the log does not say which user"
+    assert MARKER not in caplog.text + answer.text
+    assert scim_store.is_deprovisioned("ann", db_path=api.db_path)
+    assert not rbac_store.get_roles("ann", db_path=api.db_path)
+
+    api.call("GET", "/scim/v2/Users/{user_id}", 422, **one)
+    api.call("DELETE", "/scim/v2/Users/{user_id}", 204, **one)
+    api.call("GET", "/scim/v2/Users/{user_id}", 404, **one)
+    api.check()
+    assert scim_store.is_deprovisioned("ann", db_path=api.db_path)
+
+
+def test_a_damaged_user_does_not_block_a_group_change_for_the_others(
+    home: Path,  # noqa: F811
+) -> None:
+    from novafabric.server import rbac_store
+
+    api = Api(home)
+    api.app.state.config.scim.group_role_map = {"staff": "writer"}
+    seeded = _scim_user(api)
+    ids = [seeded[3]]
+    for name in ("bea", "cat"):
+        body = {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "userName": name}
+        ids.append(api.call("POST", "/scim/v2/Users", 201, caller="scim", json=body).json()["id"])
+    staff = {
+        "schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"],
+        "displayName": "staff",
+        "members": [{"value": user_id} for user_id in ids],
+    }
+    group = api.call("POST", "/scim/v2/Groups", 201, caller="scim", json=staff).json()["id"]
+
+    def roles() -> list[set[str]]:
+        names = ("ann", "bea", "cat")
+        return [set(rbac_store.get_roles(name, db_path=api.db_path)) for name in names]
+
+    assert roles() == [{"writer"}] * 3
+    _damage(seeded, "emails", NOT_JSON)
+    api.call("DELETE", "/scim/v2/Groups/{group_id}", 204, caller="scim", group_id=group)
+    api.check()
+    assert roles() == [set()] * 3
 
 
 def test_a_replay_job_damaged_while_its_events_are_read_ends_the_stream(

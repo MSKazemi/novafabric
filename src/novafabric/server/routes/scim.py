@@ -380,8 +380,10 @@ def _remove_memberships(user_name: str, actor: str, *, db_path: Path | None) -> 
         )
 
 
-def _get_user_or_404(user_id: str, *, db_path: Path | None) -> ScimUser:
-    user = scim_store.get_user(user_id, db_path=db_path)
+def _get_user_or_404(
+    user_id: str, *, need_emails: bool = True, db_path: Path | None
+) -> ScimUser:
+    user = scim_store.get_user(user_id, need_emails=need_emails, db_path=db_path)
     if user is None:
         raise _ScimError(404, f"User {user_id} not found", "invalidValue")
     return user
@@ -664,13 +666,13 @@ def _parse_patch_operations(payload: Any) -> dict[str, Any]:
 
 @router.patch(
     "/Users/{user_id}",
-    responses=_answers(200, ScimUserResource, 400, 404, 409, 422),
+    responses=_answers(200, ScimUserResource, 400, 404, 409),
     openapi_extra=_takes(ScimPatchRequest),
 )
 async def patch_user(
     user_id: str, request: Request, actor: _Actor, db_path: DbPath
 ) -> JSONResponse:
-    user = _get_user_or_404(user_id, db_path=db_path)
+    user = _get_user_or_404(user_id, need_emails=False, db_path=db_path)
     payload = await _json_body(request)
     changes = _parse_patch_operations(payload)
 
@@ -716,9 +718,9 @@ async def patch_user(
     return _scim_response(_user_resource(updated))
 
 
-@router.delete("/Users/{user_id}", status_code=204, responses=_answers(204, None, 404, 409, 422))
+@router.delete("/Users/{user_id}", status_code=204, responses=_answers(204, None, 404, 409))
 async def delete_user(user_id: str, request: Request, actor: _Actor, db_path: DbPath) -> Response:
-    user = _get_user_or_404(user_id, db_path=db_path)
+    user = _get_user_or_404(user_id, need_emails=False, db_path=db_path)
     # De-provision before deleting: the last-admin guard can still refuse,
     # in which case the user row is untouched.
     roles_before, roles_after = _revoke_all_roles(
@@ -813,7 +815,7 @@ def _reconcile_member(request: Request, user_id: str, actor: str, *, db_path: Pa
     such a change before mutating (:func:`_refuse_stranding_the_last_admin`), so
     this is the backstop for a concurrent change.
     """
-    user = scim_store.get_user(user_id, db_path=db_path)
+    user = scim_store.get_user(user_id, need_emails=False, db_path=db_path)
     if user is None:
         return
     config: ServerConfig = request.app.state.config
