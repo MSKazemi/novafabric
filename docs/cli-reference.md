@@ -12009,6 +12009,11 @@ List API keys — metadata only (key_id, owner, roles, workspace, created,
 expiry, status). The listing never includes a secret or its hash: the secret
 itself is not stored, and `list` does not return the stored sha256.
 
+In the `workspace` column, `—` is a key without a workspace and `""` is a key whose
+stored workspace name is empty, which an older release could create. Such a key gets
+`403` once `api_keys.enforce_workspace_binding` is on: create a new key and revoke it.
+With `--json` the two are `null` and `""` (works today).
+
 ```bash
 nova server api-key list
 nova server api-key list --json

@@ -221,6 +221,24 @@ def test_a_key_with_a_blank_workspace_is_not_an_unbound_key(
     assert [row["key_id"] for row in api_keys.list_keys(db_path=db)] == [key_id]
 
 
+@pytest.mark.parametrize("workspace", ["", " ", "gone"])
+def test_the_refusal_of_an_unknown_workspace_names_what_helps(
+    db: Path, spaces: dict[str, str], workspace: str
+) -> None:
+    """A rotated key keeps the binding, so rotating is not the way out: a new key is."""
+    key, key_id = _key_with_stored_workspace(db, workspace)
+    client = _client(db)
+
+    message = client.get("/v0/version", headers=_auth(key)).json()["error"]["message"]
+
+    assert "create a new key" in message
+    assert "or rotate" not in message and "rebind" not in message
+    rotated, _ = api_keys.rotate_key(key_id, actor="t", db_path=db)
+    assert client.get("/v0/version", headers=_auth(rotated)).status_code == 403
+    new, _ = _key(db, "ml")
+    assert client.get("/v0/version", headers=_auth(new)).status_code == 200
+
+
 def test_with_enforcement_off_a_key_with_a_blank_workspace_works_as_before(
     db: Path, spaces: dict[str, str]
 ) -> None:

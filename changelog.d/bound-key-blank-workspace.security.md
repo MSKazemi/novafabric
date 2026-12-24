@@ -8,3 +8,6 @@ section: Security
   default, nothing changes.
 - **Creating an API key with an empty workspace name is refused** (experimental). `nova server api-key create` exits 1
   and `POST /v0/api-keys` answers 400, and no key is stored. A workspace that does not exist yet is still accepted.
+- **`nova server api-key list` shows an empty workspace name as `""`** (experimental), not as `—`, which is a key without
+  a workspace. The `workspace_binding_invalid` message now says to create a new key; it named rotation, which keeps the
+  binding.
