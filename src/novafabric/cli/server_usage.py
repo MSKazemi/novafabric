@@ -19,6 +19,8 @@ from typing import TYPE_CHECKING, Annotated, Optional
 
 import typer
 
+from novafabric.cli._path_arg import require_sqlite_database
+
 if TYPE_CHECKING:
     from novafabric.server.config import ServerConfig
 
@@ -47,6 +49,7 @@ def _load(
         typer.echo(f"Invalid server config: {exc}", err=True)
         raise typer.Exit(code=2) from exc
     resolved = db_path or (Path(cfg.db_path) if cfg.db_path else None)
+    require_sqlite_database(resolved)
     return cfg, resolved
 
 

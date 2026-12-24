@@ -29,6 +29,7 @@ from novafabric._capsule_incomplete import CAPTURE_INCOMPLETE_REASON
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_directory
 from novafabric.compliance.audit import (
     BUILT_IN_PROFILES,
     AuditEngine,
@@ -88,6 +89,8 @@ def _resolve_dirs(data_dir: Optional[Path]) -> tuple[Path, Path]:  # noqa: UP045
     """
     if data_dir is None:
         return _nf_paths.nova_home(), _nf_paths.default_capsule_dir()
+    # A mistyped root scans nothing, and the report and bundle look finished.
+    require_directory(data_dir, "--data-dir", must_exist=True)
     return data_dir, data_dir / "capsules"
 
 
