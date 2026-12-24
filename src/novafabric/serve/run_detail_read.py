@@ -18,7 +18,7 @@ import sys
 from codecs import getincrementaldecoder
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file
@@ -363,7 +363,8 @@ def check_files(capsule_dir: Path, limits: ReadLimits, names: Iterable[str]) -> 
     ``.jsonl`` file a line at a time (the record limit counts its lines), any other
     file as one document. Nothing is kept. A file that is missing or cannot be read
     counts as nothing: the reader reports it. Of a linked file only the size of its
-    target is checked.
+    target is checked. For a reader of many runs *capsule_dir* may be their parent
+    directory, and a name ``<run>/capsule.yaml``.
 
     Raises:
         ComparisonTooLargeError: a file exceeds one of *limits*; ``file`` names it.
@@ -378,7 +379,7 @@ def check_files(capsule_dir: Path, limits: ReadLimits, names: Iterable[str]) -> 
 
 
 def _check_file(capsule_dir: Path, name: str, limits: ReadLimits) -> None:
-    if name == "capsule.yaml":
+    if PurePosixPath(name).name == "capsule.yaml":
         with suppress(OSError, CapsuleEntryError):
             RunRead(limits, 0, None).manifest(capsule_dir, name)
         return

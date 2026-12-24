@@ -2791,7 +2791,10 @@ paths:
       x-nova-contract: pending
   /api/assets/{asset_id}/approvals:
     get:
-      description: Return approval records for an asset (by UUID).
+      description: 'Return approval records for an asset (by UUID): the 500 newest, oldest first.
+
+
+        ``approvals_total`` counts them all; ``approvals_truncated`` says some are left out.'
       parameters:
       - in: path
         name: asset_id
@@ -10000,7 +10003,7 @@ paths:
 
         Skips assets already present in the registry. 422 when a recent capsule
 
-        cannot be analysed (damaged or over a read limit).'
+        is damaged, 413 when a file of one is over a read limit.'
       parameters:
       - in: query
         name: capsule_limit
@@ -11056,7 +11059,10 @@ paths:
       x-nova-contract: pending
   /api/runs/{run_id}/tool-permission-events:
     get:
-      description: Return ToolPermissionEvent records for a capsule.
+      description: 'Return ToolPermissionEvent records for a capsule, at most ``MAX_REPORT_ROWS``.
+
+
+        ``events_total`` counts them all; ``events_truncated`` says some are left out.'
       parameters:
       - in: path
         name: run_id

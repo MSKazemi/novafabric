@@ -73,6 +73,27 @@ class RegistrationSuggestion:
     warnings: list[str] = field(default_factory=list)
 
 
+#: The capsule files the engine loads whole.
+ANALYZED_FILES = ("capsule.yaml", "model-calls.jsonl", "tool-calls.jsonl")
+
+
+def recent_capsules(base_dir: Path, limit: int) -> list[Path]:
+    """The *limit* newest capsules of *base_dir*, which ``analyze_recent`` reads."""
+    # Never a linked entry, and no file below is read through a link.
+    return sorted(
+        iter_capsule_dirs(base_dir), key=lambda d: d.lstat().st_mtime, reverse=True
+    )[:limit]
+
+
+def analyzed_files(base_dir: Path, limit: int) -> list[str]:
+    """The files ``analyze_recent`` loads whole, relative to *base_dir*."""
+    return [
+        f"{cdir.name}/{name}"
+        for cdir in recent_capsules(base_dir, limit)
+        for name in ANALYZED_FILES
+    ]
+
+
 class SuggestionEngine:
     """Analyze capsule observational data and suggest unregistered assets."""
 
@@ -105,12 +126,7 @@ class SuggestionEngine:
         """
         if not base_dir.exists():
             return []
-        # Never a linked entry, and no file below is read through a link.
-        capsule_dirs = sorted(
-            iter_capsule_dirs(base_dir),
-            key=lambda d: d.lstat().st_mtime,
-            reverse=True,
-        )[:limit]
+        capsule_dirs = recent_capsules(base_dir, limit)
 
         merged: dict[tuple[str, str, str], RegistrationSuggestion] = {}
         for cdir in capsule_dirs:

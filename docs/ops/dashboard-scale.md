@@ -193,8 +193,10 @@ does not always give memory back in between: after several of these requests in 
 reached about 1.4 GB. To need less, lower the `--max-diff-*` limits. The limits cover only the
 routes listed in the [API reference](../api-reference.md#long-runs-paging-and-the-comparison-limits),
 and not the size of `outputs/` or `inputs/`. The energy, ledger, safety-case, Annex IV, NIS2, RoPA,
-NIST AI RMF and governance-classify routes are among them (works today): each file they load whole is
-held to the limits on its own. Their memory has not been measured.
+NIST AI RMF, governance-classify, HIPAA-proof, examiner, suggest-register, evidence-bind and
+topology-seed routes are among them (works today): each file they load whole is held to the limits on
+its own. Their memory has not been measured. The limits are per file, so an ISO 42001 examiner export,
+which keeps the manifest of every run in its period, still grows with the number of runs.
 
 **One large file, by route** *(measured 2026-12-22; the limits work today)*. Added peak resident
 memory of one request on a shared server with default limits, one run whose named file is 200 MB (AWS

@@ -15,9 +15,11 @@ from pathlib import Path
 from typing import Any
 
 from novafabric import _paths
-from novafabric._lines import split_lines
 
 MAX_STORE_FILES = 100_000
+
+#: What is read from the end of a manifest file: its last record is a few hundred bytes.
+_TAIL_BYTES = 1_000_000
 
 
 class TooManyStoreFilesError(Exception):
@@ -78,6 +80,21 @@ def read_storage_stats() -> dict[str, Any]:
     return stats
 
 
+def _last_line(path: Path) -> str:
+    """The last line of *path* that is not blank, from its last ``_TAIL_BYTES``.
+
+    Raises:
+        ValueError: that line does not fit in them.
+    """
+    with path.open("rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        handle.seek(max(0, size - _TAIL_BYTES))
+        lines = handle.read(_TAIL_BYTES).rstrip().replace(b"\r", b"\n").split(b"\n")
+    if len(lines) == 1 and size > _TAIL_BYTES:
+        raise ValueError("the last line is too long to read")
+    return lines[-1].decode("utf-8")
+
+
 def read_manifest_chain(limit: int) -> dict[str, Any]:
     """The answer of ``GET /api/storage/manifest-chain``: the *limit* newest files.
 
@@ -95,9 +112,10 @@ def read_manifest_chain(limit: int) -> dict[str, Any]:
             key=lambda p: p.stat().st_mtime,
         )
         entries: list[dict[str, Any]] = []
+        unreadable = 0
         for mf in newest:
             try:
-                line = split_lines(mf.read_text().strip())[-1] if mf.stat().st_size > 0 else ""
+                line = _last_line(mf)
                 if line:
                     record = json.loads(line)
                     entries.append({
@@ -107,8 +125,11 @@ def read_manifest_chain(limit: int) -> dict[str, Any]:
                         "size_bytes": record.get("size_bytes", mf.stat().st_size),
                     })
             except Exception:  # noqa: BLE001
-                pass
-        return {"configured": True, "entries": entries}
+                unreadable += 1
+        answer: dict[str, Any] = {"configured": True, "entries": entries}
+        if unreadable:  # said, so that a shorter chain does not read as the whole
+            answer["unreadable_entries"] = unreadable
+        return answer
     except TooManyStoreFilesError:
         return {
             "configured": True,

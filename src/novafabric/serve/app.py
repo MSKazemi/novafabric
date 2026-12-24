@@ -62,7 +62,6 @@ from novafabric._capsule_fs import (
     iter_capsule_dirs,
     open_capsule_file,
     read_capsule_text,
-    read_capsule_text_or_none,
     read_required_capsule_text,
 )
 from novafabric._lines import split_lines
@@ -2438,18 +2437,25 @@ def create_app(
     # Declared before /api/runs/{run_id} so FastAPI does not swallow it as a wildcard match.
     @app.get("/api/runs/suggest-register", dependencies=[Depends(verify_token)])
     async def suggest_register_endpoint(
+        request: Request,
         capsule_limit: int = Query(default=10, ge=1, le=50),
     ) -> dict[str, Any]:
         """Return asset registration suggestions derived from recent capsules.
 
         Skips assets already present in the registry. 422 when a recent capsule
-        cannot be analysed (damaged or over a read limit).
+        is damaged, 413 when a file of one is over a read limit.
         """
         try:
-            from novafabric.registry.suggestion_engine import SuggestionEngine
+            from novafabric.registry.suggestion_engine import (
+                SuggestionEngine,
+                analyzed_files,
+            )
         except ImportError:
             return {"total_capsules_analyzed": 0, "suggestions": []}
 
+        await _hold_files_to_limits(
+            capsule_dir, request, lambda: analyzed_files(capsule_dir, capsule_limit)
+        )
         engine = SuggestionEngine()
         try:
             # The engine reads db_path=None as "do not filter", not "the default".
@@ -3359,6 +3365,7 @@ def create_app(
             }
         configured = profile is not None
 
+        from novafabric.trust.novaseal import _SEAL_LOG_ENTRY_MAX_BYTES
         from novafabric.trust.novaseal.capsule_verify import verify_capsule
 
         log_file = seal_dir / "log-entry.json"
@@ -3366,7 +3373,12 @@ def create_app(
         if log_file.exists():
             try:
                 entry = _json.loads(
-                    read_capsule_text(cdir, ".seal/log-entry.json", operation="nova serve")
+                    read_capsule_text(
+                        cdir,
+                        ".seal/log-entry.json",
+                        operation="nova serve",
+                        max_bytes=_SEAL_LOG_ENTRY_MAX_BYTES,
+                    )
                 )
                 capsule_id = entry.get("entry", {}).get("capsule_id", "")
             except Exception:
@@ -3611,7 +3623,10 @@ def create_app(
     # as the version segment.
     @app.get("/api/assets/{asset_id}/approvals", dependencies=[Depends(verify_token)])
     async def get_approvals_endpoint(asset_id: str) -> dict[str, Any]:
-        """Return approval records for an asset (by UUID)."""
+        """Return approval records for an asset (by UUID): the 500 newest, oldest first.
+
+        ``approvals_total`` counts them all; ``approvals_truncated`` says some are left out.
+        """
         from novafabric.registry.store import get_connection, init_schema
 
         conn = get_connection(db_path)
@@ -3625,6 +3640,8 @@ def create_app(
                 return {
                     "asset_id": asset_id,
                     "approvals": [],
+                    "approvals_total": 0,
+                    "approvals_truncated": False,
                     "required": 1,
                     "supported": True,
                 }
@@ -3633,10 +3650,14 @@ def create_app(
                 """
                 SELECT approver, approved_at, note FROM approvals
                 WHERE asset_name = ? AND asset_version = ?
-                ORDER BY approved_at ASC
+                ORDER BY approved_at DESC LIMIT 500
                 """,
                 (name, version),
-            ).fetchall()
+            ).fetchall()[::-1]
+            total = conn.execute(
+                "SELECT COUNT(*) FROM approvals WHERE asset_name = ? AND asset_version = ?",
+                (name, version),
+            ).fetchone()[0]
         finally:
             conn.close()
 
@@ -3651,6 +3672,8 @@ def create_app(
                 }
                 for r in rows
             ],
+            "approvals_total": total,
+            "approvals_truncated": total > len(rows),
             "required": 1,
             "supported": True,
         }
@@ -5802,10 +5825,27 @@ def create_app(
         # Include the policy report text if written
         from novafabric.capture._ulid import new_ulid as _noop  # noqa: F401 (ensures path)
         report_path = cdir.parent / report.get("replay_id", "") / "dry_run_report.txt"
-        report_text = (
-            read_capsule_text_or_none(report_path.parent, report_path.name, operation="nova serve")
-            if report.get("replay_id") else None
+        most = _byte_limit(
+            read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
         )
+        try:
+            report_text = (
+                read_capsule_text(
+                    report_path.parent,
+                    report_path.name,
+                    operation="nova serve",
+                    max_bytes=most,
+                )
+                if report.get("replay_id") else None
+            )
+        except CapsuleFileTooLargeError:
+            # The replay is done and recorded, so its result is still answered.
+            report_text = None
+            report["dry_run_report_omitted"] = whole_file_detail(
+                "bytes", most or 0, report_path.name
+            )
+        except (OSError, CapsuleEntryError):
+            report_text = None
         if report_text is not None:
             report["dry_run_report"] = report_text
 
@@ -5974,6 +6014,7 @@ def create_app(
 
     @app.post("/api/runs/{run_id}/redact")
     async def redact_endpoint(
+        request: Request,
         run_id: str,
         body: RedactRequest = Body(...),
         actor_fp: str = Depends(verify_token),
@@ -6031,6 +6072,9 @@ def create_app(
                     "capsule to finish it"
                 ),
             )
+
+        await _hold_files_to_limits(cdir, request, ["capsule.yaml"])
+        await _hold_proof_to_limits(cdir, request)
 
         # The proof is bound to the capsule's own run id, as `nova redact` does:
         # the URL segment is the directory name, which may have been renamed.
@@ -6768,19 +6812,30 @@ def create_app(
 
     @app.get("/api/runs/{run_id}/tool-permission-events", dependencies=[Depends(verify_token)])
     async def tool_permission_events_endpoint(run_id: str) -> dict[str, Any]:
-        """Return ToolPermissionEvent records for a capsule."""
+        """Return ToolPermissionEvent records for a capsule, at most ``MAX_REPORT_ROWS``.
+
+        ``events_total`` counts them all; ``events_truncated`` says some are left out.
+        """
         from novafabric.compliance.tool_permission.index import PermissionEventIndex
 
         db_path = _tool_permission_db_path()
         if not db_path.exists():
-            return {"run_id": run_id, "events": []}
+            return {
+                "run_id": run_id, "events": [], "events_total": 0, "events_truncated": False,
+            }
         idx = PermissionEventIndex(db_path)
         try:
             idx.open()
-            events = idx.query_by_capsule(run_id)
+            events = idx.query_by_capsule(run_id, limit=_reports.MAX_REPORT_ROWS)
+            total = idx.count_by_capsule(run_id)
         finally:
             idx.close()
-        return {"run_id": run_id, "events": [e.model_dump() for e in events]}
+        return {
+            "run_id": run_id,
+            "events": [e.model_dump() for e in events],
+            "events_total": total,
+            "events_truncated": total > len(events),
+        }
 
     # ---------- Compliance exports (ComplianceTab — ADR-0054/0055/0057) ----------
 
@@ -7117,6 +7172,7 @@ def create_app(
 
     @app.post("/api/compliance/examiner/{format}", dependencies=[Depends(verify_token)])
     async def compliance_examiner_endpoint(
+        request: Request,
         format: str,
         body: dict[str, Any],
     ) -> dict[str, Any]:
@@ -7151,6 +7207,9 @@ def create_app(
 
         try:
             if format == "bagit":
+                await _hold_files_to_limits(
+                    capsule_path, request, ["capsule.yaml", "capsule-manifest.json"]
+                )
                 with tempfile.TemporaryDirectory() as tmp:
                     bagit_exp = BagItExporter(capsule_id=run_id, data_dir=capsule_path)
                     out = bagit_exp.export(output_dir=Path(tmp))
@@ -7175,6 +7234,8 @@ def create_app(
                     body.get("baseline_run_id") or run_id, "baseline_run_id"
                 )
                 baseline_path = _resolve_capsule(baseline, capsule_dir)
+                for side in (baseline_path, capsule_path):
+                    await _hold_files_to_limits(side, request, ["capsule.yaml"])
                 with tempfile.TemporaryDirectory() as tmp:
                     pccp_exp = PCCPExporter(
                         baseline_capsule_id=baseline,
@@ -7199,11 +7260,18 @@ def create_app(
                 # The audit period asked for (CLI form YYYY-MM-DD/YYYY-MM-DD),
                 # else the trailing year — never a fixed start date (serve-16).
                 period_start, period_end = _iso_period(body.get("period"))
+                bounds = read_bounds(
+                    diff_configured, shared=diff_shared, headers=request.headers
+                )
                 with tempfile.TemporaryDirectory() as tmp:
                     iso_exp = ISO42001Exporter(
                         data_dir=capsule_path.parent,
                         period_start=period_start,
                         period_end=period_end,
+                        # One run over it is named in omitted_capsules, not a 413.
+                        max_manifest_bytes=(
+                            None if bounds is None or bounds[4] == sys.maxsize else bounds[4]
+                        ),
                     )
                     out = iso_exp.export(output_path=Path(tmp) / "iso42001.zip")
                     size = out.stat().st_size
@@ -11585,6 +11653,7 @@ def create_app(
 
     @app.post("/api/compliance/export/hipaa-proof", dependencies=[Depends(verify_token)])
     async def compliance_export_hipaa_proof_endpoint(
+        request: Request,
         body: dict[str, Any] = Body(...),
     ) -> dict[str, Any]:
         """Export HIPAA Safe Harbor de-identification proof — nova export-hipaa-proof."""
@@ -11601,6 +11670,17 @@ def create_app(
                 detail=client_error_text(exc, where="POST /api/compliance/export/hipaa-proof"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_files_to_limits(
+            cap_dir,
+            request,
+            [
+                "capsule.yaml",
+                "redaction_manifest.json",
+                "redaction-manifest.json",
+                "redaction-proof.json",
+                f"legal_hold/{cap_dir.name}/redaction-manifest.json",
+            ],
+        )
         try:
             proof = HIPAASafeHarborExporter().build_proof(cap_dir)
             return {
@@ -12397,6 +12477,7 @@ def create_app(
             edges_added = 0
             errors: list[str] = []
             from novafabric.diff._engine import ComparisonTooLargeError  # noqa: PLC0415
+            from novafabric.serve.run_detail_read import check_files  # noqa: PLC0415
 
             # A linked entry is never listed, and no file is read through a link.
             cap_dirs = [
@@ -12411,14 +12492,29 @@ def create_app(
             for cap_dir in cap_dirs:
                 resolved_key = str(cap_dir.resolve())
                 run_id = cap_dir.name
+                bounds = read_bounds(
+                    diff_configured, shared=diff_shared, headers=headers or {}
+                )
                 try:
 
                     from novafabric import _bounded_yaml  # noqa: PLC0415
 
+                    if bounds is not None:
+                        await asyncio.get_running_loop().run_in_executor(
+                            run_reads,
+                            check_files,
+                            cap_dir,
+                            _read_limits(bounds),
+                            ["capsule.yaml"],
+                        )
                     manifest = _bounded_yaml.safe_load(
                         read_capsule_text(cap_dir, "capsule.yaml", operation="nova serve")
                     )
                     status = "success" if manifest.get("exit_code", 1) == 0 else "failed"
+                except ComparisonTooLargeError as exc:
+                    status = "idle"
+                    over = whole_file_detail(exc.measure, exc.limit, "capsule.yaml")
+                    errors.append(f"{run_id}: status not read; {over}")
                 except Exception:  # noqa: BLE001
                     status = "idle"
 
@@ -12433,9 +12529,6 @@ def create_app(
                     from novafabric.capture.record_roles import read_logical_model_calls
 
                     # ADR-0305: one "calls" edge per logical call.
-                    bounds = read_bounds(
-                        diff_configured, shared=diff_shared, headers=headers or {}
-                    )
                     calls: list[dict[str, Any]] = []
                     if bounds is None:
                         calls = read_logical_model_calls(mc_path)
@@ -13283,6 +13376,7 @@ def create_app(
 
     @app.post("/api/evidence/{run_id}/bind", dependencies=[Depends(verify_token)])
     async def api_evidence_bind(
+        request: Request,
         run_id: str, body: dict[str, Any] = Body(default={})
     ) -> dict[str, Any]:
         """Build criterion-evidence bindings for a capsule against a profile."""
@@ -13293,6 +13387,8 @@ def create_app(
         except HTTPException as exc:
             # Our own refusal (unknown run, invalid id, a linked capsule).
             return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
+        # The other evidence files are hashed a piece at a time.
+        await _hold_files_to_limits(cap, request, ["capsule.yaml", "redaction_manifest.json"])
         try:
             from novafabric.compliance.audit.loader import load_profile_confined
             from novafabric.evidence.binding import build_bindings
@@ -13845,7 +13941,10 @@ def create_app(
     # ...) — Starlette matches routes in registration order.
     app.include_router(
         build_compliance_exports_router(
-            verify_token, capsule_dir=capsule_dir, audit_log=audit.append
+            verify_token,
+            capsule_dir=capsule_dir,
+            audit_log=audit.append,
+            find_run=_manifest_run_ids.lookup,
         )
     )
 

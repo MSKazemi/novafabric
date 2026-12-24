@@ -644,7 +644,7 @@ and counts the records as rejected (`partialSuccess`).
 | `GET` | `/api/runs/cost-summary` | Return per-run token and cost totals from ClickHouse. |
 | `GET` | `/api/runs/search` | Cursor-based run listing. True keyset paging: the cursor seeks the index directly — O(page), no cursor-to-offset conversion (ADR-0199 B2). |
 | `GET` | `/api/runs/stream` | Server-Sent Events stream of new run summaries. A client more than 64 runs behind gets `event: resync` and the stream ends: reconnect and reload the run list. While no run arrives it sends `event: heartbeat` (`data: {}`) every 15 seconds; the dashboard treats a stream that has sent one and then stays silent for 45 seconds as dropped, reconnects and reloads the list. |
-| `GET` | `/api/runs/suggest-register` | Return asset registration suggestions derived from recent capsules. |
+| `GET` | `/api/runs/suggest-register` | Return asset registration suggestions derived from recent capsules. **422** when one is damaged, **413** when a file of one is over a [read limit](#long-runs-paging-and-the-comparison-limits). |
 | `DELETE` | `/api/runs/{run_id}` | Delete a capsule directory, subject to legal holds, WORM locks, seals, and `deletion_mode: prohibited` and the retention window of any registry's retention policy (409; `force=true` skips the window only). Finishes a delete that was killed midway. Optional `not_erased` and `residue` say that [copies or leftover bytes remain](cli-reference.md#nova-capsule-delete-capsule-id). |
 | `GET` | `/api/runs/{run_id}` | get run |
 | `GET` | `/api/runs/{run_id}/children` | Return parent capsule metadata + list of child capsule summaries. A sealed capsule's `status` and `exit_code` come from its signed payload (`.seal/manifest.dsse`), never from an unsealed `capsule.yaml`/`capsule.json` beside it. |
@@ -665,7 +665,7 @@ and counts the records as rejected (`partialSuccess`).
 | `GET` | `/api/runs/{run_id}/safety-case` | Compile an evidence-grounded safety case for a run (ADR-0095). |
 | `GET` | `/api/runs/{run_id}/scan-secrets` | Report secret/PII findings from the redaction log — nova scan-secrets. |
 | `POST` | `/api/runs/{run_id}/scores` | Append one externally-computed score to the run (``scores.jsonl``, or the score store when sealed). 409 when the capsule's seal does not verify; the run detail routes then add a `seal_invalid` entry to `findings`. |
-| `GET` | `/api/runs/{run_id}/tool-permission-events` | Return ToolPermissionEvent records for a capsule. |
+| `GET` | `/api/runs/{run_id}/tool-permission-events` | Return ToolPermissionEvent records for a capsule, at most 10,000; adds `events_total`/`events_truncated` (works today). |
 | `GET` | `/api/runs/{run_id}/tree` | Show the parent/child capsule tree — nova run show --with-children. |
 | `GET` | `/api/runs/{run_id}/trust-radar` | Trust guarantees for one capsule (ADR-0173). |
 | `POST` | `/api/runs/{run_id}/validate` | Validate a capsule's schema and required files. 413 when `lineage.jsonl` is over 16,000,000 bytes (`nova validate` has no such limit). |
@@ -825,9 +825,18 @@ one is answered **413**, naming the file and the limit, and no report is built f
 - `GET /api/runs/{run_id}/energy` (`energy-receipts.jsonl`), `/ledger` (the `.jsonl` streams and
   `.ledger/`) and `/safety-case` (`capsule.yaml` and the evidence files it reads)
 - `GET /api/compliance/annex-iv`, `GET /api/compliance/nis2`, `GET /api/governance/classify`
-- `POST /api/compliance/export/{ropa,nist-rmf}`
+- `POST /api/compliance/export/{ropa,nist-rmf,hipaa-proof}`
+- `POST /api/compliance/examiner/{bagit,pccp}`; `pccp` holds the baseline run too. `iso42001` reads
+  every run's `capsule.yaml` and leaves out one over the manifest limit, named in `omitted_capsules`
+- `GET /api/runs/suggest-register` (`capsule.yaml`, `model-calls.jsonl` and `tool-calls.jsonl` of each
+  recent run; the answer names the run), `POST /api/evidence/{run_id}/bind`
+- `POST /api/runs/{run_id}/redact` (`capsule.yaml` and the earlier `redaction-proof.json`). The scan
+  itself reads each file of the run, whatever its size
 
-The `nova` command line has no such limit. The other export routes are not covered by this check.
+Two routes answer and say what they left out: `POST /api/topology/seed` names in `errors` a run whose
+`capsule.yaml` is over the manifest limit (its status is then unknown), and
+`POST /api/runs/{run_id}/replay/dry-run` gives `dry_run_report_omitted` in place of a report text over
+the byte limit. The `nova` command line has no such limit.
 
 **Lineage routes** *(works today)*. `POST /api/kg/{detect,attack-path,blast-radius}` and
 `GET /api/lineage/{run_id}/emit-openlineage` load one run's `lineage.jsonl` whole. On a shared
@@ -983,7 +992,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `POST` | `/api/assets` | register asset endpoint |
 | `POST` | `/api/assets/register-from-yaml` | Register an asset from a YAML spec string (used by suggest-register panel). |
 | `GET` | `/api/assets/{asset_id}` | Asset detail with its recent eval history (bounded: `eval_limit` default 50, max 500; adds `eval_results_total`/`eval_results_truncated`). |
-| `GET` | `/api/assets/{asset_id}/approvals` | Return approval records for an asset (by UUID). |
+| `GET` | `/api/assets/{asset_id}/approvals` | Return approval records for an asset (by UUID): the 500 newest, oldest first; adds `approvals_total`/`approvals_truncated` (works today). |
 | `POST` | `/api/assets/{asset_id}/approve` | approve asset endpoint |
 | `POST` | `/api/assets/{asset_id}/eval` | Eval by UUID — resolves name+version from the registry then delegates. |
 | `GET` | `/api/assets/{asset_id}/eval-history` | eval history endpoint |
@@ -1157,7 +1166,7 @@ the repeat, which the dashboard's MCP panels do.
 | `GET` | `/api/infra/backups` | List backup archives in `NOVA_BACKUP_DIR` (manifest-claimed, not hash-verified — that's `nova backup verify`); an archive that cannot be read (truncated, corrupt, a manifest that is not UTF-8 JSON) is its own row with `ok: false` and an `error`, never a failed listing; `{detected: false}` when unconfigured (ADR-0201 P7). |
 | `GET` | `/api/infra/collector` | Return collector health. Returns {detected: false} if no health file is found. **Nothing in NovaFabric writes the health file** and the collector binary exports no metrics endpoint: the response is what an external writer put in the file, and the server reads no metrics endpoint (a metrics fallback that read two metric names the collector never exported was removed). A health file older than 120 s (by write time or `last_heartbeat`) is returned with `stale: true` and its `age_seconds`; one whose age cannot be told (unreadable or zoneless heartbeat, or a time in the future) has `stale: null`. A value that was not reported is `null`. `events_processed_total` is **deprecated** (`deprecated: true` in the generated spec): it is always `null`, never read from anywhere, because the collector exports no such metric; it is removed in a future minor release. |
 | `GET` | `/api/storage/inspect/{run_id}` | Show dual-object split for a run (DB-STG-1, cap-003). |
-| `GET` | `/api/storage/manifest-chain` | Return the last N entries in the manifest chain. |
+| `GET` | `/api/storage/manifest-chain` | Return the last N entries in the manifest chain. `unreadable_entries`, when present, counts manifest files whose last record could not be read (works today). |
 | `GET` | `/api/storage/stats` | Return object capsule store statistics. |
 | `GET` | `/api/storage/validate` | Validate S3 backend supports Object Lock COMPLIANCE (DB-STG-1, cap-009). |
 

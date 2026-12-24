@@ -49,11 +49,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from novafabric._safe_path import is_safe_path_segment
-from novafabric.serve.capsule_loader import (
-    confined_capsule_root,
-    discover_capsule_dirs,
-    load_capsule_manifest,
-)
+from novafabric.serve.capsule_loader import confined_capsule_root
 from novafabric.serve.safe_errors import client_error_text
 
 # ---------- field + kind specs ----------
@@ -643,14 +639,16 @@ def build_compliance_exports_router(
     *,
     capsule_dir: Path,
     audit_log: Callable[..., Any],
+    find_run: Callable[[str, Path], Path | None],
 ) -> APIRouter:
     """Build the generic compliance-export registry router.
 
     ``verify_token`` is the auth dependency guarding every route (it returns
     the actor token fingerprint used for audit records); ``capsule_dir``
     anchors optional ``run_id`` validation; ``audit_log`` is the append
-    callable (``novafabric.serve.audit.append`` signature) — injected so this
-    module never imports app internals.
+    callable (``novafabric.serve.audit.append`` signature); ``find_run`` finds a run
+    by the ``run_id`` in its manifest, within the read limits — both injected so
+    this module never imports app internals.
     """
     router = APIRouter(
         dependencies=[Depends(verify_token)], tags=["compliance-exports"]
@@ -668,13 +666,8 @@ def build_compliance_exports_router(
                     status_code=403, detail="run is a symlink outside the read roots"
                 )
             return
-        for d in discover_capsule_dirs(capsule_dir):
-            try:
-                m = load_capsule_manifest(d)
-            except FileNotFoundError:
-                continue
-            if m.get("run_id") == run_id:
-                return
+        if find_run(run_id, capsule_dir) is not None:
+            return
         raise HTTPException(status_code=404, detail=f"run not found: {run_id}")
 
     @router.get("/api/compliance/export/kinds")
