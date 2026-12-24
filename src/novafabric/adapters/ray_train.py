@@ -16,7 +16,8 @@ A checkpoint digest is ``verified`` only when this process read the bytes itself
 size and count limits and without following a link. A digest the caller passes and we did not
 compute is ``self_reported``. No checkpoint content is copied into the capsule.
 
-A capture failure never fails training: the loop runs uncaptured and the failure is logged.
+A capture failure never fails training: the loop runs uncaptured and the failure is logged. The
+refusal of ``NOVAFABRIC_CAPTURE_STRICT`` and a replay divergence are no failures and are raised.
 """
 from __future__ import annotations
 
@@ -43,6 +44,8 @@ from novafabric.adapters._capsule import (
     leave,
 )
 from novafabric.adapters._streaming import record_outcome
+from novafabric.capture.hooks import ConcurrentCaptureRefused
+from novafabric.replay._errors import ReplayDivergenceError
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +125,8 @@ def _begin(
             cap.invocation = None
             facet = {"worker": _worker_facts(), "checkpoints": []}
             cap.extensions[EXTENSION_KEY] = facet
+    except (ConcurrentCaptureRefused, ReplayDivergenceError):
+        raise  # both are refusals the user asked for, not capture failures
     except Exception as exc:  # noqa: BLE001 -- capture never fails training
         logger.warning("novafabric: Ray Train capture not started: %s", type(exc).__name__)
     return cap, _CURRENT.set(facet)
