@@ -15,6 +15,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from novafabric.evidence_fabric._event_fields import (
+    event_label,
     invalid_fields,
     missing_required_fields,
 )
@@ -160,8 +161,9 @@ class EventQueueConsumer:
                 # group, dead-lettering every valid event batched with it. Set the
                 # malformed event aside alone; its group is still ingested.
                 logger.warning(
-                    "EventQueueConsumer: event field(s) %s missing or invalid; dead-lettered",
+                    "EventQueueConsumer: event field(s) %s missing or invalid; dead-lettered (%s)",
                     ", ".join(missing),
+                    event_label(event),
                 )
                 self._add_to_dead_letter([event])
                 continue

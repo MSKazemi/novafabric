@@ -66,6 +66,14 @@ release tag for the `collector/` module yet; you build them from a checkout.
    JetStream does not redeliver them mid-retry; once the first two retries both fail with
    the same connection error, the rest are redelivered later without being tried, except
    an event on its last allowed delivery.
+
+   An event the consumer cannot use is settled alone, so it never blocks the ones around it:
+   one that is not a JSON object, lacks `run_id` or `event_type`, or has a field of the wrong
+   type goes to the consumer's dead-letter list, with a warning that gives its `event_id` and
+   `run_id` where it has them. A missing `traceparent` (`trace_id`, `span_id`) does not make an event unusable
+   here. The list (`consumer.dead_letter`, counts in `consumer.stats`) is in memory only and
+   holds 1000 entries; more are counted in `dead_letter_dropped`. The event itself stays in the
+   stream, where `nova collector rebuild` still reads it, for as long as the stream keeps it.
 4. **Signing and verification.** The `novaseal_batch_signer` processor signs OTLP batches,
    but the only binary that registers it (`novafabric-collector`) has no receiver or
    exporter to put it in a pipeline. `novafabric-verifier` checks a signed batch offline.
@@ -129,7 +137,7 @@ Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
 | `--stream NAME` | `NOVA_EVIDENCE` | `NOVAFABRIC_SPOOL_STREAM` | JetStream stream that must acknowledge each event |
 | `--hub-domain D` | `nova-hub` (empty with `--create-stream`) | `NOVAFABRIC_SPOOL_HUB_DOMAIN` | JetStream domain the acknowledgement must name; `nova-hub` is what the HPC hub reference config declares. `--hub-domain=` turns the check off, which is safe only when `--nats` is the server that holds the stream |
 | `--create-stream` | off | `NOVAFABRIC_SPOOL_CREATE_STREAM` | Create `--stream` at start to cover `<subject-prefix>.>`. A stream that already exists keeps its settings (limits, retention, replicas); its subjects gain `<subject-prefix>.>` only when none already covers it. The forwarder never changes an existing stream's limits: set them with your NATS tooling, for example `nats stream edit NOVA --max-age 72h --max-bytes 10GB`, and they survive every forwarder restart. Only for a single NATS server that is the destination. Never on a leaf node: its own stream would acknowledge events the hub never received. The forwarder refuses to start (exit `1`, spool untouched, stream unchanged) on a stream that can acknowledge an event and not keep it: interest retention, a per-subject message limit, or memory storage. It checks this at start only, and only with this flag: without it, confirm the stream yourself with `nats stream info` |
-| `--subject-prefix P` | `nova.evidence` | `NOVAFABRIC_SPOOL_SUBJECT` | Each event goes to `<P>.<run_id>`; an event with no parseable `run_id`, or a `run_id` that is not one NATS subject token (it contains a space, control character, `.`, `*` or `>`, or is over 256 bytes), goes to `<P>.unknown` |
+| `--subject-prefix P` | `nova.evidence` | `NOVAFABRIC_SPOOL_SUBJECT` | Each event goes to `<P>.<run_id>`; an event with no `run_id` (spelled exactly so), or a `run_id` that is not one NATS subject token (it contains a space, control character, `.`, `*` or `>`, or is over 256 bytes), goes to `<P>.unknown` |
 | `--interval D` | `500ms` | — | Pause between drain passes (Go duration: `500ms`, `2s`). Must be positive |
 | `--max-events N` | `1000` | — | Most events read and published in one pass. Must be positive |
 | `--drain-until-empty` | off | — | Job-end mode (experimental): run drain passes until the spool is empty, then exit `0`. It stops early at `--max-passes` or `--drain-timeout`, keeps the events it did not forward and exits `3`. It also exits `3` when the spool holds `*.unreadable` segments, or a complete event its writer was killed before committing (a `*.jsonl.staged` file; a drain started 5 minutes after it was written sends it). It never deletes the spool, and it does not stay resident |
@@ -185,6 +193,14 @@ never calls that code, so the variable has no effect on it. The same is true of
   stream answered), the process exits `1` without advancing further. After a restart the spool
   resumes from the first unacknowledged event, so delivery is at least once, not exactly
   once, and consumers should deduplicate by `event_id`.
+- **An event over a size limit does not stop the rest.** When the server (`max_payload`) or the
+  stream (`max_msg_size`) says an event is too large, no retry can succeed. The forwarder keeps
+  the event as `refused-<digest>.unreadable` in the spool directory, logs a warning with the file
+  and the reason, advances past it and goes on. Before, it exited `1` at that event on every
+  restart, and nothing behind it was sent. Every other refusal still stops it as above, because it
+  may pass. If the file cannot be written (a full disk), the event stays the next one to send.
+  The forwarder knows the limit of the server it is connected to and what the stream answers;
+  a limit that shows only as a missing acknowledgement still stops it.
 - **One forwarder drains a spool directory at a time.** It holds an exclusive `flock` on
   `forwarder.lock` in that directory until it ends, and a second one exits `4` before it reads
   or sends anything. The kernel releases the lock when the process ends, also on `SIGKILL`.
@@ -231,7 +247,7 @@ never calls that code, so the variable has no effect on it. The same is true of
 | `0` | Stopped cleanly on SIGINT/SIGTERM; also `-h` / `--help` |
 | `1` | The spool could not be opened, NATS was unreachable, the stream could not be created or was refused (`--create-stream`), a spool read failed, or an event was not acknowledged |
 | `2` | Usage error: no spool directory (neither `--spool` nor `NOVAFABRIC_SPOOL_DIR`), a zero or negative `--interval` or `--max-events`, a server URL that is not `tls://`, a credential in `--nats`, or an unknown flag |
-| `3` | Job-end mode only (`--drain-until-empty`): events are left unsent, because a pass or time limit stopped the drain, or the spool holds `*.unreadable` segments or a complete event its writer never committed (`*.jsonl.staged`). They stay in the spool |
+| `3` | Job-end mode only (`--drain-until-empty`): events are left unsent, because a pass or time limit stopped the drain, or the spool holds `*.unreadable` files (unreadable segments, and events the destination refused for their size) or a complete event its writer never committed (`*.jsonl.staged`). They stay in the spool |
 | `4` | Another forwarder is draining the spool directory. Nothing was sent, and the spool is unchanged |
 
 **Files** (in the spool directory):
@@ -244,6 +260,7 @@ never calls that code, so the variable has no effect on it. The same is true of
 | `checkpoint.json` | the forwarder | The last acknowledged sequence and offset |
 | `forwarder.lock` | the forwarder | Empty. The running forwarder holds a lock on it and on the spool directory; it stays when the forwarder ends. If the disk has no room for the file, the lock on the directory is the only one (over NFS that one does not hold between nodes). Do not delete it while one runs: a second one could then start |
 | `<seq>.jsonl.<unix-nanos>.unreadable` | the forwarder | A committed segment whose content it cannot take (unknown header version, unfinished header, a line over 1 MiB). It is renamed aside with a warning that names it, and **its events are not forwarded**. Nothing deletes it, and its bytes count toward the spool's size bound, so enough of them make writers drop new events. To re-send one after fixing it, move it into an **empty** spool directory as `<seq>.jsonl`; renamed back in place after the checkpoint has passed it, it counts as acknowledged and is deleted unsent |
+| `refused-<digest>.unreadable` | the forwarder | One event the server or the stream refused because it is over a size limit, stored as a segment of its own. **It was not forwarded**, nothing deletes it, and it counts toward the size bound like the file above. To send it, raise the limit and move the file into an **empty** spool directory as `00000000000000000000.jsonl` |
 
 ---
 

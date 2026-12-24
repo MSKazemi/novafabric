@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MSKazemi/novafabric/collector/internal/hpc"
+	"github.com/MSKazemi/novafabric/collector/internal/spool"
 )
 
 type acceptAll struct{ published int }
@@ -45,4 +47,22 @@ func TestJobEndDrainWithASetAsideSegmentIsIncomplete(t *testing.T) {
 
 	assert.Equal(t, exitIncomplete, code)
 	assert.Equal(t, 1, pub.published, "the readable event is still forwarded")
+}
+
+type refuseAll struct{}
+
+func (refuseAll) Publish(string, []byte) error {
+	return fmt.Errorf("%w: too large", spool.ErrEventRefused)
+}
+
+// The same for an event the destination refused: the drain ends, but not as "all sent".
+func TestJobEndDrainWithARefusedEventIsIncomplete(t *testing.T) {
+	dir := t.TempDir()
+	store, err := hpc.NewSpoolStore(dir, spoolSizeBound, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	require.NoError(t, store.Write([]byte(`{"run_id":"r"}`)))
+	opts := &options{spoolDir: dir, prefix: "p", maxEvents: 10, maxPasses: 5, drainTimeout: time.Minute}
+
+	assert.Equal(t, exitIncomplete, runJobEndDrain(context.Background(), opts, store, refuseAll{}))
 }

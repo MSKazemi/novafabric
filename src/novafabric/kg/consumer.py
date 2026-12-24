@@ -98,6 +98,10 @@ class NatsIngestError(RuntimeError):
 class CapsuleEventConsumer:
     """Async iterator that yields event dicts from one or more capsule sources."""
 
+    def __init__(self) -> None:
+        #: NATS messages that held no event (not JSON, or JSON that is not an object).
+        self.unusable_messages = 0
+
     # ------------------------------------------------------------------
     # Local-dir source
     # ------------------------------------------------------------------
@@ -240,7 +244,8 @@ class CapsuleEventConsumer:
         A message whose payload is not UTF-8 JSON is terminated (``term()``), not
         nak'd: it can never parse, and a nak asks JetStream to redeliver it at
         once, so the drain loop would fetch the same message forever and never
-        reach the empty fetch that ends it.
+        reach the empty fetch that ends it. JSON that is not an object is acked without
+        being yielded. Both are logged and counted in :attr:`unusable_messages`.
 
         Args:
             nats_url:   NATS server URL (e.g. ``nats://localhost:4222``).
@@ -279,7 +284,14 @@ class CapsuleEventConsumer:
                 for msg in msgs:
                     try:
                         event = json.loads(msg.data.decode("utf-8"))
-                        if isinstance(event, dict):
+                        if not isinstance(event, dict):
+                            self.unusable_messages += 1
+                            logger.warning(
+                                "CapsuleEventConsumer: skipping a NATS message that is a "
+                                "JSON %s, not an event object",
+                                type(event).__name__,
+                            )
+                        else:
                             yield event
                         if flush is None:
                             await msg.ack()
@@ -289,6 +301,7 @@ class CapsuleEventConsumer:
                         # Not nak(): an undecodable payload never decodes, and a
                         # nak'd message is redelivered at once — a drain that
                         # never ends. term() drops it from the consumer for good.
+                        self.unusable_messages += 1
                         logger.warning(
                             "CapsuleEventConsumer: dropping undecodable NATS message: %s",
                             type(exc).__name__,
