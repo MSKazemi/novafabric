@@ -34,6 +34,8 @@ _UNKNOWN_REASONS = frozenset({
 })
 #: A task instance asks for one capsule per try; this bounds that work.
 _MAX_TRIES = 1000
+#: How many unreadable receipts a finding names.
+_MAX_NAMED = 3
 
 _Instance = tuple[str, int]
 
@@ -86,6 +88,8 @@ class Finding:
     task_id: str | None = None
     map_index: int | None = None
     try_number: int | None = None
+    detail: str | None = None
+    """For a person: what to look at. Only ``unreadable_receipt`` has one."""
 
 
 @dataclass(frozen=True)
@@ -165,7 +169,8 @@ def require_pass(report: Report) -> None:
     """The downstream gate. Raises unless the verdict is ``PASS``."""
     if report.verdict != PASS:
         reasons = ", ".join(sorted({f.reason for f in report.findings}))
-        raise EvidenceIncompleteError(f"evidence gate: {report.verdict}: {reasons}")
+        details = "".join(f"; {f.detail}" for f in report.findings if f.detail)
+        raise EvidenceIncompleteError(f"evidence gate: {report.verdict}: {reasons}{details}")
 
 
 def evaluate(
@@ -219,7 +224,7 @@ def evaluate(
         return report()
     if rejected:
         # It could be the receipt of a child nobody expected.
-        findings.append(Finding("unreadable_receipt"))
+        findings.append(Finding("unreadable_receipt", detail=_unreadable(rejected)))
 
     unclear_tries = {(r.task_id, r.map_index, r.try_number) for r in unclear}
     for unclear_try in sorted(unclear_tries):
@@ -303,6 +308,13 @@ def evaluate(
             if reason:
                 findings.append(Finding(reason, *key, number))
     return report()
+
+
+def _unreadable(rejected: tuple[str, ...]) -> str:
+    """Names the first files; ``ascii`` because anyone who can write the store chose them."""
+    names = ", ".join(ascii(name) for name in rejected[:_MAX_NAMED])
+    more = f" and {len(rejected) - _MAX_NAMED} more" if len(rejected) > _MAX_NAMED else ""
+    return f"cannot read {names}{more}; may belong to another DAG run, deployment or owner"
 
 
 def _check(
