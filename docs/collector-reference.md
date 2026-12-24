@@ -148,7 +148,8 @@ a tenant this name. Lineage edges follow the same rules. An accumulator that you
 directly reads the event only, not the settings.
 
 In its cost report from a DuckDB store, `nova serve` gives the number of model calls left out as
-`unknown_tenant_calls`. `ClickHouseAccumulator.aggregate_cost_report(since, tenant="acme")` reports
+`unknown_tenant_calls`, and those under `default` as `default_tenant_calls` when
+`NOVA_COLLECTOR_TENANT` names another tenant. `ClickHouseAccumulator.aggregate_cost_report(since, tenant="acme")` reports
 one tenant; without `tenant`, it and `nova insights --cost-db` add all tenants together, `(unknown)`
 included.
 

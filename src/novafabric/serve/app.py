@@ -9200,14 +9200,17 @@ def create_app(
         # promise that cost data needs no external infrastructure.
         _by_model_raw: dict[str, Any] = {}
         _unreadable: list[str] = []  # runs the capsule scan could not read
-        _unknown_tenant_calls = 0  # DuckDB rows whose event named no tenant
+        # DuckDB calls under a name that is not this deployment's tenant. They can be
+        # another tenant's, so they are said and never added.
+        _set_apart: dict[str, int] = {}
         _backend = "duckdb"
         try:
             from novafabric.evidence_fabric._event_fields import (
                 UNKNOWN_TENANT,  # noqa: PLC0415
             )
-            from novafabric.evidence_fabric._ingest_tenant import (
-                deployment_tenant,  # noqa: PLC0415
+            from novafabric.evidence_fabric._ingest_tenant import (  # noqa: PLC0415
+                DEFAULT_TENANT,
+                deployment_tenant,
             )
             from novafabric.evidence_fabric.duckdb_accumulator import (
                 DuckDBAccumulator,  # noqa: PLC0415
@@ -9222,20 +9225,30 @@ def create_app(
             _end = _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None)
             _start = _end - _dt.timedelta(days=days)
 
-            def _duckdb_query() -> tuple[dict[str, Any], int]:
+            def _duckdb_query() -> tuple[dict[str, Any], dict[str, int]]:
+                mine = deployment_tenant()
                 with DuckDBAccumulator(_duckdb_path) as _acc:
-                    mine, unknown = (
-                        _acc.query_cost_report(
+                    found = {
+                        tenant: _acc.query_cost_report(
                             tenant=tenant,
                             start=_start,
                             end=_end,
                             run_id=run_id or None,  # "?run_id=" means every run
                         )
-                        for tenant in (deployment_tenant(), UNKNOWN_TENANT)
-                    )
-                    return mine, sum(int(v["calls"]) for v in unknown.values())
+                        for tenant in (mine, DEFAULT_TENANT, UNKNOWN_TENANT)
+                    }
+                    apart = {
+                        note: sum(int(v["calls"]) for v in found[tenant].values())
+                        for note, tenant in (
+                            # Up to v0.123.0 every event without a tenant went here.
+                            ("default_tenant_calls", DEFAULT_TENANT),
+                            ("unknown_tenant_calls", UNKNOWN_TENANT),
+                        )
+                        if tenant != mine
+                    }
+                    return found[mine], {note: calls for note, calls in apart.items() if calls}
 
-            _by_model_raw, _unknown_tenant_calls = (
+            _by_model_raw, _set_apart = (
                 await asyncio.get_event_loop().run_in_executor(None, _duckdb_query)
             )
         except Exception as exc:  # noqa: BLE001 — duckdb is an optional extra
@@ -9359,6 +9372,24 @@ def create_app(
                 unpriced_models=unpriced,
                 backend=_backend,
                 **left_out,
+                **_set_apart,
+            )
+        elif _set_apart and not by_model:
+            cost_total = None
+            verdict = refuse(
+                AggregateCondition.ABSENT_CONTRIBUTOR,
+                reason=(
+                    "no model call in this window is stored for this deployment's tenant, "
+                    f"but the evidence store holds {sum(_set_apart.values())} under "
+                    "`default` or `(unknown)`, so no total can be stated"
+                ),
+                remedy=(
+                    "those calls can belong to another tenant, so they are not added; check "
+                    "NOVA_COLLECTOR_TENANT, and see 'Events stored up to v0.123.0' in the "
+                    "collector reference"
+                ),
+                backend=_backend,
+                **_set_apart,
             )
         elif unpriced_calls and not priced_calls:
             cost_total = None
@@ -9374,13 +9405,11 @@ def create_app(
                 ),
                 unpriced_models=unpriced,
                 backend=_backend,
+                **_set_apart,
             )
         else:
             cost_total = round(total_cost, 6)
-            notes: dict[str, Any] = {"backend": _backend}
-            if _unknown_tenant_calls and _backend == "duckdb":
-                # In no tenant's total, this one included, so it is said here.
-                notes["unknown_tenant_calls"] = _unknown_tenant_calls
+            notes: dict[str, Any] = {"backend": _backend, **_set_apart}
             if unpriced_calls:
                 notes["unpriced_models"] = unpriced
                 notes["unpriced_calls"] = unpriced_calls
@@ -9399,7 +9428,9 @@ def create_app(
                 "cost_usd": cost_total,
                 # Additive: non-zero makes the token totals lower bounds.
                 "calls_without_tokens": no_tokens,
-                "tokens_are_lower_bound": bool(no_tokens) or bool(_unreadable),
+                "tokens_are_lower_bound": (
+                    bool(no_tokens or _unreadable) or bool(_set_apart and not by_model)
+                ),
                 **left_out,
             },
             "by_model": sorted(by_model, key=lambda r: r["cost_usd"], reverse=True),

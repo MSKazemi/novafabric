@@ -767,7 +767,11 @@ before its file became unreadable is counted too.
 
 *(Experimental.)* When the DuckDB evidence store answers `/api/cost/report`, the report is that of
 the tenant in `NOVA_COLLECTOR_TENANT`, else `default`. `aggregate.notes.unknown_tenant_calls` is the number of model calls in the
-window whose tenant is not known; they are in none of the totals.
+window whose tenant is not known, and, when `NOVA_COLLECTOR_TENANT` names another tenant,
+`default_tenant_calls` is the number stored under `default` (up to v0.123.0 every event without a
+tenant was). They can belong to another tenant, so they are added to none of the totals. When they
+are the only calls in the window, `cost_usd` is `null` and `aggregate.condition` is
+`absent_contributor`. When the total comes from the capsules instead, those can be the same calls.
 `/api/cost/report` does not use the runs index: choose a shorter window or one run, or use the
 ClickHouse store.
 

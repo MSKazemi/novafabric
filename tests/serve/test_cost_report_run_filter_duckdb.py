@@ -102,3 +102,33 @@ def test_the_report_is_of_the_tenant_this_deployment_has(
     assert _report(client, "")["totals"]["input_tokens"] == 4000  # unset: "default"
     monkeypatch.setenv("NOVA_COLLECTOR_TENANT", "acme")
     assert _report(client, "")["totals"]["input_tokens"] == 7
+
+
+def test_calls_stored_under_default_are_said_when_the_tenant_is_named(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Up to v0.123.0 every call went under ``default``; naming the tenant read as a cost of 0."""
+    monkeypatch.setenv("NOVA_COLLECTOR_TENANT", "acme")
+    body = _report(client, "")
+    assert body["totals"]["cost_usd"] is None
+    assert body["totals"]["tokens_are_lower_bound"] is True
+    assert body["aggregate"]["condition"] == "absent_contributor"
+    assert "NOVA_COLLECTOR_TENANT" in body["aggregate"]["remedy"]
+    assert body["aggregate"]["notes"]["default_tenant_calls"] == 2
+    assert _report(client, "?run_id=run-a")["aggregate"]["notes"]["default_tenant_calls"] == 1
+
+    # A run the store does not hold under any name is a plain empty answer.
+    assert _report(client, "?run_id=run-z")["aggregate"]["computable"] is True
+
+    # `default` can hold other tenants' calls: said beside the total, not added to it.
+    now = datetime.now(timezone.utc).isoformat()
+    call = {"run_id": "run-c", "event_type": "model_call", "model": "gpt-4o", "ts": now}
+    with DuckDBAccumulator(tmp_path / "evidence.duckdb") as acc:
+        acc.ingest_capsule_events([{**call, "tenant": "acme", "tokens_in": 7}])
+    body = _report(client, "")
+    assert body["totals"]["input_tokens"] == 7 and body["totals"]["cost_usd"] > 0
+    assert body["aggregate"]["notes"]["default_tenant_calls"] == 2
+
+
+def test_the_default_tenant_does_not_set_its_own_calls_apart(client: TestClient) -> None:
+    assert "default_tenant_calls" not in _report(client, "")["aggregate"]["notes"]
