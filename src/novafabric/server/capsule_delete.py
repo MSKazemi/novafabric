@@ -473,22 +473,22 @@ def registry_policies(
     return found
 
 
-def _worm_refusal(run_id: str, lock: WormHold) -> DeleteBlockedError:
-    """The ``worm_hold`` refusal of the capsule in directory *run_id*."""
+def _worm_refusal(run_id: str, lock: WormHold, what: str = "Deletion") -> DeleteBlockedError:
+    """The ``worm_hold`` refusal of *what* for the capsule in directory *run_id*."""
     from novafabric.retention.worm_state import WORM_HOLD, run_unclear
 
     details: dict[str, object] = {"locked_until": lock.locked_until.isoformat()}
     if lock.run_id is None:
-        message = f"Deletion blocked: {run_unclear(run_id, lock.manifest_run_id)}."
+        message = f"{what} blocked: {run_unclear(run_id, lock.manifest_run_id)}."
         details["run_id_known"] = False
     elif lock.run_id != run_id:
         message = (
-            f"Deletion blocked by an unexpired WORM lock on '{lock.run_id}', "
+            f"{what} blocked by an unexpired WORM lock on '{lock.run_id}', "
             f"the run in the manifest of '{run_id}'."
         )
         details["locked_run_id"] = lock.run_id
     else:
-        message = f"Deletion blocked by an unexpired WORM lock on '{run_id}'."
+        message = f"{what} blocked by an unexpired WORM lock on '{run_id}'."
     return DeleteBlockedError(message, code=WORM_HOLD, details=details)
 
 
@@ -548,6 +548,39 @@ def check_deletable(
     # Last, so that no other refusal is hidden behind the one a caller may skip.
     if retention_window:
         check_retention_window(capsule_dir, run_id, policies)
+
+
+def check_rewritable(capsule: Path, *, locations: HoldLocations | None = None) -> None:
+    """Raise :class:`DeleteBlockedError` if a hold or WORM lock keeps *capsule* as it is.
+
+    For a command that changes evidence files of a stored capsule in place. Holds and
+    locks are read as :func:`check_deletable` reads them; one that cannot be read
+    refuses. Retention windows do not apply: the capsule stays. Without *locations*
+    the configured store is searched as well as the place *capsule* is in.
+    """
+    if locations is None:
+        from novafabric._paths import default_capsule_dir
+        from novafabric.retention.holds import HoldLocations
+
+        locations = HoldLocations(default_capsule_dir())
+    holds = active_hold_ids(capsule.parent, locations=locations)
+    if holds:
+        raise DeleteBlockedError(
+            f"Change blocked by {len(holds)} active legal hold(s): {', '.join(holds[:3])}.",
+            code="legal_hold_active",
+            details={"hold_ids": holds[:3]},
+        )
+    try:
+        lock = active_worm_hold(capsule.parent, capsule.name, locations=locations)
+    except DeleteBlockedError as exc:
+        raise DeleteBlockedError(
+            f"Change blocked: the WORM database {exc.details['worm_db']} cannot be read "
+            f"({exc.details['reason']}). Repair or restore it, then retry.",
+            code=exc.code,
+            details=exc.details,
+        ) from exc
+    if lock is not None:
+        raise _worm_refusal(capsule.name, lock, "Change")
 
 
 def check_retention_window(

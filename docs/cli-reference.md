@@ -4507,6 +4507,11 @@ To check the old seal, work on a copy: insert the kept block back into `capsule.
 `nova verify`. It passes only if the sealed files are unchanged, so a file that the redaction
 rewrote has to be restored from your own backup first.
 
+**Legal holds and WORM locks** (experimental). The command changes files of the capsule in place, so
+it follows the same limits as `nova capsule delete`: while a legal hold is active in any registry, a
+WORM lock is on the run, or one of the two cannot be read, it exits `2` and changes nothing. No flag
+overrides this, `--force-unseal` included. The retention window does not apply, because the capsule stays.
+
 `--mark-unsafe-skip` cannot be combined with `--strategy-override` or `--review` (exit `1`,
 nothing changed): a re-scan issues new `finding_id`s.
 
@@ -4516,7 +4521,7 @@ seal holds a copy of the manifest as it was sealed; `nova redact` does not resca
 `unsafe_skips` block `nova export-evidence` unless `--allow-unsafe-skips` is passed.
 
 Exit codes: `0` (proof written), `1` (missing proof, unknown `finding_id`, or missing `--rationale`, also with `--force-unseal`),
-`2` (usage error, including a sealed capsule without `--force-unseal`, one whose seal cannot be removed, a failure after the seal was removed, an unknown rule id or strategy, or an existing `redaction-proof.json` that is not a regular file holding a proof
+`2` (usage error, a legal hold or WORM lock, a sealed capsule without `--force-unseal`, one whose seal cannot be removed, a failure after the seal was removed, an unknown rule id or strategy, or an existing `redaction-proof.json` that is not a regular file holding a proof
 with a findings list; nothing is changed).
 
 ---

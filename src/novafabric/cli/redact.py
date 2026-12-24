@@ -360,6 +360,22 @@ def _unseal(capsule_dir: Path, reason: str) -> UnsealEvent:
     return event
 
 
+def _refuse_when_held(capsule_dir: Path) -> None:
+    """Exit 2 when a legal hold or WORM lock keeps the capsule as it is, or may do so."""
+    from novafabric.server.capsule_delete import (  # noqa: PLC0415 - heavy
+        DeleteBlockedError,
+        check_rewritable,
+    )
+
+    try:
+        check_rewritable(capsule_dir)
+    except DeleteBlockedError as exc:
+        console.print(
+            f"[red]✗[/red] {escape(str(exc))} Nothing was changed.", soft_wrap=True
+        )
+        raise typer.Exit(code=2) from None
+
+
 def _finish_unseal(capsule_dir: Path) -> None:
     """Before the first write to an unsealed capsule: finish an interrupted unseal."""
     try:
@@ -501,6 +517,9 @@ def redact_cmd(
     A sealed capsule is refused (exit 2) and left untouched. --force-unseal
     with --rationale removes the seal, records why, then redacts.
 
+    While a legal hold is active, or a WORM lock is on the run, nothing is
+    changed (exit 2). No flag overrides this.
+
     Scope: single capsule.
 
     \b
@@ -546,6 +565,8 @@ def redact_cmd(
             soft_wrap=True,
         )
         raise typer.Exit(code=1)
+
+    _refuse_when_held(capsule_dir)
 
     if metadata_only:
         if not os.path.lexists(proof_path):

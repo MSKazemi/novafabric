@@ -6297,6 +6297,37 @@ def create_app(
             )
             raise HTTPException(status_code=409, detail=SEALED_REFUSAL)
 
+        # Holds and WORM locks keep the bytes as they are, as in the delete routes.
+        from novafabric.server.capsule_delete import (  # noqa: PLC0415
+            DeleteBlockedError,
+            check_rewritable,
+        )
+
+        try:
+            await asyncio.to_thread(check_rewritable, cdir, locations=hold_locations)
+        except DeleteBlockedError as e:
+            audit.append(
+                action="redact",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova redact {cdir}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error=f"refused: {e.code}",
+            )
+            # A WORM database is a server path, so its message stays in the log.
+            text = (
+                client_error_text(
+                    e,
+                    where="POST /api/runs/{run_id}/redact",
+                    message="Change blocked: a WORM database cannot be read.",
+                )
+                if e.code == "worm_state_unavailable"
+                else str(e)
+            )
+            raise HTTPException(
+                status_code=409, detail=f"{text} Nothing was changed."
+            ) from e
+
         # Digests of the sealed bytes are still in capsule.yaml; only the CLI
         # finishes that, so nothing is redacted over them here.
         if has_unfinished_unseal(cdir):
