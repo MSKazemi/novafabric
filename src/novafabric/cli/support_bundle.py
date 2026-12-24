@@ -10,6 +10,7 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._markup import safe
+from novafabric.cli._path_arg import require_local_path
 from novafabric.support_bundle import BundleNotWritten, PlannedMember, build_support_bundle
 
 console = Console()
@@ -88,6 +89,7 @@ def support_bundle_cmd(
       # See the file list and decide
       nova support-bundle --confirm
     """
+    require_local_path(output, "--output")
     if output is None:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         output = Path(f"nova-support-bundle-{stamp}.tar.gz")

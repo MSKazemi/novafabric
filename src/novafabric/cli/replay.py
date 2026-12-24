@@ -501,7 +501,7 @@ def replay_cmd(
         dry_report_path = base / result.replay_id / "dry_run_report.txt"
         if dry_report_path.exists():
             console.print(
-                dry_report_path.read_text(),
+                dry_report_path.read_text(encoding="utf-8"),
                 end="",
                 markup=False,
                 highlight=False,

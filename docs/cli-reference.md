@@ -10444,7 +10444,7 @@ Options:
 - `--source PATH` — source SQLite database (default: the registry every other command uses — `$NOVAFABRIC_DB_PATH`, else `$NOVAFABRIC_HOME/registry.db`, resolved when the command runs). It is opened read-only whatever its path holds; a `#`, `?` or `%` in a directory name used to make the command read an empty database elsewhere and report success with zero rows
 - `--target TEXT` — Postgres DSN; can also be set via `NOVAFABRIC_POSTGRES_DSN`
 - `--dry-run` — list capsules that would be migrated without writing
-- `--log PATH` — optional JSONL log file (one record per table)
+- `--log PATH` — optional JSONL log file (one record per table). It is checked before anything is migrated: a path that cannot be written, or the source database itself, exits `2`
 
 It migrates five tables: `assets`, `eval_results`, `lineage_nodes`, `lineage_edges` and
 `asset_status_history`. Any other source table that holds rows — label protections,
@@ -10455,7 +10455,8 @@ Releases up to v0.107.0 dropped those rows and reported success.
 
 Exit codes: `0` = success (row counts verified, every source row found in Postgres under
 its primary key, nothing left behind), `1` = verification failure or a table left behind,
-`2` = connection error.
+`2` = connection error, a source that cannot be read or holds none of the five tables, a `--log`
+that cannot be written, or a row Postgres refused (every table is rolled back).
 
 The SQLite file is never modified or deleted. Upsert semantics prevent
 duplicates on re-run after a partial failure. A source row the insert skips because it
@@ -10711,16 +10712,23 @@ Options:
 - `--source PATH` — source SQLite metadata.db (**required**)
 - `--target TEXT` — Postgres DSN (**required**)
 - `--batch-size INT` — rows per INSERT batch (default: 1000, at least 1; a smaller value exits 2)
-- `--report PATH` — write a JSON migration report to this path
+- `--report PATH` — write a JSON migration report to this path. A path that cannot be written, or the source database itself, exits `2` before anything is migrated
 
 `written` counts the rows this run inserted; rows already in Postgres are not counted, so a re-run
 reports 0.
 
 Exit codes: `0` = success (row counts verified), `1` = count mismatch, a sampled row missing in Postgres, or a row Postgres refused, `2` = connection/import error, or a
 source that is not a MetadataStore database (not SQLite, or none of the four tables) — Postgres is not
-contacted and nothing is reported as passed.
+contacted and nothing is reported as passed. A source table that cannot be read part way (damaged
+pages, missing key columns) also exits `2`; the tables before it stay migrated.
 
 A row that Postgres already holds is skipped, so the command is safe to re-run after a partial failure. A run without a start time gets the time of the migration, and a start time without a UTC offset is read as UTC. The source SQLite file is never modified.
+
+A connection lost part way exits `2`: run the command again. A table in Postgres whose ids are not of
+type `uuid` also exits `2`. An earlier version of this command created such tables, with text ids, and the
+server cannot use them. The command names them and stops before it copies or changes anything. It never
+drops them: use an empty database as `--target` or, if they hold nothing you still need, drop them
+yourself and run it again.
 
 Requires `pip install novafabric[server]` (psycopg3).
 

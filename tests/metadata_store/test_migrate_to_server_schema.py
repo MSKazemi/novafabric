@@ -14,6 +14,7 @@ import pytest
 from click.testing import Result
 from typer.testing import CliRunner
 
+from novafabric.metadata_store import cli
 from novafabric.metadata_store.cli import metadata_db_app
 from novafabric.metadata_store.postgres import PostgresMetadataStore
 from novafabric.metadata_store.sqlite import SQLiteMetadataStore
@@ -112,3 +113,67 @@ def test_pg_a_run_the_server_already_has_is_not_added_again(
 
     assert result.exit_code == 0, result.output
     assert len(_runs(postgres_url, tenant)) == 1
+
+
+def _tables(dsn: str) -> set[str]:
+    with psycopg.connect(dsn) as conn:
+        rows = conn.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+        return {row[0] for row in rows}
+
+
+@pytest.mark.parametrize(
+    ("ddl", "named"),
+    [
+        ("CREATE TABLE runs (run_id TEXT, tenant_id TEXT)", "runs"),
+        ("CREATE TABLE capsules (capsule_uri TEXT, run_id TEXT, tenant_id UUID)", "capsules"),
+        (
+            "CREATE TABLE signatures (run_id TEXT, tenant_id TEXT);"
+            "CREATE TABLE retention_policies (tenant_id TEXT)",
+            "signatures, retention_policies",
+        ),
+    ],
+)
+def test_pg_tables_with_text_ids_stop_the_command_before_it_changes_anything(
+    postgres_url: str, tmp_path: Path, ddl: str, named: str
+) -> None:
+    with psycopg.connect(postgres_url, autocommit=True) as conn:
+        for statement in ddl.split(";"):
+            conn.execute(statement)
+    before = _tables(postgres_url)
+
+    result = _migrate(_source(tmp_path, uuid.uuid4(), uuid.uuid4()), postgres_url)
+
+    assert result.exit_code == 2, result.output
+    assert f"not of type uuid: {named}. " in result.output
+    assert "drop them yourself" in result.output and "PASS" not in result.output
+    assert _tables(postgres_url) == before
+    with psycopg.connect(postgres_url) as conn:
+        for table in named.split(", "):
+            assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone() == (0,)
+
+
+def test_pg_a_connection_lost_part_way_exits_2_and_a_second_run_completes(
+    postgres_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id, tenant = uuid.uuid4(), uuid.uuid4()
+    source = _source(tmp_path, run_id, tenant, started_at="2026-10-01T10:00:00+00:00")
+    target_of = cli._pg_conflict_target
+
+    def ends_the_session(pg_conn: Any, table: str) -> str:
+        found = target_of(pg_conn, table)
+        if table == "signatures":
+            with psycopg.connect(postgres_url, autocommit=True) as admin:
+                admin.execute("SELECT pg_terminate_backend(%s, 5000)", (pg_conn.info.backend_pid,))
+        return found
+
+    monkeypatch.setattr(cli, "_pg_conflict_target", ends_the_session)
+    result = _migrate(source, postgres_url)
+
+    assert result.exit_code == 2, result.output
+    assert "lost the connection to Postgres while migrating signatures" in result.output
+    assert "refused a row" not in result.output
+
+    monkeypatch.undo()
+    again = _migrate(source, postgres_url)
+    assert again.exit_code == 0, again.output
+    assert [row["run_id"] for row in _runs(postgres_url, tenant)] == [run_id]

@@ -8,7 +8,7 @@ Commands exposed here are mounted under the ``nova db`` sub-app in main.py:
 Exit codes
 ----------
 0 — success
-1 — row-count verification failure
+1 — row-count verification failure, or a row Postgres refused
 2 — connection / import / configuration error
 """
 from __future__ import annotations
@@ -30,7 +30,9 @@ from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import require_local_path, require_writable_file
 from novafabric.metadata_store._keyset import utc_if_naive
+from novafabric.storage._migration import postgres_problem, source_read_problem
 
 console = Console()
 
@@ -90,15 +92,19 @@ def migrate_to_postgres_cmd(
 ) -> None:
     """Idempotent migration of MetadataStore tables from SQLite to Postgres.
 
-    The source SQLite file is never deleted.  Running the command multiple
-    times is safe — all inserts use ON CONFLICT DO NOTHING.
+    The source SQLite file is never changed.  Running the command multiple
+    times is safe: a row Postgres already holds is skipped, and a run it holds
+    under another start time is not added a second time.
 
     Exit code 0 → success (row counts verified).
     Exit code 1 → verification failure (Postgres count < SQLite count, or a
-    sampled primary key is missing).
-    Exit code 2 → connection / import error.
+    sampled primary key is missing), or a row Postgres refused.
+    Exit code 2 → connection / import error, also when the connection is lost
+    part-way, or tables in Postgres whose ids are not UUIDs (nothing is copied).
     """
     # --- validate source -------------------------------------------------
+    require_local_path(source, "--source")
+    require_local_path(report, "--report")
     if not source.exists():
         console.print(f"[red]Error:[/red] source database not found: {source}")
         raise typer.Exit(code=2)
@@ -154,21 +160,45 @@ def migrate_to_postgres_cmd(
         sqlite_conn.close()
         raise typer.Exit(code=2)
 
+    # Written last: naming the source here used to replace it with the report.
+    require_writable_file(report, "--report", source=source)
+
     try:
         pg_conn = psycopg.connect(target)
     except Exception as exc:  # noqa: BLE001
-        console.print(f"[red]Error:[/red] cannot connect to Postgres: {exc}")
+        from novafabric.storage._postgres import connect_failure  # noqa: PLC0415
+
+        # libpq quotes the part of the DSN it cannot parse, password included.
+        console.print(
+            f"[red]Error:[/red] {escape(connect_failure(psycopg, target, exc))}", soft_wrap=True
+        )
         sqlite_conn.close()
-        raise typer.Exit(code=2) from exc
+        raise typer.Exit(code=2) from None
 
     # --- bootstrap Postgres schema ---------------------------------------
     try:
-        _ensure_pg_schema(pg_conn)
+        unusable = _tables_with_non_uuid_ids(pg_conn)
+        if not unusable:
+            _ensure_pg_schema(pg_conn)
     except Exception as exc:  # noqa: BLE001
         console.print(f"[red]Error:[/red] schema bootstrap failed: {exc}")
         sqlite_conn.close()
         pg_conn.close()
         raise typer.Exit(code=2) from exc
+
+    if unusable:
+        console.print(
+            f"[red]Error:[/red] these tables in Postgres hold ids that are not of type uuid: "
+            f"{', '.join(unusable)}. An earlier version of this command created such tables, and "
+            "the server cannot use them. Nothing was copied or changed. Use an empty database as "
+            "--target or, if the tables hold nothing you still need, drop them yourself and run "
+            "this command again; the SQLite file is unchanged.",
+            highlight=False,
+            soft_wrap=True,
+        )
+        sqlite_conn.close()
+        pg_conn.close()
+        raise typer.Exit(code=2)
 
     # --- migrate tables --------------------------------------------------
     summary: dict[str, dict[str, int]] = {}
@@ -182,11 +212,24 @@ def migrate_to_postgres_cmd(
                 table=table,
                 batch_size=batch_size,
             )
+        except (sqlite3.Error, SourceTableError) as exc:
+            reason = source_read_problem(exc) if isinstance(exc, sqlite3.Error) else str(exc)
+            console.print(
+                f"[red]FAIL[/red] {table}: the source cannot be read, and none of this table "
+                f"was migrated: {escape(reason)}",
+                soft_wrap=True,
+            )
+            sqlite_conn.close()
+            pg_conn.close()
+            raise typer.Exit(code=2) from None
         except psycopg.Error as exc:
+            if _connection_lost(pg_conn, exc):
+                raise _lost_connection_exit(sqlite_conn, pg_conn, table, exc) from exc
             # For example an id that is not a UUID, which the server cannot hold.
             console.print(
                 f"[red]FAIL[/red] {table}: Postgres refused a row, and none of this "
-                f"table was migrated: {escape(str(exc))}"
+                f"table was migrated: {escape(postgres_problem(exc))}",
+                soft_wrap=True,
             )
             sqlite_conn.close()
             pg_conn.close()
@@ -215,8 +258,13 @@ def migrate_to_postgres_cmd(
             verification_passed = False
 
         # 1 % checksum sample
-        if sqlite_count > 0 and not _checksum_sample(sqlite_conn, pg_conn, table):
-            verification_passed = False
+        try:
+            if sqlite_count > 0 and not _checksum_sample(sqlite_conn, pg_conn, table):
+                verification_passed = False
+        except psycopg.Error as exc:
+            if not _connection_lost(pg_conn, exc):
+                raise
+            raise _lost_connection_exit(sqlite_conn, pg_conn, table, exc) from exc
 
     sqlite_conn.close()
     pg_conn.close()
@@ -638,6 +686,52 @@ def _pg_conflict_target(pg_conn: Any, table: str) -> str:
     return f"({cols})" if cols else ""
 
 
+def _tables_with_non_uuid_ids(pg_conn: Any) -> list[str]:
+    """Name the existing target tables whose ``run_id`` or ``tenant_id`` is not a uuid.
+
+    ``CREATE TABLE IF NOT EXISTS`` keeps such a table, the copy then reports PASS, and
+    the server fails on its first use of it.
+    """
+    # In its own transaction: one left open would turn the commit of
+    # ``_ensure_pg_schema`` into a savepoint.
+    with pg_conn.transaction():
+        rows = pg_conn.execute(
+            """
+            SELECT t.name FROM unnest(%s::text[]) WITH ORDINALITY AS t(name, ord)
+            WHERE EXISTS (
+                SELECT 1 FROM pg_attribute
+                WHERE attrelid = to_regclass(t.name) AND attname IN ('run_id', 'tenant_id')
+                  AND NOT attisdropped AND atttypid <> 'uuid'::regtype
+            )
+            ORDER BY t.ord
+            """,
+            (list(_TABLES),),
+        )
+        return [row[0] for row in rows]
+
+
+def _connection_lost(pg_conn: Any, exc: Any) -> bool:
+    """Whether *exc* means that the connection is gone, not that a row was refused."""
+    # Class 08 is a connection exception; 57P is a server that shut down or ended the session.
+    return bool(pg_conn.closed) or (exc.sqlstate or "").startswith(("08", "57P"))
+
+
+def _lost_connection_exit(
+    sqlite_conn: sqlite3.Connection, pg_conn: Any, table: str, exc: Exception
+) -> typer.Exit:
+    """Report a connection lost at *table*, close both ends, and return the exit to raise."""
+    console.print(
+        f"[red]Error:[/red] lost the connection to Postgres while migrating {table}: "
+        f"{escape(postgres_problem(exc))}. The migration is not complete. Run the command again: "
+        "rows already in Postgres are skipped.",
+        highlight=False,
+        soft_wrap=True,
+    )
+    sqlite_conn.close()
+    pg_conn.close()
+    return typer.Exit(code=2)
+
+
 def _ensure_pg_schema(pg_conn: Any) -> None:
     """Create tables in Postgres if they don't already exist (no RLS)."""
     # Execute each CREATE TABLE separately — psycopg can't run semicolon-separated batches
@@ -645,6 +739,10 @@ def _ensure_pg_schema(pg_conn: Any) -> None:
     with pg_conn.transaction():
         for stmt in statements:
             pg_conn.execute(stmt)
+
+
+class SourceTableError(Exception):
+    """A source table does not have the columns this migration needs."""
 
 
 def _migrate_table(
@@ -707,6 +805,8 @@ def _migrate_table(
     )
     key_indexes: tuple[int, ...] = ()
     if table == "runs":
+        if absent := [col for col in ("run_id", "tenant_id") if col not in columns]:
+            raise SourceTableError(f"no such column: {', '.join(absent)}")
         # The Postgres key also holds started_at, so ON CONFLICT let a run that was already
         # there under another start time in a second time. And the column is NOT NULL there,
         # while the SQLite store keeps a run registered without a start time as NULL:

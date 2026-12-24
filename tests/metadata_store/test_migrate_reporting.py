@@ -25,10 +25,14 @@ _RUNS = 3
 class _FakePostgres:
     """Just enough of a psycopg connection for the migration."""
 
+    closed = False
+
     def __init__(self) -> None:
         self.db = sqlite3.connect(":memory:")
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
+        if "to_regclass" in sql:  # an existing table whose ids are not UUIDs: none here
+            return self.db.execute("SELECT 1 WHERE 0")
         if "pg_constraint" in sql:  # the primary key of the table named in params
             return self.db.execute(
                 "SELECT group_concat(name, ', ') FROM "
@@ -54,6 +58,20 @@ class _LosesTheSample(_FakePostgres):
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
         if sql.startswith("SELECT 1 FROM"):
             return self.db.execute("SELECT 1 WHERE 0")
+        return super().execute(sql, params)
+
+
+class _FailsAt(_FakePostgres):
+    """Raises *error* at the first statement that starts with *prefix*."""
+
+    def __init__(self, prefix: str, error: Exception, *, closes: bool) -> None:
+        super().__init__()
+        self.prefix, self.error, self.closes = prefix, error, closes
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> sqlite3.Cursor:
+        if sql.startswith(self.prefix):
+            self.closed = self.closes
+            raise self.error
         return super().execute(sql, params)
 
 
@@ -116,3 +134,43 @@ def test_a_checksum_sample_miss_fails_the_run(
     assert result.exit_code == 1, result.output
     assert "PASS" not in result.output
     assert json.loads(report.read_text())["verification_passed"] is False
+
+
+@pytest.mark.parametrize("statement", ["INSERT INTO runs", "SELECT COUNT(*)", "SELECT 1 FROM runs"])
+def test_a_lost_connection_is_not_reported_as_a_refused_row(
+    monkeypatch: pytest.MonkeyPatch, source: Path, statement: str
+) -> None:
+    psycopg = pytest.importorskip("psycopg")
+    lost = psycopg.OperationalError("the connection is lost")
+
+    result = _migrate(monkeypatch, _FailsAt(statement, lost, closes=True), source)
+
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert result.exit_code == 2, result.output
+    assert "lost the connection to Postgres while migrating runs" in result.output
+    assert "refused a row" not in result.output and "PASS" not in result.output
+
+
+def test_a_server_that_shuts_down_is_a_lost_connection(
+    monkeypatch: pytest.MonkeyPatch, source: Path
+) -> None:
+    """The error can arrive before the driver has seen the socket close."""
+    psycopg = pytest.importorskip("psycopg")
+    ended = psycopg.errors.AdminShutdown("terminating connection")
+
+    result = _migrate(monkeypatch, _FailsAt("INSERT INTO runs", ended, closes=False), source)
+
+    assert result.exit_code == 2, result.output
+    assert "lost the connection" in result.output
+
+
+def test_a_refused_row_on_an_open_connection_still_exits_1(
+    monkeypatch: pytest.MonkeyPatch, source: Path
+) -> None:
+    psycopg = pytest.importorskip("psycopg")
+    refused = psycopg.errors.InvalidTextRepresentation("invalid input syntax for type uuid")
+
+    result = _migrate(monkeypatch, _FailsAt("INSERT INTO runs", refused, closes=False), source)
+
+    assert result.exit_code == 1, result.output
+    assert "refused a row" in result.output

@@ -15,6 +15,7 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._markup import safe
+from novafabric.cli._path_arg import require_local_path
 
 console = Console()
 
@@ -75,6 +76,8 @@ def collector_rebuild_cmd(
     """
     from novafabric.evidence_fabric.rebuild import OffsetReplayRebuilder, RebuildError
 
+    require_local_path(target, "--target")
+    require_local_path(report_path, "--report")
     if target.exists() and not target.is_dir():
         console.print(f"[red]✗[/red] --target is not a directory: {safe(target)}", soft_wrap=True)
         raise typer.Exit(code=2)
