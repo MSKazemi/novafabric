@@ -425,6 +425,14 @@ def enforce_schema_skew_guard(
                     )
                     return report
                 raise SchemaSkewError(message, report=report)
+        if backend == "sqlite":
+            # The state of every local SQLite registry: init_schema() creates its tables.
+            logger.info(
+                "schema-skew guard: the SQLite registry has no migration stamp, which is "
+                "normal for a database the server created itself; starting.",
+                extra=report.log_fields(event="schema_skew"),
+            )
+            return report
         logger.warning(
             "schema-skew guard: database is not alembic-stamped (backend=%s) — "
             "starting; stamping adoption is planned. Inspect with "

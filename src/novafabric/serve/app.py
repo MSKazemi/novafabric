@@ -2076,7 +2076,8 @@ def create_app(
         storage_checks,
     )
 
-    _http_metrics = maybe_http_metrics("serve")
+    # The [serve] extra has no prometheus-client, so its absence is no fault here.
+    _http_metrics = maybe_http_metrics("serve", expected=False)
     if _http_metrics is not None:
         app.state.http_metrics = _http_metrics
         install_http_metrics_middleware(app, _http_metrics)
