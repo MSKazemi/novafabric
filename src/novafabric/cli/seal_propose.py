@@ -18,6 +18,7 @@ from rich.console import Console
 
 from novafabric import _paths as _nf_paths
 from novafabric.cli._markup import safe as escape
+from novafabric.cli._path_arg import policy_db_to_read
 from novafabric.promote.bundle_store import PromoteBundleStore
 from novafabric.promote.exceptions import (
     BundleNotFoundError,
@@ -341,7 +342,9 @@ def seal_propose_cmd(
     key: Path = typer.Option(..., "--key", help="Path to ECDSA P-256 private key PEM"),
     cert: Path = typer.Option(..., "--cert", help="Path to X.509 certificate PEM"),
     target_env: str = typer.Option("staging", "--target-env", help="Target environment"),
-    db_path: Path | None = typer.Option(None, "--db", help=_DB_HELP),
+    db_path: Path | None = typer.Option(
+        None, "--db", parser=policy_db_to_read, metavar="PATH", help=_DB_HELP
+    ),
     data_dir: Path | None = typer.Option(None, "--data-dir", help=_DATA_DIR_HELP),
 ) -> None:
     """Propose a NovaSeal signature for a capsule (maker step).
@@ -659,7 +662,9 @@ def seal_verify_cmd(
         ..., help="Run id of the capsule to verify, or the capsule directory path"
     ),
     offline: bool = typer.Option(False, "--offline", help="Skip network checks"),
-    db_path: Path | None = typer.Option(None, "--db", help=_DB_HELP),
+    db_path: Path | None = typer.Option(
+        None, "--db", parser=policy_db_to_read, metavar="PATH", help=_DB_HELP
+    ),
     data_dir: Path | None = typer.Option(None, "--data-dir", help=_DATA_DIR_HELP),
     ca_bundle: Path | None = typer.Option(None, "--ca-bundle", help=_CA_BUNDLE_HELP),
     insecure_self_signed: bool = typer.Option(
@@ -736,7 +741,9 @@ def seal_bypass_cmd(
             "itself sends no email."
         ),
     ),
-    db_path: Path | None = typer.Option(None, "--db", help=_DB_BYPASS_HELP),
+    db_path: Path | None = typer.Option(
+        None, "--db", parser=policy_db_to_read, metavar="PATH", help=_DB_BYPASS_HELP
+    ),
     data_dir: Path | None = typer.Option(None, "--data-dir", help=_DATA_DIR_HELP),
 ) -> None:
     """Create a time-limited bypass of the maker-checker SoD requirement.

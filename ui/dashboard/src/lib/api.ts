@@ -2669,8 +2669,12 @@ export const api = {
         logging_event_type?: string[];
         not_examined?: string[];
         manifest_error?: string;
+        /** Why the capture stopped part way. Absent on a whole capture and on an older server. */
+        capture_incomplete?: string;
       }>;
       incomplete_records?: number;
+      /** Directories left out of `records`. Absent when none were, and on an older server. */
+      skipped_directories?: { count: number; names: string[]; reason: string };
       count: number;
       retention_months: number;
       log_retention_floor_months?: number;
