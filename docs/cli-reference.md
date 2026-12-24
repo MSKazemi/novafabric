@@ -9898,6 +9898,14 @@ Register a new immutable prompt version. The version number auto-increments per 
 re-registering identical content is idempotent (the existing version is returned, no new row).
 Prints the replay-verifiable frozen reference.
 
+**Invisible characters** (works today): when the text holds characters that a person cannot see
+but a model reads, the command prints one warning on stderr with their number, their code points
+and the first line, never the text. It registers the text as it is and exits `0`. It looks for
+zero-width and other invisible format characters, bidi controls, tag characters and runs of
+variation selectors. Those that Persian, Arabic, Hindi, Thai and similar text or an emoji needs are
+not reported. Comments and look-alike letters are not searched, so no warning does not mean that
+the text is safe.
+
 A version number is never reused. The next number is one past the highest the registry has
 ever issued for that `prompt_id`, counting unregistered versions from the status history, so
 `prompt:<id>@<n>` keeps naming the content it named when it was first registered. A number
@@ -9924,6 +9932,8 @@ Options:
 Fetch one version (latest when `@<version>` is omitted), frozen to version + content hash. The
 printed `ref:` line is the exact `prompt:<id>@<version>+sha256:<hex>` form a Run Capsule
 records. `--json` prints the raw record.
+On a terminal, the invisible characters that `prompt register` warns about are spelled as escapes,
+for example `\u200b`; in a pipe or a file, use `--json` for the exact text.
 The content hash is recomputed first: if the stored content no longer matches it, the command
 exits `1`. So do `prompt diff`, `prompt compose`, re-registering the same content and reference
 resolution (works today). `prompt list` and `history` print the recorded hash without recomputing it.

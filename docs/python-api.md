@@ -411,9 +411,10 @@ if check and check["status"] != "match":
 
 `signature` is always `none`: registry assets are not signed. `match` says the
 file equals what your local registry holds, not who wrote it, and anyone who can
-write that registry can change both. `match` does not mean safe either: NovaFabric does
-not search a skill for hidden instructions, so one that was in the file when you
-registered it still matches. An instruction added later, in a comment or in
+write that registry can change both. `match` does not mean safe either: an
+instruction that was hidden in the file when you registered it still matches.
+`nova prompt register` warns about invisible Unicode characters, but not about
+comments or look-alike letters. An instruction added later, in a comment or in
 invisible Unicode characters, is `changed`. The check does not show that the agent used the
 file, or followed it. Outside capture the call does nothing and returns `None`.
 
