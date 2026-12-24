@@ -9,3 +9,5 @@ section: Fixed
   fail with exit code 3, 5 or 8, and an environment that is not valid Unicode is answered with `?`. The proposal lists
   of both servers answer an empty string for such a field. A `policy_version` of `true` or `1.5`, which was read as
   version 1, is refused too.
+  A newer signed proposal whose payload or time cannot be read is no longer passed over for an older approved
+  one.

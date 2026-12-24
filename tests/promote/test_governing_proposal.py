@@ -6,6 +6,7 @@ import datetime
 import json
 from pathlib import Path
 
+import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -35,6 +36,11 @@ def _put(store: PromoteBundleStore, uuid: str, envelope: str, *, approved: bool)
 
 
 def _signed(tmp_path: Path, timestamp: str) -> str:
+    """A readable proposal with this timestamp, signed by a throwaway identity."""
+    return _sign(tmp_path, json.dumps({"capsule_id": "cap", "timestamp": timestamp}).encode())
+
+
+def _sign(tmp_path: Path, payload: bytes) -> str:
     """A proposal envelope signed by a throwaway self-signed identity."""
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "maker")])
@@ -58,7 +64,6 @@ def _signed(tmp_path: Path, timestamp: str) -> str:
         )
     )
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    payload = json.dumps({"capsule_id": "cap", "timestamp": timestamp}).encode()
     return sign_promote_envelope(payload, PROPOSAL_PAYLOAD_TYPE, key_path, cert_path).decode()
 
 
@@ -90,3 +95,26 @@ def test_a_damaged_proposal_is_not_chosen_over_a_verifiable_one(tmp_path: Path) 
     chosen = governing_proposal("cap", store.list_proposals("cap"), store, trust=_TRUST)
 
     assert chosen == "z-good"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"[" * 100_000 + b"]" * 100_000,
+        b"not json",
+        b"[]",
+        b'{"capsule_id": "cap"}',
+        b'{"capsule_id": "cap", "timestamp": "soon"}',
+    ],
+    ids=["nested-too-deeply", "not-json", "not-an-object", "no-timestamp", "bad-timestamp"],
+)
+def test_a_signed_proposal_that_cannot_be_read_is_not_passed_over(
+    tmp_path: Path, payload: bytes
+) -> None:
+    store = PromoteBundleStore(tmp_path)
+    _put(store, "a-unreadable", _sign(tmp_path, payload), approved=False)
+    _put(store, "z-old", _signed(tmp_path, "2026-01-01T00:00:00+00:00"), approved=True)
+
+    chosen = governing_proposal("cap", store.list_proposals("cap"), store, trust=_TRUST)
+
+    assert chosen == "a-unreadable"
