@@ -121,7 +121,7 @@ line, since v0.124.0 (v0.122.0 and earlier pass it).
   and its four first streams `0600`, when the workload runs as the same user (the local
   runner); a finished capsule has the usual modes. `nova doctor --recover` redacts it
   (where the run had maskers or `--pii-subject`, it withholds the files instead), and
-  leaves alone a run that may still be alive (see
+  leaves alone a run that may still be alive or that a legal hold or WORM lock covers (see
   the [CLI reference](../cli-reference.md#nova-doctor---recover)). Until then the
   evidence, RO-Crate, C2PA and compliance exports refuse it, and so do `nova graph agent`,
   `nova kg ingest`, `nova cost estimate` and `nova eval offline` when the run's lock file is

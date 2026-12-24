@@ -203,6 +203,19 @@ def capsule_delete(
                     f"{escape(str(exc).removeprefix('Deletion blocked: '))}{hint}",
                     soft_wrap=True,
                 )
+                core.audit_index_event(
+                    True,
+                    _ACTOR,
+                    capsule_id,
+                    {
+                        "code": exc.code,
+                        "registry": registry,
+                        "via": "nova capsule delete",
+                        "age_days": asserted_age,
+                        "age_source": age_source,
+                        "computed_age_days": computed_age,
+                    },
+                )
                 raise typer.Exit(code=1) from None
             policies = [str(path) for path, _ in found]
 

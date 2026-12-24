@@ -42,7 +42,7 @@ from novafabric.promote.predicates import (
     validate_predicate,
     verify_promote_envelope,
 )
-from novafabric.promote.verifier import verify_sod
+from novafabric.promote.verifier import ReplacedDecision, replaced_decisions, verify_sod
 
 console = Console()
 err_console = Console(stderr=True)
@@ -562,7 +562,14 @@ def seal_approve_cmd(
         raise typer.Exit(code=1)
 
     # Store
-    approval_uuid = bundle_store.put_approval(capsule_id, approval_envelope, proposal_uuid)
+    try:
+        approval_uuid = bundle_store.put_approval(capsule_id, approval_envelope, proposal_uuid)
+    except OSError as exc:
+        err_console.print(
+            f"[red]Error:[/red] The approval could not be stored ({type(exc).__name__}). "
+            "Nothing was approved."
+        )
+        raise typer.Exit(code=1) from exc
 
     # Record human approval event in the active capsule, if one is running (fail-open).
     try:
@@ -723,6 +730,7 @@ def seal_verify_cmd(
         capsule_id, policy_store, bundle_store, offline=offline, trust=trust,
         capsule_dir=capsule_dir,
     )
+    replaced = replaced_decisions(capsule_id, bundle_store, trust=trust)
 
     if result.passed:
         console.print("[green]SoD verification passed[/green]")
@@ -730,10 +738,29 @@ def seal_verify_cmd(
             console.print("[yellow]  (bypass active — SoD checks skipped)[/yellow]")
         if result.target_environment:
             console.print(f"  signed for environment: {escape(result.target_environment)}")
+        _print_replaced(replaced)
         raise typer.Exit(code=0)
     else:
         err_console.print(f"[red]SoD verification failed:[/red] {escape(result.message)}")
+        _print_replaced(replaced)
         sys.exit(result.exit_code)
+
+
+def _print_replaced(replaced: list[ReplacedDecision]) -> None:
+    """Name the approvals a later one replaced; they do not change the result."""
+    for kept in replaced:
+        if kept.decision is None:
+            what = (
+                "not established (the file is damaged, its signer is not trusted, or it was "
+                "signed for another proposal)"
+            )
+        else:
+            what = f"{kept.decision} by {kept.approver_subject} at {kept.timestamp}"
+        console.print(
+            f"  replaced approval {kept.approval_uuid or 'without an id'}: {escape(what)}; "
+            f"proposal {escape(kept.proposal_uuid)}",
+            highlight=False, soft_wrap=True,
+        )
 
 
 @seal_app.command("bypass")
@@ -1221,6 +1248,8 @@ def ratchet_rotate_cmd(
     Best-effort secure erase (overwrite + delete) — see ADR-0089 for the
     honest limits on journaling filesystems and SSDs.
 
+    One entry goes to the audit log first; if it cannot, nothing is rotated.
+
     Scope: local ratchet state under NOVAFABRIC_HOME/seal/ratchet.
 
     \b
@@ -1230,7 +1259,7 @@ def ratchet_rotate_cmd(
     from novafabric.trust.novaseal.ratchet import RatchetError, rotate
 
     try:
-        state = rotate(node_id)
+        state = rotate(node_id, actor="cli-user")
     except RatchetError as exc:
         console.print(f"[red]✗[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc

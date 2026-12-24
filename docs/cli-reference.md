@@ -3677,6 +3677,9 @@ Key options:
 - `--capture-manifests` — record that manifest bytes were retained (ADR-0125 opt-in)
 - `--write` — persist the facet into `capsule.yaml`, atomically. A symlinked `capsule.yaml` is refused (exit 1), and so is a sealed capsule unless `--force-unseal` is also given (the seal then no longer matches, and a warning says so). `nova provenance watermark show --bind --write` behaves the same. Releases up to v0.107.0 wrote through a link and broke a seal silently.
 - `--force-unseal` — with `--write`, write into a sealed capsule anyway
+- `--write` changes nothing while a legal hold or WORM lock covers the capsule (exit `1`,
+  experimental), and leaves one audit entry; see
+  [Commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml)
 - `--strict` (`verify` only) — exit `1` when any binding is not established
 - `--json` — emit as JSON, including on the empty path
 
@@ -6349,7 +6352,9 @@ that does not resolve, a duplicate `consent_id`). `--dry-run` prints without wri
 A NovaSeal-sealed capsule (`.seal/` present) is **refused** (exit `1`, `capsule.yaml`
 untouched, `nova verify` still passes) unless `--force-unseal` is passed; the write then
 proceeds with a loud warning that the existing seal no longer verifies and must be
-re-issued. A symlinked `capsule.yaml` or capsule directory is always refused.
+re-issued. A symlinked `capsule.yaml` or capsule directory is always refused, and so is a capsule
+under a legal hold or WORM lock; each write leaves one audit entry (see
+[Commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml)).
 
 `withdraw` (**experimental**) records that a stored consent was withdrawn: it sets
 `withdrawn_at` (default: now, UTC) on the one receipt with `--consent-id` and atomically
@@ -6421,6 +6426,22 @@ $ nova consent verify-attestation --capsule $RID --attestation att.json --public
   STALE capsule Merkle root changed since attestation
 Status: stale                                                                    # exit 3
 ```
+
+#### Commands that rewrite `capsule.yaml`
+
+**Experimental.** `nova consent record` and `withdraw`, and the `--write` of `nova insurance`,
+`nova provenance` and `nova science`, change a stored capsule in place. They follow the limits of
+`nova redact`: while a legal hold is active in any registry, a WORM lock is on the run, or one of
+the two cannot be read, the command changes nothing and exits with its refusal code (`1` for
+`consent` and `provenance`, `2` for `insurance` and `science`). No flag overrides this,
+`--force-unseal` included. `--dry-run`, and a run without `--write`, still work. A consent
+withdrawal that arrives during a hold cannot be stored in the capsule: keep your own record of it and
+run `withdraw` with `--withdrawn-at` once the hold is released.
+
+Each write appends one `capsule.rewrite` entry to the hash-chained audit log: the capsule, the
+command, the SHA-256 of the `capsule.yaml` it replaced and whether a seal was overridden. When the
+log cannot take the entry, nothing is changed (the refusal code). When the log fails after the
+change, the record is printed and the exit code is `1` for all of them: keep it.
 
 ---
 
@@ -7251,7 +7272,9 @@ determines, an insurance or legal outcome*. Read-only unless `--write` is passed
 recorded object into `capsule.yaml` after validating the whole facet (atomic replace; a
 symlinked `capsule.yaml` or capsule directory is refused). A NovaSeal-sealed capsule (`.seal/`
 present) is refused with exit `2` unless `--force-unseal` is also passed, which writes anyway
-and warns that the existing seal no longer verifies and must be re-issued. `insurability` (NF-390,
+and warns that the existing seal no longer verifies and must be re-issued. A capsule under a legal
+hold or WORM lock is always refused (exit `2`), and each write leaves one audit entry: see
+[Commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml). `insurability` (NF-390,
 ADR-0170 P4) is **experimental** and read-only — it has no `--write`. The other sub-commands
 ADR-0170 names (`features`, `loss bind`, `subrogation`) are **planned** — not yet implemented.
 The `--json` of each sub-command names the capsule that was read, as `capsule_path`.
@@ -7720,7 +7743,9 @@ nova science receipt verify --capsule 01HX... [--strict] [--json]
 `--write` (persist into `capsule.yaml` under `facets.science_provenance.reproducibility_receipt`;
 atomic replace, symlinked `capsule.yaml` refused), `--force-unseal` (with `--write`: rewrite a
 NovaSeal-sealed capsule — refused with exit `2` otherwise — and warn that its seal no longer
-verifies and must be re-issued), `--json`.
+verifies and must be re-issued), `--json`. A capsule under a legal hold or WORM lock is always refused
+(exit `2`), and each write leaves one audit entry: see
+[Commands that rewrite `capsule.yaml`](#commands-that-rewrite-capsuleyaml).
 
 With `--write` but no digest, no seed and no declared `--determinism` class there is nothing to
 record: `capsule.yaml` is not rewritten, a receipt already in it stays as it was, and the command
@@ -8842,7 +8867,14 @@ If the operator types anything other than `y` at the prompt → exits 0 with "Pr
 
 **`proposal_digest` computation:** `SHA-256(JCS(proposal_envelope_bytes))` — RFC 8785 JSON Canonicalization Scheme, not `json.dumps`. This makes the approval cryptographically bound to the exact bytes the proposer signed.
 
-Exit codes: `0` (approval recorded or cancelled), `1` (proposal not found or damaged, or signing error).
+**A second approval of the same proposal (experimental).** The latest approval is the one that
+counts. The one it replaces is kept unchanged as
+`<data-dir>/promote/<capsule-id>/approval-replaced/<proposal-uuid>.<approval-uuid>.json`, and
+`nova seal verify` names it. When it cannot be kept, for example because the disk is full, nothing
+is approved. Up to v0.124.0 a second approval overwrote the first; those are not recoverable.
+
+Exit codes: `0` (approval recorded or cancelled), `1` (proposal not found or damaged, signing error,
+or the approval could not be stored).
 
 ---
 
@@ -8862,6 +8894,13 @@ nova seal verify capsule-abc123 --ca-bundle /etc/novaseal/promote-ca.pem
 nova seal verify capsule-abc123 --insecure-self-signed   # development only
 # SoD verification passed   (exit 0; signer identity NOT checked)
 ```
+
+**Replaced approvals (experimental).** After the result, pass or fail, the command prints one
+`replaced approval` line for each approval that a later one replaced, for every proposal of the
+capsule: its id, the decision, who signed it and when, and the proposal. They are history and never
+change the result or the exit code. The signature and the proposal digest of each are checked;
+whether the approver is in the policy is not. A file that proves no decision is named as
+`not established`. The HTTP routes below do not list them.
 
 **Promote trust root (ADR-0315, experimental).** Every proposal, approval, signed policy and
 bypass carries the certificate that signed it, so the name the policy matches on is only as
@@ -9050,8 +9089,8 @@ Exit codes: `0` bypass stored; `1` invalid input, a window over the policy limit
 
 ### nova seal migrate-bundles
 
-Copy proposals, approvals and bypasses that earlier releases left in older locations into the
-directory `nova seal` writes.
+Copy proposals, approvals (replaced ones too) and bypasses that earlier releases left in older
+locations into the directory `nova seal` writes.
 
 ```bash
 nova seal migrate-bundles            # list what would be copied
@@ -9134,6 +9173,11 @@ Properties:
 - `K_{i+1} = HKDF-SHA256(K_i)`; per-epoch Ed25519 key derived deterministically from `K_i`.
 - Compromise at epoch N cannot forge epochs < N (old chain keys erased); current/future epochs remain forgeable until detected — rotate often.
 - Epoch public keys are appended to an append-only registry; verification rejects seals claiming an epoch older than the registry's latest (rollback detection).
+- Each rotation, by this command, the dashboard or `nova backup restore`, appends one
+  `seal.ratchet.rotate` entry to the hash-chained audit log before the old key is erased: the node,
+  the old and the new epoch, and the SHA-256 of the new public key, never key material. When the log
+  cannot take the entry, nothing is rotated (exit 1). If the rotation then fails, the entry stands,
+  and the next `rotate` derives the same key for the same epoch.
 - Secure erase is best-effort (overwrite + delete); journaling filesystems and SSD wear-levelling may retain stale blocks — see ADR-0089.
 - `--node-id` must be one file name (no `/`, `\`, `..`, NUL or control characters); anything else is refused (exit 1).
 - `init` refuses a node whose state file is missing but whose keys are already in the registry: a second epoch-0 key would give one epoch two keys. Restore the state from backup or use a new node id.
@@ -10721,6 +10765,18 @@ nova doctor --recover --legacy
   older version started the run) are skipped too.
 - Pass `--legacy` once you know nothing is still writing. It overrides `detached`,
   `no-lock` and the process group check (a group id can be reused), never a held lock.
+- `held` (experimental) means that a legal hold is active in any registry, a WORM lock is on the
+  run, or one of the two cannot be read. Nothing is changed and the exit code is **1**, `--legacy`
+  included. Recovery replaces the raw streams, and may withhold whole files, which cannot be undone:
+  a hold forbids that. It adds no note beside them either, because `recovered.json` says that the
+  files were redacted. Until the hold is released the files stay as the workload wrote them, secrets
+  included, in a directory only its owner can enter; then run the command again. An unfinished
+  capsule has no manifest, so only a WORM lock on its directory name, the run id, counts. A hold does
+  not stop a running capture from redacting its own streams when it ends.
+- Each recovery appends one `capsule.rewrite` entry to the hash-chained audit log (experimental), with
+  `completed: false` when it failed part way and `files_withheld` when files were withheld. When the
+  log cannot take the entry, nothing is changed (exit `1`). When the log fails after the change, the
+  record is printed (exit `1`): keep it.
 - `finished` means the run completed while the command was looking; nothing was changed.
 - `unfinished` means a run stopped before it recorded anything, or could write nothing because the
   capsule store was full, and its lock file says which call it was. There is nothing to redact and
@@ -12993,7 +13049,8 @@ that cannot be read — malformed YAML, permission denied, a dangling symbolic l
 directory, a FIFO or device, or a file over 1 MiB — refuses with
 `retention_policy_unavailable` (fail closed) without waiting on it. A refusal by a hold,
 WORM lock, unreadable WORM state or seal is recorded as a `run.index_delete_refused` audit
-event. After the capsule is gone, a `capsule.delete` entry is appended to the hash-chained
+event. So is a refusal by the retention window (experimental), with the typed and the measured
+age. After the capsule is gone, a `capsule.delete` entry is appended to the hash-chained
 audit log. Room for it is claimed before the delete starts. If the log still does not take it, the
 command says that the capsule is deleted, prints the entry for you to keep, and exits 1.
 

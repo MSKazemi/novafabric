@@ -554,7 +554,7 @@ def restore_backup(
         steps.append(erasure_check)
 
     # --- 6. ratchet epoch-regression handling (ADR-0216 D5) -----------------
-    steps.append(_ratchet_advance(home))
+    steps.append(_ratchet_advance(home, audit_log_path or default_audit_log_path()))
 
     # --- 7. verification chain (restore complete ONLY when this passes) -----
     if is_pg:
@@ -2633,14 +2633,15 @@ def _verify_pg_rls(dsn: str) -> RestoreStepResult:
     )
 
 
-def _ratchet_advance(home: Path) -> RestoreStepResult:
+def _ratchet_advance(home: Path, audit_log: Path) -> RestoreStepResult:
     """Burn regressed ratchet epochs after restore (ADR-0216 D5).
 
     A restored ratchet state whose epoch is behind the restored epoch
     registry's maximum could re-derive already-rotated epoch keys — a
     forward-security violation. Rotate each such node past the registry max.
     Undetectable when the registry itself was lost (residual risk, documented:
-    operators SHOULD rotate once after any restore).
+    operators SHOULD rotate once after any restore). Each rotation is recorded in
+    *audit_log*, the log this restore writes to.
     """
     name = "ratchet-advance"
     state_dir = home / "seal" / "ratchet"
@@ -2684,7 +2685,9 @@ def _ratchet_advance(home: Path) -> RestoreStepResult:
         start = state.epoch
         try:
             while state.epoch <= registered:
-                state = rotate(node_id, state_dir)
+                state = rotate(
+                    node_id, state_dir, actor="nova backup restore", audit_log=audit_log
+                )
         except RatchetError as exc:
             return RestoreStepResult(
                 name=name,

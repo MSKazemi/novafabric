@@ -358,6 +358,11 @@ def build_proposal_predicate(
     }
 
 
+def envelope_digest(envelope_bytes: bytes) -> str:
+    """SHA-256 of an envelope's canonical JSON (RFC 8785); ValueError when it has none."""
+    return hashlib.sha256(jcs.canonicalize(json.loads(envelope_bytes))).hexdigest()
+
+
 def build_approval_predicate(
     proposal_envelope_bytes: bytes,
     decision: str,
@@ -368,12 +373,9 @@ def build_approval_predicate(
 
     proposal_digest is SHA-256 of JCS-canonicalized proposal envelope bytes.
     """
-    canonical = jcs.canonicalize(json.loads(proposal_envelope_bytes))
-    proposal_digest = hashlib.sha256(canonical).hexdigest()
-
     predicate: dict[str, Any] = {
         "role": "approver",
-        "proposal_digest": {"sha256": proposal_digest},
+        "proposal_digest": {"sha256": envelope_digest(proposal_envelope_bytes)},
         "decision": decision,
         "approver_subject": approver_subject,
         "timestamp": datetime.now(UTC).isoformat(),

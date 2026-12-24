@@ -276,6 +276,22 @@ def _check_paths(capsule_dir: Path, target: Path) -> int:
     return stat.S_IMODE(st.st_mode)
 
 
+def check_manifest_writable(capsule_dir: Path, *, force_unseal: bool = False) -> bool:
+    """Raise what :func:`write_capsule_manifest` would refuse; return whether it is sealed.
+
+    For a caller that has more to check, or a record to start, before the write.
+    """
+    _check_paths(capsule_dir, capsule_dir / MANIFEST_NAME)
+    sealed = is_sealed(capsule_dir)
+    if sealed and not force_unseal:
+        raise SealedCapsuleError(
+            "capsule is NovaSeal-sealed (.seal/ present); rewriting capsule.yaml would "
+            "invalidate the seal and make `nova verify` report tampering. Refusing. "
+            f"Pass {FORCE_UNSEAL_FLAG} to write anyway and re-issue the seal afterwards."
+        )
+    return sealed
+
+
 def write_capsule_manifest(
     capsule_dir: Path, text: str, *, force_unseal: bool = False
 ) -> ManifestWriteResult:
@@ -297,14 +313,8 @@ def write_capsule_manifest(
         ManifestWriteError: The write itself failed; the original is intact.
     """
     target = capsule_dir / MANIFEST_NAME
+    sealed = check_manifest_writable(capsule_dir, force_unseal=force_unseal)
     mode = _check_paths(capsule_dir, target)
-    sealed = is_sealed(capsule_dir)
-    if sealed and not force_unseal:
-        raise SealedCapsuleError(
-            "capsule is NovaSeal-sealed (.seal/ present); rewriting capsule.yaml would "
-            "invalidate the seal and make `nova verify` report tampering. Refusing. "
-            f"Pass {FORCE_UNSEAL_FLAG} to write anyway and re-issue the seal afterwards."
-        )
     fd, tmp_name = tempfile.mkstemp(prefix=".capsule.yaml.", dir=capsule_dir)
     tmp = Path(tmp_name)
     try:

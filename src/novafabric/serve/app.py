@@ -13990,7 +13990,9 @@ def create_app(
             }
 
     @app.post("/api/seal/ratchet/rotate", dependencies=[Depends(verify_token)])
-    async def api_ratchet_rotate(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    async def api_ratchet_rotate(
+        body: dict[str, Any] = Body(...), actor_fp: str = Depends(verify_token)
+    ) -> dict[str, Any]:
         """Advance to the next signing epoch; erase the previous chain key."""
         require_types(body, strings=("node_id",))
         node_id = str(body.get("node_id") or "").strip()
@@ -14004,7 +14006,7 @@ def create_app(
         try:
             from novafabric.trust.novaseal.ratchet import rotate
 
-            state = rotate(node_id)
+            state = rotate(node_id, actor=f"serve:{actor_fp}")
             return {"ok": True, "state": _ratchet_state_public(state)}
         except RatchetError as exc:
             # NovaFabric's own message (no state yet, corrupt state by file name).
