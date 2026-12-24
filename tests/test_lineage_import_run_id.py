@@ -207,3 +207,62 @@ def test_provenance_edges_without_a_run_id_take_the_manifest_one(tmp_path: Path)
 
     assert named[0]["capsule_run_id"] == RUN_A
     assert plain[0]["capsule_run_id"] == "plain"
+
+
+def test_a_trimmed_copy_elsewhere_does_not_replace_the_run(tmp_path: Path) -> None:
+    db = tmp_path / "db"
+    edges = [_edge("a1", RUN_A), _edge("a2", RUN_A, "d@v1"), _edge("a3", RUN_A, "t@v1")]
+    index_capsule_lineage(_capsule(tmp_path / "runs" / RUN_A, RUN_A, *edges), db_path=db)
+
+    result = index_capsule_lineage(
+        _capsule(tmp_path / "x" / "copy", RUN_A, edges[0]), db_path=db
+    )
+
+    assert result.skipped
+    assert "2 of its 3 edge(s) are not in this one" in (result.warning or "")
+    assert _rows(db) == {"a1": RUN_A, "a2": RUN_A, "a3": RUN_A}
+
+
+def test_a_full_or_fuller_copy_elsewhere_is_indexed(tmp_path: Path) -> None:
+    db = tmp_path / "db"
+    first, second = _edge("a1", RUN_A), _edge("a2", RUN_A, "d@v1")
+    index_capsule_lineage(_capsule(tmp_path / "x" / "trimmed", RUN_A, first), db_path=db)
+
+    result = index_capsule_lineage(
+        _capsule(tmp_path / "y" / "full", RUN_A, first, second), db_path=db
+    )
+
+    assert (result.skipped, result.edges_dropped) == (False, 0)
+    assert _rows(db) == {"a1": RUN_A, "a2": RUN_A}
+
+
+def test_a_trimmed_capsule_in_a_folder_named_after_the_run_is_reported(tmp_path: Path) -> None:
+    full = _capsule(
+        tmp_path / "x" / RUN_A, RUN_A, _edge("a1", RUN_A), _edge("a2", RUN_A, "d@v1")
+    )
+    trimmed = _capsule(tmp_path / "y" / RUN_A, RUN_A, _edge("a1", RUN_A))
+
+    first = CliRunner().invoke(app, ["lineage", "import", str(full)])
+    second = CliRunner().invoke(app, ["lineage", "import", str(trimmed)])
+
+    assert (first.exit_code, second.exit_code) == (0, 0)
+    assert "Warning" not in first.stderr
+    assert f"1 edge(s) that the index had for {RUN_A} are not in this capsule" in second.stderr
+
+
+def test_text_that_cannot_be_stored_skips_only_its_capsule(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    bad_id = _capsule(runs / "a-bad-id", RUN_B, _edge("b1", RUN_B))
+    (bad_id / "capsule.yaml").write_text('run_id: "\\uD800x"\n')
+    _capsule(runs / "b-bad-edge", RUN_B, _edge("b2", RUN_B, "\ud800@v1"))
+    _capsule(runs / RUN_A, RUN_A, _edge("a1", RUN_A))
+
+    outcome = CliRunner().invoke(app, ["lineage", "import", str(runs)])
+
+    assert outcome.exit_code == 1
+    assert outcome.exception is None or isinstance(outcome.exception, SystemExit)
+    assert outcome.output.count("UTF-8 cannot store") == 2
+    assert f"indexed {RUN_A}" in outcome.output
+    results = {r.folder: r for r in import_capsule_dir(runs, db_path=tmp_path / "db")}
+    assert [results[n].skipped for n in ("a-bad-id", "b-bad-edge", RUN_A)] == [True, True, False]
+    assert _rows(tmp_path / "db") == {"a1": RUN_A}
