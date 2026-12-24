@@ -380,6 +380,23 @@ _MAX_AIRFLOW_ID_CHARS = 250
 #: Where a call record keeps the identity. The sender stated it; nothing checked it.
 AIRFLOW_EXTENSION_KEY = "io.novafabric.airflow"
 
+#: What MLflow writes about itself on a span, as JSON text, and the name it is kept under.
+#: MLflow 3.19.0 takes both out of an export with GenAI attributes. The experiment is on a
+#: root span only, and only if the traced program named one.
+_MLFLOW_NAMES = {
+    "trace_id": "mlflow.traceRequestId",
+    "experiment_id": "mlflow.experimentId",
+}
+#: The form of each: what an MLflow tracking server gives out, with or without JSON quotes.
+_MLFLOW_IDS = {
+    "trace_id": re.compile(r'(")?(?P<id>tr-(?!0{32})[0-9a-f]{32})(?(1)")'),
+    "experiment_id": re.compile(r'(")?(?P<id>[0-9]{1,32})(?(1)")'),
+}
+#: The instrumentation scopes of MLflow's own tracer start with this.
+_MLFLOW_SCOPE = "mlflow."
+#: Where a call record keeps the MLflow trace. The sender stated it; nothing checked it.
+MLFLOW_EXTENSION_KEY = "io.novafabric.mlflow"
+
 _KNOWN_KEYS = _MODEL_KEYS | _CONTENT_KEYS | _TOOL_KEYS | _AGENT_KEYS | _MARKER_KEYS
 
 _MODEL_OPERATIONS = frozenset({"chat", "text_completion", "generate_content", "embeddings"})
@@ -780,7 +797,8 @@ def _parse_export(payload: Any) -> list[dict[str, Any]]:
 class CallOrigin(NamedTuple):
     """Which spans of the export a call record came from; 0 means nothing to tell.
 
-    Numbers, not ids: a capsule holds no id of the exporting system.
+    Numbers, not ids: of the exporter's ids a capsule holds only an MLflow trace's
+    (:data:`MLFLOW_EXTENSION_KEY`).
     """
 
     #: 1-based number of the call's trace, when the capsule holds several.
@@ -1190,6 +1208,41 @@ def _airflow_identity(attrs: dict[str, Any], names: NameScan) -> dict[str, str |
     return found
 
 
+def _is_mlflow_span(span: dict[str, Any]) -> bool:
+    return (
+        span["scope"][0].startswith(_MLFLOW_SCOPE)
+        or _MLFLOW_NAMES["trace_id"] in span["attributes"]
+    )
+
+
+def _mlflow_traces(spans: list[dict[str, Any]], names: NameScan) -> dict[str, dict[str, str]]:
+    """The MLflow trace and experiment of each trace id of *spans* that MLflow sent.
+
+    MLflow makes its trace id from the OTLP one, so that is used where a span does not
+    state it. An id of another form, one that the search for secrets changes, and two
+    different ids for one trace are left out, never cut. Without a trace id there is
+    nothing to look up, so the experiment is left out too.
+    """
+    said: dict[str, dict[str, set[str | None]]] = {}
+    for span in filter(_is_mlflow_span, spans):
+        attrs = {_MLFLOW_NAMES["trace_id"]: f"tr-{span['trace_id']}", **span["attributes"]}
+        ids = said.setdefault(span["trace_id"], {name: set() for name in _MLFLOW_NAMES})
+        for name, key in _MLFLOW_NAMES.items():
+            if key in attrs:
+                value = attrs[key]
+                match = _MLFLOW_IDS[name].fullmatch(value) if isinstance(value, str) else None
+                found = match["id"] if match else None
+                ids[name].add(found if found and names.redact(found) == found else None)
+    traces: dict[str, dict[str, str]] = {}
+    for trace, ids in said.items():
+        # One id, and the same on every span that states it.
+        single = {name: next(iter(found)) for name, found in ids.items() if len(found) == 1}
+        kept = {name: value for name, value in single.items() if value is not None}
+        if "trace_id" in kept:
+            traces[trace] = kept
+    return traces
+
+
 def _split_unknown(
     attrs: dict[str, Any],
     result: GenAIIngestResult,
@@ -1372,7 +1425,7 @@ def _fold_ids(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     OTLP/JSON writes an id's bytes as hex, so ``AB`` and ``ab`` are one id.
     Compared as sent, one trace split in two, a parent looked missing and a
-    repeated span went unreported. Ingest only compares ids and stores none;
+    repeated span went unreported. Ingest compares ids and stores only an MLflow trace's;
     :func:`parse_otlp_json` keeps them as sent for readers that record them.
     """
 
@@ -1550,6 +1603,7 @@ def _map_spans(
     origins, result.trace_count = _origins(spans)
     check = _TraceCheck()
     framework_tools = _framework_tool_spans(spans)
+    mlflow_traces = _mlflow_traces(spans, names)
     for span, origin in zip(spans, origins, strict=True):
         attrs = span["attributes"]
         # ADR-0098: translate the OpenInference vocabulary (LangChain,
@@ -1616,7 +1670,9 @@ def _map_spans(
                 if k not in (SEVERITY_NUMBER_ATTR, SEVERITY_TEXT_ATTR)
             }
         airflow = _airflow_identity(attrs, names)
-        attrs = {k: v for k, v in attrs.items() if k not in airflow}
+        mlflow = mlflow_traces.get(span["trace_id"], {}) if _is_mlflow_span(span) else {}
+        kept = airflow.keys() | {_MLFLOW_NAMES[field] for field in mlflow}
+        attrs = {k: v for k, v in attrs.items() if k not in kept}
         tool_name = attrs.get("gen_ai.tool.name")
         tool_name = str(tool_name) if tool_name else span["name"]
         check.call(kind, attrs, tool_name)
@@ -1667,6 +1723,8 @@ def _map_spans(
             event.setdefault("extensions", {})[AIRFLOW_EXTENSION_KEY] = {
                 fields[key]: airflow[key] for key in sorted(airflow)
             }
+        if mlflow:
+            event.setdefault("extensions", {})[MLFLOW_EXTENSION_KEY] = dict(mlflow)
         if unmapped:
             event["otlp.unmapped"] = unmapped
         gate.attach(event)
