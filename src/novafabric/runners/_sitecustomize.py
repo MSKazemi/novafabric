@@ -40,9 +40,9 @@ HOOK_LOADER: str = textwrap.dedent("""\
             _run_id = _P(_capsule_dir).name
             _w = _CW(run_id=_run_id, base_dir=_P(_capsule_dir).parent)
             _w._dir = _P(_capsule_dir)
-            # --fast-emit (ADR-0092 slice B): register import-triggered hooks so
-            # an unused SDK is never imported at startup just to be patched.
-            # Default (unset/"0"): eager install_all, present SDKs imported now.
+            # Either way an SDK is patched when the workload imports it, never
+            # imported here. install_all also reads the settings, binds the scope
+            # and follows threads; --fast-emit (ADR-0092 slice B) leaves those out.
             if _os.environ.get("NOVAFABRIC_FAST_EMIT") == "1":
                 from novafabric.capture.hooks import install_all_deferred as _ia
             else:
