@@ -657,6 +657,8 @@ def emit_openlineage_cmd(
             )
             raise typer.Exit(code=1)
 
+    from http.client import HTTPException  # noqa: PLC0415 — a malformed URL or answer
+
     from novafabric.lineage._ol_transport import emit_to
 
     effective_facets = with_facets or otel_correlation
@@ -679,7 +681,7 @@ def emit_openlineage_cmd(
         echo_skipped_lines(capsule_dir, skipped, OPENLINEAGE_EVENTS)
         try:
             emit_to(events, target)
-        except (OSError, ValueError) as exc:  # URLError is an OSError
+        except (OSError, ValueError, HTTPException) as exc:  # URLError is an OSError
             # Say what reached the target, not a traceback (review cli-b-16).
             reason = str(exc)
             if shown != target:

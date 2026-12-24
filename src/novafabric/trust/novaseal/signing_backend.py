@@ -270,7 +270,12 @@ class AwsKmsSigningBackend:
                     "Install it with: pip install novafabric[seal-aws]"
                 ) from exc
             import boto3
-            self._client = boto3.client("kms", region_name=self._region)
+            from botocore.config import Config
+
+            # botocore waits 60 s for each attempt; the number of attempts is unchanged.
+            self._client = boto3.client(
+                "kms", region_name=self._region, config=Config(connect_timeout=10)
+            )
         return self._client
 
     def sign_digest(self, digest: bytes) -> bytes:

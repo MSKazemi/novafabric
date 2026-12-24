@@ -77,6 +77,10 @@ aws kms create-key \
   --key-usage SIGN_VERIFY
 ```
 
+If KMS cannot be reached, signing waits at most 10 seconds for each attempt to connect; the
+number of attempts is the AWS SDK's own (`AWS_MAX_ATTEMPTS`). The capture then ends unsealed,
+with a warning (works today).
+
 ### 2.2 Software Key Store (Development / Air-gapped Minimum)
 
 For development, on-premises and air-gapped environments (the `local` profile):
