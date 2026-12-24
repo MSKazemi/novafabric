@@ -868,7 +868,8 @@ export interface paths {
          *     Skips assets already present in the registry — the configured one, or the
          *     default registry when ``server.db_path`` is unset (``db_path`` is then
          *     ``None``, which the engine reads as "do not filter"). ``total_capsules_analyzed``
-         *     is the number of capsules read, at most ``capsule_limit``.
+         *     is the number of capsules read, at most ``capsule_limit``. 413 when a file of one
+         *     of them is over a read limit: suggestions from the others would read as complete.
          */
         get: operations["get_registration_suggestions_v0_runs_suggest_register_get"];
         put?: never;
@@ -2872,7 +2873,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description The request body exceeds the configured size limit. */
+            /** @description The request body, or a capsule file the route reads, exceeds a size limit. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -3142,6 +3143,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            /** @description The request body, or a capsule file the route reads, exceeds a size limit. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -3233,6 +3243,15 @@ export interface operations {
             };
             /** @description The request conflicts with the current state of the resource. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The request body, or a capsule file the route reads, exceeds a size limit. */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
