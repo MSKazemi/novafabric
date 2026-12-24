@@ -5,7 +5,7 @@
  * waterfall, Thread and Swimlane tabs and the Events view share the selected event (`?event=`, #268 second and third slices). Extracted verbatim from the former RunsTab monolith —
  * behavior frozen.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
 import type { RunSummary, FullCapsule, RedactionProof, ForensicsTimeline } from '../../../../lib/api';
@@ -36,6 +36,7 @@ import type { DetailView, ReplayResult, RunAction } from './types';
 import InvestigationLinks from '../../InvestigationLinks';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../../lib/investigationContext';
 import type { DiffPair } from '../../../../lib/diffUrlState';
+import { useBeforeHistoryMove } from '../../../../lib/useUrlState';
 import SkippedLineageNote from './SkippedLineageNote';
 import SealInvalidBadge from './SealInvalidBadge';
 import SealStatusNotice from '../../../ui/SealStatusNotice';
@@ -126,17 +127,13 @@ export default function RunInspector({
   // Back and Forward between events of the trace: focus on a call follows the selection.
   const traceRef = useRef<HTMLDivElement>(null);
   const runId = capsule?.run_id;
-  useEffect(() => {
-    const onPop = () => {
-      const q = new URLSearchParams(window.location.search);
-      const key = q.get('event') ?? '';
-      if (!capsule || q.get('run') !== runId || key === '' || key === selectedEventKey) return;
-      if (!traceRef.current?.contains(document.activeElement)) return;
-      if (traceSelection(capsule, key).notDrawn === null) setArrival('trace');
-    };
-    window.addEventListener('popstate', onPop, true);
-    return () => window.removeEventListener('popstate', onPop, true);
-  }, [capsule, runId, selectedEventKey]);
+  useBeforeHistoryMove(() => {
+    const q = new URLSearchParams(window.location.search);
+    const key = q.get('event') ?? '';
+    if (!capsule || q.get('run') !== runId || key === '' || key === selectedEventKey) return;
+    if (!traceRef.current?.contains(document.activeElement)) return;
+    if (traceSelection(capsule, key).notDrawn === null) setArrival('trace');
+  });
   return (
     <section
       id={RUN_DETAIL_ID}
