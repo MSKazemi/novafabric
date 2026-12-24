@@ -17,7 +17,12 @@ from urllib.parse import unquote_plus
 
 from pydantic import BaseModel, Field, field_validator
 
-from novafabric.capture._url_params import CODE_MIN_CHARS, CREDENTIAL_PARAMS
+from novafabric.capture._url_params import (
+    CODE_MIN_CHARS,
+    CREDENTIAL_PARAMS,
+    NESTED_CREDENTIAL_PARAMS,
+    innermost_name,
+)
 
 #: ``scheme://`` followed by an authority that holds an ``@``: everything up to
 #: the last ``@`` before the path, query or fragment is userinfo.
@@ -51,7 +56,9 @@ def _masked_parameter(parameter: str) -> str:
     name, separator, value = parameter.partition("=")
     # A URL copied out of HTML or XML separates with ``&amp;``.
     lowered = unquote_plus(name).lower().removeprefix("amp;")
-    if not value or lowered not in CREDENTIAL_PARAMS:
+    if not value or not (
+        lowered in CREDENTIAL_PARAMS or innermost_name(lowered) in NESTED_CREDENTIAL_PARAMS
+    ):
         return parameter
     if lowered == "code" and len(value) < CODE_MIN_CHARS:
         return parameter

@@ -15,6 +15,7 @@ import re
 from typing import Any
 
 from novafabric._percent_names import decode_parameter_names
+from novafabric.capture._url_params import NESTED_CREDENTIAL_PARAMS, innermost_name
 
 #: Version of the redaction ruleset recorded in ``manifest.json``.
 #: v2 adds line-level redaction (:func:`redact_line`) for log members.
@@ -315,14 +316,11 @@ def _nested_name_is_secret(name: str) -> bool:
     Only the innermost: in ``token_filter[status]=active`` the value is no secret.
     ``code`` is left out, as ``filter[code]=`` usually holds a plain one.
     """
-    if not name.endswith("]"):
-        return False
-    parts = name.replace("]", "").split("[")
-    while parts and (not parts[-1] or parts[-1].isdigit()):
-        parts.pop()
-    return bool(parts) and bool(
-        DENY_KEY_PATTERN.search(parts[-1])
-        or re.fullmatch(_QUERY_SECRET_NAMES, parts[-1], re.IGNORECASE)
+    innermost = innermost_name(name)
+    return bool(innermost) and bool(
+        innermost.lower() in NESTED_CREDENTIAL_PARAMS  # what a capsule masks
+        or DENY_KEY_PATTERN.search(innermost)
+        or re.fullmatch(_QUERY_SECRET_NAMES, innermost, re.IGNORECASE)
     )
 
 

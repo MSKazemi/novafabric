@@ -88,7 +88,7 @@ stages in order:
    workload's exit code is unchanged.
 9. **Seal**, if configured. See step 2 below.
 
-Steps 5–8 work today. Detection is rule-based (`gitleaks-core-v0`, pack 0.12.1),
+Steps 5–8 work today. Detection is rule-based (`gitleaks-core-v0`, pack 0.12.2),
 so a secret in a format no rule matches is not found. For example, a bare AWS
 secret access key is matched only when its key name is next to it, and a password
 outside a `user:password@` URL is matched only as the value of a secret flag in a
