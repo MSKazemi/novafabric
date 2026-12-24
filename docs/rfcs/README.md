@@ -29,7 +29,7 @@ answer within a week.
 |---|---|---|---|
 | [0001](RFC-0001-runs-partition-key-vs-tenant-idempotency.md) | `runs` partition key vs. tenant idempotency | **Accepted** (option C) | closed 2026-08-06 |
 | [0002](RFC-0002-required-checks-and-review.md) | Required checks, review rules and emergency override on `main` | **Accepted** (D1, D2, D4, D6) | none run |
-| [0003](RFC-0003-server-storage-236.md) | Optional durable object storage for the server's finalized capsules | **Draft** (future design) | not started |
+| [0003](RFC-0003-server-storage-236.md) | Optional durable object storage for the server's finalized capsules | **Draft** (an experimental, opt-in store exists) | not started |
 | [0004](RFC-0004-mcp-remote-http-246.md) | Opt-in remote Streamable HTTP transport for the MCP evidence server | **Draft** (blocked on tenant-partitioned capsule storage) | not started |
 | [0005](RFC-0005-runai-offline-evidence-cli.md) | `nova evidence runai`: offline evidence from Run:ai exports | **Accepted** (experimental) | none run |
 
