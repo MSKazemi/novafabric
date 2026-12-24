@@ -110,6 +110,12 @@ The payload is read for model calls (`model_call`, `ModelCallCompleted`, `ModelC
 tool calls (`tool_call`, `ToolCallCompleted`, `ToolCallFailed`) only. A time that cannot be read is
 replaced by the time of ingestion, with a warning. DuckDB has no column for `tokens_total` alone.
 
+A captured model call whose counts are not the whole of what it used, such as a stream that was cut,
+has `payload.usage_incomplete: true`. DuckDB stores its counts and marks the row as incomplete, so
+reports count the call in `calls_without_tokens` and `calls_without_usage`. ClickHouse has no column
+for the mark. An event without the field, which includes every one from an earlier version, is read
+as before.
+
 **Whose event it is.** These can say it, in this order:
 
 1. **The event**, in `tenant` or `tenant_id`. It is a claim by whoever sent it. `nova capture` has no

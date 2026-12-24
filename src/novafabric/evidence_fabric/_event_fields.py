@@ -196,7 +196,12 @@ def analytic_fields(event: Mapping[str, Any]) -> AnalyticFields:
     if tokens_in is None and tokens_out is None and total is None:
         tokens_in, tokens_out = map(_count, _payload_tokens(event).values())
         # An envelope says null for a count it does not have, so its 0 is a measured 0.
-        usage_reported = tokens_in is not None and tokens_out is not None
+        # The counts of a cut stream stop where it did, and capture says so in a flag.
+        usage_reported = (
+            tokens_in is not None
+            and tokens_out is not None
+            and call.get("usage_incomplete") is not True
+        )
     else:
         # A flat 0/0 alone is how "no usage" is written, not a measured free call.
         usage_reported = bool(tokens_in or tokens_out)

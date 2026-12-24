@@ -269,6 +269,50 @@ def test_an_envelope_value_that_cannot_be_stored_is_named(
     assert invalid_fields({"run_id": "r", "event_type": event_type, **fields}) == [named]
 
 
+def _captured_payload(tmp_path: Path, **record: Any) -> dict[str, Any]:
+    capsule = tmp_path / "capsule"
+    capsule.mkdir()
+    call = {
+        "gen_ai.request.model": "gpt-4o", "status": "success",
+        "gen_ai.usage.input_tokens": 1000, "gen_ai.usage.output_tokens": 3,
+    }
+    (capsule / "model-calls.jsonl").write_text(json.dumps({**call, **record}) + "\n")
+    sink = SpoolSink(tmp_path / "spool")
+    emit_call_events_from_capsule(sink, capsule, run_id=_RUN, agent_id="a")
+    sink.close()
+    [segment] = (tmp_path / "spool").glob("*.jsonl")
+    payload = json.loads(segment.read_bytes()[_SPOOL_HEADER:])["payload"]
+    assert isinstance(payload, dict)
+    return payload
+
+
+def test_the_counts_of_a_cut_stream_are_not_reported_as_the_whole(tmp_path: Path) -> None:
+    payload = _captured_payload(
+        tmp_path, status="error", extensions={"io.novafabric.stream_complete": False}
+    )
+    assert payload["usage_incomplete"] is True
+    event = {"run_id": _RUN, "event_type": "ModelCallFailed", "tenant_id": "a", "payload": payload}
+    assert invalid_fields(event) == []
+    fields = analytic_fields(event)
+    assert (fields.tokens_in, fields.tokens_out, fields.usage_reported) == (1000, 3, False)
+    now = datetime.now(timezone.utc)
+    with DuckDBAccumulator(Path(":memory:")) as store:
+        store.ingest_capsule_events([event])
+        report = store.query_cost_report("a", now - timedelta(days=1), now + timedelta(days=1))
+    assert (report["gpt-4o"]["tokens_in"], report["gpt-4o"]["calls_without_tokens"]) == (1000, 1)
+
+
+def test_a_whole_count_carries_no_flag(tmp_path: Path) -> None:
+    assert "usage_incomplete" not in _captured_payload(tmp_path)
+
+
+@pytest.mark.parametrize("flag", [{}, {"usage_incomplete": False}, {"usage_incomplete": None}])
+def test_an_event_without_the_flag_is_read_as_before(flag: dict[str, Any]) -> None:
+    payload = {"model_id": "m", "input_tokens": 5, "output_tokens": 0, **flag}
+    event = {"run_id": "r", "event_type": "ModelCallCompleted", "payload": payload}
+    assert analytic_fields(event).usage_reported is True
+
+
 @pytest.mark.parametrize("payload", [None, [], "text", 5, {"usage": "text"}, {"usage": None}])
 def test_a_payload_of_another_shape_is_an_event_without_details(payload: Any) -> None:
     event = {"run_id": "r", "event_type": "ModelCallCompleted", "tenant_id": "a", "payload": payload}
