@@ -8119,6 +8119,8 @@ policy action returns an explicit allow. Today exactly one stage is protected:
   authenticated identity, so do not key an allow on it.
 - A refusal exits `1` and is recorded as a `policy.deny` audit event with
   `action: promote_direct`.
+- When the policy allows and the evaluation or significance gate then refuses, a `promote.refused`
+  event follows the `policy.allow` one and names the `gate`, `to_status`, `reason` and `decision_id`.
 - The intended route into `production` is `nova promote propose` + `nova promote approve`.
 
 #### nova promote keygen --identity NAME

@@ -1094,6 +1094,22 @@ def _check_promote_gates(
             ),
         )
 
+    def refused(gate: str, reason: str) -> PromotionBlockedError:
+        # The policy entry above may be an allow: without this one the audit log
+        # would show an allowed promotion and no refusal.
+        AuditLog(resolve_audit_log_path()).append(
+            event_type=AuditEventType.PROMOTE_REFUSED,
+            actor=actor,
+            resource_id=f"{name}@{version}",
+            details={
+                "decision_id": decision.decision_id,
+                "gate": gate,
+                "to_status": to_status.value,
+                "reason": reason,
+            },
+        )
+        return PromotionBlockedError(reason)
+
     if (
         row["asset_type"] == AssetType.agent.value
         and to_status in _AGENT_GATE_STATUSES
@@ -1102,14 +1118,15 @@ def _check_promote_gates(
         # without it, each suite's latest result is the evidence and every one must pass.
         and not _has_passing_eval(conn, row["id"], latest_only=not significance_gate)
     ):
-        raise PromotionBlockedError(
+        raise refused(
+            "eval",
             f"Agent '{name}@{version}' has no passing evaluation"
             + (
                 ""
                 if significance_gate
                 else " (its most recent evaluation must pass, in every suite)"
             )
-            + f". Run `nova eval agent {name}@{version}` first, or use --force to override."
+            + f". Run `nova eval agent {name}@{version}` first, or use --force to override.",
         )
 
     # Opt-in statistical-significance gate (ADR-0080, gap-004). Only blocks on
@@ -1145,16 +1162,18 @@ def _check_promote_gates(
             observations=observations,
         )
         if blocked:
-            raise PromotionBlockedError(
+            raise refused(
+                "significance",
                 f"Agent '{name}@{version}' blocked by significance gate: "
-                f"{sig_reason}. Use --force to override."
+                f"{sig_reason}. Use --force to override.",
             )
         if failing:
-            raise PromotionBlockedError(
+            raise refused(
+                "significance",
                 f"Agent '{name}@{version}' blocked by significance gate: a newer "
                 f"evaluation failed (suite {', '.join(failing)}) and there are too few "
                 "passing results on the same dataset version to call it noise. Evaluate "
-                "it again, or use --force to override."
+                "it again, or use --force to override.",
             )
     return not decision.allow
 

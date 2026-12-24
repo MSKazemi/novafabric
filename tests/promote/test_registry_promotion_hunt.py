@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -355,3 +356,25 @@ def test_refused_approve_and_unregister_calls_are_audited(tmp_path: Path, db: Pa
         ["approve_asset"] * 2 + ["unregister_asset"] * 2
     )
     assert all(e["error"] for e in refused)
+
+
+def _audit_events(tmp_path: Path) -> list[dict[str, Any]]:
+    lines = (tmp_path / "audit.log").read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines]
+
+
+def test_an_eval_refusal_is_recorded_after_the_policy_allow(tmp_path: Path, db: Path) -> None:
+    _register(tmp_path, db, "1.0.0", asset_type="agent")
+
+    with pytest.raises(service.PromotionBlockedError, match="no passing evaluation"):
+        service.promote_asset("t", "1.0.0", AssetStatus.staging, "ci", db_path=db)
+
+    refused = _audit_events(tmp_path)[-1]
+    assert refused["event_type"] == "promote.refused"
+    assert (refused["actor"], refused["resource_id"]) == ("ci", "t@1.0.0")
+    assert (refused["details"]["gate"], refused["details"]["to_status"]) == ("eval", "staging")
+    assert "no passing evaluation" in refused["details"]["reason"]
+
+    service.promote_asset("t", "1.0.0", AssetStatus.staging, "ci", force=True, db_path=db)
+    events = [e["event_type"] for e in _audit_events(tmp_path)]
+    assert events == ["policy.allow", "promote.refused", "policy.allow"]
