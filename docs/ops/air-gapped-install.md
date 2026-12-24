@@ -453,7 +453,10 @@ in-bundle name is absolute or holds a `..`, `.` or empty component, a NUL or a
 backslash: the offline verifier refuses those, so the builder never signs a
 bundle it would reject. The Python `novafabric.export_blob.airgap.verify_bundle`
 applies the same rules as `verify_airgap_bundle.py` (one regular-file entry per
-name, the manifest's paths, sizes and payload type).
+name, the manifest's paths, sizes and payload type). Both refuse, before they read
+it, an extended tar header over 1 MiB, more than 16 in a row, over 16 MiB of them
+together (1 MiB for global ones), and a sparse entry (works today). The builder
+writes none of these.
 
 ### 8.2 Verify and install (isolated host)
 

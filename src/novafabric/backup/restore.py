@@ -65,7 +65,6 @@ import re
 import shutil
 import sqlite3
 import subprocess
-import tarfile
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -79,6 +78,7 @@ from novafabric._dsn import connect_bounds, libpq_args
 from novafabric._oneline import printable
 from novafabric._safe_path import fsync_dir
 from novafabric._sqlite_util import read_database, refuse_database_in_sealed_capsule
+from novafabric.backup._archive import open_set
 from novafabric.backup.coverage import (
     AUDIT_ARC,
     CAPSULE_DIR_ARC,
@@ -647,7 +647,7 @@ def _reject_non_regular_members(set_path: Path, paths: list[str]) -> None:
     member's path and still pass the digest check. A set written by
     ``create_backup`` only ever holds regular-file members.
     """
-    with tarfile.open(set_path, "r:gz") as tar:
+    with open_set(set_path) as tar:
         for path in paths:
             try:
                 info = tar.getmember(path)
@@ -1035,7 +1035,7 @@ def _erased_since(
                 if member.origin != "audit" or member.path != AUDIT_ARC:
                     continue
                 copy = Path(tmp) / "audit.jsonl"
-                with tarfile.open(set_path, "r:gz") as tar:
+                with open_set(set_path) as tar:
                     fh = tar.extractfile(member.path)
                     if fh is not None:
                         with fh:
@@ -1201,7 +1201,7 @@ def _extract_members(
     """
     home_resolved = home.resolve()
     count = 0
-    with tarfile.open(set_path, "r:gz") as tar:
+    with open_set(set_path) as tar:
         for member in members:
             fh = tar.extractfile(member.path)
             if fh is None:  # verify guarantees presence; belt-and-suspenders
@@ -1946,7 +1946,7 @@ def _run_pg_restore(
 
     with tempfile.TemporaryDirectory(prefix="nova-restore-pg-") as tmp:
         dump_path = Path(tmp) / _PG_DUMP_MEMBER
-        with tarfile.open(set_path, "r:gz") as tar:
+        with open_set(set_path) as tar:
             fh = tar.extractfile(_PG_DUMP_MEMBER)
             if fh is None:
                 return RestoreStepResult(
@@ -2361,7 +2361,7 @@ def _preflight_replace(set_path: Path, dsn: str) -> list[str]:
         )
     with tempfile.TemporaryDirectory(prefix="nova-restore-pg-") as tmp:
         dump_path = Path(tmp) / _PG_DUMP_MEMBER
-        with tarfile.open(set_path, "r:gz") as tar:
+        with open_set(set_path) as tar:
             fh = tar.extractfile(_PG_DUMP_MEMBER)
             if fh is None:
                 raise RestoreError(f"pg-dump set has no {_PG_DUMP_MEMBER} member")

@@ -12298,6 +12298,10 @@ Requires no live deployment, network, or private keys. A set that lists no
 members, or that holds an entry its manifest does not list (an added file, or a
 second entry under a listed name; directory entries are ignored), fails.
 
+An archive whose headers would take too much memory is refused before they are read (works today), here
+and by `nova restore`: an extended tar header over 1 MiB, more than 16 in a row, a sparse entry, or
+extended headers that together exceed 16 MiB or 32 times the size of the file, whichever is more.
+
 ```bash
 nova backup verify nova-backup-01J....tar.gz
 nova backup verify set.tar.gz --signer-key /etc/novafabric/seal.crt
