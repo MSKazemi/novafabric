@@ -14,7 +14,8 @@ import { clusterListProblem, useClusterList } from "./useClusterList.js";
 
 interface Props {
   token: string;
-  onSelectCluster: (clusterId: number) => void;
+  /** Omitted when there is no graph to open a cluster in. */
+  onSelectCluster?: (clusterId: number) => void;
   /** A new value reads the list again (the server's clusters changed). */
   version?: number;
 }
@@ -81,7 +82,14 @@ export function TreemapView({ token, onSelectCluster, version }: Props): React.R
           No clusters yet.
         </div>
       )}
-      <svg width={size.w} height={size.h} style={{ display: "block" }}>
+      {/* Hundreds of cells would be hundreds of Tab stops: the table is the way by keyboard. */}
+      <svg
+        width={size.w}
+        height={size.h}
+        style={{ display: "block" }}
+        role="img"
+        aria-label="Cluster sizes. The Table view lists the same clusters and works with the keyboard."
+      >
         {cells.map((c) => {
           const w = c.x1 - c.x0;
           const h = c.y1 - c.y0;
@@ -90,9 +98,11 @@ export function TreemapView({ token, onSelectCluster, version }: Props): React.R
             <g
               key={c.cluster_id}
               transform={`translate(${c.x0},${c.y0})`}
-              style={{ cursor: "pointer" }}
-              onClick={() => onSelectCluster(c.cluster_id)}
+              style={onSelectCluster && { cursor: "pointer" }}
+              onClick={onSelectCluster && (() => onSelectCluster(c.cluster_id))}
             >
+              {/* A small cell has no room for its label. */}
+              <title>{`cluster ${c.cluster_id} (${c.agent_count})`}</title>
               <rect
                 width={w}
                 height={h}

@@ -26,6 +26,11 @@ import type {
   BatchCheckpointEvent,
 } from "./types.js";
 
+/** What to log for a frame that failed: a JSON error quotes the frame, which holds captured names. */
+function loggable(e: unknown): unknown {
+  return e instanceof SyntaxError ? "not valid JSON" : e;
+}
+
 const MAX_BACKOFF_MS = 10_000;
 const INITIAL_BACKOFF_MS = 250;
 
@@ -210,7 +215,7 @@ export class TDPClient {
       }
       for (const h of this.deltaHandlers) h(event);
     } catch (e) {
-      console.error("[TDPClient] failed to parse text frame:", e);
+      console.error("[TDPClient] failed to parse text frame:", loggable(e));
     }
   }
 
@@ -332,7 +337,7 @@ export class TDPClient {
         const event = JSON.parse(ev.data as string) as MetricSummaryEvent;
         for (const h of this.metricHandlers) h(event);
       } catch (e) {
-        console.error("[TDPClient] failed to parse SSE frame:", e);
+        console.error("[TDPClient] failed to parse SSE frame:", loggable(e));
       }
     };
 

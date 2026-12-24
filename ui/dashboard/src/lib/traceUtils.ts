@@ -42,12 +42,20 @@ export function parseTs(s: string | undefined): number {
   return isNaN(d.getTime()) ? 0 : d.getTime();
 }
 
+/** A captured `content` as text: providers also send a list of parts or an object. */
+function contentText(content: unknown): string {
+  if (content === undefined || content === null) return '';
+  if (typeof content === 'string') return content;
+  const parts = Array.isArray(content) ? content.map(p => (p as { text?: unknown } | null)?.text) : [];
+  return parts.length > 0 && parts.every(t => typeof t === 'string') ? parts.join('\n') : JSON.stringify(content) ?? '';
+}
+
 // ─── Agent inference from system prompt ──────────────────────────────────────
 
 export function inferAgentFromMessages(
   messages: Array<{ role: string; content: string }>,
 ): string | undefined {
-  const sys = messages.find(m => m.role === 'system')?.content ?? '';
+  const sys = contentText(messages.find(m => m?.role === 'system')?.content);
   if (!sys) return undefined;
 
   // "You are the Mission Commander for …" → "mission_commander"
@@ -78,7 +86,9 @@ export interface NormalizedModelCall {
   maxTokens?: number;
 
   finishReason?: string;
-  completionPreview?: string;
+  completionPreview?: string; // first 500 characters
+  /** Length of the whole completion. */
+  completionChars: number;
 
   inputTokens?: number;
   outputTokens?: number;
@@ -109,7 +119,10 @@ export interface NormalizedToolCall {
   mutationClass?: string;
 
   arguments?: Record<string, unknown>;
-  resultText?: string;      // extracted text preview (first 500 chars)
+  resultText?: string;      // extracted text preview (first 500 chars of the first part)
+  /** Length of the whole first part, and how many parts the result has. */
+  resultChars: number;
+  resultParts: number;
   resultError: boolean;
 
   mcpServerName?: string;
@@ -124,14 +137,15 @@ export interface NormalizedToolCall {
 export function normalizeModelCall(raw: Record<string, unknown>): NormalizedModelCall {
   const g = (k: string) => raw[k];
 
-  const messages = (g('gen_ai.request.messages') as Array<{ role: string; content: string }>) ?? [];
-  const choices = (g('gen_ai.response.choices') as Array<{
+  const list = (k: string) => (Array.isArray(g(k)) ? (g(k) as unknown[]).filter(v => !!v && typeof v === 'object') : []);
+  const messages = list('gen_ai.request.messages') as Array<{ role: string; content: string }>;
+  const choices = list('gen_ai.response.choices') as Array<{
     finish_reason?: string;
-    message?: { content?: string };
-  }>) ?? [];
+    message?: { content?: unknown };
+  }>;
 
   const finishReason = choices[0]?.finish_reason;
-  const completionText = choices[0]?.message?.content;
+  const completionText = contentText(choices[0]?.message?.content);
 
   const cache = g('nova.cache') as { hit?: boolean; kind?: string } | undefined;
 
@@ -155,6 +169,7 @@ export function normalizeModelCall(raw: Record<string, unknown>): NormalizedMode
     maxTokens: g('gen_ai.request.max_tokens') as number | undefined,
     finishReason,
     completionPreview: completionText ? completionText.slice(0, 500) : undefined,
+    completionChars: completionText.length,
     inputTokens: g('gen_ai.usage.input_tokens') as number | undefined,
     outputTokens: g('gen_ai.usage.output_tokens') as number | undefined,
     cacheHit: cache?.hit,
@@ -175,16 +190,23 @@ export function normalizeToolCall(raw: Record<string, unknown>): NormalizedToolC
     | undefined;
 
   let resultText: string | undefined;
+  let resultChars = 0;
+  let resultParts = 0;
   let resultError = false;
 
   if (result && typeof result === 'object') {
     const content = (result as { content?: Array<{ type: string; text: string }> }).content;
     if (Array.isArray(content) && content.length > 0) {
-      resultText = String(content[0].text ?? '').slice(0, 500);
+      const text = String(content[0]?.text ?? '');
+      resultText = text.slice(0, 500);
+      resultChars = text.length;
+      resultParts = content.length;
     }
     resultError = (result as { isError?: boolean }).isError ?? false;
   } else if (typeof result === 'string') {
     resultText = result.slice(0, 500);
+    resultChars = result.length;
+    resultParts = 1;
   }
 
   const mcp = g('mcp') as { server_name?: string } | undefined;
@@ -206,6 +228,8 @@ export function normalizeToolCall(raw: Record<string, unknown>): NormalizedToolC
     mutationClass: g('mutation_class') as string | undefined,
     arguments: g('arguments') as Record<string, unknown> | undefined,
     resultText,
+    resultChars,
+    resultParts,
     resultError,
     mcpServerName: mcp?.server_name,
     agent: g('nova.agent.id') as string | undefined,

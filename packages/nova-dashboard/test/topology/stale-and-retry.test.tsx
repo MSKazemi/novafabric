@@ -202,6 +202,14 @@ describe("the cluster graph", () => {
     expect(seen.model.at(-1)).toBe("links");
   });
 
+  it("a server without the links route still shows its clusters", async () => {
+    status["cluster-edges"] = 404;
+    await show(<App />);
+    expect(seen.model).toEqual(["clusters"]);
+    expect(container.textContent).not.toContain("not enabled");
+    expect(alert()).toMatch(/links between clusters could not be loaded .*HTTP 404/);
+  });
+
   it("a server-side regrouping reads the clusters again instead of leaving an empty graph", async () => {
     await show(<App />);
     seen.model.length = 0;

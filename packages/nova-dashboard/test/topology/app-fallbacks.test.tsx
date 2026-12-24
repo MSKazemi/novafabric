@@ -152,6 +152,16 @@ describe("without WebGL", () => {
     expect(container.textContent).not.toMatch(/Nova Dashboard error/);
   });
 
+  it("choosing a cluster does not leave the table for a graph that cannot be drawn", async () => {
+    webgl = false;
+    await renderApp();
+    const row = container.querySelector<HTMLElement>("tbody tr")!;
+    await act(async () => { row.click(); });
+    expect(container.querySelector("tbody tr")?.textContent).toContain("cluster 7");
+    expect(button("Table").getAttribute("aria-pressed")).toBe("true");
+    expect(row.querySelector("button")).toBeNull();
+  });
+
   it("disables the graph and 3D views with the reason", async () => {
     webgl = false;
     await renderApp();
@@ -191,6 +201,14 @@ describe("with WebGL", () => {
     }
     const graph = container.querySelector<HTMLElement>('[aria-label="Agent topology graph"]');
     expect(graph?.style.display).toBe("block");
+  });
+
+  it("a cluster chosen in the table opens the graph", async () => {
+    await renderApp();
+    await act(async () => { button("Table").click(); });
+    await vi.waitFor(() => expect(container.querySelector("tbody tr button")).not.toBeNull());
+    await act(async () => { button("cluster 7").click(); });
+    expect(button("Cluster").getAttribute("aria-pressed")).toBe("true");
   });
 });
 

@@ -90,7 +90,33 @@ describe("cluster list views", () => {
   });
 });
 
+describe("the table by keyboard", () => {
+  it("sorts and opens a cluster with buttons, and says how it is sorted", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(rows(3))));
+    const chosen = vi.fn();
+    await act(async () => { root.render(<TableView token="t" onSelectCluster={chosen} />); });
+    await vi.waitFor(() => expect(container.querySelectorAll("tbody tr")).toHaveLength(3));
+    const head = container.querySelector("th")!;
+    expect(head.getAttribute("aria-sort")).toBeNull();
+    await act(async () => { head.querySelector("button")!.click(); });
+    expect(head.getAttribute("aria-sort")).toBe("descending");
+    await act(async () => { container.querySelector<HTMLElement>("tbody tr button")!.click(); });
+    expect(chosen.mock.calls).toEqual([[2]]); // once, though the row listens too
+  });
+});
+
 describe("stream status", () => {
+  it("a frame that is not JSON is logged without its text", () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const client = new TDPClient();
+    client.connect("ws://x/topology/stream", "http://x/metrics/stream");
+    (FakeSocket.last.onmessage as (e: { data: string }) => void)({ data: "agent-of-alice" });
+    client.disconnect();
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0].map(String).join(" ")).not.toContain("alice");
+    log.mockRestore();
+  });
+
   it("reports a dropped stream and its recovery", () => {
     const client = new TDPClient();
     const seen: Array<[string, boolean]> = [];
@@ -129,6 +155,16 @@ describe("TV5Panel reopened with a pinned window", () => {
     useTV5Store.setState({ selectedWindowId: "old" });
     await act(async () => { root.render(<TV5Panel token="t" />); });
     await vi.waitFor(() => expect(container.textContent).toContain("Showing window old"));
+  });
+
+  it("shows the newest window again when live is resumed", async () => {
+    stub();
+    useTV5Store.setState({ selectedWindowId: "old" });
+    await act(async () => { root.render(<TV5Panel token="t" />); });
+    await vi.waitFor(() => expect(container.textContent).toContain("Showing window old"));
+    const live = [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "LIVE")!;
+    await act(async () => { live.click(); });
+    await vi.waitFor(() => expect(container.textContent).toContain("Showing window new"));
   });
 
   it("drops a pin that is no longer listed", async () => {
