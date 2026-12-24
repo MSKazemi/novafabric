@@ -284,10 +284,9 @@ def build_sample_index(
             "release": control_release,
             "ids": sorted(set(controls)),
         }
-    subjects = [
-        {"name": e["bundle"], "digest": {"sha256": e["sha256"]}}
-        for e in {e["bundle"]: e for e in by_run.values()}.values()
-    ]
+    # In sample order, so that the order the bundles were given in does not show.
+    in_sample = {s["bundle"]: s["sha256"] for s in samples if s["bundle"] is not None}
+    subjects = [{"name": n, "digest": {"sha256": d}} for n, d in in_sample.items()]
     return dsse_sign(
         {
             "_type": INTOTO_STATEMENT_TYPE,

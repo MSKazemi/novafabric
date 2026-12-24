@@ -29,7 +29,7 @@ def _export(*observations: dict[str, Any]) -> dict[str, Any]:
         }
         for number, attributes in enumerate(observations, 1)
     ]
-    return {"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]}
+    return {"resourceSpans": [{"scopeSpans": [{"scope": {"name": "test"}, "spans": spans}]}]}
 
 
 def _not_json(literal: str) -> None:

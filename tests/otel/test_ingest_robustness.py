@@ -34,7 +34,7 @@ def _span(attrs: dict[str, Any] | None = None, **fields: Any) -> dict[str, Any]:
 
 
 def _payload(*spans: dict[str, Any]) -> dict[str, Any]:
-    return {"resourceSpans": [{"scopeSpans": [{"spans": list(spans)}]}]}
+    return {"resourceSpans": [{"scopeSpans": [{"scope": {"name": "test"}, "spans": list(spans)}]}]}
 
 
 def _ingest(*spans: dict[str, Any]) -> GenAIIngestResult:

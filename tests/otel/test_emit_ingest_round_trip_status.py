@@ -99,13 +99,17 @@ def test_the_outcome_attribute_only_lowers_a_status(value: str, reason: str) -> 
         "endTimeUnixNano": "2",
         "attributes": {"gen_ai.request.model": "m", "novafabric.outcome": value},
     }
-    result = ingest_otlp_json({"resourceSpans": [{"scopeSpans": [{"spans": [span]}]}]})
+    result = ingest_otlp_json({
+        "resourceSpans": [{"scopeSpans": [{"scope": {"name": "test"}, "spans": [span]}]}]
+    })
     assert result.model_calls[0]["status"] == "partial"
     assert result.status_reasons == [reason]
 
     span["attributes"]["novafabric.outcome"] = "success"
     span["status"] = {"code": 2}
-    result = ingest_otlp_json({"resourceSpans": [{"scopeSpans": [{"spans": [span]}]}]})
+    result = ingest_otlp_json({
+        "resourceSpans": [{"scopeSpans": [{"scope": {"name": "test"}, "spans": [span]}]}]
+    })
     assert result.model_calls[0]["status"] == "error"
 
 

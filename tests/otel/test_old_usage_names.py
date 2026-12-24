@@ -30,7 +30,7 @@ def _ingest(*attributes: dict[str, Any], **fields: Any) -> GenAIIngestResult:
         }
         for number, found in enumerate(attributes, 1)
     ]
-    payload = {"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]}
+    payload = {"resourceSpans": [{"scopeSpans": [{"scope": {"name": "test"}, "spans": spans}]}]}
     return ingest_otlp_json(payload, digest_key=b"k" * 32)
 
 
