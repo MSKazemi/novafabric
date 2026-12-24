@@ -62,13 +62,26 @@ UNDETECTED: dict[str, tuple[str, str]] = {
     **{
         f"database-password-{name}": ("postgres://nova:" + password + "@db/nova", phrase)
         for name, password, phrase in [
-            ("like-a-port", "123/" + "hunter2pw", "starts like a port (1 to 5"),
             ("with-a-query", "ab/?x=" + "hunter2pw", "`?name=`"),
             ("with-a-scheme", "ab/x://" + "hunter2pw", "`://`"),
             ("with-a-double-quote", 'ab/"' + "hunter2pw", 'unencoded space, quote `"`'),
             ("with-a-backslash", "ab/\\" + "hunter2pw", "backslash, `<` or `>`"),
         ]
     },
+    # A password that reads as `port/path`, with nothing that shows the "@" ends a password.
+    "url-password-like-a-port": (
+        "redis://nova:123/" + "wordsonly" + "@cache", "starts like a port (1 to 5"
+    ),
+    "web-url-password-like-a-port": (
+        "https://nova:123/" + "hunter2pw" + "@git.example/r", "a port number in a web URL"
+    ),
+    "web-url-password-before-a-bare-host": (
+        "https://nova:ab/" + "wordsonly" + "@gateway", "a bare host name in a web URL"
+    ),
+    "ssh-url-password": ("ssh://nova:ab/" + "hunter2pw" + "@h.example/r", "in an `ssh` URL"),
+    "object-store-password-of-words": (
+        "s3://nova:ab/" + "wordsonly" + "@bucket", "only letters in an object-store"
+    ),
     # A key split by a control sequence the scanner does not read. Each is the first
     # 16 characters, the sequence, then 33 more: no rule matches either part.
     **{

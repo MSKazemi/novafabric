@@ -491,7 +491,9 @@ the name and the value may be on two lines); GitHub tokens (`ghp_`, `gho_`, `ghu
 `match_hash` for it is keyed, so it is not a plain SHA-256 of the password), and from pack
 0.12.1 (works today) a PostgreSQL, MySQL or MariaDB URL password that holds an unencoded
 `/`, `?` or `#`, from pack 0.13.1 (works today) one in any URL but an `http(s)`, `ws(s)` or
-`ssh` one (`redis://`, `mongodb://`, `amqp://`, `nats://`, …); from
+`ssh` one (`redis://`, `mongodb://`, `amqp://`, `nats://`, …), and from pack 0.13.2 (works today)
+one that starts like a port (`redis://:123/…@host`) and one in an `http(s)` or `ws(s)` URL, where
+the text after the `@` shows a login; from
 pack 0.10.0 a token alone in an `http(s)` URL (`https://<token>@host`: 20 or more letters,
 digits, `_` or `-`, with a letter and a digit, so `git@` and `ssh://` user names stay); from
 pack 0.9.0 the body of a PEM private key (also when each line carries a short prefix: a line
@@ -511,7 +513,7 @@ pack 0.12.3 (works today) more names, such as `passwd`, `password_confirmation`,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 
-**Not detected** by the default pack (checked against pack 0.13.1):
+**Not detected** by the default pack (checked against pack 0.13.2):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
@@ -533,11 +535,19 @@ listed under "Not detected".
   (`https://token@host`); also a nested name with plain brackets and no `?`, `&` or `#`
   before it (`user[password]=…`), which reads as an assignment in code;
 - a nested `key` or `code` parameter (`filter[key]=…`), which usually holds a plain name;
-- a URL password that contains an unencoded space, quote `"`, backslash, `<` or `>`, and,
-  in an `http(s)`, `ws(s)` or `ssh` URL (`git+https://` and `git+ssh://` too), an unencoded
-  `/`, `?` or `#`;
-- in any other URL, a password with a `/`, `?` or `#` when it starts like a port (1 to 5
-  digits, then `/`, `?`, `#` or `,`), when it holds `?name=` or `://`, or when it holds a
+- a URL password that contains an unencoded space, quote `"`, backslash, `<` or `>`, or,
+  in an `ssh` URL (`git+ssh://` too), an unencoded `/`, `?` or `#`;
+- a URL password that holds an unencoded `/`, `?` or `#` and reads as a path:
+  - it starts like a port (1 to 5 digits up to 65535, then `/`, `?`, `#` or `,`) after a user
+    name, only a bare host name follows the `@` (no port, path or query), and the password has
+    no digit before a letter and none of `+ = ! % * ~`;
+  - it starts with a port number in a web URL (`http(s)`, `ws(s)`, `git+https`), as in
+    `https://host:8443/users/a@b.example/x`, or with what stands for one (`port`, `{port}`, `$PORT`);
+  - only a bare host name in a web URL follows the `@`, under the same condition on its characters;
+  - it has only letters in an object-store, registry or gRPC URL (`s3://`, `gs://`, `docker://`,
+    `oci://`, `grpc://`) and no port follows the host, or a version or digest follows the `@`
+    there, as in `docker://registry:latest/img@v1`;
+- in any URL, a password with a `/`, `?` or `#` when it holds `?name=` or `://`, or when it holds a
   quote `'` followed by punctuation such as `,`, `.` or `)`; and one that holds `@` before
   its first `/` and a quote, `,`, `;`, `:`, `|` or bracket after it (only the part before
   that `@` is masked);

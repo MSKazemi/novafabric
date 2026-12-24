@@ -45,7 +45,8 @@ them in `env.lock`.
 ## Three faults
 
 Status: run once on 2026-12-24, on a kind cluster with one node (KubeRay 1.8.0, Ray 2.61.0). All three
-tasks returned their results, and the check found each loss.
+tasks returned their results, and the check found each loss. That run was made before the capsule of the
+full store named its call; the check now requires the name, and has not run on a cluster since.
 
 A second RayJob
 ([`faults.py`](https://github.com/MSKazemi/novafabric/blob/main/examples/kuberay-rayjob/faults.py))
@@ -57,7 +58,7 @@ passes only if the report on the attempts says `partial` and shows each loss:
 | Fault | What must be left |
 |---|---|
 | The capsule store is mounted read-only | No capsule. Only the driver's expected list shows the call, in `missing_logical_ids`. |
-| The capsule store is full when the task ends | One directory without `capsule.yaml`, reported as `incomplete_capture`. It may not name its call; the expected list does. |
+| The capsule store is full when the task ends | One directory without `capsule.yaml`, reported as `incomplete_capture`. The hidden lock file beside it names its call. |
 | The script deletes a worker pod during a task, and Ray runs the task again | Two attempts of one call. The first is `incomplete_capture`, or a failure if the worker had time to finish its capsule. The second succeeded and does not hide the first. |
 
 ## Rights
