@@ -9149,7 +9149,8 @@ Options: `--metric` and `--direction higher-better|lower-better` (both required)
 `nova experiment run` writes for a sealed capsule, is in the [score store](#score-store-experimental),
 which no seal covers. It gives `UNKNOWN` (`score_unsigned`) unless you pass
 `--accept-unsigned-scores`. The whole record must be in the sealed log: a store record that reuses the
-id of a sealed score, or withdraws a sealed score, gives `UNKNOWN` too.
+id of a sealed score, or corrects or withdraws a sealed score for the metric, gives `UNKNOWN` too, also
+when the item does not list that score.
 
 **One score, one result.** A score that counts for more than one item, or for both experiments, gives
 `UNKNOWN` (`score_repeated`). This includes a capsule that is listed twice, a copy of a capsule, and
@@ -9158,11 +9159,11 @@ also have one answer, from its own run. Each of these gives `UNKNOWN`:
 
 | Finding | When |
 |---|---|
-| `score_ambiguous` | An item lists more than one effective score for the metric, in any order. A score that a later one supersedes or withdraws does not count |
+| `score_ambiguous` | An item lists more than one effective score for the metric, in any order. A score that a later one for the same metric supersedes or withdraws does not count |
 | `score_unlisted` | The capsule holds another effective score for the metric with a different value, and the item does not list it |
 | `score_of_another_run` | A score names a `run_id` that is not the capsule's |
 | `run_not_identified` | The capsule has no `run_id`, so a repeated run cannot be ruled out |
-| `run_not_successful` | The capsule's `status` is `failure`, `partial` or `aborted`. The run is reported, not failed: a person decides what it means |
+| `run_not_successful` | The capsule's `status` is missing or anything but `success`, for example `failure`, `partial` or `aborted`. The run is reported, not failed: a person decides what it means |
 
 **Scores from a judge** (experimental). A score whose source is `judge` gives `UNKNOWN`
 (`judge_calibration_unknown`) unless the [evaluator card](#nova-eval-card--nova-eval-score-experimental) it
