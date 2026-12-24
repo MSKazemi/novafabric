@@ -241,7 +241,7 @@ class HoldLocations:
         if _unlocatable(root):  # nothing to remember it by; readers refuse it
             return
         try:
-            names = os.listdir(root)
+            names = sorted(os.listdir(root))  # a refusal names the first one lost
         except OSError:  # absent, or unreadable: the readers judge which
             return
         for name in names:

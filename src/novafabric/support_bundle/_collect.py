@@ -198,7 +198,7 @@ def collect_recent_logs(
     try:
         if log_dir.is_dir():
             # iterdir, not glob: glob reports an unlistable directory as empty.
-            for entry in log_dir.iterdir():
+            for entry in sorted(log_dir.iterdir()):
                 if not entry.name.endswith(".log"):
                     continue
                 try:

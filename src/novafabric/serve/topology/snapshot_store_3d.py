@@ -29,6 +29,11 @@ _FINE_TTL_SECONDS: int = 24 * 3600  # 24 hours
 _COARSE_TTL_SECONDS: int = 7 * 24 * 3600  # 7 days
 
 
+def _age_order(snap: Path) -> tuple[float, str]:
+    """By age, then by name: files written in one clock tick must not swap places."""
+    return snap.stat().st_mtime, snap.name
+
+
 def _max_snapshots(variable: str, default: int) -> int:
     """How many snapshots *variable* keeps; *default* when it is not 1 or more.
 
@@ -124,7 +129,7 @@ class SnapshotStore3D:
         """List all available snapshot window IDs sorted by modification time."""
         windows: list[dict[str, Any]] = []
         for d in [self.fine_dir, self.coarse_dir]:
-            for p in sorted(d.glob("*.snap"), key=lambda x: x.stat().st_mtime, reverse=True):
+            for p in sorted(d.glob("*.snap"), key=_age_order, reverse=True):
                 windows.append(
                     {
                         "windowId": p.stem,
@@ -135,9 +140,7 @@ class SnapshotStore3D:
         return windows
 
     def _enforce_fine_retention(self) -> None:
-        snaps = sorted(
-            self.fine_dir.glob("*.snap"), key=lambda x: x.stat().st_mtime, reverse=True
-        )
+        snaps = sorted(self.fine_dir.glob("*.snap"), key=_age_order, reverse=True)
         for old in snaps[self._max_fine :]:
             try:
                 old.unlink()
