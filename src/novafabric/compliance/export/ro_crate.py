@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import json
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -149,13 +149,20 @@ def _build_metadata(
     }
 
 
-def export_ro_crate(capsule_dir: Path, output_path: Path) -> Path:
+def export_ro_crate(
+    capsule_dir: Path,
+    output_path: Path,
+    *,
+    shown_manifest: Callable[[str], str] | None = None,
+) -> Path:
     """Export a Run Capsule as an RO-Crate v1.1 ZIP archive.
 
     Args:
         capsule_dir: Path to the source capsule directory.  Must exist.
         output_path: Destination ``.zip`` file path.  Parent directories
             are created automatically.
+        shown_manifest: Given the text of ``capsule.yaml``, returns the text to pack,
+            for a caller who may not see all of it. The capsule is not changed.
 
     Returns:
         ``output_path`` (the written ZIP file).
@@ -170,11 +177,14 @@ def export_ro_crate(capsule_dir: Path, output_path: Path) -> Path:
     """
     # Files the seal does not cover are listed in the metadata, never packed.
     with sealed_view(capsule_dir) as view:
-        return _write_crate(view, output_path, files_outside_seal(capsule_dir))
+        return _write_crate(view, output_path, files_outside_seal(capsule_dir), shown_manifest)
 
 
 def _write_crate(
-    capsule_dir: Path, output_path: Path, outside: Sequence[ExcludedFile]
+    capsule_dir: Path,
+    output_path: Path,
+    outside: Sequence[ExcludedFile],
+    shown_manifest: Callable[[str], str] | None,
 ) -> Path:
     from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
@@ -235,6 +245,9 @@ def _write_crate(
     payloads: dict[str, bytes] = {
         rel: read_capsule_file(listing.root, rel, operation=_OPERATION) for rel in selected
     }
+    if shown_manifest is not None and "capsule.yaml" in payloads:
+        text = payloads["capsule.yaml"].decode("utf-8", errors="surrogateescape")
+        payloads["capsule.yaml"] = shown_manifest(text).encode("utf-8", errors="surrogateescape")
     file_entities: list[dict[str, Any]] = [
         {
             "@id": rel,

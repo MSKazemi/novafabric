@@ -6,27 +6,40 @@ outside it, the last component alone. ``admin`` gets the value it always got.
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import shutil
 import subprocess
 import sys
+import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric import _fast_yaml  # noqa: E402
+from novafabric.capture.finalize import FINALIZATION_ERROR_KEY  # noqa: E402
 from novafabric.capture.orchestrator import CaptureOrchestrator  # noqa: E402
 from novafabric.policy import _opa_sandbox  # noqa: E402
 from novafabric.registry.store import get_connection  # noqa: E402
 from novafabric.serve import token_store  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.serve.introspect import iter_routes  # noqa: E402
-from novafabric.serve.shown_paths import shown_path, shown_record, shown_text  # noqa: E402
+from novafabric.serve.shown_paths import (  # noqa: E402
+    WITHHELD_REASON,
+    shown_manifest,
+    shown_manifest_text,
+    shown_path,
+    shown_record,
+    shown_text,
+)
 
 ADMIN = "server-token-0123456789abcdef"
 HOST = {"host": "127.0.0.1:4321"}
@@ -397,3 +410,133 @@ def test_kg_answers_name_server_paths_to_admin_only(
     )
     _assert_admin_only(client, srv, "POST", "/api/kg/ingest-all", "operate", json={})
     _assert_admin_only(client, srv, "GET", "/v1/kg/audit", "audit")
+
+
+# ---------------------------------------------------------------------------
+# Why a capsule was left unsealed
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def unsealed(srv: Path, ran: str) -> str:
+    """The run, left unsealed for a reason that names a file outside the capsule."""
+    path = srv / "runs" / ran / "capsule.yaml"
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
+    reason = f"NovaSeal config error: {srv}/etc/novaseal.yaml: " + "no key " * 30 + "\n\nat last"
+    manifest["metadata"] = {**(manifest.get("metadata") or {}), FINALIZATION_ERROR_KEY: reason}
+    path.write_text(_fast_yaml.dump(manifest), encoding="utf-8")
+    return ran
+
+
+@pytest.mark.parametrize("query", ["", "?limit=5"])
+@pytest.mark.parametrize("scope", ["read", "operate", "audit"])
+def test_the_run_page_gives_the_unsealed_reason_to_admin_only(
+    client: TestClient, srv: Path, unsealed: str, scope: str, query: str
+) -> None:
+    url = f"/api/runs/{unsealed}{query}"
+    _assert_admin_only(client, srv, "GET", url, scope)
+    full = client.get(url, headers=_headers(ADMIN)).json()["manifest"]
+    short = client.get(url, headers=_headers(_mint(scope))).json()["manifest"]
+    assert full["metadata"][FINALIZATION_ERROR_KEY].endswith("at last")
+    assert short["metadata"][FINALIZATION_ERROR_KEY] == WITHHELD_REASON
+    full["metadata"][FINALIZATION_ERROR_KEY] = WITHHELD_REASON
+    assert short == full, "more than the reason differs"
+
+
+@pytest.mark.parametrize("scope", ["read", "operate", "audit"])
+def test_the_manifest_file_gives_the_unsealed_reason_to_admin_only(
+    client: TestClient, srv: Path, unsealed: str, scope: str
+) -> None:
+    url = f"/api/runs/{unsealed}/file/capsule.yaml"
+    stored = (srv / "runs" / unsealed / "capsule.yaml").read_text(encoding="utf-8")
+    assert client.get(url, headers=_headers(ADMIN)).json()["content"] == stored
+
+    content = client.get(url, headers=_headers(_mint(scope))).json()["content"]
+    expected = yaml.safe_load(stored)
+    expected["metadata"][FINALIZATION_ERROR_KEY] = WITHHELD_REASON
+    assert yaml.safe_load(content) == expected
+
+
+def test_a_manifest_without_a_reason_is_shown_as_it_is(
+    client: TestClient, srv: Path, ran: str
+) -> None:
+    stored = (srv / "runs" / ran / "capsule.yaml").read_text(encoding="utf-8")
+    read = _headers(_mint("read"))
+    assert client.get(f"/api/runs/{ran}/file/capsule.yaml", headers=read).json()["content"] == stored
+    assert client.get(f"/api/runs/{ran}", headers=read).json()["manifest"] == yaml.safe_load(stored)
+
+
+_REST = "  other: kept\nstatus: success\n"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "/srv/x/novaseal.yaml",
+        '"/srv/x/novaseal.yaml: \\\n    more\\n\\\n\n    /srv/end"',
+        "'/srv/x/novaseal.yaml: it''s\n\n\n    /srv/end'",
+        "|-\n    /srv/x/novaseal.yaml\n\n    /srv/end",
+    ],
+)
+@pytest.mark.parametrize("cut", [False, True])
+def test_the_reason_is_withheld_in_every_yaml_form(value: str, cut: bool) -> None:
+    head = f"metadata:\n  a: b\n  finalization_error: {value}"
+    text = head if cut else f"{head}\n{_REST}"  # a long file is shown cut, so not valid YAML
+    shown = shown_manifest_text(text, full=False)
+    assert "/srv" not in shown
+    assert shown.startswith("metadata:\n  a: b\n")
+    assert yaml.safe_load(shown)["metadata"][FINALIZATION_ERROR_KEY] == WITHHELD_REASON
+    assert cut or shown.endswith(f"\n{_REST}")
+    assert shown_manifest_text(text, full=True) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"metadata": {"finalization_error": "/srv/x"}, "status": "success"}',
+        'metadata: {finalization_error: "/srv/x"}\n',
+        'metadata:\n  "finalization_error": /srv/x\n',
+        'metadata:\n  "finalization\\u005ferror": /srv/x\n',
+        "metadata:\n  ? finalization_error\n  : /srv/x\n",
+    ],
+)
+def test_a_manifest_in_another_form_does_not_show_the_reason(text: str) -> None:
+    assert "/srv" not in shown_manifest_text(text, full=False)
+
+
+@pytest.mark.parametrize("metadata", [None, "text", [1], {}, {"a": "/srv/x"}])
+def test_metadata_without_a_reason_is_left_alone(metadata: object) -> None:
+    manifest = {"metadata": metadata, "status": "success"}
+    assert shown_manifest(manifest, full=False) == manifest
+
+
+def test_the_manifest_given_is_not_changed() -> None:
+    manifest = {"metadata": {FINALIZATION_ERROR_KEY: "/srv/x", "a": 1}}
+    assert shown_manifest(manifest, full=False)["metadata"] == {
+        FINALIZATION_ERROR_KEY: WITHHELD_REASON, "a": 1,
+    }
+    assert manifest["metadata"][FINALIZATION_ERROR_KEY] == "/srv/x"
+    assert shown_manifest(manifest, full=True) is manifest
+
+
+@pytest.mark.parametrize("scope", ["read", "operate", "audit"])
+def test_an_ro_crate_gives_the_unsealed_reason_to_admin_only(
+    client: TestClient, srv: Path, unsealed: str, scope: str
+) -> None:
+    def crate(token: str) -> tuple[bytes, int]:
+        done = client.post(
+            "/api/compliance/export/rocrate", json={"run_id": unsealed}, headers=_headers(token)
+        )
+        assert done.status_code == 200, done.text
+        packed = zipfile.ZipFile(io.BytesIO(base64.b64decode(done.json()["zip_base64"])))
+        graph = json.loads(packed.read("ro-crate-metadata.json"))["@graph"]
+        (entity,) = [e for e in graph if e["@id"] == "capsule.yaml"]
+        return packed.read("capsule.yaml"), entity["contentSize"]
+
+    stored = (srv / "runs" / unsealed / "capsule.yaml").read_bytes()
+    assert crate(ADMIN) == (stored, len(stored))
+    data, size = crate(_mint(scope))
+    assert size == len(data)
+    expected = yaml.safe_load(stored)
+    expected["metadata"][FINALIZATION_ERROR_KEY] = WITHHELD_REASON
+    assert yaml.safe_load(data) == expected

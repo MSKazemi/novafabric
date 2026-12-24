@@ -61,6 +61,12 @@ every path in the text of audit records (`/api/audit`, `/api/policy/explain`, th
 `dashboard-audit` report and its export). The stored records are not changed. What a run
 itself recorded, such as its command line and working directory, is returned as captured.
 
+The reason why a capsule was left unsealed (`metadata.finalization_error` in its manifest) can name any
+file of the server. Below `admin`, `GET /api/runs/{run_id}`, `GET /api/runs/{run_id}/file/capsule.yaml` and the
+`capsule.yaml` in the archive of `POST /api/compliance/export/rocrate` give a fixed text in its place.
+An Evidence Bundle (`GET /api/evidence/{bundle_id}/download`) holds the manifest as it was written,
+because its digests cover it.
+
 Whoever asks, every `opa` that `nova serve` (or the CLI) starts is **sandboxed**: it gets no environment from the server except a fixed `PATH`, and runs with an OPA capabilities file derived from the installed binary minus `opa.runtime`, `http.send` and `net.lookup_ip_addr`, with no network allowed. Rego that calls one of those fails to compile and the decision is a deny whose `reason` names the undefined function. If the capabilities cannot be derived (an `opa` too old for `opa capabilities --current`), nothing is evaluated and the decision is a deny. Request-path evaluations run in a worker thread with a 10 s timeout per `opa` call.
 
 **The default is unchanged:** the `.serve-token` holds `admin`, as does any token issued before

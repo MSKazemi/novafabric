@@ -16,6 +16,9 @@
 An absolute path tells a caller the server's user name and layout. Any other scope gets
 the path relative to the server user's home (``~/...``) or, outside it, its last
 component. That form is for display; it is not a path the caller can send back.
+
+The recorded reason why a capsule was left unsealed is an error text that can name any
+file of the server, so the other scopes get a fixed text in its place.
 """
 
 from __future__ import annotations
@@ -25,9 +28,31 @@ import re
 from pathlib import Path
 from typing import Any, Final
 
+import yaml
+
+from novafabric import _bounded_yaml, _fast_yaml
+from novafabric.capture.finalize import FINALIZATION_ERROR_KEY
 from novafabric.serve import authz
 
-__all__ = ["full_paths", "shown_fields", "shown_path", "shown_record", "shown_text"]
+__all__ = [
+    "WITHHELD_REASON",
+    "full_paths",
+    "shown_fields",
+    "shown_manifest",
+    "shown_manifest_text",
+    "shown_path",
+    "shown_record",
+    "shown_text",
+]
+
+#: ``metadata.finalization_error`` as every scope but ``admin`` gets it.
+WITHHELD_REASON: Final = (
+    "the capsule was left unsealed; the reason is in its capsule.yaml, shown to admin only"
+)
+#: That key in block YAML, as NovaFabric writes it, with every line of its value.
+_REASON_IN_TEXT: Final = re.compile(
+    rf"^([ ]*){FINALIZATION_ERROR_KEY}:.*(?:(?:\n[ \t]*)*\n\1[ ]+\S.*)*", re.M
+)
 
 #: An absolute path inside free text. A "/" that follows a word character, ".", "~",
 #: "}", "-" or "/" is part of a relative path, a route template or a URL instead.
@@ -104,6 +129,49 @@ def shown_record(value: Any, *, full: bool) -> Any:
     if home is not None and home != Path(home.anchor):
         value = value.replace(f"{home}{os.sep}", "~/")
     return _PATH_IN_TEXT.sub(_shown_match, value)
+
+
+def shown_manifest(manifest: dict[str, Any], *, full: bool) -> dict[str, Any]:
+    """*manifest* with ``metadata.finalization_error`` as :data:`WITHHELD_REASON`.
+
+    Returns a copy when it changes something: what is stored never does.
+    """
+    metadata = manifest.get("metadata")
+    if full or not isinstance(metadata, dict) or FINALIZATION_ERROR_KEY not in metadata:
+        return manifest
+    return {**manifest, "metadata": {**metadata, FINALIZATION_ERROR_KEY: WITHHELD_REASON}}
+
+
+def shown_manifest_text(text: str, *, full: bool) -> str:
+    """The text of a ``capsule.yaml`` as :func:`shown_manifest` shows its content.
+
+    Only the reason is replaced where NovaFabric's own layout allows it. A manifest in
+    another layout is written again; one that is cut or damaged ends before the reason.
+    """
+    if full:
+        return text
+    fixed = rf"\1{FINALIZATION_ERROR_KEY}: {WITHHELD_REASON}"
+    replaced = _REASON_IN_TEXT.sub(fixed, text)
+    try:
+        manifest = _bounded_yaml.safe_load_capsule(text)
+    except (yaml.YAMLError, ValueError, RecursionError):
+        # What is left of the key is in a layout whose end cannot be found.
+        rest = _REASON_IN_TEXT.sub(lambda m: "\0" * len(m.group()), text)
+        left = rest.find(FINALIZATION_ERROR_KEY)
+        if left < 0:
+            return replaced
+        return _REASON_IN_TEXT.sub(fixed, text[: text.rfind("\n", 0, left) + 1])
+    if not isinstance(manifest, dict):
+        return text
+    shown = shown_manifest(manifest, full=False)
+    if shown is manifest:
+        return text
+    try:
+        if _bounded_yaml.safe_load_capsule(replaced) == shown:
+            return replaced
+    except (yaml.YAMLError, ValueError, RecursionError):
+        pass
+    return _fast_yaml.dump(shown)
 
 
 def _shown_match(match: re.Match[str]) -> str:
