@@ -1,6 +1,7 @@
 // Package integration contains integration tests for the NovaFabric collector.
-// These tests require external infrastructure (Docker, NATS, Kafka) and are
-// skipped by default unless the build tag "integration" is set.
+// They are built only with the build tag "integration", which collector-ci.yml
+// sets in a step of its own. None needs a running service; TestSlurmHarness skips
+// itself when sbatch is not installed.
 //
 //go:build integration
 // +build integration
