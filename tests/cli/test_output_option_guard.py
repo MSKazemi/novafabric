@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 import typer
+import typer.testing
 from typer.testing import CliRunner
 
 from novafabric.cli import _sealed_output
@@ -64,8 +65,12 @@ def _unguarded(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_help_is_the_same_with_and_without_the_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     def _helps() -> dict[tuple[str, ...], tuple[int, bytes]]:
+        # The runner builds the whole command tree again for every call. Building it once
+        # per side keeps every command in the comparison and most of the time out of it.
+        root = typer.main.get_command(cli_main.app)
+        monkeypatch.setattr(typer.testing, "_get_command", lambda app: root)
         out = {}
-        for path in _tree():
+        for path, _ in _walk(root):
             result = runner.invoke(cli_main.app, [*path, "--help"], terminal_width=100)
             out[path] = (result.exit_code, result.stdout_bytes)
         return out
