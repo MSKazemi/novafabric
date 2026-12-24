@@ -11864,6 +11864,8 @@ OIDC (`oidc.issuer_url` + `oidc.audience` in the YAML read via `--config`, defau
 `~/.config/novafabric/server.yaml`), the command refuses with exit code 2. With
 OIDC configured, JWT-claim admins can still log in, so the revoke is allowed. (The
 guard used to key on a `NOVA_OIDC_ISSUER` env var that the server never reads.)
+The `admin` row of a user that SCIM de-provisioned does not count, and revoking it is
+never refused.
 The count and the delete run in one write transaction (`BEGIN IMMEDIATE`), so two
 concurrent revokes of the last two admins can no longer both succeed: the second one
 waits for the first to commit, then is refused.

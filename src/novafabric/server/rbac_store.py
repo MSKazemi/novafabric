@@ -36,6 +36,7 @@ class LastAdminError(Exception):
     See ADR-0060 for the invariant: at least one row with role='admin' in
     role_assignments must remain, OR the server must have OIDC configured (its
     YAML ``oidc:`` block) so JWT-claim-based admins can still authenticate.
+    A row whose subject SCIM de-provisioned does not count: its credentials are refused.
     """
 
 
@@ -145,7 +146,10 @@ def revoke_role(
 
     Raises LastAdminError if the deletion would leave the system with no admin
     path: no remaining ``role_assignments`` admin row AND *oidc_configured* is
-    False. Callers pass the server's own ``config.oidc.enabled`` (L15: this used
+    False. The row of a subject that SCIM de-provisioned is no admin path: it does
+    not count, and revoking it is never refused.
+
+    Callers pass the server's own ``config.oidc.enabled`` (L15: this used
     to read the env var ``NOVA_OIDC_ISSUER``, which server-mode OIDC never
     reads, so a real OIDC server got a false refusal and a stray env var
     disabled the guard). The default keeps the guard on.
@@ -182,15 +186,18 @@ def _revoke_locked(
         # (which previously fired on an empty store and masked the 404).
         return False
     if role == "admin" and not oidc_configured:
-        remaining = conn.execute(
-            "SELECT COUNT(*) AS c FROM role_assignments "
-            "WHERE role = 'admin' AND NOT (subject = ? AND role = ?)",
-            (subject, role),
-        ).fetchone()["c"]
-        if remaining == 0:
+        from novafabric.server.scim_store import is_deprovisioned_in
+
+        others = conn.execute(
+            "SELECT subject FROM role_assignments WHERE role = 'admin' AND subject != ?",
+            (subject,),
+        ).fetchall()
+        if not is_deprovisioned_in(conn, subject) and all(
+            is_deprovisioned_in(conn, other["subject"]) for other in others
+        ):
             raise LastAdminError(
                 f"refusing to revoke last admin role from {subject!r}: "
-                "no other admin assignment remains and no OIDC issuer is configured"
+                "no other active admin assignment remains and no OIDC issuer is configured"
             )
     cursor = conn.execute(
         "DELETE FROM role_assignments WHERE subject = ? AND role = ?",

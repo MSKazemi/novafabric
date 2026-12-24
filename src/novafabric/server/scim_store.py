@@ -362,28 +362,33 @@ def is_deprovisioned(user_name: str, *, db_path: Path | None = None) -> bool:
         return False
     conn = get_connection(path)
     try:
-        tables = {
-            row[0]
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-                " AND name IN ('scim_users', 'scim_user_tombstones')"
-            ).fetchall()
-        }
-        if "scim_user_tombstones" in tables and (
-            conn.execute(
-                "SELECT 1 FROM scim_user_tombstones WHERE user_name = ?", (user_name,)
-            ).fetchone()
-            is not None
-        ):
-            return True
-        if "scim_users" not in tables:
-            return False
-        row = conn.execute(
-            "SELECT active FROM scim_users WHERE user_name = ?", (user_name,)
-        ).fetchone()
-        return row is not None and not bool(row["active"])
+        return is_deprovisioned_in(conn, user_name)
     finally:
         conn.close()
+
+
+def is_deprovisioned_in(conn: sqlite3.Connection, user_name: str) -> bool:
+    """:func:`is_deprovisioned` on an open connection, inside the caller's transaction."""
+    tables = {
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+            " AND name IN ('scim_users', 'scim_user_tombstones')"
+        ).fetchall()
+    }
+    if "scim_user_tombstones" in tables and (
+        conn.execute(
+            "SELECT 1 FROM scim_user_tombstones WHERE user_name = ?", (user_name,)
+        ).fetchone()
+        is not None
+    ):
+        return True
+    if "scim_users" not in tables:
+        return False
+    row = conn.execute(
+        "SELECT active FROM scim_users WHERE user_name = ?", (user_name,)
+    ).fetchone()
+    return row is not None and not bool(row[0])
 
 
 def delete_user(user_id: str, *, db_path: Path | None = None) -> bool:
@@ -770,7 +775,8 @@ def last_admin_stranded(
     it would have once the change is applied. The roles each would then hold are
     resolved exactly as :func:`reconcile_subject_roles` would apply them (none
     for an inactive user), and the change strands the last admin when the
-    SCIM-owned admin grants it revokes are every admin assignment there is.
+    SCIM-owned admin grants it revokes are every admin assignment there is. As in
+    ``revoke_role``, the assignment of a de-provisioned subject does not count.
     Routes call this *before* mutating a group, so a refused change leaves the
     group as it was (review server-20); the guard in ``revoke_role`` still
     backs it under a concurrent change.
@@ -783,19 +789,21 @@ def last_admin_stranded(
     losing: list[str] = []
     for user_id, names in group_names_after.items():
         user = get_user(user_id, need_emails=False, db_path=db_path)
-        if user is None:
-            continue
-        desired = resolve_roles(names, mapping) if user.active else set()
+        if user is None or not user.active:
+            continue  # no admin path: de-provisioned credentials are refused
+        desired = resolve_roles(names, mapping)
         if "admin" in desired or "admin" not in _scim_owned_roles(user.user_name, db_path=db_path):
             continue
         if rbac_store.get_assigned_by(user.user_name, "admin", db_path=db_path) == SCIM_ROLE_SOURCE:
             losing.append(user.user_name)
     if not losing:
         return None
-    remaining = [
-        a for a in rbac_store.list_assignments(db_path=db_path)
-        if a["role"] == "admin" and a["subject"] not in losing
-    ]
+    remaining = any(
+        a["role"] == "admin"
+        and a["subject"] not in losing
+        and not is_deprovisioned(a["subject"], db_path=db_path)
+        for a in rbac_store.list_assignments(db_path=db_path)
+    )
     return None if remaining else losing[0]
 
 
