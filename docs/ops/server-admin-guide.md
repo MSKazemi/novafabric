@@ -579,6 +579,47 @@ registry schema change with no ROADMAP target).
   [ADR-0141](../decisions.md)
   (`nova export-blob`).
 
+### 6b. Limits of one answer
+
+*Works today.* One request reads and returns a bounded amount, however large the store is. What is
+left out is always said: the list is marked (`truncated`, with the reason), or the request is refused
+and names the limit. A total over part of the data is never returned.
+
+**Limits you can set** (shared `nova serve` and `nova server`; a `nova serve` that only its own machine
+reaches has none unless you set one): the `NOVA_SERVE_MAX_DIFF_*` variables bound what is read of one
+run, by default 100,000 records, 60 MB of record files, 2,400,000 values, 100 levels and 4 MB of
+`capsule.yaml`. A run over one is a 413, or is named in `unusable_capsules` by a query over many runs.
+
+**Fixed limits:**
+
+| Answer | Limit | Over it |
+|---|---|---|
+| `POST /api/query`, a widget's data ¹ | 10,000 runs of the time window; 200,000 model calls and scores | 422: set a later `since` |
+| same, while runs are not indexed yet ¹ | 2,000 new runs per request; one background job adds the rest | 503 with `Retry-After` and `indexing` |
+| rows of a query or widget | 5,000 | `truncated`, `truncated_reasons` |
+| `GET /api/filter/runs`, `/api/filter/suggest` ¹ | the same runs and calls, newest first | `truncated`, `incomplete_reasons` |
+| Evaluation, policy and seal reports | newest 500 rows | `truncated`, `notes`, `-partial.csv` |
+| Evidence inventory | newest 10,000 bundles | same |
+| Alert digest | 1,000 rows; last 8 MiB of each log | same |
+| Dashboard audit report | 5,000 entries; last 8 MiB of the log | same |
+| `GET /api/audit`, one page | 2,000 entries; 8 MiB of the log | `next_cursor` goes on; a larger entry is a placeholder (`too_large`, `offset`, `size`) |
+| One request text in an audit record | first 10,000 characters | the text says it is cut |
+| `GET /api/views`, `GET /api/dashboards` | 500 files of each kind | `truncated`, and a reason |
+| `GET /api/holds` | 16 MiB of hold ledgers, long reasons cut | 413; every hold stays in force |
+| Reason of a hold placed with `POST /api/holds` | 4,000 characters | 400; an older, longer one is listed cut |
+| `GET /v0/usage` | 10,000 workspaces | 413: ask for one `workspace` |
+| `GET /v0/usage/export` | 100,000 rows, 120 months | 413: fewer months, one `workspace` or `org` |
+| Members of one SCIM group | 100,000 | 413 on the create or change |
+| Unpaged lists of `nova server` | 10,000 rows | marked, or 413 |
+| Background knowledge-graph ingest | 200 runs at a time; the limits of one run | the run is logged as failed |
+
+¹ On a shared `nova serve`, or a local one with any `--max-diff-*` limit set.
+
+The `nova` commands on the server's machine (`nova query`, `nova view list`, `nova hold list`,
+`nova server usage export`) have none of the fixed limits. Listing the runs folder is not limited: it
+costs one directory read and one file status per run. For a time window, a shared server also reads
+each manifest once, to see when the run started (12 s of CPU for 50,000 runs, after each start).
+
 ## 7. Backup and restore
 
 See the dedicated [Backup & Restore Runbook](backup-restore.md) — manual

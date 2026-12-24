@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 TOKEN = "query-limit-" + "token-0123456789abcdefABCDEF"
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 SHARED = {"loopback_bind": False}
+JOB = "nova-query-index"
 
 
 def _run(tmp_path: Path, name: str, *, calls: int = 1, days_ago: float = 0, **extra: str) -> Path:
@@ -129,7 +131,7 @@ def test_the_model_calls_of_one_query_are_limited(
     assert runs["truncated"] and "only the latest" in runs["incomplete_reasons"][0]
 
 
-def test_runs_written_before_the_window_do_not_count(
+def test_runs_from_before_the_window_do_not_count(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _run(home, "old", days_ago=30, parent_run_id="new")
@@ -145,20 +147,186 @@ def test_runs_written_before_the_window_do_not_count(
     assert tree["capsules_selected"] == 2 and "outside" in tree["incomplete_reasons"][0]
 
 
-def test_a_new_store_is_indexed_over_several_requests(
+def _both_counts(client: TestClient) -> tuple[int, int]:
+    runs = _get(client, "/api/filter/runs?since=7d").json()
+    assert runs["complete"] is True, runs
+    return runs["matched"], _count(_query(client, since="7d"))
+
+
+def test_the_date_of_a_folder_does_not_decide_what_is_in_the_window(home: Path) -> None:
+    now = datetime.now(timezone.utc).timestamp()
+    for name, written in (("a", 315532800.0), ("b", now + 40 * 86400), ("c", now)):
+        cdir = _run(home, name)
+        for path in (*cdir.iterdir(), cdir):  # as after a copy or a restore
+            os.utime(path, (written, written))
+    cdir = _run(home, "before", days_ago=30)
+    os.utime(cdir, (now, now))
+    assert _both_counts(_client(home)) == (3, 3)
+
+
+def test_a_run_whose_date_is_not_certain_is_read(home: Path) -> None:
+    now = datetime.now(timezone.utc)
+    old, new = ((now - timedelta(days=days)).isoformat() for days in (30, 1))
+    manifests = {
+        "json": json.dumps({"created_at": new}),
+        "double": f'created_at: "{new}"\n',
+        "flow": f"{{created_at: '{new}'}}\n",
+        "quoted-key": f"\"created_at\": '{new}'\nnote: \"a\n\ncreated_at: '{old}'\n\n  \"\n",
+        "explicit": f"? created_at\n: '{new}'\n",
+        "twice": f"created_at: '{old}'\ncreated_at: '{new}'\n",
+        "comment": f"created_at: '{new}' # when\n",
+        "large": f"created_at: '{new}'\nnote: {'x' * (1024 * 1024)}\n",
+        "broken": "created_at: [\n",
+        "indented": f"# a run\n  created_at: '{new}'\n  note: 'a\n\ncreated_at: ''{old}'' '\n",
+        "inside": f" note: 'a\n\ncreated_at: \"{old}\"\n\nb: c'\n created_at: '{new}'\n",
+        "unparsable": f" note: [\ncreated_at: '{old}'\n",
+    }
+    for name, text in manifests.items():
+        cdir = _run(home, name, days_ago=30)
+        (cdir / "capsule.yaml").write_text(text, encoding="utf-8")
+        if name == "json":
+            (cdir / "capsule.yaml").rename(cdir / "capsule.json")
+        os.utime(cdir, (0, 0))
+    client = _client(home)
+    listed = _get(client, "/api/filter/runs?since=7d").json()
+    unusable = listed["unusable_capsules"]["capsule_ids"]
+    assert listed["complete"] is False and {"broken", "unparsable"} <= set(unusable)
+    assert listed["matched"] + len(unusable) == len(manifests), listed
+    assert _count(_query(client, since="7d")) == listed["matched"] >= 6
+
+
+def test_a_run_is_dated_by_its_manifest_of_today(home: Path) -> None:
+    cdir = _run(home, "a", days_ago=30)
+    client = _client(home)
+    assert _both_counts(client) == (0, 0)
+    manifest = (_run(home, "b") / "capsule.yaml").read_text(encoding="utf-8")
+    (cdir / "capsule.yaml").write_text(manifest.replace(": b", ": a"), encoding="utf-8")
+    assert _both_counts(client) == (2, 2)
+
+
+def _wait_for_the_job() -> None:
+    for thread in threading.enumerate():
+        if thread.name == JOB:
+            thread.join(timeout=30)
+
+
+def test_the_first_refusal_starts_one_job_that_indexes_the_rest(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for name in ("a", "b", "c", "d", "e"):
         _run(home, name)
     monkeypatch.setattr(query_reads, "MAX_NEW_RUNS", 2)
     client = _client(home)
+    go_on, jobs = threading.Event(), []
+    scan_capsule = cache.scan_capsule
+
+    def held(capsule_dir: Path) -> Any:
+        if threading.current_thread().name == JOB:
+            if capsule_dir.name == "c":
+                jobs.append(threading.current_thread())
+            elif capsule_dir.name == "e":
+                assert go_on.wait(30)
+        return scan_capsule(capsule_dir)
+
+    monkeypatch.setattr(cache, "scan_capsule", held)
     first = _query(client)
     assert (first.status_code, first.headers["Retry-After"]) == (503, "1")
-    assert "ask again" in first.json()["detail"]
-    runs = _get(client, "/api/filter/runs").json()  # two more, and those of before
-    assert runs["matched"] == 4 and runs["truncated"]
+    assert first.json()["indexing"] == {"done": 2, "total": 5}
+    assert "2 of 5 runs" in first.json()["detail"]
+
+    # The job goes on without the client. Others are refused at once, and start no second one.
+    deadline = time.monotonic() + 30
+    while _query(client).json()["indexing"]["done"] < 4 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    refused = _get(client, "/api/dashboard-widgets/runs/data")
+    assert refused.status_code == 503 and 1 <= int(refused.headers["Retry-After"]) <= 15
+    assert refused.json()["indexing"] == {"done": 4, "total": 5}
+    runs = _get(client, "/api/filter/runs").json()  # a list has what is indexed, and says so
+    assert runs["matched"] < 5 and runs["truncated"]
     assert "still being built" in runs["incomplete_reasons"][0]
+    assert "of 5 runs" in runs["incomplete_reasons"][0]
+
+    go_on.set()
+    _wait_for_the_job()
     assert _count(_query(client)) == 5
+    assert _get(client, "/api/filter/runs").json()["complete"] is True
+    assert len(jobs) == 1
+
+
+def test_a_query_whose_own_runs_are_indexed_is_answered_while_the_job_runs(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("a", "b", "c"):
+        _run(home, name, days_ago=30)
+    _run(home, "recent")
+    (home / "runs" / "not-a-run").mkdir()
+    client = _client(home)
+    assert _count(_query(client, since="7d")) == 1
+    monkeypatch.setattr(query_reads, "MAX_NEW_RUNS", 1)
+    go_on = threading.Event()
+    scan_capsule = cache.scan_capsule
+
+    def held(capsule_dir: Path) -> Any:
+        assert threading.current_thread().name != JOB or go_on.wait(30)
+        return scan_capsule(capsule_dir)
+
+    monkeypatch.setattr(cache, "scan_capsule", held)
+    assert _query(client).status_code == 503
+    assert _count(_query(client, since="7d")) == 1
+    assert _query(client).status_code == 503  # still running
+    go_on.set()
+    _wait_for_the_job()
+    assert _count(_query(client)) == 4
+
+
+def test_a_list_that_is_cut_for_the_index_starts_the_job_too(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("a", "b", "c"):
+        _run(home, name)
+    monkeypatch.setattr(query_reads, "MAX_NEW_RUNS", 1)
+    client = _client(home)
+    values = _get(client, "/api/filter/suggest?dimension=model").json()
+    assert (values["values"], values["truncated"]) == (["model-c"], True)
+    _wait_for_the_job()
+    assert _count(_query(client)) == 3
+
+
+def test_the_job_ends_at_the_row_limit_and_the_query_is_then_refused(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("a", "b", "c", "d"):
+        _run(home, name, calls=5)
+    monkeypatch.setattr(query_reads, "MAX_NEW_RUNS", 1)
+    monkeypatch.setattr(query_reads, "MAX_QUERY_ROWS", 12)
+    client = _client(home)
+    assert _query(client).status_code == 503
+    _wait_for_the_job()
+    over = _query(client)
+    assert over.status_code == 422 and "`since`" in over.json()["detail"]
+
+
+def test_an_index_that_cannot_be_saved_is_reported_and_not_retried_for_ever(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("a", "b", "c"):
+        _run(home, name)
+    monkeypatch.setattr(query_reads, "MAX_NEW_RUNS", 1)
+    write_back = cache._write_back
+    monkeypatch.setattr(cache, "_write_back", lambda *a, **k: False)
+    client = _client(home)
+    assert _query(client).status_code == 503
+    _wait_for_the_job()
+    stuck = _query(client)
+    assert stuck.status_code == 503 and "Retry-After" not in stuck.headers
+    assert "could not be saved" in stuck.json()["detail"]
+    assert str(home) not in stuck.text
+    # Once it can be saved, a later job repairs it.
+    monkeypatch.setattr(cache, "_write_back", write_back)
+    monkeypatch.setattr(query_reads, "UNSAVED_PAUSE_S", 0.0)
+    assert _query(client).headers["Retry-After"] == "1"
+    _wait_for_the_job()
+    assert _count(_query(client)) == 3
 
 
 def test_damaged_runs_do_not_keep_the_index_from_being_finished(
@@ -169,15 +337,32 @@ def test_damaged_runs_do_not_keep_the_index_from_being_finished(
         (_run(home, name) / "model-calls.jsonl").write_text("{torn\n" * 500, encoding="utf-8")
     good = _run(home, "d")
     client = _client(home, max_diff_bytes=4_000)
-    answers = [_query(client) for _ in range(5)]
-    assert answers[0].status_code == 503
-    assert _count(answers[-1]) == 1
-    assert answers[-1].json()["unusable_capsules"]["capsule_ids"] == ["a", "b", "c"]
+    assert _query(client).status_code == 503
+    _wait_for_the_job()
+    answer = _query(client)
+    assert _count(answer) == 1
+    assert answer.json()["unusable_capsules"]["capsule_ids"] == ["a", "b", "c"]
     # One that was repaired is read again.
     (home / "runs" / "a" / "model-calls.jsonl").write_bytes(
         (good / "model-calls.jsonl").read_bytes()
     )
     assert _count(_query(client)) == 2
+
+
+def test_a_cut_answer_says_why_and_what_to_do(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("a", "b", "c"):
+        _run(home, name)
+    client = _client(home)
+    whole = _query(client, group_by=["model"], limit=3).json()
+    assert whole["truncated"] is False and "truncated_reasons" not in whole
+    cut = _query(client, group_by=["model"], limit=2).json()
+    assert cut["truncated"] is True and "at most 2 rows" in cut["truncated_reasons"][0]
+    monkeypatch.setattr("novafabric.serve.routers.query_panel.ROW_CAP", 1)
+    capped = _query(client, group_by=["model"], limit=3).json()
+    assert (len(capped["rows"]), capped["truncated"]) == (1, True)
+    assert "at most 1 rows" in capped["truncated_reasons"][0]
 
 
 def test_a_run_over_the_read_limits_is_left_out_and_named(home: Path) -> None:

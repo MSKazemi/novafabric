@@ -3080,7 +3080,15 @@ paths:
           description: The `userName` is taken (`uniqueness`), or the change would
             remove the last admin (`mutability`).
         '413':
-          $ref: '#/components/responses/PayloadTooLarge'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The request body is too large, or the group would have more
+            members than one group holds.
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -3316,7 +3324,15 @@ paths:
           description: The `userName` is taken (`uniqueness`), or the change would
             remove the last admin (`mutability`).
         '413':
-          $ref: '#/components/responses/PayloadTooLarge'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The request body is too large, or the group would have more
+            members than one group holds.
         '422':
           content:
             application/json:
@@ -3468,7 +3484,15 @@ paths:
           description: The `userName` is taken (`uniqueness`), or the change would
             remove the last admin (`mutability`).
         '413':
-          $ref: '#/components/responses/PayloadTooLarge'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+            application/scim+json:
+              schema:
+                $ref: '#/components/schemas/ScimErrorBody'
+          description: The request body is too large, or the group would have more
+            members than one group holds.
         '422':
           content:
             application/json:
@@ -6966,6 +6990,12 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '413':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: More workspaces than one answer holds.
         '422':
           content:
             application/json:
@@ -7077,6 +7107,12 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '413':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: More rows than one export holds.
         '422':
           content:
             application/json:

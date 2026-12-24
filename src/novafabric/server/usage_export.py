@@ -41,7 +41,7 @@ import json
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Final, Literal
 
@@ -103,6 +103,10 @@ class ChargebackRow(BaseModel):
     total: int
     status: Literal["final", "provisional"]
     finalized_at: str | None = None
+
+
+class TooManyUsageRowsError(Exception):
+    """More rows than one export holds."""
 
 
 def periods_between(start: str, end: str) -> list[str]:
@@ -167,6 +171,8 @@ def chargeback_rows(
     workspace: str | None = None,
     org: str | None = None,
     read_only: bool = False,
+    only: Collection[str] | None = None,
+    most: int | None = None,
 ) -> list[ChargebackRow]:
     """Usage rows for periods *start*..*end*, deterministically ordered.
 
@@ -174,7 +180,7 @@ def chargeback_rows(
     ``usage_rollups`` (``status='final'``); triples not yet finalized come
     from ``usage_counters`` (``status='provisional'``, org denormalized from
     the most recent ledger row — ``'default'`` when none remains). Optional
-    exact-match *workspace* / *org* filters.
+    exact-match *workspace* / *org* filters; *only* keeps these workspaces.
 
     With ``read_only=True`` (the HTTP export, ADR-0208 P3) the registry is
     opened ``mode=ro`` via :func:`open_usage_db_read_only` — no DDL, no
@@ -183,6 +189,9 @@ def chargeback_rows(
     failure (locked, disk I/O, corrupt file) raises
     :class:`UsageStoreUnavailableError` rather than exporting an empty — and
     therefore silently wrong — billing file.
+
+    Raises:
+        TooManyUsageRowsError: more than *most* rows are left.
     """
     periods = periods_between(start, end)
     lo, hi = periods[0], periods[-1]
@@ -193,8 +202,22 @@ def chargeback_rows(
         conn = ro_conn
     else:
         conn = usage.open_usage_db(db_path, read=True)
+    rows: list[ChargebackRow] = []
+
+    def keep(found: Iterable[ChargebackRow]) -> None:
+        for r in found:
+            if (
+                (workspace is not None and r.workspace != workspace)
+                or (org is not None and r.org != org)
+                or (only is not None and r.workspace not in only)
+            ):
+                continue
+            rows.append(r)
+            if most is not None and len(rows) > most:
+                raise TooManyUsageRowsError
+
     try:
-        rows: list[ChargebackRow] = [
+        keep(
             ChargebackRow(
                 period=r["period"],
                 org=r["org"],
@@ -209,8 +232,8 @@ def chargeback_rows(
                 " FROM usage_rollups WHERE period BETWEEN ? AND ?",
                 (lo, hi),
             )
-        ]
-        rows.extend(
+        )
+        keep(
             ChargebackRow(
                 period=r["period"],
                 org=r["org"],
@@ -247,10 +270,6 @@ def chargeback_rows(
         rows = []
     finally:
         conn.close()
-    if workspace is not None:
-        rows = [r for r in rows if r.workspace == workspace]
-    if org is not None:
-        rows = [r for r in rows if r.org == org]
     return sorted(rows, key=lambda r: (r.period, r.org, r.workspace, r.metric))
 
 

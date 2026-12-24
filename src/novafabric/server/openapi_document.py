@@ -184,7 +184,8 @@ def _add_shared(responses: dict[str, Any], status: str, name: str) -> None:
         declared["description"] += f" Or: {shared['description']}"
         declared["content"] = {**declared["content"], **shared["content"]}
         return
-    declared["content"] = shared["content"]
+    # The same media type is one body; SCIM's own media type is a second one.
+    declared["content"] = {**declared.get("content", {}), **shared["content"]}
     if "headers" in shared:
         declared["headers"] = {**shared["headers"], **declared.get("headers", {})}
 

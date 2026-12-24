@@ -61,9 +61,17 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+#: A larger file is not a saved view: a query and a few display settings.
+MAX_VIEW_BYTES = 2 * 1024 * 1024
+
+
 def _parse_view_file(path: Path) -> SavedView:
     """Load one view file into a validated :class:`SavedView` (fail closed)."""
     try:
+        if path.stat().st_size > MAX_VIEW_BYTES:
+            raise ViewParseError(
+                f"view file {path} is over the size limit of {MAX_VIEW_BYTES // 2**20} MiB"
+            )
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
         raise ViewParseError(f"cannot read view file {path}: {exc}") from exc
@@ -95,11 +103,20 @@ def _parse_view_file(path: Path) -> SavedView:
         raise ViewParseError(f"view file {path} is not a valid saved view: {exc}") from exc
 
 
+#: View ids named in a "no such view" error.
+_KNOWN_SHOWN = 20
+
+
 def _view_files(views_dir: Path) -> list[Path]:
     """All candidate view files, sorted for deterministic listings."""
     if not views_dir.is_dir():
         return []
     return sorted(p for p in views_dir.iterdir() if p.is_file() and p.suffix in VIEW_SUFFIXES)
+
+
+def count_view_files(views_dir: Path) -> int:
+    """How many files :func:`list_views` would read."""
+    return len(_view_files(views_dir))
 
 
 def _files_for_id(views_dir: Path, view_id: str) -> list[Path]:
@@ -144,7 +161,10 @@ def resolve_view_file(
             continue
         if ref == view.view_id or (not by_id_only and ref == view.name):
             return path
-    known = ", ".join(p.stem for p in _view_files(base)) or "none"
+    stems = [p.stem for p in _view_files(base)]
+    known = ", ".join(stems[:_KNOWN_SHOWN]) or "none"
+    if len(stems) > _KNOWN_SHOWN:
+        known += f" and {len(stems) - _KNOWN_SHOWN:,} more"
     raise ViewNotFoundError(
         f"no saved view named {ref!r} in {base} (known views: {known})"
     )
@@ -155,21 +175,30 @@ def load_view(ref: str, views_dir: Path | None = None) -> SavedView:
     return _parse_view_file(resolve_view_file(ref, views_dir))
 
 
-def list_views(views_dir: Path | None = None) -> tuple[list[SavedView], list[str]]:
+def list_views(
+    views_dir: Path | None = None, *, most: int | None = None
+) -> tuple[list[SavedView], list[str]]:
     """All parseable views plus warnings for files that failed to parse.
 
     A missing views directory is an empty listing, not an error; a corrupt
-    file is reported as a warning and skipped (non-blocking, ADR-0130).
+    file is reported as a warning and skipped (non-blocking, ADR-0130). At most *most*
+    files are read, by name; the last warning then says that there are more.
     """
     base = views_dir if views_dir is not None else default_views_dir()
     views: list[SavedView] = []
     warnings: list[str] = []
-    for path in _view_files(base):
+    files = _view_files(base)
+    for path in files[:most]:
         try:
             views.append(_parse_view_file(path))
         except ViewParseError as exc:
             warnings.append(str(exc))
     views.sort(key=lambda v: v.view_id)
+    if most is not None and len(files) > most:
+        warnings.append(
+            f"only the first {most:,} of {len(files):,} view files are listed; "
+            "`nova view list` lists all of them"
+        )
     return views, warnings
 
 
