@@ -133,7 +133,7 @@ def _merkle_db_path() -> Path:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/policy", response_model=PolicyResponse, responses=error_responses(404))
+@router.get("/policy", response_model=PolicyResponse, responses=error_responses(404, 422))
 async def get_seal_policy(
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
 ) -> PolicyResponse:
@@ -247,7 +247,7 @@ _EXIT_CODE_TO_CHECK: dict[int, int] = {3: 0, 4: 1, 5: 2, 6: 3, 7: 4}
 @router.post(
     "/{capsule_id}/verify",
     response_model=VerifyResponse,
-    responses=error_responses(400),
+    responses=error_responses(400, 422),
 )
 async def verify_seal_chain(
     capsule_id: str,
