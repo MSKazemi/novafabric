@@ -55,6 +55,7 @@ from novafabric.capture.events import (
     RerankerEvent,
     StateTransitionEvent,
     VectorRetrievalEvent,
+    url_without_parameters,
 )
 
 logger = logging.getLogger(__name__)
@@ -1116,8 +1117,16 @@ class EventRecorder:
         is_ai_api: bool = False,
         port: int | None = None,
     ) -> None:
-        """Append a NetworkEvent to ``network_events.jsonl``. Fail-open."""
+        """Append a NetworkEvent to ``network_events.jsonl``. Fail-open.
+
+        Below ``forensic`` the URL is recorded without its query, fragment and path
+        parameters.
+        """
         try:
+            from novafabric.capture.record import _payloads_enabled
+
+            if not _payloads_enabled():
+                url = url_without_parameters(url)
             event = NetworkEvent(
                 run_id=self._run_id,
                 capsule_id=self._capsule_id,
