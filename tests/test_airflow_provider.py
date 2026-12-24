@@ -21,7 +21,7 @@ SRC = Path(__file__).resolve().parent.parent / "integrations" / "airflow" / "src
 sys.path.insert(0, str(SRC))
 
 import novafabric_airflow  # noqa: E402
-from novafabric_airflow import archive, evidence, versions  # noqa: E402
+from novafabric_airflow import archive, completeness, evidence, receipts, versions  # noqa: E402
 
 OPERATORS = "novafabric_airflow.operators"
 IDENTITY: dict[str, Any] = {
@@ -429,6 +429,135 @@ def test_a_task_killed_before_the_command_starts_runs_nothing(tmp_path: Path) ->
     marker = tmp_path / "ran"
     status = stopper.run([sys.executable, "-c", f"open({str(marker)!r}, 'w')"])
     assert status == -signal.SIGTERM and not marker.exists()
+
+
+# -- documented limits: these pin what the README says is not detected ------------
+
+
+def _seal_home(root: Path, monkeypatch: pytest.MonkeyPatch, nova: str) -> str:
+    """A self-made signing key in *root*, used from now on; returns its CA file."""
+    root.mkdir()
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(root))
+    monkeypatch.delenv("NOVAFABRIC_SEAL_CONFIG", raising=False)
+    subprocess.run([nova, "seal", "init"], check=True, capture_output=True, timeout=120)
+    return str(root / "keys" / "novaseal" / "ca.crt.pem")
+
+
+def _gate(
+    root: Path, store: Path, nova: str, ca_bundle: str | None, state: str = "success"
+) -> completeness.Report:
+    return completeness.evaluate(
+        completeness.Policy(expected=frozenset({("run", -1)}), ca_bundle=ca_bundle),
+        [completeness.TaskState("run", -1, 1, state)],
+        str(root), str(store), dag_id="d", dag_run_id="r", nova=nova,
+    )
+
+
+def _reasons(report: completeness.Report) -> list[str]:
+    return [finding.reason for finding in report.findings]
+
+
+def test_limit_a_self_made_key_passes_only_without_a_ca_bundle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    nova = _nova()
+    accepted = _seal_home(tmp_path / "accepted", monkeypatch, nova)
+    self_made = _seal_home(tmp_path / "self-made", monkeypatch, nova)
+    root, store = tmp_path / "capsules", tmp_path / "receipts"
+    root.mkdir()
+    store.mkdir()
+    attempt = evidence.Attempt("d", "r", "run", -1, 1)
+    outcome = evidence.capture([sys.executable, "-c", "pass"], str(root), attempt, nova=nova)
+    assert outcome.capsule_dir is not None
+    assert receipts.record(attempt, outcome.capsule_dir, str(root), str(store))
+
+    unpinned = _gate(root, store, nova, None)
+    assert (unpinned.verdict, unpinned.seal_checked, unpinned.signer_pinned) == (
+        completeness.PASS, True, False)
+    assert _gate(root, store, nova, self_made).verdict == completeness.PASS
+    pinned = _gate(root, store, nova, accepted)
+    assert (pinned.verdict, _reasons(pinned)) == (completeness.FAIL, ["capsule_invalid"])
+
+
+def test_limit_a_signed_capsule_copied_into_this_trys_directory_passes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The seal does not name the task, so even a pinned signer does not show the copy."""
+    nova = _nova()
+    ca_bundle = _seal_home(tmp_path / "home", monkeypatch, nova)
+    root, store = tmp_path / "capsules", tmp_path / "receipts"
+    root.mkdir()
+    store.mkdir()
+    yesterday = evidence.Attempt("d", "yesterday", "run", -1, 1)
+    today = evidence.Attempt("d", "r", "run", -1, 1)
+    old = evidence.capture([sys.executable, "-c", "pass"], str(root), yesterday, nova=nova)
+    assert old.capsule_dir is not None
+    source = Path(old.capsule_dir)
+
+    # A receipt alone is not enough: the capsule is still where the other run left it.
+    assert receipts.record(today, str(source), str(root), str(store))
+    assert _reasons(_gate(root, store, nova, ca_bundle)) == ["capsule_invalid"]
+    shutil.rmtree(store / today.directory_name())
+
+    copy = root / today.directory_name() / "copied" / source.name
+    shutil.copytree(source, copy)
+    assert receipts.record(today, str(copy), str(root), str(store))
+    report = _gate(root, store, nova, ca_bundle)
+    assert (report.verdict, report.signer_pinned) == (completeness.PASS, True)
+    # An edit of the copy is still found.
+    with (copy / "outputs" / "stdout.txt").open("a", encoding="utf-8") as stream:
+        stream.write("added")
+    assert _reasons(_gate(root, store, nova, ca_bundle)) == ["capsule_changed"]
+
+
+def test_limit_a_worker_lost_to_sigkill_leaves_no_receipt_and_the_command_runs_on(
+    tmp_path: Path,
+) -> None:
+    nova = _nova()
+    root, store = tmp_path / "capsules", tmp_path / "receipts"
+    root.mkdir()
+    store.mkdir()
+    pid_file, returned = tmp_path / "pid", tmp_path / "returned"
+    worker = subprocess.Popen([
+        sys.executable, "-c",
+        "import pathlib, sys\n"
+        "source, command, root, store, nova, returned = sys.argv[1:]\n"
+        "sys.path.insert(0, source)\n"
+        "from novafabric_airflow import evidence, receipts\n"
+        "attempt = evidence.Attempt('d', 'r', 'run', -1, 1)\n"
+        "done = evidence.capture([sys.executable, '-c', command], root, attempt, nova=nova)\n"
+        "receipts.record(attempt, done.capsule_dir, root, store)\n"
+        "pathlib.Path(returned).touch()\n",
+        str(SRC), _agent(pid_file)[2], str(root), str(store), nova, str(returned),
+    ])
+    agent = None
+    try:
+        agent = _started(pid_file)
+        capture = int(subprocess.run(
+            ["ps", "-o", "ppid=", "-p", str(agent)], check=True, capture_output=True, timeout=30,
+        ).stdout)
+        worker.kill()
+        assert worker.wait(timeout=30) == -signal.SIGKILL
+        assert not returned.exists()
+        assert _is_running(agent)  # nobody is left to stop it
+        for state, verdict, reasons in (
+            ("failed", completeness.FAIL, ["missing_capsule"]),
+            ("running", completeness.UNKNOWN, ["not_finished"]),
+        ):
+            report = _gate(root, store, nova, None, state)
+            assert (report.verdict, _reasons(report)) == (verdict, reasons)
+        assert evidence.check(None, str(root), **IDENTITY, nova=nova) == evidence.MISSING
+    finally:
+        worker.kill()
+        if agent is not None:
+            os.kill(agent, signal.SIGKILL)
+    # `nova` outlived the worker too, and finishes the capsule. It has no receipt, so the
+    # gate does not count it.
+    deadline = time.monotonic() + 60
+    while _is_running(capture) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert list(root.glob("*/*/*/capsule.yaml"))
+    assert _reasons(_gate(root, store, nova, None, "failed")) == ["missing_capsule"]
 
 
 LIVE = SRC.parent / "live"

@@ -16,7 +16,8 @@ executor or multi-machine set-up has been tried.
 
 - A refusal is an import error of the DAG, so no task of it runs. After an Airflow
   upgrade the operators only warn, so that an untested version does not stop your work.
-- If the Task SDK's version cannot be read, the operators warn as for a newer one.
+- If the Task SDK's version cannot be read, or its metadata names none, the operators warn
+  as for a newer one.
 - Python 3.12 or later, in a version that Airflow supports too.
 - Only the operators need Airflow. The receipts, the completeness gate, the
   OpenLineage correlation and the MLflow join run without it.
@@ -212,15 +213,18 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
   complete. Use Airflow trigger rules for task success.
 - **Any unreadable receipt in the store** gives `UNKNOWN`, also for other DAG
   runs, because it cannot be told whose it is.
-- `report.to_dict()` holds identifiers, digests and reasons, no capsule content.
+- `report.to_dict()` holds identifiers, digests and reasons, no capsule content. It also
+  lists the policy's exceptions, `may_skip` and `not_captured`.
 - **Source trust.** The expected set and task states are only as good as where you
   got them. Receipts are unsigned, and a seal does not name the task: without
   `ca_bundle` a self-made key passes. A forged receipt cannot claim a capsule where
   another run or try left it, but whoever can write the capsule root can copy a
   signed capsule into this try's directory. A removed receipt of an unexpected child that the
   scheduler does not report is not detected.
-- **Task loops (Airflow 3.4) never pass.** All iterations of a task have the same
-  map index and try number, so more than one gives `conflicting_capsules`.
+- **A task loop (Airflow 3.4) with more than one iteration never passes.** All
+  iterations of a task have the same map index and try number, so they give
+  `conflicting_capsules` or `reported_twice`. A loop that ran once can pass, if the loop's
+  own gate task (`<group>.__loop_gate`) is in `not_captured`.
 - **Not covered:** no operator that asks Airflow for the task states, no Evidence
   Bundle for the DAG run, no comparison of a capsule's own status with the
   scheduler's state.
@@ -246,11 +250,14 @@ for row in result.rows:
 |---|---|
 | `MATCHED` | One capsule, with the receipt's digest, exported |
 | `AMBIGUOUS` | Several capsules for one try, or one capsule claimed by several tries or tasks |
-| `UNKNOWN` | No receipt, unknown deployment, capsule unreadable or changed, or not exported |
+| `UNKNOWN` | No receipt, unknown deployment, capsule unreadable or changed, or not exported. With `row.reason` `unreadable_receipt`: it would match, but the store holds a file that cannot be read as a receipt and may contradict it |
 
 - Only a `MATCHED` row has events. They are the exporter's, with the same run id
   and job, plus the run facet `novafabric_airflow`: DAG, run, task, map index,
   try, capsule digest and `identityTrust: self-reported`.
+- The facet's `_schemaURL` is the
+  [schema file](schemas/0-1-0/NovaFabricAirflowRunFacet.json) on this repository's `main`
+  branch. A changed facet gets a new version directory.
 - **No double counting:** the events describe the capsule's run, not the Airflow
   task. Task events remain the Airflow OpenLineage provider's.
 - A capsule that receipts give to two task instances (another task, map index,

@@ -21,6 +21,7 @@ SUPPORTED_TASK_SDK = "1.4"
 TESTED_AIRFLOW = "3.4.1"
 
 _DISTRIBUTION = "apache-airflow-task-sdk"
+_NO_VERSION = "of unknown version"
 
 
 class UnsupportedAirflowError(ImportError):
@@ -39,9 +40,10 @@ def check() -> None:
     with an Airflow upgrade, and an untested version alone must not stop a workload.
     """
     try:
-        installed = metadata.version(_DISTRIBUTION)
-    except metadata.PackageNotFoundError:
-        installed = "of unknown version"
+        # Broken metadata without a version gives None here, or a KeyError.
+        installed = metadata.version(_DISTRIBUTION) or _NO_VERSION
+    except (metadata.PackageNotFoundError, KeyError):
+        installed = _NO_VERSION
     line, supported = _line(installed), _line(SUPPORTED_TASK_SDK)
     if line == supported:
         return

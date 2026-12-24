@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -159,6 +160,16 @@ def test_a_capsule_made_for_another_run_does_not_count(tmp_path: Path) -> None:
     assert _reasons(run.evaluate()) == {("work", 0, "capsule_invalid")}
 
 
+def test_the_report_names_what_the_policy_left_out(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    assert (run.evaluate().may_skip, run.evaluate().not_captured) == ((), ())
+    for states in ("same", None):  # also in a report that is not a PASS
+        report = run.evaluate(
+            states, may_skip=frozenset({"work", "plan"}), not_captured=frozenset({"gate"}))
+        shown = json.loads(json.dumps(report.to_dict()))
+        assert (shown["may_skip"], shown["not_captured"]) == (["plan", "work"], ["gate"])
+
+
 def test_unexpected_children_and_tries_fail(tmp_path: Path) -> None:
     run = _Run(tmp_path)
     run.add("work", 2, 1)
@@ -169,6 +180,20 @@ def test_unexpected_children_and_tries_fail(tmp_path: Path) -> None:
         ("extra", -1, "unexpected_instance"),
         ("plan", -1, "unexpected_try"),
     }
+
+
+def test_limit_a_deleted_receipt_of_an_unreported_child_is_not_detected(tmp_path: Path) -> None:
+    """A documented limit, not a wish: nothing is left that names the child."""
+    run = _Run(tmp_path)
+    run.add("work", 2, 1)
+    child = evidence.Attempt("d", "r", "work", 2, 1).directory_name()
+    assert _reasons(run.evaluate()) == {("work", 2, "unexpected_instance")}
+    shutil.rmtree(run.store / child)
+    assert run.evaluate().verdict == completeness.PASS  # though its capsule is still there
+    assert (run.capsules / child).is_dir()
+    # The scheduler's own list still shows it.
+    reported = [*run.states, completeness.TaskState("work", 2, 1, "success")]
+    assert _reasons(run.evaluate(reported)) == {("work", 2, "unexpected_instance")}
 
 
 def test_two_capsules_for_one_try_or_one_for_two_tries_fail(tmp_path: Path) -> None:
@@ -278,6 +303,15 @@ def test_a_task_that_is_not_captured_is_ignored_only_without_a_capsule(
     run.add("gate", -1, 1)
     assert _reasons(run.evaluate(not_captured=ignore)) == {
         ("gate", -1, "unexpected_instance")}
+
+
+def test_a_loop_that_ran_once_can_pass(tmp_path: Path) -> None:
+    """One iteration left one capsule, and Airflow also reports the loop's own gate task."""
+    run = _Run(tmp_path)
+    run.states.append(completeness.TaskState("loop.__loop_gate", -1, 1, "success"))
+    assert _reasons(run.evaluate()) == {("loop.__loop_gate", -1, "unexpected_instance")}
+    ignore = frozenset({"loop.__loop_gate"})
+    assert run.evaluate(not_captured=ignore).verdict == completeness.PASS
 
 
 def test_loop_iterations_are_never_a_pass(tmp_path: Path) -> None:
