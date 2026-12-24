@@ -195,6 +195,7 @@ def test_mlflow_adapter_returns_none_unchecked(
 def test_langfuse_adapter_returns_none_without_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.delenv("LANGFUSE_BASE_URL", raising=False)
     monkeypatch.delenv("LANGFUSE_HOST", raising=False)
     from novafabric.adapters.langfuse import resolve_prompt_uri
 
@@ -211,6 +212,17 @@ def test_langfuse_adapter_returns_uri_with_env(
     uri = "langfuse://my-prompt"
     result = resolve_prompt_uri(uri)
     assert result == uri
+
+
+def test_langfuse_adapter_reads_current_base_url_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LANGFUSE_HOST", raising=False)
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "http://localhost:3000")
+    from novafabric.adapters.langfuse import resolve_prompt_uri
+
+    uri = "langfuse://my-prompt"
+    assert resolve_prompt_uri(uri) == uri
 
 
 # ---------------------------------------------------------------------------
