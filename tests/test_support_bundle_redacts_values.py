@@ -134,7 +134,7 @@ def test_a_url_without_a_password_is_unchanged() -> None:
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v16"
+    assert REDACTION_RULESET_VERSION == "v17"
 
 
 @pytest.mark.parametrize(("line", "expected"), [
@@ -210,6 +210,36 @@ def test_the_first_parameter_of_an_encoded_body_is_redacted(name: str) -> None:
     assert redact_line(f"{name}={_PW}&page=2") == f"{name}={REDACTED}&page=2"
 
 
+@pytest.mark.parametrize(("line", "expected"), [
+    ("user[password]=x&a=1", f"user[password]={REDACTED}&a=1"),
+    (r"user[password]=x\u0026a=1", rf"user[password]={REDACTED}\u0026a=1"),
+    ("curl -d 'n[a][token][0]=x&c=2'", f"curl -d 'n[a][token][0]={REDACTED}&c=2'"),
+    (f"user[password]={_PW}7", f"user[password]={REDACTED}"),  # alone, but it looks like a secret
+    ("client_assertion=x", f"client_assertion={REDACTED}"),
+    ("client_assertion=x&a=1", f"client_assertion={REDACTED}&a=1"),
+    ("GET /x?client_assertion=x&page=2", f"GET /x?client_assertion={REDACTED}&page=2"),
+    ('{"client_assertion": "x"}', f'{{"client_assertion": "{REDACTED}"}}'),
+])
+def test_a_form_body_needs_no_separator_before_its_first_parameter(
+    line: str, expected: str
+) -> None:
+    assert redact_line(line) == expected
+    assert redact_line(expected) == expected
+
+
+@pytest.mark.parametrize("line", [
+    "cfg[token]=load(x)",
+    "cfg[token]=make_token2(x)",
+    "mask[key]=bits&flag==1",
+    "names[key]=value",
+    "page[next_token]=" + "Zq9xLm4v" + "Tr8pKw2s",
+    "client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+    "status[code]=ok&a=1",
+])
+def test_code_that_looks_like_a_form_body_is_kept(line: str) -> None:
+    assert redact_line(line) == line
+
+
 @pytest.mark.parametrize("line", [
     "token_filter%5Bstatus%5D=active&ids%5B0%5D=8",
     "see #token_filter[status]=active",
@@ -223,7 +253,8 @@ def test_what_names_no_secret_after_the_new_separators_is_kept(line: str) -> Non
 @pytest.mark.parametrize("run", [
     "#" + "a[" * 100_000, "#a[b]" * 40_000, r"\u0026" * 30_000, r"\u0026a[b]" * 20_000,
     r"\u0026a%" * 25_000, "%5B0%5D" * 30_000, "%5Ba%5D" * 30_000, "%5B" * 60_000,
-    "%5Btoken%5D%5B0%5D" * 10_000, "\\" * 200_000,
+    "%5Btoken%5D%5B0%5D" * 10_000, "\\" * 200_000, "a[]" * 70_000, "a[b]=" * 40_000,
+    " a[token]=b" * 20_000,
 ])
 def test_a_long_run_of_the_new_forms_is_read_in_linear_time(run: str) -> None:
     started = time.perf_counter()
