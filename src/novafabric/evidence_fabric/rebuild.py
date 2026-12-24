@@ -325,7 +325,8 @@ class OffsetReplayRebuilder:
             except (NatsError, ValueError) as exc:
                 raise RebuildError(
                     f"the replay of subject {self._subject!r} on stream "
-                    f"{self._stream!r} could not start: {type(exc).__name__}: {exc}; nothing was written"
+                    f"{self._stream!r} could not start: {type(exc).__name__}: {exc}; "
+                    "nothing was written"
                 ) from exc
             try:
                 while True:
