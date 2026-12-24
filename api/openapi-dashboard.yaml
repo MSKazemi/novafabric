@@ -3189,6 +3189,12 @@ paths:
       summary: Unregister Asset Endpoint
       x-nova-contract: pending
     get:
+      description: 'Asset detail by name and version, with its newest eval results.
+
+
+        Bounded (ADR-0199): at most ``eval_limit`` ``eval_results``, with the true
+
+        ``eval_results_total`` and the ``eval_results_truncated`` flag.'
       parameters:
       - in: path
         name: name
@@ -3202,6 +3208,15 @@ paths:
         schema:
           title: Version
           type: string
+      - in: query
+        name: eval_limit
+        required: false
+        schema:
+          default: 500
+          maximum: 500
+          minimum: 1
+          title: Eval Limit
+          type: integer
       - in: query
         name: token
         required: false
@@ -6783,7 +6798,10 @@ paths:
       x-nova-contract: pending
   /api/kg/aliases:
     get:
-      description: List all alias-table entries, optionally filtered by canonical entity id.
+      description: 'List all alias-table entries, optionally filtered by canonical entity id.
+
+
+        413 when more than ``MAX_REPORT_ROWS`` entries match: no part is returned.'
       parameters:
       - in: query
         name: canonical

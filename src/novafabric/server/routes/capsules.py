@@ -34,9 +34,11 @@ from starlette.concurrency import run_in_threadpool
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
+    CapsuleFileTooLargeError,
     CapsuleRequiredFileError,
     read_required_capsule_member,
 )
+from novafabric._capsule_manifest import _MAX_MANIFEST_BYTES as MAX_MANIFEST_BYTES
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, is_reserved_store_name
 
 # Imported eagerly, unlike the rest of this module's novafabric.eval imports:
@@ -83,6 +85,7 @@ from novafabric.server.errors import (
     BadRequestError,
     ConflictError,
     NotFoundError,
+    PayloadTooLargeError,
     ValidationError,
     error_response,
 )
@@ -1362,8 +1365,16 @@ def _load_manifest(cdir: Path) -> dict[str, Any]:
     # Present but unusable (a link, FIFO, directory): 409, never a 200 detail
     # built from an empty manifest.
     try:
-        text = read_required_capsule_member(cdir / "capsule.yaml", operation="nova server")
+        text = read_required_capsule_member(
+            cdir / "capsule.yaml", operation="nova server", max_bytes=MAX_MANIFEST_BYTES
+        )
     except CapsuleRequiredFileError as exc:
+        if isinstance(exc.__cause__, CapsuleFileTooLargeError):
+            raise PayloadTooLargeError(
+                f"capsule.yaml of {cdir.name} is over the read limit of "
+                f"{MAX_MANIFEST_BYTES:,} bytes",
+                code="capsule_file_too_large",
+            ) from exc
         raise ConflictError(
             f"capsule.yaml of {cdir.name} is present but cannot be used ({exc.reason})",
             code="capsule_file_unusable",
