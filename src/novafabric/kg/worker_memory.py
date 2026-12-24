@@ -12,7 +12,10 @@ from pathlib import Path
 
 MAX_MEMORY_ENV = "NOVAFABRIC_KG_WORKER_MAX_MB"
 #: A healthy worker needs about 170 MiB to read a store of 75 or 300 MB, and about
-#: 0.9 MiB more for each edge it creates, which Kuzu frees only when it closes.
+#: 0.9 MiB more for each edge it creates, which Kuzu frees only when it closes. It also
+#: needs more with more cores, because Kuzu starts a thread for each: writing four edges to
+#: an empty store peaked at 195 MiB with 1 thread, 213 with 12, 247 with 32, 294 with 64
+#: and 330 with 96 (thread counts set by hand on a 12-core machine).
 DEFAULT_MAX_MEMORY_MB = 4096
 #: Below this a healthy worker would be stopped too.
 MIN_MAX_MEMORY_MB = 512

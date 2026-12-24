@@ -181,6 +181,17 @@ def test_a_new_store_and_a_purge_forget_the_record(tmp_path: Path) -> None:
 
 # ── the real worker ──────────────────────────────────────────────────────────
 
+#: The real worker with four engine threads. Kuzu starts one for each core, and each takes
+#: memory, so with many cores a small capsule would pass the limit of the test below too.
+ENGINE_THREADS = 4
+FOUR_THREAD_WORKER = (
+    sys.executable, "-P", "-X", "faulthandler", "-c",
+    "import functools, kuzu\n"
+    f"kuzu.Database = functools.partial(kuzu.Database, max_num_threads={ENGINE_THREADS})\n"
+    "from novafabric.kg.worker import main\n"
+    "main()\n",
+)
+
 
 def _capsule(root: Path, name: str, tools: int) -> Path:
     capsule = root / name
@@ -210,16 +221,18 @@ def test_a_real_capsule_over_the_limit_leaves_no_trace_and_the_next_one_goes_in(
     IsolatedKG().call(store, "init")
     small, big = _capsule(tmp_path / "runs", "small", 2), _capsule(tmp_path / "runs", "big", 700)
     # What an empty worker needs, and room for some of the capsule's edges: not for all.
-    kg = IsolatedKG(max_memory_mb=260)
+    kg = IsolatedKG(command=FOUR_THREAD_WORKER, max_memory_mb=260)
 
     reply = kg.call(store, "ingest", {"dirs": [str(big), str(small)]})
-    (left,) = reply["items"]
-    assert left["left_out"] is True and "260 MiB of memory" in left["error"], reply
+    assert len(reply["items"]) == 1, reply
+    left = reply["items"][0]
+    assert left.get("left_out") is True and "260 MiB of memory" in left["error"], reply
     assert _nodes(store)["Tool"] == 0  # all of a capsule, or none of it
 
-    restarted = IsolatedKG(max_memory_mb=260)
+    restarted = IsolatedKG(command=FOUR_THREAD_WORKER, max_memory_mb=260)
     reply = restarted.call(store, "ingest", {"dirs": [str(small)]})
-    assert reply["items"][0]["result"]["written"] == 4, reply
+    # .get: a capsule that was left out has no result, and the reply says why.
+    assert reply["items"][0].get("result", {}).get("written") == 4, reply
     assert _nodes(store)["Tool"] == 2
 
 
