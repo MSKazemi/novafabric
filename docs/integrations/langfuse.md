@@ -6,7 +6,10 @@ on 2026-12-24 against a self-hosted Langfuse 4.104.0 on one Linux machine, with
 been tested.
 
 For a walkthrough with no API key, see
-[Use NovaFabric next to Langfuse](../tutorials/use-novafabric-with-langfuse.md).
+[Use NovaFabric next to Langfuse](../tutorials/use-novafabric-with-langfuse.md). To see the export,
+its failure cases, the prompt link and the score import checked in one command, offline and from an
+installed package, run the [offline demo](../../examples/langfuse-demo/README.md); its receiver is a
+stand-in, not Langfuse.
 
 Send the call metadata of one Run Capsule to an OTLP/HTTP JSON traces endpoint, so a run captured
 by NovaFabric can also be seen in Langfuse. Nothing is sent unless you call it: there is no

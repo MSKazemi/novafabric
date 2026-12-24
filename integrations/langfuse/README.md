@@ -61,6 +61,24 @@ docker compose --project-name nova-langfuse-live down --volumes
 It leaves the images and the work folder, which holds the capsules, the receipts, the logs and
 the credentials of the Langfuse that no longer exists. Delete both when you are done.
 
+## Run the offline demo from a wheel
+
+`live/demo_from_wheel.py` needs no Docker, no Langfuse and no key. It installs only NovaFabric's wheel
+in a new environment, copies the [offline demo](../../examples/langfuse-demo/README.md) out of the
+checkout and runs it there, then runs every command of the demo's page as written. It prints `PASS` or
+`FAIL` per check and exits 1 on any failure:
+
+```bash
+python3 integrations/langfuse/live/demo_from_wheel.py --work ~/nova-langfuse-demo-check
+```
+
+The network is needed for the Python packages only. The first run of the demo has none: it gets a
+network namespace with only the loopback interface. On a machine that does not allow that, the script
+prints `NOT CHECKED`, or fails with `--require-isolation`.
+
+The demo's receiver is a stand-in, so this does not replace the live check above. It has not been run
+from a wheel yet.
+
 ## Licences of what it downloads
 
 NovaFabric does not contain or redistribute any of this. The script downloads it from its
