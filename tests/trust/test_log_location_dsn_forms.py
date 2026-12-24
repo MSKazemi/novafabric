@@ -119,3 +119,23 @@ def test_a_malformed_address_shows_no_password(location: str, shown: str) -> Non
 )
 def test_an_address_without_a_password_is_unchanged(location: str) -> None:
     assert redact_location(location) == location
+
+
+@pytest.mark.parametrize(
+    ("location", "shown"),
+    [
+        (f"postgresql://db/x?pass%77ord={_PASSWORD}", "postgresql://db/x?password=***"),
+        (
+            f"postgresql://db/x?sslmode=require&%70assword={_PASSWORD}",
+            "postgresql://db/x?sslmode=require&password=***",
+        ),
+        (f"postgresql://db/x?sslpass%57ord={_PASSWORD}", "postgresql://db/x?sslpassWord=***"),
+        # The last "@" is inside that parameter, as with the name spelled out.
+        (f"postgresql://db:5432/x?pass%77ord=a@{_PASSWORD}", "postgresql://db:***@***"),
+        ("postgresql://db/x?application%5Fname=nova", "postgresql://db/x?application%5Fname=nova"),
+    ],
+)
+def test_a_percent_encoded_password_name_is_read_as_libpq_reads_it(
+    location: str, shown: str,
+) -> None:
+    assert redact_location(location) == shown
