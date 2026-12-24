@@ -1,0 +1,9 @@
+---
+section: Fixed
+---
+
+- **A SCIM group `PATCH` removes members in the form Entra ID sends.** `remove` with the path
+  `members` was refused with a 400, so a person removed from a group in the identity provider kept
+  the group's role. It now removes the members in `value`, or all of them without a `value`. `add`
+  now also takes one member as an object. A member entry without a `value` is a 400: `add` answered
+  200 and added nobody.

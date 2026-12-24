@@ -214,7 +214,8 @@ class ScimPatchRequest(BaseModel):
 
     A user takes `add` and `replace` of `active`, `displayName` and `externalId`, by `path` or
     as an object `value`. A group takes `add` with the path `members`, and `remove` with the
-    path `members[value eq "<id>"]`.
+    path `members[value eq "<id>"]`, or with the path `members` and the members in `value`;
+    without a `value`, that removes them all.
     """
 
     schemas: list[str] = Field(
