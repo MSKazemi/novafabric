@@ -798,8 +798,8 @@ NOVAFABRIC_CAPTURE_GIT=on nova capture -- python agent.py
 | `branch` | Its branch, or `HEAD` when detached |
 | `dirty` | `true` if anything is uncommitted, untracked files included |
 
-`git` is left out, and a warning says why, when one of the three is not certain: no repository, no
-commit yet, no answer within 3 seconds, a directory of another owner that git refuses, a repository
+`git` is left out, and a warning says why, when one of the three is not certain: no `git`
+program, no repository, no commit yet, no answer within 3 seconds, a directory of another owner that git refuses, a repository
 with SHA-256 commits or a branch name that the secret scanner would redact. A clean working tree with
 submodules is left out too, because submodules are not looked into. So is one where only a content
 filter, such as Git LFS, could tell whether a file changed.
@@ -807,6 +807,10 @@ filter, such as Git LFS, could tell whether a file changed.
 The repository can be somebody else's, so git runs without the hooks, file system monitor and content
 filters its config names, and fetches nothing. The remote's URL is never recorded. Outside a repository
 no process starts.
+
+Your command starts after git has answered. In one measurement that took a median of 9 ms with 100
+tracked files and 50 ms with 10,000
+([method and conditions](benchmarks.md#recording-the-git-commit-experimental)).
 
 What it does not prove:
 
