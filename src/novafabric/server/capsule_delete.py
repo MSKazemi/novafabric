@@ -93,6 +93,9 @@ _T = TypeVar("_T")
 #: Subdirectory a NovaSeal seal lives in (``capsule/_manifest_write.SEAL_DIR_NAME``).
 SEAL_DIR_NAME = ".seal"
 
+#: What a look at a path says when nothing usable is there.
+_NOT_THERE = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG})
+
 #: Explicit policy opt-out: ``1`` lets a sealed capsule be deleted (default: refuse).
 ALLOW_SEALED_ENV = "NOVAFABRIC_ALLOW_SEALED_DELETE"
 
@@ -262,9 +265,19 @@ def is_valid_run_id(run_id: str) -> bool:
 
 
 def capsule_exists(capsule_dir: Path, run_id: str) -> bool:
-    """True when the capsule directory (source of truth) holds this run."""
-    candidate = capsule_dir / run_id
-    return candidate.is_dir() and (candidate / "capsule.yaml").exists()
+    """True when the capsule directory (source of truth) holds this run.
+
+    Raises:
+        OSError: the filesystem denies or fails the look; that is not absence.
+    """
+    # Not Path.exists(): it hides a denied look or raises it, by Python version.
+    try:
+        (capsule_dir / run_id / "capsule.yaml").stat()
+    except OSError as exc:
+        if exc.errno in _NOT_THERE:
+            return False
+        raise
+    return True
 
 
 def _hold_roots(capsule_dir: Path, locations: HoldLocations | None) -> Iterable[Path]:

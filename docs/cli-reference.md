@@ -13509,11 +13509,13 @@ dashboard show the stored token, which can no longer be opened. Know before you 
   recorded `skipped` with reason `redaction_manifest_unreadable`. No key is destroyed and
   no erasure is claimed, even when the manifest also names `metadata.pii_subject_id`.
   When the capsule directory holds a capsule whose `capsule.json`/`capsule.yaml` cannot be
-  read, or a sibling that is not due for crypto-shred and has an unusable
+  read, a directory the command may not enter (the file system's own `lost+found` aside),
+  or a sibling that is not due for crypto-shred and has an unusable
   `redaction_manifest.json`, every crypto-shred that would destroy a key in that sweep is
   `skipped` with reason `inventory_incomplete: <capsules>`. Those capsules could carry the
   same subject. A linked run directory (a symbolic link in place of `<run_id>/`) is never
-  followed and counts as such a capsule. The reason names the first 20 capsules, then
+  followed and counts as such a capsule, also when its target is missing. The reason names
+  the first 20 capsules, then
   `… and N more`; `--json` lists every one under `unknown_subjects`. Repair or remove the
   named capsules and re-run. `plan`, `apply --dry-run` and `status` show the same
   refusals, from the same check. Other actions are unaffected,

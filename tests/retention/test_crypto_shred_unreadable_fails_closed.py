@@ -21,6 +21,8 @@ A truly absent ``redaction_manifest.json`` and a healthy inventory behave as bef
 from __future__ import annotations
 
 import json
+import os
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -271,6 +273,79 @@ def test_a_sibling_with_a_corrupt_capsule_json_blocks_the_shred(tmp_path: Path) 
     assert reason is not None and reason.startswith("inventory_incomplete")
     assert "run-legacy" in reason
     assert store.get_dek(SUBJECT) is not None
+
+
+def _closed(capsule: Path) -> None:
+    capsule.chmod(0)
+
+
+def _manifest_is_a_dangling_link(capsule: Path) -> None:
+    (capsule / "capsule.yaml").unlink()
+    (capsule / "capsule.yaml").symlink_to("gone.yaml")
+
+
+def _folder_is_a_dangling_link(capsule: Path) -> None:
+    """As when the capsule was moved to other storage, which is not mounted now."""
+    away = capsule.parent.parent / "away"
+    capsule.rename(away)
+    capsule.symlink_to(capsule.parent.parent / "not-mounted")
+
+
+@pytest.mark.parametrize(
+    "hide",
+    [
+        pytest.param(_closed, marks=pytest.mark.skipif(
+            os.name == "nt" or os.geteuid() == 0, reason="needs file permissions")),
+        _manifest_is_a_dangling_link,
+        _folder_is_a_dangling_link,
+    ],
+)
+def test_a_sibling_the_sweep_cannot_look_into_blocks_the_shred(
+    tmp_path: Path, hide: Callable[[Path], None]
+) -> None:
+    """It was not listed at all, so the key it shares was destroyed."""
+    store = _store(tmp_path)
+    ref = subject_ref(PEPPER, SUBJECT)
+    capture_shaped(tmp_path / "capsules", "run-dev", [ref])
+    prod = capture_shaped(tmp_path / "capsules", "run-prod", [ref], env="production")
+    (tmp_path / "capsules" / "no-capsule").mkdir()
+    (tmp_path / "capsules" / "a-file").write_text("x")
+    hide(prod)
+    try:
+        inventory = scan_capsules(tmp_path / "capsules")
+        records = _sweep(tmp_path, store)
+    finally:
+        if not prod.is_symlink():
+            prod.chmod(0o700)
+
+    assert store.get_dek(SUBJECT) is not None, "a key shared with a hidden capsule died"
+    assert [u.name for u in inventory.unreadable] == ["run-prod"]
+    assert records == {"run-dev": (SweepOutcome.SKIPPED, "inventory_incomplete: run-prod")}
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs file permissions")
+def test_the_file_systems_own_closed_directory_blocks_nothing(tmp_path: Path) -> None:
+    """A store at the root of an ext4 volume always holds one; it is no capsule."""
+    store = _store(tmp_path)
+    capture_shaped(tmp_path / "capsules", "run-dev", [subject_ref(PEPPER, SUBJECT)])
+    (tmp_path / "capsules" / "lost+found").mkdir(mode=0)
+
+    assert _sweep(tmp_path, store)["run-dev"][0] is SweepOutcome.APPLIED
+    assert store.get_dek(SUBJECT) is None
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs file permissions")
+def test_a_store_that_cannot_be_listed_is_reported(tmp_path: Path) -> None:
+    capsules = tmp_path / "capsules"
+    capture_shaped(capsules, "run-dev", [subject_ref(PEPPER, SUBJECT)])
+    capsules.chmod(0o300)
+    try:
+        inventory = scan_capsules(capsules)
+    finally:
+        capsules.chmod(0o700)
+
+    assert inventory.items == []
+    assert [u.path for u in inventory.unreadable] == [capsules]
 
 
 def test_a_retained_sibling_with_unreadable_bookkeeping_blocks_the_shred(tmp_path: Path) -> None:
