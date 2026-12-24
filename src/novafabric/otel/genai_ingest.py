@@ -223,6 +223,17 @@ _HEX_ID = re.compile(r"[0-9a-fA-F]+")
 
 #: Attributes that are measurements: recorded as usage only if they are counts.
 _USAGE_KEYS = ("gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens")
+#: The names the conventions used before v1.27.0 (their CHANGELOG).
+#: OpenLLMetry's OpenAI instrumentation wrote them up to 0.47.5 and the current ones
+#: from 0.48.0 (``openai/shared/__init__.py``); the Vercel AI SDK wrote them in 3.3.0
+#: and no longer in 3.4.0 (``generate-text.ts``).
+_OLD_USAGE_KEYS = {
+    "gen_ai.usage.input_tokens": "gen_ai.usage.prompt_tokens",
+    "gen_ai.usage.output_tokens": "gen_ai.usage.completion_tokens",
+}
+#: A total is not in the conventions. OpenLLMetry writes one, under the second name
+#: up to at least 0.52.0. It goes to ``nova.usage`` only, as the sender stated it.
+_TOTAL_USAGE_KEYS = ("gen_ai.usage.total_tokens", "llm.usage.total_tokens")
 
 
 def _is_text(value: Any) -> bool:
@@ -355,6 +366,10 @@ _KNOWN_KEYS = _MODEL_KEYS | _CONTENT_KEYS | _TOOL_KEYS | _AGENT_KEYS | _MARKER_K
 
 _MODEL_OPERATIONS = frozenset({"chat", "text_completion", "generate_content", "embeddings"})
 _AGENT_OPERATIONS = frozenset({"invoke_agent", "create_agent"})
+#: ``invoke_workflow`` and ``invoke_{framework_entrypoint}`` (GenAI conventions, agent
+#: spans) wrap calls that have spans of their own. Never a model call, whatever model
+#: such a span names: its token counts repeat those of the calls inside it.
+_WRAPPER_OPERATION_PREFIX = "invoke_"
 #: A guardrail check is not a model call. One that passed is only counted.
 GUARDRAIL_OPERATION = "guardrail"
 
@@ -774,7 +789,8 @@ class GenAIIngestResult:
     guardrail_call_spans: int = 0
     #: spans with no ``gen_ai.*`` attribute at all — never guessed at.
     skipped_spans: int = 0
-    #: GenAI spans that fit no known operation shape — skipped honestly.
+    #: GenAI spans that fit no known operation shape, workflow spans among them —
+    #: skipped honestly.
     unclassified_spans: int = 0
     #: unknown ``gen_ai.*``/``novafabric.*`` keys carried under ``otlp.unmapped``.
     unmapped_keys: list[str] = field(default_factory=list)
@@ -1198,6 +1214,8 @@ def _classify(attrs: dict[str, Any]) -> str:
         return "model"
     if op in _AGENT_OPERATIONS or attrs.keys() & _AGENT_KEYS:
         return "agent"
+    if op is not None and op.startswith(_WRAPPER_OPERATION_PREFIX):
+        return "unclassified"
     if "gen_ai.request.model" in attrs or "gen_ai.response.model" in attrs:
         return "model"
     return "unclassified"
@@ -1259,6 +1277,21 @@ def _fill_provider(attrs: dict[str, Any]) -> dict[str, Any]:
     if "gen_ai.system" in attrs or not isinstance(provider, str) or not provider:
         return attrs
     return {**attrs, "gen_ai.system": provider}
+
+
+def _fill_usage(attrs: dict[str, Any]) -> dict[str, Any]:
+    """Read a token count sent under its old name when the current one is absent.
+
+    As with OpenInference and the provider, the current name wins, also when the two
+    differ, and the old key is left in place: ``otlp.unmapped`` shows what it said. An
+    old value that is not a count stays there only, under the name it was sent with.
+    """
+    counts = {
+        key: count
+        for key, old in _OLD_USAGE_KEYS.items()
+        if key not in attrs and (count := _as_count(attrs.get(old))) is not None
+    }
+    return {**attrs, **counts} if counts else attrs
 
 
 def ingest_otlp_json(
@@ -1487,7 +1520,7 @@ def _map_spans(
         # untouched.
         attrs = translate_openinference(attrs)
         attrs = translate_langfuse(attrs)
-        attrs = _fill_provider(attrs)
+        attrs = _fill_usage(_fill_provider(attrs))
         check.span(span, attrs)
         genai = any(k.startswith("gen_ai.") for k in attrs)
         outcome = _guardrail_outcome(span, attrs)
@@ -1506,6 +1539,7 @@ def _map_spans(
         kind = _classify(attrs)
         if kind == "unclassified":
             result.unclassified_spans += 1
+            result.dropped_keys += span["attributes"]  # the capsule has only the count
             continue
 
         if outcome is not None:
@@ -1579,6 +1613,10 @@ def _map_spans(
                 for key in _USAGE_KEYS
                 if key in event
             }
+            totals = (_as_count(attrs.get(key)) for key in _TOTAL_USAGE_KEYS)
+            total = next((count for count in totals if count is not None), None)
+            if total is not None:
+                event["nova.usage"]["total_tokens"] = total
         for key in sorted(_FIELD_TYPES.keys() & event.keys()):
             if not _FIELD_TYPES[key](event[key]):
                 _carry(key, event.pop(key), unmapped, gate, result)
