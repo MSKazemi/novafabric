@@ -322,7 +322,7 @@ const SMALL = 'perf-small-00';
 const ROW: Shown = { css: '[data-run-row]' };
 const DIFF: Shown = { css: '[data-testid="aligned-diff"]' };
 const row = (id: string): Shown => ({ css: `[data-run-row="${id}"]` });
-const opened = (id: string): Shown => ({ css: 'header code', text: id });
+const opened = (id: string): Shown => ({ css: 'header h2', text: id });
 
 const VIEWS: Array<{ name: string; query: string; shown: Shown }> = [
   { name: 'Home', query: '', shown: { css: 'main', text: 'Recent Activity' } },
