@@ -62,7 +62,9 @@ class _Run:
     def add(self, task: str, index: int, number: int, body: str = "") -> Path:
         capsule = self.capsule(task, index, number, body)
         capsule.mkdir(parents=True)
-        (capsule / "capsule.yaml").write_text(capsule.name, encoding="utf-8")
+        (capsule / "capsule.yaml").write_text(
+            f"run_id: {capsule.name}\ncreated_at: '2027-01-04T00:0{number}:00.000000Z'\n",
+            encoding="utf-8")
         attempt = evidence.Attempt("d", "r", task, index, number)
         assert receipts.record(attempt, str(capsule), str(self.capsules), str(self.store))
         return capsule
@@ -213,6 +215,28 @@ def test_reattaching_excuses_nothing_without_a_good_capsule_of_the_same_task(
     }
     _lose(run, 1)
     assert ("plan", -1, "missing_capsule") in _reasons(run.evaluate(**policy))
+
+
+def _exchange_tries(run: _Run) -> None:
+    """By somebody who knows the layout: each capsule moves to the other try's directory,
+    unchanged, and gets a receipt that fits."""
+    one, two = run.capsule("plan", -1, 1), run.capsule("plan", -1, 2)
+    first, second = (evidence.Attempt("d", "r", "plan", -1, n) for n in (1, 2))
+    for attempt in (first, second):
+        shutil.rmtree(run.store / attempt.directory_name())
+    for source, target, attempt in ((one, two, second), (two, one, first)):
+        moved = target.parent / source.name
+        source.rename(moved)
+        assert receipts.record(attempt, str(moved), str(run.capsules), str(run.store))
+
+
+def test_exchanged_tries_are_not_a_pass(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    _exchange_tries(run)
+    report = run.evaluate()
+    # Not FAIL: a wrong clock on one worker looks the same.
+    assert report.verdict == completeness.UNKNOWN
+    assert report.findings == (completeness.Finding("tries_out_of_order", "plan", -1),)
 
 
 def test_unexpected_children_and_tries_fail(tmp_path: Path) -> None:
