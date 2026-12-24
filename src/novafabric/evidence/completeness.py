@@ -129,6 +129,8 @@ class ImportSpans(BaseModel):
     seen: int | None = None
     ingested: int | None = None
     skipped: int | None = None
+    #: exact repeats of a span in the same request, not counted again
+    repeated: int | None = None
 
 
 class CoverageReport(BaseModel):
@@ -353,7 +355,7 @@ def compute_coverage(capsule_dir: Path, run_id: str) -> CoverageReport:
         spans = ImportSpans(
             **{
                 name: _recorded_int(metadata.get(f"otlp.spans_{name}"))
-                for name in ("seen", "ingested", "skipped")
+                for name in ("seen", "ingested", "skipped", "repeated")
             }
         )
     return CoverageReport(
