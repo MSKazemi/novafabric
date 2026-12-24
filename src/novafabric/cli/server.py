@@ -199,6 +199,7 @@ def start_cmd(
     try:
         import pydantic
 
+        from novafabric.server._protections import UnprotectedStartError, check_protections
         from novafabric.server.app import create_app
         from novafabric.server.config import (
             InsecureBindError,
@@ -256,7 +257,8 @@ def start_cmd(
     try:
         check_insecure_bind(cfg)
         check_postgres_dsn(cfg)
-    except (InsecureBindError, MissingPostgresDsnError) as exc:
+        check_protections(cfg)
+    except (InsecureBindError, MissingPostgresDsnError, UnprotectedStartError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=2)
     try:
