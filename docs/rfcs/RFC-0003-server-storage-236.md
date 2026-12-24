@@ -176,8 +176,10 @@ means it was read back and committed.
 | The client loses the `201` | none received | yes, complete | `409` |
 
 So a `503` on upload does not prove that nothing was stored. A client settles it with
-`GET /v0/capsules/{run_id}`. The store never removes the blobs of a failed upload, and no tool lists
-or removes them (**planned**). They are never served, because no commit names them.
+`GET /v0/capsules/{run_id}`. The store never removes the blobs of a failed upload, and no `nova` command
+lists or removes them (**planned**); the server guide has
+[a read-only script that lists them](../ops/server-deployment.md#files-left-by-an-interrupted-upload).
+They are never served, because no commit names them.
 
 ### Reading and listing
 
