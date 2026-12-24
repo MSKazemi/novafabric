@@ -348,7 +348,7 @@ def _last_object_line(data: bytes) -> str | None:
             continue
         try:
             parsed: Any = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(parsed, dict):
             return line
@@ -754,7 +754,7 @@ class _ChainVerifier:
             return
         try:
             parsed: Any = json.loads(raw_line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             return
         if isinstance(parsed, dict):
             self._prev_recomputed = _recompute_entry_hash(parsed)
@@ -794,7 +794,7 @@ class _ChainVerifier:
             return None
         try:
             parsed: Any = json.loads(stripped)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             if self._enabled:
                 self._record_error(f"line {lineno}: invalid JSON — {exc}")
             return None

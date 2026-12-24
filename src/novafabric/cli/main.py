@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import sys
@@ -249,6 +250,28 @@ def _input_error(exc: Exception) -> str:
     return str(exc)
 
 
+def _json_input_error(exc: BaseException) -> str | None:
+    """One line when *exc* is the JSON decoder refusing an input, else ``None``.
+
+    Two of its limits are not a ``JSONDecodeError``: too deep a nesting is a
+    ``RecursionError`` and a number of more than 4,300 digits a plain ``ValueError``.
+    Only an error raised in the decoder itself counts, so a defect of ours that raises
+    the same types is not reported as bad input.
+    """
+    trace = exc.__traceback__
+    if trace is None:
+        return None
+    while trace.tb_next is not None:
+        trace = trace.tb_next
+    if trace.tb_frame.f_globals.get("__name__") != "json.decoder":
+        return None
+    if isinstance(exc, RecursionError):
+        return "an input is not usable JSON: it is nested too deeply"
+    if isinstance(exc, json.JSONDecodeError):
+        return f"an input is not valid JSON: {exc}"
+    return "an input is not usable JSON: it holds a number with too many digits"
+
+
 def _is_path_error(exc: OSError | RuntimeError) -> bool:
     """Whether *exc* says that a named path cannot be used.
 
@@ -321,13 +344,19 @@ class _NovaGroup(TyperGroup):
                 typer.echo(f"error: {exc}", err=True)
                 raise typer.Exit(code=2) from exc
             except ValueError as exc:
+                if (reason := _json_input_error(exc)) is not None:
+                    typer.echo(f"error: {reason}", err=True)
+                    raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from None
                 # A refused Merkle log location or token variable: the message
-                # leaves out the secret, which a traceback would show.
+                # leaves out the secret, which a traceback would show. Or a damaged key.
+                from novafabric.trust.keyring import KeyUnusableError  # noqa: PLC0415
                 from novafabric.trust.novaseal.log_location import (  # noqa: PLC0415
                     MerkleLocationError,
                 )
 
-                if not isinstance(exc, (MerkleLocationError, UnusableTokenError)):
+                if not isinstance(
+                    exc, (KeyUnusableError, MerkleLocationError, UnusableTokenError)
+                ):
                     raise
                 typer.echo(f"error: {exc}", err=True)
                 raise typer.Exit(code=2) from exc
@@ -363,6 +392,9 @@ class _NovaGroup(TyperGroup):
                 )
                 raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from exc
             except (OSError, RuntimeError) as exc:
+                if (reason := _json_input_error(exc)) is not None:
+                    typer.echo(f"error: {reason}", err=True)
+                    raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from None
                 if not _is_path_error(exc):
                     raise
                 hint = unwritable_home_hint(exc) if isinstance(exc, OSError) else ""

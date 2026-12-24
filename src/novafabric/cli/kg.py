@@ -1236,6 +1236,13 @@ def kg_build_cmd(
     except ImportError as exc:  # kuzu is imported here, not with the module above
         console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
         raise typer.Exit(1)
+    except RuntimeError as exc:  # kuzu: a folder, or a file that is not its database
+        console.print(
+            f"[red]Error:[/red] cannot open the graph store {escape(path)}: {escape(exc)}",
+            highlight=False,
+            soft_wrap=True,
+        )
+        raise typer.Exit(1) from None
     try:
         result = build_spkg(capsule_dir, store, validate=validate)
     except SpkgValidationError as exc:
