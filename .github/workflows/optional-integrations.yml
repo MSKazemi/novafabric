@@ -1,9 +1,10 @@
 name: Optional integrations
 
-# Status: experimental. The tests that need the real Ray, MLflow or smolagents skip
-# everywhere else, because uv.lock does not hold those libraries (all Apache-2.0). This
-# workflow installs their latest stable releases over the locked environment and runs
-# exactly those tests. It is not a required check and gates nothing.
+# Status: experimental. The tests that need the real Ray, MLflow, smolagents (all
+# Apache-2.0) or inspect-ai (MIT) skip everywhere else, because uv.lock does not hold those
+# libraries. This workflow installs their latest stable releases (inspect-ai: a pinned one)
+# over the locked environment and runs exactly those tests. It is not a required check and
+# gates nothing.
 #
 # A skip fails the job: here a skip means the test did not see the library. Tests that
 # always skip for the real smolagents agent, by design, are deselected by name.
@@ -65,6 +66,12 @@ jobs:
             package: smolagents
             path: tests/test_example_smolagents_capture.py
             select: when_smolagents_is_installed
+          # Pinned, unlike the others: what is tested is the log format one release reads.
+          # 0.3.298 was the latest stable on 2026-12-24. Raise it by hand.
+          - suite: inspect
+            package: inspect-ai==0.3.298
+            path: tests/eval/test_inspect_real_reader.py
+            select: real_inspect
 
     steps:
       - name: Checkout
@@ -82,13 +89,14 @@ jobs:
       - name: Sync dependencies
         run: uv sync --frozen --all-extras
 
-      # Unpinned on purpose: the weekly run is what notices a new release that breaks us.
-      - name: Install the latest stable library
+      # Unpinned on purpose, unless the row pins a version: the weekly run is what notices
+      # a new release that breaks us.
+      - name: Install the library
         env:
           PACKAGE: ${{ matrix.package }}
         run: |
           uv pip install --python .venv/bin/python --upgrade "$PACKAGE"
-          uv pip show --python .venv/bin/python "$PACKAGE"
+          uv pip show --python .venv/bin/python "${PACKAGE%%==*}"
 
       # .venv/bin/python, not `uv run`: `uv run` would sync the environment back to the
       # lock, and Ray copies a `uv run` driver's command into its workers.
