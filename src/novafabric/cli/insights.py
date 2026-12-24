@@ -11,6 +11,7 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric.cli._markup import safe
+from novafabric.cli._path_arg import require_local_path
 from novafabric.lineage._store import LineageGraphTooLargeError, LineageStore
 from novafabric.lineage.analytics.insights import (
     InsightsReport,
@@ -72,6 +73,7 @@ def insights_cmd(
       # Machine-readable
       nova insights --output json
     """
+    require_local_path(cost_db, "--cost-db")
     if cost_db is not None:
         problem = cost_source_problem(cost_db)
         if problem is not None:
