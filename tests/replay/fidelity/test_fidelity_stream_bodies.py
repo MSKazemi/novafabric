@@ -16,14 +16,13 @@ from typing import Any
 
 import pytest
 import yaml
-from typer.testing import CliRunner
 
 from novafabric.capture.hooks._aws_eventstream import Decoder, encode_message
 from novafabric.cli.main import app
+from replay.fidelity._cli_runner import runner
 
 pytestmark = [pytest.mark.timeout(300), pytest.mark.xdist_group("replay-fidelity")]
 
-runner = CliRunner()
 
 OLLAMA_AGENT = """
 import json, os

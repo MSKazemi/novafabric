@@ -6,24 +6,24 @@ Registered in ``PREREGISTRATION-stream-followups.md``, part D.
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
-from typer.testing import CliRunner
 
 from novafabric.cli.main import app
+from replay.fidelity._cli_runner import runner
 
 pytest.importorskip("openai")
 
 pytestmark = [pytest.mark.timeout(300), pytest.mark.xdist_group("replay-fidelity")]
-
-runner = CliRunner()
 
 #: Writes the same output whether it asks for a stream or not, so only the check for the
 #: mismatch itself can fail the verdict.
@@ -90,11 +90,65 @@ class _Server:
         self._srv.server_close()
 
 
-@pytest.fixture
-def server() -> Iterator[_Server]:
-    srv = _Server()
-    yield srv
-    srv.close()
+class _Recording:
+    """One capture of the agent, and each replay asked of it, run once."""
+
+    def __init__(self, root: Path, streamed: str) -> None:
+        root.mkdir()
+        self.root, self.streamed, self.server = root, streamed, _Server()
+        self.agent, self.out = root / "agent.py", root / "out.json"
+        self.agent.write_text(AGENT)
+        with self._env(streamed):
+            result = runner.invoke(
+                app,
+                ["capture", "--output-dir", str(root / "runs"), sys.executable, str(self.agent)],
+            )
+        assert result.exit_code == 0, result.output
+        (self.capsule,) = [p for p in (root / "runs").iterdir() if (p / "capsule.yaml").exists()]
+        self._output = self.out.read_bytes()
+        self._results: dict[tuple[Path, str, bool], dict[str, Any]] = {}
+
+    @contextmanager
+    def _env(self, stream: str) -> Iterator[None]:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("AGENT_OUT", str(self.out))
+            patch.setenv("AGENT_URL", self.server.url)
+            patch.setenv("AGENT_STREAM", stream)
+            for var in ("FORCE_COLOR", "COLORTERM"):
+                patch.delenv(var, raising=False)
+            yield
+
+    def replay(
+        self, stream: str, *, permissive: bool = False, capsule: Path | None = None
+    ) -> dict[str, Any]:
+        capsule = capsule or self.capsule
+        key = (capsule, stream, permissive)
+        if key not in self._results:
+            replays = self.root / f"replays-{len(self._results)}"
+            self.out.write_bytes(self._output)  # as the capture left it, for every replay
+            args = ["replay", str(capsule), "-o", str(replays)]
+            with self._env(stream):
+                runner.invoke(app, args + (["--permissive"] if permissive else []))
+            (replay_dir,) = list(replays.iterdir())
+            self._results[key] = yaml.safe_load((replay_dir / "replay_result.yaml").read_text())
+        return self._results[key]
+
+
+@pytest.fixture(scope="module")
+def recorded(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[Callable[[str], _Recording]]:
+    """The recording of the agent that streams (``"1"``) or does not (``"0"``), made once."""
+    root, made = tmp_path_factory.mktemp("stream-mismatch"), dict[str, _Recording]()
+
+    def get(streamed: str) -> _Recording:
+        if streamed not in made:
+            made[streamed] = _Recording(root / f"stream-{streamed}", streamed)
+        return made[streamed]
+
+    yield get
+    for recording in made.values():
+        recording.server.close()
 
 
 @pytest.mark.parametrize("permissive", [False, True], ids=["strict", "permissive"])
@@ -103,32 +157,14 @@ def server() -> Iterator[_Server]:
     ids=["streams-now", "stopped-streaming", "control-plain", "control-streamed"],
 )
 def test_a_stream_the_record_does_not_match_is_a_divergence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server: _Server,
-    captured: str, replayed: str, permissive: bool,
+    recorded: Callable[[str], _Recording], captured: str, replayed: str, permissive: bool,
 ) -> None:
-    agent = tmp_path / "agent.py"
-    agent.write_text(AGENT)
-    out = tmp_path / "out.json"
-    monkeypatch.setenv("AGENT_OUT", str(out))
-    monkeypatch.setenv("AGENT_URL", server.url)
-    monkeypatch.setenv("AGENT_STREAM", captured)
-    for var in ("FORCE_COLOR", "COLORTERM"):
-        monkeypatch.delenv(var, raising=False)
-    runs, replays = tmp_path / "runs", tmp_path / "replays"
-    result = runner.invoke(
-        app, ["capture", "--output-dir", str(runs), sys.executable, str(agent)]
-    )
-    assert result.exit_code == 0, result.output
-    (capsule,) = [p for p in runs.iterdir() if (p / "capsule.yaml").exists()]
-    monkeypatch.setenv("AGENT_STREAM", replayed)
+    recording = recorded(captured)
+    replay = recording.replay(replayed, permissive=permissive)
 
-    args = ["replay", str(capsule), "-o", str(replays)]
-    runner.invoke(app, args + (["--permissive"] if permissive else []))
-
-    (replay_dir,) = list(replays.iterdir())
-    replay = yaml.safe_load((replay_dir / "replay_result.yaml").read_text())
     kinds = [d["kind"] for d in replay["replay_contract"]["divergences"]]
-    assert server.hits == 1, "the replay reached the server"
+    # One request, the capture's own: no replay of this recording added another.
+    assert recording.server.hits == 1, "the replay reached the server"
     refused = captured != replayed and not permissive
     assert replay["model_calls_unmatched"] == int(refused)
     if captured == replayed:
@@ -143,36 +179,25 @@ def test_a_stream_the_record_does_not_match_is_a_divergence(
 
 @pytest.mark.parametrize("marked", [True, False], ids=["says-not-streamed", "does-not-say"])
 def test_only_a_record_that_says_it_was_not_streamed_diverges(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server: _Server, marked: bool
+    tmp_path: Path, recorded: Callable[[str], _Recording], marked: bool
 ) -> None:
-    agent = tmp_path / "agent.py"
-    agent.write_text(AGENT)
-    monkeypatch.setenv("AGENT_OUT", str(tmp_path / "out.json"))
-    monkeypatch.setenv("AGENT_URL", server.url)
-    monkeypatch.setenv("AGENT_STREAM", "0")
-    for var in ("FORCE_COLOR", "COLORTERM"):
-        monkeypatch.delenv(var, raising=False)
-    runs, replays = tmp_path / "runs", tmp_path / "replays"
-    result = runner.invoke(
-        app, ["capture", "--output-dir", str(runs), sys.executable, str(agent)]
-    )
-    assert result.exit_code == 0, result.output
-    (capsule,) = [p for p in runs.iterdir() if (p / "capsule.yaml").exists()]
-    path = capsule / "model-calls.jsonl"
-    (record,) = [json.loads(line) for line in path.read_text().splitlines()]
+    recording = recorded("0")
+    capsule = recording.capsule
+    (record,) = [
+        json.loads(line) for line in (capsule / "model-calls.jsonl").read_text().splitlines()
+    ]
     assert record["extensions"]["io.novafabric.streamed"] is False
     if not marked:  # as capture wrote it before it said so
+        capsule = tmp_path / "runs" / recording.capsule.name
+        shutil.copytree(recording.capsule, capsule)
         del record["extensions"]["io.novafabric.streamed"]
-        path.write_text(json.dumps(record) + "\n")
-    monkeypatch.setenv("AGENT_STREAM", "1")
+        (capsule / "model-calls.jsonl").write_text(json.dumps(record) + "\n")
 
-    runner.invoke(app, ["replay", str(capsule), "-o", str(replays)])
+    replay = recording.replay("1", capsule=capsule)
 
-    (replay_dir,) = list(replays.iterdir())
-    replay = yaml.safe_load((replay_dir / "replay_result.yaml").read_text())
     kinds = [d["kind"] for d in replay["replay_contract"]["divergences"]]
     checks = {c["name"]: c for c in replay["fidelity"]["checks"]}
-    assert server.hits == 1, "the replay reached the server"
+    assert recording.server.hits == 1, "the replay reached the server"
     if marked:
         assert kinds == ["stream_mismatch", "model_calls_unconsumed"]
         assert replay["fidelity"]["verdict"] == "diverged", replay["fidelity"]
