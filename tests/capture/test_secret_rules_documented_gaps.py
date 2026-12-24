@@ -39,6 +39,8 @@ UNDETECTED: dict[str, tuple[str, str]] = {
         "host=… password=…",
     ),
     "url-user-only": ("https://" + "S3cretPassw0rd" + "@git.example.com/r.git", "https://token@host"),
+    "nested-password-assignment": ("user[password]=" + "hunter2Correct!", "user[password]=…"),
+    "nested-key-parameter": ("/v1?filter[key]=" + "hunter2Correct!", "filter[key]=…"),
     "stripe-test-key": ("sk_" + "test_" + "4eC39HqLyjWDarjtT1zdp7dc", "Stripe test"),
     "bearer-without-a-digit": ("Bearer " + "abcdefGHIJKLmnopqrSTUVwx", "without a digit"),
     "azure-openai-hex32": ("0123456789abcdef" * 2, "Azure"),

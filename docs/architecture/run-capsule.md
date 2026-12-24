@@ -444,7 +444,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.12.1 (31 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.12.2 (31 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; Cohere,
@@ -470,11 +470,12 @@ prefixes), Stripe live keys (`sk_live_`, `rk_live_`), the value of an
 `access_token` URL query or fragment parameter, and from pack 0.12.0 the value of the other
 [credential query parameters](../faq.md#what-does-the-secret-scan-not-catch) (`?api-key=`,
 `&client_secret=` and so on, rule `url-credential`; 8 characters or more, and `code` 16 or
-more), in any text such as an exception message. Colour,
+more), in any text such as an exception message, and from pack 0.12.2 (works today) the value
+of a nested one by its innermost name (`?user[password]=`, `user%5Bpassword%5D=`). Colour,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 
-**Not detected** by the default pack (checked against pack 0.12.1):
+**Not detected** by the default pack (checked against pack 0.12.2):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
@@ -491,7 +492,9 @@ listed under "Not detected".
   with spaces;
 - passwords outside a URL, such as `password=…` assignments, keyword connection
   strings (`host=… password=…`) and a user name given as the only credential
-  (`https://token@host`);
+  (`https://token@host`); also a nested name with plain brackets and no `?`, `&` or `#`
+  before it (`user[password]=…`), which reads as an assignment in code;
+- a nested `key` or `code` parameter (`filter[key]=…`), which usually holds a plain name;
 - a URL password that contains an unencoded space, quote `"`, backslash, `<` or `>`, and,
   outside PostgreSQL, MySQL and MariaDB URLs (so in `redis://`, `mongodb://` and `amqp://`
   ones too), an unencoded `/`, `?` or `#`;
