@@ -8,3 +8,4 @@ section: Security
   group and other permissions. For webhooks that exist already, server start warns and
   `nova doctor --check-server` fails until you run `chmod 600` on the database.
   `nova restore` now writes `registry.db` with mode 0600, also from an older backup set; it wrote 0644.
+  With `--force`, the database that it moves aside is closed to other users too.

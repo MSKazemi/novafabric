@@ -594,6 +594,17 @@ def test_a_quoted_value_that_starts_like_a_php_type_is_redacted_whole(value: str
     assert out == f"password {arrow} {value[0]}{REDACTED}{value[0]} n=1"
 
 
+@pytest.mark.parametrize("arrow", ["=>", "->", ":=", "=="])
+@pytest.mark.parametrize("quote", ['"', "'"])
+@pytest.mark.parametrize("dump", ["string {q}{s}{q} (length=13)", "string(13) {q}{s}{q}", " string(13) {q}my, {s}{q}"])
+def test_a_php_dump_in_the_same_quotes_leaves_no_value(dump: str, quote: str, arrow: str) -> None:
+    """The inner quote ends the outer value for a reader of quotes; the dump goes on after it."""
+    secret = "Hunter" + "2pw81xy"
+    line = f"password {arrow} {quote}{dump.format(q=quote, s=secret)}{quote} n=1"
+    assert secret not in redact_line(line)
+    assert redact_line(line).startswith(f"password {arrow} {quote}{REDACTED}")
+
+
 @pytest.mark.parametrize("before", [
     f"{name}{separator}" for name in ("password", "--db-password", "'password'", ":password")
     for separator in ("=>", " => ", " -> ", " := ", " == ", " → ", "=", " = ", ": ")
