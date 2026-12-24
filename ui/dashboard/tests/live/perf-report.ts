@@ -122,6 +122,58 @@ export function missingMetrics(expected: readonly string[], samples: readonly Sa
   return expected.filter((m) => !have.has(m)).map((m) => ({ what: m, reason: 'no sample was recorded; see the failures' }));
 }
 
+/** What one page has asked for and received, from the events of its DevTools session. */
+export class RequestLedger {
+  /** Answers received over the network, redirects included. */
+  requests = 0;
+  /** Their size, headers included. */
+  bytes = 0;
+  private readonly open = new Map<string, string>();
+  private readonly cached = new Set<string>();
+
+  started(id: string, url: string): void {
+    this.open.set(id, url);
+  }
+
+  redirected(received: number): void {
+    this.count(received);
+  }
+
+  fromCache(id: string): void {
+    this.cached.add(id);
+  }
+
+  /** A stream does not end, so nothing waits for it and it is not counted. */
+  isStream(id: string): void {
+    this.open.delete(id);
+  }
+
+  /** False when `id` is not open: a stream, or a request from before the count. */
+  ended(id: string, received: number): boolean {
+    if (!this.open.delete(id)) return false;
+    if (!this.cached.has(id)) this.count(received);
+    return true;
+  }
+
+  /** The requests for `url` have ended, and this session was not told. Nothing received: from the cache. */
+  endedElsewhere(url: string, received: number): void {
+    for (const [id, its] of [...this.open]) {
+      if (its !== url) continue;
+      if (received === 0) this.fromCache(id);
+      this.ended(id, received);
+    }
+  }
+
+  openUrls(): string[] {
+    return [...new Set(this.open.values())];
+  }
+
+  private count(received: number): void {
+    this.requests += 1;
+    this.bytes += received;
+  }
+}
+
 const number = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 1 });
 
 export function toTable(summaries: readonly Summary[], notRun: readonly NotRun[]): string {
