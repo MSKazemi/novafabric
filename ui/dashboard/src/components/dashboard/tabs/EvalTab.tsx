@@ -46,13 +46,17 @@ export default function EvalTab() {
 
   const runEval = useMutation(
     (rid: string, s: string) => api.evalRun(rid, s),
-    { successMessage: (r) => (r.result.passed ? 'Eval passed' : 'Eval ran (failed thresholds)') },
+    {
+      successMessage: 'Eval passed',
+      failureOf: (r) => (r.result.passed ? null : 'Eval ran (failed thresholds)'),
+    },
   );
   const compare = useMutation(
     (b: string, c: string, a: number) => api.evalCompare(b, c, a),
     {
-      successMessage: (r) =>
-        r.comparable === false ? 'Cannot compare' : r.regression_detected ? 'Regression detected' : 'No regression',
+      successMessage: 'No regression',
+      failureOf: (r) =>
+        r.comparable === false ? 'Cannot compare' : r.regression_detected ? 'Regression detected' : null,
     },
   );
 
@@ -187,7 +191,7 @@ export default function EvalTab() {
         </div>
         {compare.result?.metrics && (
           <div className="mt-2 rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-3 text-[10px] font-mono space-y-1">
-            <div className={compare.result.regression_detected || compare.result.comparable === false ? 'text-[var(--color-status-failure)]' : 'text-[var(--color-status-success)]'}>
+            <div className={compare.result.ok === false || compare.result.regression_detected || compare.result.comparable === false ? 'text-[var(--color-status-failure)]' : 'text-[var(--color-status-success)]'}>
               {compare.result.summary ?? (compare.result.comparable === false ? 'Cannot compare' : compare.result.regression_detected ? 'Regression detected' : 'No regression')}
             </div>
             {compare.result.metrics.map((m) => (

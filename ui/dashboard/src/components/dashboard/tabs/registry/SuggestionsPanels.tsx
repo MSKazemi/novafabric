@@ -150,7 +150,7 @@ export function SuggestRegisterPanel({
   onRefresh: () => void;
 }) {
   const [registering, setRegistering] = useState<string | null>(null);
-  const [flash, setFlash] = useState<{ name: string; ok: boolean } | null>(null);
+  const [flash, setFlash] = useState<{ name: string; ok: boolean; reason?: string } | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const gate = useActionAvailability(FEATURE_CAPABILITY.assetRegister);
   useEffect(() => () => { if (flashTimerRef.current) clearTimeout(flashTimerRef.current); }, []);
@@ -159,11 +159,16 @@ export function SuggestRegisterPanel({
     const key = `${s.asset_type}:${s.detected_name}`;
     setRegistering(key);
     try {
-      await api.registerFromSuggestion(s.draft_spec_yaml);
-      setFlash({ name: s.detected_name, ok: true });
-      onRefresh();
-    } catch {
-      setFlash({ name: s.detected_name, ok: false });
+      // A refusal (bad spec, already registered) answers 200 `{ ok: false, error }`.
+      const res = await api.registerFromSuggestion(s.draft_spec_yaml);
+      if (res.ok === false) {
+        setFlash({ name: s.detected_name, ok: false, reason: res.error });
+      } else {
+        setFlash({ name: s.detected_name, ok: true });
+        onRefresh();
+      }
+    } catch (e) {
+      setFlash({ name: s.detected_name, ok: false, reason: (e as Error).message });
     } finally {
       setRegistering(null);
       if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
@@ -197,7 +202,7 @@ export function SuggestRegisterPanel({
           'text-[10px] font-mono',
           flash.ok ? 'text-[var(--color-status-success)]' : 'text-[var(--color-status-failure)]',
         )}>
-          {flash.ok ? `✓ registered ${flash.name}` : `✗ failed to register ${flash.name}`}
+          {flash.ok ? `✓ registered ${flash.name}` : `✗ failed to register ${flash.name}${flash.reason ? `: ${flash.reason}` : ''}`}
         </p>
       )}
 
