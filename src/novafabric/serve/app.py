@@ -5317,7 +5317,7 @@ def create_app(
 
             require_held_scope(request, Scope.admin, capability="sign with a chosen key_path")
         key_path = _confine_key(body.key_path) if body.key_path else key_pem_default
-        out_default = _nf_paths.nova_home() / "evidence" / f"{run_id}.zip"
+        out_default = _nf_paths.evidence_dir() / f"{run_id}.zip"
         output_path = _confine_write(body.output_path) if body.output_path else out_default
 
         if not body.output_path:  # a path the request names keeps the output rule

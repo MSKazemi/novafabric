@@ -139,6 +139,20 @@ def test_a_key_that_appeared_since_the_preview_is_not_used(
     assert _bundles(home) == before
 
 
+def test_a_single_run_export_and_a_cart_export_write_to_one_folder(
+    client: TestClient, capsules: Path, home: Path
+) -> None:
+    """The one ``NOVAFABRIC_EVIDENCE_DIR`` names, which is the one the Evidence tab lists."""
+    run = _run(capsules)
+    answer = client.post(f"/api/evidence/{run}", json={"confirmed": True}, headers=HEADERS)
+    assert answer.status_code == 200, answer.text
+    cart = Path(_export(client, run).json()["bundle_path"])
+    assert _bundles(home) == sorted([f"{run}.zip", cart.name])
+    assert not (home / ".novafabric" / "evidence").exists()
+    listed = client.get("/api/evidence", headers=HEADERS).json()["bundles"]
+    assert {b["bundle_id"] for b in listed} == {run, cart.stem}
+
+
 def test_an_omission_is_shown_and_accepted_explicitly(client: TestClient, capsules: Path) -> None:
     run = _run(capsules)
     plan = _post(client, "preview", run, "no-such-run").json()
