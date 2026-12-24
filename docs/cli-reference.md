@@ -5084,7 +5084,8 @@ an import cannot show however many spans arrived: calls the agent did not export
 its process, its machine and environment (`env.lock` describes the importing
 machine), files and network connections. For any other capture it names model and tool calls
 when `metadata.wire_capture` says that no capture hook was active (`unavailable`,
-`not-reported`, `none-active` or `skipped-concurrent`). Otherwise it is empty,
+`not-reported`, `none-active` or `skipped-concurrent`), and says whether calls were recorded all
+the same. Otherwise it is empty,
 which means nothing is stated, not that nothing was missed. The report is not signed
 (`--coverage` with `--key` exits 2), and it queries no other platform unless you
 add `--mlflow-run`.

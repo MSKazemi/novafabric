@@ -693,7 +693,7 @@ must be a volume that outlives the pod. The capsule then says which hooks were a
 | `capsule.yaml` | meaning |
 |---|---|
 | `metadata.wire_capture_hooks` | the hooks that at least one Python process of the workload had in place, for example `openai, mcp, httpx`. An SDK that is not in the list was not hooked |
-| `metadata.wire_capture: not-reported` | no process reported its hooks: the workload is not Python, was started with `python -I`, `-E` or `-S`, has no usable NovaFabric, or its report was not readable. A call count of `0` does not mean that no call was made |
+| `metadata.wire_capture: not-reported` | no process reported its hooks: the workload is not Python, was started with `python -I`, `-E` or `-S`, has no usable NovaFabric, or its report was not readable. A call count of `0` does not mean that no call was made. Calls can still be recorded, by `nova api-proxy` or an older NovaFabric in the image; others may then be missing |
 | `metadata.wire_capture: none-active` | NovaFabric was loaded, but no hook was in place. With `--fast-emit` this is normal when the workload imported no SDK |
 
 `nova evidence completeness <capsule> --coverage` repeats the last two under `not_captured`.

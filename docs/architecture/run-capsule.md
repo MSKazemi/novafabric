@@ -317,13 +317,16 @@ against the orchestrator and validates a real capture end to end.
 `nova capture` cannot see into the workload's interpreter, so each Python process that loads the
 hooks writes their names to a hidden `.capture-hooks.workload.<pid>-<random>.json`.
 `nova capture` merges and deletes these files before it writes the manifest
-(`capture/workload_hooks.py`). The result is a string in the free-form `metadata`, so the schema
+(`capture/workload_hooks.py`). An older NovaFabric on the host does not know the files, so it does
+not ask a newer one in the workload's image to write them. The result is a string in the free-form `metadata`, so the schema
 is unchanged:
 
 - `wire_capture_hooks`: the hooks at least one process had in place. An SDK hook is listed only
   when the SDK's method is really patched. A third-party hook is listed as `plugin`.
 - `wire_capture: not-reported` or `none-active`, with `wire_capture_reason`, when there is none.
-  A call count of `0` then does not mean that no call was made.
+  A call count of `0` then does not mean that no call was made. When calls were recorded all the
+  same (by `nova api-proxy`, or by an older NovaFabric in the image), the reason says so, and that
+  others may be missing.
 
 A runner that knows it loads no hooks (Kubernetes) writes `wire_capture: unavailable` instead. A
 workload that never started gets no entry. The reports come from the recorded process, so they

@@ -7,11 +7,14 @@ look like the one of a hooked program that made no call: ``model_call_count: 0``
 matters most where nobody watches stderr, such as a Kubernetes Job whose pod runs
 ``nova capture`` itself.
 
-* **workload side** -- :func:`report_active_hooks` writes the names of the hooks that are
-  in place to ``<capsule>/.capture-hooks.workload.<pid>-<random>.json`` as soon as they
-  are installed, so a process that is killed has still reported. (The random part: two
-  containers on one shared directory can both be pid 1.) With ``--fast-emit`` a hook is
-  only installed when its SDK is imported, so the process updates its file at exit.
+* **workload side** -- :func:`start_hooks_report`, called by the loader, writes the names
+  of the hooks that are in place to
+  ``<capsule>/.capture-hooks.workload.<pid>-<random>.json`` as soon as they are installed,
+  so a process that is killed has still reported. (The random part: two containers on one
+  shared directory can both be pid 1.) With ``--fast-emit`` a hook is only installed when
+  its SDK is imported, so the process updates its file at exit. The loader's text comes
+  from the NovaFabric on the host. An older one does not call this function, and must not:
+  it would seal the file, which it does not know.
 * **orchestrator side** -- :func:`collect_active_hooks` reads and removes the files, and
   :func:`wire_capture_metadata` turns them into the capsule's ``metadata``.
 
@@ -25,6 +28,7 @@ nothing), or that a listed hook saw every call.
 
 from __future__ import annotations
 
+import atexit
 import json
 import logging
 import os
@@ -44,6 +48,7 @@ __all__ = [
     "WIRE_CAPTURE_HOOKS_KEY",
     "collect_active_hooks",
     "report_active_hooks",
+    "start_hooks_report",
     "update_report",
     "wire_capture_metadata",
 ]
@@ -87,16 +92,19 @@ HOOK_NAMES: Final[tuple[str, ...]] = (
 #: The manifest ``metadata`` key that lists the active hooks, separated by ``", "``.
 WIRE_CAPTURE_HOOKS_KEY: Final[str] = "wire_capture_hooks"
 
+_RECORDED = (
+    "calls were recorded all the same, for example by nova api-proxy or by an older "
+    "NovaFabric in the workload's environment, but other calls may be missing"
+)
 _ZERO = "a model_call_count or tool_call_count of 0 does not mean that no call was made"
 _NOT_REPORTED = (
     "no process of this run reported its capture hooks: the workload is not a Python "
     "program, its interpreter skipped the hook loader (python -I, -E or -S), or its "
-    f"environment has no NovaFabric or an older one, or its report was not readable; {_ZERO}"
+    "environment has no NovaFabric or an older one, or its report was not readable"
 )
 _NONE_ACTIVE = (
     "the workload's Python processes loaded NovaFabric, but no capture hook was in place "
-    "(with --fast-emit a hook is installed only when the workload imports its SDK); "
-    f"{_ZERO}"
+    "(with --fast-emit a hook is installed only when the workload imports its SDK)"
 )
 
 
@@ -132,6 +140,29 @@ def update_report(report: Path, hooks: Collection[str]) -> None:
         with os.fdopen(fd, "wb") as handle:
             handle.write(_payload(hooks))
     except OSError:
+        _log.debug("capture: the hooks report was not updated", exc_info=True)
+
+
+def start_hooks_report(capsule_dir: Path) -> None:
+    """Report this process's hooks now, and again at interpreter exit. Never raises."""
+    try:
+        from novafabric.capture.hooks import active_hooks
+
+        report = report_active_hooks(Path(capsule_dir), active_hooks())
+        if report is not None:
+            atexit.register(_report_at_exit, report, os.getpid())
+    except Exception as exc:  # noqa: BLE001 -- the workload goes on unreported
+        _log.warning("capture_hooks_not_reported", extra={"error_type": type(exc).__name__})
+
+
+def _report_at_exit(report: Path, registered_pid: int) -> None:
+    if os.getpid() != registered_pid:
+        return  # a fork() child: the file belongs to its parent
+    try:
+        from novafabric.capture.hooks import active_hooks
+
+        update_report(report, active_hooks())
+    except Exception:  # noqa: BLE001 -- what was reported at the start stands
         _log.debug("capture: the hooks report was not updated", exc_info=True)
 
 
@@ -180,8 +211,13 @@ def collect_active_hooks(capsule_dir: Path) -> tuple[str, ...] | None:
     return tuple(h for h in HOOK_NAMES if h in seen) if reported else None
 
 
-def wire_capture_metadata(hooks: tuple[str, ...] | None) -> dict[str, str]:
+def wire_capture_metadata(
+    hooks: tuple[str, ...] | None, *, calls_recorded: bool = False
+) -> dict[str, str]:
     """The ``capsule.yaml`` ``metadata`` entries for what :func:`collect_active_hooks` found.
+
+    *calls_recorded*: the capsule holds a model or tool call, so something did record,
+    and the reason does not explain a count of 0.
 
     With hooks there is no ``wire_capture`` value: ``installed`` and its siblings also
     claim that no record was lost (``capture/hooks:wire_capture_state``), which a list of
@@ -189,6 +225,10 @@ def wire_capture_metadata(hooks: tuple[str, ...] | None) -> dict[str, str]:
     """
     if hooks:
         return {WIRE_CAPTURE_HOOKS_KEY: ", ".join(hooks)}
-    if hooks is None:
-        return {"wire_capture": "not-reported", "wire_capture_reason": _NOT_REPORTED}
-    return {"wire_capture": "none-active", "wire_capture_reason": _NONE_ACTIVE}
+    state, why = (
+        ("not-reported", _NOT_REPORTED) if hooks is None else ("none-active", _NONE_ACTIVE)
+    )
+    return {
+        "wire_capture": state,
+        "wire_capture_reason": f"{why}; {_RECORDED if calls_recorded else _ZERO}",
+    }

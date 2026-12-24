@@ -53,6 +53,14 @@ HOOK_LOADER: str = textwrap.dedent("""\
             # which merges them into capture-health.json. Fail-open.
             from novafabric.capture.workload_health import register_workload_flush as _rwf
             _rwf(_P(_capsule_dir))
+            # Which hooks are active. A NovaFabric older than this loader (an image) has
+            # no such function: the capsule then says that nothing was reported.
+            try:
+                from novafabric.capture.workload_hooks import start_hooks_report as _shr
+            except ImportError:
+                pass
+            else:
+                _shr(_P(_capsule_dir))
             # ADR-0321 amendment: the files this process writes, digested by the
             # orchestrator after the run, so replay can compare file effects.
             from novafabric.capture.file_effects import install_file_write_observer as _ifw
