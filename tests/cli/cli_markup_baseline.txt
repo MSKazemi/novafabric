@@ -131,7 +131,6 @@ src/novafabric/cli/ingest_capsule.py:ingest_capsule_cmd:11
 src/novafabric/cli/insights.py:_render_table:4
 src/novafabric/cli/insurance.py:_boundary:1
 src/novafabric/cli/insurance.py:_fail:1
-src/novafabric/cli/insurance.py:_write:1
 src/novafabric/cli/insurance.py:coverage_check:8
 src/novafabric/cli/insurance.py:sla_verify:9
 src/novafabric/cli/insurance_insurability.py:insurability_cmd:3
@@ -158,7 +157,7 @@ src/novafabric/cli/label.py:label_protect_cmd:5
 src/novafabric/cli/label.py:label_set_cmd:1
 src/novafabric/cli/ledger.py:ledger_status_cmd:3
 src/novafabric/cli/ledger.py:ledger_verify_cmd:4
-src/novafabric/cli/lineage.py:_print_import_result:3
+src/novafabric/cli/lineage.py:_print_import_result:2
 src/novafabric/cli/lineage.py:emit_openlineage_cmd:1
 src/novafabric/cli/lineage.py:export_prov_cmd:2
 src/novafabric/cli/lineage_export_graph.py:export_graph_cmd:1

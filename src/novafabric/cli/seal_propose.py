@@ -566,7 +566,7 @@ def seal_approve_cmd(
         approval_uuid = bundle_store.put_approval(capsule_id, approval_envelope, proposal_uuid)
     except OSError as exc:
         err_console.print(
-            f"[red]Error:[/red] The approval could not be stored ({type(exc).__name__}). "
+            f"[red]Error:[/red] The approval could not be stored ({escape(type(exc).__name__)}). "
             "Nothing was approved."
         )
         raise typer.Exit(code=1) from exc
@@ -757,7 +757,7 @@ def _print_replaced(replaced: list[ReplacedDecision]) -> None:
         else:
             what = f"{kept.decision} by {kept.approver_subject} at {kept.timestamp}"
         console.print(
-            f"  replaced approval {kept.approval_uuid or 'without an id'}: {escape(what)}; "
+            f"  replaced approval {escape(kept.approval_uuid or 'without an id')}: {escape(what)}; "
             f"proposal {escape(kept.proposal_uuid)}",
             highlight=False, soft_wrap=True,
         )
