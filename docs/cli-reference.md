@@ -15191,8 +15191,11 @@ The adapter wraps `invoke_agent()` and passes the `completion` EventStream throu
 Each trace part it carries (with `enableTrace=True`) becomes one record in
 `bedrock-traces.jsonl`, one per `Trace` kind present (orchestration, pre-/post-processing,
 routing classifier, custom orchestration, guardrail, failure). A record holds the agent
-identifiers and event time plus the trace body at the `forensic` capture level, or only its
-`sha256` digest otherwise: an orchestration trace contains the full model prompt. The
+identifiers and event time plus the trace body at the `forensic` capture level. Otherwise it
+holds a digest of the body, taken after secrets are masked and keyed with this installation's
+content-digest key (`digest`, `digest_key_id`), because an orchestration trace contains the full
+model prompt. Without a usable key, or for a trace over 64 KiB, there is no digest and
+`digest_omitted` says why. Records written by earlier versions hold a plain `sha256` digest. The
 manifest points at the file (`extensions."com.amazonaws.bedrock".traces_ref`) only when
 one was written, and it never copies `inputText`. A trace that cannot be written (a full
 disk, say) does not interrupt the stream: `metadata.dropped_traces` counts the events whose
