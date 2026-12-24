@@ -38,7 +38,7 @@ import sys
 import threading
 import time
 import weakref
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterable, AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
@@ -87,6 +87,9 @@ class _Receipt:
 
 _PENDING: queue.Queue[_Receipt] = queue.Queue(maxsize=MAX_PENDING)
 _START = CaptureLock()
+_FOLLOW = CaptureLock()
+#: The lock is held for a few attribute accesses; an answer never waits longer for it.
+_FOLLOW_WAIT_S = 0.05
 _worker: threading.Thread | None = None
 
 
@@ -133,7 +136,10 @@ def capture_request(
                             await stream.aclose()
                             raise
                         except BaseException as exc:  # noqa: BLE001 -- the handler decides
-                            _record(receipt, exc)
+                            # A cancelled request stays one, even if the handler ends normally.
+                            # Any other exception is the handler's: how it ends is recorded.
+                            if not isinstance(exc, Exception):
+                                _record(receipt, exc)
                             step = stream.athrow(exc)
                         else:
                             step = stream.asend(sent)
@@ -243,23 +249,22 @@ def _record(receipt: _Receipt | None, exc: BaseException) -> None:
 
 
 class _Body:
-    """The body of a streaming response, passed through unread, with its receipt."""
+    """The body of a streaming response, passed through unread, with the receipt of a request.
 
-    def __init__(self, inner: AsyncIterator[Any], receipt: _Receipt) -> None:
+    Every read asks the original for an iterator, as it would be asked without capture: a body
+    that can be read again can be read again here.
+    """
+
+    def __init__(self, inner: AsyncIterable[Any], receipt: _Receipt, shared: bool) -> None:
         self._inner = inner
         self._receipt = receipt
-        # A client that leaves before or between two chunks: nobody reads on, so nothing raises.
-        weakref.finalize(self, _submit, receipt, GeneratorExit(), STREAM_END)
+        self._shared = shared
+        self._started = False
 
-    def __aiter__(self) -> _Body:
-        return self
-
-    async def __anext__(self) -> Any:
+    def __aiter__(self) -> _Reading:
+        self._started = True
         try:
-            return await self._inner.__anext__()
-        except StopAsyncIteration:
-            _submit(self._receipt, None, STREAM_END)
-            raise
+            return _Reading(self, aiter(self._inner))
         except BaseException as exc:
             _submit(self._receipt, exc, STREAM_END)
             raise
@@ -268,18 +273,85 @@ class _Body:
         return getattr(self._inner, name)
 
 
+class _IteratorBody(_Body):
+    """A body that is an iterator itself: a chunk can be taken before the loop over it."""
+
+    _inner: AsyncIterator[Any]
+
+    async def __anext__(self) -> Any:
+        self._started = True
+        return await _Reading(self, self._inner).__anext__()
+
+
+class _Reading:
+    """One read of a body. It keeps the body alive, so a body that is gone is read no more."""
+
+    def __init__(self, body: _Body, iterator: AsyncIterator[Any]) -> None:
+        self._body = body
+        self._iterator = iterator
+
+    def __aiter__(self) -> _Reading:
+        return _Reading(self._body, aiter(self._iterator))
+
+    async def __anext__(self) -> Any:
+        try:
+            return await self._iterator.__anext__()
+        except StopAsyncIteration:
+            _submit(self._body._receipt, None, STREAM_END)
+            raise
+        except BaseException as exc:
+            _submit(self._body._receipt, exc, STREAM_END)
+            raise
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._iterator, name)
+
+
 def _returned(result: _T, receipt: _Receipt | None) -> _T:
     """*result*, after its receipt is queued, or set up to be when its stream ends."""
-    if receipt is not None:
-        try:
-            body: Any = getattr(result, "body_iterator", None)
-            if hasattr(body, "__aiter__"):
-                result.body_iterator = _Body(body.__aiter__(), receipt)  # type: ignore[attr-defined]
-                return result
-        except Exception as exc:  # noqa: BLE001 -- the answer goes out as it is
-            note_capture_failure(_HOOK, "stream", exc)
-    _submit(receipt)
+    if receipt is None:
+        return result
+    streamed = False
+    try:
+        streamed = hasattr(getattr(result, "body_iterator", None), "__aiter__")
+        if streamed:
+            _follow(result, receipt)
+            return result
+    except Exception as exc:  # noqa: BLE001 -- the answer goes out as it is
+        note_capture_failure(_HOOK, "stream", exc)
+    if streamed:
+        _submit_unknown(receipt)
+    else:
+        _submit(receipt)
     return result
+
+
+def _follow(response: Any, receipt: _Receipt) -> None:
+    """Give *response* a body that queues *receipt* when it ends."""
+    # Two threads can return one object. Whoever does not get the lock in time records less.
+    with _FOLLOW.within(_FOLLOW_WAIT_S) as held:
+        body, shared = response.body_iterator, not held
+        while isinstance(body, _Body):
+            # The object was returned before. If that answer is still to be read, nothing tells
+            # its read from the one of this request, nor from those of later requests.
+            if body._shared or not body._started:
+                shared = True
+                _submit_unknown(body._receipt)
+            body = body._inner
+        kind = _IteratorBody if hasattr(body, "__anext__") else _Body
+        followed = kind(body, receipt, shared)
+        response.body_iterator = followed
+        if shared or response.body_iterator is not followed:
+            _submit_unknown(receipt)
+        # A client that leaves before or between two chunks: nobody reads on, so nothing raises.
+        weakref.finalize(followed, _submit, receipt, GeneratorExit(), STREAM_END)
+
+
+def _submit_unknown(receipt: _Receipt) -> None:
+    """The answer is a stream, and how it ends cannot be seen."""
+    if not receipt.submitted:
+        receipt.partial_reason = UNKNOWN
+        _submit(receipt, None, STREAM_END)
 
 
 def _submit(

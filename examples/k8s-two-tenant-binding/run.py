@@ -42,6 +42,9 @@ NOT_COVERED = (
     "sovereignty or data location: nothing here shows where data was kept",
 )
 
+#: The caller's environment variables that reach the calls.
+PASSED_ON = ("PATH", "PYTHONPATH", "LD_LIBRARY_PATH", "LANG", "LC_ALL", "TMPDIR", "TZ")
+
 #: One real tool call each: (the namespace it names, the token the MCP server used).
 CALLS = {
     "a-own": (A, "reader-a"),
@@ -110,15 +113,9 @@ CASES = {
 
 
 def _environment(home: Path) -> dict[str, str]:
-    """Nothing of the caller's NovaFabric state, proxies, cluster access or provider keys."""
-    env = {
-        name: value
-        for name, value in os.environ.items()
-        if not name.upper().startswith(("NOVA", "OPENAI_", "ANTHROPIC_", "AWS_", "KUBE"))
-        and not name.upper().endswith("_PROXY")
-    }
-    env["NOVAFABRIC_HOME"] = str(home)
-    return env
+    """Only what a Python program needs to start: a list of secrets to leave out is never whole."""
+    env = {name: os.environ[name] for name in PASSED_ON if name in os.environ}
+    return env | {"HOME": str(home), "NOVAFABRIC_HOME": str(home)}
 
 
 def _trace(out: Path, call: str) -> Path:
@@ -213,11 +210,22 @@ def _files(directory: Path) -> list[Path]:
 
 
 def check(out: Path) -> dict[str, Any]:
+    from novafabric.evidence.signing import generate_keypair
+
+    try:
+        keys = {tenant: generate_keypair(out / "keys" / tenant) for tenant in (A, B)}
+        return _check(out, keys)
+    finally:
+        for key in _files(out / "keys"):  # OUT is copied and handed on, also after a failure
+            if not key.name.endswith(".pub.pem"):
+                key.unlink()
+
+
+def _check(out: Path, keys: dict[str, tuple[Path, Path]]) -> dict[str, Any]:
     from novafabric.evidence.k8s_audit import derive_k8s_audit_evidence
     from novafabric.evidence.k8s_tool_binding import bind_tool_calls_to_k8s_audit
-    from novafabric.evidence.signing import LocalSigner, generate_keypair
+    from novafabric.evidence.signing import LocalSigner
 
-    keys = {tenant: generate_keypair(out / "keys" / tenant) for tenant in (A, B)}
     (out / "statements").mkdir()
     own, of_b = _trace(out, "a-own"), _trace(out, "b-own")
     _trace(out, "forged").parent.mkdir()
@@ -252,8 +260,6 @@ def check(out: Path) -> dict[str, Any]:
             "namespaces": [request.namespace for request in call.requests],
             "as_expected": got == (case.authorization, case.reasons, case.api_user),
         }
-    for private, _ in keys.values():
-        private.unlink()  # nothing below signs
 
     # What tenant A gets: the capsules of its two calls and its own statements.
     of_a = [out / "statements" / f"{name}.json" for name in ("a-own", "a-reads-b")]
