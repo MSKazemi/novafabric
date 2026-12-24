@@ -470,6 +470,11 @@ A secret in a format the pack *claims* to detect that survives into a finished
 capsule is a vulnerability — please report it. A format on the "not detected"
 list is a feature request.
 
+**`nova server` does not scan uploads (works today).** `POST /v0/capsules` stores a
+capsule as sent: no secret scan, no redaction, and `redaction-proof.json` is not required
+or read. Secret scanning is the producer's step. See
+[server deployment](docs/ops/server-deployment.md#uploads-are-not-secret-scanned-works-today).
+
 **What `nova verify` proves, and what it does not (works today).**
 
 - **Sealing is opt-in.** A capsule is sealed only once you run `nova seal init`

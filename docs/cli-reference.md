@@ -170,7 +170,7 @@ Commands grouped by primitive and task. Each entry links to its full section.
 | [`nova diff`](#nova-diff-capsule-a-capsule-b) | Structurally compare two capsules; CI regression gate |
 | [`nova diagnose`](#nova-diagnose-run-id) | Attribute a failed run to its responsible step |
 | [`nova query`](#nova-query-experimental-adr-0129) | Aggregate metrics across local capsules, offline (experimental) |
-| [`nova search`](#nova-search-experimental-adr-0204) | Full-text search over redacted capsule content (experimental) |
+| [`nova search`](#nova-search-experimental-adr-0204) | Full-text search over capsule content as stored (experimental) |
 | [`nova view`](#nova-view-experimental-adr-0130) | Saved views: save, list, show, run, delete named query definitions (experimental) |
 | [`nova trend`](#nova-trend-experimental-adr-0131) | Score/cost/latency trend report over local capsules: JSON + optional static HTML (experimental) |
 | [`nova cost estimate`](#nova-cost-estimate-experimental-adr-0133) | Offline per-capsule cost: recorded vs catalog-estimated (experimental) |
@@ -2736,7 +2736,9 @@ an empty result exits 0.
 
 ### nova search (experimental, ADR-0204)
 
-Full-text search over the **redacted** text of local run capsules — "which run
+Full-text search over the text of local run capsules, as stored (NovaFabric capture
+redacts it before writing; indexing does not scan it again, so a capsule made by other
+means is indexed as it is) — "which run
 mentioned invoice INV-2291?", "where did the agent call `rm -rf`?". Local-first:
 reads the registry DB (SQLite FTS5) and capsule directory directly, no server
 needed. The index is populated automatically when capsules are ingested by
