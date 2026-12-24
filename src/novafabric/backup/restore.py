@@ -2709,7 +2709,7 @@ def _ratchet_advance(home: Path, audit_log: Path) -> RestoreStepResult:
         try:
             while state.epoch <= registered:
                 state = rotate(
-                    node_id, state_dir, actor="nova backup restore", audit_log=audit_log
+                    node_id, state_dir, actor="nova restore", audit_log=audit_log
                 )
         except RatchetError as exc:
             return RestoreStepResult(

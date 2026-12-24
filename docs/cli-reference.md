@@ -9209,7 +9209,7 @@ Properties:
 - `K_{i+1} = HKDF-SHA256(K_i)`; per-epoch Ed25519 key derived deterministically from `K_i`.
 - Compromise at epoch N cannot forge epochs < N (old chain keys erased); current/future epochs remain forgeable until detected — rotate often.
 - Epoch public keys are appended to an append-only registry; verification rejects seals claiming an epoch older than the registry's latest (rollback detection).
-- Each rotation, by this command, the dashboard or `nova backup restore`, appends one
+- Each rotation, by this command, the dashboard or `nova restore`, appends one
   `seal.ratchet.rotate` entry to the hash-chained audit log before the old key is erased: the node,
   the old and the new epoch, and the SHA-256 of the new public key, never key material. When the log
   cannot take the entry, nothing is rotated (exit 1). If the rotation then fails, the entry stands,

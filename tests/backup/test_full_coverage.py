@@ -441,7 +441,7 @@ def test_ratchet_regression_advances_past_registry_max(
         for e in AuditLog(tmp_path / "audit-b" / "audit.jsonl").query("node-a")
         if e.event_type.value == "seal.ratchet.rotate"
     ]
-    assert recorded == [("nova backup restore", epoch, epoch + 1) for epoch in range(3)]
+    assert recorded == [("nova restore", epoch, epoch + 1) for epoch in range(3)]
 
 
 @pytest.mark.usefixtures("_no_signing")
