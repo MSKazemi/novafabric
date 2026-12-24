@@ -90,7 +90,8 @@ _log = logging.getLogger(__name__)
 _DRAIN_SECONDS = 10.0
 
 #: After a signal, how long the upstream has to exit before it is killed, and how long
-#: its output is still read. Short: an MCP client that stops a server follows SIGTERM
+#: its output is still read; also how long the HTTP proxy waits for the pieces it is
+#: passing on, all requests together. Short: an MCP client that stops a server follows SIGTERM
 #: with SIGKILL after about two seconds, and the records must be written before that.
 _STOP_GRACE_SECONDS = 1.0
 _STOP_DRAIN_SECONDS = 0.5
@@ -947,6 +948,30 @@ class _Flight:
     content_type: str = "application/json"
     answer: Answer | None = None
     ticket: int = 0
+    #: Held while a piece goes to the client and into ``answer``, so that a stop does
+    #: not record the request in between, as unanswered, when the client has the answer.
+    _passing: threading.Lock = field(default_factory=threading.Lock)
+    _closed: bool = False
+
+    def pass_on(self, piece: bytes, *, sink: ResponseSink | None, read: bool = True) -> bool:
+        """Send *piece* to *sink* and read it for the record. False once the request is
+        closed: then neither, as the client must not get what the record cannot say."""
+        with self._passing:
+            if self._closed:
+                return False
+            if sink is not None:
+                sink.write(piece)
+            if read and self.answer is not None:
+                self.answer.feed(piece)
+            return True
+
+    def close(self, timeout_s: float) -> None:
+        """Pass nothing on from here. Waits up to *timeout_s* for a piece under way: a
+        client that takes no bytes must not hold up the stop."""
+        got = self._passing.acquire(timeout=timeout_s)
+        self._closed = True
+        if got:
+            self._passing.release()
 
 
 #: Request headers the MCP proxy sets itself (not copied from the client).
@@ -1102,6 +1127,7 @@ class MCPHttpProxy:
         relay_headers: list[tuple[str, str]] = []
         streaming = False
         client_gone = False
+        closed = False  # the proxy was stopped, and has recorded this request
         failure: Exception | None = None
         try:
             with httpx.stream(
@@ -1125,8 +1151,9 @@ class MCPHttpProxy:
                     for piece in pieces:
                         held.append(piece)
                         size += len(piece)
-                        if answer is not None:
-                            answer.feed(piece)
+                        if not flight.pass_on(piece, sink=None):
+                            closed = True
+                            break
                         if size > _bounded.MAX_RECORDED_MESSAGE_BYTES:
                             streaming = True  # too large to hold: relay it from here
                             declared = response.headers.get("content-length", "")
@@ -1142,12 +1169,11 @@ class MCPHttpProxy:
                 if streaming:
                     try:
                         sink.start(status, content_type, relay_headers, length)
-                        for piece in held:  # already fed to the answer
-                            sink.write(piece)
-                        for piece in pieces:
-                            sink.write(piece)
-                            if answer is not None:
-                                answer.feed(piece)
+                        # The held pieces have been read for the record already.
+                        closed = not (
+                            all(flight.pass_on(p, sink=sink, read=False) for p in held)
+                            and all(flight.pass_on(p, sink=sink) for p in pieces)
+                        )
                     except OSError:
                         # The client hung up (or took no bytes for the write
                         # timeout): leaving the block closes the upstream stream.
@@ -1158,6 +1184,11 @@ class MCPHttpProxy:
             failure = exc
             _log.warning("mcp-proxy: relay to %s failed: %s: %s",
                          redacted_url(self._upstream_url), type(exc).__name__, failure_text(exc))
+        if closed:
+            # Cut short, like the connection when the process ends: never marked complete.
+            if not streaming:
+                sink.start(503, None, [], 0)
+            return
         failed_with = failure_text(failure) if failure is not None else None
 
         if failure is not None and not streaming:
@@ -1237,12 +1268,15 @@ class MCPHttpProxy:
 
     def _record_in_flight(self) -> None:
         """Record every request still open when the proxy is stopped: from the answer
-        as far as it got, else as ``NoResponse``. Nothing is forwarded after this."""
+        as far as it got, else as ``NoResponse``. Nothing is forwarded after this, in
+        either direction, so a client never has an answer that its record lacks."""
+        deadline = time.monotonic() + _STOP_DRAIN_SECONDS
         with self._flight_lock:
             self._stopped = True
             flights = list(self._flights.values())
             self._flights.clear()
             for flight in flights:
+                flight.close(max(0.0, deadline - time.monotonic()))
                 self._after_response(
                     flight.request_msg, flight.content_type,
                     b"" if flight.answer is None else flight.answer,

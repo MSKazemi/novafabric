@@ -76,7 +76,7 @@ class ToolPermissionEvent(BaseModel):
     Every instance is included in the DSSE signing scope so that post-hoc
     tampering of a permission decision is detectable.
 
-    Fields are aligned with EU AI Act Annex IV §11 (human oversight measures)
+    Input for the human oversight measures in EU AI Act Annex IV(2)(e) and (3) (Art. 14)
     and NIS2 Art. 23 (incident actions_taken evidence).
     """
 

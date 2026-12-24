@@ -2,14 +2,12 @@
 section: Security
 ---
 
-- **A credential in a URL query is now masked in error messages and other captured text too
-  (works today).** `?api-key=…` in an exception message reached `outputs/stderr.txt` in clear.
-  A new scanner rule, `url-credential` (pack 0.12.0, 31 rules), masks a value of 8 characters
-  or more named by one of the credential parameters listed in
-  [the FAQ](docs/faq.md#what-does-the-secret-scan-not-catch). A binary artifact with a match is
-  left out of the capsule.
-- **More query parameters are masked in recorded request URLs.** `subscription-key`,
-  `auth_token`, `client_secret`, `password`, `x-api-key`, `access_key`, and `code` when its
-  value is 16 characters or more. Capsules already written are unchanged: check any that
-  called such a URL, and rotate the credential.
-- Support bundles: a `code` URL query value of 16 characters or more is redacted (ruleset v12).
+- **A credential in a URL query is now masked in error messages and other captured text too (works
+  today).** A new scanner rule, `url-credential`, masks a value of 8 characters or more named by one
+  of the parameters listed in [the FAQ](docs/faq.md#what-does-the-secret-scan-not-catch). The secret
+  rule pack of this release is 0.13.1 with 32 rules, and the redaction ruleset of support bundles is
+  `v16`; v0.122.0 had 0.9.0 and `v7`.
+- **More query parameters are masked in recorded request URLs** and support bundles, such as
+  `subscription-key`, `client_secret`, `password`, and `code` when its value is 16 characters or
+  more. Capsules already written are unchanged: check any that called such a URL, and rotate the
+  credential.

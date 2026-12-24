@@ -33,9 +33,14 @@ AMBIGUOUS = "AMBIGUOUS"
 UNKNOWN = "UNKNOWN"
 
 FACET_KEY = "novafabric_airflow"
-_PRODUCER = "https://novafabric.io"
+_PRODUCER = "https://novafabric.ai/"
 _PARENT_SCHEMA_URL = "https://openlineage.io/spec/facets/1-0-0/ParentRunFacet.json"
-_SCHEMA_URL = "https://novafabric.dev/schemas/ol/NovaFabricAirflowRunFacet.json"
+#: OpenLineage asks for one immutable address per version of a facet's schema. The version
+#: is in the path, and a test holds the file unchanged: a changed facet needs a new one.
+_SCHEMA_URL = (
+    "https://raw.githubusercontent.com/MSKazemi/novafabric/main/integrations/airflow/schemas/"
+    "0-1-0/NovaFabricAirflowRunFacet.json#/$defs/NovaFabricAirflowRunFacet"
+)
 _EXPORT_TIMEOUT_S = 120
 _REDACTED = "[REDACTED]"
 #: A DAG run id is free text chosen by whoever triggers the run, and the facet leaves
@@ -84,6 +89,8 @@ class Row:
     events: tuple[dict[str, Any], ...]
     parent_linked: bool = False
     """Whether the events name the *parent* given to :func:`correlate`."""
+    reason: str | None = None
+    """``unreadable_receipt`` if only that withheld a match; None for every other row."""
 
 
 @dataclass(frozen=True)
@@ -113,6 +120,8 @@ def correlate(
     several tries, of this task instance or of another one. ``UNKNOWN``: no receipt, the capsule
     cannot be read or no longer has the receipt's digest, or it was not
     exported. A receipt that never arrived is only visible in *expected_tries*.
+    While the store holds a file that cannot be read as a receipt, no row is ``MATCHED``:
+    it might be the contradicting one.
 
     With *deployment*, only receipts that name it are joined. A try with a receipt of
     an unknown deployment (see :func:`receipts.load`) is ``UNKNOWN``.
@@ -143,7 +152,10 @@ def correlate(
         ):
             rows.append(Row(number, AMBIGUOUS, None, None, ()))
         else:
-            rows.append(_join(receipt, capsule_root, parent, nova))
+            row = _join(receipt, capsule_root, parent, nova)
+            if row.state == MATCHED and loaded.rejected:
+                row = Row(number, UNKNOWN, None, None, (), reason="unreadable_receipt")
+            rows.append(row)
     return Correlation(tuple(rows), loaded.rejected)
 
 

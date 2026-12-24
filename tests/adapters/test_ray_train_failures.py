@@ -204,6 +204,19 @@ def test_one_capsule_with_two_contents_is_a_conflict(
     assert len(report.conflicts) == 1 and len(report.missing_ranks) == 1
 
 
+def test_a_worker_capsule_that_was_only_partly_copied(
+    worker: Callable[..., None], tmp_path: Path
+) -> None:
+    store = tmp_path / "store"
+    worker(0)
+    worker(1)
+    (_capsules(store)[0] / "trace.jsonl").unlink()
+    report = _report(store)
+    assert report.completeness == "partial"
+    assert [r.reason for r in report.rejected] == ["damaged_copy"]
+    assert len(report.missing_ranks) == 1
+
+
 @pytest.mark.parametrize("expected", [0, -1, True, 2.0])
 def test_a_number_of_workers_that_is_none_is_refused(expected: Any) -> None:
     with pytest.raises(ValueError, match="expected_workers"):

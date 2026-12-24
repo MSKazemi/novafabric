@@ -57,7 +57,8 @@ def _timeout(client: httpx.Client) -> str:
 def _stream(client: httpx.Client) -> str:
     body = request_body("synthetic-ok", stream=True)
     with client.stream("POST", "chat/completions", json=body) as response:
-        done = any(line == "data: [DONE]" for line in response.iter_lines())
+        # To the end, not to [DONE]: hanging up there is a cancelled request to the server.
+        done = "data: [DONE]" in list(response.iter_lines())
     return "complete" if done else "truncated"
 
 

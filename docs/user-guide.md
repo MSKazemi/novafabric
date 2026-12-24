@@ -334,13 +334,20 @@ timestamp the ingest time is only the importing machine's clock.
 |---|---|---|
 | model | `gen_ai.request.model`, `gen_ai.response.model` | `llm.model_name` |
 | provider | `gen_ai.system`, else `gen_ai.provider.name` (the current OTel name, also kept under `otlp.unmapped`) | `llm.provider`, `llm.system` |
-| token usage | `gen_ai.usage.input_tokens`, `.output_tokens` | `llm.token_count.prompt`, `.completion` |
+| token usage | `gen_ai.usage.input_tokens`, `.output_tokens`, else the older `.prompt_tokens`, `.completion_tokens` (also kept under `otlp.unmapped`) | `llm.token_count.prompt`, `.completion` |
+| token total, in `nova.usage` only | `gen_ai.usage.total_tokens`, else `llm.usage.total_tokens` | not mapped |
 | request parameters | `gen_ai.request.*` (temperature, top_p, top_k, max_tokens, seed, penalties, stop_sequences, choice.count) | `llm.invocation_parameters` (JSON; no choice count) |
 | response id, finish reasons | `gen_ai.response.id`, `.finish_reasons` | not mapped |
 | content (stored only at `forensic`/`air_gapped`; otherwise its shape and keyed digest under `otlp.content_withheld`) | `gen_ai.input.messages`, `.output.messages`, `.request.messages`, `.response.choices`, `.system_instructions` | `input.value`, `output.value`, `llm.input_messages`, `llm.output_messages`, `llm.prompts` |
 | tool | `gen_ai.tool.name`, `.call.id`, `.description`, `.type` | `tool.name`, `tool.description`, `tool_call.id` |
 | agent name | `gen_ai.agent.name` | `graph.node.name` |
 | Langfuse prompt name and version (on a model call, under `otlp.unmapped`; see [the Langfuse guide](integrations/langfuse.md#which-langfuse-prompt-a-run-used)) | `langfuse.observation.prompt.name`, `.version`, or `langfuse.prompt.name`, `.version` | same keys |
+
+The older token names are those of the GenAI conventions before 1.27.0. OpenLLMetry's OpenAI
+instrumentation sent them up to 0.47.5, and the Vercel AI SDK in 3.3.0; this comes from their
+source, no export of either was tried. If a span carries both names, the current one is the count,
+even when they differ, and the other value stays under `otlp.unmapped`. A total is stored as sent
+and is not checked against the other two.
 
 A `generation`, `embedding` or `tool` span of the Langfuse SDK, which has only `langfuse.*`
 attributes, is imported too *(experimental)*; see
@@ -440,6 +447,13 @@ the checked target's name are recorded.
 - Any check of record schemas: `nova validate` does not check call records (see "The
   record schemas" below). Calls stay in the order sent.
 - Span events, except for their severity.
+- Workflow spans (`invoke_workflow`, and any other `invoke_…` operation than `invoke_agent`). Such a
+  span wraps calls that have spans of their own, so it is never a model call, and token counts on
+  it are not added to theirs. It is counted in `metadata.otlp.spans_skipped`. The capsule does not
+  say that one of the skipped spans was a workflow: its name, times and usage are not kept, and only
+  `result.dropped_keys` in Python lists its attribute keys. If it failed, the run still says
+  `span_error`. Two exceptions: with a `gen_ai.agent.*` attribute it is read as an agent span, which
+  names the agent, and an export with nothing but workflow spans makes no capsule.
 - Spans with nothing mappable (only counted), and agent or chain spans beyond the first
   one's name.
 

@@ -149,29 +149,42 @@ def check(export: bytes) -> dict[str, int]:
 
 
 def work_folder(chosen: Path | None) -> Path:
-    """A new folder of our own, or *chosen* if nobody else can write to it.
+    """A new folder of our own, or *chosen* if nobody else can write to it or replace it.
 
-    Programs are unpacked and run there, so another user must not be able to swap them.
+    Programs are unpacked and run there, so another user must not be able to swap them,
+    in the folder or by moving one of its parents.
     """
     if chosen is None:
         # Not $TMPDIR, which may be in the home folder: see `check`.
         return Path(tempfile.mkdtemp(prefix="nova-temporal-live-", dir="/tmp"))
-    chosen.mkdir(mode=0o700, parents=True, exist_ok=True)
-    found = chosen.lstat()
-    if not stat.S_ISDIR(found.st_mode):
+    before = os.umask(0o077)  # new parents too are only ours
+    try:
+        chosen.mkdir(mode=0o700, parents=True, exist_ok=True)
+    finally:
+        os.umask(before)
+    if chosen.is_symlink():
         raise RecordError(f"{chosen} is a link, not a folder")
-    if found.st_uid != os.geteuid() or found.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-        raise RecordError(f"{chosen} belongs to, or can be written by, another user")
-    if any(chosen.iterdir()):
-        raise RecordError(f"{chosen} is not empty")
-    return chosen.resolve()
+    work = chosen.resolve()
+    for folder in (work, *work.parents):
+        found = folder.stat()
+        parent = folder != work
+        owners = {os.geteuid(), 0} if parent else {os.geteuid()}
+        # In a sticky parent, such as /tmp, only the owner can move or replace an entry.
+        sticky = parent and found.st_mode & stat.S_ISVTX
+        if found.st_uid not in owners or (
+                found.st_mode & (stat.S_IWGRP | stat.S_IWOTH) and not sticky):
+            raise RecordError(f"{folder} belongs to, or can be written by, another user")
+    if any(work.iterdir()):
+        raise RecordError(f"{work} is not empty")
+    return work
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("--work", type=Path,
-                        help="new or empty folder for everything this writes, that only you "
-                             "can write to (default: a new one in /tmp)")
+                        help="new or empty folder for everything this writes; no other user "
+                             "may write to it or, unless sticky, to a parent of it "
+                             "(default: a new one in /tmp)")
     args = parser.parse_args()
     if sys.version_info < (3, 12):
         parser.error("Python 3.12 or later is needed")

@@ -380,7 +380,7 @@ written, at every capture level; the asset's content is not.
 
 ### `record.skill(ref, path)`
 
-*Experimental; first ships in 0.125.0.*
+*Experimental; first ships in 0.124.0.*
 
 Pins the skill file a run is about to load, and says whether it is the text the
 registry holds. Register the file once as a prompt asset, then call this where

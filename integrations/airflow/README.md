@@ -5,6 +5,23 @@ Not published to PyPI. Its tests run against a stand-in for the Task SDK; `live/
 passed on Airflow 3.4.1, on one machine with `airflow standalone`. No other version,
 executor or multi-machine set-up has been tried.
 
+## Supported versions
+
+| Airflow | Status | When the operators load |
+|---|---|---|
+| 3.4.x (Task SDK 1.4.x) | supported; only 3.4.1 has been run | nothing |
+| newer | not tested | a warning in the log, and the operators are used anyway |
+| 3.0 to 3.3 | not supported | refused: `pip` does not resolve it, and the import error names the version found |
+| 2.x | not supported | refused: there is no Task SDK |
+
+- A refusal is an import error of the DAG, so no task of it runs. After an Airflow
+  upgrade the operators only warn, so that an untested version does not stop your work.
+- If the Task SDK's version cannot be read, or its metadata names none, the operators warn
+  as for a newer one.
+- Python 3.12 or later, in a version that Airflow supports too.
+- Only the operators need Airflow. The receipts, the completeness gate, the
+  OpenLineage correlation and the MLflow join run without it.
+
 ## Install
 
 From a checkout of the repository, into the Airflow worker's environment:
@@ -196,15 +213,18 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
   complete. Use Airflow trigger rules for task success.
 - **Any unreadable receipt in the store** gives `UNKNOWN`, also for other DAG
   runs, because it cannot be told whose it is.
-- `report.to_dict()` holds identifiers, digests and reasons, no capsule content.
+- `report.to_dict()` holds identifiers, digests and reasons, no capsule content. It also
+  lists the policy's exceptions, `may_skip` and `not_captured`.
 - **Source trust.** The expected set and task states are only as good as where you
   got them. Receipts are unsigned, and a seal does not name the task: without
   `ca_bundle` a self-made key passes. A forged receipt cannot claim a capsule where
   another run or try left it, but whoever can write the capsule root can copy a
   signed capsule into this try's directory. A removed receipt of an unexpected child that the
   scheduler does not report is not detected.
-- **Task loops (Airflow 3.4) never pass.** All iterations of a task have the same
-  map index and try number, so more than one gives `conflicting_capsules`.
+- **A task loop (Airflow 3.4) with more than one iteration never passes.** All
+  iterations of a task have the same map index and try number, so they give
+  `conflicting_capsules` or `reported_twice`. A loop that ran once can pass, if the loop's
+  own gate task (`<group>.__loop_gate`) is in `not_captured`.
 - **Not covered:** no operator that asks Airflow for the task states, no Evidence
   Bundle for the DAG run, no comparison of a capsule's own status with the
   scheduler's state.
@@ -230,11 +250,14 @@ for row in result.rows:
 |---|---|
 | `MATCHED` | One capsule, with the receipt's digest, exported |
 | `AMBIGUOUS` | Several capsules for one try, or one capsule claimed by several tries or tasks |
-| `UNKNOWN` | No receipt, unknown deployment, capsule unreadable or changed, or not exported |
+| `UNKNOWN` | No receipt, unknown deployment, capsule unreadable or changed, or not exported. With `row.reason` `unreadable_receipt`: it would match, but the store holds a file that cannot be read as a receipt and may contradict it |
 
 - Only a `MATCHED` row has events. They are the exporter's, with the same run id
   and job, plus the run facet `novafabric_airflow`: DAG, run, task, map index,
   try, capsule digest and `identityTrust: self-reported`.
+- The facet's `_schemaURL` is the
+  [schema file](schemas/0-1-0/NovaFabricAirflowRunFacet.json) on this repository's `main`
+  branch. A changed facet gets a new version directory.
 - **No double counting:** the events describe the capsule's run, not the Airflow
   task. Task events remain the Airflow OpenLineage provider's.
 - A capsule that receipts give to two task instances (another task, map index,
@@ -257,7 +280,7 @@ for row in result.rows:
 
 ## Join to MLflow runs
 
-*Status: experimental. First ships in NovaFabric 0.125.0.* `mlflow_join.join`
+*Status: experimental. First ships in NovaFabric 0.124.0.* `mlflow_join.join`
 checks, for one task instance, whether each try, its capsule and an MLflow run
 refer to each other. It reads the correlation receipts, the capsules and the
 [MLflow link or publish receipts](../../docs/integrations/mlflow.md) you saved.
@@ -345,6 +368,33 @@ python3 integrations/airflow/live/check.py --work ~/nova-airflow-live
   MLflow listen on loopback without a password.
 - If Airflow does not start, it stops at once and prints the end of the log.
 - On a failure, look at `standalone.log` and `airflow-home/logs` in the work folder.
+
+**Overhead.** *Experimental; no result is published yet.* `live/overhead.py` times a command that
+does nothing: started directly, under `nova capture`, in `NovaCaptureOperator`, and the two forms of
+`NovaVerifyOperator`. It uses the environments that `check.py` left:
+
+```bash
+W=~/nova-airflow-live
+$W/airflow-venv/bin/python integrations/airflow/live/overhead.py \
+  --nova $W/nova-venv/bin/nova --work ~/nova-airflow-overhead --out ~/airflow-overhead.json
+```
+
+It calls the operators directly, so Airflow's scheduling and its XCom requests are not in the
+numbers. `--work` must be a new or empty folder on a disk.
+
+## What it touches
+
+- **Airflow.** The Task SDK's `BaseOperator`, the task instance in the context, and
+  XCom. It never opens Airflow's metadata database, and makes no network request.
+- **The machine.** It starts `nova` and your command as the worker's user, with the
+  worker's environment, and without a shell. It is not a sandbox.
+- **Dependencies.** One: `apache-airflow-task-sdk` (Apache-2.0), which brings Airflow
+  itself. NovaFabric does not depend on Airflow, and this package ships none of it.
+- **Licences.** PyPI's metadata for the 133 packages that the Task SDK 1.4.1 pulls in at
+  Airflow 3.4.1's constraints (Linux, Python 3.12), read on 2026-12-24: 130 are
+  permissive. `certifi` and `pathspec` are MPL-2.0. `text-unidecode` offers the Artistic
+  License or the GPL. All three come with Airflow. This is a reading of metadata, not
+  legal advice.
 
 ## Limits
 

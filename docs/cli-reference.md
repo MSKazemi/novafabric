@@ -542,7 +542,7 @@ Options:
 - `--emit-otel-genai` — **experimental** (NF-032, [ADR-0098](./decisions.md)). After capture, emit the run outward as OTel GenAI `gen_ai.*` spans (OTLP-shaped JSON) to `<capsule>/otel-genai-spans.json`: a root `invoke_agent` span plus a `chat` client span per model call and an `execute_tool` span per tool call. A call whose `parent_span_id` names a span in `trace.jsonl` is parented on it, and that span is emitted too (name, times, error status); any other call is parented on the root. Every span carries `novafabric.mapping_version` and an honest `novafabric.semconv_maturity` (`stable` on LLM client spans, `development` on agent/tool spans — OTel GenAI agent spans are Development-status). **Severity projection (experimental, ADR-0127 P4):** a `chat`/`execute_tool` span whose record carries a `log_level` also gets `novafabric.severity_number` + `novafabric.severity_text` (OTel logs `SeverityNumber` scale: `debug`→5/`DEBUG`, `info`→9/`INFO`, `warn`→13/`WARN`, `error`→17/`ERROR`; vendor-namespaced because OTel defines no span-level severity attribute). No level recorded → neither attribute (never defaulted to `INFO`). A call recorded as `error`, `timeout` or `denied`, and a run recorded as `failure` or `aborted`, sets the span status to `STATUS_CODE_ERROR` with that word (never the recorded error text). A call or run recorded as `partial` has no OTel status, so its span carries `novafabric.outcome: partial`; OTLP ingest then does not record it as `success`, and other consumers may not read the attribute. Additive; runs in-process. Example: `nova capture --emit-otel-genai python agent.py`
 - `--capture-content` — **opt-in** (NF-033). With `--emit-otel-genai`, include request messages in the emitted spans, routed through the ADR-0009 secret-redaction gate and size-bounded (ADR-0021 span cap). Off by default — spans carry no message/choice content unless this is set.
 - `--capture-media` — **experimental, opt-in** ([ADR-0125](./decisions.md)). Store the bytes of multimodal message parts on model calls (inline base64 images/audio/documents — Anthropic `source.type: base64` blocks, OpenAI `image_url` data-URLs and `input_audio`) **content-addressed** in the capsule blob store at `outputs/<sha256>.<ext>` (deduplicated; bounded per part, default 10 MiB, `NOVAFABRIC_MEDIA_MAX_BYTES` override; a value that is not a whole number of bytes warns and the default applies) and list each blob as an `Artifact` in the sealed manifest. **Off by default** (ADR-0021 §4 privacy-by-default): the part is always rewritten to a `media` reference block — IANA `media_type`, `sha256:<hex>` `content_hash` over the raw bytes, `byte_size` — and without this flag the bytes are discarded after hashing (`blob_ref: null`, reference-only). Inline base64 never lands in `model-calls.jsonl` either way; URL-referenced media is never fetched. `nova validate` re-hashes every captured blob against its recorded `content_hash` (tamper ⇒ validation fails); read back with `nova media list`. Example: `nova capture --capture-media -- python vision_agent.py`
-- `--masker NAME` — **experimental** ([ADR-0135](./decisions.md)). Enable a registered PII masker for this capture, by `novafabric.maskers` entry-point name or dotted import path (repeatable). Custom maskers run **after** the built-in ADR-0009 secret scanner — built-ins always run and can never be disabled by a plugin — and every mask is attributed in `redaction-proof.json` (`masker_findings[]`). Fail-closed: a masker that raises (`SystemExit` and `KeyboardInterrupt` included), hangs or returns an invalid value redacts the field (recorded in `masker_errors[]`) and never blocks the workload; a masker that cannot be loaded, one that exits while loading included, aborts capture *before* the workload runs. Ctrl-C is still an interrupt. If the masking step itself fails, the workload keeps its exit code and every file the maskers were to read (event streams, `env.lock`, `outputs/`, `inputs/`, `lineage.jsonl`) is replaced by a `[novafabric: <file> withheld — masking failed]` line, one `masker_errors[]` entry each; `nova validate` then reports the structured files among them as invalid. The same applies to `nova experiment run`, whose item is then not scored if its output was withheld. Releases v0.59.0 to v0.121.0 kept those files unmasked instead. Example: `nova capture --masker novafabric-email python agent.py`
+- `--masker NAME` — **experimental** ([ADR-0135](./decisions.md)). Enable a registered PII masker for this capture, by `novafabric.maskers` entry-point name or dotted import path (repeatable). Custom maskers run **after** the built-in ADR-0009 secret scanner — built-ins always run and can never be disabled by a plugin — and every mask is attributed in `redaction-proof.json` (`masker_findings[]`). Fail-closed: a masker that raises (`SystemExit` and `KeyboardInterrupt` included), hangs or returns an invalid value redacts the field (recorded in `masker_errors[]`) and never blocks the workload; a masker that cannot be loaded, one that exits while loading included, aborts capture *before* the workload runs. Ctrl-C is still an interrupt. If the masking step itself fails, the workload keeps its exit code and every file the maskers were to read (event streams, `env.lock`, `outputs/`, `inputs/`, `lineage.jsonl`) is replaced by a `[novafabric: <file> withheld — masking failed]` line, one `masker_errors[]` entry each; `nova validate` then reports the structured files among them as invalid. The same applies to `nova experiment run`, whose item is then not scored if its output was withheld. Releases v0.59.0 to v0.122.0 kept those files unmasked instead. Example: `nova capture --masker novafabric-email python agent.py`
 - `--masking-config PATH` — **experimental** (ADR-0135). Path to a `masking.yaml` describing the custom masking pipeline (masker order, per-masker `timeout_ms`, `max_input_bytes`, `on_error: redact|drop`, opaque `config`). Defaults to `.novafabric/masking.yaml` when that file exists. Absent config or `enabled: false` ⇒ capture behaves exactly as ADR-0009 today, byte-for-byte. A named file that is unreadable, not UTF-8, invalid YAML or nested too deeply to parse aborts capture with exit 2 before the workload starts. Schema: `schemas/masking-config.schema.json`. See the [developer guide](developer-guide.md#writing-a-custom-pii-masker-adr-0135--experimental) for writing a masker.
 
   **Which other capsules are masked.** `nova replay --mode mocked` and `--mode intervention` (also when `nova session replay`, `nova diagnose` or the server run them) and `nova experiment run` read `.novafabric/masking.yaml` from the working directory of their own process, as `nova capture` does. A server replay therefore uses the server's own config, from the directory the operator started the server in, and never takes one from a capsule or a request. `--masker` and `--masking-config` are `nova capture` flags only. A config or masker that cannot be loaded, or a config that is present but unusable (a directory, a dangling or looping link, an unreadable `.novafabric/`), exits 2 before the command runs. A replay never loads a config or masker module from the capsule it replays. `novacap` ([warm capture daemon](#warm-capture-daemon-experimental-adr-0092-linux-only)) does not send a directory that has the file to the daemon: it runs `nova capture --no-daemon` there. **Still not masked:** the capsules written by framework adapters, the `@agent` decorator and OTLP trace ingest; the `replay_result.yaml` of `forensic`, `semantic`, `exact` and `--dry-run` replays; and the experiment record, which quotes no output. The built-in secret rules still run on the capsules, but a value only your masker would catch is stored as it is.
@@ -3248,9 +3248,11 @@ nova assure-canary record --run canary.json --out record.json
 ```
 
 The run document is `{"baseline_id", "ran_at", "stack": {component: version},
-"equivalent": bool, "drift_score": float, "baseline_stack": {...}}`. `drift_score`
-is optional; when given it must be a finite C3 distance in `[0, 1]`, or the command
-exits `2`.
+"equivalent": bool, "drift_score": float, "baseline_stack": {...}, "replay_mode": "mocked"}`.
+`drift_score` is optional; when given it must be a finite C3 distance in `[0, 1]`, or the
+command exits `2`. `replay_mode` is optional too: only `mocked` runs the pinned program again
+as it was, so any other mode exits `2` and nothing is recorded, whatever its verdict. Without it
+the command says on stderr that the mode was not stated.
 
 Options:
 - `--run` (required) — the run document
@@ -6562,7 +6564,7 @@ These commands require `pip install 'novafabric[compliance]'` for full functiona
 
 ### nova export-annex-iv \<capsule\> --output-dir \<dir\> --deployment-id \<id\>
 
-Export EU AI Act Annex IV technical documentation from a Run Capsule (Regulation (EU) 2024/1689 Art. 11). Produces a JSON-LD file covering all 15 mandatory Annex IV elements, with an optional PDF.
+Export EU AI Act Annex IV technical documentation from a Run Capsule (Regulation (EU) 2024/1689 Art. 11). Produces a JSON-LD file with the 15 elements of [NovaFabric's own checklist](#the-15-elements-and-the-nine-points-of-annex-iv), with an optional PDF.
 
 ```bash
 nova export-annex-iv ~/.novafabric/capsules/01HX.../ \
@@ -6580,7 +6582,35 @@ Options:
 - `--deployment-id TEXT` (required) — operator-assigned deployment identifier
 - `--pdf / --no-pdf` — also render a PDF (requires `weasyprint`, included in `novafabric[compliance]`). Every value is HTML-escaped before rendering, so the PDF shows capsule and operator text literally.
 
-Output fields include: system description, intended purpose, training data characteristics, human oversight measures, robustness metrics, and post-market monitoring plan. Fields are marked `complete`, `partial`, or `missing` based on capsule content: an empty manifest value counts as absent, and a `*_ref` key (such as `environment_ref`) counts only when the file it names is a regular file inside the capsule. Each element carries an [`evidence_source`](#provenance-marking--evidence_source-adr-0197-experimental) provenance marker (ADR-0197). An element is `capsule_verified` only if the capsule is unsealed or its seal verifies. If a `.seal` is present and fails verification, the document is still written (exit `0`, with a warning): those elements are `unverifiable` with no reference, and `seal_status` and `seal_reason` at the top of the document say why. `annex-iv-document.schema.json` declares both as optional properties (`seal_status` is one of `invalid`, `digest_mismatch`, `not_covered`) and keeps its `$id`; a copy of the schema taken earlier allows no unknown property, so it rejects a document that carries them.
+The command prints how many of the 15 elements are `complete`. That counts NovaFabric's checklist. It is not a measure of compliance: `complete` means that the element has the content NovaFabric looks for, not that a point of Annex IV is met.
+
+#### The 15 elements and the nine points of Annex IV
+
+Annex IV has nine points. Elements 1 to 9 follow them in order and have the same subjects. Elements 10 to 15 are NovaFabric's own: most look closer at a part of one of the nine points, and none of them is a point of Annex IV.
+
+| Element | Subject | Where it comes from |
+|---|---|---|
+| 1 | General description of the system | Annex IV(1) |
+| 2 | Its parts and how it was developed | Annex IV(2) |
+| 3 | Monitoring, functioning and control | Annex IV(3) |
+| 4 | Why the performance metrics fit | Annex IV(4) |
+| 5 | Risk management system | Annex IV(5), Art. 9 |
+| 6 | Changes over the lifetime | Annex IV(6) |
+| 7 | Harmonised standards applied | Annex IV(7) |
+| 8 | EU declaration of conformity | Annex IV(8), Art. 47 |
+| 9 | Performance after placing on the market | Annex IV(9), Art. 72 |
+| 10 | Intended purpose and foreseeable misuse | NovaFabric item. Purpose: Annex IV(1)(a). Misuse: Art. 9(2)(b) and 13(3)(b)(iii), not Annex IV |
+| 11 | Human oversight measures | NovaFabric item. Annex IV(2)(e) and (3), Art. 14 |
+| 12 | Measures taken in design and development | NovaFabric item. Annex IV(2) |
+| 13 | What the system has done or is required to do | NovaFabric item. What it is meant to do is in Annex IV(1)(a) and (2)(b); the record of a run is no point of Annex IV |
+| 14 | Algorithms and computing infrastructure | NovaFabric item. Annex IV(1)(e), (2)(b) and (2)(c) |
+| 15 | Accuracy, robustness and cybersecurity test reports | NovaFabric item. Annex IV(2)(g) and (2)(h), Art. 15 |
+
+An element does not ask for everything in its point. No element asks for the training data that Annex IV(2)(d) covers, for example: you have to add that yourself. Read on 2026-12-24 in the Official Journal text of Regulation (EU) 2024/1689 and in its consolidated version of 27 July 2026, which includes Regulation (EU) 2026/1744. Annex IV is the same in both.
+
+#### Status and provenance
+
+Elements are marked `complete`, `partial`, or `missing` based on capsule content: an empty manifest value counts as absent, and a `*_ref` key (such as `environment_ref`) counts only when the file it names is a regular file inside the capsule. Each element carries an [`evidence_source`](#provenance-marking--evidence_source-adr-0197-experimental) provenance marker (ADR-0197). An element is `capsule_verified` only if the capsule is unsealed or its seal verifies. If a `.seal` is present and fails verification, the document is still written (exit `0`, with a warning): those elements are `unverifiable` with no reference, and `seal_status` and `seal_reason` at the top of the document say why. `annex-iv-document.schema.json` declares both as optional properties (`seal_status` is one of `invalid`, `digest_mismatch`, `not_covered`) and keeps its `$id`; a copy of the schema taken earlier allows no unknown property, so it rejects a document that carries them.
 
 Exit codes: `0` (success), `1` (missing compliance extra or export error).
 
@@ -9978,9 +10008,10 @@ Prints the replay-verifiable frozen reference.
 **Invisible characters** (works today): when the text holds characters that a person cannot see
 but a model reads, the command prints one warning on stderr with their number, their code points
 and the first line, never the text. It registers the text as it is and exits `0`. It looks for
-zero-width and other invisible format characters, bidi controls, tag characters and runs of
-variation selectors. Those that Persian, Arabic, Hindi, Thai and similar text or an emoji needs are
-not reported. Comments and look-alike letters are not searched, so no warning does not mean that
+zero-width and other invisible format characters, bidi controls, tag characters, letters and symbols
+that show a blank (such as the Hangul fillers and the Braille blank), and runs of variation selectors
+or direction marks. Those that Persian, Arabic, Hindi, Thai, Korean, Mongolian and similar text or an
+emoji needs are not reported. Comments and look-alike letters are not searched, so no warning does not mean that
 the text is safe.
 
 A version number is never reused. The next number is one past the highest the registry has
@@ -16340,7 +16371,7 @@ claims are a schema error. Each backing state is decided from the artifact's **c
 | Eval (`eval-results/*.json`) | the whole Wilson interval is at or above the pass threshold (0.7) and κ, when reported, is ≥ 0.6 | κ < 0.6, a κ that is not a finite number, or an interval straddling the threshold → CONTESTED; an interval wholly below it, or a failing consensus verdict (`fail`, `rejected`, `unsafe`, …) → UNSUPPORTED; no interval, or a verdict that is not passing as a whole (`pass`, `passed`, `passing`, `accept`, `accepted`, `safe`; case and trailing punctuation other than `?` aside) → UNKNOWN (a stored interval counts only when both ends are finite and 0 ≤ lo ≤ hi ≤ 1, and never beside integer `successes`/`sample_size` that are impossible). Every file counts and the weakest decides; a file that is not a JSON object makes the others at most CONTESTED |
 | Completeness (`completeness.json`) | it is for this run, counts at least one event and reports no dropped events | dropped events, or another run's assertion → CONTESTED (the reason says which); no event counted, or not a completeness assertion → UNKNOWN |
 | Seal | the capsule's `.seal/` verifies (signature, content binding, capsule id) | a `.seal/` that does not verify → CONTESTED; a file named `seal-bundle.json` or `seal.json` is not a seal |
-| Replay (`attestations/reperformance.json`) | the DSSE signature verifies under a `--replay-pubkey` key, the subject is this capsule's current `capsule.yaml`, and what the claim asks for is shown. A claim of **measured equivalence** (for example Annex IV item 13) needs `match` of `semantic-match` with a recorded `mocked` fidelity comparison: every required check present and agreeing, bound to the original and the replay capsule (run ids, `capsule.yaml` SHA-256, scope) (inductive). A claim of **eligibility** only (clymer `C-record-integrity`, `replay_scope: eligibility` in the template) is also met by an attestation whose `replay_mode` is `exact` (`match` `exact` or `not-compared`), which records that the run met the exact-replay preconditions and re-executed nothing (deductive); an `exact` record from another mode, or one naming no mode, is unknown | unsigned or no trusted key, a `match` of `exact` or `not-compared` for an equivalence claim, or a `semantic-match` without a complete bound comparison (including records signed earlier) → UNKNOWN; another capsule state, an empty-input capsule digest, `mismatch`, a `diverged` comparison, a check that differs, or a binding to another run or capsule → CONTESTED |
+| Replay (`attestations/reperformance.json`) | the DSSE signature verifies under a `--replay-pubkey` key, the subject is this capsule's current `capsule.yaml`, and what the claim asks for is shown. A claim of **measured equivalence** (for example `C-annex-iv-13` in the Annex IV template) needs `match` of `semantic-match` with a recorded `mocked` fidelity comparison: every required check present and agreeing, bound to the original and the replay capsule (run ids, `capsule.yaml` SHA-256, scope) (inductive). A claim of **eligibility** only (clymer `C-record-integrity`, `replay_scope: eligibility` in the template) is also met by an attestation whose `replay_mode` is `exact` (`match` `exact` or `not-compared`), which records that the run met the exact-replay preconditions and re-executed nothing (deductive); an `exact` record from another mode, or one naming no mode, is unknown | unsigned or no trusted key, a `match` of `exact` or `not-compared` for an equivalence claim, or a `semantic-match` without a complete bound comparison (including records signed earlier) → UNKNOWN; another capsule state, an empty-input capsule digest, `mismatch`, a `diverged` comparison, a check that differs, or a binding to another run or capsule → CONTESTED |
 
 Releases up to v0.107.0 decided these from the files' existence: an eval whose interval lay
 wholly below the threshold, a completeness assertion reporting dropped events, any parseable
@@ -16405,8 +16436,8 @@ nova safety-case verify case.json --capsule ./my-capsule
 
 Render a safety case as JSON, Markdown, or a regulatory safety-case document
 (`--format json|markdown|annex-iv|nist-rmf`). The `annex-iv` renderer (experimental,
-ADR-0095) binds to the same 15 EU AI Act Annex IV element ids as
-`compliance/export/annex_iv_mapping.yaml`; `nist-rmf` renders the NIST AI RMF view.
+ADR-0095) binds to the same 15 element ids as [`nova export-annex-iv`](#the-15-elements-and-the-nine-points-of-annex-iv),
+which are NovaFabric's own checklist and not the points of Annex IV; `nist-rmf` renders the NIST AI RMF view.
 Honesty is structural: a CONTESTED claim renders its reason, an UNSUPPORTED claim is never
 laundered to "compliant", and a not-quantified residual risk is never fabricated. A case
 compiled before replay claims were checked against a comparison (its `created_by` carries no

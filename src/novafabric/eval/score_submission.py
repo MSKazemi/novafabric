@@ -77,6 +77,7 @@ from novafabric.eval.score_store import (
     capsule_scores,
     score_store,
     score_target,
+    stored_score_files,
     stored_score_keys,
 )
 from novafabric.eval.scores import (
@@ -293,19 +294,83 @@ def _body_key(score: Score) -> dict[str, Any]:
     return score.model_dump(mode="json", exclude={"created_at"}, exclude_none=True)
 
 
+class SeenScores:
+    """The scores of one capsule, kept between the submissions of one import.
+
+    Give the same object to each :func:`submit_request`. The logs are read again only
+    after somebody else changed one, so the duplicate rule sees their records too.
+    """
+
+    def __init__(self, capsule_dir: str | Path) -> None:
+        self._root = Path(capsule_dir)
+        self._by_id: dict[str, Score] = {}
+        self._state: dict[Path, tuple[int, int]] | None = None
+        #: Subjects that a score written here names. The capsule was checked for each, and
+        #: now holds a record that names it, so rule 4 need not hash the capsule again.
+        self.written_subjects: set[str] = set()
+
+    def _state_now(self) -> dict[Path, tuple[int, int]] | None:
+        """Size and time of each log (absent: 0, 0), or None when that cannot be told."""
+        state = {}
+        try:
+            home, stored = stored_score_files(self._root)
+            for path in (self._root / SCORES_FILENAME, *(home / name for name in stored)):
+                try:
+                    info = os.lstat(path)
+                except FileNotFoundError:
+                    state[path] = (0, 0)
+                else:
+                    state[path] = (info.st_size, info.st_mtime_ns)
+        except OSError:
+            return None
+        return state
+
+    def is_current(self) -> bool:
+        return self._state is not None and self._state == self._state_now()
+
+    def read(self) -> dict[str, Score]:
+        """Every score by id, the oldest record of each. Raises as ``capsule_scores`` does."""
+        if not self.is_current():
+            self._state = None
+            state = self._state_now()  # before the read: a later change is then noticed
+            by_id: dict[str, Score] = {}
+            for score in capsule_scores(self._root):
+                by_id.setdefault(score.score_id, score)
+            self._by_id, self._state = by_id, state
+        return self._by_id
+
+    def added(self, score: Score) -> None:
+        """Note the append of *score*; read again unless it is all that changed."""
+        self.written_subjects.add(score.subject)
+        before, now = self._state, self._state_now()
+        self._state = None
+        if before is None or now is None or before.keys() != now.keys():
+            return
+        changed = [path for path in now if now[path] != before[path]]
+        line = score.model_dump_json(exclude_none=True)
+        if len(changed) == 1:
+            grown = now[changed[0]][0] - before[changed[0]][0]
+            if grown == len(line.encode("utf-8")) + 1:
+                self._by_id.setdefault(score.score_id, Score.model_validate_json(line))
+                self._state = now
+
+
 def submit_request(
     capsule_dir: str | Path,
     request: ScoreSubmissionRequest,
     *,
     db_path: Path | None = None,
+    seen: SeenScores | None = None,
 ) -> SubmitResult:
     """Validate *request* against *capsule_dir* and append it (the shared core).
 
     Runs the spec's six validation rules in order; on any rejection **nothing is
     written**. ``db_path`` targets the registry SQLite DB holding ADR-0117 score
-    configs (``None`` = the default registry).
+    configs (``None`` = the default registry). *seen* saves reading the scores again for
+    each request of an import.
     """
     root = Path(capsule_dir)
+    seen = SeenScores(root) if seen is None else seen
     if not root.is_dir() or not (root / "capsule.yaml").exists():
         raise CapsuleNotFoundError(
             f"capsule not found: {root}", public_message="capsule not found"
@@ -323,14 +388,14 @@ def submit_request(
     # A sealed capsule's score goes to the score store; unknown when its seal
     # cannot be read, which refuses below, after the replay check.
     try:
-        destination: ScoreTarget | None = score_target(root)
+        destination: ScoreTarget | None = score_target(root, store_checked=seen.is_current())
         no_place = ""
     except ScoreSealBrokenError as exc:  # before any read: not even a replay is answered
         raise CapsuleSealBrokenError(str(exc)) from exc
     except ScoreStoreError as exc:
         destination, no_place = None, str(exc)
     try:
-        existing = capsule_scores(root)
+        existing = seen.read()
     except ValueError as exc:  # a record no reader accepts (e.g. a pre-fix NaN, eval-02)
         raise CapsuleUnusableError(
             f"{SCORES_FILENAME} holds an unreadable record; nothing was written: {exc}",
@@ -347,17 +412,17 @@ def submit_request(
         )
 
     # Rule 6 — idempotency by score_id.
-    for prior in existing:
-        if prior.score_id == score.score_id:
-            if _body_key(prior) == _body_key(score):
-                governing = find_config_for_score(score.name, db_path=db_path)
-                return SubmitResult(
-                    score=prior, idempotent_replay=True, config_bound=governing is not None
-                )
-            raise IdempotencyConflictError(
-                f"score_id {score.score_id} already exists with a different body; "
-                "mint a new score_id for a genuinely different score"
+    prior = existing.get(score.score_id)
+    if prior is not None:
+        if _body_key(prior) == _body_key(score):
+            governing = find_config_for_score(score.name, db_path=db_path)
+            return SubmitResult(
+                score=prior, idempotent_replay=True, config_bound=governing is not None
             )
+        raise IdempotencyConflictError(
+            f"score_id {score.score_id} already exists with a different body; "
+            "mint a new score_id for a genuinely different score"
+        )
 
     # After the replay check: re-submitting a stored record writes nothing.
     if destination is None:
@@ -368,7 +433,7 @@ def submit_request(
     # record a correction supersedes, so one under another name or subject would
     # silently remove the original from every aggregate and gate.
     if score.supersedes is not None:
-        target = next((p for p in existing if p.score_id == score.supersedes), None)
+        target = existing.get(score.supersedes)
         if target is None:
             raise SupersedesNotFoundError(
                 f"supersedes references score_id {cut_echo(score.supersedes)!r}, "
@@ -390,7 +455,9 @@ def submit_request(
     # whose roots would have to follow a link is refused, never checked
     # against a root computed over fewer files.
     try:
-        known = capsule_known_digests(root)
+        known = seen.written_subjects
+        if score.subject not in known:
+            known = capsule_known_digests(root)
     except CapsuleEntryError as exc:
         raise CapsuleUnusableError(
             f"capsule {root.name} cannot be checked: {exc}",
@@ -436,6 +503,7 @@ def submit_request(
         ) from exc
     except OSError as exc:  # ENOSPC, EACCES, EIO; append_line leaves no partial line
         raise _io_unusable(exc, SCORES_FILENAME, "the append failed") from exc
+    seen.added(score)
     return SubmitResult(score=score, idempotent_replay=False, config_bound=config is not None)
 
 

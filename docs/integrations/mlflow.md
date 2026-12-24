@@ -28,9 +28,10 @@ only; **not available** is not built. "Since" is the first release that has it.
 | [Import MLflow traces over OTLP](#importing-mlflow-traces-over-otlp) into a capsule | experimental | 0.59.0 | 3.19.0 |
 | [Run lookup](#checking-that-a-run-id-exists): does a run ID exist (`lookup_run`) | experimental | 0.124.0 | 3.19.0 |
 | [Score provenance receipts](#score-provenance-receipts) (`score_receipt`) | experimental | 0.124.0 | 3.19.0 |
-| [Regression alarm over saved receipts](#regression-alarm-over-saved-receipts) (`score_window`, `window_alarm`) | experimental | 0.125.0 | Not needed |
+| [Regression alarm over saved receipts](#regression-alarm-over-saved-receipts) (`score_window`, `window_alarm`) | experimental | 0.124.0 | Not needed |
 | [Name the registered model version](mlflow-registry.md) a run used, in the capsule or in a signed statement (`record_registered_model`, `attest_model_version`) | experimental | Unreleased | 3.19.0, source tree only |
 | [Compare a run with a capsule](../cli-reference.md#nova-evidence-experimental-v0500-adr-0087) (`nova evidence completeness --coverage --mlflow-run`, `compare_run`) | experimental | Unreleased | 3.19.0, source tree only |
+| [Proof card](proof-card.md): a summary of one offline verification, which you log on a run with your own client (`build_proof_card`) | experimental | Unreleased | Not run yet |
 | A `nova` command to link, publish, import or export, or an `mlflow` extra of the `novafabric` package | not available | — | — |
 
 NovaFabric sends no metrics, parameters, models or artifacts to MLflow and writes no feedback back.
@@ -134,9 +135,10 @@ A coding agent that can read MLflow runs can also check the linked capsule throu
 2. Call `list_capsules`, then `get_capsule_summary` until its `fields.run_id` equals the tag.
 3. Call `verify_capsule` for that capsule and report `valid` together with `errors`.
 
-The evidence server never contacts MLflow and writes nothing. None of its tools returns the capsule
-digest, so these steps do not compare the `novafabric.capsule.digest` tag: use `check_link` above for
-that. A valid capsule does not show that the MLflow run is the execution it recorded.
+The evidence server never contacts MLflow and writes nothing. None of its tools returns the digest
+in the `novafabric.capsule.digest` tag, so these steps do not compare it: use `check_link` above for
+that. The `sealed_manifest_digest` the server returns is
+[a different value](mcp-evidence-server.md#the-digest-to-quote). A valid capsule does not show that the MLflow run is the execution it recorded.
 
 ### Limits
 
@@ -219,7 +221,7 @@ outcome of the job**: the outcome stays in the capsule.
 | `local_only` | No destination given; `tags` is the preview. |
 | `dry_run` | No run exists for this capsule; one would be created. |
 | `published` | Run created and its tags read back. |
-| `already_published` | The experiment already has a run for this capsule, including one tagged by `link_run`. `matching_runs` (since v0.125.0) says how many; with more than one, `mlflow_run_id` is only one of them. |
+| `already_published` | The experiment already has a run for this capsule, including one tagged by `link_run`. `matching_runs` (since v0.124.0) says how many; with more than one, `mlflow_run_id` is only one of them. |
 | `conflict` | A run has this capsule run id and a different digest. Nothing is written. |
 | `run_deleted` | The run for this capsule was deleted. It is not created again. |
 | `run_unavailable` | The experiment could not be searched, so nothing was created. |
@@ -478,7 +480,7 @@ scheduled.
 ```python
 from pathlib import Path
 
-from novafabric.interop.mlflow_outcomes import score_window, window_alarm
+from novafabric.interop.mlflow_outcomes import WindowSelection, score_window, window_alarm
 from novafabric.interop.mlflow_scores import ScoreReceipt
 
 receipts = [ScoreReceipt.model_validate_json(p.read_text()) for p in Path("receipts").glob("*.json")]
@@ -487,20 +489,32 @@ window = score_window(
     receipts,
     name="correct",
     scorer_version="v3",
+    selection=WindowSelection(
+        rule="every run of 2026-12-24", candidates=3, left_out={"cancelled by the user": 1}
+    ),
 )
 print(window.expected, window.unknown, [(run.capsule, run.reason) for run in window.runs])
-print(window_alarm(window, baseline_outcomes=[1] * 50).verdict.value)
+alarm = window_alarm(window, baseline_outcomes=[1] * 50)
+print(alarm.verdict.value, alarm.population)
 ```
 
 A run passes only if its capsule still has the receipt's digest, the newest receipt of every trace
 has the score, and every such score is `true` at your `scorer_version`. A `false` at that version
 fails the run. Anything else is **unknown**, with the first reason found: `capsule_unusable`,
+`replay_mode_unsupported` (the capsule of a replay in another mode than `mocked`),
 `no_receipt`, `capsule_changed`, `old_receipt` (older than `not_before`), `no_score`,
 `scorer_version_mismatch`, `scorer_error` or `not_boolean`.
 
 Unknown runs are left out of the outcomes. Observed failures can still fire the alarm, but with any
 unknown run the verdict is never `no-regression`, and with no outcome it is `inconclusive`.
 Feeding `window.outcomes` to `nova assure-alarm` yourself loses that protection.
+
+**How the runs were chosen** is part of the result. `selection` is your own statement: the rule, how
+many candidates there were, and how many were left out for each reason. The numbers must add up to
+the runs you list, or the call is refused; nothing else in it is checked. `scored_not_listed` is
+counted by NovaFabric: runs that have this score in the receipts you passed but are not in your list.
+The alarm repeats both in `population`, where a selection you did not state is `unknown`. Neither
+changes the verdict, so read them with it.
 
 Limits:
 
@@ -510,6 +524,9 @@ Limits:
 - Boolean scores only; no threshold is applied to numbers. The scorer identity, dataset, revision
   and split in the receipts are not compared.
 - The population is the capsules you list. A run that left no capsule is not counted.
+- Not detected: runs chosen after their scores were seen, if you also leave out their receipts; a
+  feedback loop, where the scored outputs come from examples or prompts that earlier scores selected;
+  and stale context, where an answer passes although it was built on an outdated retrieved document.
 
 ## Importing MLflow traces over OTLP
 
@@ -557,6 +574,6 @@ or the capsule of a run. By hand, for runs that `link_run` or `publish_run` tagg
   nothing, because anyone who can write to the run can change it.
 
 For captures made by an Airflow task, the experimental
-[Airflow join](../../integrations/airflow/README.md#join-to-mlflow-runs) (first ships in 0.125.0)
+[Airflow join](../../integrations/airflow/README.md#join-to-mlflow-runs) (first ships in 0.124.0)
 checks offline that saved receipts tie a task try, a capsule and an MLflow run together, for one
 task or a whole DAG run.

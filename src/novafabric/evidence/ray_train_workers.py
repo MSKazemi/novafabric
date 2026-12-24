@@ -29,6 +29,7 @@ from pydantic import BaseModel
 
 from novafabric.evidence.ray_attempts import (
     Completeness,
+    DamagedCopy,
     RayConflict,
     RayRejected,
     RejectionReason,
@@ -124,9 +125,9 @@ def _in_range(value: Any, low: int) -> bool:
     return type(value) is int and low <= value <= _MAX_WORKERS
 
 
-def _read_worker(capsule_dir: Path) -> RayTrainWorker | RejectionReason:
+def _read_worker(capsule_dir: Path) -> RayTrainWorker | DamagedCopy | RejectionReason:
     read = read_finished_capsule(capsule_dir)
-    if isinstance(read, str):
+    if not isinstance(read, tuple):
         return read
     manifest, digest = read
     extensions = manifest.get("extensions")

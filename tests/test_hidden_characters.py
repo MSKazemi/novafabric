@@ -30,6 +30,20 @@ def _tags(text: str) -> str:
         ("\u0645\u06cc\u200c\u200d\u200c\u0634", 1),  # a run of joiners in Persian
         ("\U0001f469\u200d", 1),  # a joiner that joins nothing
         ("\u0633\u0644\u0627\u0645 \u202e", 1),  # an override beside Arabic letters
+        # Letters, marks and symbols that show nothing, in text that does not need them.
+        ("a\u3164b\uffa0c\u115f\u1160d", 4),
+        ("a\u034fb\u2800c", 2),
+        ("a\u17b4b\u17b5c", 2),
+        ("a\u180bb\u180cc\u180dd\u180ee\u180ff", 5),
+        ("a\U0001d173b\U0001d17ac\U0001bca0d\U0001bca3", 4),
+        ("a\U000e0080\U000e0fff\ufff0\u2065", 4),  # unassigned, and shown as nothing
+        # The same characters piled up beside one letter that could need one of them.
+        ("\u0627" + "\u200e\u200f" * 50, 98),
+        ("\u0627 pa\u200es\u200fs", 2),  # inside a Latin word near an Arabic letter
+        ("\u1820" + "\u180b\u180c" * 10, 19),
+        ("\ud55c" + "\u3164\uffa0" * 10, 18),
+        ("\u1780" + "\u17b4\u17b5" * 10, 19),
+        ("\u05d0\u05b7" + "\u034f" * 10, 9),
     ],
 )
 def test_hidden_characters_are_found(text: str, count: int) -> None:
@@ -59,6 +73,23 @@ def test_hidden_characters_are_found(text: str, count: int) -> None:
         "\u2764\ufe0f\u200d\U0001f525 \U0001f3f3\ufe0f\u200d\U0001f308 \U0001f937\u200d\u2642\ufe0f",
         "\U0001f3f4" + _tags("gbsct") + "\U000e007f \U0001f1ee\U0001f1f9 1\ufe0f\u20e3",
         "\u845b\U000e0100",  # one ideographic variation selector
+        # Arabic and Hebrew: a doubled mark, and marks around a Latin word and a number.
+        "\u0645\u0631\u062d\u0628\u0627\u200f\u200f (\u200eNovaFabric 0.9\u200e) \u200f\u0634",
+        # Korean: old syllables without a first or middle letter, single letters written with
+        # fillers (KS X 1001), a filler as a blank, and the same in half width.
+        "\u115f\u1161\u11ab \u1100\u1160\u11ab \u115f\u1160\u11ab",
+        "\u3164\u3131\u314f\u3164 \u3164\u3131\u3164\u3164 \ud55c\u3164\uae00 \uffa1\uffa0",
+        # Mongolian: variation selectors, alone and before the vowel separator.
+        "\u182e\u1823\u1829\u182d\u180b\u1823\u182f \u1828\u180c\u1820\u180d \u1820\u180f",
+        "\u182c\u1820\u1837\u180e\u1820 \u182d\u180b\u180e\u1820",
+        "\u1780\u17b4 \u1781\u17b5",  # Khmer inherent vowels
+        # Hebrew: a grapheme joiner between two points of one letter.
+        "\u05d9\u05e8\u05d5\u05e9\u05dc\u05b7\u034f\u05b4\u05dd",
+        # Braille: a blank between words, and a drawing.
+        "\u2813\u280a\u2800\u281e\u2813\u2811\u2817\u2811",
+        "\u2800" * 30 + "\u28e0\u28f4" + "\u2800" * 30 + "\n" + "\u2800" * 9 + "\u28ff",
+        # Music and shorthand: a beam over two notes, and an overlap.
+        "\U0001d173\U0001d15f\U0001d15f\U0001d174 \U0001bc02\U0001bca0\U0001bc03",
     ],
 )
 def test_ordinary_writing_is_not_flagged(text: str) -> None:
@@ -77,4 +108,6 @@ def test_spelling_names_the_character_and_keeps_json_equal() -> None:
 def test_many_marks_on_one_line_stay_cheap() -> None:
     start = time.monotonic()
     assert len(list(hidden_characters("a\u200e" * 50_000))) == 50_000
+    assert len(list(hidden_characters("- \u200e" * 50_000))) == 50_000
+    assert len(list(hidden_characters("\u2800" * 50_000))) == 50_000
     assert time.monotonic() - start < 30

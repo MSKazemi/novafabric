@@ -131,12 +131,37 @@ print(report.completeness)
   collected and no child names it, nothing shows that it existed.
 - A retried task that makes nested calls with `child_invocation()` makes new ones on each attempt,
   so each attempt's children are separate operations.
+- A copy that does not hold what its own manifest lists, such as one whose transfer stopped half
+  way, is rejected as `damaged_copy`. Collect it again in the same place. If you keep it beside the
+  whole copy, the two are a conflict, and `rejected` names the damaged directory. A capsule whose
+  seal was removed has no such list and is not checked.
 - A capsule whose capture records `metadata.finalization_error` is rejected as
-  `incomplete_capture`, so it cannot make a report `complete`. This first ships in 0.125.0.
+  `incomplete_capture`, so it cannot make a report `complete`. This first ships in 0.124.0.
 - `complete` does **not** mean that every attempt was observed or that any attempt succeeded.
 - The digest tells two different copies of one capsule apart. It does not by itself show that a
   single copy is unaltered. A sealed capsule with an invalid seal is rejected.
 - There is no CLI command and no store search: you pass the directories.
+
+## When the capsule store is not reachable
+
+- A call that starts while `data_dir` cannot be written runs without a capsule. It is not written
+  later: the work goes on, the record of that call is lost.
+- The report then names the call in `missing_logical_ids`, but only when you pass the ids you sent as
+  `expected_logical_ids`. Without them the answer is at best `unknown`.
+- A late capsule needs no repair step: run `aggregate_ray_attempts` again over what you have now.
+
+## What can be claimed falsely
+
+`logical_id`, `parent_run_id` and the `ray` identifiers are what the worker process wrote. They are
+not proof that a call ran.
+
+- The worker checks the form of the `nova_context` it receives. One that is malformed is ignored with
+  a warning, and the call gets a generated `logical_id`.
+- The report refuses identifiers of another form and a capsule that names itself as its parent
+  (`not_a_ray_attempt`). It does not check that parents form a tree without loops.
+- **Without a seal, whoever can write to the store can claim any operation**, and the report believes
+  it. With a [seal](../novaseal-configuration.md), a later change is rejected as `invalid_seal`. A seal does not
+  make true what the worker claimed before it.
 
 ## Limits
 

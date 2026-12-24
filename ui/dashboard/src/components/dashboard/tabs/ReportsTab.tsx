@@ -127,7 +127,7 @@ const CATALOG: ReportDef[] = [
   },
   {
     id: 'compliance-posture', label: 'Compliance Posture', audience: 'Management',
-    description: 'EU AI Act Annex IV element completeness for one run capsule.',
+    description: 'Which elements of NovaFabric\'s own checklist for EU AI Act Annex IV one run capsule fills.',
     endpoint: 'compliance-posture',
     filters: [
       { key: 'run_id', label: 'Run ID', type: 'text' },

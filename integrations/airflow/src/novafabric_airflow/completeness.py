@@ -106,6 +106,9 @@ class Report:
     signer_pinned: bool
     deployment: str | None = None
     """As the caller named it; None means that it is not known."""
+    may_skip: tuple[str, ...] = ()
+    not_captured: tuple[str, ...] = ()
+    """The policy's two exceptions, sorted, so that a reader of a ``PASS`` sees them."""
 
     def to_dict(self) -> dict[str, object]:
         """Fit for XCom or a task log."""
@@ -186,6 +189,7 @@ def evaluate(
         return Report(
             dag_id, dag_run_id, verdict, tuple(findings), tuple(passed),
             policy.require_seal, bool(policy.ca_bundle), deployment,
+            tuple(sorted(policy.may_skip)), tuple(sorted(policy.not_captured)),
         )
 
     if observed is None:

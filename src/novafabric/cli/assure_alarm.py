@@ -104,7 +104,8 @@ def check(
         err_console.print(f"[red]Cannot evaluate the alarm:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
-    emit_json(json.dumps(alarm.model_dump(mode="json")))
+    # Outcomes alone say nothing about the population, so no empty key for it.
+    emit_json(json.dumps(alarm.model_dump(mode="json", exclude={"population"})))
     if alarm.verdict is AlarmVerdict.inconclusive:
         err_console.print(
             "[yellow]inconclusive[/yellow] — not enough evidence yet; "

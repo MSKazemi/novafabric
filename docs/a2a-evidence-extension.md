@@ -32,11 +32,12 @@ One object in the card's `capabilities.extensions`:
 `required` is left out, which means false. An entry marked as required is refused.
 
 `bundle_url` must be an https address with a public DNS name. A user name, a password, a query, a
-fragment, an IP address, a local host name and text that looks like a secret are refused, by the
-builder and by the reader. A local host name is one without a dot, or one that ends in `.local`,
-`.localhost`, `.localdomain`, `.internal`, `.intranet`, `.private`, `.corp`, `.home`, `.home.arpa` or
-`.lan`. No name is looked up, so another name can still lead to a private address. The secret check is
-pattern matching, so read the address yourself before you publish the card.
+fragment, a `;`, an IP address, a local host name and text that looks like a secret are refused, by the
+builder and by the reader. So is `name=value` in the path if the name is that of a credential, such as
+`token=`, also when it is percent-encoded, and a URL that is percent-encoded five times or more. A local
+host name is one without a dot, or one that ends in `.local`, `.localhost`, `.localdomain`, `.internal`,
+`.intranet`, `.private`, `.corp`, `.home`, `.home.arpa` or `.lan`. No name is looked up, so another name
+can still lead to a private address. The secret check is pattern matching, so read the address yourself before you publish the card.
 
 ## Use
 

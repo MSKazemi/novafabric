@@ -13,13 +13,13 @@ import os
 import re
 import shlex
 import stat
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO
 
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, replace_capsule_file
-from novafabric._json_depth import loads_bounded
+from novafabric._json_depth import check_nesting
 from novafabric.capture._control_sequences import (
     SEQUENCE_PATTERN,
     View,
@@ -1174,16 +1174,16 @@ _SECRET_FLAG_RE = re.compile(
     r"|(?:api|access)[_-]?key)",
     re.IGNORECASE,
 )
-#: Names that end like a secret's and are not one: switches, counts, tokenizer markers.
+#: Names that end like a secret's and are not one: counts and tokenizer markers. The
+#: whole name: in ``--front-end-secret`` or ``--min.io-secret`` the word means nothing.
 _PLAIN_FLAG_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:no|max|min|num|eos|bos|pad|unk|sep|cls|mask|stop|start|end)"
-    r"(?:[_.\-]|(?=token))",
+    r"--?(?:max|min|num|eos|bos|pad|unk|sep|cls|mask|stop|start|end)[_.\-]?token",
     re.IGNORECASE,
 )
-#: ``--show-token``, ``--ask-password``: switches, so the next argument is not
+#: ``--show-token``, ``--ask-password``, ``--no-password``: switches, so the next argument is not
 #: their value. Only names that are clearly switches: a missed secret is worse
 #: than a masked file name.
-_SWITCH_FLAG_RE = re.compile(r"--?(?:show|print|ask|prompt)[_-].*", re.IGNORECASE)
+_SWITCH_FLAG_RE = re.compile(r"--?(?:show|print|ask|prompt|no)[_.\-].*", re.IGNORECASE)
 _NEXT_FLAG_RE = re.compile(r"--.*|-[A-Za-z]?", re.DOTALL)
 #: ``sh -c``, ``bash -lc``: the next argument is a command line of its own.
 _SHELL_C_RE = re.compile(r"-[A-Za-z]{0,4}c")
@@ -1237,7 +1237,7 @@ _ARGV_KEYS = frozenset({"command", "argv"})
 
 
 def _is_secret_flag(name: str) -> bool:
-    return bool(_SECRET_FLAG_RE.fullmatch(name)) and not _PLAIN_FLAG_RE.search(name)
+    return bool(_SECRET_FLAG_RE.fullmatch(name)) and not _PLAIN_FLAG_RE.fullmatch(name)
 
 
 def _takes_the_next_word(name: str) -> bool:
@@ -1317,6 +1317,39 @@ def _mask_shell_flags(line: str, replace: Callable[[str], str]) -> str:
 _JSON_TOKEN_RE = re.compile(
     r"\"(?:[^\"\\]|\\.)*+\"|[{}\[\]:,]|[^\s{}\[\]:,\"]++", re.DOTALL
 )
+#: What may stand before a JSON value: white space, or a byte order mark.
+_JSON_LEAD = " \t\r\n\ufeff"
+#: ``"name":``, ``'name':``, ``\"name\":`` and ``{name:``, in a text that is almost JSON.
+_ALMOST_JSON_KEY_RE = re.compile(
+    r"""(?:["'](?P<quoted>[\w.\-]++)\\*+["']|[{,]\s*+(?P<bare>[\w.\-]++))\s*+:"""
+)
+_CHARACTER_ESCAPE_RE = re.compile(r"\\(?:u00|x)([0-9A-Fa-f]{2})")
+
+
+def _json_part(arg: str) -> tuple[str, str]:
+    """``("", arg)``, or ``("--name=", value)``: the second part is what may be JSON."""
+    name, separator, inline = arg.partition("=")
+    return (name + separator, inline) if separator and arg.startswith("-") else ("", arg)
+
+
+def _looks_like_json(text: str) -> bool:
+    return text.lstrip(_JSON_LEAD).startswith(("{", "["))
+
+
+def _loads_lenient(text: str, **options: Any) -> Any:
+    """The JSON *text*, which may hold a raw line break in a string, as a pasted key has."""
+    value = json.loads(text.lstrip(_JSON_LEAD), strict=False, **options)
+    check_nesting(value)
+    return value
+
+
+def _names_a_secret(text: str) -> bool:
+    """Whether *text*, which is almost JSON, seems to have a key with a secret's name."""
+    text = _CHARACTER_ESCAPE_RE.sub(lambda m: chr(int(m[1], 16)), text)
+    return any(
+        _is_secret_flag("--" + (m["quoted"] or m["bare"]))
+        for m in _ALMOST_JSON_KEY_RE.finditer(text)
+    )
 
 
 def _mask_json_values(arg: str, replace: Callable[[str], str]) -> str:
@@ -1324,16 +1357,18 @@ def _mask_json_values(arg: str, replace: Callable[[str], str]) -> str:
 
     A key is secret if a flag of that name is. Whatever is not masked stays as it was
     typed, which writing the parsed document back would not give: a repeated key would
-    be lost. An argument too large or too deep to be checked is masked whole.
+    be lost. An argument too large or too deep to be checked is masked whole, and so is
+    one that no JSON reader takes but that seems to name a secret: a trailing comma, a
+    Python dictionary, two documents.
     """
-    if not arg.startswith(("{", "[")):
+    if not _looks_like_json(arg):
         return arg
     if len(arg) > _SCAN_PIECE_CHARS:
         return replace(arg)
     try:
-        loads_bounded(arg)
+        _loads_lenient(arg)
     except json.JSONDecodeError:
-        return arg
+        return replace(arg) if _names_a_secret(arg) else arg
     except (ValueError, RecursionError):  # a number of too many digits, or too deep
         return replace(arg)
     pieces: list[str] = []
@@ -1346,7 +1381,8 @@ def _mask_json_values(arg: str, replace: Callable[[str], str]) -> str:
         if pending:
             pending, start = False, token.start()
         elif start < 0:
-            pending = mark == ":" and _is_secret_flag("--" + json.loads(previous))
+            pending = mark == ":" and _is_secret_flag(
+                "--" + json.loads(previous, strict=False))
             previous = mark
             continue
         level += (mark in ("{", "[")) - (mark in ("}", "]"))
@@ -1359,7 +1395,7 @@ def _mask_json_values(arg: str, replace: Callable[[str], str]) -> str:
 
 def _mask_json_value(raw: str, replace: Callable[[str], str]) -> str:
     """The JSON value *raw* of a secret key, masked whole; an empty one holds no secret."""
-    value = json.loads(raw)
+    value = json.loads(raw, strict=False)
     if value is None or isinstance(value, bool) or value in ("", [], {}):
         return raw
     # As in _left_to_the_pack: masked already, or the pack masks it whole and names it.
@@ -1383,6 +1419,7 @@ def _mask_flag_values(
     previous = ""
     for arg in argv:
         name, separator, inline = arg.partition("=")
+        head, body = _json_part(arg)
         if (
             _takes_the_next_word(previous)
             and arg
@@ -1390,11 +1427,11 @@ def _mask_flag_values(
             and not _left_to_the_pack(previous, arg)
         ):
             out.append(replace(arg))
-        elif (masked := _mask_json_values(arg, replace)) != arg:
-            out.append(masked)
         elif separator and inline and _is_secret_flag(name):
             keep = _left_to_the_pack(name, inline)
             out.append(arg if keep else f"{name}={replace(inline)}")
+        elif (masked := _mask_json_values(body, replace)) != body:
+            out.append(head + masked)
         elif _SHELL_C_RE.fullmatch(previous):
             out.append(_mask_shell_flags(arg, replace))
         else:
@@ -1406,7 +1443,8 @@ def _mask_flag_values(
 def mask_secret_flag_values(argv: Sequence[str]) -> list[str]:
     """*argv* with the value of every ``--password``/``--token``/``--api-key`` style
     flag masked, for a copy that is recorded -- never for the command that is run.
-    So is the value of a key of such a name in an argument that is a JSON object or list.
+    So is the value of a key of such a name in a JSON object or list that is an argument
+    or the value of any ``--name=``.
 
     A value the pack masks whole is left as it is, for the pack to mask and name.
     """
@@ -1418,48 +1456,191 @@ def mask_flag_values_in_text(text: str, argv: Sequence[str], values: Sequence[st
 
     For text that may quote the command, such as a submit client's error: without
     the flag beside it nothing says a value is a password. A value is matched as
-    is, shell-quoted, JSON-escaped and with Kubernetes' ``$$``. A value under
-    :data:`_MIN_EVERYWHERE` characters is masked only where it follows a secret
-    flag: replaced everywhere, ``1`` would garble the whole text.
+    is, shell-quoted, JSON-escaped and with Kubernetes' ``$$``; each string and number
+    inside a secret JSON object counts as one. What would garble the text everywhere is
+    masked only where it reads as a value: see :class:`_Remembered`. With more than
+    :data:`_MAX_REMEMBERED` values the text is not searched but masked whole.
     """
     masked, found = _mask_flag_values(argv, "mask")
-    found += [(v, _replacement(str(_FLAG_RULE["id"]), "mask", v)) for v in values if v]
-    forms: dict[str, tuple[str, bool]] = {}
-    for value, marker in found:
-        short = len(value) < _MIN_EVERYWHERE and value not in values
-        for plain in (value, value.replace("$", "$$")):
-            for form in (plain, shlex.quote(plain), json.dumps(plain)[1:-1]):
-                forms[form] = (marker, short)
-    # A JSON argument also as a whole: no flag is beside a short value in it.
+    marker = _replacement(str(_FLAG_RULE["id"]), "mask", "")
+    given = [value for value, _ in found]
+    # A value from a shell line still has its quotes.
+    given += [_SHELL_QUOTING_CHARS_RE.sub("", value) for value in given]
+    leaves: list[str] = []
+    wholes: dict[str, str] = {}
+    # A JSON argument also as a whole: nothing is beside a short value in it. The quotes
+    # may start after ``--name=``, and a message may have trimmed the text.
     for arg, kept in zip(argv, masked, strict=True):
-        if arg != kept and arg.startswith(("{", "[")):
+        head, body = _json_part(arg)
+        safe = kept[len(head) :] if kept.startswith(head) else kept
+        if arg == kept or not _looks_like_json(body):
+            continue
+        leaves += _json_leaves(body, whole=safe == marker)
+        for whole, shown in ((arg, kept), (body, safe), (body.strip(), safe.strip())):
             for quote in (str, shlex.quote, lambda plain: json.dumps(plain)[1:-1]):
                 for double in ("$", "$$"):
-                    form = quote(arg.replace("$", double))
-                    forms[form] = (quote(kept.replace("$", double)), False)
-    for form in sorted(forms, key=len, reverse=True):
-        marker, short = forms[form]
-        text = _mask_after_flag(text, form, marker) if short else text.replace(form, marker)
-    return text
+                    wholes[quote(whole.replace("$", double))] = quote(
+                        shown.replace("$", double))
+    if len({*given, *leaves}) > _MAX_REMEMBERED:
+        return marker
+    remembered = _Remembered(given, leaves, values, marker)
+    return remembered.mask(text, wholes)
 
 
-#: A secret-flag value shorter than this is masked at the flag position only.
+#: A value shorter than this, or one of the words, is masked only where it reads as a
+#: value: replaced everywhere, ``1`` or ``true`` would garble the whole text.
 _MIN_EVERYWHERE = 4
+_ORDINARY_WORDS = frozenset({"true", "false", "null", "none"})
+#: Shorter than this, a value of only digits or only letters is not masked inside a longer
+#: number or word: ``123456`` is not in ``job 1234567``.
+_MIN_INSIDE_A_WORD = 8
+#: How many values are looked for in one text. The work grows with this times the text.
+_MAX_REMEMBERED = 1000
+#: An escape sequence just before a value is not a part of the word: ``\\nabcdef``.
+_ESCAPE_END_RE = re.compile(
+    r"(?:\\[A-Za-z]|\\x[0-9A-Fa-f]{2}|\\u[0-9A-Fa-f]{4}|%[0-9A-Fa-f]{2}|\[[0-9;]*[A-Za-z])\Z"
+)
+#: A marker this module writes. Not any ``[REDACTED:...]``: that could hold a value.
+_OWN_MARKER_RE = re.compile(
+    r"\[REDACTED:(?:%s)\]" % "|".join(
+        re.escape(str(rule["id"])) for rule in (*_RULES, _SCAN_LIMIT_RULE, _FLAG_RULE))
+)
+#: A string, or a word outside of one, in a text that is almost JSON; and the colon that
+#: makes it a key. An open string takes the rest, so nothing is read twice.
+_ALMOST_JSON_LEAF_RE = re.compile(
+    r"""(?:"(?P<double>(?:[^"\\]|\\.?)*+)"?|'(?P<single>(?:[^'\\]|\\.?)*+)'?"""
+    r"""|(?P<bare>[^\s"'{}\[\],:]++))(?P<key>\s*+:)?""",
+    re.DOTALL,
+)
 
 
-def _mask_after_flag(text: str, value: str, marker: str) -> str:
-    """*value* masked where a secret flag precedes it, however the command is quoted:
-    ``--token 1``, ``--token=1``, ``"--token", "1"`` or a YAML list.
+def _json_leaves(body: str, *, whole: bool) -> list[str]:
+    """The strings and numbers in *body* that are secret: under a secret key, or, for a
+    body that is masked *whole*, all but its keys.
     """
-    pattern = (
-        r"(?<![\w-])(?P<flag>--?[A-Za-z][\w-]*)"
-        r"""(?P<gap>(?:=|\\?["']|,|\s|\\n|-\s)+)""" + re.escape(value) + r"(?![A-Za-z0-9_])"
+    try:
+        # Numbers as they are typed.
+        document = _loads_lenient(body, parse_int=str, parse_float=str)
+    except (ValueError, RecursionError):
+        out = []
+        for text in {body, body.replace('\\"', '"')}:
+            for m in _ALMOST_JSON_LEAF_RE.finditer(text):
+                if m["key"] is None and (leaf := m["double"] or m["single"] or m["bare"]):
+                    out.append(leaf)
+                    if "\\" in leaf:
+                        out.append(re.sub(r"\\(.)", r"\1", leaf, flags=re.DOTALL))
+        return out
+    out = []
+    pending = [(document, whole)]
+    while pending:
+        value, secret = pending.pop()
+        if isinstance(value, dict):
+            pending += [(v, secret or _is_secret_flag("--" + k)) for k, v in value.items()]
+        elif isinstance(value, list):
+            pending += [(v, secret) for v in value]
+        elif secret and value and isinstance(value, str):
+            out.append(value)
+    return out
+
+
+class _Remembered:
+    """The secret values of one command, to find in a text.
+
+    A long value is masked wherever it occurs. One that is short or an ordinary word is
+    masked after a secret name (``--token 1``, ``"token": "1"``); if it is a *leaf* of a
+    JSON argument, also where it is a whole JSON string or number. All values are found in
+    the text as it was, so nothing is masked inside a marker, and what overlaps is masked
+    together.
+    """
+
+    def __init__(
+        self, given: Sequence[str], leaves: Sequence[str], values: Sequence[str], marker: str
+    ) -> None:
+        self._marker = marker
+        self._everywhere: set[str] = set()
+        named: set[str] = set()
+        quoted: set[str] = set()
+        for group, short in ((given, (named,)), (leaves, (named, quoted)), (values, ())):
+            for value in filter(None, group):
+                ordinary = len(value) < _MIN_EVERYWHERE or value.lower() in _ORDINARY_WORDS
+                for forms in short if short and ordinary else (self._everywhere,):
+                    for plain in (value, value.replace("$", "$$")):
+                        forms |= {
+                            plain, shlex.quote(plain), json.dumps(plain)[1:-1],
+                            json.dumps(plain, ensure_ascii=False)[1:-1],
+                        }
+        self._named = named and re.compile(
+            r"(?<![\w-])(?P<name>--?[A-Za-z][\w-]*|[A-Za-z][\w-]*(?=\\*[\"']?\s*[:=]))"
+            r"(?:[=:,\[\s]|\\*[\"']|\\n|-\s)+" + self._any(named) + r"(?![A-Za-z0-9_])"
+        )
+        self._quoted = quoted and re.compile(
+            r"(?:[\"']|[:\[,]\s*+)" + self._any(quoted) + r"(?=\\*[\"']|\s*[,}\]])"
+        )
+
+    @staticmethod
+    def _any(forms: set[str]) -> str:
+        return "(?P<value>%s)" % "|".join(map(re.escape, sorted(forms, key=len, reverse=True)))
+
+    def mask(self, text: str, wholes: Mapping[str, str]) -> str:
+        """*text* masked. *wholes* are the JSON arguments, each with what is shown for it."""
+        spans: list[tuple[int, int, str]] = []
+        for form, shown in wholes.items():
+            if form in text:
+                clean = self.mask(shown, {})
+                spans += [(*span, clean) for span in _occurrences(text, form)]
+        for form in self._everywhere:
+            spans += [
+                (*span, self._marker) for span in _occurrences(text, form)
+                if _stands_alone(text, *span)
+            ]
+        if self._named:
+            spans += [
+                (*m.span("value"), self._marker) for m in self._named.finditer(text)
+                if _is_secret_flag("--" + m["name"].lstrip("-"))
+            ]
+        if self._quoted:
+            spans += [(*m.span("value"), self._marker) for m in self._quoted.finditer(text)]
+        return _replace_spans(text, spans)
+
+
+def _occurrences(text: str, form: str) -> Iterator[tuple[int, int]]:
+    at = text.find(form)
+    while at >= 0:
+        yield at, at + len(form)
+        at = text.find(form, at + len(form))
+
+
+def _stands_alone(text: str, start: int, end: int) -> bool:
+    """False for a short number inside a longer number, or a short word inside a longer one."""
+    form = text[start:end]
+    if len(form) >= _MIN_INSIDE_A_WORD or not (form.isdigit() or form.isalpha()):
+        return True
+    alike = str.isdigit if form.isdigit() else str.isalpha
+    before = text[max(0, start - 16) : start]
+    return not (
+        alike(text[end : end + 1])
+        or (alike(before[-1:]) and not _ESCAPE_END_RE.search(before))
     )
-    return re.sub(
-        pattern,
-        lambda m: m["flag"] + m["gap"] + marker if _is_secret_flag(m["flag"]) else m[0],
-        text,
-    )
+
+
+def _replace_spans(text: str, spans: list[tuple[int, int, str]]) -> str:
+    """*text* with each span replaced; spans that overlap are replaced by the first, the
+    longest at its start. A span inside a marker is left out.
+    """
+    markers = [m.span() for m in _OWN_MARKER_RE.finditer(text)]
+    pieces: list[str] = []
+    done = 0
+    last = -1  # where the span before this one ended
+    for start, end, shown in sorted(spans, key=lambda span: (span[0], -span[1])):
+        at = bisect.bisect_right(markers, (start, len(text))) - 1
+        if at >= 0 and end <= markers[at][1]:
+            continue
+        if start < last:
+            last = done = max(last, end)
+            continue
+        pieces += (text[done:start], shown)
+        last = done = end
+    return "".join(pieces) + text[done:]
 
 
 def redact_record_line(line: str) -> str:

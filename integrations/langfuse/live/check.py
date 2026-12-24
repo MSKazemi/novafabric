@@ -6,7 +6,7 @@ throwaway machine with Docker: it starts Langfuse's own compose file, pinned by
 commit and digest, with made-up credentials, on loopback only. It captures
 synthetic runs, exports them and reads them back through Langfuse's public API.
 Two checks go the other way: they import what Langfuse's own SDK sends, and scores
-made in Langfuse.
+made in Langfuse. The last one adds a second project and tries to mix the two.
 
 The containers and their volumes are removed at the end. Standard library only.
 """
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import gzip
 import hashlib
 import http.client
@@ -203,6 +204,7 @@ class Live:
         self.secret_key = "sk-" + "lf-" + secrets.token_hex(16)
         self.public_key = "pk-" + "lf-" + secrets.token_hex(16)
         self.project_id = "nova-live-project"
+        self.settings: dict[str, str] = {}
         self.capsules: dict[str, Path] = {}
         self.requests: dict[str, dict[str, Any]] = {}
         self.results: dict[str, dict[str, Any]] = {}
@@ -241,10 +243,14 @@ class Live:
         expect(hashlib.sha256(official).hexdigest(), COMPOSE_SHA256, "SHA-256 of the compose file")
         (self.work / "docker-compose.yml").write_bytes(official)
         (self.work / "pins.yml").write_text(self.pins(), encoding="utf-8")
+        self.settings = self.credentials()
+        self.write_settings()
+
+    def write_settings(self) -> None:
         env_file = self.work / "langfuse.env"
         env_file.touch(mode=0o600)
         env_file.write_text(
-            "".join(f"{k}={v}\n" for k, v in self.credentials().items()), encoding="utf-8")
+            "".join(f"{k}={v}\n" for k, v in self.settings.items()), encoding="utf-8")
 
     def pins(self) -> str:
         lines = ["services:"]
@@ -274,11 +280,38 @@ class Live:
             "LANGFUSE_S3_BATCH_EXPORT_SECRET_ACCESS_KEY": minio,
             "LANGFUSE_INIT_ORG_ID": "nova-live-org",
             "LANGFUSE_INIT_ORG_NAME": "nova-live",
+            **self.project_settings(),
+        }
+
+    def project_settings(self) -> dict[str, str]:
+        return {
             "LANGFUSE_INIT_PROJECT_ID": self.project_id,
-            "LANGFUSE_INIT_PROJECT_NAME": "nova-live",
+            "LANGFUSE_INIT_PROJECT_NAME": self.project_id,
             "LANGFUSE_INIT_PROJECT_PUBLIC_KEY": self.public_key,
             "LANGFUSE_INIT_PROJECT_SECRET_KEY": self.secret_key,
         }
+
+    @contextlib.contextmanager
+    def signed_in_as(self, other: Live) -> Iterator[None]:
+        """Use the keys and id of *other*'s project for the calls and exports in the block."""
+        mine = self.secret_key, self.public_key, self.project_id
+        self.secret_key, self.public_key, self.project_id = (
+            other.secret_key, other.public_key, other.project_id)
+        try:
+            yield
+        finally:
+            self.secret_key, self.public_key, self.project_id = mine
+
+    def second_project(self) -> Live:
+        """Another project of the same Langfuse: it makes the one its settings name at start."""
+        other = Live(self.work)
+        other.project_id = "nova-live-other-project"
+        self.settings |= other.project_settings()
+        self.write_settings()
+        self.compose("up", "--detach", "langfuse-web", timeout=START_TIMEOUT_S)
+        with self.signed_in_as(other):
+            self.wait_until_ready()
+        return other
 
     def compose(self, *arguments: str, timeout: float = 300) -> str:
         return _run(["docker", "compose", "--project-name", PROJECT,
@@ -383,17 +416,20 @@ class Live:
         self.capsules[name] = manifest.parent
         self.requests[name] = self.sender("describe", str(manifest.parent))
 
-    def sender(self, *arguments: str, secret_key: str | None = None) -> dict[str, Any]:
+    def sender(
+        self, *arguments: str, secret_key: str | None = None, basic: bool = False
+    ) -> dict[str, Any]:
         env = {**self.env, "LANGFUSE_SECRET_KEY": secret_key or self.secret_key,
-               "LANGFUSE_PROJECT_ID": self.project_id}
+               "LANGFUSE_PROJECT_ID": self.project_id, "NOVA_LIVE_BASIC": "1" if basic else ""}
         answer = json.loads(_run([self.python, str(HERE / "send.py"), *arguments], env=env))
         assert isinstance(answer, dict)
         return answer
 
-    def send(self, result: str, capsule: str, endpoint: str, secret_key: str | None = None) -> None:
+    def send(self, result: str, capsule: str, endpoint: str, secret_key: str | None = None,
+             basic: bool = False) -> None:
         self.results[result] = self.sender(
             "send", endpoint + TRACES, str(self.work / "receipts"), str(self.capsules[capsule]),
-            secret_key=secret_key)
+            secret_key=secret_key, basic=basic)
 
     def spans(self, name: str) -> list[dict[str, Any]]:
         spans = self.requests[name]["request"]["resourceSpans"][0]["scopeSpans"][0]["spans"]
@@ -812,6 +848,81 @@ def _(live: Live) -> None:
     for path in (live.work / "nova-home" / "scores").rglob("*"):
         if path.is_file():
             expect(SCORE_COMMENT.encode() in path.read_bytes(), False, f"a comment in {path.name}")
+
+
+# -- check: two projects -------------------------------------------------------------
+
+
+# Last, because it starts Langfuse's web container again and adds a project.
+@check("two-projects", "a key of another project is refused, and the scores of two are not mixed")
+def _(live: Live) -> None:
+    trace_id = live.spans("ok")[0]["traceId"]
+    wanted = {span["spanId"] for span in live.spans("ok")}
+
+    def ids() -> list[str]:
+        return sorted(row["id"] for row in live.observations(trace_id))
+
+    def attempts(result: str) -> list[tuple[str, int]]:
+        return [(a["status"], a["http_status"]) for a in live.receipt(result)["attempts"]]
+
+    mine = ids()
+    everything = len(live.observations())
+    other = live.second_project()
+
+    # Our id with their key: refused once, not retried, and nothing arrives anywhere.
+    live.send("foreign-key", "ok", live.url, secret_key=other.secret_key, basic=True)
+    expect(attempts("foreign-key"), [("rejected", 403)], "attempts with a key of another project")
+    expect(live.receipt("foreign-key")["possibly_delivered"], False, "possibly delivered")
+
+    # The same run in both projects: the same ids, apart.
+    with live.signed_in_as(other):
+        expect(live.observations(), [], "observations in the new project")
+        live.send("other-project", "ok", live.url, basic=True)
+        expect(attempts("other-project"), [("accepted", 200)], "attempts with their own key")
+        _until(lambda: set(ids()) == wanted, ARRIVAL_TIMEOUT_S, "the run in the other project")
+    expect(ids(), mine, "the observations of the run in the first project")
+
+    # What the guide warns of: beside a project's key, the project id header does nothing.
+    live.send("foreign-header", "fail", live.url, secret_key=other.secret_key)
+    expect(attempts("foreign-header"), [("accepted", 200)], "attempts with only the header wrong")
+    with live.signed_in_as(other):
+        failed = {span["spanId"] for span in live.spans("fail")}
+        _until(lambda: failed <= {row["id"] for row in live.observations()}, ARRIVAL_TIMEOUT_S,
+               "the run in the project of the key")
+    expect(len(live.observations()), everything, "observations in the first project")
+
+    # The same score id in both, on the same trace, with another value.
+    def scores() -> list[dict[str, Any]]:
+        rows = live.api("GET", "/api/public/v3/scores?limit=100&fields=details,subject&traceId="
+                        + trace_id)["data"]
+        return [row for row in rows if row["name"] == "two-projects"]
+
+    files = []
+    for project, value in ((live, 0.25), (other, 0.75)):
+        with live.signed_in_as(project):
+            live.api("POST", "/api/public/scores", {
+                "id": "score-two-projects", "name": "two-projects", "dataType": "NUMERIC",
+                "value": value, "traceId": trace_id, "timestamp": SCORE_TIME})
+            _until(lambda: len(scores()) == 1, ARRIVAL_TIMEOUT_S, "the score")
+            files.append(live.work / f"scores-of-{live.project_id}.json")
+            files[-1].write_text(json.dumps(scores()), encoding="utf-8")
+    both = live.work / "scores-of-both.json"
+    both.write_text(json.dumps([row for file in files for row in json.loads(file.read_text())]),
+                    encoding="utf-8")
+    found = json.loads(_run(
+        [live.python, str(HERE / "projects.py"), str(live.capsules["ok"]), trace_id,
+         live.project_id, str(both), *map(str, files)], env=live.env))
+    refused = "the scores are of more than one Langfuse project; name yours with project_id"
+    expect(found["unnamed"], refused, "a file of both projects")
+    expect(found["named"], [
+        {"values": [0.25], "refused": ["other_project"]},
+        {"values": [0.25], "refused": []},
+        {"values": [], "refused": ["other_project"]},
+    ], "both, ours and theirs, with our project named")
+    for file in (live.work / "receipts").iterdir():
+        text = file.read_text(encoding="utf-8")
+        expect([key for key in (live.secret_key, other.secret_key) if key in text], [],
+               f"keys in {file.name}")
 
 
 # ------------------------------------------------------------------------------

@@ -18,6 +18,8 @@ import http.client
 import json
 import os
 import secrets
+import shlex
+import shutil
 import signal
 import socket
 import sqlite3
@@ -812,6 +814,35 @@ def _(live: Live) -> None:
     expect((found["state"], found["changed"]), ("stale", [score["assessment_id"]]), "a new value")
 
 
+@check("alarm", "scores of an MLflow evaluation feed the alarm; a run without one stops a pass")
+def _(live: Live) -> None:
+    env = {**live.env, "MLFLOW_TRACKING_URI": live.url}
+    made = json.loads(_run([live.python, str(HERE / "evaluate.py"), live.experiment],
+                           env=env, timeout=180, cwd=live.work).splitlines()[-1])
+    names, baseline = list(live.capsules), [1] * 20
+
+    # One evaluation stands for several runs: a receipt binds the trace the caller names.
+    def alarm(answer: str, scored: list[str], listed: list[str], left_out: int) -> dict[str, Any]:
+        receipts = [live.nova("scores", live.capsules[name], made[answer],
+                              tracking_uri=live.relay.url, scorer_versions={"exact_match": "v1"})
+                    for name in scored]
+        return live.nova("alarm", [str(live.capsules[name]) for name in listed], receipts,
+                         baseline, rule="the runs of this check",
+                         candidates=len(listed) + left_out,
+                         left_out={"left out by the check": left_out} if left_out else {})
+
+    found = alarm("wrong", names, names, 0)
+    expect((found["outcomes"], found["alarm"]["verdict"], found["alarm"]["fired"]),
+           ([0] * len(names), "regression", True), "failed scores")
+    expect(alarm("right", names, names, 0)["alarm"]["verdict"], "no-regression", "all passed")
+    found = alarm("right", names[:-1], names, 0)
+    expect((found["reasons"], found["alarm"]["verdict"]),
+           ([None] * (len(names) - 1) + ["no_receipt"], "inconclusive"), "a run without a score")
+    population = alarm("right", names, names[:-1], 1)["alarm"]["population"]
+    expect((population["scored_not_listed"], population["selection"]["candidates"]),
+           (1, len(names)), "a scored run that was left out")
+
+
 # -- checks: traces from MLflow --------------------------------------------------------
 
 
@@ -970,6 +1001,39 @@ def _(live: Live) -> None:
     sent = nova("export", capsule, live.url + "/v1/traces", experiment_id=live.experiment,
                 timeout_s=60)
     expect((sent["status"], live.traces().count(live.trace_id("late"))), ("accepted", 1), "trace")
+
+
+@check("card", "a proof card kept in MLflow gives a command that works with the server gone")
+def _(live: Live) -> None:
+    run_id, name = live.new_run(), "novafabric-proof-card.md"
+    # This capsule holds a tool result, so the check on content below covers the card too.
+    made = live.nova("log_card", live.capsules["full"], run_id, name, live.relay.url)
+    expect(made["verdict"], "verified", "the card")
+    where = live.run(run_id)["info"]["artifact_uri"].removeprefix("mlflow-artifacts:/").lstrip("/")
+    with _OPENER.open(f"{live.url}/api/2.0/mlflow-artifacts/artifacts/{where}/{name}",
+                      timeout=60) as answer:
+        stored = answer.read().decode("utf-8")
+    expect(stored, made["text"], "the card in MLflow")
+    (command,) = [line.strip() for line in stored.splitlines() if line.startswith("    ")]
+    expect(command, "nova verify <capsule-directory>", "the command on the card")
+
+    # A reader elsewhere: the capsule and the command, but no key, seal log or server.
+    received = live.work / "received" / "capsule"
+    shutil.copytree(live.capsules["full"], received)
+    env = {**live.env, "HOME": str(live.work / "received"),
+           "NOVAFABRIC_HOME": str(live.work / "received" / "nova-home"),
+           "HTTP_PROXY": live.nova_door, "HTTPS_PROXY": live.nova_door}
+    argv = [live.nova_command, *shlex.split(
+        command.removeprefix("nova ").replace("<capsule-directory>", shlex.quote(str(received))))]
+    live.mlflow.stop()
+    try:
+        _run(argv, env=env)
+        with (received / "tool-calls.jsonl").open("a", encoding="utf-8") as calls:
+            calls.write("{}\n")
+        edited = subprocess.run(argv, env=env, capture_output=True, check=False, timeout=120)
+        expect(edited.returncode, 1, "the exit code for an edited copy")
+    finally:
+        live.mlflow.start()
 
 
 @check("content", "no prompt, completion, tool data, token, path or host name reached MLflow")

@@ -99,6 +99,10 @@ class RegressionAlarm(BaseModel):
     #: Recorded so the verdict is reproducible: the same window judged under
     #: different p0/p1/alpha/beta is a different verdict.
     sprt: dict[str, Any] = Field(default_factory=dict)
+    #: What the window was taken from, when the caller of :func:`evaluate` knows it:
+    #: runs expected, unknown and scored but not listed, and the stated selection.
+    #: None from :func:`evaluate`, which sees only outcomes.
+    population: dict[str, Any] | None = None
 
 
 def _validate(outcomes: Sequence[int], *, field: str) -> list[int]:

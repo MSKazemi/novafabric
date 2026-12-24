@@ -355,7 +355,7 @@ Slurm job.
 | `runner.image.unresolved_reason` | instead of all three above | why no digest was recorded: the image could not be inspected, the pod was not found, or the tag pointed at a different image after the run than before it |
 | `slurm.job_id` | `SLURM_JOB_ID` is set, or `--runner slurm` | the job id |
 | `slurm.array_job_id`, `slurm.array_task_id` | array jobs | `SLURM_ARRAY_JOB_ID`, `SLURM_ARRAY_TASK_ID` |
-| `slurm.restart_count` | Slurm restarted the job, for example with `scontrol requeue` (*since v0.125.0*) | `SLURM_RESTART_COUNT`, a whole number. All attempts of a job share `job_id`; this tells them apart. Slurm sets the variable only after a restart, so **absent means not reported, not 0**: the first attempt has none, and neither has a capsule from an earlier version or from `--runner slurm`, which submits with `--no-requeue`. To have a job requeued, [capture inside your own batch script](../../examples/hpc-slurm-job/README.md#a-requeued-job) |
+| `slurm.restart_count` | Slurm restarted the job, for example with `scontrol requeue` (*since v0.124.0*) | `SLURM_RESTART_COUNT`, a whole number. All attempts of a job share `job_id`; this tells them apart. Slurm sets the variable only after a restart, so **absent means not reported, not 0**: the first attempt has none, and neither has a capsule from an earlier version or from `--runner slurm`, which submits with `--no-requeue`. To have a job requeued, [capture inside your own batch script](../../examples/hpc-slurm-job/README.md#a-requeued-job) |
 | `slurm.partition`, `slurm.cluster` | when Slurm set them | `SLURM_JOB_PARTITION`, `SLURM_CLUSTER_NAME`. For `--runner slurm`: the partition only if you requested one, the cluster only on a multi-cluster site |
 | `slurm.node_count` | when Slurm set it | `SLURM_JOB_NUM_NODES` |
 | `slurm.node_list_hash` | when Slurm set it | `sha256:` + 16 hex of `SLURM_JOB_NODELIST`. Node names are hostnames, so they are hashed like `env.lock:host.hostname`. To check a node list, hash the same string |
@@ -567,13 +567,22 @@ that would re-run a recorded command holding the marker is refused
 (`error.guard: argv_redacted`). Short flags such as `-p`, and a secret passed as a bare
 positional argument, are not recognised.
 
-*Experimental.* An argument that is itself a JSON object or list
-(`agent '{"password": "x"}'`) has the value of every key of such a name masked the same way, at any
+*Experimental.* An argument that is itself a JSON object or list, or a flag with one as its value
+(`agent '{"password": "x"}'`, `agent --config='{"password": "x"}'`), has the value of every key of such a name masked the same way, at any
 depth: `{"password": "[REDACTED:secret-flag-value]"}`. A list or object under such a key is masked as
 one value; `true`, `false`, `null` and empty values stay. The rest of the argument stays as typed. An
 argument over 1,048,576 characters, nested more than 512 levels deep or with a number too long to read
-is masked whole. **Not read as JSON:** `--config={...}`, an argument that starts with a space or a line
-break, JSON inside a JSON string or inside an `sh -c` string, and the command's output.
+is masked whole (after `--config=`, only what follows the `=`). So is one that starts like JSON and
+names such a key but is not valid JSON: a trailing comma, single quotes, two documents, text after
+the end. White space or a byte order mark before the JSON, and a line break inside a string, are
+allowed. **Not read as JSON:** `config={...}` with no dash before the name, JSON inside a JSON string or inside
+an `sh -c` string, and the command's output.
+
+*Experimental.* When a Slurm, PBS, LSF or Kubernetes client refuses a job, its message is recorded
+without the values masked above, also where it shows one alone or shows the JSON with other spacing.
+A value under 4 characters, or `true`, `false`, `null` or `none`, is masked there only after a secret
+name or, from a JSON argument, as a whole string or number, because replacing it everywhere would make
+the message unreadable. With more than 1,000 such values the whole message is masked.
 
 Inside an `sh -c` string the value is the whole shell word, quoted, escaped and substituted
 parts included (`--password=abc'def'`, `` --password `cmd` ``), and the flag is read without

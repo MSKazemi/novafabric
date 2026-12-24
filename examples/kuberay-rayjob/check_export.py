@@ -15,9 +15,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import yaml
 from typer.testing import CliRunner
 
+from novafabric import _bounded_yaml
 from novafabric.cli.main import app
 from novafabric.evidence.ray_attempts import EXTENSION_KEY, aggregate_ray_attempts
 
@@ -25,7 +25,7 @@ from novafabric.evidence.ray_attempts import EXTENSION_KEY, aggregate_ray_attemp
 NOT_COVERED = (
     "RayService, and Ray Serve requests on KubeRay",
     "Ray Train workers on KubeRay",
-    "a worker pod that is killed, evicted, rescheduled or scaled down during a task",
+    "a worker pod that is evicted or scaled down during a task (`check_faults.py`: a deleted one)",
     "a head pod that restarts, and a RayJob that is retried (`backoffLimit`)",
     "an outage of a NovaFabric server or collector: the capsules are only files on a volume",
     "model calls inside a Ray task: the job makes none, so no wire hook is shown to record one",
@@ -70,7 +70,7 @@ def capsule_problems(export: Path, expected: dict[str, Any]) -> list[str]:
     problems = [p for p in (validate(m.parent) for m in manifests) if p is not None]
     wrote: set[str] = set()
     for manifest in manifests:
-        facet = yaml.safe_load(manifest.read_text())["extensions"][EXTENSION_KEY]
+        facet = _bounded_yaml.safe_load(manifest.read_text())["extensions"][EXTENSION_KEY]
         wrote.add(facet["ray"].get("node_id", "unknown"))
     if wrote != set(expected["worker_nodes"]):
         problems.append(f"capsules came from {sorted(wrote)}, not from every worker pod")

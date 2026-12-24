@@ -354,6 +354,10 @@ def _capture_incomplete(capsule_dir: Path, dsse_bytes: bytes) -> bool:
     return signed_capture_incomplete(dsse_bytes) or manifest_marks_incomplete(capsule_dir)
 
 
+#: The envelope whose signature was checked is not the one the files were compared with.
+SEAL_CHANGED_ERROR = "manifest.dsse changed while it was being verified; verify again"
+
+
 def derive_capsule_id(dsse_bytes: bytes) -> str:
     """SHA-256 of the DSSE payload — the capsule_id, recomputed rather than read.
 
@@ -1016,6 +1020,15 @@ def verify_capsule(
             if opened is not None:
                 opened.close()
 
+    derived_capsule_id = derive_capsule_id(dsse_bytes)
+    # The signature was checked on a read of its own; the files are compared with this
+    # one. A seal swapped in between would lend its signature to a payload it never signed.
+    if (
+        result.signed_payload_sha256 is not None
+        and result.signed_payload_sha256 != derived_capsule_id
+    ):
+        read_errors.append(SEAL_CHANGED_ERROR)
+
     chain_bundle = ca_bundle if ca_bundle is not None else getattr(profile, "ca_bundle", None)
     crl_directory = crl_dir if crl_dir is not None else getattr(profile, "crl_dir", None)
     strict_crl = crl_strict or bool(getattr(profile, "crl_strict", False))
@@ -1066,7 +1079,7 @@ def verify_capsule(
         result=result,
         binding=capsule_binding(capsule_dir, dsse_bytes),
         log_entry_capsule_id=_log_entry_capsule_id(capsule_dir),
-        derived_capsule_id=derive_capsule_id(dsse_bytes),
+        derived_capsule_id=derived_capsule_id,
         chain_check=chain_check,
         tsa_check=tsa_check,
         errors=read_errors,

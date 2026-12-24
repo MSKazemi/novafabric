@@ -1,0 +1,12 @@
+# Only what the example reads: who asked for the ConfigMaps of the two tenants, and the
+# decision. "Metadata" never records a request or response body.
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: ["RequestReceived"]
+rules:
+  - level: Metadata
+    namespaces: ["tenant-a", "tenant-b"]
+    resources:
+      - group: ""
+        resources: ["configmaps"]
+  - level: None

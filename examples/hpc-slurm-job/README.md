@@ -137,7 +137,7 @@ for it in your own batch script, and keep the output of the first attempt:
 ```
 
 With `nova capture` inside the script, as in `job.sbatch`, each attempt writes a capsule of its own.
-`host.slurm.restart_count` (since v0.125.0) tells them apart: absent in the first, `1` in the second. After
+`host.slurm.restart_count` (since v0.124.0) tells them apart: absent in the first, `1` in the second. After
 `scontrol requeue <job id>` Slurm holds the job for about two minutes before it starts again.
 
 - **`--runner slurm` does not do this.** It submits with `--no-requeue`, because a second attempt would
@@ -181,7 +181,7 @@ host:
 
 Array jobs add `array_job_id` and `array_task_id`. A job that Slurm restarted, for
 example with `scontrol requeue`, keeps its `job_id` and adds `restart_count`
-(`SLURM_RESTART_COUNT`, since v0.125.0); the first attempt has no such line. Those variables are the whole
+(`SLURM_RESTART_COUNT`, since v0.124.0); the first attempt has no such line. Those variables are the whole
 list: NovaFabric reads them by name, never `SLURM_*` by prefix, so the account,
 the submit directory and anything else your site exports stay out. A value Slurm
 did not set is left out, never guessed.

@@ -6,7 +6,10 @@ on 2026-12-24 against a self-hosted Langfuse 4.104.0 on one Linux machine, with
 been tested.
 
 For a walkthrough with no API key, see
-[Use NovaFabric next to Langfuse](../tutorials/use-novafabric-with-langfuse.md).
+[Use NovaFabric next to Langfuse](../tutorials/use-novafabric-with-langfuse.md). To see the export,
+its failure cases, the prompt link and the score import checked in one command, offline and from an
+installed package, run the [offline demo](../../examples/langfuse-demo/README.md); its receiver is a
+stand-in, not Langfuse.
 
 Send the call metadata of one Run Capsule to an OTLP/HTTP JSON traces endpoint, so a run captured
 by NovaFabric can also be seen in Langfuse. Nothing is sent unless you call it: there is no
@@ -38,6 +41,25 @@ The endpoint and headers above follow Langfuse's
 [OpenTelemetry guide](https://langfuse.com/integrations/native/opentelemetry) as read on
 2026-12-22. Check it for your region and version. The exporter adds no authentication of its own;
 it sends the headers you pass.
+
+**The key decides the project.** Beside a key that belongs to one project, Langfuse 4.104.0 ignores
+`langfuse-project-id` (read in its source code): with the wrong key, the export is accepted into the
+other project. To have Langfuse refuse a key of another project with 403, send the project id as the
+user name of HTTP basic authentication instead of the first two headers; the exporter reports
+`rejected` and does not retry. The live check for this has not run yet.
+
+```python
+import base64
+
+pair = f"{os.environ['LANGFUSE_PROJECT_ID']}:{os.environ['LANGFUSE_SECRET_KEY']}"
+headers = {
+    "Authorization": "Basic " + base64.b64encode(pair.encode()).decode(),
+    "x-langfuse-ingestion-version": "4",
+}
+```
+
+The HTTP library writes the full endpoint URL to its log at level `INFO`. The receipt leaves the path
+out; if yours holds something private, raise the level of the `httpx` logger.
 
 Do not point it at a project that already receives the same run from Langfuse's own
 instrumentation, or each call appears twice.
@@ -124,9 +146,10 @@ Each `export_capsule` call sends one request. It retries, queues and writes noth
 
 An unusable capsule, endpoint or header, or a request over 10,000 spans or 4 MiB, raises
 `OtlpExportError` before anything is sent. The timeout (`timeout_s`, 10 s by default) applies to
-each network step, not to the whole call; reading the reply body is also limited to about that long
-after its headers arrive. A receiver that sends the headers themselves very slowly can still hold a
-call open longer.
+each network step. An attempt that has connected is cut after four times that, also when the receiver
+answers a byte at a time, and its status is `unconfirmed`. With the defaults, a delivery with retries
+therefore ends within about three minutes: three attempts of at most 40 s and two waits of at most
+30 s.
 
 A header value with leading or trailing spaces or tabs is refused, so strip a key you read from a
 file.
@@ -177,9 +200,9 @@ Langfuse prompt movie-critic, version 3 (stated by the source, not checked)
   attributes, or a `generation` or `embedding` of the Langfuse SDK. On any other span the prompt is
   not kept.
 - From the SDK's own spans the import takes the type (`generation`, `embedding` or `tool`), the
-  model, the input and output token counts and the outcome. Input and output are withheld like any
-  message content. Model parameters, cost and other usage counts are not imported, and spans that
-  only group calls are skipped.
+  model, the input and output token counts (numbers only) and the outcome. Input and output are
+  withheld like any message content. Model parameters, cost and other usage counts are not
+  imported, and spans that only group calls are skipped.
 - A run captured with `nova capture` does not get it: capture does not read Langfuse's objects.
 - A name over 256 characters is withheld like message content. A credential in the name is
   redacted by the [usual scan](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental).
@@ -207,6 +230,14 @@ curl --fail --user "$LANGFUSE_PUBLIC_KEY:$LANGFUSE_SECRET_KEY" --output scores.j
 is reported as `no_target`. A page holds at most 100 scores; if `more_pages` is true, ask for the
 next one with `&cursor=` and the `meta.cursor` of this one, and import each file.
 
+**Say which project the file is from.** A run that you exported to two Langfuse projects has the
+same trace id in both, and score ids are unique within one project only. With
+`project_id="..."`, `read_langfuse_scores` does not map a record of another project
+(`other_project`) or one that names none (`project_not_stated`). Without it, a file that names more
+than one project is refused, and `result.project_id` is the project the file names. The project is
+not kept in the score log: if you import the files of two projects into one capsule in turn, a score
+id they share is `already_imported` or a `conflict`.
+
 A Langfuse score does not say which NovaFabric span or capsule it is about, or which evaluator
 and eval card produced it. You supply those; nothing is guessed:
 
@@ -220,6 +251,7 @@ from novafabric.interop.langfuse_scores import (
 
 result = read_langfuse_scores(
     "scores.json",
+    project_id="your-langfuse-project-id",
     # ("observation" or "trace", Langfuse id) -> digest of your span or capsule
     subjects={("observation", "obs-1"): "sha256:" + "a" * 64},
     # (score name, Langfuse source) -> who scored it
@@ -245,12 +277,28 @@ A subject must belong to the capsule. For a trace, use
 `sha256:` digest that the capsule records for that call, such as a tool call's
 `io.novafabric.result_digest`.
 
+**Not every call has one.** `record.tool` functions and the LangChain, OpenAI Agents and Google ADK
+tools get a `result_digest` below `NOVA_CAPTURE_LEVEL=forensic`, where it stands in for a result that
+is not stored. There is none at `forensic` or `air_gapped`, where the result itself is stored, nor for
+a call that failed, a result over 64 KiB or one that is not JSON. An MCP tool call and a model call
+have none at any level.
+
+If you need scores on single tool calls, capture at the default level. Otherwise leave the observation
+out of `subjects`: the score is reported as `subject_not_bound`. A digest you compute yourself gives
+`subject_not_in_capsule`. Do not use the digest of the whole capsule: the score is about one call, not
+the run. Two calls that returned the same value have the same digest, so their scores cannot be told
+apart by subject.
+
 - `ANNOTATION` scores are recorded as `human`. For `API` and `EVAL` you must declare `source`.
 - A categorical label is kept only if it is listed in `categories`, because Langfuse accepts
   any string there.
 - Comments, metadata, author ids, `TEXT` scores and corrections are not kept. `not_carried`
   lists the names of dropped fields, not their content.
 - Session and dataset-run (experiment) scores are not mapped.
+- A score id that the [secret rules](../user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental)
+  take for a key is not kept: the reason is `id_looks_like_a_secret`, and only `index` says which
+  record it is. The ids Langfuse makes pass; an id of your own with 64 hexadecimal digits, or 40
+  random letters and digits, does not.
 - `more_pages` is true when the file is an API page that says more pages exist.
 - The file is limited to 8 MiB and 10,000 records.
 - The `score_id` depends only on the subject and the Langfuse score id, and `external_ref` is
