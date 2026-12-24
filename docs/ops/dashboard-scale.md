@@ -89,7 +89,9 @@ the same loaded laptop (2026-12-24):
 
 With a time window, a shared server reads the start time of each run from its manifest and not from
 the date of the folder, which a copy or a restore can change. It reads each manifest once and again
-when it changes: the first such request after a start took 12 s of CPU for 50,000 runs.
+when it changes, and keeps the dates in `$NOVAFABRIC_HOME/query-index.db`, also for the next start.
+CPU time to get the dates of 5,000 runs with a manifest of 2.6 KB, on the same laptop under a higher
+load: 6.9 s the first time, 0.1 s after a restart. The dates took about 150 bytes per run.
 
 ## Diff of two long runs (measured, not a latency gate)
 

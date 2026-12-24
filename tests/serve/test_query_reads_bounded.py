@@ -6,8 +6,11 @@ total); a list of runs or values is cut and says so.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import shutil
+import sqlite3
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -193,6 +196,64 @@ def test_a_run_whose_date_is_not_certain_is_read(home: Path) -> None:
     assert listed["complete"] is False and {"broken", "unparsable"} <= set(unusable)
     assert listed["matched"] + len(unusable) == len(manifests), listed
     assert _count(_query(client, since="7d")) == listed["matched"] >= 6
+
+
+def test_an_old_run_with_a_broken_manifest_is_named(home: Path) -> None:
+    broken = {
+        "syntax": "tags: [a\nnote: b\n",
+        "alias": "tag: *nowhere\n",
+        "date": "note: 2026-13-45\n",
+        "tag": "note: !!python/none x\n",
+        "two": "---\nnote: b\n",
+        "nested": "note: " + "[" * 150 + "]" * 150 + "\n",
+    }
+    for name, rest in broken.items():
+        with (_run(home, name, days_ago=30) / "capsule.yaml").open("a") as manifest:
+            manifest.write(rest)
+    _run(home, "old", days_ago=30)
+    _run(home, "new")
+    client = _client(home)
+    runs = _get(client, "/api/filter/runs?since=7d").json()
+    assert (runs["matched"], runs["complete"]) == (1, False)
+    assert sorted(runs["unusable_capsules"]["capsule_ids"]) == sorted(broken)
+    answer = _query(client, since="7d")
+    assert _count(answer) == 1 and answer.json()["unusable_capsules"]["total"] == len(broken)
+
+
+def test_the_dates_of_runs_are_kept_for_the_next_server(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, days_ago in (("a", 30), ("b", 30), ("c", 0)):
+        _run(home, name, days_ago=days_ago)
+    read: list[str] = []
+    dates_of = cache.run_dates_of
+    monkeypatch.setattr(
+        cache, "run_dates_of", lambda cdir, stamp: read.append(cdir.name) or dates_of(cdir, stamp)
+    )
+    assert _both_counts(_client(home)) == (1, 1)
+    assert sorted(read) == ["a", "b", "c"]
+    read.clear()
+    assert _both_counts(_client(home)) == (1, 1) and read == []
+
+    def kept() -> list[str]:
+        with contextlib.closing(sqlite3.connect(cache.cache_db_path())) as conn:
+            return [Path(row[0]).name for row in conn.execute("SELECT * FROM run_dates")]
+
+    # A changed manifest is read again, and nothing is kept of a run that is gone.
+    manifest = home / "runs" / "a" / "capsule.yaml"
+    dated = (home / "runs" / "c" / "capsule.yaml").read_text(encoding="utf-8")
+    manifest.write_text(dated.replace(": c", ": a"), encoding="utf-8")
+    shutil.rmtree(home / "runs" / "b")
+    assert _both_counts(_client(home)) == (2, 2) and read == ["a"]
+    assert kept() == ["a", "c"]
+    with contextlib.closing(sqlite3.connect(cache.cache_db_path())) as conn, conn:
+        cache.forget_capsule(conn, home / "runs" / "a")
+    assert kept() == ["c"]
+
+    # Without a usable file the manifests are read again.
+    cache.cache_db_path().write_bytes(b"not a database" * 100)
+    read.clear()
+    assert _both_counts(_client(home)) == (2, 2) and sorted(read) == ["a", "c"]
 
 
 def test_a_run_is_dated_by_its_manifest_of_today(home: Path) -> None:

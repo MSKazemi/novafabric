@@ -163,15 +163,51 @@ def test_cost_report_for_one_run_is_not_cut(large: TestClient) -> None:
     assert body["totals"]["input_tokens"] == 100
 
 
-def test_cost_report_leaves_out_capsules_written_before_the_window(
+def _finish(cap: Path, days_ago: int) -> None:
+    """The run ended then, and its files have that date too."""
+    ended = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days_ago)
+    with (cap / "capsule.yaml").open("a", encoding="utf-8") as manifest:
+        manifest.write(yaml.safe_dump({"finished_at": ended.isoformat()}))
+    os.utime(cap / "model-calls.jsonl", (ended.timestamp(), ended.timestamp()))
+
+
+def test_cost_report_leaves_out_runs_that_ended_before_the_window(
     tmp_path: Path, large: TestClient
 ) -> None:
-    """A file last written before the window holds no call that started inside it."""
-    old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=30)).timestamp()
     for name in ("run-000", "run-001"):
-        os.utime(tmp_path / "runs" / name / "model-calls.jsonl", (old, old))
+        _finish(tmp_path / "runs" / name, 30)
+    for _ in range(2):  # the second time from the dates that were kept
+        body = large.get("/api/cost/report?days=7", headers=AUTH).json()
+        assert body["totals"]["input_tokens"] == 100 * LIMIT
+
+
+def test_cost_report_does_not_go_by_the_date_of_a_file(
+    tmp_path: Path, large: TestClient
+) -> None:
+    """A copy or a restore can give a file of the window an old date."""
+    runs = tmp_path / "runs"
+    _finish(runs / "run-000", 30)
+    _finish(runs / "run-001", 1)
+    os.utime(runs / "run-001" / "model-calls.jsonl", (0, 0))
+    os.utime(runs / "run-002" / "model-calls.jsonl", (0, 0))  # its manifest names no end
+    refused = large.get("/api/cost/report?days=7", headers=AUTH).json()
+    assert refused["totals"] is None and "4 capsules" in refused["aggregate"]["reason"]
+    _finish(runs / "run-003", 30)
     body = large.get("/api/cost/report?days=7", headers=AUTH).json()
     assert body["totals"]["input_tokens"] == 100 * LIMIT
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+def test_an_unreadable_run_with_an_old_file_date_is_counted_as_unreadable(
+    tmp_path: Path, small: TestClient
+) -> None:
+    runs = tmp_path / "runs"
+    for name, days_ago in (("run-000", 30), ("run-001", 1)):
+        _finish(runs / name, days_ago)
+        os.utime(runs / name / "model-calls.jsonl", (0, 0))
+        (runs / name / "model-calls.jsonl").chmod(0)
+    totals = small.get("/api/cost/report?days=7", headers=AUTH).json()["totals"]
+    assert totals["unreadable_runs"] == 1
 
 
 def test_cost_summary_reads_no_capsule(large: TestClient, reads: list[str]) -> None:

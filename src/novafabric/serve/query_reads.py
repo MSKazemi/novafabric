@@ -27,7 +27,7 @@ from typing import Any, TypeVar
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from novafabric.query.cache import CapsuleScan, ScanLimits, UnfinishedScan
+from novafabric.query.cache import CapsuleScan, RunDateStore, ScanLimits, UnfinishedScan
 from novafabric.query.errors import QueryError, QueryIndexError, QueryNotReadyError
 from novafabric.query.indexer import INDEXED_FILENAMES
 from novafabric.serve.diff_limits import whole_file_detail
@@ -106,7 +106,8 @@ class QueryReads:
         self._bounds_for = bounds_for
         self._thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-query")
         self._damaged: dict[str, tuple[str, list[list[str]], str]] = {}
-        self._started: dict[str, tuple[int, float]] = {}
+        #: Also for other reads of the same runs.
+        self.dates = RunDateStore()
         self._lock = threading.Lock()
         self._job: _Job | None = None
         self._unsaved_at: float | None = None
@@ -203,7 +204,7 @@ class QueryReads:
             capsule_bytes=most_bytes,
             check=lambda capsule_dir: _hold(capsule_dir, bounds),
             damaged=self._damaged,
-            started=self._started,
+            dates=self.dates,
             filling=None if job is None else (job.done, job.total),
         )
 
