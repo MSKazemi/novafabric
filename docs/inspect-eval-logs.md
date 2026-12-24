@@ -83,8 +83,11 @@ A scored span is a further sample of its own, without usage.
 **Unknown usage is never written as 0.** Inspect's usage record cannot say "not reported", so a model
 with a call whose tokens are unknown has no `model_usage` entry. It is named with its call counts in
 the sample's `metadata["dev.novafabric.unknown_usage"]`, and `eval.metadata["dev.novafabric.token_usage"]`
-is `recorded`, `partly-unknown`, `unknown` or `no-model-calls`. If a call could not be read at all, no
-model has an entry.
+is `recorded`, `partly-unknown`, `unknown` or `no-model-calls`. If a call could not be read at all, or
+`capture-health.json` says capture lost one, no model has an entry and the call is counted under
+`novafabric/unknown`. If that report is damaged, or the manifest lists it and it is gone, usage is
+`unknown` and the sample has `metadata["dev.novafabric.lost_model_calls"]: "unknown"`. A run that lost
+nothing has no such report.
 
 Inspect counts cached tokens beside the input. They are taken out of the input for OpenAI and Gemini
 and are already beside it for Anthropic. For any other provider the input is passed on as reported and

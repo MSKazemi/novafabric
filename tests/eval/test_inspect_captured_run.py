@@ -11,6 +11,7 @@ import pytest
 import yaml
 from _captured_openai_run import MODEL, USAGE, capture_run
 
+from novafabric.capture.event_recorder import EventRecorder
 from novafabric.eval.inspect_eval_log import export_eval_archive, import_eval_archive
 from novafabric.eval.inspect_interop import export_inspect_log
 from novafabric.eval.scores import SCORES_FILENAME, Score, ScoreSource, ScoreValueType, append_score
@@ -130,6 +131,56 @@ def test_a_call_that_cannot_be_read_makes_every_total_unknown(tmp_path: Path) ->
         "calls": 1,
         "calls_without_usage": 1,
     }
+
+
+def _token_usage(log: dict[str, Any]) -> str:
+    state = log["eval"]["metadata"]["dev.novafabric.token_usage"]
+    assert isinstance(state, str)
+    return state
+
+
+@pytest.mark.parametrize("calls", [[_call()], []], ids=["one-recorded", "none-recorded"])
+def test_a_call_capture_lost_makes_usage_unknown(
+    tmp_path: Path, calls: list[dict[str, Any]]
+) -> None:
+    capsule = _capsule(tmp_path / "c", calls)
+    recorder = EventRecorder(capsule_dir=capsule, run_id="r", capsule_id="r")
+    recorder.note_drop("model-calls.jsonl")
+    recorder.finalize_health()
+    assert (capsule / "capture-health.json").is_file()
+
+    log = export_inspect_log(capsule)
+    (sample,) = log["samples"]
+    assert _token_usage(log) == "unknown"
+    assert log["stats"]["model_usage"] == sample["model_usage"] == {}
+    unknown = sample["metadata"]["dev.novafabric.unknown_usage"]
+    assert unknown["novafabric/unknown"] == {"calls": 1, "calls_without_usage": 1}
+
+
+@pytest.mark.parametrize("calls", [[_call()], []], ids=["one-recorded", "none-recorded"])
+@pytest.mark.parametrize("report", ["{torn", '{"dropped_events": {"model-calls.jsonl": "1"}}', None])
+def test_a_damaged_or_removed_loss_report_is_unknown_not_zero(
+    tmp_path: Path, calls: list[dict[str, Any]], report: str | None
+) -> None:
+    listed = {"evidence_digests": {"capture-health.json": {"sha256": _DIGEST, "size_bytes": 1}}}
+    capsule = _capsule(tmp_path / "c", calls, **listed)
+    if report is not None:
+        (capsule / "capture-health.json").write_text(report, encoding="utf-8")
+    log = export_inspect_log(capsule)
+    (sample,) = log["samples"]
+    assert _token_usage(log) == "unknown"
+    assert log["stats"]["model_usage"] == {}
+    assert sample["metadata"]["dev.novafabric.lost_model_calls"] == "unknown"
+
+
+def test_a_loss_in_another_stream_leaves_the_token_usage_recorded(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path / "c", [_call()])
+    (capsule / "capture-health.json").write_text(
+        json.dumps({"dropped_events": {"tool-calls.jsonl": 3}}), encoding="utf-8"
+    )
+    log = export_inspect_log(capsule)
+    assert _token_usage(log) == "recorded"
+    assert "dev.novafabric.lost_model_calls" not in log["samples"][0]["metadata"]
 
 
 @pytest.mark.parametrize(
