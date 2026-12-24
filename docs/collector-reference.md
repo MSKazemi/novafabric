@@ -323,8 +323,8 @@ The Go KMS keystore behind `keystore_endpoint` (`novaseal.NewKeystore` in
 (5 minutes, 1 hour). It also refuses an endpoint, or a redirect, that is not `https://`, because
 the KMS answers with the private key; `http://` is accepted only on a loopback address.
 
-The processor drops log records whose JSON body carries an `envelope_version` other than
-`"1"`, then writes the signature into the resource attributes `nova.batch.signature`
+The processor drops log records whose JSON body carries an `envelope_version`, or whose
+attributes carry a `nova.envelope_version`, other than `"1"`, then writes the signature into the resource attributes `nova.batch.signature`
 (base64 Ed25519) and `nova.batch.signing_key_id`.
 
 **Metrics.** The processor records `nova_batch_sign_latency_seconds` and
