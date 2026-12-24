@@ -3248,9 +3248,11 @@ nova assure-canary record --run canary.json --out record.json
 ```
 
 The run document is `{"baseline_id", "ran_at", "stack": {component: version},
-"equivalent": bool, "drift_score": float, "baseline_stack": {...}}`. `drift_score`
-is optional; when given it must be a finite C3 distance in `[0, 1]`, or the command
-exits `2`.
+"equivalent": bool, "drift_score": float, "baseline_stack": {...}, "replay_mode": "mocked"}`.
+`drift_score` is optional; when given it must be a finite C3 distance in `[0, 1]`, or the
+command exits `2`. `replay_mode` is optional too: only `mocked` runs the pinned program again
+as it was, so any other mode exits `2` and nothing is recorded, whatever its verdict. Without it
+the command says on stderr that the mode was not stated.
 
 Options:
 - `--run` (required) — the run document

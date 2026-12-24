@@ -23,24 +23,31 @@ anything, and ``mlflow`` is not imported.
 The caller names every run that should have a score. A run for which a pass or a
 fail cannot be shown is *unknown*: it is counted, left out of the outcomes, and
 stops a ``no-regression`` verdict.
+
+How the caller chose those runs is stated by the caller (:class:`WindowSelection`)
+and is not checked. What can be seen is counted: runs that have a receipt but were
+not listed. Not detected: runs chosen after their scores were seen, scores of
+outputs that earlier scores selected, and stale context in a scored run.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from novafabric._capsule_incomplete import incomplete_capsule_kind
 from novafabric.assure import alarm
+from novafabric.assure.canary import SUPPORTED_REPLAY_MODES
 from novafabric.interop.mlflow_link import MlflowLinkError, _capsule_identity
 from novafabric.interop.mlflow_scores import UNKNOWN, ScoreReceipt
 
 UnknownReason = Literal[
     "capsule_unusable",
+    "replay_mode_unsupported",
     "no_receipt",
     "capsule_changed",
     "old_receipt",
@@ -62,6 +69,19 @@ class RunOutcome(BaseModel):
     reason: UnknownReason | None = None
 
 
+class WindowSelection(BaseModel):
+    """How the runs of a window were chosen, as the caller states it. Not checked."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    #: The rule in the caller's words, for example ``every 10th run of 2026-12-24``.
+    rule: str = Field(min_length=1, max_length=500, pattern=r"\S")
+    #: Every run the rule was applied to, listed and left out.
+    candidates: int = Field(ge=1, strict=True)
+    #: How many of them were left out, by reason.
+    left_out: dict[str, Annotated[int, Field(ge=1, strict=True)]] = Field(default_factory=dict)
+
+
 class ScoreWindow(BaseModel):
     """One score over the expected runs, in the order the caller gave them."""
 
@@ -70,6 +90,10 @@ class ScoreWindow(BaseModel):
     name: str
     scorer_version: str
     runs: tuple[RunOutcome, ...]
+    #: None means the caller did not say how the runs were chosen.
+    selection: WindowSelection | None = None
+    #: Runs that have a receipt with this score but are not in ``runs``.
+    scored_not_listed: int = 0
 
     @property
     def expected(self) -> int:
@@ -140,6 +164,24 @@ def _outcome(
     return True, None
 
 
+def _ran_again(manifest: Mapping[str, Any]) -> bool:
+    """False for the capsule of a replay whose mode a canary does not support."""
+    mode = manifest.get("replay_mode")
+    if mode is None:
+        return manifest.get("replay_of_run_id") is None
+    return isinstance(mode, str) and mode in SUPPORTED_REPLAY_MODES
+
+
+def _population(window: ScoreWindow) -> dict[str, Any]:
+    selection = window.selection
+    return {
+        "expected": window.expected,
+        "unknown": window.unknown,
+        "scored_not_listed": window.scored_not_listed,
+        "selection": "unknown" if selection is None else selection.model_dump(mode="json"),
+    }
+
+
 def score_window(
     capsule_dirs: Sequence[str | Path],
     receipts: Sequence[ScoreReceipt],
@@ -147,17 +189,22 @@ def score_window(
     name: str,
     scorer_version: str,
     not_before: datetime | None = None,
+    selection: WindowSelection | None = None,
 ) -> ScoreWindow:
     """One pass, fail or unknown per capsule for the boolean score *name*.
 
     ``capsule_dirs`` are all the runs that should have been scored, oldest first.
     ``scorer_version`` is the version that counts; other or undeclared versions
     are unknown. ``not_before`` makes receipts taken earlier unknown; it is when
-    the receipt was taken, not when MLflow scored. Receipts of other capsules are
-    ignored.
+    the receipt was taken, not when MLflow scored. Receipts of other capsules give
+    no outcome; the runs among them that have this score are counted in
+    ``scored_not_listed``. ``selection`` says how the runs were chosen.
+
+    A capsule of a replay that did not run the program again as it was is unknown.
 
     Raises:
-        ValueError: no capsules, the same run twice, no scorer version, or a
+        ValueError: no capsules, the same run twice, no scorer version, a
+            ``selection`` whose numbers do not add up to the runs listed, or a
             time (``not_before`` or a receipt's) that is unusable or has no
             UTC offset.
     """
@@ -167,18 +214,28 @@ def score_window(
         raise ValueError("scorer_version must name the version that counts")
     if not_before is not None and not_before.tzinfo is None:
         raise ValueError("not_before needs a UTC offset")
+    if selection is not None:
+        left_out = sum(selection.left_out.values())
+        if selection.candidates != len(capsule_dirs) + left_out:
+            raise ValueError(
+                f"selection does not add up: {selection.candidates} candidates, but "
+                f"{len(capsule_dirs)} listed and {left_out} left out"
+            )
     by_run: dict[str, list[ScoreReceipt]] = {}
     for receipt in receipts:
         by_run.setdefault(receipt.capsule_run_id, []).append(receipt)
 
     runs: list[RunOutcome] = []
     seen: set[str] = set()
+    unreadable: set[str] = set()
     for raw in capsule_dirs:
         directory = Path(raw)
         try:
-            run_id, digest, _, _ = _capsule_identity(directory)
+            run_id, digest, _, manifest = _capsule_identity(directory)
             usable = incomplete_capsule_kind(directory) is None
         except (MlflowLinkError, OSError):
+            # A capture names the folder after the run, so its receipt is not "not listed".
+            unreadable.add(directory.name)
             runs.append(
                 RunOutcome(
                     capsule=directory.name, run_id=None, outcome=None, reason="capsule_unusable"
@@ -188,15 +245,27 @@ def score_window(
         if run_id in seen:
             raise ValueError(f"run {run_id} is listed twice")
         seen.add(run_id)
-        outcome, reason = (
-            _outcome(by_run.get(run_id, []), digest, name, scorer_version, not_before)
-            if usable
-            else (None, "capsule_unusable")
-        )
+        outcome: bool | None = None
+        reason: UnknownReason | None
+        if not usable:
+            reason = "capsule_unusable"
+        elif not _ran_again(manifest):
+            reason = "replay_mode_unsupported"
+        else:
+            outcome, reason = _outcome(
+                by_run.get(run_id, []), digest, name, scorer_version, not_before
+            )
         runs.append(
             RunOutcome(capsule=directory.name, run_id=run_id, outcome=outcome, reason=reason)
         )
-    return ScoreWindow(name=name, scorer_version=scorer_version, runs=tuple(runs))
+    scored = {r.capsule_run_id for r in receipts if any(s.name == name for s in r.scores)}
+    return ScoreWindow(
+        name=name,
+        scorer_version=scorer_version,
+        runs=tuple(runs),
+        selection=selection,
+        scored_not_listed=len(scored - seen - unreadable),
+    )
 
 
 def window_alarm(
@@ -205,7 +274,9 @@ def window_alarm(
     """The standing regression alarm over *window*.
 
     Observed failures can fire it. With any unknown run the verdict is never
-    ``no-regression``, and with no outcome at all it is ``inconclusive``.
+    ``no-regression``, and with no outcome at all it is ``inconclusive``. The
+    alarm's ``population`` says how many runs were expected, unknown or scored but
+    not listed, and how they were chosen (``unknown`` when not stated).
 
     Raises:
         novafabric.assure.alarm.AlarmError: as :func:`novafabric.assure.alarm.evaluate`.
@@ -220,10 +291,12 @@ def window_alarm(
             window_n=0,
             baseline_successes=sum(baseline),
             window_successes=0,
+            population=_population(window),
         )
     result = alarm.evaluate(
         baseline_outcomes, window.outcomes, metric=window.name, **sprt_kwargs
     )
+    update: dict[str, Any] = {"population": _population(window)}
     if window.unknown and result.verdict is alarm.AlarmVerdict.no_regression:
-        return result.model_copy(update={"verdict": alarm.AlarmVerdict.inconclusive})
-    return result
+        update["verdict"] = alarm.AlarmVerdict.inconclusive
+    return result.model_copy(update=update)

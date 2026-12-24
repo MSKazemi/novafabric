@@ -113,3 +113,24 @@ def test_a_missing_file_exits_two(tmp_path: Path) -> None:
     result = runner.invoke(app, ["assure-canary", "record", "--run",
                                  str(tmp_path / "nope.json")])
     assert result.exit_code == 2
+
+
+def test_an_unsupported_replay_mode_exits_two_and_writes_nothing(tmp_path: Path) -> None:
+    out = tmp_path / "record.json"
+    result = runner.invoke(app, ["assure-canary", "record", "--out", str(out),
+                                 "--run", str(_doc(tmp_path, replay_mode="forensic"))])
+
+    assert result.exit_code == 2, result.output
+    assert "not supported for a canary" in " ".join(result.output.split())
+    assert not out.exists()
+
+
+def test_a_replay_mode_is_recorded_and_its_absence_is_surfaced(tmp_path: Path) -> None:
+    stated = runner.invoke(app, ["assure-canary", "record",
+                                 "--run", str(_doc(tmp_path, replay_mode="mocked"))])
+    assert stated.exit_code == 0 and "not stated" not in stated.output
+    silent = runner.invoke(app, ["assure-canary", "record", "--run", str(_doc(tmp_path))])
+    assert silent.exit_code == 0 and "replay mode not stated" in silent.output
+    wrong = runner.invoke(app, ["assure-canary", "record",
+                                "--run", str(_doc(tmp_path, replay_mode=1))])
+    assert wrong.exit_code == 2

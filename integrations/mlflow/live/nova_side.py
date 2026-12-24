@@ -21,6 +21,7 @@ from novafabric.interop.mlflow_compare import compare_run
 from novafabric.interop.mlflow_feedback import import_feedback
 from novafabric.interop.mlflow_link import MlflowLinkReceipt, check_link, link_run
 from novafabric.interop.mlflow_otlp import export_to_mlflow
+from novafabric.interop.mlflow_outcomes import WindowSelection, score_window, window_alarm
 from novafabric.interop.mlflow_registry import (
     check_registered_model,
     read_registered_model,
@@ -67,6 +68,25 @@ def _check_model(model: dict[str, Any], registry_uri: str) -> object:
     )
 
 
+def _alarm(
+    capsules: list[str], receipts: list[dict[str, Any]], baseline: list[int], **selection: Any
+) -> object:
+    """The guide's window and alarm over receipts that ``scores`` returned."""
+    window = score_window(
+        capsules,
+        [ScoreReceipt.model_validate(receipt) for receipt in receipts],
+        name="exact_match",
+        scorer_version="v1",
+        selection=WindowSelection(**selection),
+    )
+    return {
+        "reasons": [run.reason for run in window.runs],
+        "outcomes": window.outcomes,
+        # Far apart, so that four passes are already enough for a verdict.
+        "alarm": window_alarm(window, baseline, p0=0.9, p1=0.4).model_dump(mode="json"),
+    }
+
+
 def _log_card(capsule: str, run_id: str, name: str, tracking_uri: str) -> object:
     """As in the guide: NovaFabric writes the text, the user's own client logs it."""
     from mlflow.tracking import MlflowClient  # noqa: PLC0415 -- as in the guide, optional
@@ -82,6 +102,7 @@ def _record_model(capsule: str, model: dict[str, Any]) -> object:
 
 
 ACTIONS: dict[str, Callable[..., object]] = {
+    "alarm": _alarm,
     "attest_model": _attest_model,
     "check_link": _check_link,
     "check_model": _check_model,
