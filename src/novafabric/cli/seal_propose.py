@@ -1095,6 +1095,8 @@ def log_verify_cmd(
     console.print(f"  Root version: v{result.root_version}  (ADR-0313)")
     if result.root_hash:
         console.print(f"  Root hash:   {result.root_hash[:32]}…")
+    elif result.leaf_count:
+        console.print("  Root hash:   (none: an entry has an unreadable hash)")
     else:
         console.print("  Root hash:   (empty)")
     status = (

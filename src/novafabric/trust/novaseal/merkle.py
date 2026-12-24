@@ -136,6 +136,10 @@ class LeavesRemovedError(MerkleError):
     """An append found a tree head for a size the log has yet to reach."""
 
 
+class UnreadableLeafError(MerkleError):
+    """A stored leaf hash is not a SHA-256 digest, so no root or proof covers it."""
+
+
 class UnsupportedRootVersionError(MerkleError):
     """A ``root_version`` that this NovaFabric does not implement."""
 
@@ -150,6 +154,49 @@ class ConsistencyResult:
     errors: list[str] = field(default_factory=list)
     # Additive (ADR-0313): the root version the log was verified under.
     root_version: int = ROOT_VERSION_V1
+
+
+_LEAF_HASH = re.compile(r"[0-9a-fA-F]{64}")
+
+#: ``leaf_hash`` of a SQLite row, or '' when it is not 64 hex digits. SQLite stores any type
+#: and any bytes in the column, and reading text that is not UTF-8 raises.
+_SQLITE_LEAF_HASH = (
+    "CASE WHEN typeof(leaf_hash) = 'text' AND length(leaf_hash) = 64"
+    " AND leaf_hash NOT GLOB '*[^0-9a-fA-F]*' THEN leaf_hash ELSE '' END"
+)
+
+
+def _is_leaf_hash(value: object) -> bool:
+    return isinstance(value, str) and _LEAF_HASH.fullmatch(value) is not None
+
+
+def _readable(leaf_hashes: list[str]) -> list[str]:
+    """*leaf_hashes* as given.
+
+    Raises:
+        UnreadableLeafError: when one of them is not a SHA-256 digest.
+    """
+    for position, value in enumerate(leaf_hashes):
+        if not _is_leaf_hash(value):
+            raise UnreadableLeafError(
+                f"the entry at position {position} has an unreadable hash (not 64 hex "
+                "digits). Run `nova seal log verify`."
+            )
+    return leaf_hashes
+
+
+def _unreadable_leaf_errors(unreadable: list[tuple[int, int]]) -> list[str]:
+    """Errors for the ``(position, leaf_index)`` of every unreadable leaf hash."""
+    if not unreadable:
+        return []
+    return [
+        *(
+            f"entry {index} has an unreadable hash: it is not 64 hex digits"
+            for _, index in unreadable
+        ),
+        f"no tree head from size {unreadable[0][0] + 1} on could be checked: each covers "
+        "an entry that cannot be read",
+    ]
 
 
 def _removed_leaf_errors(largest_head: int | None, leaf_count: int) -> list[str]:
@@ -741,6 +788,7 @@ def _build_consistency_proof(
             f"new_size {new_size} exceeds tree size {len(leaf_hashes)}"
         )
     version = _check_root_version(root_version)
+    _readable(leaf_hashes[:new_size])
     if version == ROOT_VERSION_V2:
         return {
             "scheme": CONSISTENCY_SCHEME_V2,
@@ -1122,7 +1170,7 @@ class MerkleLog:
         return [
             r[0]
             for r in self._conn.execute(
-                "SELECT leaf_hash FROM leaves ORDER BY leaf_index"
+                f"SELECT {_SQLITE_LEAF_HASH} FROM leaves ORDER BY leaf_index"  # noqa: S608
             ).fetchall()
         ]
 
@@ -1171,7 +1219,7 @@ class MerkleLog:
                 )
 
                 # Recompute root
-                all_hashes = self._all_leaf_hashes()
+                all_hashes = _readable(self._all_leaf_hashes())
                 root_hash = compute_root(all_hashes, root_version=version)
                 tree_size = len(all_hashes)
 
@@ -1231,10 +1279,13 @@ class MerkleLog:
     def get_leaf_hash(self, leaf_index: int) -> str:
         """Return the stored leaf_hash for *leaf_index* (same contract as the Postgres log)."""
         row = self._conn.execute(
-            "SELECT leaf_hash FROM leaves WHERE leaf_index = ?", (leaf_index,)
+            f"SELECT {_SQLITE_LEAF_HASH} FROM leaves WHERE leaf_index = ?",  # noqa: S608
+            (leaf_index,),
         ).fetchone()
         if row is None:
             raise MerkleError(f"leaf_index {leaf_index} not found")
+        if not _is_leaf_hash(row[0]):
+            raise UnreadableLeafError(f"entry {leaf_index} has an unreadable hash")
         return str(row[0])
 
     @_one_state
@@ -1276,7 +1327,7 @@ class MerkleLog:
         The proof is to the current root, under this log's root version.
         """
         return _compute_inclusion_proof(
-            leaf_index, self._all_leaf_hashes(), self._root_version
+            leaf_index, _readable(self._all_leaf_hashes()), self._root_version
         )
 
     @_one_state
@@ -1290,7 +1341,7 @@ class MerkleLog:
         if root is None:
             return False
 
-        proof = _compute_inclusion_proof(leaf_index, all_hashes, self._root_version)
+        proof = _compute_inclusion_proof(leaf_index, _readable(all_hashes), self._root_version)
         leaf_hash = all_hashes[leaf_index]
         return verify_inclusion_proof(
             leaf_hash, leaf_index, proof, root, len(all_hashes),
@@ -1311,7 +1362,7 @@ class MerkleLog:
         all_hashes = self._all_leaf_hashes()
         if not _is_size(tree_size) or tree_size > len(all_hashes):
             return None
-        return compute_root(all_hashes[:tree_size], root_version=version)
+        return compute_root(_readable(all_hashes[:tree_size]), root_version=version)
 
     @_one_state
     def consistency_proof(
@@ -1352,10 +1403,15 @@ class MerkleLog:
         version = self._root_version
 
         rows = self._conn.execute(
-            "SELECT leaf_index, leaf_hash, entry_json FROM leaves ORDER BY leaf_index"
+            f"SELECT leaf_index, {_SQLITE_LEAF_HASH}, entry_json"  # noqa: S608
+            " FROM leaves ORDER BY leaf_index"
         ).fetchall()
 
-        for row in rows:
+        unreadable: list[tuple[int, int]] = []
+        for position, row in enumerate(rows):
+            if not _is_leaf_hash(row[1]):
+                unreadable.append((position, row[0]))
+                continue
             entry_bytes = row[2].encode("utf-8")
             expected = _leaf_hash(entry_bytes)
             if expected != row[1]:
@@ -1364,8 +1420,11 @@ class MerkleLog:
                     f"expected={expected[:16]}…"
                 )
 
+        errors.extend(_unreadable_leaf_errors(unreadable))
         leaf_hashes = [row[1] for row in rows]
-        computed_root = compute_root(leaf_hashes, root_version=version)
+        if unreadable:  # only the heads of the sizes below the first one can be checked
+            leaf_hashes = leaf_hashes[: unreadable[0][0] + 1]
+        computed_root = "" if unreadable else compute_root(leaf_hashes, root_version=version)
 
         heads = dict(self._conn.execute("SELECT tree_size, root_hash FROM tree_heads"))
         errors.extend(_earlier_head_errors(heads, leaf_hashes, version))
@@ -1377,7 +1436,7 @@ class MerkleLog:
 
         if stored_head is None and len(rows) > 0:
             errors.append(f"no tree_head found for size {len(rows)}")
-        elif stored_head is not None and stored_head[0] != computed_root:
+        elif stored_head is not None and not unreadable and stored_head[0] != computed_root:
             errors.append(
                 f"root mismatch at size {len(rows)}: "
                 f"stored={stored_head[0][:16]}… "
@@ -1689,7 +1748,7 @@ class PostgresMerkleLog:
                 cur.execute(
                     "SELECT leaf_hash FROM nova_seal_leaves ORDER BY leaf_index"
                 )
-                all_hashes = [row[0] for row in cur.fetchall()]
+                all_hashes = _readable([row[0] for row in cur.fetchall()])
                 root_hash = compute_root(all_hashes, root_version=version)
                 tree_size = len(all_hashes)
 
@@ -1822,7 +1881,7 @@ class PostgresMerkleLog:
 
     def get_inclusion_proof(self, leaf_index: int) -> list[str]:
         version = self.root_version
-        return _compute_inclusion_proof(leaf_index, self._all_leaf_hashes(), version)
+        return _compute_inclusion_proof(leaf_index, _readable(self._all_leaf_hashes()), version)
 
     def verify_entry(self, leaf_index: int) -> bool:
         version = self.root_version
@@ -1832,7 +1891,7 @@ class PostgresMerkleLog:
         root = self.current_root()
         if root is None:
             return False
-        proof = _compute_inclusion_proof(leaf_index, all_hashes, version)
+        proof = _compute_inclusion_proof(leaf_index, _readable(all_hashes), version)
         return verify_inclusion_proof(
             all_hashes[leaf_index], leaf_index, proof, root, len(all_hashes),
             root_version=version,
@@ -1846,7 +1905,7 @@ class PostgresMerkleLog:
         all_hashes = self._all_leaf_hashes()
         if not _is_size(tree_size) or tree_size > len(all_hashes):
             return None
-        return compute_root(all_hashes[:tree_size], root_version=version)
+        return compute_root(_readable(all_hashes[:tree_size]), root_version=version)
 
     def consistency_proof(
         self, old_size: int, new_size: int | None = None
@@ -1952,6 +2011,8 @@ class PostgresMerkleLog:
             sample_rows = cur.fetchall()
 
         for idx, stored_hash, entry_json in sample_rows:
+            if not _is_leaf_hash(stored_hash):
+                continue  # reported below
             entry_bytes = entry_json.encode("utf-8")
             expected = _leaf_hash(entry_bytes)
             if expected != stored_hash:
@@ -1972,8 +2033,8 @@ class PostgresMerkleLog:
                     if not batch:
                         break
                     for idx, stored_hash, entry_json in batch:
-                        if idx in sampled:
-                            continue  # already checked
+                        if idx in sampled or not _is_leaf_hash(stored_hash):
+                            continue  # already checked, or reported below
                         entry_bytes = entry_json.encode("utf-8")
                         expected = _leaf_hash(entry_bytes)
                         if expected != stored_hash:
@@ -1989,7 +2050,16 @@ class PostgresMerkleLog:
             )
             all_leaf_hashes: list[str] = [row[0] for row in cur.fetchall()]
 
-        computed_root = compute_root(all_leaf_hashes, root_version=version)
+        # An append after stored_indices was read adds leaves at the end, never before one.
+        unreadable = [
+            (position, stored_indices[position] if position < len(stored_indices) else position)
+            for position, value in enumerate(all_leaf_hashes)
+            if not _is_leaf_hash(value)
+        ]
+        errors.extend(_unreadable_leaf_errors(unreadable))
+        if unreadable:  # only the heads of the sizes below the first one can be checked
+            all_leaf_hashes = all_leaf_hashes[: unreadable[0][0] + 1]
+        computed_root = "" if unreadable else compute_root(all_leaf_hashes, root_version=version)
 
         errors.extend(self._every_head_errors(all_leaf_hashes, version))
 
@@ -2002,7 +2072,7 @@ class PostgresMerkleLog:
 
         if stored_head is None:
             errors.append(f"no tree_head found for size {leaf_count}")
-        elif stored_head[0] != computed_root:
+        elif not unreadable and stored_head[0] != computed_root:
             errors.append(
                 f"root mismatch at size {leaf_count}: "
                 f"stored={stored_head[0][:16]}… computed={computed_root[:16]}…"
