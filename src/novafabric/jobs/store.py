@@ -194,8 +194,11 @@ class JobStore:
             )
         return self._terminal(job_id, worker_id, JobState.SUCCEEDED, result=result)
 
-    def fail(self, job_id: str, worker_id: str, error: str) -> Job:
-        return self._terminal(job_id, worker_id, JobState.FAILED, error=error)
+    def fail(
+        self, job_id: str, worker_id: str, error: str, result: dict[str, Any] | None = None
+    ) -> Job:
+        """Record a failure; *result* keeps whatever report the failed work produced."""
+        return self._terminal(job_id, worker_id, JobState.FAILED, result=result, error=error)
 
     def retry(self, job_id: str, worker_id: str, error: str) -> Job:
         """Record a failed attempt and return the job to the queue.

@@ -321,3 +321,50 @@ def test_the_job_is_told_which_files_are_the_server_s_own(
     client.post("/v0/replays", json={"run_id": "run-1", "mode": "dry_run"})
 
     assert started.get(timeout=30)[4] == (tmp_path / "registry.db",)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status"),
+    [("aborted", "failed"), ("failure", "completed"), ("success", "completed")],
+)
+def test_an_aborted_replay_is_a_failed_job(
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+    status: str,
+) -> None:
+    """A refused or cut-short replay must not leave a job that reads ``completed``."""
+    from novafabric.replay._engine import ReplayEngine
+    from novafabric.replay._result import ReplayResult
+
+    error = {"type": "HermeticUnavailable", "message": "bubblewrap is not on PATH"}
+    result = ReplayResult(
+        replay_id="r",
+        replay_of_run_id="run-1",
+        mode="forensic",
+        status=outcome,
+        start_time="2026-01-01T00:00:00+00:00",
+        end_time="2026-01-01T00:00:00+00:00",
+        duration_ms=0,
+        policy_flags_used=[],
+        env_warnings=[],
+        error=None if outcome == "success" else error,
+    )
+    monkeypatch.setattr(ReplayEngine, "run", lambda _self: result)
+    _make_capsule(tmp_path / "capsules", "run-1")
+    resp = client.post("/v0/replays", json={"run_id": "run-1", "mode": "forensic"})
+    assert resp.status_code == 202, resp.text
+    replay_id = resp.json()["replay_id"]
+
+    stream = client.get(f"/v0/replays/{replay_id}/events").text
+    body = client.get(f"/v0/replays/{replay_id}").json()
+
+    assert body["status"] == status
+    assert stream.rstrip().endswith(f'{{"event": "{status}", "replay_id": "{replay_id}"}}')
+    job = JobStore(tmp_path / "jobs.db").get(replay_id)
+    assert job.result is not None and job.result["report"]["status"] == outcome
+    if outcome == "aborted":
+        assert "HermeticUnavailable: bubblewrap is not on PATH" in body["error"]
+    else:
+        assert body["error"] is None

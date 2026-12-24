@@ -194,7 +194,10 @@ without a key or another variable of its own fails in a server replay; run it wi
 `nova replay`.
 
 **bubblewrap is required.** Where it cannot start, the replay ends `aborted` with
-`error.type: HermeticUnavailable` and the command does not run; Landlock is not used
+`error.type: HermeticUnavailable` and the command does not run. The **job** of any aborted
+replay reads `status: failed`, with the same reason in `error`, and its event stream ends with
+`failed` (experimental); a replay that ran and reports `failure` still reads `completed`.
+Landlock is not used
 instead, because it does not block metadata changes, and there is no opt-out. The
 server host needs `bwrap` on the server's `PATH` and permission to create
 unprivileged user namespaces. **Neither shipped deployment provides this as it is:**
