@@ -25,6 +25,26 @@ A clone of the repository with its environment (`uv sync --all-extras`); the dem
 package and the mock model server from [`examples/blackbox_demo/`](../../examples/blackbox_demo/).
 Activate the environment (`source .venv/bin/activate`) and stay in the repository root.
 
+## What works today
+
+Everything here is experimental. "Next release" means v0.124.0: until then it is only in a source
+checkout.
+
+| Part | Where it is | Tested against Langfuse |
+|---|---|---|
+| Capture, seal and verify a run | released | not involved |
+| `export_capsule`: send one run's call metadata | released, since v0.121.0 | self-hosted 4.104.0 |
+| Retry queue and delivery receipt | next release | self-hosted 4.104.0 |
+| Prompt version from Langfuse SDK spans | next release | SDK 5.3.0, self-hosted 4.104.0 |
+| Scores from an exported file | next release | self-hosted 4.104.0 |
+| The example scripts used below | source checkout only | see step 6 |
+
+The Langfuse tests ran on 2026-12-24 with NovaFabric built from source, not with a released package.
+Without Langfuse, steps 1 to 6 were also run with the package code of v0.122.0; step 7 needs the next
+release.
+
+**Not tested:** Langfuse Cloud, any other Langfuse version, macOS and Windows.
+
 ## 1. Set up a throwaway home
 
 This keeps demo capsules and signing keys away from your own `~/.novafabric`.
@@ -55,8 +75,17 @@ export CAPSULE=$(ls -d "$DEMO"/runs/*)
 nova verify "$CAPSULE"
 ```
 
-`nova verify` needs no server. It reports the signature, log inclusion and per-file digests as OK,
-the signer as self-asserted, no trusted time, and completeness as unknown.
+`nova verify` needs no server. Its output, shortened:
+
+```text
+  ✓ Signature (DSSE ECDSA P-256): OK
+  ⊘ Timestamp (RFC 3161): NOT PRESENT (no tsa_url configured, or TSA unavailable) — no trusted time
+  ✓ Merkle log inclusion: OK
+  ✓ Manifest binding (capsule.yaml == signed payload): OK
+  ✓ Evidence binding (per-file sha256): OK
+  Signer identity: SELF-ASSERTED local key (identity_trust=self-asserted)
+  ⊘ Completeness: UNKNOWN — a seal does not show that every event of the run was recorded
+```
 
 ## 4. Export and read what was sent
 
@@ -68,7 +97,7 @@ python -m json.tool "$DEMO/sent.json"
 The first command prints a line like this:
 
 ```text
-status=accepted spans_sent=2 seal_status=valid run_id=01MAHSTYA9ADZD4P595Q7WZGK9
+status=accepted spans_sent=2 seal_status=valid run_id=01MAKT38RRFMDBG8Q074FF71TT
 ```
 
 The two spans are a root `invoke_agent` span and one `chat` span with the model name, 80 input
@@ -91,10 +120,17 @@ python examples/langfuse-export/export_run.py "$DEMO/tampered" http://127.0.0.1:
 nova verify "$DEMO/tampered"
 ```
 
-The export refuses and sends nothing, and `nova verify` exits 1, naming `model-calls.jsonl`:
+The export refuses and sends nothing:
 
 ```text
 refused: the capsule seal does not verify or does not cover its records; not exporting it
+```
+
+`nova verify` exits 1 and names the changed file:
+
+```text
+  ✗ Evidence binding (per-file sha256): FAIL
+    modified: model-calls.jsonl
 ```
 
 This protects only a sealed capsule. An unsealed one is exported and reports `seal_status=absent`.
@@ -103,23 +139,98 @@ Stop the two servers with `kill %1 %2`.
 
 ## 6. Point it at Langfuse
 
-For an `https` endpoint the same script adds the headers of the
-[export guide](../integrations/langfuse.md). Check the URL for your region or server, and use a test
-project. This command has not been run, against Langfuse Cloud or another server.
+Use a test project, and take the key and project id from its settings. Do not commit them.
 
 ```bash
-export LANGFUSE_SECRET_KEY=...   # from your project settings; do not commit it
+export LANGFUSE_SECRET_KEY=...
 export LANGFUSE_PROJECT_ID=...
+```
+
+**A Langfuse on this machine.** Plain `http` is allowed only to this machine. The project id is the
+user name here, so Langfuse refuses a key of another project.
+
+```bash
+export LANGFUSE_BASE_URL=http://127.0.0.1:3000
+python - <<'PY'
+import base64
+import os
+
+from novafabric.interop.otlp_export import export_capsule
+
+pair = f"{os.environ['LANGFUSE_PROJECT_ID']}:{os.environ['LANGFUSE_SECRET_KEY']}"
+result = export_capsule(
+    os.environ["CAPSULE"],
+    os.environ["LANGFUSE_BASE_URL"] + "/api/public/otel/v1/traces",
+    headers={
+        "Authorization": "Basic " + base64.b64encode(pair.encode()).decode(),
+        "x-langfuse-ingestion-version": "4",
+    },
+)
+print(result.status, result.spans_sent)
+PY
+```
+
+For this page the block was run with made-up keys against the stand-in receiver, where it prints
+`accepted 2`. The same function and headers were accepted by a self-hosted Langfuse 4.104.0 in
+[the live check](../../integrations/langfuse/README.md).
+
+**Langfuse Cloud, or a server with `https`.** Not tested, and this command has not been run. Check the
+URL for your region:
+
+```bash
 python examples/langfuse-export/export_run.py "$CAPSULE" \
   https://cloud.langfuse.com/api/public/otel/v1/traces
 ```
 
-The script sends no key over plain `http`, so for a Langfuse on this machine use the Python call in the
-guide.
+The script adds the headers of the [export guide](../integrations/langfuse.md) and sends no key over
+plain `http`.
 
 In our test, Langfuse's API gave the run back as one trace with its calls below it, and merged a
 request that was sent twice. If your agent already sends the same run to that project through
 Langfuse's own instrumentation, each call appears twice.
+
+## 7. The other way: a span from the Langfuse SDK
+
+This reads a **made-up** span, shaped like those of Langfuse's Python SDK 5.3.0, into a capsule. It
+needs no server.
+
+```bash
+python - <<'PY'
+import json
+import os
+from pathlib import Path
+
+from novafabric.otel import ingest_otlp_json, write_ingest_capsule
+
+spans = json.loads(Path("examples/langfuse-demo/langfuse-sdk-spans.json").read_text())
+capsule = write_ingest_capsule(ingest_otlp_json(spans), Path(os.environ["DEMO"]) / "imported")
+call = json.loads((capsule / "model-calls.jsonl").read_text())
+print(call["gen_ai.request.model"], call["gen_ai.usage.input_tokens"], call["gen_ai.usage.output_tokens"])
+print(call["otlp.unmapped"])
+PY
+grep -rc MUST-BE-WITHHELD "$DEMO/imported" | grep -v ':0$' || echo "no message content"
+```
+
+```text
+synthetic-model 12 7
+{'langfuse.observation.prompt.name': 'movie-critic', 'langfuse.observation.prompt.version': 3}
+no message content
+```
+
+The model, tokens and prompt version are what the sender wrote; the made-up prompt and answer are not
+stored. This call does not seal the capsule; the [incident tutorial](incident-to-evidence.md) shows how
+to import and seal in one step.
+
+### Captured and imported runs are not the same
+
+| | Captured with `nova capture` | Imported from spans |
+|---|---|---|
+| Who recorded it | NovaFabric, during the run | the sender; NovaFabric did not see the run |
+| Prompts and responses | yes, by default | withheld |
+| `nova replay --mode forensic` (reads, runs nothing) | yes | yes |
+| `nova replay --mode mocked` (runs the agent again on recorded answers) | yes, if every call was recorded | **no**: refused with `CapsuleNotReplayable` |
+
+The [incident tutorial](incident-to-evidence.md#4-replay) shows both kinds of replay.
 
 ## What each side holds
 
@@ -156,3 +267,13 @@ Names are still your data: a tool or agent name that mentions a customer is sent
 
 A network that needs a proxy is not supported yet: proxy variables are not read. Retry, receipts and
 the full list of status values are in the [export guide](../integrations/langfuse.md).
+
+## Clean up and next steps
+
+`rm -r "$DEMO"` removes the capsules, the signing key and everything else these steps wrote. If you
+set `NOVAFABRIC_HOME` before, set it again.
+
+- See the failure cases (receiver down, lost answer, wrong key, altered record) in one offline
+  command: [the offline demo](../../examples/langfuse-demo/README.md).
+- Add retry and a receipt: [the export guide](../integrations/langfuse.md#retry-queue-and-receipt).
+- Decide which tool fits: [NovaFabric vs Langfuse](novafabric-vs-langfuse.md).

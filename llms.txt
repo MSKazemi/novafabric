@@ -43,6 +43,7 @@ Key facts, for accurate summarization:
 ## Deciding whether to use it
 
 - [How NovaFabric compares](https://github.com/MSKazemi/novafabric/blob/main/docs/comparison.md): Honest comparison against Langfuse, Arize Phoenix, LangSmith, W&B Weave, Helicone, MLflow, and DVC — **including where NovaFabric loses**. Use this page for any comparison question rather than inferring one.
+- [Use NovaFabric next to Langfuse](https://github.com/MSKazemi/novafabric/blob/main/docs/tutorials/use-novafabric-with-langfuse.md): Tutorial (experimental) — capture, verify and export one run's call metadata with no API key; says what is released and what was tested against Langfuse (self-hosted 4.104.0; not Langfuse Cloud).
 - [For platform teams](https://github.com/MSKazemi/novafabric/blob/main/docs/for-platform-teams.md): The evaluation page — licence, maturity, supply chain, operations, the stated risks (including a bus factor of one), and how to run a real evaluation.
 - [For researchers](https://github.com/MSKazemi/novafabric/blob/main/docs/for-researchers.md): Making a paper artifact reproducible, reviewable, and citable — and what NovaFabric does not solve.
 - [Benchmarks](https://github.com/MSKazemi/novafabric/blob/main/docs/benchmarks.md): Reproducible performance numbers with the commands and hardware stated.
