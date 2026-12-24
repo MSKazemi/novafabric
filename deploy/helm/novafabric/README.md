@@ -1,6 +1,8 @@
 # NovaFabric Helm chart
 
-Deploys NovaFabric backed by a Postgres metadata store, in one of two modes:
+Deploys NovaFabric with a Postgres metadata store, in one of two modes. In server mode the
+`/v0` data stays in SQLite and the capsule directory on the persistent volume
+([what is stored where](../../../docs/ops/server-deployment.md#what-is-stored-where)):
 `nova server start` — the multi-user OIDC/RBAC REST API (`mode: server`, the
 default since v0.102.0) — or `nova serve`, the experimental dashboard
 (`mode: dashboard`, see below).

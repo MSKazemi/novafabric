@@ -253,12 +253,13 @@ def test_s16_replay_serves_both_anthropic_replies_and_nothing_reaches_the_stand_
     assert score.replay.finished and score.replay.exit_code == 0
     assert score.replay.live == {"model": 0, "tool": 0, "network": 0, "side_effects": 0}
     assert score.report["status"] == "success"
-    assert score.report["fidelity_verdict"] == "faithful", score.report
+    # Its own tool ran live: re-registered in PREREGISTRATION-undeclared-tools.md.
+    assert score.report["fidelity_verdict"] == "not_compared", score.report
     assert score.report["model_calls_recorded"] == score.report["model_calls_mocked"] == 2
     assert score.report["model_calls_live"] == score.report["tool_calls_live"] == 0
     assert score.report["network_connections_live"] == 0
     assert score.report["divergences"] == []
-    assert score.verdict == "faithful"
+    assert score.verdict == "not-compared"
 
 
 # ── E7 report truthfulness: the true behaviour, xfail until fixed ────────────

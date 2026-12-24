@@ -171,7 +171,10 @@ _OWN_KEYS = frozenset({
 })
 #: Own values under a key that elsewhere holds the run's text (an intervention
 #: check's ``name`` is the spec's).
-_OWN_PATH = re.compile(r"fidelity\.checks\[\d+\]\.(name|uncompared\[\d+\]\.reason)")
+_OWN_PATH = re.compile(
+    r"fidelity\.checks\[\d+\]\.(name|uncompared\[\d+\]\.reason)"
+    r"|replay_contract\.tool_calls_undeclared\[\d+\]\.outcome"
+)
 _STREAM_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 

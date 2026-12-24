@@ -1,0 +1,41 @@
+/**
+ * Says which records of a long run have not been read yet, above every view of
+ * it, and reads the next part on request (`useRunDetail`). Nothing when the run
+ * is whole.
+ */
+import type { FullCapsule } from '../../../../lib/api';
+import Button from '../../../ui/primitives/Button';
+import { AUTO_RECORDS, readUpTo, unloadedLists } from './runPages';
+import type { RunRest } from './useRunDetail';
+
+const fmt = (n: number) => n.toLocaleString('en-US');
+
+export default function UnloadedRecords({ capsule, rest }: { capsule: FullCapsule; rest: RunRest }) {
+  const lists = unloadedLists(capsule);
+  if (lists.length === 0) return null;
+  const left = Math.max(...lists.map(l => l.total)) - (readUpTo(capsule) ?? 0);
+  return (
+    <section
+      aria-label="Records not loaded"
+      data-testid="records-not-loaded"
+      className="mb-3 rounded-lg border border-[color-mix(in_oklab,var(--color-status-pending)_40%,transparent)] bg-[var(--color-pending-tint)] p-3 space-y-1.5 text-xs text-[var(--color-text)]"
+    >
+      <p>
+        This is a long run. Loaded so far:{' '}
+        {lists.map((l, i) => (
+          <span key={l.list}>{i > 0 ? ', ' : ''}{fmt(l.held)} of {fmt(l.total)} {l.noun}</span>
+        ))}. The lists below show only what is loaded.
+      </p>
+      {rest.error !== null && (
+        <p role="alert" className="text-[var(--color-status-failure)]">Could not load more: {rest.error}</p>
+      )}
+      {rest.changed && (
+        <p role="alert">The run changed while it was read, so its parts do not fit together. Read it again from the start.</p>
+      )}
+      {/* aria-disabled, not disabled: the button keeps focus while it loads. */}
+      <Button size="sm" variant="secondary" aria-disabled={rest.loading} onClick={rest.onLoad}>
+        {rest.loading ? 'Loading more records…' : rest.changed ? 'Read the run again' : `Load ${fmt(Math.min(left, AUTO_RECORDS))} more records of each`}
+      </Button>
+    </section>
+  );
+}

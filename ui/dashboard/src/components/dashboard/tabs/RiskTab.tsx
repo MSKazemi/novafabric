@@ -12,6 +12,7 @@ import { api } from '../../../lib/api';
 import { useMutation } from '../../../lib/useMutation';
 import { useUrlState } from '../../../lib/useUrlState';
 import TabShell from './TabShell';
+import ResultCard from './ResultCard';
 import ScanCoverage, { scanIsPartial } from '../trust/ScanCoverage';
 import ActionButton from '../../ui/ActionButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
@@ -66,17 +67,6 @@ function AssureHeadline({ report }: { report: AssureReportBody }) {
 }
 
 type Check = 'assure' | 'scan' | 'diagnose' | 'classify';
-
-function ResultCard({ title, runId, children }: { title: string; runId: string; children: React.ReactNode }) {
-  return (
-    <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] p-3 text-xs space-y-1">
-      <div className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)]">
-        {title} <span className="normal-case font-mono">· run {runId}</span>
-      </div>
-      {children}
-    </div>
-  );
-}
 
 export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void }) {
   const [runId, setRunId] = useUrlState('run_id', '');

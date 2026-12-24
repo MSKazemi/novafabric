@@ -17,7 +17,6 @@ import pytest
 pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
-from tests.serve.test_inflight_body_budget import KIB, _app, _Call  # noqa: E402
 
 from novafabric.capture import secrets  # noqa: E402
 from novafabric.otel import genai_ingest, logs_ingest  # noqa: E402
@@ -26,6 +25,7 @@ from novafabric.otel.content_gate import (
     MAX_SCANNED_NAME_CHARS,
     bound_name,
 )  # noqa: E402
+from serve.test_inflight_body_budget import KIB, _app, _Call  # noqa: E402
 
 TRACES = "/api/otlp/v1/traces"
 LOGS = "/api/otlp/v1/logs"

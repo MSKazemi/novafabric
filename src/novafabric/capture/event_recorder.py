@@ -40,7 +40,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar, Token
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, ParamSpec, TypeVar
+from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
 from novafabric._capsule_fs import open_capsule_file_for_write, replace_capsule_file
 from novafabric.capture._line_append import append_line
@@ -57,6 +57,9 @@ from novafabric.capture.events import (
     VectorRetrievalEvent,
     url_without_parameters,
 )
+
+if TYPE_CHECKING:
+    from novafabric.capture._content_policy import RunContentPolicy
 
 logger = logging.getLogger(__name__)
 
@@ -543,6 +546,8 @@ def bind_capture(
     this function was added to close. A half passed as ``None`` resolves to the
     enclosing binding's, exactly as if this capture had not bound it.
     """
+    if recorder is not None and recorder.content_policy is None:
+        recorder.content_policy = getattr(writer, "content_policy", None)
     handle = secrets.token_urlsafe(16)
     scope = _CaptureScope(
         handle=handle,
@@ -768,7 +773,13 @@ class EventRecorder:
     swallowed so a bookkeeping failure can never block the agent workflow.
     """
 
-    def __init__(self, capsule_dir: Path, run_id: str, capsule_id: str) -> None:
+    def __init__(
+        self, capsule_dir: Path, run_id: str, capsule_id: str,
+        *, content_policy: RunContentPolicy | None = None,
+    ) -> None:
+        #: What of an event's content is stored: the policy of the capsule's writer, which
+        #: :func:`bind_capture` fills in when it is ``None``. Without one, all of it.
+        self.content_policy = content_policy
         self._capsule_dir = capsule_dir
         self._run_id = run_id
         self._capsule_id = capsule_id
@@ -796,6 +807,7 @@ class EventRecorder:
         # while another capture was live, per stream: the thread may have been serving another
         # run, and nothing says which. Counts only, never content.
         self._discarded_ambiguous: dict[str, int] = {}
+        self._uncertain: dict[str, int] = {}
         # Set when the capture is released: nothing is appended afterwards.
         self._closed = False
 
@@ -870,6 +882,12 @@ class EventRecorder:
         if self._refuse_ambiguous(filename):
             return
         try:
+            if self.content_policy is not None and not self.content_policy.is_legacy:
+                from novafabric.capture._event_content_projection import (
+                    apply_event_content_policy,
+                )
+
+                data = apply_event_content_policy(filename, data, self.content_policy)
             line = json.dumps(data, separators=(",", ":")) + "\n"
             with self._lock as held:
                 if not held:
@@ -981,12 +999,16 @@ class EventRecorder:
         except Exception:  # pragma: no cover — last-resort guard
             pass
 
-    def merge_drops(self, counts: Mapping[str, int], *, source: str) -> None:
+    def merge_drops(
+        self, counts: Mapping[str, int], *, source: str,
+        uncertain: Mapping[str, int] | None = None,
+    ) -> None:
         """Add drops another recorder counted, e.g. the workload process's (M14).
 
         The counts join :attr:`drop_counts`, and :meth:`finalize_health` then
         breaks the total down by source in the optional ``sources`` block. A
-        non-positive or non-integer count is ignored. Never raises.
+        non-positive or non-integer count is ignored. *uncertain* is the share of
+        *counts* that may have been recorded after all. Never raises.
         """
         try:
             with self._lock:
@@ -996,6 +1018,8 @@ class EventRecorder:
                         continue
                     self._drops[stream] = self._drops.get(stream, 0) + n
                     bucket[stream] = bucket.get(stream, 0) + n
+                for stream, n in (uncertain or {}).items():
+                    self._uncertain[stream] = self._uncertain.get(stream, 0) + n
         except Exception:  # pragma: no cover — last-resort guard
             pass
 
@@ -1057,6 +1081,7 @@ class EventRecorder:
                 disabled = dict(self._disabled)
                 unattributed = dict(self._unattributed)
                 discarded = dict(self._discarded_ambiguous)
+                uncertain = dict(self._uncertain)
             if not drops and not tampered:
                 return
             target_dir = capsule_dir or self._capsule_dir
@@ -1078,6 +1103,10 @@ class EventRecorder:
             # unattributed_events, with the same counts as dropped_events). Counts only.
             if discarded:
                 report["discarded_ambiguous_events"] = discarded
+            # Additive, optional: the share of dropped_events of which it is not known
+            # whether they were lost (an api-proxy had to forget what it recorded).
+            if uncertain:
+                report["uncertain_events"] = uncertain
             # Additive, optional (M14): present only when another process's
             # drops were merged in, so every earlier report shape is unchanged.
             sources = self._sources_block()

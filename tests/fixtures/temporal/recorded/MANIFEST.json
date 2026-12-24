@@ -1,0 +1,17 @@
+{
+ "producer": {
+  "archive_sha256": "sha256:aa4f18975ef08c367052549568e06f94038a6c3755c4581fa1556f5eb62fa24f",
+  "license": "MIT",
+  "name": "temporal",
+  "version": "temporal version 1.11.0 (Server 1.33.0, UI 2.61.0)"
+ },
+ "recorded_with": "integrations/temporal/live/record.py",
+ "sdk": {
+  "license": "MIT",
+  "name": "temporalio",
+  "version": "1.38.0"
+ },
+ "sha256": {
+  "history.json": "sha256:75bf7ce70347e185330cd3f4c53c9b70dae82c4ed3b66bca34beadd3954f1093"
+ }
+}

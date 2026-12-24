@@ -30,6 +30,7 @@
  */
 import type { FullCapsule, RunSummary } from '../../../../lib/api';
 import { contentNotStored, durationWithheld, isWithheldText } from './eventContent';
+import { totalOf, unloadedCalls } from './runPages';
 
 export type EventStream = 'model' | 'transport' | 'tool';
 export type EventProvenance = 'recorded' | 'transport' | 'replay-record' | 'replay-placeholder';
@@ -252,13 +253,6 @@ export function buildRunEvents(capsule: FullCapsule): RunEventsModel {
   if (capsule.capsule_available === false) {
     gaps.push('The capsule files are not on disk: only indexed metadata is available, so no events can be listed.');
   }
-  const declaredTools = num(manifest.tool_call_count);
-  if (declaredTools !== null && capsule.capsule_available !== false && declaredTools !== tool.length) {
-    gaps.push(
-      `The manifest declares ${declaredTools} tool call${declaredTools === 1 ? '' : 's'}; `
-      + `tool-calls.jsonl holds ${tool.length}.`,
-    );
-  }
   if (untimed.length > 0) {
     gaps.push(
       `${untimed.length} event${untimed.length === 1 ? ' has' : 's have'} no recorded start time; `
@@ -309,9 +303,56 @@ export function unreadCallLines(capsule: FullCapsule): number {
 
 /** Why "no failed call" is not certain for this run, or null. */
 export function unreadCallsCaveat(capsule: FullCapsule): string | null {
-  const n = unreadCallLines(capsule);
-  if (n === 0) return null;
-  return `${n} call record${n === 1 ? '' : 's'} could not be read, so a failed call may be missing.`;
+  const damaged = unreadCallLines(capsule);
+  const notLoaded = unloadedCalls(capsule);
+  const why: string[] = [];
+  if (damaged > 0) why.push(`${damaged} call record${damaged === 1 ? '' : 's'} could not be read`);
+  if (notLoaded > 0) why.push(`${notLoaded} call record${notLoaded === 1 ? ' is' : 's are'} not loaded yet`);
+  return why.length === 0 ? null : `${why.join(' and ')}, so a failed call may be missing.`;
+}
+
+/** Said of an id or event key that is not among the records at hand. */
+export function notHeldReason(capsule: FullCapsule): string {
+  return unloadedCalls(capsule) > 0 ? 'not among the records loaded so far' : "not in this run's capsule";
+}
+
+export interface CallCountDifference {
+  noun: 'model call' | 'tool call';
+  file: string;
+  /** The manifest's `model_call_count` / `tool_call_count`. */
+  declared: number;
+  /** The records of that kind the server read from `file`, the whole run counted. */
+  read: number;
+  /** Lines of `file` the server could not read; they may be the missing calls. */
+  unread: number;
+}
+
+/**
+ * Where the manifest's call counts differ from the calls that were read. It says
+ * the record disagrees with itself, never that the run failed. Nothing is said
+ * when the manifest declares no count, when only indexed metadata is at hand, or
+ * for a capsule from before HTTP attempts were set apart (ADR-0305), whose
+ * `model_call_count` counted them too.
+ */
+export function callCountDifferences(capsule: FullCapsule): CallCountDifference[] {
+  if (capsule.capsule_available === false) return [];
+  const manifest = (capsule.manifest ?? {}) as Record<string, unknown>;
+  const unread = (file: string) => unreadLines(capsule).find(u => u.file === file)?.lines ?? 0;
+  const out: CallCountDifference[] = [];
+  const models = totalOf(capsule, 'model_calls');
+  const declaredModels = num(manifest.model_call_count);
+  if (declaredModels !== null && declaredModels !== models
+    && declaredModels !== models + totalOf(capsule, 'transport_model_calls')) {
+    const file = 'model-calls.jsonl';
+    out.push({ noun: 'model call', file, declared: declaredModels, read: models, unread: unread(file) });
+  }
+  const tools = totalOf(capsule, 'tool_calls');
+  const declaredTools = num(manifest.tool_call_count);
+  if (declaredTools !== null && declaredTools !== tools) {
+    const file = 'tool-calls.jsonl';
+    out.push({ noun: 'tool call', file, declared: declaredTools, read: tools, unread: unread(file) });
+  }
+  return out;
 }
 
 const MODEL_CACHE = new WeakMap<FullCapsule, RunEventsModel>();

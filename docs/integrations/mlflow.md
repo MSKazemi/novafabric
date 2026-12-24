@@ -165,6 +165,7 @@ The run is named after the capsule run id and gets these tags, and nothing else 
 | `novafabric.capsule.global_run_id`, `novafabric.capsule.parent_run_id` | Ids shared by the capsules of a distributed job | Recorded in the capsule |
 | `novafabric.capsule.rank` | Worker rank | Recorded in the capsule |
 | `novafabric.slurm.job_id`, `.array_job_id`, `.array_task_id` | SLURM numbers | Recorded in the capsule |
+| `novafabric.slurm.restart_count` | How often SLURM had restarted the job. Attempts of a requeued job share the job id and differ here | Recorded in the capsule. A first attempt has no such tag |
 
 No prompts, responses, environment, command line, file paths, host names, partition or cluster
 names, metrics or timings are sent. A value that does not look like an identifier is left out. The

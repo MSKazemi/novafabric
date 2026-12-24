@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from novafabric.capture import _tool_codec as codec
 from novafabric.capture import _tool_scope
+from novafabric.capture._content_projection import NOT_RECORDED_TEXT
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_writer
 from novafabric.capture.hooks._fail_open import (
@@ -222,7 +223,7 @@ class PythonToolHook:
                 "type": type(error).__name__,
                 "message": (
                     exception_text(error) if payloads
-                    else "(not recorded at this capture level)"
+                    else NOT_RECORDED_TEXT
                 ),
                 "traceback_ref": None,
             }

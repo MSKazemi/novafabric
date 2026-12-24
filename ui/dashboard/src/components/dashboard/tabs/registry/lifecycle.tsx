@@ -24,7 +24,7 @@ export function StatusBadge({ status }: { status: string }) {
     development: 'text-[var(--color-text-faint)] bg-[var(--color-bg-sunken)]',
     staging: 'text-[var(--color-status-pending)] bg-[color-mix(in_oklab,var(--color-status-pending)_12%,transparent)]',
     production: 'text-[var(--color-status-success)] bg-[color-mix(in_oklab,var(--color-status-success)_12%,transparent)]',
-    archived: 'text-[var(--color-text-faint)] bg-[var(--color-bg-sunken)] opacity-60',
+    archived: 'text-[var(--color-text-faint)] bg-[var(--color-bg-sunken)]',
   };
   return (
     <span className={clsx('text-2xs uppercase tracking-wider px-1.5 py-px rounded font-medium', colors[status] ?? colors.development)}>

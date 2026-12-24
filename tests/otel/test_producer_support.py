@@ -53,6 +53,7 @@ def _ingest(*blocks: dict[str, Any]) -> GenAIIngestResult:
         ("mastra/workflow-resume.pb", ["@mastra/otel-exporter@1.6.5"], "tested"),
         ("nemoguardrails-0.25.0/iorails-allowed.pb", ["nemo-guardrails@0.25.0"], "tested"),
         ("nemoguardrails-0.25.0/llmrails-allowed.pb", ["nemo_guardrails@0.25.0"], "tested"),
+        ("langfuse-sdk-5.3.0/failed.pb", ["langfuse-sdk@5.3.0"], "tested"),
         # Toolkit 1.10.0 reports 1.0.0, so its release cannot be told from the export.
         ("nvidia-nat-1.10.0/workflow.pb", ["nat@1.0.0"], "unidentified"),
     ],

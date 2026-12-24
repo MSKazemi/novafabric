@@ -1,0 +1,12 @@
+{
+ "producer": {
+  "license": "MIT",
+  "name": "langfuse",
+  "version": "5.3.0",
+  "wheel_sha256": "sha256:06a9c8971116227394d44f4d616b3c4c21508213b72d4802f0eaa8da96badbce"
+ },
+ "sha256": {
+  "failed.pb": "sha256:ea8fa5cfe09455aa256f12347b75798a58decfae30ba29f09297d22f97f0f0cd",
+  "run.pb": "sha256:7e7cdb12e23dbeee8b9842abf4ae73856283752379850aacb816a3f6a0578e60"
+ }
+}

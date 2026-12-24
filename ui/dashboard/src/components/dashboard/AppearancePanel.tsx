@@ -28,11 +28,11 @@ export function applyAppearance(theme: Theme, accent: Accent, density: Density):
 }
 
 const ACCENTS: ReadonlyArray<{ id: Accent; darkColor: string; lightColor: string; label: string }> = [
-  { id: 'green',  darkColor: '#c4f0a8', lightColor: '#2f6a14', label: 'Green'  },
+  { id: 'green',  darkColor: '#c4f0a8', lightColor: '#2e6714', label: 'Green'  },
   { id: 'violet', darkColor: '#c4a8f0', lightColor: '#6b2fb3', label: 'Violet' },
-  { id: 'cyan',   darkColor: '#a8e4f0', lightColor: '#0d7490', label: 'Cyan'   },
-  { id: 'amber',  darkColor: '#f0d4a8', lightColor: '#8a5a00', label: 'Amber'  },
-  { id: 'rose',   darkColor: '#f0a8c4', lightColor: '#b02060', label: 'Rose'   },
+  { id: 'cyan',   darkColor: '#a8e4f0', lightColor: '#0b637b', label: 'Cyan'   },
+  { id: 'amber',  darkColor: '#f0d4a8', lightColor: '#7e5200', label: 'Amber'  },
+  { id: 'rose',   darkColor: '#f0a8c4', lightColor: '#a71e5b', label: 'Rose'   },
 ];
 
 const THEME_OPTS: Array<{ v: Theme; label: string; icon: string }> = [

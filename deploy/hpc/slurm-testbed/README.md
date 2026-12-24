@@ -82,6 +82,22 @@ make slurm-testbed-down   # remove the containers and the volumes
    `nova` cannot look into the forwarder, which holds the server's password; and that the node
    is never drained. The configuration it adds is removed afterwards.
 
+**Not part of `make test-live-slurm`:** `deploy/hpc/slurm-testbed/testbed.sh offline-mlflow`, which
+needs the test bed up and installs MLflow 3.19.0 (Apache-2.0) from PyPI on the shared volume. It takes
+the default route away from `c1`, captures and seals a job array of two tasks there (one fails on
+purpose), and only then starts an MLflow server on the submit node and publishes the two capsules with
+`publish_run` ([guide](../../../docs/integrations/mlflow.md#publishing-offline-runs-later)). It requires
+that the job made no connection to the tracking address it was given; that the capsules verify before
+the server exists and after it has stopped; that a server which is down changes nothing; that
+publishing twice leaves two runs, tagged with identifiers only; and that no job output or path is in
+MLflow's files. The route is put back at the end.
+
+Also separate, and with nothing to download: `deploy/hpc/slurm-testbed/testbed.sh requeue`. It
+captures a batch job, sends it back to the queue with `scontrol requeue` while it runs, and captures
+it again under the same job id. It requires that Slurm reports one restart, that the first capsule
+has no `host.slurm.restart_count` and the second has `1`, that both validate, and that the tags for
+MLflow differ in the same way. Slurm holds a requeued job for about two minutes, so it takes a few.
+
 Other entry points: `deploy/hpc/slurm-testbed/testbed.sh logs` (every daemon's log),
 `testbed.sh shell` (a shell as `nova` on the submit node), `testbed.sh sync`.
 
@@ -111,6 +127,11 @@ runs reuse Docker's build cache. `down` keeps the images; remove them with
 - **No site policy.** No accounts or QOS are enforced (`AccountingStorageEnforce` is
   unset), a prolog and epilog are configured only during `epilog-drain.sh`, and there is only
   one partition.
+- **Offline means no default route.** In `offline-mlflow` the compute node still reaches the other
+  containers of the test bed, as a node reaches its cluster. Both array tasks run on one node, and
+  several ranks in one job are not tried.
+- **One kind of restart.** `requeue` uses `scontrol requeue` once, after the first capture has ended. A
+  node failure, a preemption and an attempt that is stopped in the middle of a capture are not tried.
 - **Not the leaf and hub.** The drain proof's jobs write segments with a small script, not
   with an instrumented program, and its destination is a single NATS server, not the leaf and
   hub of [`../README.md`](../README.md).

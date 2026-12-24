@@ -1114,9 +1114,9 @@ ROWS: tuple[SurfaceRow, ...] = (
         ),
         replay="not intercepted",
         replay_note=(
-            "runs **live** (listed in the advisory fidelity check `undeclared_tool_calls`; the "
-            "verdict is unchanged); the result it sends back is compared with the recorded one "
-            "(redacted digests, by `tool_call_id`): a difference is reported in "
+            "runs **live** (named in `replay_contract.tool_calls_undeclared`, and the verdict is "
+            "then never `faithful`, experimental); the result it sends back is compared with the "
+            "recorded one (redacted digests, by `tool_call_id`): a difference is reported in "
             "`replay_contract.tool_result_echo` (report-only, experimental, ADR-0306 "
             "D10). The request carrying it is then a changed model request, which fails a "
             "strict replay unless `--allow-request-changes`; a capsule that kept no request "
@@ -1127,6 +1127,8 @@ ROWS: tuple[SurfaceRow, ...] = (
         asynchronous="—",
         status="not controlled",
         evidence=(
+            "tests/replay/test_undeclared_tools_are_not_faithful.py"
+            "::test_a_tool_that_ran_live_is_named_and_never_faithful",
             f"{_ECHO}::test_the_echo_check_of_a_changed_tool_result_is_report_only",
             f"{_ECHO}::test_a_capsule_without_request_messages_reports_not_checked_never_matched",
             f"{_SLICE4}::test_the_echo_check_compares_anthropic_tool_results",

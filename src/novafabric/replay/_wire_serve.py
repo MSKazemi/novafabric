@@ -108,6 +108,13 @@ def recorded_streamed(record: dict[str, Any]) -> bool:
     return isinstance(response, dict) and response.get("streamed") is True
 
 
+def recorded_chunks(record: dict[str, Any]) -> list[str]:
+    """The recorded body's text chunks; none when the record cannot be served."""
+    if unservable_reason(record) is not None:
+        return []
+    return list(_ext(record)[WIRE_RESPONSE_EXT]["chunks"])
+
+
 def _key_version(recorded: dict[str, Any]) -> int | None:
     """The match-key version of a recorded request: 1 when it names none, ``None`` when
     this NovaFabric cannot compute it (a newer recording, or not a version)."""

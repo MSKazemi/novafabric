@@ -1563,7 +1563,7 @@ class EvidenceScope:
         elif kind is None and manifest_marks_incomplete(directory):
             kind = "marker"
         flags["capture_incomplete"] = kind is not None
-        incomplete = [] if kind is None else [incomplete_capsule_message(kind)]
+        incomplete = [] if kind is None else [incomplete_capsule_message(kind, directory)]
 
         if seal_mode is None:
             removed = _removed_seal(directory)

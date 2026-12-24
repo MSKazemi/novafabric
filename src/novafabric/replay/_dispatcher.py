@@ -122,6 +122,7 @@ from novafabric.replay._contract import (
     ReplayEventLog,
     ToolCallMatcher,
     interceptable_tool_calls,
+    model_queue_key,
     model_queues,
     nested_boundary_ids,
     nested_within,
@@ -209,6 +210,12 @@ from novafabric.replay._servability import (
 )
 from novafabric.replay._stream_bytes import StreamPlan, body_outcome, stream_state
 from novafabric.replay._tool_call_outcomes import AFTER_DIVERGENCE
+from novafabric.replay._undeclared_tools import (
+    ANSWERED_EVENT,
+    ASKED_EVENT,
+    is_handoff_answer,
+    only_tool_allowed,
+)
 from novafabric.replay._unrecorded_model_call import (
     MODEL_API_SURFACE,
     MODEL_BODY_SURFACE,
@@ -229,8 +236,10 @@ from novafabric.replay._wire_serve import (
     request_mismatch,
 )
 from novafabric.replay._wire_serve import httpx_response as _wire_transport_response
+from novafabric.replay._wire_serve import recorded_chunks as wire_recorded_chunks
 from novafabric.replay._wire_serve import served_response as wire_served_response
 from novafabric.replay._wire_serve import unservable_reason as wire_unservable_reason
+from novafabric.replay._wire_tool_calls import gemini_results, wire_tool_calls
 
 logger = logging.getLogger(__name__)
 
@@ -244,22 +253,34 @@ REPLAY_DISPATCHER_UNAVAILABLE_EXIT = 86
 REFUSE_UNDECLARED_ENV = "NOVAFABRIC_REPLAY_REFUSE_UNDECLARED"
 
 
-def undeclared_tool_names(stored: dict[str, Any], recorded: frozenset[str]) -> list[str]:
-    """Names of the tool calls in a recorded model reply that *recorded* lacks.
+def undeclared_tool_calls(
+    stored: dict[str, Any], recorded: frozenset[str]
+) -> list[dict[str, Any]]:
+    """The tool calls (``id``, ``name``) of a recorded model reply that *recorded* lacks.
 
-    The reply is in the stored (provider-neutral) form every served surface is
-    built from: ``gen_ai.response.choices[].message.tool_calls[].name``.
+    The reply is in the stored (provider-neutral) form every SDK surface is built
+    from: ``gen_ai.response.choices[].message.tool_calls[].name``. A generic-wire
+    record is served as the body the provider sent, so there the body is read.
     """
-    names: list[str] = []
+    if model_queue_key(stored) == GENERIC_WIRE_QUEUE:
+        asked = wire_tool_calls(wire_recorded_chunks(stored))
+        return [call for call in asked if call["name"] not in recorded]
+    calls: list[dict[str, Any]] = []
     for choice in _choices(stored):
         message = choice.get("message")
         refs = message.get("tool_calls") if isinstance(message, dict) else None
         for ref in refs if isinstance(refs, list) else []:
             if not isinstance(ref, dict) or not isinstance(ref.get("name"), str):
                 continue
-            if ref["name"] and ref["name"] not in recorded and ref["name"] not in names:
-                names.append(ref["name"])
-    return names
+            if ref["name"] and ref["name"] not in recorded:
+                calls.append({"id": ref.get("id"), "name": ref["name"]})
+    return calls
+
+
+def undeclared_tool_names(stored: dict[str, Any], recorded: frozenset[str]) -> list[str]:
+    """The names of :func:`undeclared_tool_calls`, each once."""
+    return list(dict.fromkeys(c["name"] for c in undeclared_tool_calls(stored, recorded)))
+
 
 #: Provider-finish-reason extension written at capture (issue #12).
 _PROVIDER_FINISH_REASONS_EXT = "io.novafabric.provider_finish_reasons"
@@ -1320,6 +1341,8 @@ class MockModelDispatcher:
         #: The same names, always: a served reply that asks for another one is
         #: reported, because that function runs live if the workload runs it.
         self._recorded_tool_names = recorded_tool_names
+        #: The calls so reported and not answered yet: tool call id -> tool name.
+        self._undeclared_open: dict[str, str] = {}
         self._order = recorded_provider_order(model_calls)
         #: A capsule captured before ADR-0304 never recorded its async or
         #: streamed calls; serving one from the queue would hand it another
@@ -2191,6 +2214,40 @@ class MockModelDispatcher:
         except Exception:  # noqa: BLE001 -- a report-only check never breaks a replay
             pass
 
+    def _note_asked(
+        self, queue: str, record: dict[str, Any], request: dict[str, Any] | None,
+        calls: list[dict[str, Any]],
+    ) -> None:
+        """Report the calls of a served reply that the capsule holds no result for.
+        Which of them ran is decided from what the workload sends next."""
+        only = only_tool_allowed(request)
+        for call in calls:
+            if isinstance(call["id"], str) and call["id"]:
+                self._undeclared_open[call["id"]] = call["name"]
+        self._events.emit(
+            ASKED_EVENT, queue=queue,
+            tool_names=list(dict.fromkeys(c["name"] for c in calls)),
+            calls=[{**c, "output_only": c["name"] == only} for c in calls],
+            model_call_id=record.get("model_call_id"),
+        )
+
+    def _note_answers(self, request: dict[str, Any]) -> None:
+        """Report each undeclared call this request sends a result back for: the workload
+        answered it, because replay did not. Once per call; the result is not logged."""
+        if not self._undeclared_open:
+            return
+        try:
+            results = tool_result_messages(request_messages(request)) or {}
+            for call_id, value in {**results, **gemini_results(request)}.items():
+                name = self._undeclared_open.pop(call_id, None)
+                if name is not None:
+                    self._events.emit(
+                        ANSWERED_EVENT, tool_call_id=call_id, tool_name=name,
+                        handoff=is_handoff_answer(name, value),
+                    )
+        except Exception:  # noqa: BLE001 -- a report never breaks a replay
+            pass
+
     def _check_request(
         self, queue: str, idx: int, record: dict[str, Any], request: dict[str, Any]
     ) -> None:
@@ -2370,6 +2427,7 @@ class MockModelDispatcher:
             ))
         record = records[idx]
         if request is not None:
+            self._note_answers(request)
             self._check_echo(queue, idx, record, request)
             self._check_request(queue, idx, record, request)
         if is_recorded_model_error(record) and not is_returned_failed_response(record):
@@ -2427,12 +2485,9 @@ class MockModelDispatcher:
             asynchronous=asynchronous,
         )
         if self._recorded_tool_names is not None:
-            names = undeclared_tool_names(record, self._recorded_tool_names)
-            if names:
-                self._events.emit(
-                    "undeclared_tool_asked", queue=queue, tool_names=names,
-                    model_call_id=record.get("model_call_id"),
-                )
+            calls = undeclared_tool_calls(record, self._recorded_tool_names)
+            if calls:
+                self._note_asked(queue, record, request, calls)
         return record, None
 
     def _recorded_exception(

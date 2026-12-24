@@ -161,6 +161,10 @@ def _tags(run_id: str, digest: str, manifest: dict[str, Any]) -> dict[str, str]:
             value = slurm.get(key)
             if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 20:
                 tags[f"novafabric.slurm.{key}"] = value
+        # Tells the attempts of a requeued job apart; they share the job id.
+        restarts = slurm.get("restart_count")
+        if type(restarts) is int and 0 <= restarts < 10**9:
+            tags["novafabric.slurm.restart_count"] = str(restarts)
     return tags
 
 

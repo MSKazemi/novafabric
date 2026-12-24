@@ -25,21 +25,58 @@ function readParam(key: string): string | null {
   return new URLSearchParams(window.location.search).get(key);
 }
 
-function writeParam(key: string, value: string | null, push: boolean): void {
+/**
+ * How a URL write enters the browser history.
+ *
+ * - `push`: one deliberate choice (a click, an applied filter); Back undoes it.
+ * - `replace`: rewrites the current entry (typing, a view switch).
+ * - `{ browse: name }`: stepping through many values with the keyboard (rows of a
+ *   list, the parts of a date). The first step adds an entry, so Back returns to
+ *   what was chosen before; the next steps of the same `name` rewrite that entry.
+ *   No timer decides when a choice "settles": any other write ends the series.
+ */
+export type HistoryMode = 'push' | 'replace' | { browse: string };
+
+/** `history.state` key naming the series of steps the current entry belongs to. */
+const BROWSE_STATE_KEY = 'novafabricBrowse';
+
+function historyState(): Record<string, unknown> {
+  const state: unknown = window.history.state;
+  return state && typeof state === 'object' ? (state as Record<string, unknown>) : {};
+}
+
+/** Write several query parameters as one history change; null or '' removes a key. */
+export function writeUrlParams(updates: Record<string, string | null>, mode: HistoryMode): void {
   if (typeof window === 'undefined') return;
   const params = new URLSearchParams(window.location.search);
-  if (value === null || value === '') params.delete(key);
-  else params.set(key, value);
+  const before = params.toString();
+  for (const [key, value] of Object.entries(updates)) {
+    if (value === null || value === '') params.delete(key);
+    else params.set(key, value);
+  }
   const qs = params.toString();
+  // Compared as parameters: a link may spell the same value with other escapes.
+  if (qs === before) return;
   const url = window.location.pathname + (qs ? `?${qs}` : '') + window.location.hash;
-  if (url === window.location.pathname + window.location.search + window.location.hash) return;
-  if (push) window.history.pushState({}, '', url);
-  else window.history.replaceState({}, '', url);
+  if (mode === 'push') window.history.pushState({}, '', url);
+  else if (mode === 'replace') window.history.replaceState({}, '', url);
+  else if (historyState()[BROWSE_STATE_KEY] === mode.browse) {
+    window.history.replaceState({ [BROWSE_STATE_KEY]: mode.browse }, '', url);
+  } else window.history.pushState({ [BROWSE_STATE_KEY]: mode.browse }, '', url);
+}
+
+/** End a series of steps (its field was left): the next step is a new entry. */
+export function endUrlBrowse(): void {
+  if (typeof window === 'undefined') return;
+  const { [BROWSE_STATE_KEY]: series, ...rest } = historyState();
+  if (series !== undefined) window.history.replaceState(rest, '', window.location.href);
 }
 
 export interface UrlStateOptions {
   /** Record the change as a new history entry (Back undoes it). */
   push?: boolean;
+  /** Record a series of changes to this key as one history entry. */
+  browse?: boolean;
 }
 
 /**
@@ -54,11 +91,15 @@ export function useUrlState(
 ): [string, (next: string) => void] {
   const [value, setValue] = useState<string>(() => readParam(key) ?? defaultValue);
   const push = options.push === true;
+  const browse = options.browse === true;
 
   const set = useCallback((next: string) => {
     setValue(next);
-    writeParam(key, next === defaultValue ? null : next, push);
-  }, [key, defaultValue, push]);
+    writeUrlParams(
+      { [key]: next === defaultValue ? null : next },
+      browse ? { browse: key } : push ? 'push' : 'replace',
+    );
+  }, [key, defaultValue, push, browse]);
 
   // Reflect external history navigation (back/forward) into local state.
   useEffect(() => {

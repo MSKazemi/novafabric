@@ -41,6 +41,9 @@ class DiffReport:
     #: What a content policy withheld outside the model and tool calls and is not shown
     #: to be equal -> why (``diff._withheld``). Internal and experimental, as the policy.
     withheld_not_compared: dict[str, str] = field(default_factory=dict)
+    #: The same for what a run without a content policy left out at its capture level. A
+    #: note only: it changes neither :attr:`is_complete` nor the exit code.
+    not_recorded: dict[str, str] = field(default_factory=dict)
 
     @property
     def changed_count(self) -> int:
@@ -72,6 +75,26 @@ class DiffReport:
         removed calls, so a gate on it passed when calls appeared or vanished.
         """
         return (self.changed_count + self.added_count + self.removed_count) > 0
+
+    @property
+    def differing_sections(self) -> list[dict[str, Any]]:
+        """The sections that make :attr:`has_changes` true, with their counts."""
+
+        def calls(section: str, pairs: list[dict[str, Any]]) -> dict[str, Any]:
+            kinds = ("changed", "added", "removed")
+            return {"section": section} | {k: sum(1 for p in pairs if p.get(k)) for k in kinds}
+
+        def entries(section: str, changes: list[dict[str, Any]]) -> dict[str, Any]:
+            return {"section": section, "changed": len(changes), "added": 0, "removed": 0}
+
+        rows = (
+            entries("environment", self.env_changes),
+            calls("model_calls", self.model_call_pairs),
+            calls("tool_calls", self.tool_call_pairs),
+            entries("outputs", self.output_changes),
+            entries("assets", self.asset_changes),
+        )
+        return [row for row in rows if row["changed"] or row["added"] or row["removed"]]
 
     @property
     def content_not_comparable_count(self) -> int:
@@ -194,6 +217,8 @@ class DiffReport:
             document["incomplete_captures"] = list(self.incomplete_captures)
         if self.withheld_not_compared:
             document["withheld_not_compared"] = dict(self.withheld_not_compared)
+        if self.not_recorded:
+            document["not_recorded"] = dict(self.not_recorded)
         return document
 
     def write(self, output_path: Path) -> None:

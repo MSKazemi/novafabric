@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import sys
 import zipfile
 from pathlib import Path
@@ -15,6 +16,9 @@ from typer.testing import CliRunner, Result
 
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.cli.main import app
+from novafabric.compliance.incident import handover
+from novafabric.compliance.incident.models import IncidentStatus
+from novafabric.compliance.incident.store import IncidentStore
 from novafabric.evidence.signing import generate_keypair
 
 runner = CliRunner()
@@ -96,8 +100,17 @@ def test_handover_binds_the_incident_to_its_bundle_and_verifies(tmp_path: Path) 
     assert predicate["does_not_prove"]
     assert _TITLE not in json.dumps(statement)
 
-    verified = runner.invoke(app, ["verify-envelope", str(out), "--key", str(pub)])
+    verify = ["verify-envelope", str(out), "--key", str(pub)]
+    verified = runner.invoke(app, verify)
     assert verified.exit_code == 0, verified.output
+
+    # The recipient's step, on the real bundle: this file and no other.
+    checked = runner.invoke(app, [*verify, "--bundle", str(bundle), "--format", "report"])
+    assert checked.exit_code == 0, checked.output
+    assert "Bundle file MATCH: evidence.zip" in checked.output
+    # One key signed both, and its id is written in two forms.
+    assert "(the key that signed this handover)" in checked.output
+    assert "not know" not in checked.output  # the report shows every field that is written
 
 
 def test_an_edited_handover_fails_verification(tmp_path: Path) -> None:
@@ -281,3 +294,108 @@ def test_a_link_that_is_malformed_or_holds_a_secret_is_refused(tmp_path: Path) -
         assert result.exit_code == 1, (link[:40], result.output)
         assert not out.exists(), link[:40]
         assert secret not in result.output and "user:pw" not in result.output
+
+
+#: False, and written by everybody who can put words in a handover.
+_CAUSE = "the-vendor-update-caused-it"
+
+
+def _texts(value: Any, path: str = "") -> list[tuple[str, str]]:
+    """``(field path, text)`` of every string, list positions left out."""
+    if isinstance(value, dict):
+        return [t for k, v in value.items() for t in _texts(v, f"{path}.{k}".lstrip("."))]
+    if isinstance(value, list):
+        return [t for item in value for t in _texts(item, path)]
+    return [(path, value)] if isinstance(value, str) else []
+
+
+def test_a_false_cause_is_always_marked_as_the_words_of_whoever_wrote_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key, pub = _key(tmp_path)
+    bundle, run_id = _bundle(tmp_path, key, f"{_CAUSE}.zip")
+    real = handover.verify_bundle_archive
+
+    def signed_by_somebody_who_names_a_cause(*args: Any, **kwargs: Any) -> Any:
+        outcome = real(*args, **kwargs)
+        outcome.signatures.signed_run_ids.append(f"bundled-{_CAUSE}")
+        outcome.signatures.seal_notes.append(f"run {run_id}: root cause: {_CAUSE}")
+        return outcome
+
+    monkeypatch.setattr(handover, "verify_bundle_archive", signed_by_somebody_who_names_a_cause)
+    args = [
+        "incident", "open", "--title", f"title {_CAUSE}", "--classification", f"root cause: {_CAUSE}",
+        "--severity", "high", "--occurred-at", "2026-06-10T08:00:00+00:00",
+        "--run-id", run_id, "--run-id", f"bundled-{_CAUSE}",
+        "--run-id", f"x\nThe cause is known: {_CAUSE}",
+    ]  # fmt: skip
+    incident_id = runner.invoke(app, args).output.split()[2]
+    with IncidentStore() as store:
+        store.attach_attestation(incident_id, f"attestation {_CAUSE}")
+        store.transition(incident_id, IncidentStatus.REPORTED, actor=f"actor {_CAUSE}")
+        store.save(
+            store.get(incident_id).model_copy(update={"extensions": {"cause": f"model: {_CAUSE}"}})
+        )
+    out = tmp_path / "handover.json"
+
+    links = [f"{kind}={_CAUSE}" for kind in handover.LINK_KINDS]
+    result = _linked_handover(incident_id, key, out, bundle, *links)
+
+    assert result.exit_code == 0, result.output
+    statement = _statement(out)
+    predicate = statement["predicate"]
+    assert predicate["cause"] == "not_stated"
+    sources = predicate["text_sources"]
+    planted = {
+        path.removeprefix("predicate.") for path, text in _texts(statement) if _CAUSE in text
+    }
+    # In every field that can hold it, so a field that stops being planted fails here.
+    assert planted == {
+        "subject.name",
+        "incident.classification",
+        "incident.run_ids",
+        "bundles.name",
+        "bundles.run_ids",
+        "bundles.seal_notes",
+        "runs_without_evidence",
+        "runs_with_unanchored_evidence",
+        "links.ref",
+    }
+    for path in planted:
+        named = path if path in sources else path.split(".")[0]
+        assert sources[named] in ("operator_asserted", "bundle_signer_asserted"), path
+    assert sources["bundles.seal_notes"] == sources["bundles.run_ids"] == "bundle_signer_asserted"
+    # Who that signer is stands beside its words.
+    assert predicate["bundles"][0]["signer_fingerprints"]
+    assert "text_sources" in predicate["does_not_prove"][0]
+    # Free text of the record is left out, not marked.
+    for left_out in ("title ", "attestation ", "actor ", "model: "):
+        assert left_out + _CAUSE not in json.dumps(statement)
+
+    # Neither command lets a run id pass for a line of its own.
+    verified = runner.invoke(app, ["verify-envelope", str(out), "--key", str(pub)])
+    assert verified.exit_code == 0, verified.output
+    assert "states no cause" in verified.output and "was not checked" in verified.output
+    for output in (result.output, verified.output):
+        assert not re.search(r"^The cause is known", output, re.MULTILINE), output
+
+
+def test_every_text_of_a_handover_is_fixed_computed_or_has_a_source(tmp_path: Path) -> None:
+    """A new field with somebody's words must be added to ``TEXT_SOURCES``."""
+    key, _ = _key(tmp_path)
+    bundle, run_id = _bundle(tmp_path, key)
+    out = tmp_path / "handover.json"
+    incident_id = _open_incident(run_id, "run-nobody-exported")
+    assert _linked_handover(incident_id, key, out, bundle, "retest=r2").exit_code == 0
+
+    statement = _statement(out)
+    sources = statement["predicate"]["text_sources"]
+    ours = {
+        "_type", "predicateType", "subject.digest.sha256", "created_at", "cause",
+        "does_not_prove", "bundles.signer_trust", "bundles.signer_fingerprints",
+    }  # fmt: skip
+    for path, text in _texts(statement):
+        name = path.removeprefix("predicate.")
+        if name in ours or name.startswith("text_sources."):
+            continue
+        assert name in sources or name.split(".")[0] in sources, (name, text)

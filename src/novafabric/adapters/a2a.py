@@ -39,7 +39,7 @@ from novafabric._lines import split_lines
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.capture import _tool_codec as codec
 from novafabric.capture._content_policy import allows_unkeyed_digests, withholds_content
-from novafabric.capture._content_projection import WITHHELD_TEXT
+from novafabric.capture._content_projection import NOT_RECORDED_TEXT, WITHHELD_TEXT
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.hooks._lifecycle import finaliser_safe
@@ -336,6 +336,7 @@ class NovaA2AInterceptor:
         writer = open_capsule_writer(self._data_dir, run_id, hook="a2a")
         if writer is None:  # an unusable capsule store: the call runs uncaptured
             return
+        writer.record_identity({"framework": "a2a"})
         created_at = _now()
         t0 = time.monotonic()
         agent_name = getattr(args.agent_card, "name", "unknown-agent")
@@ -466,7 +467,7 @@ class NovaA2AInterceptor:
             self._close(key, partial_reason="cancelled")
             return
         # The message can quote payloads, so only a payload level keeps it.
-        message = "(not recorded at this capture level)"
+        message = NOT_RECORDED_TEXT
         if withholds_content(call.writer):
             message = WITHHELD_TEXT
         elif _payloads_enabled(call.writer):
