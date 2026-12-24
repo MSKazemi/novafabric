@@ -165,7 +165,7 @@ def _print_left_out(store: Path) -> None:
             highlight=False, soft_wrap=True,
         )
     if len(rows) > _LEFT_OUT_SHOWN:
-        console.print(f"  and {len(rows) - _LEFT_OUT_SHOWN} more")
+        console.print(f"  and {int(len(rows) - _LEFT_OUT_SHOWN)} more")
     console.print("  To try one again: nova kg ingest CAPSULE_DIR --path PATH", highlight=False)
 
 
