@@ -10,6 +10,7 @@ from typing import Any
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
+from novafabric._skipped_lines import skipped_lines_notes
 
 _log = logging.getLogger(__name__)
 
@@ -24,6 +25,8 @@ _DATASET_VERSION_SCHEMA = (
     "https://openlineage.io/spec/facets/1-0-1/DatasetVersionDatasetFacet.json"
 )
 _LINEAGE_FILE = "lineage.jsonl"
+#: What a skipped line is missing from, in a warning.
+OPENLINEAGE_EVENTS = "the OpenLineage events"
 
 # DO NOT MUTATE — shared by reference in all emitted events
 _JOB_TYPE_FACET: dict[str, Any] = {
@@ -167,14 +170,8 @@ def _add_edge(
 
 def skipped_lines_note(skipped: dict[str, int]) -> str | None:
     """What an export left out, in words; ``None`` when it left out nothing."""
-    count = skipped.get(_LINEAGE_FILE, 0)
-    if not count:
-        return None
-    lines, are = ("line", "is") if count == 1 else ("lines", "are")
-    return (
-        f"{count} {lines} of {_LINEAGE_FILE} could not be read and {are} not in the "
-        "OpenLineage events"
-    )
+    notes = skipped_lines_notes(skipped, OPENLINEAGE_EVENTS)
+    return notes[0] if notes else None
 
 
 def build_complete_event(

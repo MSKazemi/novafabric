@@ -12,7 +12,12 @@ from rich.console import Console
 from rich.tree import Tree
 
 from novafabric.capsule._manifest_write import sealed_capsule_containing
-from novafabric.cli._capsule_check import capsule_problem, require_readable_capsule
+from novafabric.cli._capsule_check import (
+    capsule_problem,
+    echo_skipped_lines,
+    require_readable_capsule,
+    warn_skipped_lines,
+)
 from novafabric.cli._lineage_args import check_node_kind
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
@@ -490,6 +495,7 @@ def export_prov_cmd(
     except FileNotFoundError as exc:
         console.print(f"[red]x[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
+    warn_skipped_lines(capsule_dir, ("lineage.jsonl",), "the PROV document")
 
     out_path = Path(output) if output else capsule_dir / default_name
     if not output:  # a named --output is checked for every command
@@ -568,8 +574,8 @@ def emit_openlineage_cmd(
         raise typer.Exit(code=0)
 
     from novafabric.lineage._openlineage import (
+        OPENLINEAGE_EVENTS,
         build_events_from_capsule,
-        skipped_lines_note,
         unexportable_reason,
     )
 
@@ -611,9 +617,7 @@ def emit_openlineage_cmd(
             with_otel_correlation=otel_correlation,
             skipped=skipped,
         )
-        if note := skipped_lines_note(skipped):
-            # stderr: stdout can be the event stream.
-            typer.echo(f"warning: {capsule_dir}: {note}", err=True)
+        echo_skipped_lines(capsule_dir, skipped, OPENLINEAGE_EVENTS)
         try:
             emit_to(events, target)
         except (OSError, ValueError) as exc:  # URLError is an OSError

@@ -64,6 +64,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from novafabric._decode_error import without_document
 from novafabric._json_depth import NestingTooDeepError, check_nesting
+from novafabric._skipped_lines import count_skipped_lines
 from novafabric.capture.secrets import (
     redact_identifiers,
     redact_json_strings,
@@ -587,7 +588,9 @@ def _run_sample(run: CapturedRun, scores: list[Score]) -> dict[str, Any]:
 
 
 @sealed_export("capsule")
-def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
+def export_inspect_log(
+    capsule: str | Path, *, skipped: dict[str, int] | None = None
+) -> dict[str, Any]:
     """Export a capsule's ``scores.jsonl`` as an Inspect-compatible JSON log dict.
 
     A capsule without a score log exports a valid, honest, empty log (additive-
@@ -601,6 +604,7 @@ def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
     A capsule NovaFabric captured itself is exported as one sample for the run, with
     its outcome, model and token usage, before any sample for a scored span. Usage
     that was not recorded is left out and named in the metadata, never written as 0.
+    *skipped*, when given, receives per file how many of its lines could not be read.
     """
     capsule_dir = Path(capsule)
     if not capsule_dir.is_dir():
@@ -628,6 +632,8 @@ def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
     numbers = (n for n in itertools.count(1) if str(n) not in taken)
 
     run = _captured_run(capsule_dir)
+    if run and skipped is not None:
+        skipped.update(count_skipped_lines(capsule_dir, "model-calls.jsonl"))
     samples: list[dict[str, Any]] = [_run_sample(run, capsule_scores)] if run else []
     for subject in subjects:
         sample_id, epoch = identities.get(subject) or (next(numbers), 1)

@@ -18,7 +18,7 @@ import typer
 
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.capsule._manifest_write import SealedCapsuleError
-from novafabric.cli._capsule_check import require_readable_capsule
+from novafabric.cli._capsule_check import require_readable_capsule, warn_skipped_lines
 from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
 from novafabric.energy._attribution import (
     EnergySamplesError,
@@ -42,6 +42,8 @@ app = typer.Typer(
 _EXIT_OK = 0
 _EXIT_INTEGRITY = 3
 _EXIT_DIVERGED = 4
+#: The capsule files ``attest`` reads its actions and samples from.
+_ATTEST_STREAMS = ("model-calls.jsonl", "tool-calls.jsonl", "energy-samples.jsonl")
 
 _RaplBase = Annotated[
     Path | None,
@@ -100,7 +102,7 @@ def attest(
         capsule_dir,
         "nova energy attest",
         code=2,
-        records=("model-calls.jsonl", "tool-calls.jsonl", "energy-samples.jsonl"),
+        records=_ATTEST_STREAMS,
     )
     if output is None:  # a named --output is checked for every command
         refuse_default_in_sealed_capsule(capsule_dir, "energy-receipts.jsonl")
@@ -110,6 +112,7 @@ def attest(
     except EnergySamplesError as exc:
         typer.echo(f"error: {exc}; no receipts written", err=True)
         raise typer.Exit(code=2) from exc
+    warn_skipped_lines(capsule_dir, _ATTEST_STREAMS, "the energy receipts")
     try:
         if output is not None:
             output.parent.mkdir(parents=True, exist_ok=True)
