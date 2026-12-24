@@ -43,7 +43,12 @@ from novafabric.promote.predicates import (
     validate_predicate,
     verify_promote_envelope,
 )
-from novafabric.promote.verifier import ReplacedDecision, replaced_decisions, verify_sod
+from novafabric.promote.verifier import (
+    ReplacedDecision,
+    replaced_decisions,
+    signed_object,
+    verify_sod,
+)
 
 console = Console()
 err_console = Console(stderr=True)
@@ -505,13 +510,18 @@ def seal_approve_cmd(
             PROPOSAL_PAYLOAD_TYPE,
             trust=_promote_trust(ca_bundle, insecure_self_signed),
         )
-        proposal_pred = json.loads(proposal_payload)
     except typer.Exit:
         raise
     except Exception as exc:  # pragma: no cover
         err_console.print(f"[red]Error:[/red] Cannot read proposal envelope: {escape(exc)}")
         raise typer.Exit(code=1)
 
+    proposal_pred = signed_object(proposal_payload)
+    if proposal_pred is None:
+        err_console.print(
+            "[red]Error:[/red] the signed proposal is not a JSON object. Nothing was approved."
+        )
+        raise typer.Exit(code=1)
     if proposal_pred.get("capsule_id") != capsule_id:
         err_console.print(
             "[red]Error:[/red] --capsule-id does not match the proposal: it was signed for "
@@ -520,11 +530,11 @@ def seal_approve_cmd(
         raise typer.Exit(code=1)
 
     console.print("\n[bold]Proposal details:[/bold]")
-    console.print(f"  capsule_id:   {proposal_pred.get('capsule_id')}")
-    console.print(f"  justification: {proposal_pred.get('justification')}")
-    console.print(f"  proposer:      {proposer_subject}")
-    console.print(f"  timestamp:     {proposal_pred.get('timestamp')}")
-    console.print(f"  target_env:    {proposal_pred.get('target_environment')}")
+    console.print(f"  capsule_id:   {escape(proposal_pred.get('capsule_id'))}")
+    console.print(f"  justification: {escape(proposal_pred.get('justification'))}")
+    console.print(f"  proposer:      {escape(proposer_subject)}")
+    console.print(f"  timestamp:     {escape(proposal_pred.get('timestamp'))}")
+    console.print(f"  target_env:    {escape(proposal_pred.get('target_environment'))}")
     console.print()
 
     # Confirm
@@ -543,7 +553,14 @@ def seal_approve_cmd(
         raise typer.Exit(code=1)
 
     # Build and validate approval predicate
-    approval_pred = build_approval_predicate(proposal_envelope, "approved", approver_subject)
+    try:
+        approval_pred = build_approval_predicate(proposal_envelope, "approved", approver_subject)
+    except (ValueError, RecursionError) as exc:
+        err_console.print(
+            "[red]Error:[/red] the proposal envelope has no canonical JSON (RFC 8785), so an "
+            "approval cannot name it. Nothing was approved."
+        )
+        raise typer.Exit(code=1) from exc
 
     from novafabric.promote.exceptions import PredicateValidationError
     try:

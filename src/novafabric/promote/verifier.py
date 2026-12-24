@@ -193,7 +193,7 @@ def verify_sod(
     except EnvelopeError as exc:
         return _refused(3, "proposal signature invalid", exc)
 
-    proposal_predicate = _signed_object(proposal_payload)
+    proposal_predicate = signed_object(proposal_payload)
     if proposal_predicate is None:
         msg = "the signed proposal is not a JSON object"
         log.warning(msg)
@@ -277,7 +277,7 @@ def verify_sod(
     except EnvelopeError as exc:
         return _refused(4, "approval signature invalid", exc)
 
-    approval_predicate = _signed_object(approval_payload)
+    approval_predicate = signed_object(approval_payload)
     if approval_predicate is None:
         msg = "the signed approval is not a JSON object, so it holds no decision"
         log.warning(msg)
@@ -368,7 +368,7 @@ def verify_sod(
     )
 
 
-def _signed_object(payload: bytes) -> dict[str, Any] | None:
+def signed_object(payload: bytes) -> dict[str, Any] | None:
     """The JSON object that was signed, or None: a signature vouches for bytes, not a shape."""
     try:
         value = json.loads(payload)
@@ -482,7 +482,7 @@ def stored_proposal(
     except (BundleNotFoundError, EnvelopeError, ValueError) as exc:
         log.warning("proposal %s for %s is unreadable: %s", proposal_uuid, capsule_id, exc)
         return StoredProposal()
-    signed = _signed_object(payload) or {}
+    signed = signed_object(payload) or {}
     version = signed.get("policy_version")
     if isinstance(version, int) and not isinstance(version, bool):
         version = str(version)
