@@ -1046,7 +1046,12 @@ def report_alert_digest(
         # Rows are newest first: what was not read is older than the last of them.
         if not budget.cut and len(rows) <= limit:
             return False
-        return not rows or bool(_filter_by_date(rows[-1:], from_ts, None, ts_field="timestamp"))
+        # Without a date it does not say that they are outside the period.
+        return (
+            not rows
+            or parse_alert_ts(str(rows[-1].get("timestamp"))) == parse_alert_ts("")
+            or bool(_filter_by_date(rows[-1:], from_ts, None, ts_field="timestamp"))
+        )
 
     deliveries_cut = events_cut = False
     try:

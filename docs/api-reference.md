@@ -1132,7 +1132,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 
 | Method | Path | Summary |
 |---|---|---|
-| `GET` | `/api/audit` | list audit; one page reads at most 8 MiB of the log, so with a rare `action` it can be short or empty while `next_cursor` goes on |
+| `GET` | `/api/audit` | list audit; one page reads at most 8 MiB of the log, so with a rare `action` it can be short or empty while `next_cursor` goes on. An entry over that size is shown as a placeholder with `too_large: true`, `offset` and `size`. New records keep the first 10,000 characters of each request text and say when one is cut |
 | `GET` | `/api/evidence` | List Evidence Bundles (`*.zip` in the evidence directory), newest first. Only regular files are listed: a symlink or other special file named `*.zip` is skipped and not counted in `total`. `verified` is the verdict of the same verifier as `POST …/verify` under the operator trust list, cached per archive SHA-256 (a file-identity key reused a stale verdict on filesystems with 1 s timestamps; review r8); `run_ids` are the runs its verified run statements sign, `run_id` the signed run when exactly one verifies (else the bundle id), `signer_trust` as in `…/verify`, `members_signed` as in `…/verify`. `timestamp` comes from the bytes that were verified. `manifest.json` is read with a 64 MiB bound. Before 2026-10-23 `verified` compared a bare hash with the prefixed `manifest_hash` and was always false, and `run_id` was the unsigned manifest label. |
 | `GET` | `/api/evidence/completeness/{run_id}` | Compute the completeness assertion for a capsule. |
 | `GET` | `/api/evidence/{bundle_id}` | Bundle detail: manifest, decoded run statement, member list — the bundle's own content, shown as data — plus `verified`, `run_ids`, `run_id`, `signer_trust`, `members_signed` and `unsigned_members` from the shared verifier (as in the list). The archive is copied once into a private snapshot and the verdict and everything shown come from that copy, so a bundle rewritten in place during the request never shows forged content beside `verified: true` (review r8). `signing_key_fingerprint` is the `sha256:` fingerprint (SHA-256 of the SubjectPublicKeyInfo DER, as in `…/verify`'s `signer_fingerprints`) of the key whose signatures verified, `null` when none did or several keys signed; `signer_fingerprints` lists them. Before review r8 it hashed a `signatures/run.intoto.json.cert` member no bundle has, so it was always `null`. `run_id` is never the manifest's unsigned label. The ZIP is opened without following a link; a symlink, FIFO or other non-regular file returns 422, a missing bundle 404, a `manifest.json` over 64 MiB (or a run envelope over 16 MiB, or an archive over 1 GiB) 413. A run envelope that is not a JSON object gives `verified: false` with an empty `dsse_envelope`; a damaged archive member returns 422. |
@@ -1320,8 +1320,8 @@ caller-supplied numbers isn't a mutating or boundary-crossing action).
 
 | Method | Path | Summary |
 |---|---|---|
-| `GET` | `/api/holds` | list holds; 413 when the ledgers are over 16 MiB together |
-| `POST` | `/api/holds` | create hold; audited as `hold.create` with actor `serve-api:<credential fingerprint>` |
+| `GET` | `/api/holds` | list holds; a reason over 4,000 characters is cut and says so; 413 when the ledgers are over 16 MiB together, long reasons cut |
+| `POST` | `/api/holds` | create hold; 400 for a `reason` over 4,000 characters; audited as `hold.create` with actor `serve-api:<credential fingerprint>` |
 | `POST` | `/api/holds/{hold_id}/release` | release hold; audited as `hold.release` with actor `serve-api:<credential fingerprint>` |
 
 ## Schema  (1)

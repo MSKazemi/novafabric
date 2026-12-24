@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Final
 
+from novafabric._lines import cut_text
 from novafabric._paths import dashboard_audit_path
 from novafabric._safe_path import ensure_private_file
 from novafabric.audit._log import refuse_sealed_log
@@ -52,6 +53,9 @@ class TailBudget:
 
 #: How far back one read of the audit log goes, for a page or a report.
 MAX_AUDIT_SCAN_BYTES: Final[int] = 8 * 1024 * 1024
+
+#: The longest text of a request that a record keeps; a cut one says so.
+MAX_FIELD_CHARS: Final[int] = 10_000
 
 _lock = threading.Lock()
 
@@ -137,6 +141,17 @@ def _redact_state(value: Any) -> tuple[Any, list[str]]:
     return redacted, findings
 
 
+def _cut_fields(value: Any) -> Any:
+    """*value* with every text in it cut to ``MAX_FIELD_CHARS``."""
+    if isinstance(value, str):
+        return cut_text(value, MAX_FIELD_CHARS)
+    if isinstance(value, dict):
+        return {key: _cut_fields(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_cut_fields(item) for item in value]
+    return value
+
+
 def append(
     *,
     action: str,
@@ -187,16 +202,16 @@ def append(
         "audit_id": str(uuid.uuid4()),
         "ts": datetime.now(timezone.utc).isoformat(),
         "action": action,
-        "args": args,
-        "cli_equivalent": cli_equivalent,
+        "args": _cut_fields(args),
+        "cli_equivalent": _cut_fields(cli_equivalent),
         "actor_token_fp": actor_token_fp,
         "actor": actor,
         "result": result,
     }
     if error:
-        record["error"] = error
+        record["error"] = _cut_fields(error)
     if extra:
-        record["extra"] = extra
+        record["extra"] = _cut_fields(extra)
     if resource is not None:
         record["resource"] = resource
     if required_scope is not None:
@@ -287,6 +302,45 @@ def tail_lines(
             budget.cut = True
 
 
+def _line_ending_at(path: Path, end: int) -> tuple[int, int]:
+    """``(offset, size)`` of the last line before *end* that is not empty.
+
+    Read a block at a time, so that the length of the line does not matter.
+    """
+    stop: int | None = None  # where the line ends, once a byte of it is found
+    with path.open("rb") as f:
+        pos = end
+        while pos > 0:
+            size = min(TAIL_BLOCK_SIZE, pos)
+            pos -= size
+            f.seek(pos)
+            block = f.read(size)
+            if stop is None:
+                block = block.rstrip()
+                if not block:
+                    continue
+                stop = pos + len(block)
+            newline = block.rfind(b"\n")
+            if newline >= 0:
+                return pos + newline + 1, stop - (pos + newline + 1)
+    return 0, stop or 0
+
+
+def _too_large_entry(offset: int, size: int) -> dict[str, Any]:
+    """What a page has in place of an entry that is over the read limit."""
+    return {
+        "ts": "",
+        "action": f"[an entry of {size:,} bytes: too large to show]",
+        "args": {},
+        "cli_equivalent": "",
+        "actor_token_fp": "",
+        "result": "",
+        "too_large": True,
+        "offset": offset,
+        "size": size,
+    }
+
+
 def read_recent_tail(
     limit: int = 200,
     before_offset: int | None = None,
@@ -302,7 +356,9 @@ def read_recent_tail(
     ``None`` once the file is exhausted.
 
     With a *budget* the read also ends after that many bytes, which a sparse *action*
-    needs. The cursor then says where to go on, even when no entry matched so far.
+    needs. The cursor then says where to go on, even when no entry matched so far. An entry
+    larger than the budget is not read: a placeholder with its ``offset`` and ``size`` is
+    returned for it, whatever *action* is, since its action is not known.
     """
     p = _path()
     entries: list[dict[str, Any]] = []
@@ -325,8 +381,15 @@ def read_recent_tail(
                     next_cursor = off
                 break
     if budget is not None and budget.cut:
-        # A line longer than the whole window is passed over.
-        next_cursor = budget.floor if oldest is None else oldest
+        next_cursor = oldest
+        if oldest is None:  # no line fits in the window
+            end = budget.floor + budget.max_bytes
+            offset, size = _line_ending_at(p, end)
+            if size > budget.max_bytes:
+                entries.append(_too_large_entry(offset, size))
+                next_cursor = offset or None
+            else:  # only empty lines in the window
+                next_cursor = (offset + size) or None
     return entries, next_cursor
 
 

@@ -596,9 +596,11 @@ run, by default 100,000 records, 60 MB of record files, 2,400,000 values, 100 le
 | Evidence inventory | newest 10,000 bundles | same |
 | Alert digest | 1,000 rows; last 8 MiB of each log | same |
 | Dashboard audit report | 5,000 entries; last 8 MiB of the log | same |
-| `GET /api/audit`, one page | 2,000 entries; 8 MiB of the log | `next_cursor` goes on |
+| `GET /api/audit`, one page | 2,000 entries; 8 MiB of the log | `next_cursor` goes on; a larger entry is a placeholder (`too_large`, `offset`, `size`) |
+| One request text in an audit record | first 10,000 characters | the text says it is cut |
 | `GET /api/views`, `GET /api/dashboards` | 500 files of each kind | `truncated`, and a reason |
-| `GET /api/holds` | 16 MiB of hold ledgers | 413; every hold stays in force |
+| `GET /api/holds` | 16 MiB of hold ledgers, long reasons cut | 413; every hold stays in force |
+| Reason of a hold placed with `POST /api/holds` | 4,000 characters | 400; an older, longer one is listed cut |
 | `GET /v0/usage` | 10,000 workspaces | 413: ask for one `workspace` |
 | `GET /v0/usage/export` | 100,000 rows, 120 months | 413: fewer months, one `workspace` or `org` |
 | Members of one SCIM group | 100,000 | 413 on the create or change |

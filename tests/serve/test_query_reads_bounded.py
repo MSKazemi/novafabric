@@ -177,6 +177,9 @@ def test_a_run_whose_date_is_not_certain_is_read(home: Path) -> None:
         "comment": f"created_at: '{new}' # when\n",
         "large": f"created_at: '{new}'\nnote: {'x' * (1024 * 1024)}\n",
         "broken": "created_at: [\n",
+        "indented": f"# a run\n  created_at: '{new}'\n  note: 'a\n\ncreated_at: ''{old}'' '\n",
+        "inside": f" note: 'a\n\ncreated_at: \"{old}\"\n\nb: c'\n created_at: '{new}'\n",
+        "unparsable": f" note: [\ncreated_at: '{old}'\n",
     }
     for name, text in manifests.items():
         cdir = _run(home, name, days_ago=30)
@@ -187,7 +190,7 @@ def test_a_run_whose_date_is_not_certain_is_read(home: Path) -> None:
     client = _client(home)
     listed = _get(client, "/api/filter/runs?since=7d").json()
     unusable = listed["unusable_capsules"]["capsule_ids"]
-    assert listed["complete"] is False and "broken" in unusable
+    assert listed["complete"] is False and {"broken", "unparsable"} <= set(unusable)
     assert listed["matched"] + len(unusable) == len(manifests), listed
     assert _count(_query(client, since="7d")) == listed["matched"] >= 6
 
@@ -248,6 +251,32 @@ def test_the_first_refusal_starts_one_job_that_indexes_the_rest(
     assert _count(_query(client)) == 5
     assert _get(client, "/api/filter/runs").json()["complete"] is True
     assert len(jobs) == 1
+
+
+def test_a_query_whose_own_runs_are_indexed_is_answered_while_the_job_runs(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("a", "b", "c"):
+        _run(home, name, days_ago=30)
+    _run(home, "recent")
+    (home / "runs" / "not-a-run").mkdir()
+    client = _client(home)
+    assert _count(_query(client, since="7d")) == 1
+    monkeypatch.setattr(query_reads, "MAX_NEW_RUNS", 1)
+    go_on = threading.Event()
+    scan_capsule = cache.scan_capsule
+
+    def held(capsule_dir: Path) -> Any:
+        assert threading.current_thread().name != JOB or go_on.wait(30)
+        return scan_capsule(capsule_dir)
+
+    monkeypatch.setattr(cache, "scan_capsule", held)
+    assert _query(client).status_code == 503
+    assert _count(_query(client, since="7d")) == 1
+    assert _query(client).status_code == 503  # still running
+    go_on.set()
+    _wait_for_the_job()
+    assert _count(_query(client)) == 4
 
 
 def test_a_list_that_is_cut_for_the_index_starts_the_job_too(

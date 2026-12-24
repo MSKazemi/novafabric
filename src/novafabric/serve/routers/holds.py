@@ -28,12 +28,13 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel
 
 from novafabric.retention.holds import (
+    MAX_REASON_CHARS,
     HoldLocations,
     HoldNotFoundError,
     InvalidRegistryNameError,
-    ledger_bytes,
+    LedgersTooLargeError,
     place_hold,
-    read_holds,
+    read_holds_cut,
 )
 from novafabric.retention.holds import (
     release_hold as _store_release_hold,
@@ -123,14 +124,16 @@ def build_holds_router(
     )
     async def list_holds() -> dict[str, Any]:
         by_registry: dict[str, list[dict[str, Any]]] = {}
-        if await asyncio.to_thread(ledger_bytes, locations) > MAX_LEDGER_BYTES:
+        try:
+            holds = await asyncio.to_thread(read_holds_cut, MAX_LEDGER_BYTES, locations)
+        except LedgersTooLargeError:
             raise HTTPException(
                 status_code=413,
                 detail="the legal-hold ledgers are over the size limit of one list "
                 f"({MAX_LEDGER_BYTES // 2**20} MiB), and no part of them is returned. Every hold "
                 "stays in force; `nova hold list REGISTRY` on the server lists them",
-            )
-        for hold in await asyncio.to_thread(lambda: read_holds(extra_roots=locations)):
+            ) from None
+        for hold in holds:
             bucket = by_registry.setdefault(hold.registry, [])
             if hold.active:
                 bucket.append(hold.as_dict())
@@ -162,6 +165,13 @@ def build_holds_router(
             raise HTTPException(status_code=422, detail="registry must not be empty")
         if not body.reason.strip():
             raise HTTPException(status_code=422, detail="reason must not be empty")
+        if len(body.reason) > MAX_REASON_CHARS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"reason must be at most {MAX_REASON_CHARS:,} characters, not "
+                f"{len(body.reason):,}; no hold was placed. Keep a longer text elsewhere and "
+                "name it here",
+            )
         try:
             record = place_hold(
                 body.registry,
