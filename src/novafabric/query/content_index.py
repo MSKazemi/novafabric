@@ -685,14 +685,37 @@ def delete_run(conn: sqlite3.Connection, run_id: str) -> None:
 
     A partial schema (an older install, or one another connection is still
     creating) is completed first rather than failing the delete.
+
+    Inside a transaction the caller has open, nothing is committed: the rows go
+    with the caller's commit, and a failure here undoes only this delete.
+    Otherwise the delete is committed.
     """
     present = _present_tables(conn)
     if not present:
         return
-    if present != _REQUIRED_TABLES:
-        ensure_content_index(conn)
-    with conn:
+    if not conn.in_transaction:
+        if present != _REQUIRED_TABLES:
+            ensure_content_index(conn)
+        with conn:
+            _delete_run_rows(conn, run_id)
+        return
+    # A savepoint, because a caller may go on after a failure: committing half of
+    # the FTS5 delete protocol would corrupt the index.
+    conn.execute("SAVEPOINT delete_content_run")
+    try:
+        if present != _REQUIRED_TABLES:
+            if not fts5_available():
+                raise ContentIndexUnavailableError(FTS5_UNAVAILABLE_MSG)
+            # Not ensure_content_index: ``executescript`` commits what is pending.
+            for statement in _DDL.split(";"):
+                conn.execute(statement)
         _delete_run_rows(conn, run_id)
+    except BaseException:
+        if conn.in_transaction:  # SQLite ends it itself on some errors (disk full)
+            conn.execute("ROLLBACK TO delete_content_run")
+            conn.execute("RELEASE delete_content_run")
+        raise
+    conn.execute("RELEASE delete_content_run")
 
 
 def maybe_index_capsule(

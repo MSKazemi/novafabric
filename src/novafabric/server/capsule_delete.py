@@ -1012,7 +1012,9 @@ def execute_delete(
     """Remove the capsule and both derived indexes, in a recoverable order.
 
     *conn* is the registry-DB connection (None skips runs-cache cleanup — the
-    lazy ``sync_index`` prune repairs it). *store* + *tenant_id* (a UUID
+    lazy ``sync_index`` prune repairs it). With *drop_rows*, which must then remove
+    the run's rows from that database itself, *conn* only serves the reaper and the
+    re-sync after a failure. *store* + *tenant_id* (a UUID
     *run_id* only) additionally drop the MetadataStore rows, unless another
     capsule in the store has that run id. *known* is a batch's
     :class:`~novafabric.retention.derived.RunIdDirs`, to read the manifests once.
@@ -1024,8 +1026,9 @@ def execute_delete(
        ``<capsule_dir>/../.deleting/`` (under the store's state directory when
        that is another mount, see :data:`TOMBSTONE_DIRNAME`). The capsule is now invisible to every
        reader. A failure here changes nothing (``delete_failed``).
-    2. **index rows** — runs-cache, then MetadataStore, then *drop_rows* (further
-       derived rows the caller owns, run here so that a refused or failed delete
+    2. **index rows** — runs-cache (unless *drop_rows* is given), then
+       MetadataStore, then *drop_rows* (the derived rows the caller owns, the
+       runs-cache ones included, run here so that a refused or failed delete
        keeps them). On any failure the
        tombstone is renamed back and the runs-cache re-synced, so capsule and
        index agree again (``delete_failed``); if the rename-back itself fails
@@ -1134,7 +1137,10 @@ def _remove_index_and_capsule(
         # still in place or in the tombstone, never indexed-away and back.
         fsync_dir(capsule_dir)
         fsync_dir(tomb_dir)
-        if conn is not None:
+        # With drop_rows the registry rows go there, in one commit with the lineage:
+        # committed here, they would be lost when a later step fails, and the re-sync
+        # below cannot rebuild the search rows while content indexing is off.
+        if conn is not None and drop_rows is None:
             try:
                 capsule_index.remove_run(conn, run_id)
                 conn.commit()
