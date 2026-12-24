@@ -977,7 +977,7 @@ def _verify_capsule_dir(
         _print_check("Signer certificate chain (CA bundle)", chain_check.ok)
         console.print(f"    {safe(chain_check.reason)}")
         for line in _revocation_lines(chain_check.revocation):
-            console.print(f"    {safe(line)}")
+            console.print("    " + line)
     tsa_ok = _print_tsa_check(_tsa_lines(tsa_check) if tsa_check is not None else None)
     if not capsule_id_ok:
         _print_check("Log-entry capsule_id matches the signed payload", False)
@@ -1219,14 +1219,14 @@ def _tsa_chain_check(
 
 
 def _tsa_lines(check: Any) -> tuple[bool, str, list[str]]:
-    """Render an ``AnchorCheck`` from a TSA chain check as printable lines."""
+    """Render an ``AnchorCheck`` from a TSA chain check as Rich markup, its values escaped."""
     lines: list[str] = []
     if check.gen_time is not None:
-        lines.append(f"genTime: {check.gen_time}")
+        lines.append(f"genTime: {safe(check.gen_time)}")
     if check.signer_subject is not None:
-        lines.append(f"TSA signer: {check.signer_subject}")
+        lines.append(f"TSA signer: {safe(check.signer_subject)}")
     if check.chain_subjects:
-        lines.append("chain: " + " <- ".join(check.chain_subjects))
+        lines.append("chain: " + safe(" <- ".join(check.chain_subjects)))
     lines.extend(_revocation_lines(check.revocation))
     return check.ok, check.reason, lines
 
@@ -1243,13 +1243,13 @@ def _print_tsa_check(check: tuple[bool, str, list[str]] | None) -> bool:
     label = "TSA certificate chain (RFC 3161, TSA CA bundle)"
     _print_check(label, ok)
     console.print(f"    {safe(reason)}")
-    for line in lines:
-        console.print(f"    {safe(line)}")
+    for line in lines:  # markup, with the values in it escaped
+        console.print("    " + line)
     return ok
 
 
 def _revocation_lines(revocation: Any) -> list[str]:
-    """Render a ``RevocationCheckResult`` as indented, colour-coded CLI lines."""
+    """Render a ``RevocationCheckResult`` as Rich markup lines, its values escaped."""
     if revocation is None:
         return []
     mode = "strict" if revocation.strict else "soft-fail"
@@ -1261,9 +1261,9 @@ def _revocation_lines(revocation: Any) -> list[str]:
         label = status.upper() if status in colours else f"WARNING {status}"
         if status not in colours and revocation.strict:
             label = f"FAIL {status}"
-        lines.append(f"  [{colour}]{label}[/{colour}] {cert.subject}: {cert.detail}")
+        lines.append(f"  [{colour}]{label}[/{colour}] {safe(cert.subject)}: {safe(cert.detail)}")
     for finding in revocation.findings:
-        lines.append(f"  [yellow]skipped[/yellow] {finding.source}: {finding.message}")
+        lines.append(f"  [yellow]skipped[/yellow] {safe(finding.source)}: {safe(finding.message)}")
     return lines
 
 
