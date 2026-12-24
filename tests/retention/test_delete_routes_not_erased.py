@@ -11,7 +11,7 @@ pytest.importorskip("fastapi")
 
 from novafabric.retention.derived import not_erased  # noqa: E402
 from novafabric.server import capsule_delete  # noqa: E402
-from retention.test_delete_routes_clear_rows import _delete, _seed  # noqa: E402
+from retention.test_delete_routes_clear_rows import RUN, _delete, _seed  # noqa: E402
 
 _STORE = "janusgraph-lineage"
 _ROUTES = ["dashboard", "v0", "bulk"]
@@ -45,6 +45,29 @@ def test_a_delete_with_nothing_left_has_no_field(
     assert res.status_code == 200, res.text
     assert "not_erased" not in res.json()
     assert "residue" not in res.text
+
+
+@pytest.mark.parametrize(
+    ("route", "manifest"),
+    [(route, 'run_id: run1\ncommand: "C:\\q"\n') for route in _ROUTES] + [("dashboard", None)],
+)
+def test_a_delete_whose_own_manifest_is_unclear_names_the_stores_with_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str, manifest: str | None
+) -> None:
+    """The other run's rows may be this one's. The /v0 routes answer 404 without a manifest."""
+    capsules = _seed(tmp_path, monkeypatch)
+    path = capsules / RUN / "capsule.yaml"
+    if manifest is None:
+        path.unlink()
+    else:
+        path.write_text(manifest)
+
+    res = _delete(tmp_path, capsules, route)
+
+    assert res.status_code == 200, res.text
+    assert not (capsules / RUN).exists()
+    assert res.json()["not_erased"][:2] == ["local-lineage", "local-metadata-store"]
+    assert "local-lineage" in (tmp_path / "home" / "dashboard-audit.jsonl").read_text()
 
 
 def test_a_postgres_metadata_store_the_delete_cleared_is_not_named(
