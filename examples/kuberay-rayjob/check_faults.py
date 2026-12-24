@@ -59,17 +59,17 @@ def check(faults: Path) -> tuple[list[str], list[str]]:
     if (
         left.operations
         or [r.reason for r in left.rejected] != ["incomplete_capture"]
-        or left.rejected[0].logical_id not in (None, ids["full"])
+        or left.rejected[0].logical_id != ids["full"]
     ):
-        problems.append(f"the full store did not leave one incomplete capsule: {left.model_dump()}")
-        named = ""
-    else:
-        named = "does not name" if left.rejected[0].logical_id is None else "names"
+        problems.append(
+            f"the full store did not leave one incomplete capsule that names its call: "
+            f"{left.model_dump()}"
+        )
 
     pod = (faults / "pod-to-delete").read_text()
     seen = [
         "read-only store: the task returned; no capsule, only the expected list shows the call",
-        f"full store: the task returned; one incomplete capsule, which {named} its call",
+        "full store: the task returned; one incomplete capsule, which names its call",
         f"deleted worker pod {pod}: Ray ran the task again on {results['killed']}; the "
         + ("first attempt is an incomplete capsule" if cut else "first attempt is a failure")
         + " that names its call",
