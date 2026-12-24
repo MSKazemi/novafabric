@@ -21,7 +21,11 @@ from novafabric._safe_path import replacing_file
 from novafabric.cli._capsule_check import require_readable_capsule, warn_skipped_lines
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
-from novafabric.cli._sealed_output import refuse_chosen_output, refuse_default_output
+from novafabric.cli._sealed_output import (
+    refuse_chosen_output,
+    refuse_default_output,
+    refuse_renamed_output,
+)
 from novafabric.evidence.bundle import (
     CapsuleValidationError,
     EvidenceBundleBuilder,
@@ -489,7 +493,7 @@ def export_evidence_cmd(
     if dsse:
         refuse_chosen_output(_dsse_path(output))
     if pq_key is not None:
-        refuse_chosen_output(sidecar_path(output))
+        refuse_renamed_output(sidecar_path(output))
     if key is None:
         # L5: `nova init` is the command that writes the evidence-signing key.
         default_key = _nf_paths.local_key_path()

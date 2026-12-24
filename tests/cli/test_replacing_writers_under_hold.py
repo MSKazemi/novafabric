@@ -346,10 +346,9 @@ def test_a_file_beside_the_bundle_is_not_replaced_under_a_hold(capsule: Path, na
     assert _snapshot(capsule) == before
 
 
-def test_the_seal_beside_a_subject_proof_is_kept_under_a_hold(
-    capsule: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A new report removed the seal of the earlier one, or replaced it with its own."""
+@pytest.fixture
+def subject_index(capsule: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """What `nova subject-proof` needs: a pepper and an index, here an empty one."""
     from novafabric.compliance.pii.index import RedactionSubjectIndex
 
     monkeypatch.setenv("NOVA_PII_PEPPER", "made-up")
@@ -357,6 +356,12 @@ def test_the_seal_beside_a_subject_proof_is_kept_under_a_hold(
     index.parent.mkdir(parents=True)
     with RedactionSubjectIndex(db_path=index):
         pass
+
+
+def test_the_seal_beside_a_subject_proof_is_kept_under_a_hold(
+    capsule: Path, subject_index: None
+) -> None:
+    """A new report removed the seal of the earlier one, or replaced it with its own."""
     (capsule / "proof.seal.json").write_bytes(OLD)
     before = _snapshot(capsule)
     _hold(capsule)
@@ -369,6 +374,57 @@ def test_the_seal_beside_a_subject_proof_is_kept_under_a_hold(
     assert code == 0, output
     after = _snapshot(capsule)
     assert "other.txt" in after and {k: v for k, v in after.items() if k in before} == before
+
+
+@pytest.mark.parametrize("target", ["elsewhere.json", "missing.json"])
+@pytest.mark.parametrize(
+    ("args", "name"),
+    [
+        (["subject-proof", "someone@example.com", "--output", "@/p.json"], "p.seal.json"),
+        (
+            ["export-evidence", "@", "--key", "k.pem", "--pq-key", "k.pem", "--output", "@/b.zip"],
+            "b.zip.mldsa.json",
+        ),
+    ],
+)
+def test_a_link_beside_an_output_is_kept_under_a_hold(
+    capsule: Path, subject_index: None, args: list[str], name: str, target: str
+) -> None:
+    """The file is replaced by a rename, so a link in the capsule went, wherever it led."""
+    (capsule.parents[2] / "elsewhere.json").write_bytes(OLD)
+    link = capsule / name
+    link.symlink_to(capsule.parents[2] / target)
+    before = _snapshot(capsule)
+    _hold(capsule)
+    code, output = _run(capsule, *(a.replace("@/", f"{capsule}/") for a in args))
+    assert code == 2, output
+    assert "legal hold" in output and name in output
+    assert link.is_symlink() and _snapshot(capsule) == before
+
+
+@pytest.mark.parametrize("output", [".", "..", "/"])
+def test_a_subject_proof_into_a_directory_is_a_one_line_error(
+    capsule: Path, subject_index: None, output: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A path without a file name has no seal beside it to look at."""
+    with pytest.raises(SystemExit) as stopped:
+        app(["subject-proof", "someone@example.com", "--output", output])
+    assert stopped.value.code == 2
+    assert capsys.readouterr().err.startswith("error: Is a directory")
+
+
+def test_a_linked_seal_outside_a_held_capsule_is_replaced(
+    capsule: Path, subject_index: None, tmp_path: Path
+) -> None:
+    (tmp_path / "elsewhere.json").write_bytes(OLD)
+    (tmp_path / "p.seal.json").symlink_to(tmp_path / "elsewhere.json")
+    _hold(capsule)
+    code, output = _run(
+        capsule, "subject-proof", "someone@example.com", "--output", str(tmp_path / "p.json")
+    )
+    assert code == 0, output
+    assert not (tmp_path / "p.seal.json").is_symlink()
+    assert (tmp_path / "elsewhere.json").read_bytes() == OLD
 
 
 def test_a_file_beside_the_bundle_that_is_not_written_refuses_nothing(capsule: Path) -> None:

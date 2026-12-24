@@ -26,7 +26,7 @@ from typing import Any
 
 import typer
 
-from novafabric.capsule._held import replace_blocked, stores_as_spelled
+from novafabric.capsule._held import capsule_naming, replace_blocked, stores_as_spelled
 from novafabric.capsule._manifest_write import (
     is_sealed,
     sealed_capsule_containing,
@@ -268,6 +268,30 @@ def refuse_chosen_output(path: Path, *, flag: str = "--output") -> None:
     """
     refuse_sealed_output(path, flag=flag)
     _refuse_held_output(path, flag=flag)
+
+
+def refuse_renamed_output(path: Path, *, flag: str = "--output") -> None:
+    """As :func:`refuse_chosen_output`, for a file the command replaces by a rename.
+
+    A rename takes a link at *path* away, so a held capsule keeps that link too,
+    wherever it leads.
+
+    Raises:
+        typer.BadParameter: the seal covers the file, or a hold keeps it; nothing may
+            be written.
+    """
+    refuse_chosen_output(path, flag=flag)
+    capsule = capsule_naming(path) if path.is_symlink() else None
+    if capsule is None:
+        return
+    reason = held_output_reason(
+        path,
+        capsule=capsule,
+        stores=stores_as_spelled(path),
+        instead=f"Give {flag} a path outside the capsule.",
+    )
+    if reason is not None:
+        raise typer.BadParameter(reason, param_hint=f"'{flag}'")
 
 
 def check_chosen_output(path: Path, *, flag: str = "--output") -> None:
