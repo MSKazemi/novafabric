@@ -472,6 +472,11 @@ def verify_cmd(
             raise typer.Exit(code=1)
         _report_removed_seal(capsule_dir, json_out=json_out)
         _report_unsealed(capsule_dir, json_out=json_out)
+        from novafabric.trust.novaseal.removed_seal import (  # noqa: PLC0415
+            removed_seal_not_checked,
+        )
+
+        not_checked = removed_seal_not_checked(capsule_dir)
         if json_out:
             _emit_json(
                 {
@@ -482,7 +487,15 @@ def verify_cmd(
                     "error": "capsule is not sealed (no .seal/ directory)",
                     "not_covered_by_seal": None,
                     "completeness": "not_checked",
+                    **({"removed_seal_not_checked": not_checked} if not_checked else {}),
                 }
+            )
+            raise typer.Exit(code=1)
+        if not_checked:
+            console.print(
+                f"[yellow]No .seal/ directory found in {escape(str(capsule_dir))}[/yellow]\n"
+                f"Not checked: {not_checked}.",
+                soft_wrap=True,
             )
             raise typer.Exit(code=1)
         console.print(

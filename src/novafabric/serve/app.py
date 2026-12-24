@@ -3294,7 +3294,10 @@ def create_app(
                     "not_covered_by_seal": None,
                 }
             if state is None:
-                from novafabric.trust.novaseal.removed_seal import removed_seal_finding_here
+                from novafabric.trust.novaseal.removed_seal import (
+                    removed_seal_finding_here,
+                    removed_seal_not_checked,
+                )
 
                 # The log scan is read-only and may be large: off the event loop.
                 finding = await asyncio.to_thread(removed_seal_finding_here, cdir)
@@ -3306,10 +3309,15 @@ def create_app(
                         "message": finding,
                         "not_covered_by_seal": None,
                     }
+                not_checked = await asyncio.to_thread(removed_seal_not_checked, cdir)
                 return {
                     "sealed": False,
                     "configured": None,
-                    "message": "No .seal/ directory — capsule was not sealed with NovaSeal.",
+                    "message": (
+                        f"No .seal/ directory. Not checked: {not_checked}."
+                        if not_checked
+                        else "No .seal/ directory — capsule was not sealed with NovaSeal."
+                    ),
                     "not_covered_by_seal": None,
                 }
             if state.unexplained or state.event is None:
