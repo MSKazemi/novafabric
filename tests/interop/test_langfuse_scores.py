@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 import yaml
 
+from novafabric.capture._tool_codec import encode_result
 from novafabric.eval import score_submission
 from novafabric.eval.annotation_store import annotation_subject_digest
 from novafabric.eval.scores import ScoreSource, ScoreValueType, append_score, read_scores
@@ -206,6 +207,26 @@ def test_a_score_of_another_capsule_is_skipped(capsule: Path) -> None:
     (item,) = import_langfuse_scores(capsule, _map(_score()))
     assert (item.status, item.score_id) == ("subject_not_in_capsule", None)
     assert not (capsule / "scores.jsonl").exists()
+
+
+@pytest.mark.parametrize(
+    ("result_stored", "status"), [(False, "imported"), (True, "subject_not_in_capsule")]
+)
+def test_only_a_call_whose_result_is_not_stored_records_a_digest_to_bind(
+    capsule: Path, result_stored: bool, status: str
+) -> None:
+    """The guide says so. A digest beside a stored result would cost a redaction of all of it."""
+    digest = encode_result({"n": 1}, keep_value=False).digest
+    encoded = encode_result({"n": 1}, keep_value=result_stored)
+    call = {"result": encoded.result, "extensions": {"io.novafabric.result_digest": encoded.digest}}
+    (capsule / "tool-calls.jsonl").write_text(json.dumps(call) + "\n", encoding="utf-8")
+    assert digest is not None
+    result = map_langfuse_scores(
+        json.dumps([_score()]).encode(),
+        subjects={("observation", "obs-1"): digest},
+        evaluators=EVALUATORS,
+    )
+    assert [item.status for item in import_langfuse_scores(capsule, result)] == [status]
 
 
 def test_a_file_exported_by_a_real_langfuse_is_imported(capsule: Path) -> None:

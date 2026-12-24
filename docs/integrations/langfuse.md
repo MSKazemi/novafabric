@@ -248,6 +248,18 @@ A subject must belong to the capsule. For a trace, use
 `sha256:` digest that the capsule records for that call, such as a tool call's
 `io.novafabric.result_digest`.
 
+**Not every call has one.** `record.tool` functions and the LangChain, OpenAI Agents and Google ADK
+tools get a `result_digest` below `NOVA_CAPTURE_LEVEL=forensic`, where it stands in for a result that
+is not stored. There is none at `forensic` or `air_gapped`, where the result itself is stored, nor for
+a call that failed, a result over 64 KiB or one that is not JSON. An MCP tool call and a model call
+have none at any level.
+
+If you need scores on single tool calls, capture at the default level. Otherwise leave the observation
+out of `subjects`: the score is reported as `subject_not_bound`. A digest you compute yourself gives
+`subject_not_in_capsule`. Do not use the digest of the whole capsule: the score is about one call, not
+the run. Two calls that returned the same value have the same digest, so their scores cannot be told
+apart by subject.
+
 - `ANNOTATION` scores are recorded as `human`. For `API` and `EVAL` you must declare `source`.
 - A categorical label is kept only if it is listed in `categories`, because Langfuse accepts
   any string there.

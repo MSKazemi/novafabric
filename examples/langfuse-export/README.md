@@ -1,6 +1,8 @@
 # Export a run over OTLP, next to Langfuse
 
-**Status: experimental.** Run against a local stand-in receiver, **not against a Langfuse server**.
+**Status: experimental.** These two scripts were run against each other only, **not against a Langfuse
+server**. The export function they use was; see
+[the live check](../../integrations/langfuse/README.md).
 
 | File | What it does |
 |---|---|
