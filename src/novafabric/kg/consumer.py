@@ -25,7 +25,9 @@ from novafabric._capsule_fs import (
 )
 from novafabric._dsn import redact_url_credentials
 from novafabric._lines import split_lines
+from novafabric._paths import evidence_dir
 from novafabric._safe_path import in_store_tombstones
+from novafabric._staging import EXPORT_STAGING
 from novafabric.capture.record_roles import (
     as_counted,
     classify_model_calls,
@@ -59,12 +61,19 @@ def _walk_no_follow(base: Path) -> list[Path]:
     """Every real directory and ``*.zip`` file under *base* (not *base* itself), sorted.
 
     ``os.walk(followlinks=False)`` never descends into a linked directory, and a
-    link entry is never returned, so the walk cannot leave *base*.
+    link entry is never returned, so the walk cannot leave *base*. An evidence folder may
+    lie in the store: the copies its running exports stage are not capsules of it.
     """
     out: list[Path] = []
+    staging = os.path.realpath(evidence_dir() / EXPORT_STAGING)
     for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
         here = Path(dirpath)
-        dirnames[:] = [d for d in dirnames if not in_store_tombstones((here / d).relative_to(base))]
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if not in_store_tombstones((here / d).relative_to(base))
+            and not (d == EXPORT_STAGING and os.path.realpath(here / d) == staging)
+        ]
         for name in dirnames:
             if not (here / name).is_symlink():
                 out.append(here / name)

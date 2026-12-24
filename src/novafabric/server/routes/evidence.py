@@ -203,20 +203,23 @@ def _export_bundle(
             UnsafeSkipsError,
         )
         from novafabric.evidence.signing import LocalSigner, ensure_signing_key
+        from novafabric.evidence.workspace import export_workspace
         from novafabric.policy import PolicyDeniedError
         from novafabric.policy._denial import public_denial
 
         key_pem = ensure_signing_key(_nf_paths.local_key_path())
         out_path.parent.mkdir(parents=True, exist_ok=True)
         signer = LocalSigner(key_pem)
-        builder = EvidenceBundleBuilder(
-            capsule_dir=capsule_path,
-            signer=signer,
-            output_path=out_path,
-            allow_unsafe_skips=allow_unsafe_skips,
-            require_seal=require_seal,
-        )
-        out = builder.build()
+        with export_workspace(out_path.parent) as work:
+            builder = EvidenceBundleBuilder(
+                capsule_dir=capsule_path,
+                signer=signer,
+                output_path=out_path,
+                allow_unsafe_skips=allow_unsafe_skips,
+                require_seal=require_seal,
+                workspace=work,
+            )
+            out = builder.build()
         size = out.stat().st_size if out.exists() else 0
 
         with _BUNDLES_LOCK:

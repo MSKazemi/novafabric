@@ -458,6 +458,11 @@ def serve_cmd(
 
     token = generate_token()
     token_path = write_token_file(token)
+    # What an export killed with the last server left: a copy of capsule content.
+    from novafabric._paths import evidence_dir  # noqa: PLC0415
+    from novafabric.evidence.workspace import sweep_exports  # noqa: PLC0415
+
+    sweep_exports(evidence_dir())
     # The links below carry a single-use ticket from here, never the token.
     sessions = BrowserSessions(token, link_dir=link_dir())
 
