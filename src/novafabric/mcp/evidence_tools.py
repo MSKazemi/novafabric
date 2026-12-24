@@ -1325,6 +1325,12 @@ class EvidenceScope:
             reason = "a link, special file, over-size or not a mapping"
             if isinstance(exc.__cause__, YamlLimitError):
                 reason = str(exc.__cause__)  # names the limit, never a path or a value
+            elif isinstance(exc.__cause__, PermissionError):
+                what = "seal" if exc.rel == SEALED_ENVELOPE else "manifest"
+                raise EvidenceToolError(
+                    CAPSULE_UNREADABLE,
+                    f"the capsule's {what} cannot be read: no permission to read {exc.rel}",
+                ) from None
             raise EvidenceToolError(
                 CAPSULE_UNREADABLE,
                 f"the capsule manifest {exc.rel} is present but cannot be used ({reason})",
