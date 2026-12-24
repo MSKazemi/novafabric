@@ -32,13 +32,18 @@ def _span(span_id: str, kind: str | None, parent: str | None = None) -> Any:
 
 
 def _trace(trace_id: str, *spans: Any, state: str = "OK", recorded: int | None = None) -> Any:
-    stats = {} if recorded is None else {"mlflow.trace.sizeStats": json.dumps(
-        {"num_spans": recorded}
-    )}
+    count = len(spans) if recorded is None else recorded
+    stats = {"mlflow.trace.sizeStats": json.dumps({"num_spans": count})}
     return SimpleNamespace(
         info=SimpleNamespace(trace_id=trace_id, state=state, trace_metadata=stats),
         data=SimpleNamespace(spans=list(spans)),
     )
+
+
+def _uncounted(metadata: dict[str, str]) -> Any:
+    trace = _trace("t8")
+    trace.info.trace_metadata = metadata
+    return trace
 
 
 class Page(list):  # type: ignore[type-arg]
@@ -46,9 +51,12 @@ class Page(list):  # type: ignore[type-arg]
 
 
 class Mlflow:
-    """The two client methods, with MLflow's habit of leaving unloadable traces out."""
+    """The client methods, with MLflow's habit of leaving unloadable traces out."""
 
     def __init__(self, capsule: Path) -> None:
+        self.tracking_uri = URI
+        self.experiments = ["7"]
+        self.elsewhere: list[Any] = []  # traces of the run in experiment 8
         self.tags = {
             "novafabric.capsule.run_id": CAPSULE_RUN_ID,
             "novafabric.capsule.digest": link_run(capsule, RUN).capsule_digest,
@@ -75,14 +83,20 @@ class Mlflow:
             ),
         )
 
-    def search_traces(self, experiment_ids: list[str], **options: Any) -> Any:
-        assert (experiment_ids, options["run_id"]) == (["7"], RUN)
+    def search_experiments(self, **options: Any) -> Any:
+        assert options["view_type"] == 3  # deleted ones too
+        return Page(SimpleNamespace(experiment_id=e) for e in self.experiments)
+
+    def search_traces(self, *, locations: list[str], run_id: str, **options: Any) -> Any:
+        # Keywords only: MLflow 3.19.0 fails on a run id with ``experiment_ids``.
+        assert run_id == RUN and locations == self.experiments
         if self.trace_error:
             raise self.trace_error
         # One trace per page, to exercise the paging.
         at = int(options["page_token"] or 0)
-        page = Page(self.traces[at : at + 1])
-        if at + 1 < len(self.traces) or self.endless:
+        traces = self.traces + (self.elsewhere if "8" in locations else [])
+        page = Page(traces[at : at + 1])
+        if at + 1 < len(traces) or self.endless:
             page.token = "0" if self.endless else str(at + 1)
         if options["include_spans"]:
             page[:] = [t for t in page if t.info.trace_id not in self.unloadable]
@@ -200,12 +214,18 @@ def test_another_run_in_the_answer_is_not_compared(capsule: Path) -> None:
         ({"trace_error": TimeoutError(URI)}, "timeout"),
         ({"trace_error": NotThere("no")}, "not_found"),
         ({"endless": True}, "too_many_traces"),
+        ({"elsewhere": [_uncounted({})]}, "trace_span_count_unknown"),
+        ({"elsewhere": [_uncounted({"mlflow.trace.sizeStats": "{}"})]},
+         "trace_span_count_unknown"),
+        ({"elsewhere": [_uncounted({"mlflow.trace.sizeStats": '{"num_spans": "2"}'})]},
+         "trace_span_count_unknown"),
     ],
 )
 def test_traces_read_in_part_give_no_count(
     capsule: Path, change: dict[str, Any], reason: str
 ) -> None:
     client = Mlflow(capsule)
+    client.experiments = ["7", "8"]
     vars(client).update(change)
     report = compare_run(capsule, RUN, client=client)
     for name in ("model_calls", "tool_calls"):
@@ -308,3 +328,31 @@ def test_cli_refuses_half_a_request(capsule: Path, options: list[str]) -> None:
     result = CliRunner().invoke(evidence_app, ["completeness", str(capsule), *options])
     assert result.exit_code == 2
     assert SECRET not in result.output
+
+
+def test_traces_of_the_run_in_another_experiment_are_counted(capsule: Path) -> None:
+    client = Mlflow(capsule)
+    client.experiments = ["7", "8"]
+    client.elsewhere = [_trace("t8", _span("1", "LLM"))]
+    report = compare_run(capsule, RUN, client=client)
+    calls = _items(report)["model_calls"]
+    assert (calls.state, calls.capsule, calls.mlflow) == ("different", 2, 3)
+    assert report.mlflow_traces == 3
+
+
+def test_a_trace_that_comes_twice_counts_once(capsule: Path) -> None:
+    client = Mlflow(capsule)
+    client.traces.append(client.traces[0])
+    assert _items(compare_run(capsule, RUN, client=client))["model_calls"].state == "same"
+
+
+def test_the_client_must_read_the_address_that_is_named(capsule: Path) -> None:
+    with pytest.raises(MlflowLinkError, match="does not say"):
+        compare_run(capsule, RUN, tracking_uri="https://other.example", client=Mlflow(capsule))
+
+
+def test_a_mistyped_sqlite_address_is_refused_and_not_made(capsule: Path, tmp_path: Path) -> None:
+    options = ["--coverage", "--mlflow-run", RUN, "--mlflow-uri", f"sqlite:///{tmp_path}/typo.db"]
+    result = CliRunner().invoke(evidence_app, ["completeness", str(capsule), *options])
+    assert result.exit_code == 2 and "does not exist" in result.output
+    assert not (tmp_path / "typo.db").exists()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,7 +24,7 @@ from novafabric.provenance import build_facet, facet_from_capsule, pin_fingerpri
 SCHEMA = Path(__file__).parents[2] / "schemas" / "run-capsule.schema.json"
 TRAINING_RUN, OTHER_RUN = "a" * 32, "b" * 32
 SECRET = "pass" + "word-in-uri"
-REGISTRY = f"https://user:{SECRET}@mlflow.example:5000/team?token={SECRET}"
+REGISTRY = f"https://user:{SECRET}@mlflow.example:5000/team"
 
 
 class NotThere(Exception):
@@ -31,7 +32,9 @@ class NotThere(Exception):
 
 
 class Registry:
-    def __init__(self) -> None:
+    def __init__(self, uri: str | None = REGISTRY) -> None:
+        self._registry_uri = uri
+        self.made = {"1": 1_700_000_000_123, "2": 1_700_000_001_000}
         self.runs = {"1": TRAINING_RUN, "2": OTHER_RUN}
         self.aliases = {"champion": "1"}
         self.down = False
@@ -45,6 +48,7 @@ class Registry:
         fields = {
             "name": name, "version": version, "run_id": self.runs[version],
             "model_id": f"m-{version}", "status": "READY",
+            "creation_timestamp": self.made[version],
             "source": f"s3://bucket/{SECRET}", "description": SECRET, "tags": {"k": SECRET},
         }
         return SimpleNamespace(**{**fields, **self.answer})
@@ -83,7 +87,8 @@ def test_a_version_is_read_and_recorded_without_credentials(capsule: Path) -> No
     assert stored.pop("resolved_at")
     assert stored == {
         "registry": "mlflow", "name": "credit", "version": "1",
-        "registry_source": "https://mlflow.example:5000/…",
+        "registry_source": "https://mlflow.example:5000/team",
+        "version_created_at": "2023-11-14T22:13:20.123+00:00",
         "source_run_id": TRAINING_RUN, "logged_model_id": "m-1",
         "registry_status": "READY", "basis": "declared_by_caller",
     }
@@ -237,3 +242,116 @@ def test_a_later_check_tells_a_moved_alias_from_a_changed_version() -> None:
 
     plain = read_registered_model("credit", version="2", client=Registry())
     assert check_registered_model(plain, client=Registry()).alias_state == "not_used"
+
+
+def test_the_client_must_read_the_registry_that_is_named() -> None:
+    for own in (None, "https://other.example"):
+        with pytest.raises(MlflowLinkError, match="does not say"):
+            read_registered_model(
+                "credit", version="1", registry_uri=REGISTRY, client=Registry(own)
+            )
+    ref = read_registered_model("credit", version="1", client=Registry("https://other.example"))
+    assert ref.registry_source == "https://other.example"
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        f"https://mlflow.example/team?token={SECRET}", f"https://mlflow.example/#{SECRET}",
+        "https://mlflow.example/" + "ghp_" + "a1B2" * 9, f"{SECRET}:x@mlflow.example",
+        f"{SECRET}://mlflow.example", "http://[broken",
+    ],
+)
+def test_a_registry_address_that_cannot_be_recorded_is_refused(uri: str) -> None:
+    with pytest.raises(MlflowLinkError) as caught:
+        read_registered_model("credit", version="1", registry_uri=uri, client=Registry(uri))
+    assert SECRET not in str(caught.value) and "a1B2" not in str(caught.value)
+
+
+def test_redirects_are_off_while_the_registry_is_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MLFLOW_ALLOW_HTTP_REDIRECTS", raising=False)
+    held: list[str | None] = []
+
+    class Redirecting(Registry):
+        def get_model_version(self, name: str, version: str) -> Any:
+            held.append(os.environ.get("MLFLOW_ALLOW_HTTP_REDIRECTS"))
+            raise RuntimeError(f"API request to {REGISTRY} failed with error code 302 != 200")
+
+    with pytest.raises(MlflowLinkError, match="redirected"):
+        read_registered_model("credit", alias="champion", client=Redirecting())
+    ref = read_registered_model("credit", version="1", client=Registry())
+    assert check_registered_model(ref, client=Redirecting()).version_state == "unreadable"
+    assert held == ["false", "false"]
+    assert "MLFLOW_ALLOW_HTTP_REDIRECTS" not in os.environ
+
+
+def test_the_workspace_that_was_read_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    registry = Registry()
+    monkeypatch.setenv("MLFLOW_WORKSPACE", "team-a")
+    with pytest.raises(MlflowLinkError, match="MLFLOW_WORKSPACE"):  # an MLflow without them
+        read_registered_model("credit", version="1", client=registry)
+    registry.answer = {"workspace": "team-a"}
+    ref = read_registered_model("credit", version="1", client=registry)
+    assert ref.registry_workspace == "team-a"
+    assert check_registered_model(ref, client=registry).version_state == "same"
+    registry.answer = {"workspace": "team-b"}
+    assert check_registered_model(ref, client=registry).version_state == "unreadable"
+    monkeypatch.delenv("MLFLOW_WORKSPACE")
+    registry.answer = {"workspace": "default"}
+    default = read_registered_model("credit", version="1", client=registry)
+    assert default.registry_workspace is None
+
+
+@pytest.mark.parametrize(
+    ("answer", "later", "state"),
+    [
+        # The model was made again from the same run, or from no run at all.
+        ({}, {"creation_timestamp": 1_800_000_000_000}, "changed"),
+        ({"run_id": "", "model_id": None}, {"creation_timestamp": 1_800_000_000_000}, "changed"),
+        ({"run_id": "", "model_id": None}, {}, "unreadable"),
+        ({}, {"creation_timestamp": None}, "unreadable"),
+        ({"creation_timestamp": None}, {}, "unreadable"),
+    ],
+)
+def test_the_same_number_alone_is_not_the_same_version(
+    answer: dict[str, Any], later: dict[str, Any], state: str
+) -> None:
+    registry = Registry()
+    registry.answer = answer
+    ref = read_registered_model("credit", version="1", client=registry)
+    registry.answer = {**answer, **later}
+    assert check_registered_model(ref, client=registry).version_state == state
+
+
+def test_another_reference_is_never_taken_for_a_recorded_one(capsule: Path) -> None:
+    first, elsewhere = Registry("https://host/team-a"), Registry("https://host/team-b")
+    again, other_run = Registry("https://host/team-a"), Registry("https://host/team-a")
+    again.made["1"] += 1
+    other_run.runs["1"] = OTHER_RUN
+    for registry in (first, elsewhere, again, other_run):
+        ref = read_registered_model("credit", version="1", client=registry)
+        assert record_registered_model(capsule, ref) is True
+        assert record_registered_model(capsule, ref) is False
+    facet = facet_from_capsule(_manifest(capsule))
+    assert facet is not None and len(facet.registered_models or []) == 4
+
+
+@pytest.mark.parametrize("uri", ["sqlite:///{}/typo.db", "sqlite+pysqlite:///{}/typo.db?x=1"])
+def test_a_sqlite_file_is_not_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uri: str
+) -> None:
+    made: list[str] = []
+
+    def client(**kwargs: str) -> Registry:
+        made.append(kwargs["registry_uri"])
+        return Registry()
+
+    monkeypatch.setitem(sys.modules, "mlflow", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "mlflow.tracking", SimpleNamespace(MlflowClient=client))
+    uri = uri.format(tmp_path)
+    with pytest.raises(MlflowLinkError, match="does not exist"):
+        read_registered_model("credit", version="1", registry_uri=uri)
+    assert made == []
+    (tmp_path / "typo.db").touch()
+    read_registered_model("credit", version="1", registry_uri=uri)
+    assert made == [uri]

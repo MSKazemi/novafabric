@@ -20,6 +20,7 @@ import os
 import secrets
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -621,6 +622,38 @@ def _(live: Live) -> None:
     live.api("POST", "2.0/mlflow/registered-models/create", {"name": name})
     expect(model(runs[1]), "1", "the first version of the model made again")
     expect(state(alias), ("changed", "unreadable", None), "the same name and number, another model")
+    again = live.nova("read_model", name, version="1", **to)
+    live.api("DELETE", "2.0/mlflow/registered-models/delete", {"name": name})
+    live.api("POST", "2.0/mlflow/registered-models/create", {"name": name})
+    expect(model(runs[1]), "1", "the model made again from the same run")
+    expect(state(again), ("changed", "not_used", None), "the same run, but made again")
+
+
+@check("compare", "a run's calls are counted in every experiment, and a lost span gives no count")
+def _(live: Live) -> None:
+    capsule, run_id = live.capsules["ok"], live.new_run()
+    other = live.api("POST", "2.0/mlflow/experiments/create", {"name": "nova-live-other"})
+    done = subprocess.run(
+        [live.python, str(HERE / "traces.py"), run_id, live.experiment, other["experiment_id"]],
+        env={**live.env, "MLFLOW_TRACKING_URI": live.url}, cwd=live.work,
+        capture_output=True, text=True, check=False, timeout=180)
+    if done.returncode:
+        raise RuntimeError(f"traces.py failed: {done.stderr[-2000:]}")
+
+    def item(name: str) -> tuple[Any, ...]:
+        said = live.nova("compare", capsule, run_id, tracking_uri=live.relay.url)
+        expect(said["mlflow_run"], "found", "the run")
+        found = {i["item"]: i for i in said["items"]}[name]
+        return found["state"], found["reason"], found["capsule"], found["mlflow"]
+
+    expect(item("outcome")[0], "same", "the outcome")
+    expect(item("tool_calls"), ("same", None, 1, 1), "one tool call on both sides")
+    # One model call was traced in the run's own experiment and one in another.
+    expect(item("model_calls"), ("different", None, 1, 2), "the model calls")
+    with sqlite3.connect(live.work / "mlflow" / "mlflow.db", timeout=30) as store:
+        store.execute("DELETE FROM spans WHERE experiment_id = ?", (other["experiment_id"],))
+    expect(item("model_calls"), ("not_readable", "trace_spans_unavailable", 1, None),
+           "the model calls after MLflow lost a span")
 
 
 # -- checks: traces ----------------------------------------------------------------

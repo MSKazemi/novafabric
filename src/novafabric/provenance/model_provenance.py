@@ -487,8 +487,13 @@ class RegisteredModelRef(BaseModel):
     alias: str | None = None
     #: When the registry gave this answer (UTC, RFC 3339).
     resolved_at: str
-    #: The registry without credentials, path or query. ``None``: not known.
+    #: The registry without credentials. ``None``: not known.
     registry_source: str | None = None
+    #: The workspace of that registry, if one other than its default was asked.
+    registry_workspace: str | None = None
+    #: When the registry says the version was made. A version made again under the same
+    #: number has another time.
+    version_created_at: str | None = None
     #: The run that produced the version (not this run), as the registry states it.
     source_run_id: str | None = None
     logged_model_id: str | None = None
@@ -1065,7 +1070,12 @@ def add_registered_model(
     recorded = (existing.registered_models if existing else None) or []
 
     def key(item: RegisteredModelRef) -> tuple[str | None, ...]:
-        return (item.registry, item.registry_source, item.name, item.version, item.alias)
+        # Not the time of the answer, nor the state of the version: both change by themselves.
+        return (
+            item.registry, item.registry_source, item.registry_workspace, item.name,
+            item.version, item.alias, item.version_created_at, item.source_run_id,
+            item.logged_model_id,
+        )
 
     if any(key(item) == key(ref) for item in recorded):
         return None

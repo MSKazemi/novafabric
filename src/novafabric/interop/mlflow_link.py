@@ -75,6 +75,8 @@ TAG_ALLOWLIST: tuple[str, ...] = (TAG_CAPSULE_DIGEST, TAG_CAPSULE_RUN_ID)
 _ANNOTATION_FILES = frozenset({"scores.jsonl", "comments.jsonl"})
 _ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _MAX_RECEIPT_BYTES = 64 * 1024
+#: Store addresses that are named by their scheme; anything else may be part of a secret.
+_STORE_SCHEMES = frozenset({"file", "sqlite", "postgresql", "mysql", "mssql", "uc"})
 
 LinkStatus = Literal[
     "local_only",
@@ -158,15 +160,25 @@ def _describe_source(tracking_uri: str | None) -> str | None:
     """The tracking destination without credentials, query or local paths."""
     if tracking_uri is None:
         return None
-    scheme = urlsplit(tracking_uri).scheme
+    try:
+        scheme = urlsplit(tracking_uri).scheme
+    except ValueError:
+        return "unknown"
     if scheme in ("http", "https"):
         return redact_url(tracking_uri)
     if tracking_uri.startswith("databricks"):
         return "databricks"
-    return f"{scheme}:" if scheme else "local"
+    if not scheme:
+        return "local"
+    scheme = scheme.partition("+")[0]  # postgresql+psycopg2
+    return f"{scheme}:" if scheme in _STORE_SCHEMES else "unknown"
 
 
 def _default_client(tracking_uri: str, **options: str) -> TrackingClient:
+    scheme, _, rest = tracking_uri.strip().partition("://")
+    if scheme.lower().partition("+")[0] == "sqlite":
+        if not Path(rest.partition("?")[0].removeprefix("/")).is_file():
+            raise MlflowLinkError("the SQLite file does not exist, and MLflow would create it")
     try:
         tracking = importlib.import_module("mlflow.tracking")
     except ImportError as exc:

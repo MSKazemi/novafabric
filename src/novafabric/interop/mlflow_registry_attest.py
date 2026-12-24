@@ -23,7 +23,10 @@ is never written to. No weights or artifacts are downloaded.
 The statement says what the signer read and when. It does not say the run used
 that model; :data:`LIMITATIONS` is signed into every statement.
 
-Environment variables do not choose the registry, and ``mlflow`` is an optional import.
+The destination in the statement is the address that answered: no redirect is followed, and
+a client has to say which registry it reads. Environment variables do not choose the
+address; a workspace chosen by ``MLFLOW_WORKSPACE`` is in the statement. ``mlflow`` is an
+optional import.
 """
 
 from __future__ import annotations
@@ -70,8 +73,9 @@ def attest_model_version(
 
     Raises:
         MlflowLinkError: an alias or stage instead of a version number, unusable or
-            unfinished capsule, invalid seal, no destination, or a registry that
-            did not return exactly the requested version. Nothing is signed then.
+            unfinished capsule, invalid seal, no known destination, or a registry that
+            did not return exactly the requested version in state ``READY``. Nothing is
+            signed then.
     """
     run_id, digest, seal, manifest = _capsule_identity(Path(capsule_dir))
     if manifest.get("status") not in _FINAL_STATUSES:
@@ -79,12 +83,18 @@ def attest_model_version(
     found = read_registered_model(
         model_name, version=version, registry_uri=registry_uri, client=client
     )
+    if found.registry_source is None:
+        raise MlflowLinkError("the client does not say which registry it reads")
+    if found.registry_status != "READY":
+        raise MlflowLinkError("the registry does not say that the model version is READY")
     # The source URI, description, tags and user ids can name customers or paths; none is kept.
     fields = {
         "sourceRunId": found.source_run_id,
         "loggedModelId": found.logged_model_id,
+        "versionCreatedAt": found.version_created_at,
         "status": found.registry_status,
         "destination": found.registry_source,
+        "workspace": found.registry_workspace,
     }
     registry = {key: value for key, value in fields.items() if value is not None}
     predicate = {
@@ -122,7 +132,7 @@ def verify_model_version_attestation(
         (subject,) = statement["subject"]
         attested = subject["digest"]["sha256"]
         predicate: dict[str, Any] = statement["predicate"]
-    except (KeyError, TypeError, ValueError) as exc:
+    except (LookupError, TypeError, ValueError) as exc:
         raise MlflowLinkError(f"attestation signature or content is not valid: {exc}") from exc
     _, digest, _, _ = _capsule_identity(Path(capsule_dir))
     if digest.removeprefix("sha256:") != attested:

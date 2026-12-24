@@ -25,11 +25,13 @@ CAPSULE_RUN_ID = "01HZY0000000000000000000AA"
 class FakeRegistry:
     def __init__(self, *, fail: bool = False, **overrides: Any) -> None:
         self.fail = fail
+        self._registry_uri: str | None = "http://127.0.0.1:5000"
         self.fields: dict[str, Any] = {
             "name": "fraud model",
             "version": "3",
             "run_id": "b" * 32,
             "status": "READY",
+            "creation_timestamp": 1_700_000_000_123,
             "source": "s3://private-bucket/customer/model",
             "description": "do not export me",
             **overrides,
@@ -62,7 +64,10 @@ def test_attestation_binds_version_to_capsule_digest_and_verifies(tmp_path: Path
     )
     predicate = verify_model_version_attestation(envelope, capsule, signer.public_pem)
     assert predicate["model"] == {"name": "fraud model", "version": "3"}
-    assert predicate["registry"]["sourceRunId"] == "b" * 32
+    assert predicate["registry"] == {
+        "sourceRunId": "b" * 32, "status": "READY", "destination": "http://127.0.0.1:5000",
+        "versionCreatedAt": "2023-11-14T22:13:20.123+00:00",
+    }
     assert predicate["weightsDigestVerified"] is False
     assert predicate["limitations"] == list(LIMITATIONS)
     assert [p.name for p in capsule.iterdir()] == ["capsule.yaml"]
@@ -138,3 +143,38 @@ def test_changed_capsule_or_other_key_fails_verification(tmp_path: Path) -> None
     (capsule / "extra.txt").write_text("changed", encoding="utf-8")
     with pytest.raises(MlflowLinkError, match="digest"):
         verify_model_version_attestation(envelope, capsule, signer.public_pem)
+
+
+def test_nothing_is_signed_for_an_unnamed_registry_or_an_unready_version(tmp_path: Path) -> None:
+    capsule, signer = _capsule(tmp_path), _signer(tmp_path)
+    unnamed = FakeRegistry()
+    unnamed._registry_uri = None
+    with pytest.raises(MlflowLinkError, match="which registry"):
+        attest_model_version(capsule, "fraud model", "3", signer=signer, client=unnamed)
+    for status in ("FAILED_REGISTRATION", "PENDING_REGISTRATION", None):
+        with pytest.raises(MlflowLinkError, match="READY"):
+            attest_model_version(
+                capsule, "fraud model", "3", signer=signer, client=FakeRegistry(status=status)
+            )
+
+
+def test_the_workspace_is_signed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    capsule, signer = _capsule(tmp_path), _signer(tmp_path)
+    monkeypatch.setenv("MLFLOW_WORKSPACE", "team-a")
+    with pytest.raises(MlflowLinkError, match="MLFLOW_WORKSPACE"):
+        attest_model_version(capsule, "fraud model", "3", signer=signer, client=FakeRegistry())
+    client = FakeRegistry(workspace="team-a")
+    envelope = attest_model_version(capsule, "fraud model", "3", signer=signer, client=client)
+    predicate = verify_model_version_attestation(envelope, capsule, signer.public_pem)
+    assert predicate["registry"]["workspace"] == "team-a"
+
+
+def test_an_envelope_without_a_signature_is_refused(tmp_path: Path) -> None:
+    capsule, signer = _capsule(tmp_path), _signer(tmp_path)
+    envelope = attest_model_version(
+        capsule, "fraud model", "3", signer=signer, client=FakeRegistry()
+    )
+    with pytest.raises(MlflowLinkError, match="not valid"):
+        verify_model_version_attestation(
+            {**envelope, "signatures": []}, capsule, signer.public_pem
+        )

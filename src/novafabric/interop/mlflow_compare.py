@@ -29,22 +29,23 @@ the run and the capsule describe one execution is the caller's statement, except
 
 Counting spans means that MLflow sends the spans, with any prompts in them, to this
 process. Only counts are kept. As in :mod:`novafabric.interop.mlflow_link`,
-``MLFLOW_TRACKING_URI`` is not consulted and ``mlflow`` is an optional import.
+``MLFLOW_TRACKING_URI`` is not consulted and ``mlflow`` is an optional import. No redirect
+is followed. A run can have traces in any experiment, so all that the caller may see are
+searched.
 """
 
 from __future__ import annotations
 
 import json
-import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
 from novafabric._capsule_fs import CapsuleRequiredFileError
-from novafabric.adapters.mlflow import _classify
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.secrets import redact_secrets_in_text
 from novafabric.evidence.completeness import compute_coverage
@@ -57,15 +58,15 @@ from novafabric.interop.mlflow_link import (
     _default_client,
     _describe_source,
 )
-from novafabric.interop.mlflow_sync import TAG_SYNC_RECORD_ID
-
-_log = logging.getLogger(__name__)
+from novafabric.interop.mlflow_registry import _failure
+from novafabric.interop.mlflow_sync import _VIEW_ALL, TAG_SYNC_RECORD_ID, _quiet_mlflow
 
 SCHEMA_VERSION: Literal["0.1.0"] = "0.1.0"
 _TAG_GIT_COMMIT = "mlflow.source.git.commit"
 _SPAN_STATS = "mlflow.trace.sizeStats"
 _PAGE = 100
 _MAX_TRACES = 1000
+_MAX_EXPERIMENTS = 10_000
 _MAX_CHARS = 128
 _SHA_RE = re.compile(r"[0-9a-f]{7,64}")
 
@@ -82,11 +83,13 @@ ItemState = Literal["same", "different", "missing", "not_readable", "not_compara
 
 
 class CompareClient(Protocol):
-    """The two ``mlflow.tracking.MlflowClient`` methods used here."""
+    """The three ``mlflow.tracking.MlflowClient`` methods used here."""
 
     def get_run(self, run_id: str) -> Any: ...
 
-    def search_traces(self, experiment_ids: list[str], **options: Any) -> Any: ...
+    def search_experiments(self, **options: Any) -> Any: ...
+
+    def search_traces(self, **options: Any) -> Any: ...
 
 
 class ComparedItem(BaseModel):
@@ -122,13 +125,6 @@ class RunComparison(BaseModel):
 
 class _Unreadable(Exception):
     """Why a side cannot be used; the text is a fixed word, never an error message."""
-
-
-def _reason(event: str, exc: Exception) -> str:
-    status = _classify(exc)
-    # Never the exception text: it can hold the tracking URI with its credentials.
-    _log.warning(event, extra={"status": status, "error_type": type(exc).__name__})
-    return status
 
 
 def _value(raw: object) -> str | int | None:
@@ -204,27 +200,28 @@ def _capsule_calls(directory: Path, run_id: str) -> tuple[object, object]:
     return counts["model-calls.jsonl"], counts["tool-calls.jsonl"]
 
 
-def _all_traces(client: CompareClient, experiment: str, run_id: str, spans: bool) -> list[Any]:
+def _every(search: Callable[..., Any], limit: int, page_size: int, reason: str) -> list[Any]:
+    """All results of a paged search, or ``_Unreadable(reason)`` beyond *limit*."""
     found: list[Any] = []
     token = None
-    for _ in range(_MAX_TRACES // _PAGE):
-        page = client.search_traces(
-            [experiment], run_id=run_id, max_results=_PAGE, page_token=token, include_spans=spans
-        )
+    for _ in range(limit // page_size):
+        page = search(max_results=page_size, page_token=token)
         found.extend(page)
         token = getattr(page, "token", None)
         if not token:
             return found
-    raise _Unreadable("too_many_traces")
+    raise _Unreadable(reason)
 
 
 def _expected_spans(info: Any) -> int:
-    """The span count MLflow recorded for the trace, or 0 when it recorded none."""
+    """The span count MLflow recorded for the trace; without one, nothing can be counted."""
     try:
         count = json.loads(info.trace_metadata[_SPAN_STATS])["num_spans"]
     except (AttributeError, KeyError, TypeError, ValueError):
-        return 0
-    return count if type(count) is int else 0
+        count = None
+    if type(count) is not int or count < 1:
+        raise _Unreadable("trace_span_count_unknown")
+    return count
 
 
 def _mlflow_calls(
@@ -232,20 +229,32 @@ def _mlflow_calls(
 ) -> tuple[object, object, int | None, int | None]:
     """``(model calls, tool calls, traces, untyped spans)`` of the run in MLflow."""
     try:
+        everywhere = _every(
+            partial(client.search_experiments, view_type=_VIEW_ALL),
+            _MAX_EXPERIMENTS, 1000, "too_many_experiments",
+        )
+        places = sorted({experiment, *(str(e.experiment_id) for e in everywhere)})
+        traces = partial(client.search_traces, locations=places, run_id=run_id)
+
+        def search(spans: bool) -> dict[str, Any]:
+            """Traces by id: one can come twice when a page boundary moves."""
+            found = _every(
+                partial(traces, include_spans=spans), _MAX_TRACES, _PAGE, "too_many_traces"
+            )
+            return {str(trace.info.trace_id): trace for trace in found}
+
         # MLflow leaves a trace whose spans it cannot load out of a search with spans, with
         # only a log line, so the traces are listed without spans first.
-        listed = {
-            str(t.info.trace_id): t.info for t in _all_traces(client, experiment, run_id, False)
-        }
+        listed = {trace_id: trace.info for trace_id, trace in search(False).items()}
         if any(str(info.state) == "IN_PROGRESS" for info in listed.values()):
             raise _Unreadable("trace_in_progress")
-        loaded = _all_traces(client, experiment, run_id, True) if listed else []
-        if {str(trace.info.trace_id) for trace in loaded} != set(listed):
+        loaded = search(True) if listed else {}
+        if loaded.keys() != listed.keys():
             raise _Unreadable("trace_spans_unavailable")
         models = tools = untyped = 0
-        for trace in loaded:
+        for trace_id, trace in loaded.items():
             types = {span.span_id: span.span_type for span in trace.data.spans}
-            if len(types) < _expected_spans(listed[str(trace.info.trace_id)]):
+            if len(types) < _expected_spans(listed[trace_id]):
                 raise _Unreadable("trace_spans_unavailable")
             for span in trace.data.spans:
                 if span.span_type in _MODEL_SPANS:
@@ -258,7 +267,7 @@ def _mlflow_calls(
     except _Unreadable as exc:
         return exc, exc, None, None
     except Exception as exc:  # noqa: BLE001 — third-party client; classified
-        failed = _Unreadable(_reason("mlflow_search_traces_failed", exc))
+        failed = _Unreadable(_failure("mlflow_search_traces_failed", exc))
         return failed, failed, None, None
     return models, tools, len(listed), untyped
 
@@ -276,7 +285,8 @@ def compare_run(
 
     Raises:
         MlflowLinkError: bad run id, unusable capsule or invalid seal, no destination, or
-            ``mlflow`` not installed or rejecting ``tracking_uri``.
+            ``mlflow`` not installed or rejecting ``tracking_uri``, or a client of another
+            address.
     """
     if not _ID_RE.fullmatch(mlflow_run_id):
         raise MlflowLinkError(f"not an MLflow run id: {mlflow_run_id[:64]!r}")
@@ -286,6 +296,8 @@ def compare_run(
         if tracking_uri is None:
             raise MlflowLinkError("a client or a tracking_uri is needed")
         client = _default_client(tracking_uri)  # type: ignore[assignment]
+    elif tracking_uri is not None and getattr(client, "tracking_uri", None) != tracking_uri:
+        raise MlflowLinkError("the client does not say that it reads this tracking_uri")
     assert client is not None  # noqa: S101 — narrowed above
 
     tags: Mapping[str, str] = {}
@@ -297,21 +309,23 @@ def compare_run(
     models: object
     tools: object
     try:
-        run = client.get_run(mlflow_run_id)
+        with _quiet_mlflow(redirects=False):
+            run = client.get_run(mlflow_run_id)
         if str(run.info.run_id) != mlflow_run_id:
             raise _Unreadable("identity_mismatch")
         tags, status = dict(run.data.tags), str(run.info.status)
         experiment = str(run.info.experiment_id)
         run_state = "deleted" if str(run.info.lifecycle_stage) == "deleted" else "found"
     except Exception as exc:  # noqa: BLE001 — third-party client; classified
-        run_state = str(exc) if isinstance(exc, _Unreadable) else _reason("mlflow_get_run", exc)
+        run_state = str(exc) if isinstance(exc, _Unreadable) else _failure("mlflow_get_run", exc)
         # The server's own "no such run" is an answer: MLflow holds nothing for it.
         nothing = None if run_state == "not_found" else _Unreadable(run_state)
         tag_run = tag_digest = status = commit = models = tools = nothing
     else:
         tag_run, tag_digest = tags.get(TAG_CAPSULE_RUN_ID), tags.get(TAG_CAPSULE_DIGEST)
         commit = tags.get(_TAG_GIT_COMMIT)
-        models, tools, traces, untyped = _mlflow_calls(client, experiment, mlflow_run_id)
+        with _quiet_mlflow(redirects=False):
+            models, tools, traces, untyped = _mlflow_calls(client, experiment, mlflow_run_id)
 
     git = manifest.get("git")
     our_models, our_tools = _capsule_calls(directory, capsule_run_id)

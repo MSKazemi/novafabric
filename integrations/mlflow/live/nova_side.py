@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from novafabric.adapters.mlflow import lookup_run
 from novafabric.evidence.signing import LocalSigner, generate_keypair
+from novafabric.interop.mlflow_compare import compare_run
 from novafabric.interop.mlflow_feedback import import_feedback
 from novafabric.interop.mlflow_link import MlflowLinkReceipt, check_link, link_run
 from novafabric.interop.mlflow_otlp import export_to_mlflow
@@ -74,6 +75,7 @@ ACTIONS: dict[str, Callable[..., object]] = {
     "check_link": _check_link,
     "check_model": _check_model,
     "check_scores": _check_scores,
+    "compare": compare_run,
     "deliver": deliver_capsule,
     "export": export_to_mlflow,
     "feedback": import_feedback,

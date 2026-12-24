@@ -32,27 +32,32 @@ A sealed capsule cannot take a reference. :mod:`novafabric.interop.mlflow_regist
 signs a separate statement about one instead.
 
 The registry is only the one the caller names: ``MLFLOW_TRACKING_URI`` and
-``MLFLOW_REGISTRY_URI`` are not consulted, and ``mlflow`` is an optional import.
+``MLFLOW_REGISTRY_URI`` are not consulted, and no redirect is followed. One address can
+serve several MLflow workspaces; the one that ``MLFLOW_WORKSPACE`` or
+``mlflow.set_workspace`` chose is recorded. ``mlflow`` is an optional import.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from novafabric.adapters.mlflow import _classify
+from novafabric.adapters.mlflow import _HTTP_STATUS_RE, _classify
 from novafabric.capsule._manifest_write import (
     MANIFEST_NAME,
     ManifestWriteError,
     is_sealed,
     write_capsule_manifest,
 )
+from novafabric.capture.hooks._fail_open import exception_text
 from novafabric.capture.secrets import redact_secrets_in_text
 from novafabric.interop.mlflow_link import (
     _ID_RE,
@@ -61,7 +66,7 @@ from novafabric.interop.mlflow_link import (
     _default_client,
     _describe_source,
 )
-from novafabric.interop.mlflow_sync import _FINAL_STATUSES
+from novafabric.interop.mlflow_sync import _FINAL_STATUSES, _quiet_mlflow
 from novafabric.provenance.model_provenance import (
     ModelProvenanceError,
     RegisteredModelRef,
@@ -89,20 +94,50 @@ class RegisteredModelCheck(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    #: ``changed``: this version number now has another source run or logged model.
+    #: ``changed``: this number now has another creation time, source run or logged model.
+    #: ``same`` needs the same creation time and at least one of the other two.
     version_state: VersionState
     alias_state: AliasState
     #: The version the alias names now; only with ``same`` and ``moved``.
     alias_version: str | None = None
 
 
-def _client(registry_uri: str | None, client: RegistryClient | None) -> RegistryClient:
+def _client(
+    registry_uri: str | None, client: RegistryClient | None
+) -> tuple[RegistryClient, str | None]:
+    """The client to ask, and the registry it asks as it may be recorded."""
     if client is not None:
-        return client
+        own = getattr(client, "_registry_uri", None)  # MLflow has no public name for it
+        if registry_uri is not None and own != registry_uri:
+            raise MlflowLinkError("the client does not say that it reads this registry_uri")
+        return client, _registry_source(own)
     if registry_uri is None:
         raise MlflowLinkError("name the registry: give a registry_uri or a client")
+    source = _registry_source(registry_uri)
     made: Any = _default_client(registry_uri, registry_uri=registry_uri)
-    return made  # type: ignore[no-any-return]
+    return made, source
+
+
+def _registry_source(uri: str | None) -> str | None:
+    """The registry without credentials, but with its path: one host can serve several."""
+    source = _describe_source(uri)
+    if uri is None or source is None:
+        return None
+    if source.startswith(("http://", "https://")):
+        parts = urlsplit(uri)
+        path = parts.path.rstrip("/")
+        if (
+            parts.query or parts.fragment or len(path) > 256 or not path.isprintable()
+            or redact_secrets_in_text(path) != path
+        ):
+            raise MlflowLinkError(
+                "the registry URI has a query, or a path that looks like a secret; "
+                "not recording it"
+            )
+        return source.removesuffix("/…") + path
+    if source != "databricks" and source != "local" and not source.endswith(":"):
+        raise MlflowLinkError("not a usable registry URI")
+    return source
 
 
 def _identifier(value: object) -> str | None:
@@ -114,8 +149,28 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _created_at(found: Any) -> str | None:
+    """When the version was made, or None when the registry does not say."""
+    made = getattr(found, "creation_timestamp", None)
+    if type(made) is not int or made <= 0:
+        return None
+    return datetime.fromtimestamp(made / 1000, timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _workspace(found: Any) -> str | None:
+    """The workspace that was asked, or None for the default one."""
+    name = getattr(found, "workspace", None)
+    if name is None and not os.environ.get("MLFLOW_WORKSPACE", "").strip():
+        return None
+    if _identifier(name) is None:
+        raise MlflowLinkError("MLFLOW_WORKSPACE is set, but MLflow did not say which one it read")
+    return None if name == "default" else str(name)
+
+
 def _failure(event: str, exc: Exception) -> str:
-    status = _classify(exc)
+    answered = _HTTP_STATUS_RE.search(exception_text(exc))
+    redirected = answered is not None and answered.group(1).startswith("3")
+    status = "redirected" if redirected else _classify(exc)
     # Never the exception text: it can hold the registry URI with its credentials.
     _log.warning(event, extra={"status": status, "error_type": type(exc).__name__})
     return status
@@ -156,16 +211,20 @@ def read_registered_model(
         )
     if alias is not None:
         _check_text(alias, "alias")
-    registry = _client(registry_uri, client)
+    registry, source = _client(registry_uri, client)
     try:
-        if alias is not None:
-            found = registry.get_model_version_by_alias(name, alias)
-        else:
-            assert wanted is not None  # noqa: S101 — exactly one was given
-            found = registry.get_model_version(name, wanted)
+        with _quiet_mlflow(redirects=False):
+            if alias is not None:
+                found = registry.get_model_version_by_alias(name, alias)
+            else:
+                assert wanted is not None  # noqa: S101 — exactly one was given
+                found = registry.get_model_version(name, wanted)
         found_name, found_version = str(found.name), str(found.version)
         run_id, model_id = _identifier(found.run_id), _identifier(getattr(found, "model_id", None))
         status = _identifier(getattr(found, "status", None))
+        created, workspace = _created_at(found), _workspace(found)
+    except MlflowLinkError:
+        raise
     except Exception as exc:  # noqa: BLE001 — third-party client; classified
         reason = _failure("mlflow_model_version_failed", exc)
         raise MlflowLinkError(f"the registry did not give the model version: {reason}") from None
@@ -181,7 +240,9 @@ def read_registered_model(
         version=found_version,
         alias=alias,
         resolved_at=_now(),
-        registry_source=_describe_source(registry_uri),
+        registry_source=source,
+        registry_workspace=workspace,
+        version_created_at=created,
         source_run_id=run_id,
         logged_model_id=model_id,
         registry_status=status,
@@ -202,7 +263,8 @@ def record_registered_model(capsule_dir: str | Path, ref: RegisteredModelRef) ->
     """Add *ref* to ``facets.model_provenance.registered_models`` of a capsule. Offline.
 
     Returns ``False``, and writes nothing, when the capsule already names this model
-    version through the same alias (or the same lack of one). This rewrites
+    version through the same alias (or the same lack of one). A version that was made
+    again under the same number is another one, and is added. This rewrites
     ``capsule.yaml`` and so changes the capsule digest: record before you seal, link or
     publish the capsule.
 
@@ -253,26 +315,34 @@ def check_registered_model(
     Raises:
         MlflowLinkError: no destination, or ``mlflow`` not installed.
     """
-    registry = _client(registry_uri, client)
+    registry, _ = _client(registry_uri, client)
     version_state: VersionState
     try:
-        now = registry.get_model_version(ref.name, ref.version)
-        if (str(now.name), str(now.version)) != (ref.name, ref.version):
+        with _quiet_mlflow(redirects=False):
+            now = registry.get_model_version(ref.name, ref.version)
+        ids = (_identifier(now.run_id), _identifier(getattr(now, "model_id", None)))
+        created = _created_at(now)
+        if (str(now.name), str(now.version), _workspace(now)) != (
+            ref.name, ref.version, ref.registry_workspace,
+        ):
             version_state = "unreadable"
+        # A model deleted and made again under the same name starts at version 1.
+        elif ids != (ref.source_run_id, ref.logged_model_id):
+            version_state = "changed"
+        elif created is None or ref.version_created_at is None:
+            version_state = "unreadable"
+        elif created != ref.version_created_at:
+            version_state = "changed"
         else:
-            # A model deleted and made again under the same name starts at version 1.
-            same = (_identifier(now.run_id), _identifier(getattr(now, "model_id", None))) == (
-                ref.source_run_id,
-                ref.logged_model_id,
-            )
-            version_state = "same" if same else "changed"
+            version_state = "same" if any(ids) else "unreadable"
     except Exception as exc:  # noqa: BLE001 — third-party client; classified
         reason = _failure("mlflow_model_version_failed", exc)
         version_state = "not_found" if reason == "not_found" else "unreadable"
     if ref.alias is None:
         return RegisteredModelCheck(version_state=version_state, alias_state="not_used")
     try:
-        target = str(registry.get_model_version_by_alias(ref.name, ref.alias).version)
+        with _quiet_mlflow(redirects=False):
+            target = str(registry.get_model_version_by_alias(ref.name, ref.alias).version)
         if not _VERSION_RE.fullmatch(target):
             raise ValueError("not a version number")
     except Exception as exc:  # noqa: BLE001 — third-party client; a removed alias too

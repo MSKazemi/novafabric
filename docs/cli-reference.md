@@ -4990,7 +4990,7 @@ which means nothing is stated, not that nothing was missed. The report is not si
 add `--mlflow-run`.
 
 **Comparison with an MLflow run** (`--coverage --mlflow-run ID --mlflow-uri URI`, experimental;
-tested with stand-in clients, not against a running MLflow). Adds an `mlflow` object to the report,
+tested with stand-in clients, and from the source tree against one MLflow 3.19.0 server). Adds an `mlflow` object to the report,
 with one entry per item:
 
 ```bash
@@ -5010,7 +5010,7 @@ nova evidence completeness <capsule> --coverage \
 |---|---|
 | `same`, `different` | Both sides hold a value |
 | `missing` | The sides in `sides` were read and hold nothing. It does not show that nothing happened |
-| `not_readable` | The sides in `sides` could not be read in full; `reason` says why, for example `unauthorized`, `trace_spans_unavailable`, or `records_lost` in the capsule |
+| `not_readable` | The sides in `sides` could not be read in full; `reason` says why, for example `unauthorized`, `redirected`, `trace_spans_unavailable`, `trace_span_count_unknown` (MLflow recorded no span count), or `records_lost` in the capsule |
 | `not_comparable` | Both were read, but do not mean the same thing; see `reason` |
 
 `mlflow_run` says whether the run was `found`, `deleted`, `not_found` or why it was not read. Spans
@@ -5021,6 +5021,9 @@ package, or a capsule whose seal does not verify. Limits:
 - You state that the run and the capsule describe one execution. Tags can be edited by anyone who
   can write to the run.
 - Equal counts do not show that the same calls were recorded, nor that either side is complete.
+- Traces of the run are searched in every experiment you may see. One in an experiment that is hidden
+  from you is not counted, and nothing says so.
+- A redirect is not followed, and a SQLite file that does not exist is refused.
 - It only reads. To count spans, MLflow sends them, with any prompts in them, to this process; only
   counts are kept. The limit is 1000 traces.
 - `MLFLOW_TRACKING_URI` is not read. The address is reported without its credentials, but a password
