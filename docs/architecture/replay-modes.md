@@ -1020,6 +1020,11 @@ value that only the newer reading masks is masked on both sides, and a change of
 Pack 0.15.0 only adds rules (credentials in a percent-encoded URL). For a capsule of pack 0.14.1 they are left out,
 so its records are still compared in full.
 
+A key of a known kind in a URL (`?token=ghp_…`, `https://user:ghp_…@host`) is named by its own rule on both sides
+from pack 0.15.0 (works today). In an older capsule that holds the arguments, the two sides name it differently: a
+mocked replay refuses the unchanged call as one *not with these arguments*. Capture the run again. A new capsule
+still has this when the value goes on after the key (`?token=ghp_…/rest`): the record keeps the rest, the replay hides it.
+
 When a capsule from before pack 0.14.1 holds only a
 digest, a rule masks something in the live arguments and no digest matches, the refused call says that the
 arguments *could not be compared*, not that they are others. When an older capsule was redacted again later,

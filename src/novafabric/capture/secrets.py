@@ -86,7 +86,9 @@ PACK_NAME = "gitleaks-core-v0"
 #        encoded up to three times) or a `\xNN` escape.
 # 0.15.0: `encoded-url-credential` and `encoded-url-password`, the same two things in a URL
 #        whose own punctuation is percent-encoded, up to three times (`?next=%2Fcb%26token%3D…`,
-#        `postgresql%3A%2F%2Fuser%3A…%40host`).
+#        `postgresql%3A%2F%2Fuser%3A…%40host`), or only a part of it (`?token[]%3D…`,
+#        `https://user:…%40host`). A known key in a URL has the same name in a structure
+#        as in the stored line.
 PACK_VERSION = "0.15.0"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
@@ -360,7 +362,8 @@ _URL_CREDENTIAL = (
 # as often as the URL, or once, for the text around it. What is encoded more often belongs
 # to the value. A whole text can be encoded too, and its spaces and quotes must end a value
 # as they do in the plain text, or prose about `?token=` is masked.
-_ENCODED_INDEX = r"(?:%(?:25){0,2}5[bB][0-9]*+%(?:25){0,2}5[dD])*+"
+# `quote(url, safe="[]")` and the like leave some of the punctuation as it is.
+_ENCODED_INDEX = r"(?:%(?:25){0,2}5[bB][0-9]*+%(?:25){0,2}5[dD]|\[[0-9]*+\])*+"
 _ENCODED_EQUALS = r"(?:=|%(?:25){0,2}3[dD])"
 _ENCODED_SPACE = "0[9a-dA-D]|20"
 # A character of a value, encoded or not. One outside ASCII is several escapes.
@@ -370,9 +373,11 @@ _ENCODED_CHAR = (
 )
 _ENCODED_NAMES = "|".join(re.escape(n) for n in RECORDED_CREDENTIAL_PARAMS if n != "code")
 _ENCODED_NESTED = (
-    r"[A-Za-z0-9_.\-]{1,64}+(?:%LEVEL(?:5[bB])(?!NAMES%)[A-Za-z0-9_.\-]{0,64}+%LEVEL(?:5[dD])){0,8}+"
-    r"%LEVEL(?:5[bB])(?i:NAMES)%LEVEL(?:5[dD])"
-).replace("NAMES", _NESTED_NAMES)
+    r"[A-Za-z0-9_.\-]{1,64}+(?:OPEN(?!(?i:NAMES)CLOSE)[A-Za-z0-9_.\-]{0,64}+CLOSE){0,8}+"
+    r"OPEN(?i:NAMES)CLOSE"
+).replace("OPEN", r"(?:%LEVEL(?:5[bB])|\[)").replace("CLOSE", r"(?:%LEVEL(?:5[dD])|\])").replace(
+    "NAMES", _NESTED_NAMES
+)
 _ENCODED_URL_CREDENTIAL = (
     r"(?=[%?&#=\\])(?:%((?:25){0,2})(?:3[fF]|26|23)"
     rf"(?:(?i:{_ENCODED_NAMES}|code(?={_ENCODED_INDEX}{_ENCODED_EQUALS}"
@@ -380,7 +385,8 @@ _ENCODED_URL_CREDENTIAL = (
     "|" + _ENCODED_NESTED.replace("LEVEL", r"\1") + rf"){_ENCODED_INDEX}{_ENCODED_EQUALS}"
     # The first parameter of an encoded body (`=user%5Bpassword%5D%3Dx`), or a name of
     # which only the `=` is encoded (`?token%3Dx`). Group 3 is how often.
-    r"|(?:[?&#]|\\u0026|(=))(?:amp;)?(?=[A-Za-z0-9_.\-]{1,64}+%((?:25){0,2})(?:3[dD]|5[bB]))"
+    r"|(?:[?&#]|\\u0026|(=))(?:amp;)?(?=[A-Za-z0-9_.\-]{1,64}+(?:\[[A-Za-z0-9_.\-]{0,64}+\]){0,9}+"
+    r"%((?:25){0,2})(?:3[dD]|5[bB]))"
     "(?:" + _ENCODED_NESTED.replace("LEVEL", r"\3") + rf"|(?(2)(?!)|(?i:{_ENCODED_NAMES})))"
     rf"{_ENCODED_INDEX}%\3(?:3[dD]))"
     # Not a placeholder: `{`, `}`, `[`, `]`, `$`, `*`, `<` or `>`.
@@ -388,17 +394,22 @@ _ENCODED_URL_CREDENTIAL = (
     "(" + _ENCODED_CHAR.replace("LEVEL", r"(?(1)\1|\3)") + "{8,}+)"
 )
 # The password, up to the last `@` before the path, as `url-password` reads a plain web URL.
+# The scheme, the colon or the `@` can be left as it is (`quote(url, safe=":/")`); with all of
+# them plain it is a plain URL, for `url-password`. Group 1 is unset after a plain scheme.
 _ENCODED_URL_PASSWORD = (
     # A scheme before it, not another escape (`%7D%3A%2F%2F`).
-    # The literal comes first: the search goes by it, and is twice as fast.
-    r"%(?=(?:25){0,2}3[aA])(?<=[A-Za-z0-9+.\-]%)(?<!%[0-9a-fA-F]{2}%)(?<!%25[0-9a-fA-F]{2}%)"
+    r"(?:%(?=(?:25){0,2}3[aA])(?<=[A-Za-z0-9+.\-]%)(?<!%[0-9a-fA-F]{2}%)(?<!%25[0-9a-fA-F]{2}%)"
     r"(?<!%2525[0-9a-fA-F]{2}%)((?:25){0,2})3[aA](?:%\1(?:2[fF])|/){2}"
     rf"(?:(?!%\1(?:{_ENCODED_SPACE}|2[23fF]|3[acefACEF]|40|5[bcBC]))[^\s\"<>\\&#/?:@\[]"
-    r"|\[REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\])*+%\1(?:3[aA])"
-    r"(?!(?:\[REDACTED|%\1(?:5[bB])REDACTED|(?:\*|%\1(?:2[aA]))+%\1(?:40)))"
-    rf"((?:(?!%\1(?:{_ENCODED_SPACE}|2[23fF]|3[cefCEF]|5[cC]))[^\s\"<>\\&#/?])+)"
+    r"|\[REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\])*+(?:%\1(?:3[aA])|:)"
+    r"|://(?<=[A-Za-z0-9+.\-]://)(?:[^\s\"<>\\&#/?:@\[]"
+    r"|\[REDACTED:[a-z0-9\-]{1,64}+(?::sha256:[0-9a-f]{8})?\])*+:"
+    # With a plain `@` further on, `%40` is a character of a plain URL's password.
+    r"(?![^\s\"<>\\/?#@]*+@))"
+    r"(?!(?:\[REDACTED|%(?(1)\1)(?:5[bB])REDACTED|(?:\*|%(?(1)\1)(?:2[aA]))+(?:%(?(1)\1)(?:40)|@)))"
+    rf"((?:(?!%(?(1)\1)(?:{_ENCODED_SPACE}|2[23fF]|3[cefCEF]|5[cC]))[^\s\"<>\\&#/?])+)"
     # `docker://name:tag@sha256:<hex>` is a reference.
-    r"(?=%\1(?:40)(?!sha\d{3}%))"
+    r"(?=(?:%(?(1)\1|(?:25){0,2})(?:40)|(?(1)@|(?!)))(?!sha\d{3}[%:]))"
 )
 
 
@@ -1469,10 +1480,11 @@ def _redact_named(
 
     A rule that ``yields`` hides the whole value here, but leaves its marker to a rule that
     knows the value: that one names it in the stored line, and a digest over the structure
-    has to agree with that line.
+    has to agree with that line. Another rule that goes by a place, such as a URL's, stands
+    after the rules that know a shape: there too the earlier one names the value.
     """
     offset = len(name) + 1
-    for rule in _RULES:
+    for index, rule in enumerate(_RULES):
         if "secret_group" not in rule or rule["id"] in without:
             continue
         # Rebuilt per rule: an earlier rule's replacement changes the length of
@@ -1484,12 +1496,19 @@ def _redact_named(
             # control sequence splits.
             known = _matches(joined, _known_rules(without))
             found += _after_a_taken_name(rule, joined, found + known)
+        earlier: list[_Match] | None = None
         for start, end, matched, secret in sorted(found, key=lambda m: m[0], reverse=True):
             if start >= offset:
                 replaced_by = str(matched["id"])  # the rule's, or the scan limit's
                 marker = _replacement(replaced_by, strategy_for(replaced_by), secret)
                 if matched.get("yields"):
-                    marker = _known_marker(secret, strategy_for, without) or marker
+                    marker = _known_marker(secret, strategy_for, _known_rules(without)) or marker
+                elif matched is rule and _NAMED_BY_PLACE_BEFORE not in without:
+                    if earlier is None:
+                        before = [r for r in _RULES[:index] if r["id"] not in without]
+                        earlier = sorted(_matches(joined, before), key=lambda m: m[0])
+                    known_here = _rules_inside(earlier, start, end)
+                    marker = _known_marker(secret, strategy_for, known_here) or marker
                 value = value[: start - offset] + marker + value[end - offset :]
         if rule.get("yields") and "[REDACTED:" in value:
             value = _mask_marked_values(rule, joined[:offset] + value, strategy_for)[offset:]
@@ -1525,11 +1544,31 @@ def _known_rules(without: frozenset[str]) -> list[dict[str, Any]]:
     return [r for r in _RULES if not r.get("yields") and r["id"] not in without]
 
 
+#: A pack without this rule named a known key in a URL by its place in a structure, and took
+#: the digests of arguments over that name. For a comparison with such a capsule it is kept.
+_NAMED_BY_PLACE_BEFORE = "encoded-url-credential"
+
+
+def _rules_inside(found: list[_Match], start: int, end: int) -> list[dict[str, Any]]:
+    """The rules, in pack order, of the matches in *found* (by start) within the span.
+
+    Not every rule that matches a value alone: a key known by its shape only is not read
+    directly after a percent escape, so the stored line does not name it.
+    """
+    at = bisect.bisect_left(found, start, key=lambda m: m[0])
+    ids = set()
+    while at < len(found) and found[at][0] < end:
+        if found[at][1] <= end:
+            ids.add(found[at][2]["id"])
+        at += 1
+    return [rule for rule in _RULES if rule["id"] in ids]
+
+
 def _known_marker(
-    secret: str, strategy_for: Callable[[str], str], without: frozenset[str]
+    secret: str, strategy_for: Callable[[str], str], rules: list[dict[str, Any]]
 ) -> str | None:
-    """*secret* as the rules that know a shape mask it; None if a letter or digit is left."""
-    masked = _redact(secret, _known_rules(without), strategy_for)
+    """*secret* as *rules* mask it; None if a letter or digit is left."""
+    masked = _redact(secret, rules, strategy_for)
     return masked if _is_masked(masked) else None
 
 

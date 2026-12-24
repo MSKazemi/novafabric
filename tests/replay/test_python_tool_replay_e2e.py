@@ -645,3 +645,20 @@ def test_a_secret_argument_redacted_in_the_capsule_still_matches_at_forensic_lev
     assert env.side_effects == []
     assert result["status"] == "success", _kinds(result)
     assert GITHUB_TOKEN not in json.dumps(replayed)
+
+
+@pytest.mark.parametrize("url", [
+    "/go?next=%2Fcb%3Ftoken%3D{}&p=2",
+    "/go?next=https%3A%2F%2Fu%3A{}%40h%2Fcb",
+    "/cb?token={}&a=1",
+])
+def test_a_url_with_a_known_token_is_served_at_forensic_level(env: Env, url: str) -> None:
+    """The stored line names the token, so the live arguments must name it the same way."""
+    capsule, _ = env.capture([_call("pure", url.format(GITHUB_TOKEN))])
+    (rec,) = env.records(capsule)
+    assert rec["arguments"] == {"x": url.format("[REDACTED:github-token]")}
+    result, replayed, _ = env.replay(capsule)
+    assert env.side_effects == []
+    assert result["status"] == "success", _kinds(result)
+    assert result["tool_calls_mocked"] == result["tool_calls_available"] == 1
+    assert GITHUB_TOKEN not in json.dumps(replayed)

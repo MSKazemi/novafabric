@@ -125,6 +125,41 @@ def test_a_known_key_after_a_name_compares_equal(rule: str, name: str, tmp_path:
     assert codec.echo_digest(text) == codec.echo_digest(record["arguments"]["cmd"])
 
 
+#: Where a URL holds a value: a parameter or the password, plain or percent-encoded.
+IN_A_URL = [
+    "/cb?token={}&a=1", "/cb?access_token={}&a=1", "/go?next=%2Fcb%3Ftoken%3D{}%26a%3D1&p=2",
+    "/go?next=%252Fcb%253Ftoken%253D{}", "https://u:{}@h/x", "/go?next=https%3A%2F%2Fu%3A{}%40h%2Fx",
+]
+
+
+@pytest.mark.parametrize("url", IN_A_URL)
+@pytest.mark.parametrize("rule", sorted(KNOWN))
+def test_a_known_key_in_a_url_compares_equal(rule: str, url: str, tmp_path: Path) -> None:
+    text = url.format(KNOWN[rule])
+    record = _scanned(_record(text), tmp_path)
+
+    assert KNOWN[rule] not in record["arguments"]["cmd"]
+    assert redact_json_strings({"cmd": text}) == record["arguments"]
+    assert compare_request(record, _sent(text)) == []
+    assert ToolCallMatcher([record]).match(None, "sh", {"cmd": text}).record is record
+
+
+def test_a_value_that_goes_on_after_a_known_key_is_hidden_whole() -> None:
+    """Only a name changes: what the URL rule hid in a structure stays hidden."""
+    for url in ("/cb?token={}&a=1", "/go?next=%2Fcb%3Ftoken%3D{}%26a%3D1"):
+        out = redact_json_strings({"cmd": url.format(KNOWN["github-token"] + "/" + PASSWORD)})
+        assert PASSWORD not in out["cmd"]
+
+
+@pytest.mark.parametrize("pack", [RELEASED, OLD, "0.14.0", "0.14.1"])
+def test_an_older_pack_keeps_the_name_its_digests_were_taken_with(pack: str) -> None:
+    url = "/cb?access_token={}&a=1"
+    for given in (pack, None):
+        out = redact_json_strings({"cmd": url.format(KNOWN["github-token"])}, pack=given)
+        name = "github-token" if given is None else "url-access-token"
+        assert out == {"cmd": url.format(f"[REDACTED:{name}]")}
+
+
 def test_two_keys_written_together_compare_equal(tmp_path: Path) -> None:
     """The first mask uncovers the second key, which only the next pass then masks."""
     text = "key " + KNOWN["together-api-key"] + KNOWN["aws-access-key-id"] + " end"

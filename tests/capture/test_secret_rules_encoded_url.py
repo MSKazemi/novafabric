@@ -75,6 +75,14 @@ def test_a_nested_parameter_counts_by_its_innermost_name(
         ("?a=1&token%3D{s}&b=2", "?a=1&token%3D{m}&b=2"),
         ("?a=1&amp;token%3D{s}&amp;b=2", "?a=1&amp;token%3D{m}&amp;b=2"),
         (r"?a=1\u0026token%3D{s}\u0026b=2", r"?a=1\u0026token%3D{m}\u0026b=2"),
+        # Plain brackets, with only the `=` or the separator encoded.
+        ("/cb?token[]%3D{s}&b=2", "/cb?token[]%3D{m}&b=2"),
+        ("/cb?a=1&key[0]%253D{s}", "/cb?a=1&key[0]%253D{m}"),
+        ("/cb?user[password]%3D{s}&b=2", "/cb?user[password]%3D{m}&b=2"),
+        ("/cb?user[password][]%3D{s}", "/cb?user[password][]%3D{m}"),
+        ("?n=%26token[]%3D{s}%26b", "?n=%26token[]%3D{m}%26b"),
+        ("?n=%26user[token]%3D{s}%26b", "?n=%26user[token]%3D{m}%26b"),
+        ("?n=%26user%5BPassword%5D%3D{s}%26b", "?n=%26user%5BPassword%5D%3D{m}%26b"),
         # The first parameter of a form body that is itself a value.
         ("body=user%5Bpassword%5D%3D{s}%26b%3D2", "body=user%5Bpassword%5D%3D{m}%26b%3D2"),
         # An escaped character in the value, also one that would end it unescaped.
@@ -109,7 +117,40 @@ def test_a_password_next_to_a_masked_user_name_or_with_plain_slashes() -> None:
         assert redact_secrets_in_text(before + SECRET + "%40h") == before + PASSWORD + "%40h"
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        # `quote(url, safe=":/")`, and the same encoded once more.
+        "https://us:{}%40db.example/x", "postgresql://us:{}%40db.example", "https://us:{}%2540h",
+        "/go?next=https://us:{}%40h/x&p=2",
+        # The `@`, and the colon, left as they are.
+        "https%3A%2F%2Fus%3A{}@db.example", "n=redis%3A%2F%2F%3A{}@h%2F0",
+        "https%3A%2F%2Fus:{}@h", "https%3A%2F%2Fus:{}%40h",
+    ],
+)
+def test_a_password_in_a_partly_encoded_url_is_masked(url: str) -> None:
+    for password in (SECRET, "p:" + SECRET, "[" + SECRET):
+        out = redact_secrets_in_text(url.format(password))
+        assert out == url.format(PASSWORD)
+        assert redact_secrets_in_text(out) == out
+
+
+def test_an_escaped_at_in_a_plain_url_is_one_finding(tmp_path: Path) -> None:
+    line = json.dumps({"dsn": f"postgresql://nova:a%40{SECRET}@db.example/x"})
+    (tmp_path / "tool-calls.jsonl").write_text(line + "\n", encoding="utf-8")
+    proof = SecretScannerV0(tmp_path, "01HZZZZZZZZZZZZZZZZZZZZZZZ").scan_and_redact()
+    assert [f["rule_id"] for f in proof["findings"]] == ["url-password"]
+
+
 KEPT = {
+    "a-plain-port-and-a-query": "http://h.example:8080/a?m=b%40c",
+    "a-plain-port-in-a-list": "http://h.example:8080, http://h.example:8081 b%40c",
+    "a-plain-user-only": "ssh://git@github.com:org/repo%40v1",
+    "a-plain-image-reference": "docker://img:tag%40sha256%3Aabc",
+    "an-encoded-image-reference-with-a-plain-at": "docker%3A%2F%2Fimg%3Atag@sha256:abc",
+    "a-starred-password-and-a-plain-at": "https%3A%2F%2Fu%3A***@h",
+    "a-status-with-an-index": "?token_filter[status]%3Dabcdefghijk",
+    "an-index-in-code": "x = cfg[token] %3D abcdefghijk",
     "a-short-value": "?n=%26key%3Dshort",
     "a-short-code": "?n=%26code%3DERR_TIMEOUT%26b%3D1",
     "an-escape-counts-once": "?n=%26code%3Dab%27cd%27ef%27gh%26b",
@@ -190,7 +231,7 @@ def test_the_stored_line_and_the_structure_are_masked_alike(ensure_ascii: bool) 
     "unit",
     ["%26", "%26token%3D", "%26token%3Dabc", "%26a%5Bb%5D", "%26a%5B", "=a.a", "a%3A%2F%2F",
      "a%3A%2F%2Fb%3A", "%25", "25", "%26code%3Dabcdefg", "%40", "%3A", "[REDACTED:a]", "%2A",
-     "%C3"],
+     "%C3", "://", "://a:", "?token[]", "&a[b]", "[", "@", "://a:b%40"],
 )
 def test_the_work_is_bounded(unit: str, start: str) -> None:
     """About 15 ms for 200 KB of any of these; quadratic work would take minutes."""

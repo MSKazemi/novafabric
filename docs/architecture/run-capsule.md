@@ -519,7 +519,8 @@ Google, GitLab or Stripe key and a JSON Web Token directly after a percent escap
 (`%2FAKIA…`, `%252F…`), or after `\xNN`; from pack 0.15.0 (works today) a credential parameter and a
 password in a URL that is itself percent-encoded, up to three times (rules `encoded-url-credential` and
 `encoded-url-password`: `?next=%2Fcb%26token%3D…`, `postgresql%3A%2F%2Fuser%3A…%40host`), with the same names and
-lengths as in a plain URL. Colour,
+lengths as in a plain URL, also when only a part of the punctuation is encoded (`?token[]%3D…`,
+`https://user:…%40host`, `https%3A%2F%2Fuser%3A…@host`). Colour,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 
@@ -530,8 +531,8 @@ end of a longer one (`DB_PASSWORD`) and in any letter case. The value needs 8 ch
 and a letter among the first 64. It is read up to a space, a quote, a backslash or one of `, ; & $ ( ) [ ] { } < > |`,
 so the rest of a password that holds one of these is kept, and all of it when only letters, digits, `_` and `.` come
 before a `(`, `[` or `{`, which reads as code. When another rule knows the value, that rule names
-it; if the value goes on after the known key (`password=<key>!rest`), a text line keeps the rest, and the manifest
-and the digests of arguments hide it. Kept, because they are usually no secret: `token=None`, `max_tokens: 100`, a call or an attribute
+it; if the value goes on after the known key (`password=<key>!rest`, `?token=<key>/rest`), a text line keeps the rest, and
+the manifest and the digests of arguments hide it. Kept, because they are usually no secret: `token=None`, `max_tokens: 100`, a call or an attribute
 (`token=make_token2(x)`), a URL or a path, a digest (`sha256:…`), a reference (`vault:…`, `env:…`), a
 placeholder (`your-…`, `xxxx…`, `${VAR}`, `<token>`), and a Helm `existingSecret`. Something else in this form is masked
 although it is no secret, such as the name of a Kubernetes object in `secret=web-tls-1`; a replay then
