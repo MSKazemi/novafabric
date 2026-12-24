@@ -5210,7 +5210,8 @@ def create_app(
                     cli_equivalent="nova register <spec.yaml>",
                     actor_token_fp=actor_fp,
                     result="error",
-                    error=f"spec validation failed: {e}",
+                    # The text can quote the spec, of which only the length is logged.
+                    error=f"spec validation failed: {type(e).__name__}",
                 )
                 raise HTTPException(status_code=422, detail=f"spec validation failed: {e}")
 
@@ -5275,14 +5276,16 @@ def create_app(
 
         # Every outcome is in the dashboard audit, as for POST /api/assets — a
         # registration from the suggest-register panel left none (review serve-08).
-        def _audited(result: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+        def _audited(
+            result: dict[str, Any], args: dict[str, Any], *, logged: str | None = None
+        ) -> dict[str, Any]:
             audit.append(
                 action="register_asset",
                 args=args,
                 cli_equivalent=f"nova register <{args.get('name', 'spec')}.yaml>",
                 actor_token_fp=actor_fp,
                 result="ok" if result["ok"] else "error",
-                error=None if result["ok"] else str(result.get("error")),
+                error=None if result["ok"] else logged or str(result.get("error")),
                 extra={"route": "register-from-yaml"},
             )
             return result
@@ -5302,7 +5305,12 @@ def create_app(
             finally:
                 tmp.unlink(missing_ok=True)
         except SpecValidationError as exc:
-            return _audited({"ok": False, "error": str(exc)}, args)
+            # The text can quote the spec, of which only the length is logged.
+            return _audited(
+                {"ok": False, "error": str(exc)},
+                args,
+                logged=f"spec validation failed: {type(exc).__name__}",
+            )
         except VersionReuseError as exc:
             # Refused, not registered: say why (it subclasses DuplicateAssetError).
             return _audited({"ok": False, "error": str(exc)}, args)
@@ -6563,7 +6571,8 @@ def create_app(
             # Off the event loop: the append may wait (bounded) for the stream lock.
             result = await asyncio.to_thread(submit_request, cdir, request, db_path=db_path)
         except SubmissionInvalidError as exc:
-            _audit("error", error=str(exc))
+            # The text quotes the submitted values, which stay out of the audit log.
+            _audit("error", error=type(exc).__name__)
             raise HTTPException(status_code=400, detail=str(exc))
         except (CapsuleNotFoundError, SubjectNotFoundError) as exc:
             _audit("error", error=str(exc))
@@ -6572,7 +6581,9 @@ def create_app(
             _audit("error", error=str(exc))
             raise HTTPException(status_code=409, detail=str(exc))
         except (SupersedesNotFoundError, ScoreConfigViolation) as exc:
-            _audit("error", error=str(exc))
+            # A config violation quotes the score's value, which can be free text.
+            quotes = isinstance(exc, ScoreConfigViolation)
+            _audit("error", error=type(exc).__name__ if quotes else str(exc))
             raise HTTPException(status_code=422, detail=score_refusal(exc, run_id=run_id))
         except ScoresStreamBusyError as exc:  # temporary: retry
             _audit("error", error=str(exc))

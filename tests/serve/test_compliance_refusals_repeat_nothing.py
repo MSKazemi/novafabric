@@ -20,6 +20,9 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.compliance.audit import loader  # noqa: E402
+from novafabric.eval.score_config import ScoreCategory  # noqa: E402
+from novafabric.eval.score_config_catalog import register_config  # noqa: E402
+from novafabric.eval.scores import ScoreValueType  # noqa: E402
 from novafabric.evidence import bundle  # noqa: E402
 from novafabric.serve import app as serve_app  # noqa: E402
 from novafabric.server import deps  # noqa: E402
@@ -239,15 +242,62 @@ def test_a_route_answers_with_its_fixed_text_only(
     assert logged in caplog.text
 
 
-def test_a_payload_a_library_quotes_does_not_reach_the_audit_log(
+_SPEC = "/api/assets/register-from-yaml"
+_REPEATED = '"CANARY": 1\n"CANARY": 2\n'
+#: Requests whose refusal quotes the payload: path, body, audit action and logged error.
+_QUOTED: dict[str, tuple[str, dict[str, Any], str, str]] = {
+    "library": (_FIXED["export-kind-library-error"][1], _FIXED["export-kind-library-error"][2] or {},
+                "export_foia", "ValidationError"),
+    "builder": (_KIND + "election-disclosure",
+                {"content_ref": "c", "provenance_receipt_ref": "p", "disclosure_label": "CANARY"},
+                "export_election_disclosure", "ValueError"),
+    "score": (f"/api/runs/{RUN}/scores",
+              {"name": "m", "value": True, "value_type": "boolean", "source": "code",
+               "evaluator_id": "e", "subject": "CANARY", "eval_card_digest": "sha256:" + "a" * 64},
+              "score_submit", "SubmissionInvalidError"),
+    "spec": ("/api/assets", {"spec_yaml": _REPEATED, "confirmed": True}, "register_asset",
+             "spec validation failed: SpecValidationError"),
+    "suggested-spec": (_SPEC, {"spec_yaml": _REPEATED}, "register_asset",
+                       "spec validation failed: SpecValidationError"),
+}
+
+
+@pytest.mark.parametrize("case", list(_QUOTED))
+def test_a_payload_the_refusal_quotes_does_not_reach_the_audit_log(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    audit = tmp_path / "dashboard-audit.jsonl"
+    monkeypatch.setenv("NOVAFABRIC_DASHBOARD_AUDIT_FILE", str(audit))
+    path, body, action, error = _QUOTED[case]
+
+    answer = client.post(path, headers=HEADERS, json=body)
+
+    # The caller sent the value and may read it back; only `library` has a fixed text.
+    assert ("CANARY" in answer.text) == (case != "library"), answer.text
+    entry = json.loads(audit.read_text().splitlines()[-1])
+    assert (entry["action"], entry["result"], entry["error"]) == (action, "error", error)
+    assert "CANARY" not in audit.read_text()
+
+
+def test_a_category_a_score_config_refuses_does_not_reach_the_audit_log(
     client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     audit = tmp_path / "dashboard-audit.jsonl"
     monkeypatch.setenv("NOVAFABRIC_DASHBOARD_AUDIT_FILE", str(audit))
-    _, path, body, status, _, _ = _FIXED["export-kind-library-error"]
+    subject = "sha256:" + "9" * 64
+    (tmp_path / "runs" / RUN / "trace.jsonl").write_text(
+        json.dumps({"span_id": "root", "span_digest": subject}) + "\n"
+    )
+    register_config(
+        name="tone", value_type=ScoreValueType.CATEGORICAL, description="Tone.",
+        categories=[ScoreCategory(value="calm")], db_path=tmp_path / "registry.db",
+    )
+    body = {**_QUOTED["score"][1], "name": "tone", "value": "CANARY",
+            "value_type": "categorical", "subject": subject}
 
-    assert client.post(path, headers=HEADERS, json=body).status_code == status
+    answer = client.post(f"/api/runs/{RUN}/scores", headers=HEADERS, json=body)
 
+    assert answer.status_code == 422, answer.text
     entry = json.loads(audit.read_text().splitlines()[-1])
-    assert (entry["action"], entry["error"]) == ("export_foia", "ValidationError")
+    assert (entry["action"], entry["error"]) == ("score_submit", "ScoreConfigViolation")
     assert "CANARY" not in audit.read_text()

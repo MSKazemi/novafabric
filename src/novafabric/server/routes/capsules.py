@@ -1285,7 +1285,8 @@ async def submit_score(
     try:
         request = ScoreSubmissionRequest.model_validate(body)
     except _PydanticValidationError as exc:
-        _audit("error", f"malformed: {exc}")
+        # Here and below: a text that quotes the submitted values stays out of the audit log.
+        _audit("error", f"malformed: {type(exc).__name__}")
         raise BadRequestError(f"malformed score submission: {exc}")
 
     try:
@@ -1300,7 +1301,7 @@ async def submit_score(
         # Off the event loop: the append may wait (bounded) for the stream lock.
         result = await asyncio.to_thread(submit_request, cdir, request, db_path=db_path)
     except SubmissionInvalidError as exc:
-        _audit("error", str(exc))
+        _audit("error", type(exc).__name__)
         raise BadRequestError(str(exc))
     except (CapsuleNotFoundError, SubjectNotFoundError) as exc:
         _audit("error", str(exc))
@@ -1312,7 +1313,7 @@ async def submit_score(
         _audit("error", str(exc))
         raise ValidationError(score_refusal(exc, run_id=run_id), code="supersedes_not_found")
     except ScoreConfigViolation as exc:
-        _audit("error", str(exc))
+        _audit("error", type(exc).__name__)
         raise ValidationError(str(exc), code="score_config_violation")
     except ScoresStreamBusyError as exc:  # temporary: retry
         _audit("error", str(exc))

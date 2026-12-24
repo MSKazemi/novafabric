@@ -35,7 +35,9 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.capture._ulid import new_ulid  # noqa: E402
-from novafabric.eval.scores import SCORES_FILENAME, read_scores  # noqa: E402
+from novafabric.eval.score_config import ScoreCategory  # noqa: E402
+from novafabric.eval.score_config_catalog import register_config  # noqa: E402
+from novafabric.eval.scores import SCORES_FILENAME, ScoreValueType, read_scores  # noqa: E402
 from novafabric.server.app import create_app  # noqa: E402
 from novafabric.server.auth import AuthContext, verify_token  # noqa: E402
 from novafabric.server.config import ServerConfig  # noqa: E402
@@ -183,3 +185,30 @@ def test_a_busy_scores_lock_is_503_with_retry_after(
     assert resp.headers["retry-after"] == "2"
     assert "busy" in resp.text
     assert scores.read_bytes() == b""
+
+
+@pytest.mark.parametrize(
+    ("over", "error"),
+    [
+        ({"value": ["CANARY"]}, "malformed: ValidationError"),
+        ({"subject": "CANARY"}, "SubmissionInvalidError"),
+        ({"name": "tone", "value": "CANARY", "value_type": "categorical"}, "ScoreConfigViolation"),
+    ],
+)
+def test_the_audit_log_does_not_repeat_a_refused_value(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, over: dict[str, Any],
+    error: str,
+) -> None:
+    audit = tmp_path / "dashboard-audit.jsonl"
+    monkeypatch.setenv("NOVAFABRIC_DASHBOARD_AUDIT_FILE", str(audit))
+    register_config(
+        name="tone", value_type=ScoreValueType.CATEGORICAL, description="Tone.",
+        categories=[ScoreCategory(value="calm")], db_path=tmp_path / "server.db",
+    )
+
+    answer = client.post(f"/v0/capsules/{RUN_ID}/scores", json=_body(**over))
+
+    assert answer.status_code in (400, 422), answer.text
+    entry = json.loads(audit.read_text().splitlines()[-1])
+    assert (entry["action"], entry["error"]) == ("score_submit", error)
+    assert "CANARY" not in audit.read_text()
