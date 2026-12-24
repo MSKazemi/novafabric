@@ -23,6 +23,7 @@ import BoundaryList from '../../../replay/BoundaryList';
 import { appliedBoundary } from '../../../replay/boundary';
 import ReplayWorkspace from '../../../replay/ReplayWorkspace';
 import EventInspector from './EventInspector';
+import EvidenceNotice from './EvidenceNotice';
 import { RunFailureBanner } from './FailurePanels';
 import { CaptureIncompleteBadge, CaptureIncompleteNotice, isCaptureIncomplete } from './CaptureIncomplete';
 import { callViewsNotDrawn, firstFailureTarget, traceSelection } from './traceSync';
@@ -209,6 +210,7 @@ export default function RunInspector({
             onOpen={onInvestigate}
           />
           {incomplete && <CaptureIncompleteNotice capsulePath={capsule.capsule_path} recordedStatus={recordedStatus} />}
+          <EvidenceNotice capsule={capsule} onOpenIntegrity={() => setDetailView('integrity')} />
           <RunFailureBanner
             run={selected}
             capsule={capsule}

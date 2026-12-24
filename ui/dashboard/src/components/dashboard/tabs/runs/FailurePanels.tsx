@@ -5,7 +5,7 @@
  *   succeed: its recorded status, exit code and manifest `error`, and the first
  *   observed failing event with a button that opens it in the Events view.
  * - `FailedRunsStrip` — above the run list: the newest runs whose status is
- *   `failure` or `error`, asked of the server (`GET /api/runs/search?status=`)
+ *   `failure`, `error` or `aborted`, asked of the server (`GET /api/runs/search?status=`)
  *   with the list's own search and date window, so they come first whatever
  *   page of the list is loaded. Counts are the server's `total_approx`.
  *
@@ -18,7 +18,15 @@ import { api, type FullCapsule, type RunSummary } from '../../../../lib/api';
 import Button from '../../../ui/primitives/Button';
 import StatusPill from '../../../ui/primitives/StatusPill';
 import { endOfDay } from './useRunSearch';
-import { STREAM_LABEL, firstObservedFailure, runEventsFor, runFailure } from './eventModel';
+import { STREAM_LABEL, firstObservedFailure, runEventsFor, runFailure, unreadCallsCaveat } from './eventModel';
+import { isWithheldText } from './eventContent';
+
+const WITHHELD_MESSAGE = "message withheld by the run's content policy";
+
+function errorMessageText(message: string | null): string {
+  if (!message) return '';
+  return isWithheldText(message) ? ` (${WITHHELD_MESSAGE})` : `: ${message}`;
+}
 
 export function RunFailureBanner({
   run,
@@ -33,6 +41,7 @@ export function RunFailureBanner({
   const failure = runFailure(run, capsule.manifest as Record<string, unknown>);
   if (!failure) return null;
   const first = firstObservedFailure(runEventsFor(capsule).events);
+  const unread = unreadCallsCaveat(capsule);
   return (
     <section
       aria-label="Failure reason"
@@ -47,7 +56,7 @@ export function RunFailureBanner({
       </h3>
       <p className="text-[var(--color-text)]">
         {failure.error
-          ? <>Recorded error: <code className="font-mono">{failure.error.type ?? 'error'}</code>{failure.error.message ? `: ${failure.error.message}` : ''}</>
+          ? <>Recorded error: <code className="font-mono">{failure.error.type ?? 'error'}</code>{errorMessageText(failure.error.message)}</>
           : <span className="text-[var(--color-text-muted)]">The manifest records no error detail for this run.</span>}
       </p>
       <p className="flex items-center gap-2 flex-wrap text-[var(--color-text)]">
@@ -56,7 +65,7 @@ export function RunFailureBanner({
             <span>
               First observed failing event: {STREAM_LABEL[first.stream]} <code className="font-mono">{first.label}</code>
               {first.status ? <> (status <code className="font-mono">{first.status}</code>)</> : null}
-              {first.error?.message ? <> — {first.error.message}</> : null}
+              {first.error?.message ? <> — {isWithheldText(first.error.message) ? WITHHELD_MESSAGE : first.error.message}</> : null}
             </span>
             {onInspectEvent && (
               <Button size="sm" variant="secondary" onClick={() => onInspectEvent(first.key)}>Inspect event</Button>
@@ -67,6 +76,7 @@ export function RunFailureBanner({
             {capsule.capsule_available === false
               ? 'The capsule files are not on disk, so its calls cannot be checked.'
               : 'No recorded model or tool call has a non-success status.'}
+            {unread !== null && ` ${unread}`}
           </span>
         )}
       </p>
@@ -196,7 +206,7 @@ export function FailedRunsStrip({
           The newest {state.items.length} shown; pick the <strong>failure</strong> or <strong>error</strong> status chip to list them all.
         </p>
       )}
-      <p className="text-[10px] text-[var(--color-text-faint)]">Runs with status aborted or partial are not counted here.</p>
+      <p className="text-[10px] text-[var(--color-text-faint)]">Runs with status partial are not counted here.</p>
     </section>
   );
 }
