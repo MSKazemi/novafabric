@@ -2037,7 +2037,10 @@ upstream as Basic auth and are not printed or recorded.
 
 Inside `nova capture` the proxy records into the active capsule. Its answers then carry one extra
 header, `x-novafabric-proxy-account`, which tells the capture hooks of a Python client that the proxy
-has taken the call over, so that it is not counted as a missing model call too. A call that the proxy
+has taken the call over, so that it is not counted as a missing model call too. The value is good for
+that one answer: an answer that a gateway in front of the proxy sends again leaves the call counted.
+So does a redirect from the proxy to a server that nothing records, and a retry of a request that
+something other than the proxy answered first. A call that the proxy
 cannot record, or that is under way when the proxy is killed, is counted as missing. So is one whose
 client gave up before the answer, even when the proxy recorded it.
 
