@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import json
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -207,6 +208,81 @@ def test_the_signature_ray_checks_accepts_the_context_argument() -> None:
     ]
 
 
+def _as_ray_reads_a_method(cls: type, name: str) -> Any:
+    """The function Ray 2.61.0 takes an actor method's signature and options from.
+
+    ``_inject_tracing_into_class`` puts a ``functools.wraps`` wrapper on every method, then
+    ``_ActorClassMethodMetadata.create`` follows ``inspect.unwrap`` to its end.
+    """
+    method = dict(inspect.getmembers(cls, inspect.isfunction))[name]
+
+    @functools.wraps(method)
+    def _resume_span(self: Any, *args: Any, **kwargs: Any) -> Any:
+        return method(self, *args, **kwargs)
+
+    return inspect.unwrap(_resume_span)
+
+
+def _option(value: int) -> Callable[[Any], Any]:
+    """``ray.method(num_returns=value)``: an attribute on the function it is given."""
+
+    def annotate(method: Any) -> Any:
+        method.__ray_num_returns__ = value
+        return method
+
+    return annotate
+
+
+class _Base:
+    @capture_task("inherited")
+    def inherited(self, x: int) -> int:
+        """Inherited doc."""
+        return x
+
+
+class _Actor(_Base):
+    @capture_task("sync")
+    def sync(self, x: int) -> int:
+        return x
+
+    @capture_task("coroutine")
+    async def coroutine(self, x: int) -> int:
+        return x
+
+    @_option(2)
+    @capture_task("above")
+    def above(self, x: int) -> tuple[int, int]:
+        return x, x
+
+    @capture_task("below")
+    @_option(2)
+    def below(self, x: int) -> tuple[int, int]:
+        return x, x
+
+
+@pytest.mark.parametrize("name", ["inherited", "sync", "coroutine", "above", "below"])
+def test_ray_accepts_the_context_on_an_actor_method(name: str) -> None:
+    seen = _as_ray_reads_a_method(_Actor, name)
+    signature = inspect.signature(seen)
+    signature.bind(object(), 1, nova_context=new_invocation())
+    signature.bind(object(), 1)
+    with pytest.raises(TypeError):
+        signature.bind(object(), 1, nova_contxt=None)
+    assert inspect.iscoroutinefunction(seen) is (name == "coroutine")
+
+
+@pytest.mark.parametrize("name", ["above", "below"])
+def test_ray_sees_a_method_option_on_either_side_of_the_decorator(name: str) -> None:
+    assert _as_ray_reads_a_method(_Actor, name).__ray_num_returns__ == 2
+
+
+def test_the_decorated_function_keeps_its_name_doc_and_annotations() -> None:
+    method = _Actor.inherited
+    assert (method.__name__, method.__qualname__) == ("inherited", "_Base.inherited")
+    assert (method.__module__, method.__doc__) == (__name__, "Inherited doc.")
+    assert method.__annotations__ == {"x": "int", "return": "int"}
+
+
 def test_generators_and_a_clashing_parameter_are_refused() -> None:
     def gen() -> Iterator[int]:
         yield 1
@@ -309,6 +385,75 @@ def test_live_task_nested_task_and_actors(ray_cluster: Any, tmp_path: Path) -> N
     assert {f["logical_id"] for f in incrs} == {first.logical_id, second.logical_id}
     assert len({f["ray"]["actor_id"] for f in incrs}) == 1
     assert len(by_name["aincr"]) == 1
+
+
+def test_live_every_kind_of_actor_method_takes_the_context(
+    ray_cluster: Any, tmp_path: Path
+) -> None:
+    ray = ray_cluster
+
+    # Defined here, so Ray has to pickle the classes and their wrappers by value.
+    class Base:
+        @capture_task("inherited", data_dir=tmp_path)
+        def inherited(self, x: int) -> int:
+            return x + 1
+
+    @ray.remote
+    class Plain(Base):
+        @ray.method(num_returns=2)
+        @capture_task("above", data_dir=tmp_path)
+        def above(self, x: int, *, y: int = 0) -> tuple[int, int]:
+            return x, y
+
+        @capture_task("below", data_dir=tmp_path)
+        @ray.method(num_returns=2)
+        def below(self, x: int) -> tuple[int, int]:
+            return x, x
+
+        @capture_task("raises", data_dir=tmp_path)
+        def raises(self) -> None:
+            raise ValueError("boom")
+
+    @ray.remote
+    class Async(Base):
+        @capture_task("coroutine", data_dir=tmp_path)
+        async def coroutine(self, x: int) -> int:
+            await asyncio.sleep(0)
+            return x * 2
+
+    @ray.remote(num_cpus=0)
+    def through_a_handle(actor: Any, context: RayInvocation) -> int:
+        return ray.get(actor.inherited.remote(10, nova_context=context))
+
+    sent = {
+        name: new_invocation()
+        for name in ("inherited", "above", "below", "raises", "coroutine")
+    }
+    plain, other = Plain.remote(), Async.remote()
+    assert ray.get(through_a_handle.remote(plain, sent["inherited"])) == 11
+    assert ray.get(plain.above.remote(1, y=2, nova_context=sent["above"])) == [1, 2]
+    assert ray.get(plain.below.remote(3, nova_context=sent["below"])) == [3, 3]
+    with pytest.raises(ValueError, match="boom"):
+        ray.get(plain.raises.remote(nova_context=sent["raises"]))
+    assert ray.get(other.coroutine.remote(4, nova_context=sent["coroutine"])) == 8
+    for method in (plain.below, other.coroutine):
+        with pytest.raises(TypeError, match="unexpected keyword argument 'nova_contxt'"):
+            method.remote(3, nova_contxt=new_invocation())
+
+    manifests = _capsules(tmp_path)
+    assert {
+        name: m["extensions"][EXTENSION_KEY]["logical_id"] for name, m in manifests.items()
+    } == {name: context.logical_id for name, context in sent.items()}
+    assert {name for name, m in manifests.items() if m["status"] != "success"} == {"raises"}
+
+    # The context stays optional.
+    assert ray.get(plain.inherited.remote(1)) == 2
+    assert ray.get(other.coroutine.remote(1)) == 2
+    sources = [
+        yaml.safe_load(p.read_text())["extensions"][EXTENSION_KEY]["logical_id_source"]
+        for p in tmp_path.glob("*/capsule.yaml")
+    ]
+    assert sorted(sources) == ["caller"] * len(sent) + ["generated_in_worker"] * 2
 
 
 def test_live_retry_keeps_the_logical_id(ray_cluster: Any, tmp_path: Path) -> None:
