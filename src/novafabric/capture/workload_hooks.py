@@ -74,6 +74,7 @@ HOOK_NAMES: Final[tuple[str, ...]] = (
     "google.adk",
     "agents",
     "langchain_core",
+    "pydantic_ai",
     "requests",
     "httpx",
     "httpx2",
