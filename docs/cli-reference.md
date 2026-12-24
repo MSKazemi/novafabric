@@ -8831,10 +8831,30 @@ print(json.dumps(dossier.as_dict(), indent=2))
 |---|---|---|
 | `model_version` | The [signed model-version statement](integrations/mlflow-registry.md) | It verifies with your key, matches the candidate capsule and names this version (`attested`) |
 | `evaluation` | The [evidence gate](#nova-eval-evidence-gate-experimental) over two experiments | The candidate capsule is one of the experiment's items, and the gate says `PASS_CANDIDATE` or `FAIL` |
+| `tool_schemas` | The [schema verdict](#nova-validate-path) capture recorded for each tool call | Every call has a verdict for its arguments and its result, under a verified seal |
+| `tool_permissions` | `tool-permission-events.jsonl` of the candidate, which only your own code writes | Never |
+| `lineage` | The inputs in `assets.jsonl`, compared with `lineage_store=LineageStore(read=True)` (from `novafabric.lineage`) | Never |
 | `human_review` | Human scores of the candidate, such as those from [`nova annotate`](#nova-annotate-experimental-adr-0118) | At least one is recorded, favourable or not |
 
-Prompt and model lineage, and risk policy and tool behaviour rules, are always in `not_assessed`:
-nothing here checks them, however good the scores are.
+Prompt and model lineage, and risk policy and tool behaviour rules, are always in `not_assessed`,
+however good the scores are. Lineage records only the inputs a run declared, so a prompt or model that
+was never declared leaves no trace. A permission decision names a tool, not one call of it, so the
+records cannot show that every call was decided.
+
+**Counts.** `evaluation`, `tool_schemas`, `tool_permissions` and `lineage` have `counts`. The four are
+never added together, and no rate is given:
+
+| Signal (unit) | `passed` | `failed` | `unevaluable` | `missing` |
+|---|---|---|---|---|
+| `evaluation` (item) | Score is true | Score is false | The item errored, the metric cannot be judged, or its capsule does not support the score | No score or capsule, or only the baseline ran it |
+| `tool_schemas` (two per call: arguments, result) | Valid | Not valid | A schema is declared and gave no verdict | No schema is declared |
+| `tool_permissions` (decision) | Allowed, with the approval it needed | Refused, or allowed without that approval | Undecided, malformed, or for another run | Calls that ran beyond the decisions that let that tool run (at least this many) |
+| `lineage` (declared input) | The store holds it too | Only the store holds it | It resolved to no version, or the line is unusable | The store does not hold it |
+
+A refused tool call counts as `failed` even if the refusal worked: the run asked for something its
+policy forbids. For `lineage`, `passed` means that the two records agree, not that the input is good.
+`model_version` and `human_review` have no counts: the first is one answer, and a human score does not
+say whether true is good.
 
 Limits: `attested` is the signer's own statement, and the weights are not identified. The approval
 covers the candidate capsule, not the experiment's other items. Reviewer names are as recorded; the

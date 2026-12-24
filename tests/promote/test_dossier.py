@@ -31,9 +31,13 @@ from novafabric.eval.scores import (
 )
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 from novafabric.interop.mlflow_registry_attest import attest_model_version
+from novafabric.lineage._store import LineageStore
+from novafabric.lineage._types import LineageEdge
+from novafabric.lineage._writer import LineageWriter
 from novafabric.promote.bundle_store import PromoteBundleStore
 from novafabric.promote.capsule_digest import capsule_content_digest
 from novafabric.promote.dossier import NOT_ASSESSED, build_dossier
+from novafabric.promote.dossier_records import SignalCounts
 from novafabric.promote.dossier_signals import EvaluationQuery, ModelVersionQuery
 from novafabric.promote.policy_store import PolicyStore
 from novafabric.promote.predicates import (
@@ -64,12 +68,20 @@ def _score(value: bool, source: ScoreSource = ScoreSource.CODE, evaluator: str =
     )
 
 
-def _sealed(tmp_path: Path, run_id: str, model: str, scores: tuple[Score, ...] = ()) -> Path:
+def _sealed(
+    tmp_path: Path,
+    run_id: str,
+    model: str,
+    scores: tuple[Score, ...] = (),
+    records: dict[str, list[dict[str, Any]]] | None = None,
+) -> Path:
     capsule = tmp_path / run_id
     capsule.mkdir()
     (capsule / "model-calls.jsonl").write_text(json.dumps({"gen_ai.request.model": model}) + "\n")
     for score in scores:
         append_score(capsule / SCORES_FILENAME, score)
+    for name, lines in (records or {}).items():
+        (capsule / name).write_text("".join(json.dumps(line) + "\n" for line in lines))
     manifest: dict[str, Any] = {
         "run_id": run_id,
         "status": "success",
@@ -255,7 +267,10 @@ def test_joined_signals_leave_the_list_but_tool_rules_stay_unassessed(tmp_path: 
     assert dossier.approval.approver == "approver"
     assert dossier.human_review.status == "none"
     # Every other signal is good, and the tool rules are still said to be unassessed.
-    assert dossier.not_assessed == ("human review scores", "prompt and model lineage", RULES)
+    assert dossier.not_assessed == (
+        "human review scores", "tool call schemas", "prompt and model lineage", RULES,
+    )
+    assert dossier.evaluation.counts == SignalCounts(passed=ITEMS)
     assert any("the weights are not identified" in gap for gap in dossier.gaps)
     json.dumps(dossier.as_dict())
     assert _files(*roots) == before
@@ -277,6 +292,7 @@ def test_scores_never_cover_for_another_capsule_an_alteration_or_a_regression(
     regressed = build_dossier(tmp_path / "worse-0", trust=TRUST, evaluation=_evaluation(base, worse))
     assert regressed.evaluation.status == "FAIL"
     assert "regression" in regressed.evaluation.findings
+    assert regressed.evaluation.counts == SignalCounts(failed=ITEMS)
     assert any(gap.startswith("evaluation: FAIL") for gap in regressed.gaps)
 
     mixed = build_dossier(
@@ -291,16 +307,21 @@ def test_scores_never_cover_for_another_capsule_an_alteration_or_a_regression(
     )
     assert unanchored.candidate.verification == "failed"
     assert unanchored.evaluation.status == "UNKNOWN"
+    assert unanchored.evaluation.counts == SignalCounts(passed=ITEMS - 1, unevaluable=1)
     assert "evaluation results" in unanchored.not_assessed
 
     shutil.rmtree(tmp_path / "cand-5")
     missing = build_dossier(candidate, trust=TRUST, evaluation=_evaluation(base, cand))
     assert missing.evaluation.status == "UNKNOWN"
+    assert missing.evaluation.counts == SignalCounts(passed=ITEMS - 1, missing=1)
     assert "evaluation results" in missing.not_assessed
 
     (candidate / "model-calls.jsonl").write_text('{"model": "swapped"}\n')
     altered = build_dossier(candidate, trust=TRUST, evaluation=_evaluation(base, cand))
     assert altered.evaluation.status == "FAIL"
+    assert altered.evaluation.counts == SignalCounts(
+        passed=ITEMS - 2, unevaluable=1, missing=1
+    )
 
 
 @pytest.mark.parametrize("case", ["absent", "other_version", "other_capsule", "other_key", "junk"])
@@ -356,3 +377,151 @@ def test_a_signed_rejection_names_no_approver(tmp_path: Path) -> None:
 
     assert dossier.approval.status == "failed" and dossier.approval.approver is None
     assert "rejected" in dossier.approval.message
+
+
+def _call(tool: str = "search", status: str = "success", **fields: Any) -> dict[str, Any]:
+    return {"tool_name": tool, "status": status, **fields}
+
+
+def _checked(arguments: bool | None, result: bool | None) -> dict[str, Any]:
+    return _call(
+        arguments_schema_ref="a.json",
+        result_schema_ref="r.json",
+        schema_validation={"arguments_valid": arguments, "result_valid": result},
+    )
+
+
+def _permission(decision: str, tool: str = "search", **fields: Any) -> dict[str, Any]:
+    return {
+        "capsule_id": "run-cand",
+        "event_id": "e",
+        "tool_name": tool,
+        "tool_id": tool,
+        "policy_id": "p",
+        "permission_level": "execute",
+        "decision": decision,
+        "authorising_identity": "svc",
+        "human_approval_required": False,
+        "decision_latency_ms": 1,
+        "capsule_timestamp_utc": "2027-01-03T00:00:00Z",
+        **fields,
+    }
+
+
+def test_tool_schema_counts_never_fold_an_undecided_check(tmp_path: Path) -> None:
+    calls = [_checked(True, True), _checked(True, None), _checked(False, True), _call()]
+    candidate = _sealed(tmp_path, "run-cand", "m2", records={"tool-calls.jsonl": calls})
+    dossier = build_dossier(candidate, trust=TRUST)
+    assert dossier.tool_schemas.counts == SignalCounts(4, 1, 1, 2)
+    assert dossier.tool_schemas.status == "incomplete"
+    assert "tool call schemas" in dossier.not_assessed
+    assert "tool schemas: 1 failed" in dossier.gaps
+
+    # Complete records leave the list even when one is bad: it is a gap, not unassessed.
+    whole = _sealed(
+        tmp_path, "run-whole", "m2",
+        records={"tool-calls.jsonl": [_checked(True, True), _checked(False, True)]},
+    )
+    complete = build_dossier(whole, trust=TRUST)
+    assert complete.tool_schemas.status == "recorded"
+    assert "tool call schemas" not in complete.not_assessed
+    assert "tool schemas: 1 failed" in complete.gaps
+    assert RULES in complete.not_assessed
+
+    (whole / "tool-calls.jsonl").write_text(json.dumps(_checked(True, True)) + "\n")
+    edited = build_dossier(whole, trust=TRUST)
+    assert edited.tool_schemas.status == "unverified"
+    assert "tool call schemas" in edited.not_assessed
+
+
+def test_permission_decisions_show_refusals_and_never_clear_the_rules(tmp_path: Path) -> None:
+    allowed = [_permission("allowed")]
+    clean = _sealed(
+        tmp_path, "run-cand", "m2",
+        records={"tool-calls.jsonl": [_call()], "tool-permission-events.jsonl": allowed},
+    )
+    dossier = build_dossier(clean, trust=TRUST)
+    assert dossier.tool_permissions.status == "recorded"
+    assert dossier.tool_permissions.counts == SignalCounts(passed=1)
+    assert RULES in dossier.not_assessed
+
+    other = tmp_path / "other"
+    other.mkdir()
+    events = [
+        _permission("allowed"),
+        _permission("denied", "delete"),
+        _permission("allowed", "pay", human_approval_required=True, human_approval_obtained=False),
+        _permission("escalated_to_human", "mail", human_approval_required=True),
+        _permission("allowed", capsule_id="another-run"),
+        {"decision": "allowed"},
+    ]
+    # `delete` ran although it was refused, and `search` ran once more than was allowed.
+    calls = [_call(), _call(), _call("delete"), _call("pay"), _call("mail")]
+    mixed = _sealed(
+        other, "run-cand", "m2",
+        records={"tool-calls.jsonl": calls, "tool-permission-events.jsonl": events},
+    )
+    result = build_dossier(mixed, trust=TRUST)
+    assert result.tool_permissions.counts == SignalCounts(1, 2, 3, 2)
+    assert result.tool_permissions.status == "incomplete"
+    assert "tool permissions: 2 failed" in result.gaps
+
+
+def test_records_added_after_sealing_are_unverified(tmp_path: Path) -> None:
+    candidate = _sealed(tmp_path, "run-cand", "m2")
+    (candidate / "tool-permission-events.jsonl").write_text(
+        json.dumps(_permission("allowed")) + "\n"
+    )
+    dossier = build_dossier(candidate, trust=TRUST)
+    assert dossier.candidate.verification == "verified", dossier.candidate.errors
+    assert dossier.tool_permissions.status == "unverified"
+    assert "tool permissions: no verified seal covers these records" in dossier.gaps
+
+
+def test_lineage_compares_declared_inputs_with_the_store(tmp_path: Path) -> None:
+    prompt = {"asset_ref": "greet@2", "registry": "local", "status_at_consumption": "production"}
+    unresolved = {"requested_ref": "prompt:x@champion", "resolved_version": "unknown"}
+    candidate = _sealed(
+        tmp_path, "run-cand", "m2", records={"assets.jsonl": [prompt, unresolved]}
+    )
+    before = _files(candidate)
+    no_store = build_dossier(candidate, trust=TRUST)
+    assert (no_store.lineage.status, no_store.lineage.counts) == ("not_checked", None)
+    shown = ({"asset": "local:greet@2", "status_at_use": "production"},)
+    assert no_store.lineage.inputs == shown
+
+    with LineageStore(tmp_path / "registry.db") as store:
+        absent = build_dossier(candidate, trust=TRUST, lineage_store=store)
+        assert absent.lineage.counts == SignalCounts(unevaluable=1, missing=1)
+
+        for edge in LineageWriter(candidate, "run-cand").infer():
+            store.insert_edge(edge)
+        held = build_dossier(candidate, trust=TRUST, lineage_store=store)
+        assert held.lineage.counts == SignalCounts(passed=1, unevaluable=1)
+        assert held.lineage.status == "incomplete"
+
+        store.insert_edge(
+            LineageEdge(
+                edge_type="consumed",
+                source={"kind": "run", "run_id": "run-cand"},
+                target={"kind": "asset", "asset_ref": "greet@3", "registry": "local"},
+                confidence="observed",
+                capsule_run_id="run-cand",
+            )
+        )
+        extra = build_dossier(candidate, trust=TRUST, lineage_store=store)
+        assert extra.lineage.counts == SignalCounts(1, 1, 1, 0)
+        json.dumps(extra.as_dict())
+    assert "prompt and model lineage" in extra.not_assessed
+    assert _files(candidate) == before
+
+
+def test_unreadable_tool_records_are_not_read_as_none(tmp_path: Path) -> None:
+    candidate = _sealed(tmp_path, "run-cand", "m2")
+    (tmp_path / "elsewhere").write_text("{}\n")
+    for name in ("tool-calls.jsonl", "assets.jsonl"):
+        (candidate / name).symlink_to(tmp_path / "elsewhere")
+    dossier = build_dossier(candidate, trust=TRUST)
+    assert dossier.tool_schemas.status == "unreadable"
+    assert dossier.tool_permissions.status == "unreadable"
+    assert dossier.lineage.status == "unreadable"
