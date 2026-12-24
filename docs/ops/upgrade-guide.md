@@ -66,7 +66,7 @@ This release has no database migration.
 | Airflow completeness gate (experimental): it answers `UNKNOWN` with `tries_out_of_order`, not `PASS`, when a later try did not start later than an earlier one. A wrong clock can cause this too. | the `findings` of the verdict |
 | `cli_cmd` of `GET /api/admin/new-run-id` now suggests `nova capture --emit-spool` (experimental). | scripts that run or parse this text |
 | Log watchers: `nova server start` logs the missing migration stamp of its own SQLite registry as information, no longer as a warning, and a first `nova serve` in a new home prints a hint instead of a warning. | your alert rules |
-| Support bundles, `nova serve` logs and SIEM exports mask more (ruleset `v17`). Make a support bundle again before you share it. | `nova support-bundle` |
+| Support bundles, `nova serve` logs and SIEM exports mask more (ruleset `v18`). Make a support bundle again before you share it. | `nova support-bundle` |
 
 Then run the general checks in [§8](#8-post-upgrade-verification).
 
