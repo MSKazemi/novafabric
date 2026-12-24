@@ -360,7 +360,8 @@ NovaFabric writes them for you, and they register no `nova` command.
 The exception is `novafabric.a2a`, which additionally ships
 [`nova a2a-card`](cli-reference.md) and [`nova a2a-objects`](cli-reference.md) for
 the portable Agent Card and the Task/Message/Artifact mapping (ADR-0149). The
-`a2a_messages` facet in the table below remains API-only.
+`a2a_messages` facet in the table below remains API-only. An Agent Card can also
+[point at an Evidence Bundle](a2a-evidence-extension.md) (experimental, Python API).
 
 | Module | Capsule facet | Records | ADR |
 |---|---|---|---|

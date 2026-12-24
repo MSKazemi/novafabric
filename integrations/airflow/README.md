@@ -354,9 +354,10 @@ python3 integrations/airflow/live/check.py --work ~/nova-airflow-live
   is what you named it. Nothing signs them.
 - The command's output is not copied to the task log. XCom holds identifiers, the
   capsule path and statuses.
-- **Secrets in `arguments`.** The capsule masks a value with a known token shape, a password in a URL and
-  the value after a flag such as `--password`. A password without a known shape is **kept** in a
-  JSON argument (`{{ dag_run.conf | tojson }}`), as a bare argument or in the command's output. See
+- **Secrets in `arguments`.** The capsule masks a value with a known token shape, a password in a URL,
+  the value after a flag such as `--password`, and the value of a key such as `password` in an argument
+  that is a JSON object (`{{ dag_run.conf | tojson }}`). A password without a known shape is **kept**
+  as a bare argument or in the command's output. See
   [what capture masks](../../docs/architecture/run-capsule.md). Airflow also stores and shows the
   rendered `arguments` itself. Let the command read a secret from its environment instead.
 - A worker that ends without a signal the task can handle (SIGKILL, out of memory,

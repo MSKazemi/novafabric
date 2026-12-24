@@ -8,7 +8,11 @@ folder is written by hand and covers what the sample does not do.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
+import shutil
+import stat
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -110,3 +114,41 @@ def test_the_forensic_level_reads_a_real_servers_payloads(
     assert calls[0]["arguments"] == {"payloads": ["CANARY-INPUT order 1"]}
     assert calls[0]["result"] == {"payloads": ["CANARY-RESULT reserved"]}
     assert calls[1]["error"]["message"].startswith("CANARY-FAILURE no address")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX owners and modes")
+def test_the_recorder_works_only_in_a_folder_nobody_else_can_write_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = Path(__file__).parents[2] / "integrations" / "temporal" / "live" / "record.py"
+    spec = importlib.util.spec_from_file_location("temporal_record", script)
+    assert spec is not None and spec.loader is not None
+    recorder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(recorder)
+
+    made = [recorder.work_folder(None), recorder.work_folder(None)]
+    try:
+        assert made[0] != made[1]
+        assert [stat.S_IMODE(folder.stat().st_mode) for folder in made] == [0o700, 0o700]
+    finally:
+        for folder in made:
+            shutil.rmtree(folder)
+
+    mine = tmp_path / "mine"
+    assert recorder.work_folder(mine) == mine.resolve()
+    assert stat.S_IMODE(mine.stat().st_mode) == 0o700
+    assert recorder.work_folder(mine) == mine.resolve()  # empty: may be used
+    link = tmp_path / "link"
+    link.symlink_to(mine)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    full = tmp_path / "full"
+    full.mkdir(mode=0o700)
+    (full / "temporal").write_text("")
+    for folder, why in ((link, "link"), (shared, "another user"), (full, "not empty")):
+        with pytest.raises(recorder.RecordError, match=why):
+            recorder.work_folder(folder)
+    monkeypatch.setattr(recorder.os, "geteuid", lambda: mine.stat().st_uid + 1)
+    with pytest.raises(recorder.RecordError, match="another user"):
+        recorder.work_folder(mine)

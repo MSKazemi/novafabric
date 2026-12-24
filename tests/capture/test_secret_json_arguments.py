@@ -1,0 +1,176 @@
+"""A secret key's value in a JSON argument never reaches a capsule.
+
+``agent '{"password": "..."}'``: which keys are secret is decided as for flags
+(``--password``). Every value here is synthetic.
+"""
+from __future__ import annotations
+
+import json
+import shlex
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from novafabric.capture import secrets
+from novafabric.capture.orchestrator import CaptureOrchestrator
+from novafabric.capture.secrets import (
+    SecretScannerV0,
+    mask_flag_values_in_text,
+    mask_secret_flag_values,
+)
+from novafabric.cli.main import app
+from novafabric.replay._replayability import not_reexecutable_reason
+
+MARK = "[REDACTED:secret-flag-value]"
+PW = "synthetic-pw-NOT-REAL"
+
+
+def _masked(argument: str) -> str:
+    tool, kept = mask_secret_flag_values(["tool", argument])
+    assert tool == "tool"
+    return kept
+
+
+@pytest.mark.parametrize("key", [
+    "password", "db_password", "passwd", "passphrase", "token", "access_token", "api_key",
+    "apiKey", "api-key", "secret", "client_secret", "SecretAccessKey", "OPENAI_API_KEY",
+    "p\\u0061ssword",
+])
+def test_the_value_of_a_secret_key_is_masked(key: str) -> None:
+    assert _masked(f'{{"{key}": "{PW}"}}') == f'{{"{key}": "{MARK}"}}'
+
+
+@pytest.mark.parametrize(("typed", "recorded"), [
+    # Only the value changes: spacing, order, escapes and a repeated key stay.
+    (f'{{ "b":1.50,"password" :\n"{PW}" , "a":"\\u00e9/\\/"}}',
+     f'{{ "b":1.50,"password" :\n"{MARK}" , "a":"\\u00e9/\\/"}}'),
+    (f'{{"token":"{PW}","token":"{PW}2"}}', f'{{"token":"{MARK}","token":"{MARK}"}}'),
+    (f'[1, {{"db": {{"x": [{{"password": "{PW}"}}, "k"]}}}}]',
+     f'[1, {{"db": {{"x": [{{"password": "{MARK}"}}, "k"]}}}}]'),
+    ('{"password": "a\\"}, b", "n": 1}', f'{{"password": "{MARK}", "n": 1}}'),
+    ('{"password": 12345, "n": 1}', f'{{"password": "{MARK}", "n": 1}}'),
+    # What is under a secret key is masked as one value.
+    (f'{{"secret": {{"a": ["{PW}", {{}}]}}, "n": [2]}}', f'{{"secret": "{MARK}", "n": [2]}}'),
+    (f'{{"api_key": ["{PW}", "x"], "user": "u"}}', f'{{"api_key": "{MARK}", "user": "u"}}'),
+])
+def test_everything_but_the_value_stays_as_typed(typed: str, recorded: str) -> None:
+    assert _masked(typed) == recorded
+    json.loads(recorded)
+    assert _masked(recorded) == recorded  # a second pass changes nothing
+
+
+@pytest.mark.parametrize("argument", [
+    '{"user": "u", "note": "the password is in the vault"}',
+    '{"max_tokens": 5, "tokenizer": "t", "pad_token": "[PAD]", "password_file": "/run/pw"}',
+    '{"password": null, "token": false, "secret": "", "api_key": {}, "passwd": []}',
+    '["password", "token"]', "[]", "{}", "[", "{password: x}", "{ echo a; }", "[ -f x ]",
+    '{"password": "x"} trailing', "[REDACTED:github-token]", '"password"', "password", "",
+])
+def test_other_arguments_are_left_alone(argument: str) -> None:
+    assert _masked(argument) == argument
+
+
+@pytest.mark.parametrize("argument", [
+    f'--config={{"password": "{PW}"}}', f' {{"password": "{PW}"}}',
+    json.dumps({"config": json.dumps({"password": PW})}),
+])
+def test_documented_limits(argument: str) -> None:
+    """Not read as JSON: after ``--name=``, after a space, and inside a JSON string."""
+    assert _masked(argument) == argument
+
+
+def test_a_json_argument_after_a_flag() -> None:
+    config = f'{{"password": "{PW}"}}'
+    assert mask_secret_flag_values(["t", "-c", config]) == [
+        "t", "-c", f'{{"password": "{MARK}"}}']
+    assert mask_secret_flag_values(["t", "--token", config]) == ["t", "--token", MARK]
+    # Still a shell command line, though it starts like a list.
+    assert mask_secret_flag_values(["sh", "-c", f"[ -f x ] && t --password {PW}"]) == [
+        "sh", "-c", f"[ -f x ] && t --password {MARK}"]
+
+
+def test_only_a_brace_or_bracket_starts_a_parse(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(text: str) -> Any:
+        raise AssertionError(f"parsed {text!r}")
+
+    monkeypatch.setattr(secrets, "loads_bounded", refuse)
+    argv = ["python", "agent.py", "--note", 'say {"password": "x"}', "a=[1]", '"x"', "12", ""]
+    assert mask_secret_flag_values(argv) == argv
+    with pytest.raises(AssertionError, match="parsed"):
+        mask_secret_flag_values(["{}"])
+
+
+def test_an_argument_that_cannot_be_checked_is_masked_whole(
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deep = '{"a":' * 600 + f'{{"password": "{PW}"}}' + "}" * 600
+    assert _masked(deep) == MARK
+    assert _masked("[" * 100_000) == MARK
+    assert _masked(f'{{"password": "{PW}", "n": {"9" * 5000}}}') == MARK
+    fits = '{"a":' * 500 + f'{{"password": "{PW}"}}' + "}" * 500
+    assert _masked(fits) == fits.replace(PW, MARK)
+    monkeypatch.setattr(secrets, "_SCAN_PIECE_CHARS", 40)
+    assert _masked(f'{{"password": "{PW}", "n": "{"x" * 40}"}}') == MARK
+
+
+def test_the_time_grows_with_the_size_and_not_faster() -> None:
+    """128 KiB is the longest argument Linux passes to a program."""
+    def seconds(size: int, part: str) -> float:
+        argument = "[" + ",".join([part] * (size // (len(part) + 1))) + "]"
+        began = time.process_time()
+        mask_secret_flag_values(["tool", argument])
+        return time.process_time() - began
+
+    for part in ('{"password":"x"}', '{"a":"\\\\"}', '"' + "a" * 60 + '"', "[[]]"):
+        small, large = seconds(16 << 10, part), seconds(128 << 10, part)
+        assert large < 24 * small + 0.5, part
+
+
+def test_a_token_the_pack_knows_keeps_its_rule_and_the_finding_is_recorded(
+    tmp_path: Path
+) -> None:
+    token = "ghp_" + "NOTAREAL0token1value2for3tests4only5"
+    argument = json.dumps({"token": token, "password": PW})
+    manifest = {"command": ["t", argument], "facets": {"x": {"argv": ["p", argument]}}}
+    scanner = SecretScannerV0(capsule_dir=tmp_path, run_id="01HX0000000000000000000000")
+    redacted, target, findings = scanner.redact_manifest(manifest)
+    wanted = json.dumps({"token": "[REDACTED:github-token]", "password": MARK})
+    assert redacted["command"][1] == redacted["facets"]["x"]["argv"][1] == wanted
+    assert sorted(f["rule_id"] for f in findings) == [
+        "github-token", "github-token", "secret-flag-value", "secret-flag-value"]
+    assert target["findings_count"] == 4
+    assert manifest["command"][1] == argument  # the input is not mutated
+    again, _, none = scanner.redact_manifest(redacted)
+    assert again == redacted and none == []
+
+
+@pytest.mark.parametrize("value", [PW, "1", "a$b'c", "é\\/"])
+def test_an_error_text_that_quotes_the_command_holds_no_value(value: str) -> None:
+    argument = f'{{"password": {json.dumps(value)}, "user": "u"}}'
+    kept = f'{{"password": "{MARK}", "user": "u"}}'
+    for quote in (str, shlex.quote, json.dumps):
+        for typed in (argument, argument.replace("$", "$$")):
+            text = f"rejected: tool {quote(typed)} at line 1"
+            assert mask_flag_values_in_text(text, ["tool", argument]) == (
+                f"rejected: tool {quote(kept)} at line 1")
+
+
+def test_a_captured_run_holds_no_value_and_is_not_re_run(tmp_path: Path) -> None:
+    got = tmp_path / "got"
+    argument = json.dumps({"db": {"password": PW}, "user": "u"})
+    program = "import sys; open(sys.argv[1], 'w').write(sys.argv[2])"
+    capsule = CaptureOrchestrator(base_dir=tmp_path / "runs").run(
+        command=[sys.executable, "-c", program, str(got), argument]).capsule_dir
+    assert got.read_text(encoding="utf-8") == argument  # the program gets the real value
+    files = [p for p in (tmp_path / "runs").rglob("*") if p.is_file()]
+    assert files and [p.name for p in files if PW.encode() in p.read_bytes()] == []
+
+    manifest = yaml.safe_load((capsule / "capsule.yaml").read_text(encoding="utf-8"))
+    assert manifest["command"][-1] == json.dumps({"db": {"password": MARK}, "user": "u"})
+    assert "argv_redacted" in str(not_reexecutable_reason(manifest))
+    assert CliRunner().invoke(app, ["validate", str(capsule)]).exit_code == 0

@@ -1,0 +1,1 @@
+var e=`[--color-text-faint:var(--color-text-muted)]`;export{e as t};

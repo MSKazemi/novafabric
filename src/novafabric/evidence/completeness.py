@@ -2,7 +2,7 @@
 
 A :class:`CompletenessAssertion` declares **what the capsule claims to
 contain** so an auditor can mechanically distinguish "no events occurred"
-from "events were not captured" (EU AI Act Art. 12 distinction).
+from "events were not captured".
 
 Honest limitation (recorded in ADR-0087): the assertion is a claim by the
 capture plane about itself — drop counters and the active-hooks list let

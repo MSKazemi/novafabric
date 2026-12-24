@@ -140,7 +140,8 @@ def is_openinference_span(attrs: dict[str, Any]) -> bool:
     )
 
 
-def _finite_or_text(literal: str) -> float | str:
+def finite_or_text(literal: str) -> float | str:
+    """``json`` ``parse_float``: the literal itself when it is too large for a float."""
     number = float(literal)  # "1e400" parses to infinity
     return number if math.isfinite(number) else literal
 
@@ -154,7 +155,7 @@ def _lift_invocation_parameters(
         return
     try:
         # NaN/Infinity stay text: the bare literals are not JSON in a capsule.
-        params = json.loads(raw, parse_constant=str, parse_float=_finite_or_text)
+        params = json.loads(raw, parse_constant=str, parse_float=finite_or_text)
     except (ValueError, TypeError, RecursionError):
         return  # malformed → leave the original attribute alone, lose nothing
     if not isinstance(params, dict):

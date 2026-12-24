@@ -18,7 +18,7 @@ import json
 import os
 import stat
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -79,13 +79,17 @@ def _open_bundle(path: Path) -> Iterator[BinaryIO]:
     # ValueError: a name the system cannot express (embedded NUL, lone surrogate).
     except (OSError, ValueError) as exc:
         raise ScittError(f"cannot open the Evidence Bundle {path}: {exc}") from exc
+    # Before fdopen, which raises its own error for a directory and leaves *fd* open.
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise ScittError(f"{path} is not a regular file")
     with os.fdopen(fd, "rb") as handle:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ScittError(f"{path} is not a regular file")
         yield handle
 
 
-def _check_bundle(path: Path) -> tuple[str, BundleVerification]:
+def _check_bundle(
+    path: Path, *, trusted_public_pems: Sequence[bytes] = ()
+) -> tuple[str, BundleVerification]:
     """``(sha256 of the file, verification)`` for one bundle, read from one handle."""
     with _open_bundle(path) as handle:
         # Hash the open handle, not the name, so both answers are about one file.
@@ -98,6 +102,7 @@ def _check_bundle(path: Path) -> tuple[str, BundleVerification]:
             with zipfile.ZipFile(handle) as zf:
                 outcome = verify_bundle_archive(
                     zf,
+                    trusted_public_pems=trusted_public_pems,
                     max_uncompressed_bytes=DEFAULT_MAX_UNCOMPRESSED_BYTES,
                     max_members=DEFAULT_MAX_MEMBERS,
                 )

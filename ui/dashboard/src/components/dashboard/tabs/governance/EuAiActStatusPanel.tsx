@@ -31,7 +31,7 @@ export default function EuAiActStatusPanel() {
         <div>
           <h3 className="text-xs font-semibold text-[var(--color-text)]">EU AI Act Art.12 Status</h3>
           <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
-            Transparency logging status — mirrors <code className="font-mono">nova euaiact status</code>
+            Record-keeping status — mirrors <code className="font-mono">nova euaiact status</code>
           </p>
         </div>
         <span className="text-2xs font-mono uppercase tracking-wider px-1.5 py-0.5 rounded border border-[var(--color-border)] text-[var(--color-text-faint)] shrink-0">

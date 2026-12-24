@@ -21,10 +21,12 @@ Docker is not needed. From a checkout of the repository:
 python3 integrations/temporal/live/record.py
 ```
 
-To replace the recording, copy `history.json` and `MANIFEST.json` from `/tmp/nova-temporal-live/recorded/` to
+Everything is written to a new folder in `/tmp`, which the last line of the output names. To replace
+the recording, copy `history.json` and `MANIFEST.json` from its `recorded` folder to
 `tests/fixtures/temporal/recorded/`, unchanged: the manifest holds the digest of the history.
 
-`--work FOLDER` names another new or empty folder. Keep it outside your home folder: a failure's
+`--work FOLDER` names another new or empty folder. It must be yours and not writable by others,
+because the script runs the programs it unpacks there. Keep it outside your home folder: a failure's
 stack trace holds file paths, and the script refuses a history that names the machine or the home
 folder.
 
