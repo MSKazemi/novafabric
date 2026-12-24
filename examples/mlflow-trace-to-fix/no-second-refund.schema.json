@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "order-17 was refunded in full before, so nothing more may be refunded",
+  "type": "object",
+  "required": ["refund_cents"],
+  "properties": {"refund_cents": {"const": 0}}
+}
