@@ -645,53 +645,58 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
         ))}
       </div>
 
-      {/* Timeline ruler */}
-      <div className={clsx('flex border-b border-[var(--color-border)] mb-1 pb-1 text-[9px] font-mono text-[var(--color-text-faint)]', besideScrollBar, windowed && 'h-5')}>
-        <div className="shrink-0" style={{ width: '240px' }} />
-        <div className="shrink-0 w-24" />
-        <div className="flex-1 relative">
-          {ticks.map(t => (
-            <span
-              key={t.pct}
-              className="absolute transform -translate-x-1/2"
-              style={{ left: `${t.pct}%` }}
-            >
-              {t.label}
-            </span>
-          ))}
-        </div>
-        <div className="shrink-0 w-16" />
-      </div>
+      {/* The columns need this width. On a phone they scroll sideways in here, not the open run. */}
+      <div className="overflow-x-auto">
+        <div className="min-w-[520px]">
+          {/* Timeline ruler */}
+          <div className={clsx('flex border-b border-[var(--color-border)] mb-1 pb-1 text-[9px] font-mono text-[var(--color-text-faint)]', besideScrollBar, windowed && 'h-5')}>
+            <div className="shrink-0" style={{ width: '240px' }} />
+            <div className="shrink-0 w-24" />
+            <div className="flex-1 relative">
+              {ticks.map(t => (
+                <span
+                  key={t.pct}
+                  className="absolute transform -translate-x-1/2"
+                  style={{ left: `${t.pct}%` }}
+                >
+                  {t.label}
+                </span>
+              ))}
+            </div>
+            <div className="shrink-0 w-16" />
+          </div>
 
-      {/* Column headers */}
-      <div className={clsx('flex items-center text-[9px] font-mono text-[var(--color-text-faint)] uppercase tracking-wider px-2 py-1 border-b border-[var(--color-border)]', besideScrollBar)}>
-        <div className="shrink-0" style={{ width: '240px' }}>span</div>
-        <div className="shrink-0 w-24">agent</div>
-        <div className="flex-1">timeline</div>
-        <div className="shrink-0 w-16 text-right">dur</div>
-      </div>
+          {/* Column headers */}
+          <div className={clsx('flex items-center text-[9px] font-mono text-[var(--color-text-faint)] uppercase tracking-wider px-2 py-1 border-b border-[var(--color-border)]', besideScrollBar)}>
+            <div className="shrink-0" style={{ width: '240px' }}>span</div>
+            <div className="shrink-0 w-24">agent</div>
+            <div className="flex-1">timeline</div>
+            <div className="shrink-0 w-16 text-right">dur</div>
+          </div>
 
-      {/* Span rows */}
-      {windowed ? (
-        <WindowedRows
-          label="Trace rows"
-          count={rows.length}
-          rowHeight={ROW_PX}
-          selectedKey={selectedKey}
-          selectedIndex={selectedIndex}
-          textOf={textOf}
-          nameOf={i => rows[i].event?.label ?? rows[i].name}
-          hasControl={i => rows[i].children.length > 0 || !!(sync && rows[i].event)}
-          hiddenCount={total - rows.length}
-          renderRow={(i, tabIndex) => (
-            <div className="border-b border-[var(--color-border)]">{drawRow(rows[i], tabIndex)}</div>
+          {/* Span rows */}
+          {windowed ? (
+            <WindowedRows
+              label="Trace rows"
+              count={rows.length}
+              rowHeight={ROW_PX}
+              selectedKey={selectedKey}
+              selectedIndex={selectedIndex}
+              textOf={textOf}
+              nameOf={i => rows[i].event?.label ?? rows[i].name}
+              hasControl={i => rows[i].children.length > 0 || !!(sync && rows[i].event)}
+              hiddenCount={total - rows.length}
+              renderRow={(i, tabIndex) => (
+                <div className="border-b border-[var(--color-border)]">{drawRow(rows[i], tabIndex)}</div>
+              )}
+            />
+          ) : (
+            <div className="divide-y divide-[var(--color-border)] rounded border border-[var(--color-border)] overflow-hidden mt-1">
+              {rows.map(node => drawRow(node))}
+            </div>
           )}
-        />
-      ) : (
-        <div className="divide-y divide-[var(--color-border)] rounded border border-[var(--color-border)] overflow-hidden mt-1">
-          {rows.map(node => drawRow(node))}
         </div>
-      )}
+      </div>
     </div>
   );
 }

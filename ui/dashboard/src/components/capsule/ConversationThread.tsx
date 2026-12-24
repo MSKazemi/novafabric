@@ -246,7 +246,7 @@ function ToolBubble({
                 {data.agent}
               </span>
             )}
-            <code className="text-xs font-mono font-medium text-[var(--color-text)]">
+            <code className="min-w-0 text-xs font-mono font-medium text-[var(--color-text)] [overflow-wrap:anywhere]">
               {data.toolName}
             </code>
             {data.transport && (
