@@ -628,6 +628,8 @@ def serve_cmd(
             access_log=False,
             proxy_headers=bool(trusted_proxies),
             forwarded_allow_ips=trusted_proxies,
+            # The length of a compressed answer can give away a secret in it.
+            ws_per_message_deflate=False,
             ssl_certfile=cert if tls.enabled else None,
             ssl_keyfile=key if tls.enabled else None,
         )

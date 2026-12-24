@@ -1400,6 +1400,9 @@ Keep nginx's default `proxy_request_buffering on`, so that a body reaches `nova 
 has arrived in full. Clients behind one NAT address share a `limit_conn` count. With several proxies
 or a load balancer in front, limit by the real client address, not the last hop.
 
+Do not let a proxy, ingress or CDN compress `/api` answers: an attacker who can add text to a run could
+read a secret in it from the length of the compressed answer.
+
 Not bounded by these settings: responses that are built and not yet sent.
 
 ### Request bodies in hand (`nova serve`)

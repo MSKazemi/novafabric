@@ -26,6 +26,10 @@ server {
 
     client_max_body_size {{ novafabric_proxy_max_body_size }};
 
+    # Also when nginx.conf turns it on: an answer's length would let whoever can
+    # add text to a run guess a secret in it.
+    gzip off;
+
     location / {
         proxy_pass http://127.0.0.1:{{ novafabric_port }};
         proxy_http_version 1.1;
