@@ -21,7 +21,7 @@ SRC = Path(__file__).resolve().parent.parent / "integrations" / "airflow" / "src
 sys.path.insert(0, str(SRC))
 
 import novafabric_airflow  # noqa: E402
-from novafabric_airflow import archive, evidence  # noqa: E402
+from novafabric_airflow import archive, evidence, versions  # noqa: E402
 
 OPERATORS = "novafabric_airflow.operators"
 IDENTITY: dict[str, Any] = {
@@ -452,7 +452,7 @@ def test_live_check_never_clears_a_folder_it_did_not_make(tmp_path: Path) -> Non
 def test_live_check_uses_the_versions_that_are_pinned_elsewhere() -> None:
     pin = (SRC.parents[2] / "examples" / "airflow-dag" / "requirements.txt").read_text("utf-8")
     version = pin.split("apache-airflow==")[1].split()[0]
-    assert f'AIRFLOW_VERSION = "{version}"' in (LIVE / "check.py").read_text("utf-8")
+    assert version == versions.TESTED_AIRFLOW  # what the live check installs
     (pin,) = [line for line in (LIVE.parents[1] / "mlflow" / "live" / "check.py")
               .read_text("utf-8").splitlines() if line.startswith("MLFLOW_VERSION = ")]
     assert pin in (LIVE / "check.py").read_text("utf-8").splitlines()

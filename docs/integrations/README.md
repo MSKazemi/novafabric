@@ -32,9 +32,10 @@ These are honest gaps rather than an oversight — nothing packaged ships for th
 - **GitLab CI, Jenkins, CircleCI, Buildkite.** The pattern generalises (wrap the
   command in `nova capture`, archive the output directory), but there is no
   packaged integration to point you at.
-- **Airflow.** No packaged integration. There is an
-  [experimental synthetic DAG example](https://github.com/MSKazemi/novafabric/tree/main/examples/airflow-dag),
-  run on Airflow 3.4.1 on one machine.
+- **Airflow.** Nothing on PyPI. The repository has an
+  [experimental operator package](https://github.com/MSKazemi/novafabric/tree/main/integrations/airflow)
+  to install from a checkout. Supports Airflow 3.4, run on 3.4.1 on one machine. There is also a
+  [synthetic DAG example](https://github.com/MSKazemi/novafabric/tree/main/examples/airflow-dag).
 - **Prefect, Dagster.** Same shape, same absence.
 - **Slurm and Kubernetes** are *runners*, not integrations — see
   [`examples/hpc-slurm-job/`](https://github.com/MSKazemi/novafabric/tree/main/examples/hpc-slurm-job)
