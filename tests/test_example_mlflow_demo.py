@@ -7,6 +7,7 @@ MLflow package, server or network is used.
 from __future__ import annotations
 
 import importlib.util
+import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -34,6 +35,32 @@ def demo() -> ModuleType:
 def report(demo: ModuleType, tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     result: dict[str, Any] = demo.run(tmp_path_factory.mktemp("mlflow-demo") / "out")
     return result
+
+
+def test_the_demo_says_when_a_step_is_not_as_expected(
+    demo: ModuleType, report: dict[str, Any]
+) -> None:
+    assert demo.unexpected(report) == []
+    assert min(report["seconds"].values()) >= 0
+    assert "installed_wheel" not in report["not_run"]
+    altered = {**report, "link": {"dry_run": "dry_run", "write": "conflict"}}
+    (line,) = demo.unexpected(altered)
+    assert line.startswith("link: ")
+
+
+def test_the_wheel_check_runs_every_command_of_the_readme(monkeypatch: pytest.MonkeyPatch) -> None:
+    live = REPO / "integrations" / "mlflow" / "live"
+    monkeypatch.syspath_prepend(str(live))
+    monkeypatch.delitem(sys.modules, "check", raising=False)  # a name others may use
+    spec = importlib.util.spec_from_file_location("demo_from_wheel", live / "demo_from_wheel.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    sys.modules.pop("check", None)
+    readme = (REPO / "examples" / "mlflow-demo" / "README.md").read_text(encoding="utf-8")
+    commands = module.readme_commands(readme)
+    assert [code for _, code in commands] == [0, 0, 0, 0, 0, 1]
+    assert commands[2][0].endswith("examples/mlflow-demo/run.py ~/nova-mlflow-demo/out")
 
 
 def test_the_regression_is_captured_sealed_and_found(report: dict[str, Any]) -> None:
@@ -80,7 +107,9 @@ def test_imported_and_native_capsules_are_distinguishable(report: dict[str, Any]
     assert report["origin"]["imported"]["capture_level"] == "ingested-otlp"
 
 
-def test_an_existing_output_directory_is_refused(demo: ModuleType, tmp_path: Path) -> None:
-    with pytest.raises(FileExistsError):
-        demo.run(tmp_path)
+def test_an_existing_output_directory_is_refused(
+    demo: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert demo.main([str(tmp_path)]) == 2
+    assert "exists already" in capsys.readouterr().err
     assert list(tmp_path.iterdir()) == []
