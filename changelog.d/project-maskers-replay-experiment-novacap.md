@@ -33,7 +33,7 @@ section: Security
   access.
 - **A failed masking step no longer leaves unmasked files.** When the masking step itself failed,
   `nova capture` and `nova experiment run` logged it and kept the files with only the built-in
-  secret rules applied (releases v0.59.0 to v0.121.0). Those files are now replaced by a
+  secret rules applied (releases v0.59.0 to v0.122.0). Those files are now replaced by a
   `withheld — masking failed` line and listed in `redaction-proof.json` (`masker_errors`); the
   workload keeps its exit code. In releases v0.59.0 to v0.107.0 a failure on a single file also
   left that file as it was. Upgrade step: in capsules from those releases, a `masker_errors`
@@ -41,7 +41,7 @@ section: Security
   whole step left no entry, only a `masking pipeline failed` line in the capture log.
 - **A masker that exits no longer ends the run with unmasked files.** A masker that called
   `sys.exit()` or raised another non-`Exception` could end `nova capture`, a replay or an
-  experiment with its files unmasked and the wrong exit code (releases v0.59.0 to v0.121.0). It now fails like any other masker
+  experiment with its files unmasked and the wrong exit code (releases v0.59.0 to v0.122.0). It now fails like any other masker
   error: the value is redacted and recorded, and the workload keeps its exit code. One that exits
   while loading stops the run with exit 2. Ctrl-C is still an interrupt, and a replay interrupted
   while its capsule is written removes the files no masker has read.
