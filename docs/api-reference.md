@@ -441,6 +441,11 @@ file contents from it. The log line is redacted with the support-bundle ruleset:
 URL or a libpq `password=`, `token=` and `ticket=` values, and bearer or basic credentials are
 written as `[REDACTED]`. Field names, status codes and the `ok` flag are unchanged.
 
+The same holds for a refusal in the 4xx range, of `nova serve` and of `nova server`: it carries a
+sentence NovaFabric wrote about the request, or a fixed text with an error reference. For example, a
+capsule folder the server may not read is a **409** `capsule_file_unusable` that names the run and not
+the folder.
+
 ### Stored records that cannot be read (works today)
 
 A stored record can be damaged: a partial restore or a manual edit can leave a row that holds text that

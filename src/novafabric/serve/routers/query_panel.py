@@ -12,7 +12,8 @@ as the CLI: nothing here adds a new parsing surface.
 
 Errors: a document that is not valid JSON/YAML, does not decode to an
 object, or fails the allow-list (unknown clause/field/operator/function,
-unknown engine) is a 422 with the parser's own message. An index-build
+unknown engine) is a 422 with the parser's own message; any other ``ValueError``
+is a 422 with a fixed text and an error reference. An index-build
 failure (:class:`~novafabric.query.errors.QueryIndexError` — no readable
 capsule directory) is a 500: it is an environment/data problem, not a bad
 request. On a server with read limits, a query over more than one request may read is a
@@ -43,6 +44,7 @@ from novafabric.query import (
     QueryIndexError,
     QueryParseError,
     QueryPlan,
+    UnknownQueryEngineError,
     run_query,
     validate_query_object,
 )
@@ -170,10 +172,17 @@ def build_query_panel_router(
                     plan, capsule_dir, engine=body.engine, limits=limits
                 ),
             )
-        except (QueryParseError, QueryExecutionError, ValueError) as exc:
-            # ValueError: an unrecognised `engine` value (QueryIndex.build's
-            # own defensive branch raises plain ValueError, not a QueryError).
+        except (QueryParseError, QueryExecutionError, UnknownQueryEngineError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except ValueError as exc:
+            # Not a sentence written for the caller: it can come from Python or a library
+            # and name a file of the server.
+            raise HTTPException(
+                status_code=422,
+                detail=client_error_text(
+                    exc, where="POST /api/query", message="the query could not be run"
+                ),
+            ) from exc
         except QueryIndexError as exc:
             # The index error names capsule paths and OSError text: logged
             # under a reference, never returned.

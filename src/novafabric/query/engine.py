@@ -21,7 +21,11 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
-from novafabric.query.errors import QueryExecutionError, QueryParseError
+from novafabric.query.errors import (
+    QueryExecutionError,
+    QueryParseError,
+    UnknownQueryEngineError,
+)
 from novafabric.query.indexer import CallRow, IndexRows, ScoreRow
 from novafabric.query.model import LOG_LEVEL_RANKS, Predicate
 
@@ -351,7 +355,7 @@ class QueryIndex:
         elif chosen == "sqlite":
             conn = sqlite3.connect(":memory:")
         else:  # defensive: internal callers only pass known engines
-            raise ValueError(f"unknown query index engine: {chosen!r}")
+            raise UnknownQueryEngineError(f"unknown query index engine: {chosen!r}")
         conn.execute(_CREATE_CALLS)
         conn.execute(_CREATE_SCORES)
         built_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")

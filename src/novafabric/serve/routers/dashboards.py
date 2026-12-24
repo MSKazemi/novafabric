@@ -93,6 +93,7 @@ from novafabric.query import (
     QueryExecutionError,
     QueryIndexError,
     QueryParseError,
+    UnknownQueryEngineError,
     run_query,
     validate_query_object,
 )
@@ -248,7 +249,8 @@ def _file_error(exc: DashboardError, path: FsPath) -> str:
         return client_error_text(
             exc, where=f"reading {path.name}", message=f"cannot read {path.name}"
         )
-    return str(exc).replace(str(path), path.name)
+    text = str(exc).replace(str(path), path.name)
+    return text.replace(str(path.parent), "the dashboards directory")
 
 
 def _widget_status(
@@ -644,8 +646,17 @@ def build_dashboards_router(
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             try:
                 result = run_query(plan, capsule_dir, limits=limits)
-            except (QueryParseError, QueryExecutionError, ValueError) as exc:
+            except (QueryParseError, QueryExecutionError, UnknownQueryEngineError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
+            except ValueError as exc:
+                # Not a sentence written for the caller: it can come from Python or a library
+                # and name a file of the server.
+                raise HTTPException(
+                    status_code=422,
+                    detail=client_error_text(
+                        exc, where="reading widget data", message="the query could not be run"
+                    ),
+                ) from exc
             except QueryIndexError as exc:
                 # The index error names absolute capsule paths and OSError text:
                 # logged under a reference, never returned.

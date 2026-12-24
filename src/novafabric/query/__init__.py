@@ -10,6 +10,7 @@ from novafabric.query.errors import (
     QueryExecutionError,
     QueryIndexError,
     QueryParseError,
+    UnknownQueryEngineError,
 )
 from novafabric.query.executor import RunSelection, run_query, select_run_ids
 from novafabric.query.filterbar import (
@@ -49,6 +50,7 @@ __all__ = [
     "QueryExecutionError",
     "QueryIndexError",
     "QueryParseError",
+    "UnknownQueryEngineError",
     "QueryPlan",
     "RunSelection",
     "build_plan",

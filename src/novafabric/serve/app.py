@@ -10169,7 +10169,7 @@ def create_app(
         if not base.is_dir():
             raise HTTPException(
                 status_code=404,
-                detail=f"Capsule base directory not found: {base}",
+                detail="Capsule base directory not found",
             )
 
         from novafabric.kg.capsule_ingest import files_read_whole
@@ -13910,6 +13910,14 @@ def create_app(
                     cli_equivalent="nova incident open", error=f"{field} is required",
                 )
                 raise HTTPException(status_code=422, detail=f"{field} is required")
+
+        def _not_opened(exc: Exception) -> dict[str, Any]:
+            _audit_incident(
+                action="incident_open", args={}, actor_fp=actor_fp,
+                cli_equivalent="nova incident open", error=type(exc).__name__,
+            )
+            return {"ok": False, "error": client_error_text(exc, where="opening an incident")}
+
         try:
             severity = IncidentSeverity(str(body.get("severity", "medium")).lower())
             occurred_raw = body.get("occurred_at")
@@ -13934,8 +13942,6 @@ def create_app(
                 aware_at=aware,
                 run_ids=list(body.get("run_ids", []) or []),
             )
-            with IncidentStore() as store:
-                created = store.create(incident)
         except ValueError as exc:
             # The caller's own fields failed validation (severity, a timestamp,
             # the Incident model): the message describes their input. The audit
@@ -13946,11 +13952,12 @@ def create_app(
             )
             return {"ok": False, "error": str(exc)}
         except Exception as exc:  # noqa: BLE001
-            _audit_incident(
-                action="incident_open", args={}, actor_fp=actor_fp,
-                cli_equivalent="nova incident open", error=type(exc).__name__,
-            )
-            return {"ok": False, "error": client_error_text(exc, where="opening an incident")}
+            return _not_opened(exc)
+        try:
+            with IncidentStore() as store:
+                created = store.create(incident)
+        except Exception as exc:  # noqa: BLE001 — a ValueError here is not about a field
+            return _not_opened(exc)
         _audit_incident(
             action="incident_open",
             args={"severity": created.severity.value, "run_id_count": len(created.run_ids)},
