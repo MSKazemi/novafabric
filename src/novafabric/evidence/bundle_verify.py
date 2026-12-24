@@ -127,6 +127,8 @@ class BundleSignatureReport:
     #: The capsule copies a verified run statement signs: ``run-capsule/``, or
     #: ``run-capsule/<run_id>/`` for each member of a capsule set.
     capsule_copies: list[str] = field(default_factory=list)
+    #: Envelope path -> fingerprint of the key its signature verified under.
+    signers: dict[str, str] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -458,6 +460,7 @@ def verify_bundle_signatures(
             report.bad_signatures.append(f"{path} ({type(exc).__name__}: {exc})")
             continue
         report.attestations_checked += 1
+        report.signers[path] = fingerprint
         if fingerprint not in report.signer_fingerprints:
             report.signer_fingerprints.append(fingerprint)
         trusted = trusted_fps is None or fingerprint in trusted_fps
@@ -1072,7 +1075,42 @@ def _members_check(
             "manifest.json fields differ from what the members statement signs "
             "(manifest_core_sha256)"
         )
+    problems += _own_entry_problems(manifest, report.signers)
     return problems, not problems, []
+
+
+#: What a ``signatures[]`` entry says about its signer, so entries of one key agree on it.
+#: Not ``signed_at``: a clock set back between two signatures makes honest times disagree.
+_SIGNER_FACTS = ("signer_identity", "issuer", "signature_algorithm")
+
+
+def _own_entry_problems(manifest: dict[str, Any], signers: dict[str, str]) -> list[str]:
+    """Contradictions in the members statement's own ``signatures[]`` entry.
+
+    The statement cannot sign its own entry (:func:`manifest_core` drops it), so anybody
+    can edit it. The other entries are signed, and every builder describes one key the same
+    way in all of them. The edited value is not repeated: nothing vouches for it.
+    """
+    entries = [
+        e
+        for e in _as_list(manifest.get("signatures"))
+        if isinstance(e, dict) and isinstance(e.get("envelope_path"), str)
+    ]
+    own = [e for e in entries if e["envelope_path"] in MEMBERS_STATEMENT_FILES]
+    if len(own) != 1:
+        return [f"manifest.json has {len(own)} signature entries for the members statement, not 1"]
+    key = signers.get(MEMBERS_ENVELOPE)
+    signed = [
+        e
+        for e in entries
+        if e is not own[0] and key is not None and signers.get(e["envelope_path"]) == key
+    ]
+    return [
+        f"the unsigned manifest entry of {MEMBERS_ENVELOPE} states another {fact} than the "
+        "signed entries of the same key"
+        for fact in _SIGNER_FACTS
+        if signed and all(own[0].get(fact) != e.get(fact) for e in signed)
+    ]
 
 
 def _selection_check(
