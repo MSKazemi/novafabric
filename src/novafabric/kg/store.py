@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -720,38 +721,58 @@ class KGStore:
     # ------------------------------------------------------------------
 
     def forget_run(self, keys: list[str]) -> None:
-        """Remove what the purged capsule identities *keys* left on the edges.
+        """Remove what the purged capsule identities *keys* put in the graph.
 
         Each key's recorded contribution is subtracted from its edge and the
-        key leaves the edge's representative ids. Edges and nodes stay, also an
-        edge left with no calls: other capsules may use the same nodes.
+        key leaves the edge's representative ids. An edge that this leaves with
+        no calls is deleted, then each of its nodes that no edge uses any more.
+        Counts added without a key (NATS, older ingests) stay, with their edges.
+        All of it is one transaction: a failure changes nothing.
         """
         with self._write_lock:
-            mine: dict[str, tuple[int, int]] = {}
-            for key in keys:
-                for row in self._rows(
-                    "MATCH (c:EdgeContribution) WHERE ends_with(c.id, $suffix) "
-                    "RETURN c.id, c.call_count, c.verified_count",
-                    {"suffix": f"|{key}"},
-                ):
-                    mine[str(row[0])] = (int(row[1] or 0), int(row[2] or 0))
             tables = self._rows("CALL show_tables() WHERE type = 'REL' RETURN name")
-            for rel in [str(row[0]) for row in tables]:
-                for src, dst, cc, vc, raw in self._rows(
-                    f"MATCH (s)-[e:{rel}]->(d) RETURN s.id, d.id, e.call_count, "
-                    "e.verified_count, e.representative_capsule_ids"
-                ):
-                    ids = [x for x in str(raw or "").split(",") if x]
-                    used = [k for k in keys if f"{rel}|{src}|{dst}|{k}" in mine]
-                    kept = [x for x in ids if x not in keys]
-                    if not used and kept == ids:
-                        continue
-                    gone = [mine[f"{rel}|{src}|{dst}|{k}"] for k in used]
-                    new_cc = max(int(cc) - sum(g[0] for g in gone), 0)
-                    new_vc = min(max(int(vc) - sum(g[1] for g in gone), 0), new_cc)
+            self._conn.execute("BEGIN TRANSACTION")
+            try:
+                self._forget(keys, [str(row[0]) for row in tables])
+            except BaseException:
+                with suppress(RuntimeError):  # Kuzu may have rolled back already
+                    self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
+
+    def _forget(self, keys: list[str], rels: list[str]) -> None:
+        """The body of :meth:`forget_run`; the lock and a transaction are held."""
+        # "<REL>|<src>|<dst>" -> what the keys contributed to that edge.
+        mine: dict[str, list[tuple[str, int, int]]] = {}
+        for key in set(keys):
+            for row in self._rows(
+                "MATCH (c:EdgeContribution) WHERE ends_with(c.id, $suffix) "
+                "RETURN c.id, c.call_count, c.verified_count",
+                {"suffix": f"|{key}"},
+            ):
+                edge = str(row[0])[: -len(key) - 1]
+                mine.setdefault(edge, []).append((key, int(row[1] or 0), int(row[2] or 0)))
+        forgotten = set(keys)
+        orphaned: set[tuple[str, str]] = set()  # (label, id) of a deleted edge's ends
+        for rel in rels:
+            for src, dst, cc, vc, raw, src_label, dst_label in self._rows(
+                f"MATCH (s)-[e:{rel}]->(d) RETURN s.id, d.id, e.call_count, "
+                "e.verified_count, e.representative_capsule_ids, label(s), label(d)"
+            ):
+                ids = [x for x in str(raw or "").split(",") if x]
+                gone = mine.get(f"{rel}|{src}|{dst}", [])
+                kept = [x for x in ids if x not in forgotten]
+                if not gone and kept == ids:
+                    continue
+                new_cc = max(int(cc) - sum(g[1] for g in gone), 0)
+                new_vc = min(max(int(vc) - sum(g[2] for g in gone), 0), new_cc)
+                edge = f"MATCH (s {{id: $src}})-[e:{rel}]->(d {{id: $dst}}) "
+                if gone and new_cc == 0:
+                    self._conn.execute(edge + "DELETE e", {"src": src, "dst": dst})
+                    orphaned.update({(str(src_label), str(src)), (str(dst_label), str(dst))})
+                else:
                     self._conn.execute(
-                        f"MATCH (s {{id: $src}})-[e:{rel}]->(d {{id: $dst}}) "
-                        "SET e.call_count = $cc, e.verified_count = $vc, "
+                        edge + "SET e.call_count = $cc, e.verified_count = $vc, "
                         "e.confidence = $conf, e.representative_capsule_ids = $cids",
                         {
                             "src": src,
@@ -762,12 +783,15 @@ class KGStore:
                             "cids": ",".join(kept),
                         },
                     )
-                    # Only after its edge is rewritten, so a retry subtracts once.
-                    for k in used:
-                        self._conn.execute(
-                            "MATCH (c:EdgeContribution {id: $id}) DELETE c",
-                            {"id": f"{rel}|{src}|{dst}|{k}"},
-                        )
+                for key, _, _ in gone:
+                    self._conn.execute(
+                        "MATCH (c:EdgeContribution {id: $id}) DELETE c",
+                        {"id": f"{rel}|{src}|{dst}|{key}"},
+                    )
+        for label, node_id in orphaned:
+            node = f"MATCH (n:{label} {{id: $id}})"
+            if not self._rows(node + "-[e]-() RETURN count(e)", {"id": node_id})[0][0]:
+                self._conn.execute(node + " DELETE n", {"id": node_id})
 
     # ------------------------------------------------------------------
     # Query helpers (no lock required for reads)

@@ -8,7 +8,8 @@ full-text index segments and in the write-ahead log, so a sweep that purged
 anything also scrubs those files (:func:`scrub`).
 
 Not covered: a PostgreSQL metadata store, non-SQLite lineage backends, free
-pages and the write-ahead log of the knowledge graph (KuzuDB), a knowledge graph
+pages and the write-ahead log of the knowledge graph (KuzuDB), graph counts
+added without a capsule key (NATS, earlier versions), a knowledge graph
 kept at a path this process is not configured with, and
 blocks the filesystem has already released. A configured PostgreSQL store is
 reported by :func:`not_erased`; a lineage backend is chosen in library code, so
@@ -19,12 +20,19 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sqlite3
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
+from novafabric._bounded_yaml import YamlLimitError
+from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric._paths import metadata_db_path, registry_db_path
 from novafabric._sqlite_util import connect_sqlite
-from novafabric.kg.isolated import IsolatedKG
+from novafabric.kg.capsule_ingest import capsule_identity
+from novafabric.kg.isolated import IsolatedKG, KGBusyError
 from novafabric.lineage._store import remove_run_lineage
 from novafabric.metadata_store.sqlite import remove_run_rows
 from novafabric.query.cache import cache_db_path, forget_capsule
@@ -32,6 +40,40 @@ from novafabric.registry.runs_cache import ensure_runs_cache
 from novafabric.server import capsule_index
 
 log = logging.getLogger(__name__)
+
+#: A reader (a status or topology query) holds the graph for a moment: wait for it.
+_GRAPH_BUSY_ATTEMPTS = 10
+_GRAPH_BUSY_PAUSE_S = 0.5
+
+#: A run id that any YAML spelling without a backslash shows literally.
+_LITERAL_RUN_ID = re.compile(r"[A-Za-z0-9._:-]+")
+
+
+@dataclass(frozen=True)
+class GraphEntry:
+    """What the knowledge graph knows a capsule by. Read while the capsule is in place."""
+
+    #: Where the capsule is before the delete; its parent is the capsule store.
+    capsule_path: Path
+    #: The key of an event-only capsule, and of this directory in the ingest tracker.
+    resolved: str
+    #: The manifest ``run_id``; the directory name when the manifest gives none.
+    run_id: str
+
+
+def graph_entry(capsule_path: Path) -> GraphEntry:
+    """The :class:`GraphEntry` of *capsule_path*.
+
+    Call it before the capsule is moved or removed: the graph is keyed by the
+    manifest ``run_id``, which a renamed or copied directory does not show.
+    """
+    resolved = str(capsule_path.resolve())
+    try:
+        identity = capsule_identity(capsule_path)
+    except YamlLimitError:  # ingest refuses such a manifest too
+        identity = resolved
+    run_id = capsule_path.name if identity == resolved else identity
+    return GraphEntry(capsule_path, resolved, run_id)
 
 
 def not_erased() -> list[str]:
@@ -45,42 +87,121 @@ def not_erased() -> list[str]:
     return []
 
 
-def _forget_in_knowledge_graph(run_id: str, capsule_path: Path) -> None:
-    """Remove the run from the knowledge graph and the graph's ingest tracker.
+def _run_ids_kept_by_other_capsules(entries: Sequence[GraphEntry]) -> set[str]:
+    """Run ids of *entries* that a capsule staying in the same store also has.
+
+    Raises ``OSError`` when a store cannot be listed, so nothing is removed on a
+    guess.
+    """
+    wanted = {e.run_id for e in entries}
+    leaving = {e.resolved for e in entries}
+    # Lets most manifests be skipped unparsed.
+    literal = all(_LITERAL_RUN_ID.fullmatch(run_id) for run_id in wanted)
+    kept: set[str] = set()
+    for store in {e.capsule_path.parent for e in entries}:
+        with os.scandir(store) as children:
+            for child in children:
+                path = Path(child.path)
+                if not child.is_dir() or str(path.resolve()) in leaving:
+                    continue
+                text = read_capsule_member_or_none(
+                    path / "capsule.yaml", operation="capsule delete"
+                )
+                if text is None:
+                    continue
+                if literal and "\\" not in text and not any(i in text for i in wanted):
+                    continue
+                try:
+                    identity = capsule_identity(path)
+                except YamlLimitError:
+                    continue
+                if identity in wanted:
+                    kept.add(identity)
+    return kept
+
+
+def _forget_keys(kg_path: Path, keys: list[str]) -> None:
+    """One knowledge-graph worker call, waiting a little for a busy store."""
+    for attempt in range(1, _GRAPH_BUSY_ATTEMPTS + 1):
+        try:
+            # In a worker process: a damaged native store must not end this one.
+            IsolatedKG().call(kg_path, "forget_run", {"keys": keys})
+            return
+        except KGBusyError:
+            if attempt == _GRAPH_BUSY_ATTEMPTS:
+                raise
+            time.sleep(_GRAPH_BUSY_PAUSE_S)
+
+
+def _by_graph(entries: Sequence[GraphEntry]) -> dict[Path, list[GraphEntry]]:
+    """*entries* by the graph files that may hold them, existing or not.
 
     Looks where ``nova kg`` and ``nova serve`` put the graph by default, or only
-    at ``NOVA_KG_PATH`` when set. Raises when an existing graph cannot be written.
+    at ``NOVA_KG_PATH`` when set.
     """
     env = os.environ.get("NOVA_KG_PATH")
-    candidates = [Path(env)] if env else [
-        capsule_path.parent / ".nova" / "kg" / "nova_kg.kuzu",
-        Path(".nova/kg/nova_kg.kuzu"),
-    ]
-    resolved = str(capsule_path.resolve())
-    for kg_path in {p.resolve() for p in candidates}:
+    graphs: dict[Path, list[GraphEntry]] = {}
+    for entry in entries:
+        candidates = [Path(env)] if env else [
+            entry.capsule_path.parent / ".nova" / "kg" / "nova_kg.kuzu",
+            Path(".nova/kg/nova_kg.kuzu"),
+        ]
+        for kg_path in {p.resolve() for p in candidates}:
+            graphs.setdefault(kg_path, []).append(entry)
+    return graphs
+
+
+def forget_in_knowledge_graph(entries: Sequence[GraphEntry]) -> None:
+    """Remove the capsules' runs from the knowledge graph.
+
+    Each graph takes one worker call, however many *entries* there are. A run id
+    that another capsule in the same store also has stays in the graph. Raises
+    when an existing graph cannot be written.
+    """
+    for kg_path, mine in _by_graph(entries).items():
         if kg_path.exists():
-            # In a worker process: a damaged native store must not end this one.
-            # An event-only capsule is identified by its path.
-            IsolatedKG().call(kg_path, "forget_run", {"keys": [run_id, resolved]})
+            kept = _run_ids_kept_by_other_capsules(mine)
+            keys = {e.resolved for e in mine} | ({e.run_id for e in mine} - kept)
+            _forget_keys(kg_path, sorted(keys))
+
+
+def set_ingest_tracked(entries: Sequence[GraphEntry], tracked: bool) -> None:
+    """Mark the capsules in the graphs' ingest trackers, or remove their rows.
+
+    A marked capsule is left alone by ``nova serve``'s auto-ingest. Only a
+    tracker that already exists is written.
+    """
+    for kg_path, mine in _by_graph(entries).items():
         tracker = kg_path.parent / "ingest_tracker.db"
-        if tracker.exists():
-            conn = connect_sqlite(tracker)
-            try:
-                conn.execute("PRAGMA secure_delete=ON")
-                with conn:
-                    conn.execute(
-                        "DELETE FROM ingest_state WHERE capsule_path = ?", (resolved,)
-                    )
-            finally:
-                conn.close()
+        if not tracker.exists():
+            continue
+        conn = connect_sqlite(tracker)
+        try:
+            conn.execute("PRAGMA secure_delete=ON")
+            with conn:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO ingest_state (capsule_path, ingested_at) "
+                    "VALUES (?, datetime('now'))"
+                    if tracked
+                    else "DELETE FROM ingest_state WHERE capsule_path = ?",
+                    [(e.resolved,) for e in mine],
+                )
+        finally:
+            conn.close()
 
 
 def drop_derived_rows(
-    run_id: str, capsule_path: Path, registry_path: Path | None = None
+    run_id: str,
+    capsule_path: Path,
+    registry_path: Path | None = None,
+    *,
+    graph: GraphEntry | None,
 ) -> None:
     """Remove the run's rows from every local derived store that exists.
 
     *registry_path* is the registry database of a server started on another one.
+    *graph* is :func:`graph_entry` of the capsule, read before it was moved;
+    ``None`` when the caller has already removed it from the knowledge graph.
 
     Raises on any failure, so the caller keeps the capsule and can retry. Nothing
     is committed until every store has taken its delete, so a store that refuses
@@ -109,7 +230,9 @@ def drop_derived_rows(
             remove_run_rows(metadata, run_id)
         if cache is not None:
             forget_capsule(cache, capsule_path)
-        _forget_in_knowledge_graph(run_id, capsule_path)
+        if graph is not None:
+            forget_in_knowledge_graph([graph])
+            set_ingest_tracked([graph], False)
         for conn in opened.values():
             conn.commit()
     finally:

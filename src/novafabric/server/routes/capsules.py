@@ -45,7 +45,13 @@ from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError
 from novafabric.eval.score_submission import (
     ScoreSubmissionRequest as _ScoreSubmissionRequest,
 )
-from novafabric.retention.derived import drop_derived_rows
+from novafabric.retention.derived import (
+    GraphEntry,
+    drop_derived_rows,
+    forget_in_knowledge_graph,
+    graph_entry,
+    set_ingest_tracked,
+)
 from novafabric.serve.refusal_text import delete_refusal, path_refusal, score_refusal
 from novafabric.serve.safe_errors import client_error_text, withheld_text
 from novafabric.serve.seal_listing import SealListing
@@ -712,6 +718,20 @@ async def delete_capsule(
     Deleting an already-deleted id is a 404 (delete is evidenced, not
     idempotent-silent).
     """
+    # Off the event loop: purging the knowledge graph takes seconds.
+    return await capsule_delete.in_delete_thread(
+        partial(_delete_one, request, run_id, capsule_dir, db_path, auth)
+    )
+
+
+def _delete_one(
+    request: Request,
+    run_id: str,
+    capsule_dir: Path,
+    db_path: Path | None,
+    auth: AuthContext,
+) -> dict[str, Any] | JSONResponse:
+    """The work of :func:`delete_capsule`."""
     if not capsule_delete.is_valid_run_id(run_id):
         raise BadRequestError("invalid run_id")
     if not capsule_delete.capsule_exists(capsule_dir, run_id):
@@ -753,12 +773,15 @@ async def delete_capsule(
             raise ConflictError(message, code=exc.code, details=details)
 
     store, tenant_id = _index_store(auth)
+    graph = graph_entry(capsule_dir / run_id)  # before the delete moves it
     conn = capsule_index.open_index(db_path)
     try:
         capsule_delete.execute_delete(
             capsule_dir, run_id, conn,
             store=store, tenant_id=tenant_id, actor=auth.subject,
-            drop_rows=partial(drop_derived_rows, run_id, capsule_dir / run_id, db_path),
+            drop_rows=partial(
+                drop_derived_rows, run_id, capsule_dir / run_id, db_path, graph=graph
+            ),
         )
     except capsule_delete.DeleteFailedError as exc:
         _audit_append(
@@ -820,6 +843,42 @@ async def bulk_delete_capsules(
     no transactional rollback — partial progress is visible, not undone.
     ``dry_run`` returns the identical report while deleting nothing.
     """
+    # Off the event loop: a batch can take long.
+    return await capsule_delete.in_delete_thread(
+        partial(_bulk_delete, request, body, capsule_dir, db_path, config, auth)
+    )
+
+
+def _deletable_now(capsule_dir: Path, run_ids: list[str]) -> dict[str, GraphEntry]:
+    """The batch's capsules that pass the delete checks, with their graph entries.
+
+    Changes nothing and reports nothing: the delete loop checks each one again.
+    """
+    ready: dict[str, GraphEntry] = {}
+    for run_id in dict.fromkeys(run_ids):
+        if not capsule_delete.is_valid_run_id(run_id):
+            continue
+        try:
+            if not capsule_delete.capsule_exists(capsule_dir, run_id):
+                continue
+            if capsule_delete.inconsistent_tombstones(capsule_dir, run_id):
+                continue  # its delete is refused
+            capsule_delete.check_deletable(capsule_dir, run_id)
+            ready[run_id] = graph_entry(capsule_dir / run_id)
+        except (OSError, capsule_delete.DeleteBlockedError):
+            continue
+    return ready
+
+
+def _bulk_delete(
+    request: Request,
+    body: BulkDeleteRequest,
+    capsule_dir: Path,
+    db_path: Path | None,
+    config: ServerConfig,
+    auth: AuthContext,
+) -> dict[str, Any]:
+    """The work of :func:`bulk_delete_capsules`."""
     max_items = config.bulk.max_items
     if not body.run_ids:
         raise BadRequestError("run_ids must be a non-empty list")
@@ -839,6 +898,24 @@ async def bulk_delete_capsules(
 
     store, tenant_id = _index_store(auth)
     refusals: list[dict[str, Any]] = []
+    # One knowledge-graph purge for the whole batch, not one worker per capsule.
+    # It comes first, so a capsule that is then refused or fails can be out of the
+    # graph while still stored; ingest adds it again.
+    ready = {} if body.dry_run else _deletable_now(capsule_dir, body.run_ids)
+    batch = list(ready.values())
+    graph_error: Exception | None = None
+    try:
+        # The batch is still in the store: keep a running auto-ingest off it.
+        set_ingest_tracked(batch, True)
+        forget_in_knowledge_graph(batch)
+    except Exception as exc:  # noqa: BLE001 — each of these items reports it and is kept
+        graph_error = exc
+
+    def _drop_rows(run_id: str, graph: GraphEntry | None) -> None:
+        if graph is None and graph_error is not None:
+            raise graph_error
+        drop_derived_rows(run_id, capsule_dir / run_id, db_path, graph=graph)
+
     conn = capsule_index.open_index(db_path)
     try:
         for run_id in body.run_ids:
@@ -900,10 +977,12 @@ async def bulk_delete_capsules(
                 counts["deleted"] += 1
                 continue
             try:
+                # Not in the batch purge (put back above): purge it on its own.
+                graph = None if run_id in ready else graph_entry(capsule_dir / run_id)
                 capsule_delete.execute_delete(
                     capsule_dir, run_id, conn,
                     store=store, tenant_id=tenant_id, actor=auth.subject,
-                    drop_rows=partial(drop_derived_rows, run_id, capsule_dir / run_id, db_path),
+                    drop_rows=partial(_drop_rows, run_id, graph),
                 )
             except Exception as exc:  # noqa: BLE001 — per-item report; item itself is rolled back
                 code = getattr(exc, "code", "delete_failed")
@@ -925,6 +1004,10 @@ async def bulk_delete_capsules(
             )
     finally:
         conn.close()
+        try:
+            set_ingest_tracked(batch, False)
+        except Exception:  # noqa: BLE001 — the deletes are done; report them
+            logger.warning("bulk delete: ingest tracker rows not removed", exc_info=True)
 
     if refusals:
         # One chained refusal entry per request (spec: keep the log bounded).
