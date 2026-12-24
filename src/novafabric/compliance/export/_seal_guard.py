@@ -210,14 +210,38 @@ def seal_verdict(capsule_dir: Path, must_cover: Sequence[str] = ()) -> SealVerdi
     seal could not be checked, while this host's NovaSeal configuration cannot be used, also
     for an unknown key: nothing then tells a removed seal from one that was never made. What
     only shows a capsule asks :func:`seal_verdict_for_reading`.
+
+    A capsule without a seal stays ``absent`` when a log could not be searched for a removed
+    one, and an export note says so.
     """
     from novafabric.trust.novaseal.config import seal_config_problem  # noqa: PLC0415
+    from novafabric.trust.novaseal.removed_seal import ConfiguredLog  # noqa: PLC0415
 
-    verdict = _verdict(capsule_dir, must_cover)
+    log = ConfiguredLog()  # one read for the verdict and the note
+    verdict = _verdict(capsule_dir, must_cover, run_log=log)
     if verdict.coverage != "absent" and verdict.reason != "verification_error":
         return verdict
     problem = seal_config_problem()
-    return verdict if problem is None else SealVerdict("invalid", "seal_config_unusable", problem)
+    if problem is not None:
+        return SealVerdict("invalid", "seal_config_unusable", problem)
+    if verdict.coverage == "absent":
+        _note_log_not_searched(capsule_dir, log)
+    return verdict
+
+
+def _note_log_not_searched(capsule_dir: Path, log: ConfiguredLog) -> None:
+    """Record for the CLI that a removed seal could not be looked for.
+
+    Without the capsule's name: the reason is mostly the host's, so a batch says it once, and
+    a bundle asks again about its staged copy.
+    """
+    from novafabric.trust.novaseal.removed_seal import removed_seal_not_checked  # noqa: PLC0415
+
+    if not (capsule_dir / "capsule.yaml").is_file():
+        return  # not a capsule: a folder of them, or one its exporter refuses
+    reason = removed_seal_not_checked(capsule_dir, log)
+    if reason is not None:
+        add_export_note(f"a capsule without a seal: {reason}")
 
 
 def seal_verdict_for_reading(

@@ -22,7 +22,9 @@ goes on (works today). `nova doctor --troubleshoot` names the key too.
 
 A misspelt `merkle_db` means that the default log is looked up, not the one you seal into. So with an
 unknown key and no `merkle_db`, `nova verify` does not say that a capsule was never sealed, but that
-a removed seal was not checked, and `nova assure` fails it (exit `1`, `unverifiable`).
+a removed seal was not checked, and `nova assure` fails it (exit `1`, `unverifiable`). They do the same
+when `merkle_db` or `NOVAFABRIC_SEAL_DB_PATH` names the log and the unknown key may name another one, such
+as a misspelt `previous_merkle_dbs`; a key close to one that names no log, such as `crl_strct`, does not count.
 
 Exports refuse **every capsule without a seal** on a host whose `novaseal.yaml` does not load, for an
 unknown key or another reason such as a missing key file. Both this and the failure of `nova assure`
@@ -464,7 +466,8 @@ previous_merkle_dbs:
 
 The search for [a removed seal](architecture/sealing-and-verification.md#a-removed-seal) reads the previous
 logs too: a capsule whose seal was deleted is reported when any of them holds its run. One that cannot be
-read, or is in Postgres, is reported as not checked by `nova verify` and `nova assure`.
+read, or is in Postgres, is reported as not checked by `nova verify` and `nova assure`, and in a `note:`
+on stderr by the `nova` commands that export.
 
 Verification only — nothing is ever appended to a previous log. Entries are SQLite
 paths or Postgres DSNs; a listed SQLite file that does not exist, a non-list value,

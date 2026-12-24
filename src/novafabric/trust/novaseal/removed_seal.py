@@ -299,8 +299,8 @@ def removed_seal_not_checked(
     For a capsule with no ``.seal/`` and no finding: a caller that then says "not sealed"
     says this too. :data:`LOG_NOT_CHECKED` for a log in Postgres; :data:`LOG_NOT_READ` for
     one that cannot be read, or that has an entry that cannot be: that entry may be this
-    run's; :data:`CONFIG_NOT_USABLE` when the log's place is unknown, also because
-    ``merkle_db`` may be misspelt, or when a listed previous log is not there;
+    run's; :data:`CONFIG_NOT_USABLE` when the log's place is unknown, also because a key that
+    nothing reads may name one, or when a listed previous log is not there;
     :data:`RUN_NOT_NAMED` when the capsule names no run to look for. None when the capsule
     itself explains the removal, or there is no log. *shared* is the one given to
     :func:`removed_seal_finding_here`.

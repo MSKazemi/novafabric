@@ -294,7 +294,7 @@ user.** `nova verify` (also in `--json`, as
 `POST /api/runs/{run_id}/verify` then say that the log was not checked and that a removed seal
 cannot be ruled out. They say so too when the log cannot be opened or read, when its place is
 unknown (`novaseal.yaml` is there and cannot be used, `NOVAFABRIC_SEAL_CONFIG` names a missing file,
-the file has an unknown key and no `merkle_db`, which may be misspelt, or a log listed under
+the file has an unknown key that may be a misspelt `merkle_db` or `previous_merkle_dbs`, or a log listed under
 `previous_merkle_dbs` is not there), when the log holds an entry
 that cannot be read and none for this run (the damaged entry may be this run's), and when
 `capsule.yaml` is missing or has no `run_id` while the log names any run. It is not a finding: the verdict and the
@@ -306,7 +306,7 @@ not read does not stop the others from giving a finding. An export refuses every
 when the NovaSeal config does not load, for these or any other reason (`seal_config_unusable`). So do the
 Article 12 report, `nova export-compliance iso42001 --capsule`, the OTLP export and the MLflow link; Ray reports, the
 evidence gate and the promotion of a failure to a regression case do not accept such a capsule. In the other cases
-exports do not say it, and the other regulatory reports, the trust radar, run lists and pages never do: there such a
+an export goes on and the `nova` command says it in a `note:` on stderr; the HTTP routes do not say it, and the other regulatory reports, the trust radar, run lists and pages never do: there such a
 capsule reads as not sealed.
 
 A seal **renamed** away (a `.seal.unsealed-*` directory that no unseal record names, or a record
