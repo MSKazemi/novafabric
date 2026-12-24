@@ -9,3 +9,5 @@ section: Added
   `nova prompt register`, hold reasons, approval notes, annotation notes and queue descriptions, and the
   rationale of `nova redact --mark-unsafe-skip`. The dashboard's register and approve routes return it in an
   optional `warnings` list, and the Python functions log it. Only known key formats are found.
+  At most 65,536 characters of one record are checked, so a long text cannot hold up the server; the
+  warning then says that the text was not checked in full.

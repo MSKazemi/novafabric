@@ -6,7 +6,9 @@ running it here means a segmentation fault ends this process and not ``nova serv
 
 Protocol (JSON lines). The parent writes one request to stdin and keeps it open;
 closing it asks a long ingest to stop between capsules. The child writes ``log``,
-``progress`` and ``closing`` messages, then one ``result`` or ``error``. ``closing``
+``progress``, ``item`` and ``closing`` messages, then one ``result`` or ``error``.
+``progress`` names the capsule whose ingest starts and ``item`` holds the outcome of one
+that is done, so a death in between is that capsule's. ``closing``
 holds the ``value`` of a finished write whose commits outlive a crash from there on;
 the parent uses it only after a new worker has read the store. An ingest over
 ``batch_memory_mb`` of resident memory ends after the capsule it is at, and its
@@ -44,7 +46,7 @@ _READ_OPS = frozenset({"status", "audit", "topology", "agent_edges"})
 #: Writes that stand if closing the store then crashes: Kuzu syncs its log at every
 #: commit and replays it on the next open, and running one again changes nothing.
 #: Not ``forget_run``: an erasure is reported done only after a clean close.
-_KEPT_IF_CLOSE_CRASHES = frozenset({"init", "ingest", "ingest_capsule"})
+_KEPT_IF_CLOSE_CRASHES = frozenset({"init", "ingest", "ingest_capsule", "check_writable"})
 
 
 def _ingest_dir(pipeline: KGIngestionPipeline, target: Path) -> dict[str, Any]:
@@ -77,10 +79,17 @@ def run_op(
     progress: Callable[[str], None],
     should_stop: Callable[[], bool],
     memory_full: Callable[[], bool] = lambda: False,
+    done: Callable[[dict[str, Any]], None] = lambda _item: None,
 ) -> Any:
-    """Run one named operation on an open *store* and return its JSON-able result."""
+    """Run one named operation on an open *store* and return its JSON-able result.
+
+    *progress* gets the path of each capsule before its ingest and *done* the outcome.
+    """
     if op == "init":
         store.init_schema()
+        return None
+    if op == "check_writable":
+        store.check_writable()
         return None
     if op == "forget_run":
         store.init_schema()
@@ -116,11 +125,12 @@ def run_op(
                 return {"items": items, "stopped": True}
             if items and memory_full():  # never before the first: each worker gets on
                 break
-            progress(Path(target).name)
+            progress(target)
             try:
                 items.append({"dir": target, "result": _ingest_dir(pipeline, Path(target))})
             except Exception as exc:  # noqa: BLE001 — one bad capsule, not the batch
                 items.append({"dir": target, "error": str(exc)})
+            done(items[-1])
         return {"items": items, "stopped": False}
     if op == "ingest_capsule":
         store.init_schema()
@@ -128,6 +138,7 @@ def run_op(
         target_dir = Path(args["dir"])
         if not capsule_event_files(target_dir):
             return {"no_events": True}
+        progress(args["dir"])
         result = ingest_capsule_dir(
             pipeline, target_dir,
             novaseal_valid=args["novaseal_valid"],
@@ -235,7 +246,10 @@ def _serve(request: dict[str, Any], channel: _Channel, stop: threading.Event) ->
                     store,
                     request["op"],
                     request["args"],
-                    progress=lambda name: channel.send({"type": "progress", "item": name}),
+                    progress=lambda target: channel.send(
+                        {"type": "progress", "item": Path(target).name, "dir": target}
+                    ),
+                    done=lambda item: channel.send({"type": "item", "item": item}),
                     should_stop=stop.is_set,
                     memory_full=lambda: (resident_mb(os.getpid()) or 0)
                     > request["batch_memory_mb"],

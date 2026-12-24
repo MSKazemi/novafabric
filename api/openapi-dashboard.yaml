@@ -7696,7 +7696,9 @@ paths:
 
         subdirectories and ingests each one.  Already-ingested directories
 
-        tracked in the IngestTracker are skipped.
+        tracked in the IngestTracker are skipped. One that ended its worker is left out,
+
+        now and on later calls: it counts as failed, and ``left_out`` names it.
 
 
         Returns ``{ok, total, newly_ingested, skipped, failed, capsule_base, kg_path}``.

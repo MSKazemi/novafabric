@@ -89,6 +89,10 @@ queue_app = typer.Typer(
 kg_app.add_typer(queue_app, name="entity-queue")
 
 
+#: Capsules left out of the graph that `nova kg status` names; it counts them all.
+_LEFT_OUT_SHOWN = 20
+
+
 def _store_is_built(ctx: typer.Context, path: str) -> bool:
     """False when the default graph is not there yet; exit 1 when a named one is not.
 
@@ -147,6 +151,24 @@ def kg_init_cmd(
     console.print(f"[green]KG schema initialised at[/green] {path}")
 
 
+def _print_left_out(store: Path) -> None:
+    """Name the capsules `nova serve` left out: the counts above do not hold them."""
+    from novafabric.kg.ingest_tracker import read_left_out  # noqa: PLC0415
+
+    rows = read_left_out(store)
+    if not rows:
+        return
+    console.print(f"[yellow]Warning:[/yellow] {len(rows)} capsule(s) left out of this graph:")
+    for row in rows[:_LEFT_OUT_SHOWN]:
+        console.print(
+            f"  {escape(row.capsule_path)}: {escape(row.reason)} ({escape(row.since)})",
+            highlight=False, soft_wrap=True,
+        )
+    if len(rows) > _LEFT_OUT_SHOWN:
+        console.print(f"  and {len(rows) - _LEFT_OUT_SHOWN} more")
+    console.print("  To try one again: nova kg ingest CAPSULE_DIR --path PATH", highlight=False)
+
+
 # ---------------------------------------------------------------------------
 # nova kg status
 # ---------------------------------------------------------------------------
@@ -191,6 +213,7 @@ def kg_status_cmd(
             for label, cnt in node_counts.items():
                 tbl.add_row(label, str(cnt))
             console.print(tbl)
+        _print_left_out(Path(path))
         if status.get("error"):
             console.print(
                 f"[red]Error:[/red] {escape(status['error'])}", highlight=False, soft_wrap=True
@@ -322,6 +345,7 @@ def kg_ingest_cmd(
 
         try:
             from novafabric.kg.capsule_ingest import ingest_capsule_dir  # noqa: PLC0415
+            from novafabric.kg.ingest_tracker import note_ingested  # noqa: PLC0415
             from novafabric.kg.pipeline import KGIngestionPipeline  # noqa: PLC0415
         except ImportError as exc:
             console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
@@ -358,6 +382,8 @@ def kg_ingest_cmd(
                         pipeline, cdir, novaseal_valid=novaseal_verified,
                         operation="nova kg ingest",
                     )
+                    if len(result.unreadable) < len(result.files):
+                        note_ingested(Path(path), str(cdir.resolve()))
                     total_ingested += result.ingested
                     total_skipped += result.skipped + len(result.unreadable)
                     total_written += result.written
@@ -514,6 +540,10 @@ def kg_ingest_cmd(
     except UnredactedCapsuleError as exc:
         console.print(str(exc), style="red", markup=False)
         raise typer.Exit(1) from exc
+    from novafabric.kg.ingest_tracker import note_ingested  # noqa: PLC0415
+
+    if len(result.unreadable) < len(result.files):
+        note_ingested(Path(path), str(capsule_dir.resolve()))
     for name in result.unreadable:
         console.print(
             f"[yellow]Warning:[/yellow] {name} is a link, FIFO or directory — not read.",

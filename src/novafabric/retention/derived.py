@@ -476,7 +476,8 @@ def set_ingest_tracked(entries: Sequence[GraphEntry], tracked: bool) -> None:
     """Mark the capsules in the graphs' ingest trackers, or remove their rows.
 
     A marked capsule is left alone by ``nova serve``'s auto-ingest. Only a
-    tracker that already exists is written.
+    tracker that already exists is written. The record of a capsule that the graph left
+    out goes too: it names the run.
     """
     for kg_path, mine in _by_graph(entries).items():
         tracker = kg_path.parent / "ingest_tracker.db"
@@ -493,6 +494,14 @@ def set_ingest_tracked(entries: Sequence[GraphEntry], tracked: bool) -> None:
                     else "DELETE FROM ingest_state WHERE capsule_path = ?",
                     [(e.resolved,) for e in mine],
                 )
+                # A tracker of an earlier release has no such table.
+                if conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name = 'left_out'"
+                ).fetchone():
+                    conn.executemany(
+                        "DELETE FROM left_out WHERE capsule_path = ?",
+                        [(e.resolved,) for e in mine],
+                    )
         finally:
             conn.close()
 

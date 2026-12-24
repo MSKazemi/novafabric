@@ -1075,7 +1075,9 @@ print(asset["id"])   # UUID
 asset is always registered in `development`.
 
 The spec is stored as written. When a field looks like it holds a credential, `warn` is
-called once with a message that names the field and the kind of key, never the value. By
+called once with a message that names the field and the kind of key, never the value. At most
+65,536 characters of a spec are checked; for a longer one `warn` is called with a message that
+says where the check stopped, so no message means that all of the text was checked. By
 default the message is a `WARNING` log record of `novafabric.capture.key_notice`; pass your
 own function to show it elsewhere.
 

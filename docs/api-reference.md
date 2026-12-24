@@ -1108,7 +1108,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `POST` | `/api/assets/register-from-yaml` | Register an asset from a YAML spec string (used by suggest-register panel). |
 | `GET` | `/api/assets/{asset_id}` | Asset detail with its recent eval history (bounded: `eval_limit` default 50, max 500; adds `eval_results_total`/`eval_results_truncated`). |
 | `GET` | `/api/assets/{asset_id}/approvals` | Return approval records for an asset (by UUID): the 500 newest, oldest first; adds `approvals_total`/`approvals_truncated` (works today). |
-| `POST` | `/api/assets/{asset_id}/approve` | Record an approval sign-off. A refused call (**404**, **409**) is written to the dashboard audit log too, with `result: error`. |
+| `POST` | `/api/assets/{asset_id}/approve` | Record an approval sign-off. **400** for a `note` over 4,000 characters. A refused call (**400** for the note, **404**, **409**) is written to the dashboard audit log too, with `result: error`. |
 | `POST` | `/api/assets/{asset_id}/eval` | Eval by UUID — resolves name+version from the registry then delegates. |
 | `GET` | `/api/assets/{asset_id}/eval-history` | eval history endpoint |
 | `POST` | `/api/assets/{asset_id}/promote` | Promote by UUID — resolves name+version from the registry then delegates (same ADR-0312 gate). |
@@ -1246,10 +1246,10 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 | `GET` | `/api/kg/entity-queue/stats` | Return pending/approved/rejected counts for the entity review queue. |
 | `POST` | `/api/kg/entity-queue/{item_id}/approve` | Approve a review item.  Body: {canonical: str}. `resolved_by` is recorded as `serve:<token fingerprint>`; a value in the body is ignored. Answers **404** when no pending item has this id (unknown, or already resolved). |
 | `POST` | `/api/kg/entity-queue/{item_id}/reject` | Reject a review item.  No body is needed. `resolved_by` is recorded as `serve:<token fingerprint>`; a value in the body is ignored. Answers **404** when no pending item has this id (unknown, or already resolved). |
-| `POST` | `/api/kg/ingest` | Ingest a capsule directory into the KG — mirrors `nova kg ingest`. |
-| `POST` | `/api/kg/ingest-all` | Bulk-ingest all capsule directories into the KG. `seal_invalid_runs` names those whose seal does not verify, already ingested ones included; at most the 1,000 most recently changed sealed ones are checked, and `seal_unchecked_count` counts the rest. |
+| `POST` | `/api/kg/ingest` | Ingest a capsule directory into the KG — mirrors `nova kg ingest`. A capsule that ends the worker answers `ok: false` with the cause and is left out of the graph. |
+| `POST` | `/api/kg/ingest-all` | Bulk-ingest all capsule directories into the KG. `seal_invalid_runs` names those whose seal does not verify, already ingested ones included; at most the 1,000 most recently changed sealed ones are checked, and `seal_unchecked_count` counts the rest. A capsule that ended the worker is counted under `failed` and named in `left_out`. |
 | `POST` | `/api/kg/init` | Initialise the KG schema (idempotent) — mirrors `nova kg init`. |
-| `GET` | `/api/kg/status` | Return Capsule KG store health + entity counts (DB-KG-1, ADR-0067). |
+| `GET` | `/api/kg/status` | Return Capsule KG store health + entity counts (DB-KG-1, ADR-0067). When capsules were [left out](cli-reference.md#the-graph-in-nova-serve-isolation-and-recovery) of the graph, `left_out_count` counts them and `left_out` names the first 100. |
 | `GET` | `/api/kg/topology` | Return all KG nodes and edges for multi-layer topology visualization. |
 | `GET` | `/v1/kg/audit` | KG health audit: node/edge counts, zero-call-count edges. |
 | `GET` | `/v1/kg/query` | Query models and tools for an agent.  Mirrors `nova kg query`. |
