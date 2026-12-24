@@ -55,9 +55,6 @@ _TAMPER_REASONS = frozenset(
 )
 
 
-#: ``status`` values of a capsule whose run did not end well.
-_NOT_SUCCESSFUL = frozenset({"failure", "partial", "aborted"})
-
 #: One run of one experiment: the experiment's id and the run's place in it.
 _Use = tuple[str, int]
 
@@ -162,9 +159,12 @@ def _check_side(
         if not isinstance(run_id, str) or not run_id:
             add("run_not_identified", "the capsule names no run", ref)
             run_id = None
-        if status in _NOT_SUCCESSFUL:
+        # The one good value, not a list of bad ones: an unknown or missing status is no success.
+        if status != "success":
             add("run_not_successful", f"the capsule records status {status!r}", ref)
-        scores = capsule_scores(directory)
+        # Of this metric only, before anything is superseded: a record for another metric
+        # neither corrects nor withdraws a score for this one.
+        scores = [s for s in capsule_scores(directory) if s.name == metric]
         judged = judged_scores(set(run.score_ids), scores, metric)
         if len(judged) > 1:
             add(
@@ -173,9 +173,9 @@ def _check_side(
                 "result is not known",
                 ref,
             )
+        effective = effective_scores(scores)
         if judged and any(
-            s.name == metric and s not in judged and s.value not in {j.value for j in judged}
-            for s in effective_scores(scores)
+            s not in judged and s.value not in {j.value for j in judged} for s in effective
         ):
             add(
                 "score_unlisted",
@@ -186,11 +186,17 @@ def _check_side(
         if any(s.run_id is not None and s.run_id != run_id for s in judged):
             add("score_of_another_run", "the score names a run that is not the capsule's", ref)
         if not accept_unsigned_scores:
-            log = read_scores(directory / SCORES_FILENAME, capsule_member=True)
+            log = [
+                s
+                for s in read_scores(directory / SCORES_FILENAME, capsule_member=True)
+                if s.name == metric
+            ]
             sealed = judged_scores(set(run.score_ids), log, metric)
-            # Whole records, both ways: a record in the store can reuse a sealed score's id,
-            # or withdraw one that is sealed.
-            if any(s not in sealed for s in judged) or any(s not in judged for s in sealed):
+            # Whole records, both ways: a record in the store can reuse a sealed score's id, or
+            # withdraw one that is sealed, also one the item leaves out (score_unlisted).
+            if any(s not in sealed for s in judged) or any(
+                s not in effective for s in effective_scores(log)
+            ):
                 add(
                     "score_unsigned",
                     "the score rests on a record in the score store, which no seal covers",

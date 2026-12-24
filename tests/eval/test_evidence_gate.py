@@ -416,7 +416,7 @@ def _runs(
     *,
     listed: int | None = None,
     run_id: Callable[[int], str] = lambda index: f"run-{index}",
-    status: str = "success",
+    status: str | None = "success",
 ) -> Path:
     """Items whose sealed capsules hold *scores*; an item lists the first *listed* of them."""
     config = _key(tmp_path)
@@ -424,9 +424,8 @@ def _runs(
     for index in range(_ITEMS):
         capsule = tmp_path / tag / f"i{index}"
         capsule.mkdir(parents=True)
-        (capsule / "capsule.yaml").write_text(
-            yaml.safe_dump({"run_id": run_id(index), "status": status})
-        )
+        manifest = {"run_id": run_id(index)} | ({} if status is None else {"status": status})
+        (capsule / "capsule.yaml").write_text(yaml.safe_dump(manifest))
         held = scores(index)
         for score in held:
             append_score(capsule / SCORES_FILENAME, score)
@@ -479,8 +478,8 @@ def test_one_run_scored_again_is_one_result(tmp_path: Path) -> None:
     assert _gate(base, cand) == ("UNKNOWN", {"score_repeated"})
 
 
-@pytest.mark.parametrize("status", ["failure", "partial", "aborted"])
-def test_a_run_that_did_not_succeed_is_reported(tmp_path: Path, status: str) -> None:
+@pytest.mark.parametrize("status", ["failure", "partial", "aborted", "failed", "", None])
+def test_a_run_that_did_not_succeed_is_reported(tmp_path: Path, status: str | None) -> None:
     base = _experiment(tmp_path, "base", [True] * _ITEMS)
     cand = _runs(tmp_path, "cand", lambda _: [_score(True)], status=status)
     assert _gate(base, cand) == ("UNKNOWN", {"run_not_successful"})
@@ -492,6 +491,54 @@ def test_a_contrary_score_the_item_does_not_list_is_reported(tmp_path: Path) -> 
     assert _gate(base, hidden) == ("UNKNOWN", {"score_unlisted"})
     agrees = _runs(tmp_path, "same", lambda _: [_score(True), _score(True)], listed=1)
     assert _gate(base, agrees) == ("PASS_CANDIDATE", set())
+
+
+def _store_for_each_item(
+    tmp_path: Path, tag: str, record_against: Callable[[Score], Score]
+) -> None:
+    """Put a record in the score store against the second sealed score of every item."""
+    for index in range(_ITEMS):
+        capsule = tmp_path / tag / f"i{index}"
+        _, failed = read_scores(capsule / SCORES_FILENAME)
+        score_store().append(stored_score_keys(capsule)[-1], record_against(failed))
+
+
+@pytest.mark.parametrize("change", ["withdrawn", "corrected"])
+def test_a_store_record_cannot_hide_a_sealed_score_the_item_leaves_out(
+    tmp_path: Path, change: str
+) -> None:
+    def against(failed: Score) -> Score:
+        if change == "withdrawn":
+            return _score(False, supersedes=failed.score_id, withdrawn=True)
+        return _score(True, supersedes=failed.score_id)
+
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda _: [_score(True), _score(False)], listed=1)
+    _store_for_each_item(tmp_path, "cand", against)
+    assert _gate(base, cand) == ("UNKNOWN", {"score_unsigned"})
+    # A caller who says so trusts the store, and then its corrections count.
+    assert _gate(base, cand, accept_unsigned_scores=True) == ("PASS_CANDIDATE", set())
+
+
+@pytest.mark.parametrize("listed", [1, 2])
+@pytest.mark.parametrize("place", ["sealed", "store"])
+def test_a_score_for_another_metric_supersedes_nothing(
+    tmp_path: Path, place: str, listed: int
+) -> None:
+    def other_metric(failed: Score) -> Score:
+        return _score(True, supersedes=failed.score_id).model_copy(update={"name": "other"})
+
+    def scores(_: int) -> list[Score]:
+        held = [_score(True), _score(False)]
+        return [*held, other_metric(held[1])] if place == "sealed" else held
+
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", scores, listed=listed)
+    if place == "store":
+        _store_for_each_item(tmp_path, "cand", other_metric)
+    expected = ("UNKNOWN", {"score_unlisted" if listed == 1 else "score_ambiguous"})
+    assert _gate(base, cand) == expected
+    assert _gate(base, cand, accept_unsigned_scores=True) == expected
 
 
 def test_a_score_of_another_run_is_reported(tmp_path: Path) -> None:
