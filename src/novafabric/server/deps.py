@@ -11,6 +11,7 @@ from fastapi import Depends, Request
 from novafabric._paths import default_capsule_dir
 from novafabric.metadata_store import MetadataStore as _MetadataStore
 from novafabric.metadata_store import get_metadata_store
+from novafabric.retention.holds import HoldLocations
 from novafabric.server.capsule_store import CapsuleStore, FilesystemCapsuleStore
 from novafabric.server.config import ServerConfig
 from novafabric.server.errors import UnsupportedWithObjectStoreError
@@ -44,6 +45,12 @@ def get_capsule_dir(
     capsule_dir = default_capsule_dir()
     capsule_dir.mkdir(parents=True, exist_ok=True)
     return capsule_dir
+
+
+def get_hold_locations(request: Request) -> HoldLocations:
+    """The app's one memory of where holds were seen; every delete check takes it."""
+    locations: HoldLocations = request.app.state.hold_locations
+    return locations
 
 
 def get_capsule_store(
