@@ -263,7 +263,10 @@ HMAC-SHA-256 of the value under a per-installation key at
 `$NOVAFABRIC_HOME/content-digest.key` (created `0600` on first use), with the field name mixed
 in, so equal values in one field give equal digests on one installation. The hex is uppercase
 because the secret scan treats a bare lowercase 64-character hex string as a credential and
-would mask it. **Digests are per installation:** two digests can be compared only when their
+would mask it. Of tool arguments and results (`gen_ai.tool.call.arguments`, `.result`) only the
+type, item count, character count and digest are kept, with `encoding: json` for JSON sent as
+text: a `role` or a tool-call name in them is data, not a label, and a number or a boolean is
+withheld too. **Digests are per installation:** two digests can be compared only when their
 `key_id` is the same, and a digest is not a plain SHA-256 of the text. If the key cannot be
 read or created, ingest still succeeds and still withholds the content; each `digest` is then
 `null` with a `reason`, and the manifest records `otlp.content_digest_unavailable`.

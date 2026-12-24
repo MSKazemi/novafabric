@@ -126,3 +126,49 @@ def test_a_key_in_the_input_or_output_of_a_tool_is_masked(
 def test_a_tool_without_input_or_output_says_nothing_about_them() -> None:
     [call] = ingest_otlp_json(_export({f"{LF}type": "tool"})).tool_calls
     assert "otlp.content_withheld" not in call and "otlp.unmapped" not in call
+
+
+@pytest.mark.parametrize("names", [(f"{LF}input", f"{LF}output"), (ARGUMENTS, RESULT)])
+@pytest.mark.parametrize(
+    ("value", "shape"),
+    [
+        ({"role": "CANARY"}, {"type": "object", "chars": 6}),
+        ([{"role": "CANARY"}], {"type": "array", "count": 1, "chars": 6}),
+        ({"message": {"role": "CANARY"}}, {"type": "object", "chars": 6}),
+        ({"finish_reason": "CANARY"}, {"type": "object", "chars": 6}),
+        ({"parts": [{"type": "CANARY"}]}, {"type": "object", "chars": 6}),
+        ({"tool_calls": [{"id": "CANARY", "name": "CANARY"}]}, {"type": "object", "chars": 12}),
+        ("CANARY", {"type": "string", "chars": 6}),
+        (918273, {"type": "number", "chars": 0}),
+        (91.8273, {"type": "number", "chars": 0}),
+        (True, {"type": "boolean", "chars": 0}),
+    ],
+)
+def test_nothing_of_a_tool_payload_is_kept_as_a_label_or_a_number(
+    names: tuple[str, str], value: Any, shape: dict[str, Any], tmp_path: Path
+) -> None:
+    """A message has labels, such as its role; in a tool payload the same key is data."""
+    span = {f"{LF}type": "tool"} if names[0].startswith(LF) else {"gen_ai.tool.name": "t"}
+    sent = [(value, shape)]
+    if isinstance(value, (dict, list)):
+        sent.append((json.dumps(value), {**shape, "encoding": "json"}))
+    for number, (payload, expected) in enumerate(sent):
+        result = ingest_otlp_json(_export(span | dict.fromkeys(names, payload)))
+        [call] = result.tool_calls
+        assert "otlp.unmapped" not in call
+        withheld = call["otlp.content_withheld"]
+        assert withheld.keys() == {ARGUMENTS, RESULT}
+        for block in withheld.values():
+            assert block.pop("digest")["digest"]
+            assert block == expected
+
+        records = write_ingest_capsule(result, tmp_path / str(number)) / "tool-calls.jsonl"
+        assert not any(text in records.read_text() for text in ("CANARY", "918273", "91.8273"))
+
+
+def test_a_number_a_tool_returned_is_kept_with_its_digest_where_content_is_kept() -> None:
+    [call] = ingest_otlp_json(
+        _export({"gen_ai.tool.name": "t", RESULT: 918273}), content="full"
+    ).tool_calls
+    assert call["otlp.unmapped"] == {RESULT: 918273}
+    assert call["otlp.content_digests"].keys() == {RESULT}
