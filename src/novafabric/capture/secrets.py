@@ -64,7 +64,9 @@ PACK_NAME = "gitleaks-core-v0"
 # 0.12.4: no new rule; `aws-secret-access-key` reads any mix of the characters that can
 #        stand between the key name and the value (`${NAME:-value}`, `name,value`), and a
 #        line break or tab between them in a JSON line.
-PACK_VERSION = "0.12.4"
+# 0.12.5: no new rule; `aws-secret-access-key` also reads `>`, `|`, a backtick and `*` there
+#        (XML, `=>`, Markdown), and `\u003e`, `\u003d` and the like in a JSON line.
+PACK_VERSION = "0.12.5"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -114,21 +116,28 @@ _AWS_KEY_ID = r"(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}"
 # is not matched here but refused (``_AWS_LONG_GAP``), and a quantifier that cannot
 # give characters back is linear however many whitespace characters follow a name.
 _GAP_MAX = 4096
+#: One character that can stand between a key name and its value: `name=value`,
+#: `name => value`, `<name>value`, and a Markdown table, code span or bold name.
+_GAP_CHAR = r"[\s\\\"'`:=,\-|>*]"
+#: The same written as an escape. JSON encoders of some languages write `>`, `=` and the
+#: quotes this way.
+_GAP_UNICODE = r"\\u00(?:0[9aAdD]|2[27]|3[dDeE])"
 _AWS_NAME = r"(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?secret[_-]?key)"
 # A look-ahead first, as in :func:`_guarded`: every name starts with one of the two.
 _AWS_SECRET = (
     r"(?=(?i:[as]))" + _AWS_NAME
-    # Any mix of the characters below, so that no order of them hides the value:
-    # `name=value`, `name value`, `name,value`, `${NAME:-value}`, `"name", "value"` (JSON)
-    # and `- name` / `- value` (YAML). Hyphens alone are no gap: they join the words of
-    # one identifier (`aws-secret-access-key-<commit>`). In a JSON line a line break is
-    # written `\n`; its letter is the value's own when just 39 characters follow it.
+    # Any mix of them, so that no order hides the value: also `${NAME:-value}`,
+    # `"name", "value"` (JSON) and `- name` / `- value` (YAML). Hyphens alone are no
+    # gap: they join the words of one identifier (`aws-secret-access-key-<commit>`). In a
+    # JSON line a line break is written `\n`; its letter is the value's own when just 39
+    # characters follow it.
     + r"(?!-++[A-Za-z0-9/+])"
-    + rf"(?:\\[nrtf](?![A-Za-z0-9/+]{{39}}(?![A-Za-z0-9/+=]))|[\s\\\"':=,\-]){{1,{_GAP_MAX}}}+"
+    + r"(?:\\[nrtf](?![A-Za-z0-9/+]{39}(?![A-Za-z0-9/+=]))"
+    + rf"|{_GAP_UNICODE}|{_GAP_CHAR}){{1,{_GAP_MAX}}}+"
     r"([A-Za-z0-9/+]{40})"
 )
 # A name followed by more than ``_GAP_MAX`` characters that could only be the gap
-# (whitespace, also escaped, quotes, ``: = , -``, control sequences): the value after it is not
+# (``_GAP_CHAR``, also escaped, and control sequences): the value after it is not
 # looked for, it is refused with the gap and the word after it. The two patterns
 # together leave no gap of these characters that keeps a value in clear, other than up
 # to ``_GAP_MAX`` hyphens and nothing else. It reads the name and the word
@@ -150,7 +159,7 @@ _AWS_NAME_RAW = (
 )
 _AWS_LONG_GAP = re.compile(
     r"(?=[aAsS])" + _AWS_NAME_RAW
-    + rf"((?:{SEQUENCE_PATTERN}|\\[nrtf]|[\s\\\"':=,\-]){{{_GAP_MAX + 1},}}+)"
+    + rf"((?:{SEQUENCE_PATTERN}|\\[nrtf]|{_GAP_UNICODE}|{_GAP_CHAR}){{{_GAP_MAX + 1},}}+)"
     # The word after the gap, up to the next key name: that name, with its own gap
     # and value, is what the next match (or the pattern) reads.
     + rf"(?:(?!{_AWS_NAME_RAW})(?:{SEQUENCE_PATTERN}|\S))*"
@@ -497,6 +506,10 @@ MAX_ARTIFACT_SCAN_BYTES = 64 * 1024 * 1024
 # ADR-0009: binaries are scanned via string extraction (ASCII runs >= 8 chars).
 # ESC, BEL and the two shift bytes do not end a run, so a sequence stays in it.
 _BINARY_STRING_RE = re.compile(rb"[\x07\x0e\x0f\x1b\x20-\x7e]{8,}")
+# The same with line breaks and tabs in it, for the one rule that reads a name and a
+# value on two lines.
+_BINARY_BLOCK_RE = re.compile(rb"[\x07\x09-\x0f\x1b\x20-\x7e]{8,}")
+_BINARY_BLOCK_RULES = [r for r in _RULES if r["id"] == "aws-secret-access-key"]
 _EMPTY_HASH = "sha256:" + hashlib.sha256(b"").hexdigest()
 # A binary with a match is DROPPED, so only rules with a distinctive key prefix may
 # decide it. These three match any 40/32-char alphanumeric or 64-hex run -- e.g. a
@@ -898,7 +911,7 @@ _SCAN_SMALL_CHARS = _SCAN_SEQUENCE_HARD
 _SCAN_RUN_CHARS = 4 << 20
 #: How far from a cut a match can reach: a match that crosses a cut holds whitespace,
 #: and only a key name and its value are apart by more than a few characters.
-_SCAN_OVERLAP_CHARS = 16 * 1024
+_SCAN_OVERLAP_CHARS = 32 * 1024
 _SCAN_LIMIT_ID = "scan-limit"
 #: What a replaced piece is reported as. Not a pack rule: it has no pattern.
 _SCAN_LIMIT_RULE: dict[str, Any] = {"id": _SCAN_LIMIT_ID, "severity": "high"}
@@ -1944,12 +1957,7 @@ class SecretScannerV0:
 
         # Binary: scan extracted strings; a binary cannot be redacted in place,
         # so one that carries a secret is dropped from the capsule (ADR-0009).
-        findings: list[dict[str, Any]] = []
-        for run in _BINARY_STRING_RE.finditer(original):
-            text = run.group().decode("ascii")
-            findings.extend(
-                self._span_findings(text, _DROP_RULES, kind, ref, run.start(), "drop")
-            )
+        findings = self._binary_findings(original, len(original), kind, ref, 0)
         hash_before = _sha256(original)
         if not findings:
             return (
@@ -2041,6 +2049,32 @@ class SecretScannerV0:
             max(0, size - written),
         )
 
+    def _binary_findings(
+        self, data: bytes, safe: int, kind: str, ref: str, base: int
+    ) -> list[dict[str, Any]]:
+        """Findings in the printable runs of *data* that start before *safe*.
+
+        A run that starts later is seen whole in the next window.
+        """
+        findings: list[dict[str, Any]] = []
+        for pattern, rules in (
+            (_BINARY_STRING_RE, _DROP_RULES),
+            (_BINARY_BLOCK_RE, _BINARY_BLOCK_RULES),
+        ):
+            seen = {(f["rule_id"], f["byte_offset"]) for f in findings}
+            for run in pattern.finditer(data):
+                if run.start() >= safe:
+                    break
+                text = run.group().decode("ascii")
+                findings.extend(
+                    f
+                    for f in self._span_findings(
+                        text, rules, kind, ref, base + run.start(), "drop"
+                    )
+                    if (f["rule_id"], f["byte_offset"]) not in seen
+                )
+        return findings
+
     def _scan_large_binary(
         self, path: Path, fh: BinaryIO, ref: str, kind: str, size: int
     ) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
@@ -2049,13 +2083,7 @@ class SecretScannerV0:
         findings: list[dict[str, Any]] = []
         for base, window, final in _byte_windows(fh, before):
             safe = len(window) if final else max(0, len(window) - _STREAM_OVERLAP_BYTES)
-            for run in _BINARY_STRING_RE.finditer(window):
-                if run.start() >= safe:
-                    continue  # seen whole in the next window
-                text = run.group().decode("ascii")
-                findings.extend(self._span_findings(
-                    text, _DROP_RULES, kind, ref, base + run.start(), "drop"
-                ))
+            findings.extend(self._binary_findings(window, safe, kind, ref, base))
         hash_before = "sha256:" + before.hexdigest()
         if not findings:
             return (

@@ -32,9 +32,13 @@ UNDETECTED: dict[str, tuple[str, str]] = {
         "aws-secret-access-key-" + ("Ab3dEf6hIj/+" * 4)[:40],
         "joined to its key name by hyphens only",
     ),
-    "aws-secret-in-xml": (
-        "<SecretAccessKey>" + ("Ab3dEf6hIj/+" * 4)[:40] + "</SecretAccessKey>",
+    "aws-secret-after-a-parenthesis": (
+        "aws_secret_access_key=(" + ("Ab3dEf6hIj/+" * 4)[:40] + ")",
         "any other character between the name and the value",
+    ),
+    "aws-secret-after-an-html-entity": (
+        "&lt;SecretAccessKey&gt;" + ("Ab3dEf6hIj/+" * 4)[:40],
+        "an HTML entity (`&gt;`, `&quot;`)",
     ),
     "aws-secret-bare-with-slash": (
         ("Ab3dEf6hIj/+" * 4)[:40],
