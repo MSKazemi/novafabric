@@ -194,12 +194,12 @@ def test_an_erasure_through_the_queue_records_the_fingerprint(home: Path) -> Non
     assert (final.receipt or {}).get("dek_fingerprint") == dek_fingerprint(before)
 
 
-def test_an_entry_without_a_fingerprint_is_reported_not_failed(
+def test_an_entry_without_a_fingerprint_destroys_nothing_in_the_replay_step(
     home: Path, tmp_path: Path
 ) -> None:
     """Erasures logged before fingerprints existed cannot be matched to a key. The
-    step says so and does not fail: failing would make every such deployment
-    unrestorable, and nothing about those entries changed."""
+    replay step counts them; ``erasure-record-check`` decides whether one may have
+    come back (tests/backup/test_erasure_record_check_on_restore.py)."""
     archive = create_backup(tmp_path / "set.tar.gz", home=home).archive_path
     log = tmp_path / "audit.jsonl"
     _append_erasure(log, {"state": "COMPLETED", "receipt_sha256": "0" * 64})

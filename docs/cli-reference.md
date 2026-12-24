@@ -11302,8 +11302,9 @@ who ran the backup can read it.
 > store them encrypted at rest. Crypto-shred replay on restore destroys again
 > every key the audit log records as destroyed: retention-sweep shreds, and
 > erasures through `nova pii erase`, the REST erasure routes and the erasure
-> queue. An erasure logged before key fingerprints were recorded cannot be
-> matched to a key; the replay counts it and does not replay it.
+> queue. A completed erasure without a logged key fingerprint is destroyed again
+> only when a queue receipt proves which key it was; otherwise the restore fails
+> and names it ([details](ops/backup-restore.md)).
 
 ```bash
 nova backup create
