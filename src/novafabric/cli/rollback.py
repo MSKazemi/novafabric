@@ -35,7 +35,7 @@ def rollback_cmd(
         "--to",
         help="Explicit target version to restore (e.g. v1.8.0). "
         "If omitted, the most recent previous production version is used, "
-        "skipping any that an earlier rollback withdrew. "
+        "skipping any that an earlier rollback withdrew or an operator archived. "
         "A version the registry never recorded in production needs an explicit "
         "'promote_direct' policy allow, like `nova promote direct` (ADR-0312).",
     ),

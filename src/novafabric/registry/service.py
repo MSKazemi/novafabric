@@ -1492,10 +1492,13 @@ def _production_history(conn: sqlite3.Connection, name: str) -> list[str]:
     return versions
 
 
-def _withdrawn_by_rollback(
+def _withdrawn_versions(
     conn: sqlite3.Connection, name: str
 ) -> tuple[set[str], set[str]]:
     """``(withdrawn, unclear)``: versions of *name* a rollback must not pick by itself.
+
+    An operator who archives a version in production withdraws it, until it
+    enters production again.
 
     A rollback withdraws the version it archives, until that version enters
     production again. The exception is an undo: a rollback to a version that is
@@ -1512,10 +1515,11 @@ def _withdrawn_by_rollback(
     stand_in: dict[str, str] = {}  # withdrawn version -> the version restored instead
     entered_via: dict[str, str] = {}
     last_status: dict[str, str] = {}
+    archived: set[str] = set()  # by an operator, not by a rollback
     unclear: set[str] = set()
     archiving: sqlite3.Row | None = None  # a rollback's first row, until its second
     for h in conn.execute(
-        "SELECT version, to_status, via, changed_at FROM asset_status_history "
+        "SELECT version, from_status, to_status, via, changed_at FROM asset_status_history "
         "WHERE asset_name = ? ORDER BY id",
         (name,),
     ):
@@ -1540,9 +1544,13 @@ def _withdrawn_by_rollback(
         if restoring:
             stand_in.pop(version, None)
             unclear.discard(version)
+            archived.discard(version)
             entered_via[version] = via
-        elif via == "rollback" and h["to_status"] == AssetStatus.archived.value:
-            archiving = h
+        elif h["to_status"] == AssetStatus.archived.value:
+            if via == "rollback":
+                archiving = h
+            elif h["from_status"] == AssetStatus.production.value:
+                archived.add(version)
     if archiving is not None:
         unclear.add(str(archiving["version"]))
     for a in conn.execute(
@@ -1551,7 +1559,7 @@ def _withdrawn_by_rollback(
     ):
         if last_status.get(str(a["version"])) != AssetStatus.archived.value:
             unclear.add(str(a["version"]))
-    return set(stand_in), unclear
+    return archived.union(stand_in), unclear
 
 
 def _choose_rollback(
@@ -1597,7 +1605,7 @@ def _choose_rollback(
             )
     else:
         target_row = None
-        withdrawn, unclear = _withdrawn_by_rollback(conn, name)
+        withdrawn, unclear = _withdrawn_versions(conn, name)
         for v in previously_production:
             if v == current_version or v in withdrawn:
                 continue
@@ -1616,8 +1624,9 @@ def _choose_rollback(
         if target_row is None:
             raise RollbackError(
                 f"No previous production version found for asset '{name}' in the "
-                "registry's status history (a version an earlier rollback withdrew "
-                "is not chosen automatically). Specify an explicit target with "
+                "registry's status history (a version an earlier rollback withdrew, "
+                "or an operator archived while it was in production, is not chosen "
+                "automatically). Specify an explicit target with "
                 "--to <version>; a version that was never in production needs a "
                 "'promote_direct' policy allow (ADR-0312) or maker-checker."
             )
@@ -1656,7 +1665,8 @@ def rollback_asset(
             version with production history, other than the current one, is used;
             no other version is ever chosen automatically. A version an earlier
             rollback withdrew is skipped: only naming it restores it, and the
-            version that rollback had restored stays eligible. A version whose
+            version that rollback had restored stays eligible. A version whose last
+            exit from production was an operator's archive is skipped too. A version whose
             history does not say whether it was withdrawn is refused.
         actor: Operator identity written to the audit trail and ``promoted_by``.
         db_path: Override the registry DB path.

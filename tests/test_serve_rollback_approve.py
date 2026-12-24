@@ -107,7 +107,7 @@ def test_rollback_requires_token(client: TestClient) -> None:
 
 
 def test_rollback_success(client: TestClient, env: dict[str, Path]) -> None:
-    """v1 was in production, then archived for v2; rollback restores v1.
+    """v1 then v2 went to production; rollback restores v1.
 
     Set up through the registry service (not raw SQL) so the status history
     records v1's time in production -- the evidence an ungated rollback needs
@@ -120,7 +120,6 @@ def test_rollback_success(client: TestClient, env: dict[str, Path]) -> None:
     _register_asset(client, "rollback-model", "2.0.0")
     for version, status in (
         ("1.0.0", AssetStatus.production),
-        ("1.0.0", AssetStatus.archived),
         ("2.0.0", AssetStatus.production),
     ):
         promote_asset("rollback-model", version, status, actor="owner", db_path=env["db"])

@@ -108,10 +108,7 @@ class TestRollbackAssetService:
         promote_asset(
             "rollback-tool", "1.0.0", AssetStatus.production, "test-user", db_path=db_path
         )
-        # Promote v2 to production; v1 must be archived first (production → archived)
-        promote_asset(
-            "rollback-tool", "1.0.0", AssetStatus.archived, "test-user", db_path=db_path
-        )
+        # Promote v2 to production; v1 stays there too (`promote` archives nothing)
         promote_asset(
             "rollback-tool", "2.0.0", AssetStatus.production, "test-user", db_path=db_path
         )
@@ -214,9 +211,6 @@ class TestRollbackCLI:
         register_asset(spec2, v2_path, db_path=db_path)
         promote_asset(
             "rollback-tool", "1.0.0", AssetStatus.production, "test-user", db_path=db_path
-        )
-        promote_asset(
-            "rollback-tool", "1.0.0", AssetStatus.archived, "test-user", db_path=db_path
         )
         promote_asset(
             "rollback-tool", "2.0.0", AssetStatus.production, "test-user", db_path=db_path

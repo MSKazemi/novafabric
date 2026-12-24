@@ -2306,6 +2306,8 @@ Steps performed in a single DB transaction:
    Without `--to`, a version an earlier rollback withdrew is skipped, so a second rollback goes
    further back and does not restore the version you just withdrew. `--to` still restores it,
    and the version that rollback had put in its place can still be chosen later (works today).
+   A version an operator archived while it was in production is skipped too, until `--to` restores
+   it. If nothing is left to choose, the command writes nothing and exits 1.
    When the history does not say whether a version was withdrawn, the command writes nothing
    and asks for `--to`.
 3. Archive the current production version.
@@ -2313,7 +2315,7 @@ Steps performed in a single DB transaction:
 5. Write an audit log entry with a `rollback_reason` and a `gate` field.
 
 "Prior production version" comes from the registry's append-only status history. A version
-that was in production before is restored at once, even if it is archived — that is what
+that was in production before is restored without a policy decision, even if it is archived — that is what
 incident response needs. A `--to` target that was **never** in production is refused unless
 the `promote_direct` policy action explicitly allows it (ADR-0312), the same gate as
 `nova promote direct`; otherwise `promote --to staging` followed by a rollback would be a

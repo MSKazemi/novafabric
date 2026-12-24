@@ -528,7 +528,8 @@ def test_a_label_on_an_archived_version_says_so(
 
 
 def _steps(tmp_path: Path, db: Path, steps: str) -> list[str]:
-    """Run ``+N`` (register and promote N.0.0), ``<`` (rollback), ``<N`` (``--to N.0.0``)."""
+    """Run ``+N`` (register and promote N.0.0), ``xN`` (archive N.0.0), ``<`` (rollback),
+    ``<N`` (``--to N.0.0``)."""
     restored = []
     for step in steps.split():
         version = f"{step[1:]}.0.0" if step[1:] else None
@@ -536,6 +537,9 @@ def _steps(tmp_path: Path, db: Path, steps: str) -> list[str]:
             assert version is not None
             _register(tmp_path, db, version)
             service.promote_asset("t", version, AssetStatus.production, "ci", db_path=db)
+        elif step[0] == "x":
+            assert version is not None
+            service.promote_asset("t", version, AssetStatus.archived, "ci", db_path=db)
         else:
             done = service.rollback_asset("t", version, actor="sre", db_path=db)
             restored.append(done["restored_version"][0])
@@ -564,6 +568,36 @@ def test_a_rollback_after_an_undo_restores_the_version_that_was_good(
     tmp_path: Path, db: Path, steps: str, restored: str
 ) -> None:
     assert "".join(_steps(tmp_path, db, steps)) == restored
+
+
+@pytest.mark.parametrize(
+    ("steps", "restored"),
+    [
+        ("+1 +2 +3 x2 <", "1"),  # goes past the archived 2
+        ("+1 +2 +3 x2 <2 +4 <", "22"),  # named, so in production again: eligible again
+        ("+1 +2 +3 x2 <2 +4 x2 <", "21"),  # the last exit counts
+        ("+1 +2 +3 < <3 x3 <", "232"),  # 2 left by the undo, which does not withdraw it
+    ],
+)
+def test_automatic_rollback_skips_a_version_an_operator_archived(
+    tmp_path: Path, db: Path, steps: str, restored: str
+) -> None:
+    assert "".join(_steps(tmp_path, db, steps)) == restored
+
+
+@pytest.mark.parametrize(
+    ("steps", "named"),
+    [("+1 +2 +3 < x2", "2"), ("+1 x1 +2", "1"), ("+1 +2 x1", "1")],  # the first: as reported
+)
+def test_only_an_archived_version_left_is_a_refusal_and_can_be_named(
+    tmp_path: Path, db: Path, steps: str, named: str
+) -> None:
+    _steps(tmp_path, db, steps)
+    before = {a["version"]: a["status"] for a in service.list_assets(None, None, db_path=db)}
+    with pytest.raises(service.RollbackError, match="an operator archived.*--to"):
+        service.rollback_asset("t", None, actor="sre", db_path=db)
+    assert {a["version"]: a["status"] for a in service.list_assets(None, None, db_path=db)} == before
+    assert _steps(tmp_path, db, f"<{named}") == [named]
 
 
 @pytest.mark.parametrize("steps", ["+1 +2 <", "+1 +2 +3 < <"])
