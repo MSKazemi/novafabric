@@ -37,7 +37,6 @@ from novafabric.capture._locks import CaptureLock
 from novafabric.capture._mcp_offer import (
     UNKNOWN_DEFINITION,
     ToolOffers,
-    offered_digests,
     server_identity,
 )
 from novafabric.capture._tool_codec import (
@@ -109,12 +108,16 @@ def _serialize_response(response: Any) -> dict[str, Any]:
 
 
 def _note_identity(session: Any, result: Any) -> None:
-    """Remember on *session* the name and version a wire-form *result* gives."""
+    """Remember on *session* the name and version a wire-form *result* gives, if the
+    session takes attributes; the record of the call holds them either way."""
     name, version = server_identity(result)
-    if name is not None:
-        session._nova_server_name = name
-    if version is not None:
-        session._nova_server_version = version
+    try:
+        if name is not None:
+            session._nova_server_name = name
+        if version is not None:
+            session._nova_server_version = version
+    except Exception:  # noqa: BLE001 -- the listing or call is still recorded
+        logger.debug("capture: the MCP session takes no attribute; identity not kept")
 
 
 def _offers(session: Any) -> ToolOffers | None:
@@ -129,25 +132,35 @@ def _offers(session: Any) -> ToolOffers | None:
 
 
 def _note_offer(session: Any, offers: ToolOffers, ticket: int, result: Any) -> None:
-    """Remember the digest of each definition in a ``list_tools`` *result*, fail-open.
+    """Remember the definitions in a ``list_tools`` *result*, fail-open.
 
     Dumped with the fields the server sent only (``exclude_unset``), so the optional
     ones the SDK model adds do not make this differ from what the proxy digests.
     """
-    digests: dict[str, str] | None = None
+    wire: Any = None
     try:
         if isinstance(result, BaseModel):
             wire = result.model_dump(mode="json", by_alias=True, exclude_unset=True)
-            digests = offered_digests(wire)
             _note_identity(session, wire)
     except Exception as exc:  # noqa: BLE001 -- the workload gets its listing regardless
         logger.warning(
-            "capture: the MCP tool definitions could not be digested (%s)",
+            "capture: the MCP tool definitions could not be read (%s)",
             type(exc).__name__,
             extra={"nova_event": "capture.mcp_tool_offer_unreadable",
                    "error_type": type(exc).__name__},
         )
-    offers.note(ticket, digests)
+    offers.note(ticket, wire)
+
+
+def _is_first_page(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
+    """Whether a ``list_tools`` call asks for the start of the list: it gives no cursor,
+    neither itself nor in the SDK's ``params``."""
+    asked = [*args, kwargs.get("cursor"), kwargs.get("params")]
+    return all(
+        value is None
+        or (not isinstance(value, str) and getattr(value, "cursor", None) is None)
+        for value in asked
+    )
 
 
 #: ``error.type`` of a tool call the MCP server answered with ``isError: true``.
@@ -305,7 +318,10 @@ class MCPHook:
                 @functools.wraps(original_list_tools)
                 async def patched_list_tools(inner_self: Any, *args: Any, **kwargs: Any) -> Any:
                     offers = _offers(inner_self)
-                    ticket = offers.ticket() if offers is not None else 0
+                    ticket = (
+                        offers.ask(first=_is_first_page(args, kwargs))
+                        if offers is not None else 0
+                    )
                     result = await original_list_tools(inner_self, *args, **kwargs)
                     if offers is not None:
                         _note_offer(inner_self, offers, ticket, result)
@@ -328,10 +344,9 @@ class MCPHook:
                 retry_params = _retry_params(kwargs)
                 # Now, not when it is recorded: a later listing does not describe it.
                 offers = _offers(inner_self)
-                definition = (
-                    offers.digest(name, before=offers.ticket())
-                    if offers is not None else UNKNOWN_DEFINITION
-                )
+                ticket = offers.ticket() if offers is not None else 0
+                if offers is not None:
+                    offers.prepare(name, before=ticket)
                 # Only the tool call itself sits inside this try: an exception
                 # here is the user's, recorded and re-raised unchanged. Recording
                 # runs outside it and is fail-open (_record_safely), so a writer
@@ -344,6 +359,10 @@ class MCPHook:
                     # BaseException: a call cancelled by a timeout or a cancel
                     # scope (CancelledError) was still sent and may have acted.
                     duration_ms = int((time.monotonic() - t0) * 1000)
+                    definition = (
+                        offers.digest(name, before=ticket)
+                        if offers is not None else UNKNOWN_DEFINITION
+                    )
                     hook_self._record_safely(
                         name,
                         hook_self._record_error,
@@ -360,6 +379,10 @@ class MCPHook:
                     )
                     raise
                 duration_ms = int((time.monotonic() - t0) * 1000)
+                definition = (
+                    offers.digest(name, before=ticket)
+                    if offers is not None else UNKNOWN_DEFINITION
+                )
                 hook_self._record_safely(
                     name,
                     hook_self._record_success,
@@ -575,11 +598,14 @@ class MCPHook:
         envelope = self._build_envelope(name, arguments, request_id, retry_params)
         response_envelope = self._build_response_envelope(request_id, response)
         self._record_exchange_legs(name, envelope, response_envelope)
+        # From the answer first: a session that takes no attribute does not hold it.
+        said_name, said_version = server_identity(result_obj)
+        server_name = said_name or self._server_attr(inner_self, "server_name", "unknown")
+        record["tool_provider"] = f"mcp://{server_name}"
         record["mcp"] = {
-            "server_name": self._server_attr(inner_self, "server_name", "unknown"),
-            "server_version": self._server_attr(
-                inner_self, "server_version", "unknown"
-            ),
+            "server_name": server_name,
+            "server_version": said_version
+            or self._server_attr(inner_self, "server_version", "unknown"),
             "method": "tools/call",
             "request_id": request_id,
             "envelope": omit_typed_values(envelope),

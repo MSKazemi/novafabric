@@ -59,7 +59,6 @@ from typing import IO, TYPE_CHECKING, Any, TypeGuard
 from novafabric.capture._mcp_offer import (
     UNKNOWN_DEFINITION,
     ToolOffers,
-    offered_digests,
     server_identity,
 )
 from novafabric.capture._tool_codec import MCP_TOOL_DEFINITION_EXT, RECORD_TRUNCATED_EXT
@@ -210,7 +209,7 @@ class _ProxyState:
     pending: dict[str, _PendingCall] = field(default_factory=dict)
     server: _ServerIdentity = field(default_factory=_ServerIdentity)
     lock: threading.Lock = field(default_factory=threading.Lock)
-    #: Digests of the tool definitions offered. HTTP clients share it, as they share
+    #: The tool definitions offered. HTTP clients share it, as they share
     #: ``server``. Locks internally.
     offers: ToolOffers = field(default_factory=ToolOffers)
     #: Ticket by id of the open ``tools/list`` requests (stdio).
@@ -407,7 +406,7 @@ class MCPProxy:
         method = msg.get("method")
         rpc_id = msg.get("id")
         if rpc_id is not None and method == "tools/list":
-            ticket = self._state.offers.ticket()
+            ticket = self._state.offers.ask(first=_is_first_page(msg))
             with self._state.lock:
                 if len(self._state.listings) >= _MAX_LISTINGS:
                     del self._state.listings[next(iter(self._state.listings))]
@@ -432,6 +431,7 @@ class MCPProxy:
             typed=carries_typed_values(msg),
             ticket=self._state.offers.ticket(),
         )
+        self._state.offers.prepare(name, before=call.ticket)
         key = _id_key(rpc_id)
         with self._state.lock:
             displaced = self._state.pending.pop(key, None)
@@ -629,13 +629,12 @@ def _note_identity(state: _ProxyState, result: Any) -> None:
 
 
 def _note_offer(state: _ProxyState, ticket: int, result: Any, *, truncated: bool) -> None:
-    """Remember the tool definitions of a ``tools/list`` *result*, as digests.
+    """Remember the tool definitions of a ``tools/list`` *result*.
 
     One over the recording limit was not read, so what it offers is not known, and an
     earlier digest may be stale: every tool reads ``unknown`` until the next listing.
     """
-    if isinstance(result, dict):
-        state.offers.note(ticket, None if truncated else offered_digests(result))
+    state.offers.note(ticket, None if truncated else result)
 
 
 def _capture_legs(
@@ -704,6 +703,12 @@ def _is_initialize(msg: Any) -> bool:
 
 def _is_tools_list(msg: Any) -> bool:
     return isinstance(msg, dict) and msg.get("method") == "tools/list"
+
+
+def _is_first_page(msg: dict[str, Any]) -> bool:
+    """Whether a ``tools/list`` request asks for the start of the list: no cursor."""
+    params = msg.get("params")
+    return not isinstance(params, dict) or params.get("cursor") is None
 
 
 def _is_tools_call(msg: Any) -> bool:
@@ -837,13 +842,41 @@ def _record_from_http_call(
     return record
 
 
-def _offered(offers: ToolOffers, ticket: int | None, request_msg: dict[str, Any]) -> str:
-    """The digest in *offers* of the tool a ``tools/call`` names, else ``unknown``."""
+def _called_tool(request_msg: dict[str, Any]) -> Any:
+    """The tool a ``tools/call`` names, of whatever type the client sent."""
     params = request_msg.get("params")
-    name = params.get("name") if isinstance(params, dict) else None
-    if ticket is None or not isinstance(name, str):
+    return params.get("name") if isinstance(params, dict) else None
+
+
+def _ask_offers(offers: ToolOffers, request_msg: Any) -> int:
+    """The ticket of one POST about to be forwarded; each tool it calls is digested
+    while the upstream answers."""
+    messages = _messages(request_msg)
+    listings = [m for m in messages if _is_tools_list(m)]
+    ticket = (
+        offers.ask(first=any(_is_first_page(m) for m in listings))
+        if listings else offers.ticket()
+    )
+    for message in messages:
+        if _is_tools_call(message):
+            offers.prepare(_called_tool(message), before=ticket)
+    return ticket
+
+
+def _settle_offers(offers: ToolOffers, request_msg: Any, ticket: int) -> None:
+    """Wait, briefly and outside any lock, for the digests the record of a POST names."""
+    called = [_called_tool(m) for m in _messages(request_msg) if _is_tools_call(m)]
+    offers.settle(called, before=ticket)
+
+
+def _offered(offers: ToolOffers, ticket: int | None, request_msg: dict[str, Any]) -> str:
+    """The digest in *offers* of the tool a ``tools/call`` names, else ``unknown``.
+
+    Does not wait: the caller may hold the lock every client's record takes.
+    """
+    if ticket is None:
         return UNKNOWN_DEFINITION
-    return offers.digest(name, before=ticket)
+    return offers.digest(_called_tool(request_msg), before=ticket, wait_s=0.0)
 
 
 def _aggregate_sse_for_response(body: bytes, request_id: Any) -> dict[str, Any]:
@@ -994,7 +1027,7 @@ class MCPHttpProxy:
 
         upstream_headers = self._upstream_headers(request_headers)
         request_msg = _parse_http_request(request_body)
-        ticket = self._state.offers.ticket()
+        ticket = _ask_offers(self._state.offers, request_msg)
 
         started_at = _now()
         t0 = time.monotonic()
@@ -1018,6 +1051,7 @@ class MCPHttpProxy:
         ct_header = response.headers.get("content-type", "application/json")
         content_type = ct_header.split(";")[0].strip()
         body_bytes = response.content
+        _settle_offers(self._state.offers, request_msg, ticket)
         self._after_response(
             request_msg, content_type, body_bytes, started_at, duration_ms, ticket=ticket
         )
@@ -1046,7 +1080,11 @@ class MCPHttpProxy:
         keep = any(_is_read(m) for m in _messages(request_msg))
         started_at = _now()
         t0 = time.monotonic()
-        ticket = self._state.offers.ticket()
+        ticket = _ask_offers(self._state.offers, request_msg)
+        # A listing leaves no record, so its answer goes out before it is read.
+        read_later = keep and all(
+            _is_tools_list(m) for m in _messages(request_msg) if _is_read(m)
+        )
         flight = _Flight(request_msg, started_at, t0, ticket=ticket)
         if keep:
             with self._flight_lock:
@@ -1153,6 +1191,23 @@ class MCPHttpProxy:
                            "the stream ended without the response to this request")
         elif status >= 400:
             no_response = ("error", "HttpError", f"HTTP {status} without a JSON-RPC response")
+        if read_later:
+            with self._flight_lock:
+                self._flights.pop(id(flight), None)
+            self._state.offers.arrived(ticket)
+            try:
+                if not streaming:
+                    sink.start(status, content_type, relay_headers, len(whole))
+                    sink.write(whole)
+                elif failure is None and not client_gone:
+                    sink.end()
+            finally:
+                self._after_response(
+                    request_msg, content_type, b"" if answer is None else answer,
+                    started_at, duration_ms, no_response=no_response, ticket=ticket,
+                )
+            return
+        _settle_offers(self._state.offers, request_msg, ticket)
         with self._flight_lock:
             if not keep or self._flights.pop(id(flight), None) is not None:
                 try:

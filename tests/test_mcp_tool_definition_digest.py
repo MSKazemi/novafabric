@@ -11,6 +11,7 @@ import asyncio
 import io
 import json
 import sys
+import threading
 import types
 from collections.abc import Callable
 from pathlib import Path
@@ -21,11 +22,13 @@ import jsonschema
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
-from novafabric.capture import _mcp_offer
+from novafabric.capture import _locks, _mcp_offer
 from novafabric.capture._mcp_offer import ToolOffers
 from novafabric.capture._tool_codec import MCP_TOOL_DEFINITION_EXT
 from novafabric.capture.capsule import CapsuleWriter
-from novafabric.capture.hooks._mcp import MCPHook
+from novafabric.capture.hooks._mcp import MCPHook, _is_first_page
+from novafabric.capture.secrets import redact_json_strings
+from novafabric.mcp.exchanges import payload_digest
 from novafabric.proxy import _bounded
 from novafabric.proxy.mcp_proxy import MCPHttpProxy, MCPProxy
 
@@ -44,10 +47,16 @@ CHANGED = {**TOOL, "description": TEXT + ", then deletes it"}
 META_IDENTITY = {"io.modelcontextprotocol/serverInfo": {"name": "files", "version": "4.5.6"}}
 
 LIST: dict[str, Any] = {"method": "tools/list"}
+NEXT_PAGE: dict[str, Any] = {"method": "tools/list", "params": {"cursor": "2"}}
 CALL: dict[str, Any] = {"method": "tools/call", "params": {"name": "read", "arguments": {}}}
 DONE: dict[str, Any] = {"result": {"content": [{"type": "text", "text": "ok"}]}}
 
 Steps = list[tuple[dict[str, Any], dict[str, Any]]]
+
+
+@pytest.fixture(autouse=True)
+def _a_busy_machine_changes_no_digest(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_mcp_offer, "WAIT_S", 30.0)
 
 
 def _offer(*tools: dict[str, Any], **more: Any) -> dict[str, Any]:
@@ -154,7 +163,7 @@ def _hook(tmp_path: Path, steps: Steps) -> list[dict[str, Any]]:
     answers = iter(answer["result"] for _request, answer in steps)
 
     class Session:
-        async def list_tools(self) -> _Result:
+        async def list_tools(self, cursor: str | None = None) -> _Result:
             return _Result.model_validate(next(answers))
 
         async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> _Result:
@@ -162,8 +171,8 @@ def _hook(tmp_path: Path, steps: Steps) -> list[dict[str, Any]]:
 
     async def drive(session: Any) -> None:
         for request, _answer in steps:
-            if request is LIST:
-                await session.list_tools()
+            if request["method"] == "tools/list":
+                await session.list_tools(**request.get("params", {}))
             else:
                 await session.call_tool("read", {})
 
@@ -213,7 +222,7 @@ def test_unknown_when_the_server_offered_nothing_before_the_call(
 def test_later_pages_add_to_the_offer(record: Any, tmp_path: Path) -> None:
     other = {**TOOL, "name": "write"}
     records = record(tmp_path, [
-        (LIST, _offer(TOOL, nextCursor="2")), (LIST, _offer(other)), (CALL, DONE),
+        (LIST, _offer(TOOL, nextCursor="2")), (NEXT_PAGE, _offer(other)), (CALL, DONE),
     ])
     assert _digests(records)[0] != "unknown"
 
@@ -256,10 +265,13 @@ def test_an_offer_that_cannot_be_read_costs_nothing_else(record: Any, tmp_path: 
     junk: list[Any] = [None, 3, {"name": 7}, {"description": "no name"}, TOOL]
     records = record(tmp_path, [
         (LIST, {"result": {"tools": junk}}), (CALL, DONE),
-        (LIST, {"result": {"tools": "none"}}), (LIST, {"error": {"code": -1}}), (CALL, DONE),
+        (LIST, {"result": {"tools": "none"}}), (CALL, DONE),
+        (LIST, _offer(TOOL)), (CALL, DONE),
+        (LIST, {"error": {"code": -1}}), (CALL, DONE),
     ])
-    first, second = _digests(records)
-    assert first == second != "unknown"
+    first, malformed, again, refused = _digests(records)
+    assert first == again != "unknown"
+    assert malformed == refused == "unknown"  # nothing says what is offered now
 
 
 @every_proxy
@@ -339,32 +351,267 @@ def test_the_hook_returns_the_listing_even_when_it_cannot_read_it(tmp_path: Path
     assert _digests(_records(tmp_path)) == ["unknown"]
 
 
+def _expected(tool: dict[str, Any]) -> str:
+    return payload_digest(redact_json_strings(tool))
+
+
 def test_offers_follow_the_order_of_the_requests() -> None:
     """The proxy forwards a listing before it reads it, so the next call can come first."""
+    write = {**TOOL, "name": "write"}
     offers = ToolOffers()
-    first, second = offers.ticket(), offers.ticket()
+    first, second = offers.ask(first=True), offers.ask(first=False)
     call = offers.ticket()
-    later = offers.ticket()
-    offers.note(later, {"read": "sha256:later"})
+    later = offers.ask(first=True)
+    offers.note(later, {"tools": [CHANGED]})
     assert offers.digest("read", before=call) == "unknown"
-    offers.note(second, {"read": "sha256:second"})
-    offers.note(first, {"read": "sha256:first", "write": "sha256:first"})
-    assert offers.digest("read", before=call) == "sha256:second"
-    assert offers.digest("write", before=call) == "sha256:first"
-    assert offers.digest("read", before=offers.ticket()) == "sha256:later"
+    offers.note(second, {"tools": [TOOL]})
+    offers.note(first, {"tools": [CHANGED, write]})
+    assert offers.digest("read", before=call) == _expected(TOOL)
+    assert offers.digest("write", before=call) == _expected(write)
+    assert offers.digest("read", before=offers.ticket()) == _expected(CHANGED)
+
+
+def _listed(offers: ToolOffers, *tools: dict[str, Any], first: bool = True) -> int:
+    ticket = offers.ask(first=first)
+    offers.note(ticket, {"tools": list(tools)})
+    return ticket
 
 
 def test_the_offers_kept_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_mcp_offer, "_MAX_LISTINGS", 2)
-    monkeypatch.setattr(_mcp_offer, "_MAX_TOOLS", 3)
     offers = ToolOffers()
-    for number in range(10):
-        offers.note(offers.ticket(), {f"tool{number}": f"sha256:{number}"})
-    assert (len(offers._recent), len(offers._older)) == (2, 3)
+    for number in range(4):
+        _listed(offers, {**TOOL, "name": f"tool{number}"}, first=number == 0)
+    assert len(offers._listings) == 2
     now = offers.ticket()
-    assert offers.digest("tool9", before=now) == "sha256:9"
-    assert offers.digest("tool5", before=now) == "sha256:5"
+    assert offers.digest("tool3", before=now) != "unknown"
+    assert offers.digest("tool2", before=now) != "unknown"
     assert offers.digest("tool0", before=now) == "unknown"
+
+
+def test_long_and_many_names_are_not_kept() -> None:
+    """200 listings of 500 names of 1 kB each held 42 MB."""
+    offers = ToolOffers()
+    for page in range(200):
+        _listed(offers, *({"name": f"{page}-{n}-" + "n" * 1000} for n in range(500)))
+    assert not any(listing.tools for listing in offers._listings)
+    assert offers.digest("0-0-" + "n" * 1000, before=offers.ticket()) == "unknown"
+
+    for page in range(100):
+        _listed(offers, *({"name": f"{page}-{n}"} for n in range(500)))
+    kept = sum(listing.chars for listing in offers._listings)
+    assert 0 < kept <= _mcp_offer._MAX_KEPT_CHARS
+    assert offers.digest("99-499", before=offers.ticket()) != "unknown"
+
+
+def test_what_did_not_fit_in_a_listing_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    offers = ToolOffers()
+    _listed(offers, {**TOOL, "name": "write"}, TOOL)
+    monkeypatch.setattr(_mcp_offer, "_MAX_KEPT_CHARS", 300)
+    _listed(offers, {**TOOL, "name": "write"}, TOOL, first=False)
+    now = offers.ticket()
+    assert offers.digest("write", before=now) != "unknown"
+    assert offers.digest("read", before=now) == "unknown"
+
+
+def _redactions(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """What is redacted for a digest, by which thread."""
+    seen: list[Any] = []
+
+    def counted(value: Any) -> Any:
+        seen.append((value["name"], threading.current_thread()))
+        return redact_json_strings(value)
+
+    monkeypatch.setattr(_mcp_offer, "redact_json_strings", counted)
+    return seen
+
+
+@every_path
+def test_only_the_tool_that_is_called_is_digested_and_once(
+    record: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Redaction costs about 4 s of CPU per MB: 500 tools stopped the event loop."""
+    seen = _redactions(monkeypatch)
+    many = [{**TOOL, "name": f"tool{n}"} for n in range(500)]
+    records = record(tmp_path, [
+        (LIST, _offer(*many, TOOL)), (CALL, DONE), (CALL, DONE),
+        (LIST, _offer(*many, TOOL)), (CALL, DONE),
+    ])
+    assert set(_digests(records)) == {_expected(TOOL)}
+    assert [name for name, _thread in seen] == ["read"]
+    assert seen[0][1] is not threading.current_thread()
+
+
+@every_path
+def test_a_definition_over_the_size_limit_is_not_digested(
+    record: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _redactions(monkeypatch)
+    huge = {**TOOL, "description": "x" * (_mcp_offer._MAX_DEFINITION_CHARS + 1)}
+    records = record(tmp_path, [(LIST, _offer(huge)), (CALL, DONE)])
+    assert _digests(records) == ["unknown"]
+    assert seen == []
+
+
+@every_path
+def test_a_digest_that_takes_too_long_is_unknown_and_delays_nothing(
+    record: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+
+    def slow(value: Any) -> Any:
+        assert release.wait(60)
+        return redact_json_strings(value)
+
+    monkeypatch.setattr(_mcp_offer, "redact_json_strings", slow)
+    monkeypatch.setattr(_mcp_offer, "WAIT_S", 0.01)
+    try:
+        records = record(tmp_path / "slow", [(LIST, _offer(TOOL)), (CALL, DONE)])
+        assert _digests(records) == ["unknown"]
+    finally:
+        release.set()
+    assert _locks.drain_deferred(60)
+
+
+def test_the_definitions_waiting_for_the_worker_are_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jobs: list[Any] = []
+    monkeypatch.setattr(_mcp_offer, "defer", lambda *job: jobs.append(job))
+    offers = ToolOffers()
+    _listed(offers, *({**TOOL, "name": f"tool{n}"} for n in range(100)))
+    now = offers.ticket()
+    for _again in range(2):
+        for number in range(100):
+            offers.prepare(f"tool{number}", before=now)
+    assert len(jobs) == _mcp_offer._MAX_JOBS
+
+
+class _Sink:
+    """A client of the HTTP proxy, and what had been read when its answer came."""
+
+    def __init__(self, proxy: MCPHttpProxy) -> None:
+        self.proxy = proxy
+        self.seen: list[tuple[str, bool]] = []
+
+    def start(self, status: int, *_more: Any) -> None:
+        self._note("start")
+
+    def write(self, piece: bytes) -> None:
+        self._note("write")
+
+    def end(self) -> None:
+        self._note("end")
+
+    def _note(self, what: str) -> None:
+        self.seen.append((what, any(x.tools for x in self.proxy._state.offers._listings)))
+
+
+@pytest.mark.parametrize("sse", [False, True])
+def test_a_listing_is_answered_before_it_is_read(sse: bool, tmp_path: Path) -> None:
+    proxy = MCPHttpProxy(
+        listen_host="127.0.0.1", listen_port=0, upstream_url="http://upstream/mcp",
+        writer=_writer(tmp_path), parent_span_id=SPAN,
+    )
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, **_offer(TOOL)}).encode()
+    upstream = MagicMock()
+    upstream.status_code = 200
+    upstream.headers = {"content-type": "text/event-stream" if sse else "application/json"}
+    upstream.iter_bytes.return_value = iter([b"data: " + body + b"\n\n" if sse else body])
+    stream = MagicMock()
+    stream.__enter__.return_value = upstream
+    stream.__exit__.return_value = False
+    sink = _Sink(proxy)
+    locked: list[bool] = []
+    note = proxy._state.offers.note
+
+    def noted(ticket: int, result: Any) -> None:
+        locked.append(proxy._flight_lock.locked())
+        note(ticket, result)
+
+    with (
+        patch("httpx.stream", return_value=stream),
+        patch.object(proxy._state.offers, "note", noted),
+    ):
+        proxy._relay(json.dumps({"jsonrpc": "2.0", "id": 1, **LIST}).encode(), None, sink)
+    assert sink.seen == [("start", False), ("write", False), *([("end", False)] if sse else [])]
+    assert locked == [False]
+    offers = proxy._state.offers
+    assert offers.digest("read", before=offers.ticket()) == _expected(TOOL)
+    assert proxy._flights == {}
+
+
+def _stdio_lines(tmp_path: Path, *lines: tuple[str, dict[str, Any]]) -> list[str]:
+    proxy = MCPProxy(
+        upstream_cmd=["unused"], writer=_writer(tmp_path), parent_span_id=SPAN,
+        client_in=io.BytesIO(), client_out=io.BytesIO(),
+    )
+    for side, message in lines:
+        inspect = (
+            proxy._inspect_client_message if side == "client" else proxy._inspect_server_message
+        )
+        inspect(json.dumps({"jsonrpc": "2.0", **message}).encode())
+    return _digests(_records(tmp_path))
+
+
+def test_a_call_answered_before_the_listing_asked_for_ahead_of_it(tmp_path: Path) -> None:
+    """The definition it had is not known; the earlier one was named."""
+    earlier, unordered, after = _stdio_lines(
+        tmp_path,
+        ("client", {"id": 1, **LIST}), ("server", {"id": 1, **_offer(TOOL)}),
+        ("client", {"id": 2, **CALL}), ("server", {"id": 2, **DONE}),
+        ("client", {"id": 3, **LIST}), ("client", {"id": 4, **CALL}),
+        ("server", {"id": 4, **DONE}), ("server", {"id": 3, **_offer(CHANGED)}),
+        ("client", {"id": 5, **CALL}), ("server", {"id": 5, **DONE}),
+    )
+    assert (earlier, unordered, after) == (_expected(TOOL), "unknown", _expected(CHANGED))
+
+
+def test_a_listing_answered_under_another_id_is_not_known(tmp_path: Path) -> None:
+    """The server answers ``"2"`` to ``2``: the earlier definition was named."""
+    digests = _stdio_lines(
+        tmp_path,
+        ("client", {"id": 1, **LIST}), ("server", {"id": 1, **_offer(TOOL)}),
+        ("client", {"id": 2, **LIST}), ("server", {"id": "2", **_offer(CHANGED)}),
+        ("client", {"id": 3, **CALL}), ("server", {"id": 3, **DONE}),
+    )
+    assert digests == ["unknown"]
+
+
+@every_path
+def test_a_tool_that_is_not_offered_any_more_is_unknown(record: Any, tmp_path: Path) -> None:
+    other = {**TOOL, "name": "write"}
+    records = record(tmp_path, [
+        (LIST, _offer(TOOL)), (CALL, DONE), (LIST, _offer(other)), (CALL, DONE),
+    ])
+    first, gone = _digests(records)
+    assert (first, gone) == (_expected(TOOL), "unknown")
+
+
+def test_the_hook_reads_the_cursor_wherever_the_sdk_takes_it() -> None:
+    page = types.SimpleNamespace(cursor="2")
+    start = types.SimpleNamespace(cursor=None)
+    assert _is_first_page((), {})
+    assert _is_first_page((None,), {"params": start})
+    assert not _is_first_page(("2",), {})
+    assert not _is_first_page((), {"cursor": "2"})
+    assert not _is_first_page((), {"params": page})
+
+
+def test_a_session_that_takes_no_attribute_keeps_its_record(tmp_path: Path) -> None:
+    """The identity in the answer could not be put on the session, and the record was lost."""
+
+    class Session:
+        __slots__ = ()
+
+        async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> _Result:
+            return _Result.model_validate({"_meta": META_IDENTITY})
+
+    _run_hook(tmp_path, Session, lambda session: session.call_tool("read", {}))
+    stored = _records(tmp_path)[0]
+    assert stored["tool_provider"] == "mcp://files"
+    assert (stored["mcp"]["server_name"], stored["mcp"]["server_version"]) == ("files", "4.5.6")
+    assert _digests([stored]) == ["unknown"]
 
 
 def test_a_call_sent_before_its_listing_was_read_still_names_it(tmp_path: Path) -> None:

@@ -1087,9 +1087,12 @@ response — are recorded; the proxy never rewrites bytes.
 is `"unknown"` for every MCP call. `extensions["io.novafabric.mcp_tool_definition_digest"]`, from
 the hook and from both proxy transports, is a `sha256:` digest of the definition (name, description,
 schemas and every other field) from the last `tools/list` asked for before the call. A server that
-changes a tool under the same name changes the digest. It is `"unknown"` when no listing before the
-call offered the tool, or when the listing was over the proxy's recording limit. The description and
-schemas are not stored, and secrets are redacted before the digest is taken. In HTTP mode the proxy
+changes a tool under the same name changes the digest. The description and schemas are not stored, and
+secrets are redacted before the digest is taken. It is `"unknown"` when it is not certain which definition
+applied: the tool is not on the current list, or a listing asked for before the call failed, was over the
+recording limit, or had not been answered when the call was. Only the tool that is called is digested,
+beside the call, so a long list does not delay it. A definition over 64,000 characters, a tool name over
+256, or a digest not ready 50 ms after the call ended also reads `"unknown"`. In HTTP mode the proxy
 keeps one list for all its clients, so if the server offers them different definitions, the digest
 is that of the last one offered to any of them. [`nova diff`](#nova-diff-capsule-a-capsule-b)
 says when it differs between two runs. Replay does not compare it: in a mocked replay `list_tools`
