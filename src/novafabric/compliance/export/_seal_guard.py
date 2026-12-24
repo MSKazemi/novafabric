@@ -268,9 +268,13 @@ def seal_verdict_for_reading(
     return _verdict(capsule_dir, must_cover, profile_loader, run_log)
 
 
-def broken_seal(capsule_dir: Path) -> ReportSeal:
-    """``invalid`` or ``digest_mismatch`` for a seal that does not verify; else empty."""
-    verdict = _verdict(capsule_dir)
+def broken_seal(capsule_dir: Path, *, exported: bool = False) -> ReportSeal:
+    """``invalid`` or ``digest_mismatch`` for a seal that does not verify; else empty.
+
+    With *exported*, for an answer that carries what an export would write, also ``invalid``
+    where :func:`seal_verdict` refuses because the NovaSeal configuration cannot be used.
+    """
+    verdict = seal_verdict(capsule_dir) if exported else _verdict(capsule_dir)
     if verdict.coverage != "invalid":
         return ReportSeal()
     binding = capsule_digest_binding(capsule_dir)

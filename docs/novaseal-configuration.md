@@ -50,8 +50,9 @@ The rest does not refuse it. `nova export-nis2`, `export-annex-iv`, `export-hipa
 `nova evidence completeness`, `nova audit map`, `nova diff` and the other
 [reports that name a broken seal](cli-reference.md#empty-or-damaged-capsules-works-today) are written, and
 a `note:` on stderr says that it cannot be ruled out that a seal was removed. Run lists and pages show the capsule as
-not sealed unless the log shows that its seal was removed, and do not say it. None of these is a statement that the
-capsule was never sealed: ask `nova verify`, which says what was not checked.
+not sealed unless the log shows that its seal was removed, and do not say it.
+`GET /api/lineage/{run_id}/emit-openlineage` answers and says it (`seal_reason: seal_config_unusable`).
+None of these is a statement that the capsule was never sealed: ask `nova verify`, which says what was not checked.
 
 Both the refusals and the failure of `nova assure` include capsules that were never sealed: nothing
 tells them from one whose seal was removed.

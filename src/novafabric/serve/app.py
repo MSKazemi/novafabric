@@ -4619,8 +4619,8 @@ def create_app(
         await _hold_lineage_to_limits(cdir, request, manifest=True)
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
 
-        # A read answer that sends nothing, so it says so beside the events.
-        seal = await asyncio.to_thread(broken_seal, cdir)
+        # A read answer that sends nothing, so what the command refuses is said beside the events.
+        seal = await asyncio.to_thread(broken_seal, cdir, exported=True)
         skipped: dict[str, int] = {}
         try:
             from novafabric.lineage._openlineage import (  # noqa: PLC0415

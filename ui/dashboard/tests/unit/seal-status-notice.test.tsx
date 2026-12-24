@@ -24,6 +24,14 @@ describe('SealStatusNotice', () => {
     expect(alert.textContent).toContain('does not cover every file');
     expect(alert.textContent).not.toContain('failed');
   });
+
+  it('does not blame a run whose seal could not be checked', () => {
+    render(<SealStatusNotice source={{ seal_status: 'invalid', seal_reason: 'seal_config_unusable' }} />);
+    const text = screen.getByRole('alert').textContent;
+    expect(text).toContain('could not be checked');
+    expect(text).toContain('NovaSeal configuration of the server');
+    expect(text).not.toContain('failed verification');
+  });
 });
 
 describe('ScanCoverage over a seal that does not verify', () => {

@@ -14146,7 +14146,7 @@ public key is not the key the signature verified under), `seal_is_a_link`,
 `timestamp_invalid`, `signing_intent_mismatch`, `signer_chain_invalid` (the `ca_bundle` in
 `novaseal.yaml` does not vouch for the signer), `timestamp_untrusted` (its `tsa_ca_certs` do not
 vouch for the timestamp, or there is none), `seal_config_unusable` (only from an export, an MLflow
-link, the evidence gate, a Ray report, a refused replay or score, or `nova eval run`: the NovaSeal configuration on this host cannot be used, so nothing was checked), `verification_error` or `seal_failed` for a seal that
+link, the evidence gate, a Ray report, a refused replay or score, `nova eval run`, or `GET /api/lineage/{run_id}/emit-openlineage`: the NovaSeal configuration on this host cannot be used, so nothing was checked), `verification_error` or `seal_failed` for a seal that
 fails, and
 `unbound_files` or `no_evidence_digests` for one that verifies but does not bind the evidence
 streams. `nova verify <capsule>` still prints every failed check in full.
