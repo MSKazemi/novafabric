@@ -49,7 +49,10 @@ from novafabric.capture._url_params import NESTED_CREDENTIAL_PARAMS, innermost_n
 #: percent-encoded secret parameter name (``?pass%77ord=``) as written out, so the
 #: rules that go by the name see it, and masks a nested parameter whose innermost name
 #: is a secret one (``?user[password]=``).
-REDACTION_RULESET_VERSION = "v14"
+#: v15 takes the URL-query names from the list a capsule is masked by, which adds
+#: ``client_assertion``, and masks the value of each up to the next parameter, not
+#: only to a ``,``.
+REDACTION_RULESET_VERSION = "v15"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -130,14 +133,14 @@ _HEADER_SECRET_RE = re.compile(
 #: signed-URL parameters of S3 (``X-Amz-Signature``, ``X-Amz-Credential``,
 #: ``X-Amz-Security-Token``), GCS (``X-Goog-Signature``, ``X-Goog-Credential``),
 #: Azure SAS (``sig``) and the generic ``signature``/``token``/``access_token``;
-#: v6 adds ``ticket`` (``nova serve``'s single-use download ticket).
+#: v6 adds ``ticket`` (``nova serve``'s single-use download ticket); from v15 every
+#: name of the capsule scanner's list. ``key`` is not here: the key rule above has it.
 #: Only after ``?``, ``&`` or ``;``, so prose like "sig=" in a sentence is kept;
 #: the value runs to the next ``&``, ``#``, space or quote, so the other
 #: parameters stay readable. ``code`` (v12) counts from 16 characters only: shorter
 #: ones are status, country or error codes.
 _QUERY_SECRET_NAMES = (
-    r"x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|"
-    r"x-goog-credential|sig|signature|access_token|token|ticket"
+    "x-goog-credential|ticket|" + "|".join(re.escape(name) for name in NESTED_CREDENTIAL_PARAMS)
 )
 _QUERY_SECRET_RE = re.compile(
     r"([?&;](?:"
@@ -318,8 +321,7 @@ def _nested_name_is_secret(name: str) -> bool:
     """
     innermost = innermost_name(name)
     return bool(innermost) and bool(
-        innermost.lower() in NESTED_CREDENTIAL_PARAMS  # what a capsule masks
-        or DENY_KEY_PATTERN.search(innermost)
+        DENY_KEY_PATTERN.search(innermost)
         or re.fullmatch(_QUERY_SECRET_NAMES, innermost, re.IGNORECASE)
     )
 
