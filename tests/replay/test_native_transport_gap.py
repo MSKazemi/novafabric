@@ -5,7 +5,8 @@ uvloop open their TCP connections in native code, so a model client built on eit
 live service while ``network_connections_live`` reads 0 and ``network_observation_coverage``
 reads ``complete`` (measured with a loopback server as the oracle). The report now names such a
 transport (``network_observation_gaps``) and its coverage is ``partial``: the connection count
-is a lower bound, and "zero live calls" is not evidence that none were made.
+is a lower bound, and "zero live calls" is not evidence that none were made. The fidelity
+verdict of such a run is never ``faithful``.
 
 This reports the gap. It does not change the fidelity verdict, which stays what it was
 (a `--require-faithful` gate on it is planned, not implemented), and it does not turn a socket
@@ -89,6 +90,7 @@ elif STEP == "uvloop":
     loop.close()
 elif STEP == "grpc-and-socket":
     import grpc
+    grpc.insecure_channel(f"127.0.0.1:{PORT}").close()
     socket.create_connection(("127.0.0.1", PORT), timeout=5).close()
 elif STEP == "novafabric":
     # what an instrumented workload loads from NovaFabric: capture, OTel exporter, client
@@ -240,7 +242,12 @@ def test_a_native_transport_connection_is_a_reported_gap_not_a_zero_count(
     flat = _flat(result.output)
     assert f"native transport {transport}" in flat
     assert "lower bound" in flat
-    # Reported only: the verdict and the model counter are not changed by this.
+    # Everything compared was equal, and a live call may still have been made: cannot tell.
+    fidelity = doc["fidelity"]
+    assert fidelity["verdict"] == "not_compared", fidelity
+    (coverage,) = [c for c in fidelity["checks"] if c["name"] == "network_coverage"]
+    assert coverage["equal"] is None
+    assert transport in fidelity["reason"]
     assert contract["model_calls_live"] == 0
 
 
@@ -299,6 +306,7 @@ def test_a_request_through_a_native_http_client_leaves_coverage_partial(
     assert contract["network_observation_coverage"] == "partial"
     assert contract["network_observation_gaps"] == [client]
     assert f"native transport {client}" in _flat(result.output)
+    assert doc["fidelity"]["verdict"] == "not_compared", doc["fidelity"]
     strict, _ = work.replay(next(work.runs.iterdir()), "--require-faithful")
     assert strict.exit_code == 4, strict.output
 

@@ -494,8 +494,8 @@ ROWS: tuple[SurfaceRow, ...] = (
             "(`MockTransport`, a delegating `BaseTransport`) is served the same way "
             "(ADR-0324 amendment); a gRPC transport is not recorded, and `grpcio` connects in "
             "native code the network observer does not see, so no replay check fails on it (a "
-            "process that loads `grpcio` is named in `network_observation_gaps` and the "
-            "coverage is `partial`; the verdict is not changed by it)"
+            "process that opens a `grpcio` channel is named in `network_observation_gaps`, the "
+            "coverage is `partial` and the verdict is never `faithful`)"
         ),
         streaming="as the generic wire row",
         asynchronous="as the generic wire row",

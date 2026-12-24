@@ -275,7 +275,8 @@ def test_a_unix_socket_connection_is_a_reported_gap_not_a_zero_count(work: Workl
     assert contract["network_observation_gaps"] == ["unix_socket"]
     assert contract["network_observation_coverage"] == "partial"
     assert "unix_socket" in " ".join(result.output.split())
-    # reported only: the verdict value and the exit code are not changed by the gap
+    assert doc["fidelity"]["verdict"] == "not_compared", doc["fidelity"]
+    # the exit code still says how the replayed process ended
     assert result.exit_code == 0, result.output
 
 

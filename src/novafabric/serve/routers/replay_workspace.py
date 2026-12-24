@@ -138,6 +138,9 @@ MAX_LISTED_REPLAYS: Final[int] = 10
 #: Per-call rows returned per replay; the rest are counted in ``calls_not_listed``.
 MAX_CALL_ROWS: Final[int] = 200
 
+#: Most ``network_observation_gaps`` listed per result (the set the replay writes is closed).
+MAX_LISTED_GAPS: Final[int] = 32
+
 _RESULT_FILE: Final[str] = "replay_result.yaml"
 _REPLAY_CAPSULE_FILE: Final[str] = "capsule.yaml"
 _PLACEHOLDER_EXT: Final[str] = "io.novafabric.replay_placeholder"
@@ -206,6 +209,10 @@ class RecordedReplay(BaseModel):
     #: The result's ``fidelity`` block exactly as written; ``None`` when it has none
     #: (modes other than ``mocked``, or a result older than the verdict).
     fidelity: dict[str, Any] | None = None
+    #: ``replay_contract.network_observation_coverage`` as written. A ``faithful`` verdict
+    #: beside ``partial`` or ``none`` was recorded before coverage decided the verdict.
+    network_observation_coverage: str | None = None
+    network_observation_gaps: list[str] = []
     #: Recorded counters (see :data:`_RESULT_COUNTERS` / :data:`_CONTRACT_COUNTERS`).
     counts: dict[str, int | None] = {}
     calls: list[CallProvenance] = []
@@ -440,6 +447,9 @@ def _recorded_replay(replay_dir: Path, doc: dict[str, Any]) -> RecordedReplay:
 
     calls, calls_state, not_listed, calls_error = _calls(replay_dir)
     fidelity = doc.get("fidelity")
+    contract = doc.get("replay_contract")
+    contract = contract if isinstance(contract, dict) else {}
+    gaps = contract.get("network_observation_gaps")
     reason = _str_or_none(doc.get("divergence_reason"))
     if reason is not None:
         reason = redact_secrets_in_text(reason)[:_MAX_ERROR_CHARS]
@@ -453,6 +463,9 @@ def _recorded_replay(replay_dir: Path, doc: dict[str, Any]) -> RecordedReplay:
         exit_code=_int_or_none(doc.get("exit_code")),
         divergence_reason=reason,
         fidelity=fidelity if isinstance(fidelity, dict) else None,
+        network_observation_coverage=_str_or_none(contract.get("network_observation_coverage")),
+        network_observation_gaps=[str(g)[:64] for g in gaps[:MAX_LISTED_GAPS]]
+        if isinstance(gaps, list) else [],
         counts=_counts(doc),
         calls=calls,
         calls_state=calls_state,

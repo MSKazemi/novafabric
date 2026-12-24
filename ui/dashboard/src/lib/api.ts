@@ -1745,6 +1745,9 @@ export interface RecordedReplay {
   divergence_reason: string | null;
   /** The recorded verdict block, verbatim; null when the result has none. */
   fidelity: ReplayFidelity | null;
+  /** `complete`, `partial` or `none`, as recorded; absent from an older server. */
+  network_observation_coverage?: string | null;
+  network_observation_gaps?: string[];
   counts: Record<string, number | null>;
   calls: ReplayCallProvenance[];
   calls_state: 'present' | 'absent' | 'invalid' | 'over_limit';
