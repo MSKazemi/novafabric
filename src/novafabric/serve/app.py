@@ -64,6 +64,7 @@ from novafabric._capsule_fs import (
     read_capsule_text,
     read_required_capsule_text,
 )
+from novafabric._decode_error import without_document
 from novafabric._lines import split_lines
 from novafabric._safe_path import is_safe_path_segment
 from novafabric._sqlite_util import read_database
@@ -1900,7 +1901,8 @@ def create_app(
 
         Never a file a capsule's seal covers, nor a directory in a sealed capsule.
         Unless the route writes a *directory*, never a folder either: a write root that
-        does not exist yet would be created as a file, and refuse every later export.
+        does not exist yet, or a folder above one, would be created as a file, and refuse
+        every later export.
         """
         from novafabric.cli._sealed_output import (  # noqa: PLC0415
             sealed_directory_reason,
@@ -1915,7 +1917,10 @@ def create_app(
         )
         if reason is not None:
             raise HTTPException(status_code=409, detail=reason)
-        if not directory and (target.is_dir() or target in _serve_paths.write_roots()):
+        if not directory and (
+            target.is_dir()
+            or any(root.is_relative_to(target) for root in _serve_paths.write_roots())
+        ):
             raise HTTPException(
                 status_code=400, detail="path names a folder; name a file inside it"
             )
@@ -4234,7 +4239,7 @@ def create_app(
                     where="evidence bundle verify",
                     message=f"Bundle '{bundle_id}' is not a valid ZIP",
                 )
-            ) from exc
+            ) from without_document(exc)
 
         errors = check.outcome.problems() + check.timestamp_errors
         # Only runs a verified run statement signs are reported or looked up
@@ -11755,7 +11760,7 @@ def create_app(
             raise HTTPException(
                 status_code=500,
                 detail=client_error_text(exc, where="POST /api/compliance/export/c2pa"),
-            ) from exc
+            ) from without_document(exc)
 
     # ---------- GDPR RoPA export (nova export-ropa — cap-007) ----------
 
@@ -14978,7 +14983,9 @@ def _proof_document(
             ).decode("utf-8")
         proof = json.loads(text)
     except (ValueError, RecursionError, CapsuleEntryError) as exc:
-        raise HTTPException(status_code=422, detail=_UNUSABLE_PROOF_DETAIL) from exc
+        raise HTTPException(
+            status_code=422, detail=_UNUSABLE_PROOF_DETAIL
+        ) from without_document(exc)
     if not isinstance(proof, dict):
         raise HTTPException(status_code=422, detail=_UNUSABLE_PROOF_DETAIL)
     return proof

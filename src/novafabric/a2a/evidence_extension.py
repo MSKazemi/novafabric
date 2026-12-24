@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from novafabric._decode_error import without_document
 from novafabric._json_depth import check_nesting
 from novafabric.capture._credential_names import credential_name_in
 from novafabric.capture.secrets import redact_secrets_in_text
@@ -174,7 +175,9 @@ def read_evidence_extension(card: bytes) -> EvidenceClaim | None:
     except EvidenceExtensionError:
         raise
     except (ValueError, RecursionError) as exc:  # deep nesting is not a ValueError
-        raise EvidenceExtensionError("the Agent Card is not readable JSON") from exc
+        raise EvidenceExtensionError(
+            "the Agent Card is not readable JSON"
+        ) from without_document(exc)
     root = _object(document, "the Agent Card")
     capabilities = _object(root.get("capabilities", {}), "capabilities")
     extensions = capabilities.get("extensions", [])

@@ -31,6 +31,7 @@ from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from pydantic import BaseModel
 
+from novafabric._decode_error import without_document
 from novafabric._lines import split_lines
 from novafabric._paths import nova_home
 from novafabric._safe_path import (
@@ -175,7 +176,7 @@ def load_state(node_id: str, state_dir: Path | None = None) -> RatchetState:
         # The file name only: this message reaches `nova serve` callers.
         raise RatchetError(
             f"corrupt ratchet state for node {node_id!r} ({path.name})"
-        ) from exc
+        ) from without_document(exc)
     return state
 
 
@@ -283,7 +284,7 @@ class EpochRegistry:
         except (OSError, UnicodeDecodeError) as exc:
             raise RatchetError(
                 f"epoch registry unreadable ({self._path.name}): {type(exc).__name__}"
-            ) from exc
+            ) from without_document(exc)
         records: list[EpochRecord] = []
         for lineno, line in enumerate(split_lines(text), start=1):
             line = line.strip()

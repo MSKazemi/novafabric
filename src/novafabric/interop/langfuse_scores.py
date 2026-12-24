@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, Mapping
 
+from novafabric._decode_error import without_document
 from novafabric.eval.score_config import ScoreConfigViolation
 from novafabric.eval.score_submission import (
     IdempotencyConflictError,
@@ -301,7 +302,9 @@ def _parse(data: bytes) -> tuple[list[dict[str, Any]], bool]:
             document = [document]
     except (ValueError, RecursionError) as exc:
         # Not the decoder's message: it can quote the file.
-        raise LangfuseScoreImportError("score input is not usable JSON or JSON Lines") from exc
+        raise LangfuseScoreImportError(
+            "score input is not usable JSON or JSON Lines"
+        ) from without_document(exc)
     if not isinstance(document, list) or not all(isinstance(r, dict) for r in document):
         raise LangfuseScoreImportError("score input is not a list of score objects")
     if len(document) > MAX_RECORDS:

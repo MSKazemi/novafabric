@@ -28,6 +28,7 @@ import re
 import threading
 from pathlib import Path
 
+from novafabric._decode_error import without_document
 from novafabric._safe_path import fsync_dir
 from novafabric.trust.envelope_encryption import (
     DekUnwrapError,
@@ -92,7 +93,9 @@ def revoked_tenants(kek_dir: Path) -> frozenset[str]:
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise TenantRevocationListError(f"{REVOKED_TENANTS_FILE} is not UTF-8") from exc
+        raise TenantRevocationListError(
+            f"{REVOKED_TENANTS_FILE} is not UTF-8"
+        ) from without_document(exc)
     names = (line.strip() for line in text.splitlines())
     return frozenset(n for n in names if n and not n.startswith("#"))
 

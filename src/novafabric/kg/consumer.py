@@ -23,6 +23,7 @@ from novafabric._capsule_fs import (
     open_capsule_file,
     read_capsule_text_or_none,
 )
+from novafabric._decode_error import without_document
 from novafabric._dsn import redact_url_credentials
 from novafabric._lines import split_lines
 from novafabric._paths import evidence_dir
@@ -329,7 +330,7 @@ class CapsuleEventConsumer:
             # end the drain like an empty subject, and the caller reported success.
             detail = f"{type(exc).__name__}: {redact_url_credentials(str(exc))}"
             logger.error("CapsuleEventConsumer.iter_from_nats: %s", detail)
-            raise NatsIngestError(detail) from exc
+            raise NatsIngestError(detail) from without_document(exc)
         finally:
             if nc is not None:
                 try:

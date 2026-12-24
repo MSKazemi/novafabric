@@ -13,6 +13,7 @@ import socket
 import struct
 from typing import Any
 
+from novafabric._decode_error import decode_utf8
 from novafabric.daemon import PROTO_VERSION
 
 __all__ = [
@@ -82,7 +83,7 @@ def read_frame(sock: socket.socket) -> dict[str, Any] | None:
     if body is None:
         return None
     try:
-        result = json.loads(body.decode("utf-8"))
+        result = json.loads(decode_utf8(body))
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise ProtocolError(f"frame is not UTF-8 JSON: {type(exc).__name__}") from None
     if not isinstance(result, dict):

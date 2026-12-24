@@ -32,6 +32,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from novafabric._decode_error import without_document
 from novafabric.evidence.intoto import (
     DSSE_PAYLOAD_TYPE,
     INTOTO_STATEMENT_TYPE,
@@ -257,7 +258,9 @@ def _span_links(data: bytes) -> tuple[dict[str, list[SpanLink]], int]:
     try:
         spans = parse_otlp_json(json.loads(data))
     except (OTLPIngestError, ValueError, RecursionError, TypeError, AttributeError) as exc:
-        raise K8sAuditSourceError("OTLP source is not an OTLP/JSON trace export") from exc
+        raise K8sAuditSourceError(
+            "OTLP source is not an OTLP/JSON trace export"
+        ) from without_document(exc)
     links: dict[str, list[SpanLink]] = {}
     ambiguous = 0
     for span in spans:

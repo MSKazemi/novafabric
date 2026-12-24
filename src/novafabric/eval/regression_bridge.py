@@ -44,6 +44,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from novafabric._capsule_fs import CapsuleEntryError, list_capsule, read_capsule_file
 from novafabric._capsule_incomplete import incomplete_capsule_kind
 from novafabric._capsule_manifest import CapsuleManifestError, read_capsule_manifest
+from novafabric._decode_error import without_document
 from novafabric._lines import split_lines
 from novafabric._record_limit import check_record_count
 from novafabric._safe_path import atomic_write_bytes
@@ -290,7 +291,7 @@ def _load_items(path: Path) -> list[DatasetItem]:
     try:
         return list(load_dataset(path).items)
     except (DatasetError, UnicodeDecodeError) as exc:
-        raise RegressionBridgeError(str(exc)) from exc
+        raise RegressionBridgeError(str(exc)) from without_document(exc)
 
 
 def _overlaps_holdout(

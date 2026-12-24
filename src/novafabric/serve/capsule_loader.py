@@ -30,6 +30,7 @@ from novafabric._capsule_incomplete import (
     capture_incomplete_note,
     manifest_marks_incomplete,
 )
+from novafabric._decode_error import decode_utf8
 from novafabric._time_bounds import stored_time
 from novafabric.capsule._manifest_write import is_sealed
 from novafabric.capsule._unseal import has_kept_seal
@@ -141,7 +142,7 @@ def load_capsule_manifest(
     except FileNotFoundError:
         raise FileNotFoundError(f"capsule.yaml not found in {capsule_dir}") from None
     try:
-        text = raw.decode("utf-8")
+        text = decode_utf8(raw)
     except UnicodeDecodeError:
         raise ManifestFormatError(f"capsule.yaml in {capsule_dir} is not UTF-8") from None
     try:

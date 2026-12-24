@@ -38,6 +38,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from novafabric._decode_error import without_document
+
 if TYPE_CHECKING:
     from novafabric.object_capsule_store.worm.base import WormAdapter
 
@@ -156,7 +158,9 @@ def load_legacy_inventory(path: Path, *, expected_sha256: str | None = None) -> 
     try:
         data = json.loads(raw)
     except (ValueError, UnicodeDecodeError) as exc:
-        raise LegacyInventoryError(f"legacy-object inventory {path} is not JSON") from exc
+        raise LegacyInventoryError(
+            f"legacy-object inventory {path} is not JSON"
+        ) from without_document(exc)
     if not isinstance(data, dict) or data.get("format") != INVENTORY_FORMAT:
         raise LegacyInventoryError(
             f"legacy-object inventory {path} lacks format {INVENTORY_FORMAT!r}"
