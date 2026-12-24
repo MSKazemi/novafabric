@@ -15,7 +15,7 @@ integration's own source of truth and says plainly what it does **not** cover.
 | [Failing runs to regression datasets](regression-datasets.md) | **experimental** | Promote a reviewed failing run into a local, versioned experiment dataset. Python API only. |
 | [NVIDIA Run:ai](runai.md) | **experimental** (offline only, synthetic data) | Sign a statement about one exported Run:ai workload, bind it to a capsule, and try it with a local reference agent. No connector; never run on Run:ai. |
 | [Ray Core](ray-core.md) | **experimental** | Opt-in decorator that writes one capsule per observed execution of a Ray task or actor method. |
-| [Ray Serve requests](ray-serve.md) | **experimental** | Opt-in decorator that writes one metadata-only capsule per request handled by a deployment method. Tested with fakes, not against a running Ray Serve. |
+| [Ray Serve requests](ray-serve.md) | **experimental** | Opt-in decorator that writes one metadata-only capsule per request handled by a deployment method, with the outcome of a streamed answer. Tested with fakes, not against a running Ray Serve. |
 | [Ray Train workers](ray-train.md) | **experimental** (not yet run on a real Ray cluster) | Opt-in decorator that writes one capsule per training-worker execution, with rank, world size and checkpoint digests marked verified or self-reported. |
 | [Writing a hook plugin](writing-a-hook-plugin.md) | **experimental** | The wire-level capture plugin contract, for instrumenting an SDK NovaFabric does not know about. |
 | [MCP evidence server (stdio)](mcp-evidence-server.md) | **experimental** (new in v0.110.0) | Let an MCP client list, summarize and verify local capsules offline, read-only, within directories you name. No prompt or response content is returned. |

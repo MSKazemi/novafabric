@@ -10,9 +10,12 @@ replica's node by a background thread::
 
 Ray is never imported here and is not a NovaFabric dependency.
 
-**Metadata only.** Arguments, return values, headers and exception messages are not read into
-the receipt, and no wire hooks are installed, so model calls made inside the request are not
-recorded (``metadata.wire_capture`` is ``skipped-concurrent``).
+A streamed answer (a generator handler, or a response with a ``body_iterator`` such as
+Starlette's ``StreamingResponse``) gets its receipt when the stream ends, is cancelled or fails.
+
+**Metadata only.** Arguments, return values, stream chunks, headers and exception messages are not
+read into the receipt, and no wire hooks are installed, so model calls made inside the request are
+not recorded (``metadata.wire_capture`` is ``skipped-concurrent``).
 
 **Never in the way.** The request path reads the replica context and puts one small record on a
 bounded queue; when the queue is full the receipt is dropped and counted, and a capture failure
@@ -34,14 +37,15 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Callable
+import weakref
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
 from novafabric.adapters._capsule import AdapterCapture, _now, resolve_data_dir
 from novafabric.adapters._streaming import ABANDONED, CANCELLED
-from novafabric.capture._locks import CaptureLock
+from novafabric.capture._locks import CaptureLock, defer, drain_deferred
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.hooks._lifecycle import guarded
@@ -51,6 +55,9 @@ logger = logging.getLogger(__name__)
 
 EXTENSION_KEY = "io.novafabric.ray_serve"
 UNKNOWN = "unknown"
+#: ``outcome_scope``: what the status of a receipt speaks about.
+HANDLER_RETURN = "handler_return"
+STREAM_END = "stream_end"
 #: Receipts waiting to be written, per process. Beyond it they are dropped, not waited for.
 MAX_PENDING = 64
 _MAX_VALUE = 256
@@ -59,6 +66,7 @@ _MAX_VALUE = 256
 _REQUEST_ID = re.compile(r"[A-Za-z0-9._:\-]{1,128}")
 _HOOK = "adapter-ray_serve"
 _F = TypeVar("_F", bound=Callable[..., Any])
+_T = TypeVar("_T")
 
 
 @dataclass
@@ -74,6 +82,7 @@ class _Receipt:
     duration_ms: int = 0
     error_type: str | None = None
     partial_reason: str | None = None
+    submitted: bool = False
 
 
 _PENDING: queue.Queue[_Receipt] = queue.Queue(maxsize=MAX_PENDING)
@@ -89,8 +98,8 @@ def capture_request(
 ) -> Callable[[_F], _F]:
     """Decorate a Ray Serve deployment method so each request writes a metadata receipt.
 
-    The outcome is that of the handler's return: a streaming response it returns may still
-    fail afterwards. Generator handlers are refused for that reason.
+    The outcome is that of the handler's return, or of the end of the stream when the handler
+    is a generator or returns a streaming response (``outcome_scope`` says which).
 
     *request_id* is a plain function called with the handler's own arguments (``self`` included)
     before the handler runs; it returns the Ray Serve request id. For an HTTP deployment that is
@@ -100,9 +109,55 @@ def capture_request(
     """
 
     def decorate(func: _F) -> _F:
-        if inspect.isgeneratorfunction(func) or inspect.isasyncgenfunction(func):
-            raise TypeError("capture_request does not support generator handlers")
         label = name or func.__qualname__
+
+        # Ray Serve looks at the kind of function, so each kind keeps its own wrapper.
+        if inspect.isasyncgenfunction(func):
+
+            @functools.wraps(func)
+            async def asyncgen_wrapper(*args: Any, **kwargs: Any) -> Any:
+                receipt = _begin(label, data_dir, request_id, args, kwargs)
+                stream = func(*args, **kwargs)
+                try:
+                    step = stream.__anext__()
+                    # Not "async for": Ray Serve throws a cancellation in at the yield, and the
+                    # handler has to get it there.
+                    while True:
+                        try:
+                            item = await step
+                        except StopAsyncIteration:
+                            break
+                        try:
+                            sent = yield item
+                        except GeneratorExit:
+                            await stream.aclose()
+                            raise
+                        except BaseException as exc:  # noqa: BLE001 -- the handler decides
+                            _record(receipt, exc)
+                            step = stream.athrow(exc)
+                        else:
+                            step = stream.asend(sent)
+                except BaseException as exc:
+                    _submit(receipt, exc, STREAM_END)
+                    raise
+                _submit(receipt, None, STREAM_END)
+
+            return asyncgen_wrapper  # type: ignore[return-value]
+
+        if inspect.isgeneratorfunction(func):
+
+            @functools.wraps(func)
+            def gen_wrapper(*args: Any, **kwargs: Any) -> Any:
+                receipt = _begin(label, data_dir, request_id, args, kwargs)
+                try:
+                    value = yield from func(*args, **kwargs)
+                except BaseException as exc:
+                    _submit(receipt, exc, STREAM_END)
+                    raise
+                _submit(receipt, None, STREAM_END)
+                return value
+
+            return gen_wrapper  # type: ignore[return-value]
 
         if inspect.iscoroutinefunction(func):
 
@@ -110,12 +165,11 @@ def capture_request(
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
                 receipt = _begin(label, data_dir, request_id, args, kwargs)
                 try:
-                    return await guarded(func(*args, **kwargs))
+                    result = await guarded(func(*args, **kwargs))
                 except BaseException as exc:
-                    _record(receipt, exc)
+                    _submit(receipt, exc)
                     raise
-                finally:
-                    _submit(receipt)
+                return _returned(result, receipt)
 
             return async_wrapper  # type: ignore[return-value]
 
@@ -123,12 +177,11 @@ def capture_request(
         def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
             receipt = _begin(label, data_dir, request_id, args, kwargs)
             try:
-                return func(*args, **kwargs)
+                result = func(*args, **kwargs)
             except BaseException as exc:
-                _record(receipt, exc)
+                _submit(receipt, exc)
                 raise
-            finally:
-                _submit(receipt)
+            return _returned(result, receipt)
 
         return sync_wrapper  # type: ignore[return-value]
 
@@ -137,8 +190,12 @@ def capture_request(
 
 def flush(timeout: float = 10.0) -> bool:
     """Wait until queued receipts are written; ``False`` when *timeout* passed first."""
+    deadline = time.monotonic() + timeout
+    handed_on = drain_deferred(timeout)
     with _PENDING.all_tasks_done:
-        return _PENDING.all_tasks_done.wait_for(lambda: not _PENDING.unfinished_tasks, timeout)
+        return handed_on and _PENDING.all_tasks_done.wait_for(
+            lambda: not _PENDING.unfinished_tasks, max(0.0, deadline - time.monotonic())
+        )
 
 
 def _begin(
@@ -185,12 +242,70 @@ def _record(receipt: _Receipt | None, exc: BaseException) -> None:
         receipt.partial_reason = ABANDONED
 
 
-def _submit(receipt: _Receipt | None) -> None:
-    if receipt is None:
+class _Body:
+    """The body of a streaming response, passed through unread, with its receipt."""
+
+    def __init__(self, inner: AsyncIterator[Any], receipt: _Receipt) -> None:
+        self._inner = inner
+        self._receipt = receipt
+        # A client that leaves before or between two chunks: nobody reads on, so nothing raises.
+        weakref.finalize(self, _submit, receipt, GeneratorExit(), STREAM_END)
+
+    def __aiter__(self) -> _Body:
+        return self
+
+    async def __anext__(self) -> Any:
+        try:
+            return await self._inner.__anext__()
+        except StopAsyncIteration:
+            _submit(self._receipt, None, STREAM_END)
+            raise
+        except BaseException as exc:
+            _submit(self._receipt, exc, STREAM_END)
+            raise
+
+    def __getattr__(self, name: str) -> Any:  # aclose, and what else the body has
+        return getattr(self._inner, name)
+
+
+def _returned(result: _T, receipt: _Receipt | None) -> _T:
+    """*result*, after its receipt is queued, or set up to be when its stream ends."""
+    if receipt is not None:
+        try:
+            body: Any = getattr(result, "body_iterator", None)
+            if hasattr(body, "__aiter__"):
+                result.body_iterator = _Body(body.__aiter__(), receipt)  # type: ignore[attr-defined]
+                return result
+        except Exception as exc:  # noqa: BLE001 -- the answer goes out as it is
+            note_capture_failure(_HOOK, "stream", exc)
+    _submit(receipt)
+    return result
+
+
+def _submit(
+    receipt: _Receipt | None, exc: BaseException | None = None, scope: str = HANDLER_RETURN
+) -> None:
+    """Queue *receipt*, once: whoever sees the end first."""
+    if receipt is None or receipt.submitted:
         return
+    receipt.submitted = True
     try:
+        if exc is not None:
+            _record(receipt, exc)
+        receipt.facet["outcome_scope"] = scope
         receipt.finished_at = _now()
         receipt.duration_ms = int((time.monotonic() - receipt.t0) * 1000)
+        if isinstance(exc, GeneratorExit):
+            # Closed, perhaps by the garbage collector on a thread that holds the queue's lock.
+            defer(_enqueue, receipt)
+        else:
+            _enqueue(receipt)
+    except Exception as failure:  # noqa: BLE001 -- capture never fails the request
+        note_capture_failure(_HOOK, "submit", failure)
+
+
+def _enqueue(receipt: _Receipt) -> None:
+    try:
         _start_worker()
         _PENDING.put_nowait(receipt)
     except Exception as exc:  # noqa: BLE001 -- includes queue.Full
@@ -265,7 +380,6 @@ def _serve_facts() -> dict[str, str]:
     facts = dict.fromkeys(
         ("app_name", "deployment", "replica_id", "multiplexed_model_id", "request_id"), UNKNOWN
     )
-    facts["outcome_scope"] = "handler_return"
     # Only a Ray Serve that the replica already imported: never import on the request path.
     serve = sys.modules.get("ray.serve")
     if serve is None:

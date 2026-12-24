@@ -34,17 +34,22 @@ client = _load("client")
 class _Handler(BaseHTTPRequestHandler):
     """The synthetic behaviour of server.py on a standard-library server."""
 
+    served = 0
+
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         pass
 
     def do_POST(self) -> None:  # noqa: N802
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        type(self).served += 1
+        request_id = f"id-{self.served}"
         if payload["model"] == synthetic.MODEL_SLOW:
             time.sleep(synthetic.SLOW_SECONDS)
         try:
             if payload.get("stream"):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
+                self.send_header("X-Request-ID", request_id)
                 self.end_headers()
                 for chunk in synthetic.sse_chunks(payload):
                     self.wfile.write(chunk)
@@ -56,6 +61,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Request-ID", request_id)
             self.end_headers()
             self.wfile.write(data)
         except (BrokenPipeError, ConnectionResetError):
@@ -64,6 +70,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def base_url() -> Iterator[str]:
+    _Handler.served = 0
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -89,11 +96,13 @@ def test_registry_keeps_default_patterns_and_matches_only_the_local_port() -> No
     assert registry.gen_ai_system("http://127.0.0.1:8100/v1/chat/completions") == (
         registry_module.SYSTEM
     )
+    assert registry.is_known("http://127.0.0.1:8100/receipts/v1/chat/completions")
     assert registry.is_known("https://api.openai.com/v1/chat/completions")
     for other in (
         "http://127.0.0.1:81000/v1/chat/completions",
         "http://example.invalid/?u=http://127.0.0.1:8100/v1/",
         "http://127.0.0.1:8100/-/healthz",
+        "http://127.0.0.1:8100/other/v1/chat/completions",
     ):
         assert not registry.is_known(other), other
 
@@ -147,6 +156,70 @@ def test_capture_records_one_call_per_scenario(tmp_path: Path, base_url: str) ->
     ]
     assert len(calls) == len(client.SCENARIOS)
     assert sorted(c["status"] for c in calls) == ["error", "error", "success", "success", "success"]
+    # What demo.py joins to the receipts: the id each answer carried, none for the timeout.
+    assert sorted(_load("demo").response_ids(capsule)) == ["id-1", "id-2", "id-4", "id-5"]
+
+
+def test_the_demo_reads_only_finished_receipts(tmp_path: Path) -> None:
+    demo = _load("demo")
+
+    def manifest(name: str, text: str) -> None:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "capsule.yaml").write_text(text, encoding="utf-8")
+
+    def receipt(request_id: str) -> str:
+        return json.dumps({
+            "status": "partial", "metadata": {"partial_reason": "cancelled"},
+            "extensions": {demo.FACET: {"request_id": request_id, "replica_id": "r1"}},
+        })
+
+    manifest("a", receipt("one"))
+    manifest("b", receipt(demo.START_ID))
+    manifest("c", '{"status": "succ')
+    manifest("d", json.dumps({"status": "success", "extensions": {}}))
+    (tmp_path / "e").mkdir()
+    assert demo.read_receipts(tmp_path) == [
+        {"status": "partial", "reason": "cancelled", "request_id": "one", "replica_id": "r1"}
+    ]
+
+
+def test_the_latency_table_compares_medians_of_the_repeats() -> None:
+    demo = _load("demo")
+    p50 = dict(zip(demo.MODES, ([1.0, 9.0, 2.0], [3.0, 4.0, 3.0], [1.0, 1.0, 1.0]), strict=True))
+    table = demo.compare(
+        {mode: [{"p50_ms": v, "p95_ms": v * 2} for v in values] for mode, values in p50.items()}
+    ).splitlines()
+    assert table[2:] == [
+        "| no capture | 3 | 2.00 (1.00 to 9.00) | 4.00 (2.00 to 18.00) |  |",
+        "| nova capture on the client | 3 | 3.00 (3.00 to 4.00) | 6.00 (6.00 to 8.00) "
+        "| +1.00 ms (+50%) |",
+        "| receipts in the replica | 3 | 1.00 (1.00 to 1.00) | 2.00 (2.00 to 2.00) "
+        "| -1.00 ms (-50%) |",
+    ]
+
+
+def test_a_failed_check_fails_the_demo() -> None:
+    check = _load("demo").Checks()
+    assert not check.passed  # nothing was checked
+    check("one", True)
+    assert check.passed
+    check("two", False)
+    check("three", True)
+    assert not check.passed
+
+
+def test_the_demo_says_that_ray_is_missing(tmp_path: Path) -> None:
+    code = (
+        "import sys, runpy; sys.modules['ray'] = None; "
+        f"sys.argv = ['demo.py', '--out', {str(tmp_path / 'out')!r}]; "
+        f"runpy.run_path({str(EXAMPLE / 'demo.py')!r}, run_name='__main__')"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, cwd=tmp_path, timeout=60
+    )
+    assert result.returncode == 77, result.stdout + result.stderr
+    assert "Ray Serve is not installed" in result.stdout
+    assert not (tmp_path / "out").exists()
 
 
 def test_server_skips_cleanly_without_ray(tmp_path: Path) -> None:
