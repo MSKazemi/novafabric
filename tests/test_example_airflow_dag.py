@@ -10,7 +10,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -38,6 +39,33 @@ def _attempt(**changes: object) -> object:
     }
     fields.update(changes)
     return nova_task.Attempt(**fields)
+
+
+def _check(reference: object, root: Path, **changes: object) -> str:
+    """The check of the capture task that ``_attempt()`` describes."""
+    arguments: dict[str, object] = {
+        "dag_id": "d", "dag_run_id": "manual__2026-01-01T00:00:00+00:00",
+        "task_id": "t", "map_index": -1,
+    }
+    arguments.update(changes)
+    return str(nova_task.check(reference, root, **arguments))
+
+
+def _reference(root: Path, attempt: object, **changes: object) -> dict[str, object]:
+    """What a capture of *attempt* leaves behind, without running nova."""
+    capsule = root / attempt.directory_name() / "0" / "capsule"  # type: ignore[attr-defined]
+    capsule.mkdir(parents=True, exist_ok=True)
+    outcome = nova_task.Outcome(0, nova_task.CAPTURED, str(capsule), "")
+    return {**outcome.reference(attempt), **changes}
+
+
+@pytest.fixture
+def accepts_all(tmp_path: Path) -> str:
+    """A stand-in for nova that accepts every capsule."""
+    fake = tmp_path / "accepting-nova"
+    fake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake.chmod(0o755)
+    return str(fake)
 
 
 @pytest.fixture
@@ -74,7 +102,7 @@ def test_capture_keeps_exit_code_and_writes_a_valid_capsule(
         [sys.executable, AGENT, *extra], tmp_path, _attempt(), nova=nova
     )
     assert (outcome.exit_code, outcome.evidence) == (expected, nova_task.CAPTURED)
-    assert nova_task.check(outcome.capsule_dir, tmp_path, nova=nova) == nova_task.VALID
+    assert _check(outcome.reference(_attempt()), tmp_path, nova=nova) == nova_task.VALID
 
 
 def test_a_retry_does_not_overwrite_the_earlier_capsule(tmp_path: Path, nova: str) -> None:
@@ -130,8 +158,9 @@ def test_missing_nova_is_fail_open_for_capture_and_closed_for_the_check(
     absent = str(tmp_path / "no-such-nova")
     outcome = nova_task.capture([sys.executable, AGENT], tmp_path, _attempt(), nova=absent)
     assert (outcome.exit_code, outcome.evidence) == (0, nova_task.UNAVAILABLE)
-    assert nova_task.check(str(tmp_path), tmp_path, nova=absent) == nova_task.UNAVAILABLE
-    assert nova_task.check(outcome.capsule_dir, tmp_path, nova=absent) == nova_task.MISSING
+    written = _reference(tmp_path, _attempt())
+    assert _check(written, tmp_path, nova=absent) == nova_task.UNAVAILABLE
+    assert _check(outcome.reference(_attempt()), tmp_path, nova=absent) == nova_task.MISSING
 
 
 def test_empty_command_is_refused(tmp_path: Path) -> None:
@@ -139,20 +168,133 @@ def test_empty_command_is_refused(tmp_path: Path) -> None:
         nova_task.capture([], tmp_path, _attempt())
 
 
-def test_check_refuses_a_reference_outside_the_root(tmp_path: Path) -> None:
+def test_check_refuses_a_reference_outside_the_root(tmp_path: Path, accepts_all: str) -> None:
     root = tmp_path / "root"
+    own = _attempt().directory_name()  # type: ignore[attr-defined]
+    outside = tmp_path / "elsewhere" / own / "0" / "capsule"
+    outside.mkdir(parents=True)
     root.mkdir()
-    (tmp_path / "elsewhere").mkdir()
-    outside = f"{root}/../elsewhere"
-    assert nova_task.check(outside, root, nova=sys.executable) == nova_task.INVALID
+    reference = _reference(
+        root, _attempt(), capsule_dir=f"{root}/../elsewhere/{own}/0/capsule"
+    )
+    assert _check(reference, root, nova=accepts_all) == nova_task.INVALID
+
+
+@pytest.mark.parametrize("other", [
+    {"try_number": 2}, {"map_index": 0}, {"task_id": "u"}, {"dag_id": "e"},
+    {"dag_run_id": "manual__2026-01-02T00:00:00+00:00"},
+])
+def test_check_refuses_the_capsule_of_another_attempt(
+    tmp_path: Path, accepts_all: str, other: dict[str, object]
+) -> None:
+    own = _reference(tmp_path, _attempt())
+    foreign = _reference(tmp_path, _attempt(**other))
+    assert _check(own, tmp_path, nova=accepts_all) == nova_task.VALID
+    # Its own reference, pointing at the other attempt's capsule.
+    borrowed = {**own, "capsule_dir": foreign["capsule_dir"]}
+    assert _check(borrowed, tmp_path, nova=accepts_all) == nova_task.INVALID
+    if "try_number" not in other:  # the other run's or task's whole reference
+        assert _check(foreign, tmp_path, nova=accepts_all) == nova_task.INVALID
+
+
+def test_check_refuses_a_link_to_another_attempts_capsule(
+    tmp_path: Path, accepts_all: str
+) -> None:
+    foreign = _reference(tmp_path, _attempt(try_number=2))
+    link = tmp_path / _attempt().directory_name() / "0" / "capsule"  # type: ignore[attr-defined]
+    link.parent.mkdir(parents=True)
+    link.symlink_to(str(foreign["capsule_dir"]), target_is_directory=True)
+    reference = {**foreign, "try_number": 1, "capsule_dir": str(link)}
+    assert _check(reference, tmp_path, nova=accepts_all) == nova_task.INVALID
+
+
+@pytest.mark.parametrize("wrong", [
+    {"try_number": None}, {"try_number": "1"}, {"try_number": True}, {"capsule_dir": "a\0b"},
+    {"capsule_dir": "."},
+])
+def test_check_refuses_a_damaged_reference(
+    tmp_path: Path, accepts_all: str, wrong: dict[str, object]
+) -> None:
+    reference = _reference(tmp_path, _attempt(), **wrong)
+    assert _check(reference, tmp_path, nova=accepts_all) == nova_task.INVALID
+
+
+@pytest.mark.parametrize("reference", [None, {}, [], "text", {"capsule_dir": 3}])
+def test_check_without_a_capsule_reference_is_missing(
+    tmp_path: Path, accepts_all: str, reference: object
+) -> None:
+    assert _check(reference, tmp_path, nova=accepts_all) == nova_task.MISSING
+
+
+def test_limit_a_capsule_copied_into_this_attempts_directory_passes(
+    tmp_path: Path, accepts_all: str
+) -> None:
+    """The README names this limit: the directory is the only link to the attempt."""
+    own = _reference(tmp_path, _attempt())
+    foreign = _reference(tmp_path, _attempt(try_number=2))
+    shutil.rmtree(str(own["capsule_dir"]))
+    shutil.copytree(str(foreign["capsule_dir"]), str(own["capsule_dir"]))
+    assert _check(own, tmp_path, nova=accepts_all) == nova_task.VALID
+
+
+def test_the_dag_checks_the_capsule_of_its_own_run_and_task(
+    tmp_path: Path, accepts_all: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Runs the two task functions of dag.py with a stand-in for Airflow."""
+
+    def task(function: object = None, **_: object) -> object:
+        if function is None:
+            return lambda f: task(f)
+        return MagicMock(function=function)
+
+    ti = SimpleNamespace(dag_id="d", run_id="r", task_id="capture_x", map_index=-1,
+                         try_number=2, xcoms={})
+    ti.xcom_push = lambda key, value: ti.xcoms.update({(ti.task_id, key): value})
+    ti.xcom_pull = lambda task_ids, key: ti.xcoms.get((task_ids, key))
+    sdk = SimpleNamespace(DAG=MagicMock(), task=task, get_current_context=lambda: {"ti": ti})
+    empty = SimpleNamespace(EmptyOperator=MagicMock())
+    for name, module in {
+        "airflow": MagicMock(), "airflow.sdk": sdk, "airflow.providers": MagicMock(),
+        "airflow.providers.standard": MagicMock(),
+        "airflow.providers.standard.operators": MagicMock(),
+        "airflow.providers.standard.operators.empty": empty, "nova_task": nova_task,
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    spec = importlib.util.spec_from_file_location("nova_airflow_example_dag",
+                                                  EXAMPLE_DIR / "dag.py")
+    assert spec is not None and spec.loader is not None
+    dag = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dag)
+
+    root = tmp_path / "capsules"
+    root.mkdir()
+    monkeypatch.setenv("NOVA_DEMO_CAPSULE_ROOT", str(root))
+    monkeypatch.setenv("NOVA_DEMO_NOVA", accepts_all)
+    monkeypatch.delenv("NOVA_DEMO_REQUIRE_SEAL", raising=False)
+
+    def captured(argv: list[str]) -> int:
+        capsule = Path(argv[argv.index("--output-dir") + 1]) / "capsule"
+        capsule.mkdir()
+        (capsule / "capsule.yaml").touch()
+        return 0
+
+    monkeypatch.setattr(nova_task, "_run_quiet", captured)
+    dag.capture_agent.function([])
+    ti.task_id = "capture_y"
+    dag.capture_agent.function([])
+
+    ti.task_id, ti.try_number = "validate_x", 1
+    assert dag.validate_capsule.function("capture_x") == nova_task.VALID
+    ti.xcoms["capture_x", "evidence"] = ti.xcoms["capture_y", "evidence"]
+    with pytest.raises(RuntimeError, match="evidence gate: INVALID"):
+        dag.validate_capsule.function("capture_x")
 
 
 def test_check_reports_missing_and_invalid(tmp_path: Path, nova: str) -> None:
-    gone = str(tmp_path / "gone")
-    assert nova_task.check(gone, tmp_path, nova=nova) == nova_task.MISSING
-    empty = tmp_path / "not-a-capsule"
-    empty.mkdir()
-    assert nova_task.check(str(empty), tmp_path, nova=nova) == nova_task.INVALID
+    reference = _reference(tmp_path, _attempt())
+    assert _check(reference, tmp_path, nova=nova) == nova_task.INVALID  # an empty directory
+    Path(str(reference["capsule_dir"])).rmdir()
+    assert _check(reference, tmp_path, nova=nova) == nova_task.MISSING
 
 
 def test_require_seal_rejects_an_unsealed_capsule(
@@ -160,7 +302,8 @@ def test_require_seal_rejects_an_unsealed_capsule(
 ) -> None:
     monkeypatch.delenv("NOVAFABRIC_SEAL_CONFIG", raising=False)
     outcome = nova_task.capture([sys.executable, AGENT], tmp_path, _attempt(), nova=nova)
-    state = nova_task.check(outcome.capsule_dir, tmp_path, nova=nova, require_seal=True)
+    reference = outcome.reference(_attempt())
+    state = _check(reference, tmp_path, nova=nova, require_seal=True)
     assert state == nova_task.INVALID
 
 
