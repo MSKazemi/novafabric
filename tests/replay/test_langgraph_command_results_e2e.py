@@ -293,7 +293,7 @@ def test_strict_replay_serves_the_command_and_reaches_the_same_final_state(
 
 @pytest.mark.parametrize(("tool", "args", "why"), [
     ("fan_out", {"n": 2}, "Command.goto holds a Send"),
-    ("opaque", {}, "Command.update['notes']"),
+    ("opaque", {}, "a value of Command.update"),
 ])
 def test_a_command_that_cannot_be_rebuilt_is_not_servable_and_says_why(
     env: Env, tool: str, args: dict[str, Any], why: str,

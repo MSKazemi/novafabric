@@ -79,4 +79,5 @@ def test_tool_argument_whose_dump_raises_is_refused(error: Exception, message: s
     with pytest.raises(codec.NotJSONRepresentable) as caught:
         codec._argument_value(Model(), "argument `a`")
 
-    assert caught.value.why == f"could not be dumped: {message}"
+    assert caught.value.why == f"could not be dumped ({type(error).__name__})"
+    assert message not in caught.value.why
