@@ -833,11 +833,12 @@ def _arrow_value_spans(text: str, spans: list[tuple[int, int]]) -> list[tuple[in
     masked = -1
     for start, end in spans:
         # Inside quotes the same words are a part of the value: PHP writes them before the quote.
+        # Both are masked then, because a dump in the same quotes ends that value too early.
         quoted = text[start - 1 : start] in ("'", '"')
-        dumped = None if quoted else _PHP_STRING_RE.match(text, start)
-        if dumped is None:
+        dumped = _PHP_STRING_RE.match(text, start)
+        if dumped is None or quoted:
             out.append((start, end))
-        elif dumped.end() > masked:
+        if dumped is not None and dumped.end() > masked:
             masked = _structure_end(text, dumped.end(), dumped["quote"])
             out.append((dumped.end(), masked))
     return out
@@ -857,7 +858,8 @@ def _named_spans(text: str) -> list[tuple[int, int]]:
     arrows = [(m.end(2), m.end()) for m in _ARROW_SECRET_RE.finditer(text)]
     spans += _arrow_value_spans(text, arrows)
     # Apart for the same reason: the quote may end a string, and a name may follow it.
-    spans += [m.span(m.lastindex or 0) for m in _SPACED_SECRET_RE.finditer(text)]
+    arrows = [m.span(m.lastindex or 0) for m in _SPACED_SECRET_RE.finditer(text)]
+    spans += _arrow_value_spans(text, arrows)
     spans += [m.span(1) for m in _HEADER_ARROW_RE.finditer(text)]
     spans += _secret_structure_spans(text) + _encoded_parameter_spans(text)
     return spans + _encoded_url_password_spans(text) + _url_password_spans(text)
