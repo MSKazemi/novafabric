@@ -1895,10 +1895,12 @@ def create_app(
         """A signing key/certificate the request names: key material allowed, no other secret."""
         return _confine_path(candidate, lambda c: _serve_paths.confine_key(c, capsule_dir))
 
-    def _confine_write(candidate: str | Path) -> Path:
+    def _confine_write(candidate: str | Path, *, directory: bool = False) -> Path:
         """A path the request asks the server to write: the export/evidence dirs only.
 
         Never a file a capsule's seal covers, nor a directory in a sealed capsule.
+        Unless the route writes a *directory*, never a folder either: a write root that
+        does not exist yet would be created as a file, and refuse every later export.
         """
         from novafabric.cli._sealed_output import (  # noqa: PLC0415
             sealed_directory_reason,
@@ -1913,6 +1915,10 @@ def create_app(
         )
         if reason is not None:
             raise HTTPException(status_code=409, detail=reason)
+        if not directory and (target.is_dir() or target in _serve_paths.write_roots()):
+            raise HTTPException(
+                status_code=400, detail="path names a folder; name a file inside it"
+            )
         return target
 
     def _capsule_target(capsule_path_str: str, *, require_manifest: bool = True) -> Path:
@@ -11923,17 +11929,44 @@ def create_app(
         capsule_ids: list[str] = body.get("capsule_ids", []) or []
         from novafabric.pii.erasure_queue import (  # noqa: PLC0415
             DEFAULT_RETENTION_MONTHS,
+            MAX_RETENTION_MONTHS,
+            RETENTION_MONTHS_ENV,
             parse_retention_months,
+            retention_months_from_env,
+            retention_months_source,
         )
 
+        requested = body.get("retention_months")
         try:
             # Typed and bounded: a negative or coerced value used to put the
             # Art.17(3)(b) window in the past, so erasure was never deferred.
             retention_months = parse_retention_months(
-                body.get("retention_months"), default=DEFAULT_RETENTION_MONTHS
+                requested, default=DEFAULT_RETENTION_MONTHS
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if requested is None:
+            # The operator's window, as in `nova pii erase`. A value that cannot be
+            # read is refused here: a destroyed key does not come back.
+            try:
+                retention_months = retention_months_from_env()
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=500,
+                    detail=client_error_text(
+                        exc,
+                        where="POST /api/compliance/pii/erase",
+                        message=(
+                            f"{RETENTION_MONTHS_ENV} on the server is not a whole number "
+                            f"of months between 0 and {MAX_RETENTION_MONTHS}; nothing was "
+                            "erased."
+                        ),
+                    ),
+                ) from exc
+        window = {
+            "months": retention_months,
+            "source": "request" if requested is not None else retention_months_source(),
+        }
         try:
             from novafabric.pii.dek.store import (  # noqa: PLC0415
                 ErasureReceipt,
@@ -11978,6 +12011,7 @@ def create_app(
                         "erased": False,
                         "receipt": receipt.model_dump(mode="json"),
                         "note": receipt.reason,
+                        "retention_window": window,
                         "audit_recorded": audit_recorded,
                     },
                 )
@@ -12003,6 +12037,7 @@ def create_app(
                 "erased": erased,
                 "receipt": receipt.model_dump(mode="json"),
                 "note": note,
+                "retention_window": window,
                 "audit_recorded": audit_recorded,
             }
         except KeyError:
@@ -13353,7 +13388,7 @@ def create_app(
         if not output:
             raise HTTPException(status_code=422, detail="output is required")
         source_path = _confine_read(source)
-        output_path = _confine_write(output)
+        output_path = _confine_write(output, directory=True)
         if not source_path.exists():
             raise HTTPException(status_code=404, detail=f"Source not found: {source}")
         try:

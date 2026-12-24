@@ -341,8 +341,8 @@ def test_apply_yes_human_summary(workspace: Path) -> None:
     assert "1 applied" in result.output
 
 
-def test_apply_crypto_shred_end_to_end_reuses_dek_store(workspace: Path) -> None:
-    """The CLI shred path opens $NOVAFABRIC_HOME/dek.db — same store as nova pii erase."""
+def _subject_due_for_shred(workspace: Path) -> Path:
+    """A capsule of ``user@example.com`` that a crypto-shred binding finds due."""
     from novafabric.pii.dek import open_dek_store
 
     home = workspace / "home"
@@ -369,6 +369,15 @@ def test_apply_crypto_shred_end_to_end_reuses_dek_store(workspace: Path) -> None
         + "    match:\n      tag: contains-pii\n"
         + "    window: P180D\n    action: crypto-shred\n"
     )
+    return d
+
+
+def test_apply_crypto_shred_end_to_end_reuses_dek_store(workspace: Path) -> None:
+    """The CLI shred path opens $NOVAFABRIC_HOME/dek.db — same store as nova pii erase."""
+    from novafabric.pii.dek import open_dek_store
+
+    home = workspace / "home"
+    d = _subject_due_for_shred(workspace)
 
     result = runner.invoke(
         app,
@@ -377,7 +386,7 @@ def test_apply_crypto_shred_end_to_end_reuses_dek_store(workspace: Path) -> None
         catch_exceptions=False,
     )
     assert result.exit_code == 0, result.output
-    payload = json.loads(result.output)
+    payload = json.loads(result.stdout)
     assert [r["item_id"] for r in payload["due"]] == ["cap-pii"]
     assert payload["due"][0]["outcome"] == "applied"
     assert payload["due"][0]["erasure_receipt_ref"] is not None
@@ -387,6 +396,29 @@ def test_apply_crypto_shred_end_to_end_reuses_dek_store(workspace: Path) -> None
     store.close()
     receipt = json.loads(Path(payload["due"][0]["erasure_receipt_ref"]).read_text())
     assert receipt["legal_basis"] == "GDPR Art.17"
+
+
+def test_apply_names_the_window_before_it_asks(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer can destroy a key, so the window and its source come first."""
+    from novafabric.pii.dek import open_dek_store
+
+    monkeypatch.setenv("NOVA_AI_ACT_RETENTION_MONTHS", "0")
+    _subject_due_for_shred(workspace)
+    base = ["retention", "apply", "--registry", REGISTRY]
+    notice = "0 month(s), from NOVA_AI_ACT_RETENTION_MONTHS."
+
+    shred = runner.invoke(app, [*base, "--action", "crypto-shred"], input="n\n")
+    assert shred.exit_code == 1, shred.output
+    assert shred.output.index(notice) < shred.output.index("Apply 1 retention action")
+    store = open_dek_store(workspace / "home")
+    assert store.get_dek("user@example.com") is not None
+    store.close()
+
+    purge = runner.invoke(app, [*base, "--action", "purge", "--dry-run"])
+    assert purge.exit_code == 0, purge.output
+    assert "Retention window" not in purge.output  # it destroys no key
 
 
 def test_status_human_output_and_disabled_binding(workspace: Path) -> None:

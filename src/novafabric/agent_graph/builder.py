@@ -206,7 +206,7 @@ def build_agent_graph(capsule_dir: Path) -> AgentExecutionGraph:
         )
 
     if is_unfinished_capture(capsule_dir):
-        raise AgentGraphError(unredacted_capsule_message("nova graph agent"))
+        raise AgentGraphError(unredacted_capsule_message("nova graph agent", capsule_dir))
 
     nodes: dict[str, GraphNode] = {}
     raw_parent: dict[str, str | None] = {}

@@ -13,7 +13,8 @@ import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
   const [subjectId, setSubjectId] = useState('');
-  const [retentionMonths, setRetentionMonths] = useState(6);
+  // Empty = the window set on the server; a value here replaces it for this request.
+  const [retentionMonths, setRetentionMonths] = useState<number | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [noDek, setNoDek] = useState(false);
@@ -84,8 +85,11 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
             aria-label="Retention window (months, Art.17(3)(b))"
             type="number"
             min={1}
-            value={retentionMonths}
-            onChange={e => setRetentionMonths(Math.max(1, Number(e.target.value)))}
+            placeholder="set on the server"
+            value={retentionMonths ?? ''}
+            onChange={e => setRetentionMonths(
+              e.target.value === '' ? undefined : Math.max(1, Number(e.target.value)),
+            )}
             className={`${FIELD_EDGE} text-xs rounded bg-[var(--color-bg-sunken)] px-2.5 py-1.5 font-mono focus:outline-none w-full`}
           />
         </div>
@@ -109,7 +113,8 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
             <p>
               The data encryption key for <code className="font-mono">{confirming}</code> is destroyed
               and their ciphertext becomes permanently unrecoverable. A legal hold or the retention
-              window ({retentionMonths} months) can defer or refuse it.
+              window ({retentionMonths === undefined ? 'set on the server' : `${retentionMonths} months`}) can
+              defer or refuse it.
             </p>
           }
           onConfirm={() => handleErase(confirming)}
@@ -153,12 +158,15 @@ export default function PiiErasePanel({ runIds }: { runIds: string[] }) {
             {!result.erased && receipt?.earliest_erasure_at != null && (
               <div><span className="font-medium">Deferred until:</span> <span className="font-mono">{String(receipt.earliest_erasure_at)}</span></div>
             )}
+            {result.retention_window && (
+              <div><span className="font-medium">Retention window:</span> {result.retention_window.months} months, from {result.retention_window.source}</div>
+            )}
             {receipt?.proof_digest != null && (
               <div><span className="font-medium">Proof digest:</span> <span className="font-mono break-all">{String(receipt.proof_digest)}</span></div>
             )}
           </div>
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-            $ nova pii erase {subjectId}{retentionMonths !== 6 ? ` --retention-months ${retentionMonths}` : ''}
+            $ nova pii erase {subjectId}{retentionMonths !== undefined ? ` --retention-months ${retentionMonths}` : ''}
           </p>
         </div>
       )}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import sqlite3
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from novafabric.trust.novaseal.merkle import (
     ROOT_VERSION_V2,
     ConsistencyResult,
     MerkleLog,
+    _earlier_head_errors,
     _leaf_hash,
     _prefix_roots,
     compute_root,
@@ -40,6 +42,30 @@ def test_prefix_roots_match_compute_root_at_every_size(version: int) -> None:
     assert list(_prefix_roots(leaves, version)) == [
         compute_root(leaves[:k], root_version=version) for k in range(1, 34)
     ]
+
+
+@pytest.mark.parametrize("version", [ROOT_VERSION_V1, ROOT_VERSION_V2])
+def test_each_changed_or_missing_earlier_head_is_reported_at_its_size(version: int) -> None:
+    rng = random.Random(970)
+    for n in [2, 3, 64, 65, *(rng.randrange(4, 200) for _ in range(6))]:
+        leaves = [_leaf_hash(rng.randbytes(8)) for _ in range(n)]
+        heads = {k: compute_root(leaves[:k], root_version=version) for k in range(1, n + 1)}
+        assert _earlier_head_errors(heads, leaves, version) == []
+
+        size = rng.randrange(1, n)
+        changed = {**heads, size: _leaf_hash(b"other")}
+        assert [e.split(":")[0] for e in _earlier_head_errors(changed, leaves, version)] == [
+            f"root mismatch at size {size}"
+        ]
+        missing = {k: v for k, v in heads.items() if k != size}
+        assert _earlier_head_errors(missing, leaves, version) == [
+            f"no tree_head found for size {size} (1 earlier size(s) have none)"
+        ]
+        # A changed leaf changes the head of its own size and of every later one.
+        forged = [*leaves[: size - 1], _leaf_hash(b"forged"), *leaves[size:]]
+        (error,) = _earlier_head_errors(heads, forged, version)
+        assert error.startswith(f"root mismatch at size {size}:")
+        assert f"({n - size} earlier head(s) differ)" in error
 
 
 @pytest.mark.parametrize("version", [ROOT_VERSION_V1, ROOT_VERSION_V2])

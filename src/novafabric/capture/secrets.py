@@ -1569,7 +1569,11 @@ def _spellings(text: str) -> list[str]:
     """
     escaped = [json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]]
     escaped += [_escaped_for_html(form) for form in escaped]
-    inner = [json.dumps(form)[1:-1] for form in escaped]
+    # Go and ``jq`` keep a character that is not ASCII as it is, in the inner JSON too.
+    inner = [
+        json.dumps(form, ensure_ascii=ascii_only)[1:-1]
+        for ascii_only in (True, False) for form in escaped
+    ]
     escaped += [*inner, *map(_escaped_for_html, inner)]
     escaped += [
         re.sub(r"\\u[0-9a-f]{4}", lambda m: r"\u" + m[0][2:].upper(), form) for form in escaped

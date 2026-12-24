@@ -28,7 +28,7 @@ from novafabric.eval.integrity.suite_chain import (
     provenance_digest,
     verify_suite_chain,
 )
-from novafabric.eval.scores import Score, read_scores
+from novafabric.eval.scores import Score, ScoreSource, ScoreValueType, read_scores
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "eval-suite-chain"
 VALID = FIXTURES / "valid"
@@ -264,6 +264,31 @@ def test_an_unused_scorer_is_a_note_not_a_break() -> None:
     report = verify_suite_chain(SuiteProvenance.model_validate(raw), root=VALID / "root")
     assert report.findings == []
     assert report.notes == ["scorer judge-rubric is declared but no task uses it"]
+
+
+def test_imported_human_scores_are_named_in_a_note() -> None:
+    doc = _doc_dict()
+    doc["scorers"].append(
+        {**doc["scorers"][0], "scorer_id": "people", "scorer_kind": "human"}
+    )
+    doc["tasks"][0]["scorers"].append("people")
+    score = Score(
+        subject="sha256:" + "a" * 64,
+        name="helpful",
+        value=True,
+        value_type=ScoreValueType.BOOLEAN,
+        source=ScoreSource.HUMAN,
+        evaluator_id="people",
+        eval_card_digest="sha256:" + "c" * 64,
+    )
+    imported = score.model_copy(update={"external_ref": "langfuse:s1"})
+    suite = SuiteProvenance.model_validate(doc)
+
+    note = (
+        "1 human score(s) were imported from another tool; nothing shows that a person gave them"
+    )
+    assert note in verify_suite_chain(suite, scores=[score, imported]).notes
+    assert note not in verify_suite_chain(suite, scores=[score]).notes
 
 
 def test_a_score_from_a_scorer_no_task_uses_cannot_be_walked() -> None:

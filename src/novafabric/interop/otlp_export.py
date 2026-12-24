@@ -76,6 +76,7 @@ _STRING_KEYS: Final = (
     "novafabric.semconv_maturity",
     "novafabric.severity_text",
     "novafabric.outcome",
+    "novafabric.capture_mode",
 )
 #: Attributes sent when their value is a non-negative integer.
 _COUNT_KEYS: Final = (

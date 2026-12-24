@@ -513,6 +513,8 @@ def restore_cmd(
     for step in result.steps:
         mark = "[green]✓[/green]" if step.ok else "[red]✗[/red]"
         console.print(f"  {mark} {step.name}: {escape(step.detail)}")
+    for notice in result.notices:
+        err_console.print(f"[yellow]⚠[/yellow] {escape(notice)}", soft_wrap=True)
 
     if not result.ok:
         err_console.print(

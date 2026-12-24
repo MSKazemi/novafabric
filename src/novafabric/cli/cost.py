@@ -226,7 +226,8 @@ def cost_estimate_cmd(
         typer.echo(f"Error: capsule directory not found: {capsule_dir}", err=True)
         raise SystemExit(1)
     if is_unfinished_capture(capsule_dir):
-        typer.echo(f"Error: {unredacted_capsule_message('nova cost estimate')}", err=True)
+        problem = unredacted_capsule_message("nova cost estimate", capsule_dir)
+        typer.echo(f"Error: {problem}", err=True)
         raise SystemExit(1)
     require_readable_capsule(
         capsule_dir, "nova cost estimate", records=("model-calls.jsonl",)

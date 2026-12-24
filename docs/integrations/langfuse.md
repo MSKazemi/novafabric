@@ -109,6 +109,12 @@ Sent: provider, operation, model names, agent name, run id, tool names, token co
 reasons, severity, recorded outcome, start and end times, span ids, and the NovaFabric version,
 mapping version and convention maturity labels.
 
+A capsule that NovaFabric did not capture itself says so on every span, in
+`novafabric.capture_mode`: `otel-import` for one made from imported spans, `manual` for one put
+together by hand or from a report. Those spans repeat what another tool claimed; NovaFabric did not see the
+calls. A span without the attribute is from a capsule NovaFabric captured, from one that names no
+mode, or from an older NovaFabric version that did not mark imports. This was checked on the request, not on a running Langfuse.
+
 Not sent, at every capture level: prompts, responses, tool arguments, tool results, error text,
 files, environment or seal material. Names are passed through the secret rules and cut to 256
 characters. **They are still your data:** a tool or agent name that describes a customer or a
@@ -306,4 +312,10 @@ apart by subject.
 Every imported score has the grade `imported_unverified`. A record is a statement taken from your
 file and your bindings, not evidence that the evaluation ran or was correct. The grade is in the
 result only; in the score log, `external_ref` shows where a score came from.
+
+An imported annotation is not a recorded human review. The
+[promotion dossier](../cli-reference.md#nova-seal-verify-capsule-id---offline) shows it with
+`"imported": true`, and keeps human review under `not_assessed` unless a review was also recorded
+here. `nova eval inter-rater`, `nova eval suite-chain verify` and `nova eval score list` name
+imported scores too.
 

@@ -44,7 +44,7 @@ from typing import Annotated, Any
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file
-from novafabric.eval.scores import Score, ScoreSource
+from novafabric.eval.scores import Score, ScoreSource, imported_human_note
 
 __all__ = [
     "HONESTY_LINE",
@@ -437,6 +437,9 @@ def verify_suite_chain(
         unchecked.append("the capsule has no scores, so no score was walked to a scorer")
     else:
         _walk_scores(scores, by_id, used_by_tasks, findings)
+        imported = sum(s.imported for s in scores if s.source is ScoreSource.HUMAN)
+        if imported:
+            notes.append(imported_human_note(imported))
 
     if findings:
         verdict = ChainVerdict.BROKEN
