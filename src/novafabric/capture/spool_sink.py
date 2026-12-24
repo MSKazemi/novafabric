@@ -53,7 +53,7 @@ from novafabric.collector_cffi.spool import (
     _set_aside_bytes,
     resolve_spool_max_mb,
 )
-from novafabric.cost.pricing_catalog import measured_tokens
+from novafabric.cost.pricing_catalog import measured_tokens, tokens_incomplete
 
 _log = logging.getLogger(__name__)
 
@@ -366,6 +366,9 @@ def emit_call_events_from_capsule(
                 "ModelCallCompleted" if record.get("status") == "success" else "ModelCallFailed"
             )
             input_tokens, output_tokens = measured_tokens(record)
+            # Optional: only a call whose counts are not the whole (a cut stream) has it,
+            # and an event without it says nothing about that.
+            partial = {"usage_incomplete": True} if tokens_incomplete(record) else {}
             sink.emit_event(
                 event_type=event_type,
                 run_id=run_id,
@@ -379,6 +382,7 @@ def emit_call_events_from_capsule(
                     "duration_ms": record.get("duration_ms"),
                     "input_tokens": input_tokens,
                     "output_tokens": output_tokens,
+                    **partial,
                 },
             )
     except OSError:

@@ -2,8 +2,10 @@
 
 The per-request caps bound one body. A :class:`BodyBudget` bounds the bodies of
 all requests in hand together: each chunk is counted as it arrives and given
-back when its request has ended. A request that would take the total past the
-budget is answered ``503`` with ``Retry-After``; there is no queue.
+back when its request has ended, and with it the work a route handed over under
+``BODY_KEEP_SCOPE_KEY``, which a cancelled request leaves running. A request
+that would take the total past the budget is answered ``503`` with
+``Retry-After``; there is no queue.
 
 Only bytes received count, so a declared ``Content-Length`` reserves nothing.
 A refused request gives its
@@ -22,9 +24,10 @@ The counts are per server process and are only touched from its event loop.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
-from typing import Final
+from typing import Any, Final
 
 from fastapi import HTTPException
 from starlette.datastructures import Headers
@@ -32,7 +35,7 @@ from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from novafabric._admission_mark import ADMISSION_BUSY, ADMISSION_HEADER
-from novafabric.serve.body_limits import BODY_HOLD_SCOPE_KEY, declared_over
+from novafabric.serve.body_limits import BODY_HOLD_SCOPE_KEY, BODY_KEEP_SCOPE_KEY, declared_over
 
 __all__ = ["RETRY_AFTER_S", "BodyBudget", "BodyBudgetMiddleware", "BodyBusyError"]
 
@@ -119,6 +122,20 @@ class BodyBudgetMiddleware:
                 return
 
         own = 0
+        # The request itself, and each task that works on its body.
+        users = 1
+
+        def let_go(_: object = None) -> None:
+            nonlocal own, users
+            users -= 1
+            if not users:
+                budget.held -= own
+                own = 0
+
+        def keep(task: asyncio.Future[Any]) -> None:
+            nonlocal users
+            users += 1
+            task.add_done_callback(let_go)
 
         def hold(size: int) -> None:
             nonlocal own
@@ -141,7 +158,8 @@ class BodyBudgetMiddleware:
             return message
 
         scope[BODY_HOLD_SCOPE_KEY] = hold
+        scope[BODY_KEEP_SCOPE_KEY] = keep
         try:
             await self.app(scope, counted_receive, send)
         finally:
-            budget.held -= own
+            let_go()

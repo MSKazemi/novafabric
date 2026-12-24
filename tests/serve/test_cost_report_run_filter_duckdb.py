@@ -125,7 +125,7 @@ def test_calls_stored_under_default_are_said_when_the_tenant_is_named(
     now = datetime.now(timezone.utc).isoformat()
     call = {"run_id": "run-c", "event_type": "model_call", "model": "gpt-4o", "ts": now}
     with DuckDBAccumulator(tmp_path / "evidence.duckdb") as acc:
-        acc.ingest_capsule_events([{**call, "tenant": "acme", "tokens_in": 7}])
+        acc.ingest_capsule_events([{**call, "tenant": "acme", "tokens_in": 7, "tokens_out": 3}])
     body = _report(client, "")
     assert body["totals"]["input_tokens"] == 7 and body["totals"]["cost_usd"] > 0
     assert body["aggregate"]["notes"]["default_tenant_calls"] == 2

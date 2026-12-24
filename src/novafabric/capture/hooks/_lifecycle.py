@@ -632,6 +632,15 @@ class UnattributedRecorder(_er.EventRecorder):
 
     _note_drop = note_drop
 
+    def hold_drop(self, stream: str) -> _er.EventRecorder | None:
+        if _er.context_is_suppressed():
+            return None
+        target = place(stream)
+        if target is None or target.recorder is None:
+            return None  # counted as unattributed, or no capture to count it in
+        held: _er.EventRecorder | None = target.recorder.hold_drop(stream)
+        return held
+
     def finalize_health(self, capsule_dir: Path | None = None) -> None:
         """Nothing: it has no capsule. Each capture writes its own report."""
 

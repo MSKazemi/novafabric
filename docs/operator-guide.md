@@ -1433,6 +1433,13 @@ together:
 - The check of the credential comes first for a body with no declared length; one whose declared
   length does not fit is refused before the credential is looked at, as for the per-request cap.
 - The total is per server process: with several processes, multiply by their number.
+- **The OTLP routes finish what they started.** When the sender hangs up or its request is cancelled,
+  the ingest still runs to its end, and its body stays counted until then. A sender that keeps
+  hanging up and sending can therefore fill the budget, and others get 503 until the writes end.
+- **What bounds the OTLP routes** (`/api/otlp/v1/traces`, `/api/otlp/v1/logs`): a token, 16 MiB per
+  body, and this budget. They have no rate limit. On a server only this machine reaches the budget is
+  off: only the pool of worker threads limits how many ingests run at once, and nothing limits how
+  many wait. Set `NOVA_SERVE_MAX_INFLIGHT_BODY_BYTES` there if you do not trust every local sender.
 
 **Memory under load: designed bound, not yet measured on a VM.** With the limit, the memory held for
 request bodies is bounded by the larger of the setting and the per-request cap, plus what the framework

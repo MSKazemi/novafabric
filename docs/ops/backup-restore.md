@@ -66,7 +66,7 @@ NOVA_DSN="postgresql://nova:…@db/nova" nova backup create --profile pg -o pg-n
 ```
 
 **A `pg_dump` alone is not a full backup of a server.** With `--backend postgres` the server
-still keeps API keys, service accounts, SCIM users and groups, organizations, workspaces,
+still keeps its run list, assets, lineage, API keys, service accounts, SCIM users and groups, organizations, workspaces,
 webhooks and usage in the SQLite `registry.db` of its home (the server's `db_path`), and uploaded
 capsules in its capsule directory. The `pg` profile puts both next to the dump; with the raw tool,
 back them up as in §1.1.
@@ -635,8 +635,10 @@ with no run chain is named in the `object-store` row. The command still exits 0,
 so read the coverage table.
 
 **A metadata store in another Postgres database (works today):** `--profile pg` dumps the
-one database that `--dsn`, `NOVA_DSN` or `NOVAFABRIC_POSTGRES_DSN` names. The server keeps its
-runs index in the database that `NOVAFABRIC_METADATA_DSN` names. When
+one database that `--dsn`, `NOVA_DSN` or `NOVAFABRIC_POSTGRES_DSN` names. The
+MetadataStore tables are in the database that `NOVAFABRIC_METADATA_DSN` names (`nova server`
+adds no run to them today, see
+[what is stored where](server-deployment.md#what-is-stored-where)). When
 `NOVAFABRIC_METADATA_BACKEND=postgres` and that DSN is not the dumped one, a
 `metadata-postgres` coverage row says that the metadata store is not in the set, with host and
 database name only. Two spellings of one database also give the row. Run the backup with the

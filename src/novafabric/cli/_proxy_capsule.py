@@ -41,15 +41,20 @@ class _RedactingWriter(CapsuleWriter):
         return redact_record_line(super()._serialize(record))
 
 
-def proxy_writer(capsule_dir: Path) -> CapsuleWriter:
-    """The writer a proxy appends to *capsule_dir* with."""
+def is_active_capsule(capsule_dir: Path) -> bool:
+    """Whether *capsule_dir* is the capsule of the capture this process runs inside."""
     env_dir = os.environ.get("NOVAFABRIC_CAPSULE_DIR")
-    scanned_later = bool(
+    return bool(
         env_dir
         and os.environ.get("NOVAFABRIC_SPAN_ID")
         and Path(env_dir).resolve() == capsule_dir.resolve()
     )
-    writer = CapsuleWriter if scanned_later else _RedactingWriter
+
+
+def proxy_writer(capsule_dir: Path) -> CapsuleWriter:
+    """The writer a proxy appends to *capsule_dir* with."""
+    # The active capsule is scanned when its capture finishes it.
+    writer = CapsuleWriter if is_active_capsule(capsule_dir) else _RedactingWriter
     return writer(run_id=capsule_dir.name, base_dir=capsule_dir.parent)
 
 

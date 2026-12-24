@@ -121,7 +121,7 @@ def test_at_the_standard_level_a_trace_is_kept_as_a_digest(
     cap_dir, _ = _capsule(tmp_path)
     (orch, _guard) = _traces(cap_dir)
     assert "orchestrationTrace" not in orch
-    assert orch["digest"].startswith("sha256:")
+    assert orch["digest"].startswith("hmac-sha256:")
     assert _PROMPT not in (cap_dir / "bedrock-traces.jsonl").read_text()
 
 

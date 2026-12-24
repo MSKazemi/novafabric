@@ -4610,9 +4610,6 @@ def create_app(
 
     # ---------- OTLP GenAI ingest (NF-034, ADR-0098; experimental) ----------
 
-    #: Running attempts; the event loop itself keeps only weak references to tasks.
-    otlp_attempts: set[asyncio.Task[dict[str, Any]]] = set()
-
     def _otlp_capsule_entry(
         capsule_id: str, manifest: dict[str, Any], result: Any, sealed: bool
     ) -> dict[str, Any]:
@@ -4683,27 +4680,30 @@ def create_app(
             split_traces_enabled,
         )
         from novafabric.serve import otlp_resend  # noqa: PLC0415
-        from novafabric.serve.body_limits import read_otlp_body  # noqa: PLC0415
+        from novafabric.serve.body_limits import (  # noqa: PLC0415
+            finish_with_body,
+            read_otlp_body,
+        )
         from novafabric.serve.otlp_content_audit import record_content_stored  # noqa: PLC0415
 
         # Same 16 MiB bound as /api/otlp/v1/logs; read bounded, 413 past it.
         body = await read_otlp_body(request, genai_ingest.MAX_OTLP_TRACES_BYTES)
         content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         split = split_traces_enabled()
-        try:
+
+        def ingest() -> list[genai_ingest.GenAIIngestResult]:
             if content_type == "application/x-protobuf":
-                results = (
+                return (
                     ingest_otlp_protobuf_by_trace(body)
                     if split
                     else [ingest_otlp_protobuf(body)]
                 )
-            else:
-                payload = json.loads(body)
-                results = (
-                    ingest_otlp_json_by_trace(payload)
-                    if split
-                    else [ingest_otlp_json(payload)]
-                )
+            payload = json.loads(body)
+            return ingest_otlp_json_by_trace(payload) if split else [ingest_otlp_json(payload)]
+
+        try:
+            # Off the event loop: up to 16 MiB to decode, digest and search for secrets.
+            results = await finish_with_body(request, asyncio.to_thread(ingest))
         except OTLPIngestError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except (ValueError, RecursionError) as exc:  # bad JSON, encoding or depth
@@ -4816,7 +4816,9 @@ def create_app(
 
                     # The same redacted reason metadata.finalization_error records.
                     finalization_errors.append(
-                        redact_secrets_in_text(finalized.unsealed_reason)
+                        await asyncio.to_thread(
+                            redact_secrets_in_text, finalized.unsealed_reason
+                        )
                     )
             if first_failure is not None and not stored:
                 # An error, so the exporter sends it again and the missing ones are written.
@@ -4839,6 +4841,8 @@ def create_app(
                 ),
                 "sealed": all(entry.get("sealed", False) for entry in capsules),
             }
+            if names_withheld := sum(r.names_withheld for r in stored):
+                response["names_withheld"] = names_withheld
             if again and attempt is not None:
                 response["received_again"] = attempt.received_before
             if finalization_errors:
@@ -4854,17 +4858,18 @@ def create_app(
                 }
             return response
 
-        digest = await asyncio.to_thread(
-            otlp_resend.request_digest,
-            body,
-            media_type=content_type,
-            # The whole credential: the fingerprint in actor_fp is cut to 32 bits.
-            credential=extract_bearer(request.headers.get("authorization")) or actor_fp,
-            capsule_dir=capsule_dir,
-            split=split,
-        )
+        # The whole credential: the fingerprint in actor_fp is cut to 32 bits.
+        credential = extract_bearer(request.headers.get("authorization")) or actor_fp
 
         async def store_once() -> dict[str, Any]:
+            digest = await asyncio.to_thread(
+                otlp_resend.request_digest,
+                body,
+                media_type=content_type,
+                credential=credential,
+                capsule_dir=capsule_dir,
+                split=split,
+            )
             if digest is None:
                 return await store(None)
             async with otlp_resend.exclusive(digest):
@@ -4874,10 +4879,7 @@ def create_app(
 
         # A sender that hangs up must not stop a write half-way and let its retry start
         # a second one beside it: the attempt runs on, and the retry waits for it.
-        task = asyncio.create_task(store_once())
-        otlp_attempts.add(task)
-        task.add_done_callback(otlp_attempts.discard)
-        return await asyncio.shield(task)
+        return await finish_with_body(request, store_once())
 
     # POST /api/otlp/v1/logs — span-less log records go to the sidecar store,
     # never into a capsule (ADR-0293, experimental).
