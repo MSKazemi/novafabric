@@ -751,3 +751,99 @@ def test_skill_that_does_not_match_is_never_reported_as_a_match(
 
 def test_skill_outside_capture_is_a_no_op(tmp_path: Path) -> None:
     assert record.skill("prompt:inspect@1", tmp_path / "SKILL.md") is None
+
+
+# ---------------------------------------------------------------------------
+# Secrets and personal data in prompt and skill records
+# ---------------------------------------------------------------------------
+
+#: Matches the Langfuse key rule, and is a valid prompt name and label.
+_KEY = "sk-lf-" + "0a1b2c3d-1111-2222-3333-444455556666"
+_EMAIL = "alice.smith" + "@example.com"
+
+
+@pytest.mark.parametrize(
+    ("where", "ref"),
+    [
+        ("name", f"prompt:{_KEY}@1"),
+        ("label", f"prompt:inspect@{_KEY}"),
+        ("version", f"prompt:inspect@v{_KEY}"),  # resolves to nothing
+        ("unregistered", f"prompt:ghost-{_KEY}@1"),
+    ],
+)
+def test_key_in_a_prompt_or_skill_reference_is_redacted(
+    live_recorder: EventRecorder,
+    capsule_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    where: str,
+    ref: str,
+) -> None:
+    from novafabric.capture.secrets import SecretScannerV0
+    from novafabric.registry.labels import set_label
+    from novafabric.registry.prompts import register_prompt_version
+
+    skill = _register_skill(tmp_path, monkeypatch)
+    register_prompt_version(prompt_id=_KEY, template=_SKILL_TEXT)
+    set_label("inspect", _KEY, "1")
+
+    used = record.asset(ref)
+    check = record.skill(ref, skill)
+
+    resolves = where in ("name", "label")
+    assert (used is not None) is resolves
+    assert check is not None and check["status"] == ("match" if resolves else "unknown")
+    assert _KEY not in caplog.text  # the log is not scanned later
+
+    proof = SecretScannerV0(capsule_dir, RUN_ID).scan_and_redact()
+    written = (capsule_dir / "assets.jsonl").read_text()
+    assert _KEY not in written
+    assert "[REDACTED:langfuse-key]" in written
+    assert {f["rule_id"] for f in proof["findings"]} == {"langfuse-key"}
+    assert len(_read_stream(capsule_dir, "assets.jsonl")) == 2  # still whole JSON lines
+
+
+def test_key_and_email_in_a_skill_file_are_never_recorded(
+    live_recorder: EventRecorder,
+    capsule_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _register_skill(tmp_path, monkeypatch)
+    folder = tmp_path / _EMAIL
+    folder.mkdir()
+    skill = folder / f"{_KEY}.md"
+    skill.write_text(f"Use {_KEY} and write to {_EMAIL}\n", encoding="utf-8")
+
+    check = record.skill("prompt:inspect@1", skill)
+
+    assert check is not None and check["status"] == "changed"
+    written = (capsule_dir / "assets.jsonl").read_text()  # before any scan
+    for text in (written, caplog.text, json.dumps(check)):
+        assert _KEY not in text and _EMAIL not in text
+
+
+def test_email_in_a_prompt_reference_needs_the_email_masker(
+    live_recorder: EventRecorder,
+    capsule_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from novafabric.capture.secrets import SecretScannerV0
+    from novafabric.masking import MaskerSpec, MaskingPipeline
+    from novafabric.masking._registry import LoadedMasker
+    from novafabric.masking.examples import EmailMasker
+
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(tmp_path / "registry.db"))
+    assert record.asset(f"prompt:{_EMAIL}@1") is None
+
+    SecretScannerV0(capsule_dir, RUN_ID).scan_and_redact()
+    # The built-in rules match credentials, not personal data.
+    assert _EMAIL in (capsule_dir / "assets.jsonl").read_text()
+
+    masker = LoadedMasker(masker=EmailMasker(), spec=MaskerSpec(id="novafabric-email"))
+    MaskingPipeline([masker]).run(capsule_dir, RUN_ID)
+    (line,) = _read_stream(capsule_dir, "assets.jsonl")
+    assert line["requested_ref"] == "prompt:[MASKED:email]@1"

@@ -336,6 +336,7 @@ timestamp the ingest time is only the importing machine's clock.
 | content (stored only at `forensic`/`air_gapped`; otherwise its shape and keyed digest under `otlp.content_withheld`) | `gen_ai.input.messages`, `.output.messages`, `.request.messages`, `.response.choices`, `.system_instructions` | `input.value`, `output.value`, `llm.input_messages`, `llm.output_messages`, `llm.prompts` |
 | tool | `gen_ai.tool.name`, `.call.id`, `.description`, `.type` | `tool.name`, `tool.description`, `tool_call.id` |
 | agent name | `gen_ai.agent.name` | `graph.node.name` |
+| Langfuse prompt name and version (on a model call, under `otlp.unmapped`; see [the Langfuse guide](integrations/langfuse.md#which-langfuse-prompt-a-run-used)) | `langfuse.observation.prompt.name`, `.version`, or `langfuse.prompt.name`, `.version` | same keys |
 
 An OpenInference `CHAIN` span is an agent span: it names the agent if it is the first one, and
 records no call.
@@ -414,7 +415,8 @@ the checked target's name are recorded.
   file it came from.
 - Trace ids, span ids, parent links, resource and scope attributes.
 - OpenInference's flattened messages (`llm.input_messages.0.message.content` and the like).
-- Values of other attributes outside `gen_ai.*`/`novafabric.*`. Their keys appear in
+- Values of other attributes outside `gen_ai.*`/`novafabric.*`, except the Langfuse prompt
+  name and version of a model span. Their keys appear in
   `result.dropped_keys` in Python (which also lists some keys whose values were mapped,
   such as `llm.model_name`); the HTTP response and the capsule do not list them.
 - Some `gen_ai.*`/`novafabric.*` attributes, with no entry in any list: on tool spans the

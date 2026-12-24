@@ -10,7 +10,7 @@ import {
   type NormalizedToolCall,
 } from '../../lib/traceUtils';
 import type { TraceRowEvent, TraceSync } from './TraceWaterfall';
-import { callOutcome, cutLabel, durationText } from './callFacts';
+import { callOutcome, cutLabel, durationText, statedPrompt } from './callFacts';
 import { CallSelectionNotes, callRowId, outcomeWords, useCallSelection } from './callSelection';
 import { WINDOW_ABOVE } from './rowFind';
 import WindowedRows from './WindowedRows';
@@ -79,6 +79,7 @@ function ModelBubble({
   tabIndex?: 0 | -1;
 }) {
   const outcome = callOutcome(data.raw);
+  const prompt = statedPrompt(data.raw);
   const letter = data.agent ? agentInitial(data.agent) : 'M';
   const hasDetail = !!(data.completionPreview || data.messages.length > 0);
 
@@ -165,6 +166,7 @@ function ModelBubble({
             {data.maxTokens != null && <span className="ml-2">max {data.maxTokens} tok</span>}
             {data.phase && <span className="ml-2 italic">[{data.phase}]</span>}
           </p>
+          {prompt && <p className="text-[10px] text-[var(--color-text-muted)] break-words">{prompt}</p>}
         </button>
 
         {/* Completion preview (always visible if present and short) */}
