@@ -35,6 +35,7 @@ from novafabric.promote.predicates import (
 )
 from novafabric.promote.verifier import stored_decision, verify_sod
 from novafabric.serve.refusal_text import path_refusal
+from novafabric.serve.safe_errors import withheld_text
 from novafabric.server.auth import AuthContext
 from novafabric.server.capsule_lease import keeps_capsules_locally, lend_capsule
 from novafabric.server.capsule_store import (
@@ -316,6 +317,16 @@ def _verify_chain(capsule_id: str, capsule_path: Path, *, held: bool = True) -> 
     finally:
         policy_store.close()
 
+    message = result.message
+    if not held and result.exit_code == 10:
+        message = f"capsule {capsule_id!r} is not held by this server"
+    elif result.public_message is not None:
+        message = withheld_text(
+            result.message,
+            where=f"approval check of capsule {capsule_id!r}",
+            message=result.public_message,
+        )
+
     check_results: list[dict[str, Any]]
     if result.bypass_used:
         # A bypass skips the five checks: none ran, so none is reported as passed.
@@ -336,7 +347,7 @@ def _verify_chain(capsule_id: str, capsule_path: Path, *, held: bool = True) -> 
                 )
             elif i == failed_check_idx:
                 check_results.append(
-                    {"check": i + 1, "name": name, "passed": False, "message": result.message}
+                    {"check": i + 1, "name": name, "passed": False, "message": message}
                 )
             else:
                 # Not reached
@@ -346,9 +357,6 @@ def _verify_chain(capsule_id: str, capsule_path: Path, *, held: bool = True) -> 
         if failed_check_idx == -1:
             check_results = []
 
-    message = result.message
-    if not held and result.exit_code == 10:
-        message = f"capsule {capsule_id!r} is not held by this server"
     return VerifyResponse(
         capsule_id=capsule_id,
         passed=result.passed,

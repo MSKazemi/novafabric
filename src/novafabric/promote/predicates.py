@@ -68,6 +68,13 @@ class UntrustedSignerError(EnvelopeError):
     """
 
 
+class TrustBundleError(EnvelopeError):
+    """The configured CA bundle cannot be used; the message names its path on this host."""
+
+    #: What a server may answer instead of the message.
+    public_message = "the configured promote CA bundle cannot be used"
+
+
 # ---------------------------------------------------------------------------
 # Trust root for promote signatures (ADR-0315, owner decision D3)
 # ---------------------------------------------------------------------------
@@ -104,7 +111,7 @@ class PromoteTrust:
         """Explicit arguments first, then ``NOVAFABRIC_PROMOTE_*`` environment variables.
 
         Raises:
-            EnvelopeError: the CA bundle cannot be read or holds no certificate.
+            TrustBundleError: the CA bundle cannot be read or holds no certificate.
         """
         path = ca_bundle or (Path(p) if (p := os.environ.get(PROMOTE_CA_BUNDLE_ENV)) else None)
         insecure = insecure_self_signed or os.environ.get(PROMOTE_INSECURE_ENV) == "1"
@@ -113,9 +120,9 @@ class PromoteTrust:
         try:
             anchors = load_ca_bundle(path.read_bytes())
         except (OSError, X509ChainError) as exc:
-            raise EnvelopeError(f"promote CA bundle {path}: {exc}") from exc
+            raise TrustBundleError(f"promote CA bundle {path}: {exc}") from exc
         if not anchors:
-            raise EnvelopeError(f"promote CA bundle {path} holds no certificate")
+            raise TrustBundleError(f"promote CA bundle {path} holds no certificate")
         return cls(tuple(anchors), insecure)
 
     def require(self) -> None:

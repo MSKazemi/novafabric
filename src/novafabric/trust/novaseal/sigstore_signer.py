@@ -75,6 +75,8 @@ class SigstoreVerificationResult:
         rekor_log_index: Rekor v2 log index of the inclusion proof, or None.
         error:           Human-readable error message when ``valid=False``.
         trust_root_cached: True if the cached trust root was used, not a fresh one.
+        public_error:    Set when ``error`` is library text: what a server answers
+                         instead of it.
     """
 
     valid: bool
@@ -82,6 +84,7 @@ class SigstoreVerificationResult:
     rekor_log_index: int | None
     error: str | None
     trust_root_cached: bool = False
+    public_error: str | None = None
 
     def __str__(self) -> str:
         parts = [f"valid={self.valid}"]
@@ -409,6 +412,10 @@ class SigstoreSigner:
                 rekor_log_index=None,
                 error=str(exc),
                 trust_root_cached=cached,
+                public_error=(
+                    "the Sigstore signature, its certificate or its transparency log "
+                    "proof did not verify"
+                ),
             )
 
 

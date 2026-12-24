@@ -9026,7 +9026,9 @@ Additional exit codes:
 `/v0`. Before this fix the `/v0` route never passed the capsule, so it answered `passed: true`
 for content changed since approval and for a capsule the server does not hold. A caller of the
 library `verify_sod()` without a `capsule_dir` gets `content_checked: false`: nothing bound the
-approval to the content.
+approval to the content. When the CA bundle or the capsule's `capsule.yaml` cannot be read, the
+command names the file; the two routes answer a fixed text and an error reference instead, and the
+full reason is in the server log.
 
 On a pass the command prints `signed for environment: <name>`, the `--target-env` of the proposal or
 bypass, and both routes return it as `target_environment` (`null` otherwise). It is reported, not

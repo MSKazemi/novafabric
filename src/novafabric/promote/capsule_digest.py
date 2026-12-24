@@ -21,7 +21,13 @@ _MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 
 
 class CapsuleDigestError(Exception):
-    """The capsule's ``capsule.yaml`` is missing or cannot be read safely."""
+    """The capsule's ``capsule.yaml`` is missing or cannot be read safely.
+
+    The message names the capsule's path on this host.
+    """
+
+    #: What a server may answer instead of the message.
+    public_message = "the capsule has no usable capsule.yaml to digest"
 
 
 def capsule_content_digest(capsule_dir: Path) -> str:

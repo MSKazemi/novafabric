@@ -31,6 +31,7 @@ from novafabric.promote.predicates import (
     PROPOSAL_PAYLOAD_TYPE,
     EnvelopeError,
     PromoteTrust,
+    TrustBundleError,
     bypass_limit,
     envelope_digest,
     envelope_signer_key,
@@ -63,6 +64,9 @@ class VerifyResult:
     #: On a pass, the ``target_environment`` the proposal (or the bypass) was signed
     #: for. It is reported, not checked: the caller knows where it promotes to.
     target_environment: str | None = None
+    #: Set when ``message`` names a path on this host: what a server answers instead.
+    #: ``message`` stays complete, for the operator and the CLI.
+    public_message: str | None = None
 
 
 def verify_sod(
@@ -114,6 +118,10 @@ def verify_sod(
         if trust is None:
             trust = PromoteTrust.resolve()
         trust.require()
+    except TrustBundleError as exc:
+        return VerifyResult(
+            passed=False, exit_code=3, message=str(exc), public_message=exc.public_message
+        )
     except EnvelopeError as exc:
         return VerifyResult(passed=False, exit_code=3, message=str(exc))
 
@@ -125,7 +133,9 @@ def verify_sod(
         try:
             content_digest = capsule_content_digest(capsule_dir)
         except CapsuleDigestError as exc:
-            return VerifyResult(passed=False, exit_code=10, message=str(exc))
+            return VerifyResult(
+                passed=False, exit_code=10, message=str(exc), public_message=exc.public_message
+            )
     checked = content_digest is not None
 
     if require_bypass_audit is None:

@@ -8181,6 +8181,13 @@ def create_app(
 
         flags = await asyncio.to_thread(capsule_trust_flags, cdir)
         problems = flags.problems()
+        error = result.error
+        if result.public_error is not None:
+            error = withheld_text(
+                error or "no reason given",
+                where=f"Sigstore verification of capsule {capsule_id!r}",
+                message=result.public_error,
+            )
         return {
             "ok": True,
             "capsule_id": capsule_id,
@@ -8190,7 +8197,7 @@ def create_app(
             **flags.fields(),
             "identity": result.identity,
             "rekor_log_index": result.rekor_log_index,
-            "error": "; ".join([result.error] if result.error else problems) or None,
+            "error": "; ".join([error] if error else problems) or None,
         }
 
     @app.post("/api/seal/{capsule_id}/verify", dependencies=[Depends(verify_token)])
@@ -8215,6 +8222,14 @@ def create_app(
         finally:
             policy_store.close()
 
+        message = result.message
+        if result.public_message is not None:
+            message = withheld_text(
+                result.message,
+                where=f"approval check of capsule {capsule_id!r}",
+                message=result.public_message,
+            )
+
         check_results: list[dict[str, Any]]
         if result.bypass_used:
             check_results = []  # the five checks did not run
@@ -8237,7 +8252,7 @@ def create_app(
                             "check": i + 1,
                             "name": name,
                             "passed": False,
-                            "message": result.message,
+                            "message": message,
                         }
                     )
                 else:
@@ -8247,7 +8262,7 @@ def create_app(
             "capsule_id": capsule_id,
             "passed": result.passed,
             "exit_code": result.exit_code,
-            "message": result.message,
+            "message": message,
             # True when an active bypass decided `passed`; no check ran.
             "bypass_used": result.bypass_used,
             "check_results": check_results,
