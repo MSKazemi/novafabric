@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -219,15 +220,18 @@ ITEMS = 12
 
 
 def _experiment(
-    tmp_path: Path, tag: str, *, passes: bool = True, foreign: int = 0
+    tmp_path: Path, tag: str, *, passes: bool = True, foreign: int = 0, imported: int = 0
 ) -> tuple[Path, str]:
     """A finalized experiment of sealed, scored capsules: its first capsule and its record.
 
-    Another signer sealed the last *foreign* of them.
+    Another signer sealed the last *foreign* of them; the first *imported* scores came from
+    another tool.
     """
     runs = []
     for index in range(ITEMS):
         score = _score(passes)
+        if index < imported:
+            score = score.model_copy(update={"external_ref": f"langfuse:s{index}"})
         signer = "approver" if index >= ITEMS - foreign else "proposer"
         capsule = _sealed(tmp_path, f"{tag}-{index}", tag, (score,), signer=signer)
         runs.append(
@@ -657,3 +661,21 @@ def test_unanchored_items_are_counted_in_the_gaps(tmp_path: Path) -> None:
         ca_bundle=FIXTURE_KEYS / "proposer_cert.pem",
     )
     assert not any("identity-self-asserted" in gap for gap in anchored.gaps)
+
+
+def test_accepted_imported_evaluation_scores_are_a_gap(tmp_path: Path) -> None:
+    baseline, base = _experiment(tmp_path, "base")
+    candidate, cand = _experiment(tmp_path, "cand", imported=2)
+    query = _evaluation(base, cand)
+
+    refused = build_dossier(candidate, baseline, trust=TRUST, evaluation=query)
+    assert (refused.evaluation.status, refused.evaluation.findings) == (
+        "UNKNOWN", ("score_imported",)
+    )
+    assert refused.evaluation.counts == SignalCounts(passed=ITEMS - 2, unevaluable=2)
+
+    accepted = build_dossier(
+        candidate, baseline, trust=TRUST, evaluation=replace(query, accept_imported_scores=True)
+    )
+    assert accepted.evaluation.status == "PASS_CANDIDATE"
+    assert "evaluation: 2 imported score(s) were accepted" in accepted.gaps

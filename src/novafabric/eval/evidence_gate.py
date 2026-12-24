@@ -94,6 +94,8 @@ class EvidenceGateReport(BaseModel):
     #: Capsules checked, with the seal reason of each (``valid`` when it verified).
     capsules: dict[str, str] = Field(default_factory=dict)
     significance: dict[str, Any] | None = None
+    #: Scores the results rest on that came from another tool, accepted or not.
+    imported_scores: int = 0
 
 
 def _check_side(
@@ -101,16 +103,18 @@ def _check_side(
     *,
     metric: str,
     accept_unsigned_scores: bool,
+    accept_imported_scores: bool,
     verified: Callable[[Path], bool] | None,
     capsules: dict[str, str],
     judged_for: dict[tuple[str, str], dict[_Use, tuple[str, str]]],
     findings: list[Finding],
-) -> None:
+) -> int:
     """Add a finding for every way *experiment*'s capsules fall short as evidence.
 
     *judged_for* collects, for each score, capsule and captured run, the items it counts for
-    (item id and capsule).
+    (item id and capsule). Returns how many imported scores the results rest on.
     """
+    imported = 0
 
     def add(code: str, detail: str, ref: str, *, fail: bool = False) -> None:
         effect: Literal["fail", "unknown"] = "fail" if fail else "unknown"
@@ -207,13 +211,26 @@ def _check_side(
                 "them counts is not known",
                 ref,
             )
+        chained = _in_chains(every, metric)
         # Whole records: one in the store can have the id of a sealed score.
-        if not accept_unsigned_scores and any(
-            s not in log for s in [*judged, *_in_chains(every, metric)]
-        ):
+        if not accept_unsigned_scores and any(s not in log for s in [*judged, *chained]):
             add(
                 "score_unsigned",
                 "the score rests on a record in the score store, which no seal covers",
+                ref,
+            )
+        # Also one that takes another score away. One that was itself corrected here counts
+        # for nothing.
+        foreign = sum(
+            s.imported and (s in judged or (s.supersedes is not None and s in chained))
+            for s in every
+        )
+        imported += foreign
+        if foreign and not accept_imported_scores:
+            add(
+                "score_imported",
+                "the score rests on a record imported from another tool; nothing here shows "
+                "that the evaluation ran",
                 ref,
             )
         if judged:
@@ -228,6 +245,7 @@ def _check_side(
             problem = _judge_card_problem(digest)
             if problem is not None:
                 add("judge_calibration_unknown", problem, ref)
+    return imported
 
 
 def _in_chains(scores: list[Score], metric: str) -> list[Score]:
@@ -324,6 +342,7 @@ def evaluate_evidence_gate(
     alpha: float = 0.05,
     beta: float = 0.05,
     accept_unsigned_scores: bool = False,
+    accept_imported_scores: bool = False,
     verified: Callable[[Path], bool] | None = None,
 ) -> EvidenceGateReport:
     """Report PASS_CANDIDATE, FAIL or UNKNOWN for *candidate* against *baseline*.
@@ -336,6 +355,7 @@ def evaluate_evidence_gate(
     findings: list[Finding] = []
     capsules: dict[str, str] = {}
     significance: dict[str, Any] | None = None
+    imported = 0
 
     def add(code: str, detail: str) -> None:
         findings.append(Finding(code=code, detail=detail))
@@ -349,10 +369,11 @@ def evaluate_evidence_gate(
                 add(f"{label}_unavailable", str(exc))
         judged_for: dict[tuple[str, str], dict[_Use, tuple[str, str]]] = {}
         for experiment in sides:
-            _check_side(
+            imported += _check_side(
                 experiment,
                 metric=metric,
                 accept_unsigned_scores=accept_unsigned_scores,
+                accept_imported_scores=accept_imported_scores,
                 verified=verified,
                 capsules=capsules,
                 judged_for=judged_for,
@@ -405,6 +426,7 @@ def evaluate_evidence_gate(
         findings=findings,
         capsules=capsules,
         significance=significance,
+        imported_scores=imported,
     )
 
 

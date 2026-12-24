@@ -330,6 +330,7 @@ def test_the_json_report_and_exit_code_for_each_verdict(tmp_path: Path) -> None:
             "baseline": str(base),
             "candidate": str(cand),
             "findings": findings,
+            "imported_scores": 0,
         }
 
 
@@ -665,3 +666,79 @@ def test_earlier_refusals_stay(tmp_path: Path) -> None:
     assert _gate(base, twice)[0] == "UNKNOWN"
     lost = [run.model_copy(update={"score_ids": [_score(True).score_id]}) for run in runs]
     assert _gate(base, _record(tmp_path, "lost", lost)) == ("UNKNOWN", {"evaluation_error"})
+
+
+_IMPORTED = {"external_ref": "langfuse:s1"}
+
+
+def test_an_imported_score_is_no_evidence_unless_accepted(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda i: [_score(True, **(_IMPORTED if i < 2 else {}))])
+    assert _gate(base, cand) == ("UNKNOWN", {"score_imported"})
+    assert _gate(base, cand, accept_unsigned_scores=True) == ("UNKNOWN", {"score_imported"})
+    assert _gate(base, cand, accept_imported_scores=True) == ("PASS_CANDIDATE", set())
+
+
+def test_an_imported_failure_is_not_hidden(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda _: [_score(False, **_IMPORTED)])
+    assert _gate(base, cand) == ("FAIL", {"score_imported", "regression"})
+
+
+def test_an_unsigned_imported_score_needs_both_options(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda _: [_score(False)])
+    _store_correction(tmp_path)
+    both = {"score_unsigned", "score_imported"}
+    assert _gate(base, cand) == ("UNKNOWN", both)
+    assert _gate(base, cand, accept_unsigned_scores=True) == ("UNKNOWN", {"score_imported"})
+    assert _gate(base, cand, accept_imported_scores=True) == ("UNKNOWN", {"score_unsigned"})
+    accepted = {"accept_unsigned_scores": True, "accept_imported_scores": True}
+    assert _gate(base, cand, **accepted) == ("PASS_CANDIDATE", set())
+
+
+def _store_correction(tmp_path: Path) -> None:
+    """An imported record in the store that corrects the sealed score of each item."""
+    for index in range(_ITEMS):
+        capsule = tmp_path / "cand" / f"i{index}"
+        (sealed,) = read_scores(capsule / SCORES_FILENAME)
+        record = _score(True, supersedes=sealed.score_id, **_IMPORTED)
+        score_store().append(stored_score_keys(capsule)[-1], record)
+
+
+def test_an_imported_record_cannot_take_a_score_away_unseen(tmp_path: Path) -> None:
+    def scores(_: int) -> list[Score]:
+        failed = _score(False)
+        gone = _score(False, supersedes=failed.score_id, withdrawn=True, **_IMPORTED)
+        return [_score(True), failed, gone]
+
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", scores, listed=1)
+    assert _gate(base, cand) == ("UNKNOWN", {"score_imported"})
+
+
+def test_a_correction_given_here_replaces_an_imported_score(tmp_path: Path) -> None:
+    def scores(_: int) -> list[Score]:
+        imported = _score(False, **_IMPORTED)
+        return [imported, _score(True, supersedes=imported.score_id)]
+
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    assert _gate(base, _runs(tmp_path, "cand", scores)) == ("PASS_CANDIDATE", set())
+
+
+def test_the_command_says_how_many_scores_were_imported(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda i: [_score(True, **(_IMPORTED if i < 2 else {}))])
+    args = ["eval", "evidence-gate", str(base), str(cand), "--metric", "exact_match"]
+    args += ["--direction", "higher-better"]
+
+    refused = CliRunner().invoke(app, args)
+    accepted = CliRunner().invoke(app, [*args, "--accept-imported-scores"])
+    as_json = CliRunner().invoke(app, [*args, "--accept-imported-scores", "--json"])
+
+    assert (refused.exit_code, accepted.exit_code, as_json.exit_code) == (0, 0, 0)
+    assert "unknown: score_imported" in refused.output
+    assert "PASS_CANDIDATE" in accepted.output
+    assert "note: 2 imported score(s) were accepted" in accepted.output
+    report = json.loads(as_json.stdout)
+    assert (report["verdict"], report["imported_scores"]) == ("PASS_CANDIDATE", 2)
