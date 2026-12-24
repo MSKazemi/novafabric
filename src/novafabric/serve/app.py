@@ -928,12 +928,12 @@ def _log_sigstore_failure(call: asyncio.Future[Any]) -> None:
 #: strings out of the query entirely.
 _DECISION_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
 
-#: Documents the 422 of the routes that read the promotion-policy store. FastAPI's own entry
+#: Documents the 422 of the routes that use the promotion-policy store. FastAPI's own entry
 #: names only the body of a request that does not match its schema.
 _POLICY_STORE_UNUSABLE: dict[int | str, dict[str, Any]] = {
     422: {
-        "description": "The request does not match its schema (`detail` is a list), or the "
-        "promotion policy cannot be read (`detail` is a text).",
+        "description": "The request does not match its schema (`detail` is a list), or its "
+        "content or the promotion-policy store cannot be used (`detail` is a text).",
         "content": {
             "application/json": {
                 "schema": {
@@ -12499,7 +12499,11 @@ def create_app(
             "findings": findings,
         }
 
-    @app.get("/api/policy/list", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/policy/list",
+        dependencies=[Depends(verify_token)],
+        responses=_POLICY_STORE_UNUSABLE,
+    )
     async def policy_list_endpoint(
         request: Request,
         namespace: str | None = Query(default=None),
@@ -12549,7 +12553,11 @@ def create_app(
             **({"truncated": True} if len(signed_policies) > most else {}),
         }
 
-    @app.post("/api/policy/sign", dependencies=[Depends(verify_token)])
+    @app.post(
+        "/api/policy/sign",
+        dependencies=[Depends(verify_token)],
+        responses=_POLICY_STORE_UNUSABLE,
+    )
     async def policy_sign_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Sign and store a new promotion policy — nova policy sign."""
         from novafabric.promote.exceptions import (  # noqa: PLC0415

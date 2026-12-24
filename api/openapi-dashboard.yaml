@@ -8928,8 +8928,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or the
+            promotion-policy store cannot be used (`detail` is a text).
       summary: Policy List Endpoint
       x-nova-contract: pending
   /api/policy/recent-decisions:
@@ -9041,8 +9049,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or the
+            promotion-policy store cannot be used (`detail` is a text).
       summary: Policy Sign Endpoint
       x-nova-contract: pending
   /api/policy/test:
@@ -11923,8 +11939,8 @@ paths:
                   required:
                   - detail
                   type: object
-          description: The request does not match its schema (`detail` is a list), or the promotion policy
-            cannot be read (`detail` is a text).
+          description: The request does not match its schema (`detail` is a list), or its content or the
+            promotion-policy store cannot be used (`detail` is a text).
       summary: Seal Policy Endpoint
       x-nova-contract: pending
   /api/seal/ratchet/init:
@@ -12332,8 +12348,8 @@ paths:
                   required:
                   - detail
                   type: object
-          description: The request does not match its schema (`detail` is a list), or the promotion policy
-            cannot be read (`detail` is a text).
+          description: The request does not match its schema (`detail` is a list), or its content or the
+            promotion-policy store cannot be used (`detail` is a text).
       summary: Seal Verify Endpoint
       x-nova-contract: pending
   /api/session:
