@@ -20,7 +20,9 @@ Nothing here follows a link or reads without a size bound.
 
 from __future__ import annotations
 
+import errno
 import json
+import logging
 import os
 import stat
 from dataclasses import dataclass
@@ -32,6 +34,9 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric._decode_error import decode_utf8, without_document
+from novafabric._oneline import visible
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "MANIFEST_NAMES",
@@ -39,6 +44,7 @@ __all__ = [
     "SEAL_MANIFEST_NAME_KEY",
     "CapsuleManifest",
     "CapsuleManifestError",
+    "entry_exists",
     "manifest_view",
     "parse_manifest_bytes",
     "read_capsule_manifest",
@@ -57,6 +63,10 @@ SEALED_ENVELOPE = ".seal/manifest.dsse"
 #: Member of the reserved ``_novaseal`` payload block naming the manifest file the
 #: capsule was sealed with (written by ``capture.finalize.seal_capsule``).
 SEAL_MANIFEST_NAME_KEY = "manifest"
+
+#: Capsules already warned about, so a reader that comes back does not repeat it.
+_WARNED_EMPTY_SEAL: set[str] = set()
+_WARNED_EMPTY_SEAL_MAX = 4096
 
 _MAX_ENVELOPE_BYTES = 16 * 1024 * 1024
 _MAX_MANIFEST_BYTES = 16 * 1024 * 1024
@@ -158,9 +168,20 @@ def sealed_manifest_name(payload: dict[str, Any]) -> str | None:
     return None
 
 
-def _entry_exists(capsule_dir: Path, rel: str) -> bool:
-    path = capsule_dir / rel
-    return path.exists() or path.is_symlink()
+def entry_exists(capsule_dir: Path, rel: str) -> bool:
+    """True for an entry that is there, a link included, or that cannot be looked at.
+
+    What cannot be looked at (a directory on the way without search permission) is
+    not absent: the read that follows says why it cannot be used.
+    """
+    try:
+        os.lstat(capsule_dir / rel)
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return False  # ValueError: a NUL byte, which no file name holds
+    except OSError as exc:
+        # A link to itself leads to no entry, and a name too long names none.
+        return exc.errno not in (errno.ELOOP, errno.ENAMETOOLONG)
+    return True
 
 
 def _seal_applies(capsule_dir: Path) -> bool:
@@ -183,6 +204,24 @@ def _seal_applies(capsule_dir: Path) -> bool:
     except OSError:
         return True  # the read says why
     return True
+
+
+def _say_empty_seal(capsule_dir: Path) -> None:
+    """Warn, once for each capsule, that the manifest read is not one a seal vouches for."""
+    if not os.path.lexists(capsule_dir / ".seal"):
+        return
+    path = os.path.abspath(capsule_dir)
+    if path in _WARNED_EMPTY_SEAL:
+        return
+    if len(_WARNED_EMPTY_SEAL) >= _WARNED_EMPTY_SEAL_MAX:
+        _WARNED_EMPTY_SEAL.clear()
+    _WARNED_EMPTY_SEAL.add(path)
+    # The directory name only, never the full path.
+    logger.warning(
+        "%s: .seal holds no signed manifest, so the manifest beside it is read; "
+        "no seal vouches for that one (`nova verify` fails this capsule)",
+        visible(os.path.basename(path)),
+    )
 
 
 def _read_sealed(capsule_dir: Path, operation: str) -> CapsuleManifest:
@@ -220,18 +259,21 @@ def read_capsule_manifest(
     when its envelope is unusable or ``.seal`` is not a directory that can be read:
     that raises instead. A caller that marks such a capsule as tampered in its own
     answer sets *flags_unusable_seal*, and then gets the on-disk copy when a ``.seal``
-    that is a file or a link holds no envelope.
+    that is a file or a link holds no envelope. The on-disk manifest beside a ``.seal``
+    directory that holds no envelope is read, and that is logged unless the flag is set.
 
     Raises:
         CapsuleManifestError: the manifest that applies is present but unusable.
     """
     if flags_unusable_seal:
-        sealed = _entry_exists(capsule_dir, SEALED_ENVELOPE)
+        sealed = entry_exists(capsule_dir, SEALED_ENVELOPE)
     else:
         sealed = _seal_applies(capsule_dir)
     if sealed:
         return _read_sealed(capsule_dir, operation)
+    if not flags_unusable_seal:
+        _say_empty_seal(capsule_dir)
     for name in MANIFEST_NAMES:
-        if _entry_exists(capsule_dir, name):
+        if entry_exists(capsule_dir, name):
             return _read_on_disk(capsule_dir, name, operation)
     return None

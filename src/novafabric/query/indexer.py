@@ -41,6 +41,7 @@ import json
 import logging
 import math
 import os
+import stat
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -240,14 +241,19 @@ class ManifestStamp(NamedTuple):
 def manifest_stamp(capsule_dir: str) -> ManifestStamp | None:
     """The manifest :func:`scan_capsule` reads, or ``None``: not a capsule.
 
+    A ``.seal`` that is a file or a link stands for the manifest it hides: it has to
+    change the stamp when it appears, or the run is not read again.
+
     Raises:
         OSError: the directory cannot be looked into.
     """
-    for name in (SEALED_ENVELOPE, *_MANIFEST_NAMES):
+    for name in (SEALED_ENVELOPE, ".seal", *_MANIFEST_NAMES):
         try:
             st = os.lstat(f"{capsule_dir}/{name}")
         except (FileNotFoundError, NotADirectoryError):
             continue
+        if name == ".seal" and stat.S_ISDIR(st.st_mode):
+            continue  # no envelope in it: scan_capsule reads the manifest beside it
         return ManifestStamp(name, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
     return None
 

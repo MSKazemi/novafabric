@@ -214,7 +214,7 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
 | Verdict | Reasons in `report.findings` |
 |---|---|
 | `FAIL` | `missing_capsule`, `capsule_unavailable` (gone or unreadable), `capsule_changed`, `capsule_invalid` (rejected by `nova`, including a bad signature, or not in that try's directory under the capsule root), `conflicting_capsules`, `shared_capsule`, `unexpected_instance`, `unexpected_try`, `not_reported`, `reported_twice`, `removed`, `never_ran`, `no_attempt` (finished without a try, for example marked by hand), `skipped_not_allowed` |
-| `UNKNOWN` | `scheduler_unavailable`, `receipt_store_unavailable`, `unreadable_receipt`, `deployment_unknown`, `check_unavailable` (no `nova`, or it timed out), `not_finished`, `try_number_out_of_range` (over 1000), `may_have_reattached`, `tries_out_of_order`, `loop_unknown`, `loop_region_unknown`, `loop_rerun` and `iterations_out_of_order` (see below) |
+| `UNKNOWN` | `scheduler_unavailable`, `receipt_store_unavailable`, `unreadable_receipt`, `deployment_unknown`, `check_unavailable` (no `nova`, or it timed out), `not_finished`, `try_number_out_of_range` (over 1000), `capsule_limit_reached`, `may_have_reattached`, `tries_out_of_order`, `loop_unknown`, `loop_region_unknown`, `loop_rerun` and `iterations_out_of_order` (see below) |
 
 - **`PASS` is about evidence, not success.** A failed task with its capsule is
   complete. Use Airflow trigger rules for task success.
@@ -223,6 +223,10 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
   `require_pass`, names up to three such files and says that they may belong to another DAG run,
   deployment or owner. So in a shared store one owner's broken file holds up everybody's gate:
   give owners who do not trust each other a store each.
+- **At most 10,000 capsules are checked in one call**, because each one is hashed and costs up to
+  two `nova` runs of at most 120 seconds. If the DAG run has more, the finding
+  `capsule_limit_reached` says how many were left, and the verdict is not `PASS`. Missing capsules are
+  still found for all of them. Set another limit with `evaluate(..., max_capsules=...)`.
 - `report.to_dict()` holds identifiers, digests and reasons, no capsule content. It also
   lists the policy's exceptions, `may_skip`, `not_captured` and `may_reattach`. It has at most 500
   findings, failures first, and 500 capsules; `findings_omitted` and `evidence_omitted` count the
@@ -238,7 +242,8 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
   later try's capsule did not start later than an earlier one's, or a start cannot be read, the
   task instance is `tries_out_of_order` and the verdict `UNKNOWN`: the capsules were exchanged,
   or the clock of a worker is wrong. A capsule of another task or map index is not noticed this
-  way. `receipts.tries_in_order` answers the same question for receipts you loaded yourself.
+  way. `receipts.tries_in_order` answers the same question for receipts you loaded yourself; a
+  capsule outside the capsule root is not read and counts as a start that cannot be read.
 - **Source trust.** The expected set and task states are only as good as where you
   got them. Receipts are unsigned, and a seal does not name the task: without
   `ca_bundle` a self-made key passes. A forged receipt cannot claim a capsule where

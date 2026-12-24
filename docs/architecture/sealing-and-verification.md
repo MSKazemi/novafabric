@@ -302,11 +302,14 @@ exit code stay those of a capsule without a seal. One exception: `nova assure` f
 `unverifiable`) when the log's place is unknown. Where the log's place is known and no file is there, nothing is said. The
 [MCP evidence server](../integrations/mcp-evidence-server.md#the-digest-to-quote) answers with the
 status `removal_not_checked` in the same cases. The same holds for each log under `previous_merkle_dbs`: one that is
-not read does not stop the others from giving a finding. An export refuses every capsule without a seal
-when the NovaSeal config does not load, for these or any other reason (`seal_config_unusable`). So do the
-Article 12 report, `nova export-compliance iso42001 --capsule`, the OTLP export and the MLflow link; Ray reports, the
-evidence gate and the promotion of a failure to a regression case do not accept such a capsule. In the other cases
-an export goes on and the `nova` command says it in a `note:` on stderr; the HTTP routes do not say it, and the other regulatory reports, the trust radar, run lists and pages never do: there such a
+not read does not stop the others from giving a finding.
+
+When the NovaSeal config does not load, for these or any other reason, the evidence, archive, standard-format and
+most compliance exports refuse every capsule without a seal (`seal_config_unusable`), and `nova eval run` does not
+pass it. [When the config does not load](../novaseal-configuration.md#when-the-config-does-not-load) names each
+command that refuses and those that do not. When the config loads and a log could not be read, those exports go on
+and the `nova` command says it in a `note:` on stderr; the HTTP routes do not say it. The other regulatory reports,
+`nova evidence completeness`, `nova diff`, the trust radar, run lists and pages say it in neither case: there such a
 capsule reads as not sealed.
 
 A seal **renamed** away (a `.seal.unsealed-*` directory that no unseal record names, or a record

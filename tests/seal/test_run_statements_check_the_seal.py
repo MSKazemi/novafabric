@@ -65,6 +65,21 @@ def test_an_unusable_config_is_refused(host: Host, run: Run, tmp_path: Path) -> 
     _refused(run(never, tmp_path / "o"), tmp_path / "o", "seal_config_unusable")
 
 
+def test_a_signed_manifest_that_cannot_be_read_is_refused(
+    host: Host, run: Run, tmp_path: Path  # noqa: F811
+) -> None:
+    (host.signed / ".seal" / "manifest.dsse").write_text("not an envelope")
+    done = run(host.signed, tmp_path / "o")
+    assert done.exit_code == (1 if run is COMMANDS["emit-openlineage"] else 2), done.output
+    assert "nova verify" in done.stderr
+    assert not (tmp_path / "o").exists()
+
+
+def test_a_refusal_is_said_once(host: Host, run: Run, tmp_path: Path) -> None:  # noqa: F811
+    done = run(host.stripped, tmp_path / "o")
+    assert "Finding:" not in done.stderr and done.stderr.count("seal_removed") == 1
+
+
 def test_energy_attest_leaves_the_capsule_as_it_was(host: Host) -> None:  # noqa: F811
     done = _nova("energy", "attest", str(host.stripped))
     assert done.exit_code == 2 and "seal_removed" in done.stderr

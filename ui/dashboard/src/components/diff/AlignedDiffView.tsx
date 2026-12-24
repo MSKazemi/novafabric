@@ -518,21 +518,29 @@ export default function AlignedDiffView({
   // The differing row whose field detail is open: the first divergence on load.
   const [expandedKey, setExpandedKey] = useState<string | null>(targetKey);
   const detailEnabled = recordsA !== undefined || recordsB !== undefined;
-  useEffect(() => {
+  // Before the new rows are painted: a step the user takes on them must not be undone
+  // by an effect that runs after the click.
+  useLayoutEffect(() => {
     setCursorKey(null);
     setUnknownKey(null);
     setRevealed({});
     setMoved(null);
     setExpandedKey(targetKey);
-    // Say where the runs first diverge as soon as a comparison loads.
-    setAnnouncement(fd.kind === 'found' ? announceDivergence(fd.detail) : '');
+    setAnnouncement('');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [identity]);
+  // Say where the runs first diverge as soon as a comparison loads. After the paint, since
+  // a status region that arrives with its text may not be read out; a step taken by then stands.
+  useEffect(() => {
+    if (fd.kind === 'found') setAnnouncement(said => said || announceDivergence(fd.detail));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identity]);
 
-  // Say what a further page brought; the notice that asked for it may be gone.
+  // Say what a further page brought; the notice that asked for it may be gone. Before the
+  // paint too, or this would replace what a step on the new rows has just said.
   const spoken = useRef({ identity, comparison });
   const headingRef = useRef<HTMLHeadingElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const before = spoken.current;
     spoken.current = { identity, comparison };
     if (before.identity !== identity || before.comparison === comparison) return;

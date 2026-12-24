@@ -11,6 +11,7 @@ from __future__ import annotations
 __all__ = [
     "CODE_MIN_CHARS",
     "CREDENTIAL_PARAMS",
+    "INNER_APOSTROPHE",
     "NESTED_CREDENTIAL_PARAMS",
     "RECORDED_CREDENTIAL_PARAMS",
     "flat_name",
@@ -34,6 +35,11 @@ RECORDED_CREDENTIAL_PARAMS: tuple[str, ...] = (*CREDENTIAL_PARAMS, "auth")
 #: ``code`` is more often a status, country, language or error code. It is taken for a
 #: credential (an OAuth authorization code, an Azure Functions key) from this length only.
 CODE_MIN_CHARS = 16
+
+#: Pattern: an apostrophe inside an unquoted value in a log line (``?token=it's-x``;
+#: ``encodeURIComponent`` leaves it as it is), not the quote that closes the text around the
+#: value: something other than a delimiter follows.
+INNER_APOSTROPHE = r"""'(?![\s"',:;}\])>\\]|\Z)"""
 
 #: The names that mark a credential inside brackets too (``user[password]=``,
 #: ``token[]=``). ``key`` and ``code`` are left out: ``filter[key]=`` and

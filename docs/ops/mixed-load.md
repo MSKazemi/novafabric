@@ -24,11 +24,17 @@ uv run python scripts/bench_mixed_load.py --out /var/tmp/mixed-pre \
 
 # About a minute, two processes, no container: shows that the script works, measures nothing
 uv run python scripts/bench_mixed_load.py --out /tmp/mixed-smoke --smoke
+
+# The uploads come from four workspaces, which must stay apart
+uv run python scripts/bench_mixed_load.py --out /var/tmp/mixed-spaces \
+    --workspaces 4 --levels 4,8,16
 ```
 
 `--out` must be empty or absent. The homes of both servers, the logs, every client's operations
 and `report.json` go there; no other NovaFabric home is read or written. The containers have
-random names, publish on loopback only and are removed at the end.
+random names, publish on loopback only and are removed at the end, also after Ctrl-C, `kill` or
+a closed terminal. `kill -9` leaves them: remove the containers named `nf-mixed-*` yourself, and
+end the two servers.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -38,6 +44,7 @@ random names, publish on loopback only and are removed at the end.
 | `--after` | `1` | steps to go on after the first lane gave |
 | `--spool-rate` | `100` | events per second offered by each spool client |
 | `--backend`, `--workers` | `postgres`, `4` | how `nova server` runs |
+| `--workspaces` | off | upload as 2 to 64 workspaces, see [below](#workspaces) |
 | `--no-drain` | off | write the spool without NATS and the forwarder |
 | `--max-bytes` | 100 GiB | no further step once the disk use grew by this much |
 
@@ -77,7 +84,7 @@ The exit code is 1, and the verdict `FAIL`, when one of these does not hold:
 
 - every accepted run is stored once, under the id the client got, with the planned number of
   records and the digests its manifest names; an upload has the bytes that were sent;
-- refusals have the right status, and nothing refused is stored;
+- nothing that must be refused is accepted, and nothing refused is stored;
 - a request whose outcome the client could not know is stored at most once;
 - no listed run was missing, unfinished or short of records when a reader opened it;
 - every accepted run is in its server's run list within `--index-wait` seconds, and every
@@ -88,9 +95,34 @@ The exit code is 1, and the verdict `FAIL`, when one of these does not hold:
 With Postgres, the report also counts the rows of every table that has any, so you can see what
 the servers stored there.
 
+## Workspaces
+
+`--workspaces N` creates N workspaces in the one organization of `nova server`, each with a
+`writer` API key, and switches on
+[key binding](quotas-and-rate-limits.md#api-key-workspace-binding-enforcement-experimental-adr-0294).
+The `upload` clients take turns in them, so use steps of N clients or more. Every step reports the
+uploads and times of each workspace, which shows one that waits longer than the others.
+
+An eighth lane, `isolation`, runs beside the load at 5 requests per second and client. With the
+key of one workspace it asks for its own usage, and then for what is not its own: the usage and
+the record of another workspace, the capsule list, a run of another workspace, and an upload in
+another workspace's name. The run ends with verdict `FAIL` after the step in which one of these,
+or a wrong token, was answered with a success. A refusal counts only when the server gives the
+binding as its reason.
+
+After the load, every workspace must be metered for exactly the uploads stored for it, and every
+key is refused a stored run of each other workspace. Each of the six kinds of `isolation` request
+must also have had its right answer at least once: when all of one kind ended in errors, 429 or
+503, nothing was shown, and the verdict is `FAIL`. The report counts the outcomes of each kind
+under `probes`.
+
+This is not tenant isolation of the stored data. Capsules record no workspace, so a key without a
+binding reads all of them, as the `server-reads` lane does. Metering works only while rate limits
+are on, so the script switches them on with limits too high to be reached.
+
 ## What it does not cover
 
-Crashes, power loss, a database outage, a full disk, revoked credentials, tenant isolation, rate
-limits, sealing and evidence export, clients on other machines, and the browser. The report lists
+Crashes, power loss, a database outage, a full disk, credentials revoked during the load, tenants
+on `nova serve`, Postgres row-level security, rate limits, sealing and evidence export, clients on other machines, and the browser. The report lists
 them under `not_covered`. The time of a captured run is that of the whole run; for the overhead
 added to one call, use `scripts/bench_capture_overhead_providers.py`.

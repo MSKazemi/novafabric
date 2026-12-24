@@ -129,8 +129,9 @@ updates:
           - "patch"
     open-pull-requests-limit: 10
 
-  # The TypeScript example pins the last exporter that accepts @opentelemetry/api 1.9,
-  # the version @ai-sdk/otel depends on. Drop the ignore when @ai-sdk/otel moves on.
+  # The TypeScript example stays on the exporter's 0.2xx line, which goes with SDK 2.x and
+  # accepts @opentelemetry/api 1.9, the version @ai-sdk/otel depends on: npm ci refuses
+  # 0.301 and later, which need api 1.10. Drop the ignore when @ai-sdk/otel moves on.
   - package-ecosystem: "npm"
     directory: "/examples/typescript-ai-sdk"
     schedule:
@@ -145,7 +146,7 @@ updates:
       - dependency-name: "@opentelemetry/api"
         versions: [">=1.10"]
       - dependency-name: "@opentelemetry/exporter-trace-otlp-http"
-        versions: [">=0.303"]
+        versions: [">=0.300"]
     open-pull-requests-limit: 5
 
   # The TypeScript SDK has its own entry so that its hold does not reach the

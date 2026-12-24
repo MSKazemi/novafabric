@@ -197,6 +197,32 @@ describe('the Diff tab on a comparison in pages', () => {
     expect(spoken()).toHaveTextContent(`First divergence: Model calls pair #${P + 7}`);
   });
 
+  it.each([
+    ['a comparison', [5], 5],
+    ['a further page', [P + 7], P + 7],
+  ])('keeps a step taken as soon as %s is drawn', async (_, changed, index) => {
+    diffMock.mockImplementation(async (a: string, b: string, offset?: number) => diffPage(a, b, offset, { changed }));
+    render(<DiffTab />);
+    // Clicks in the same task that draws the button, so before React's passive effects.
+    const drawn = new MutationObserver(() => {
+      const button = screen.queryByRole('button', { name: 'Go to first divergence' });
+      if (!button) return;
+      drawn.disconnect();
+      button.click();
+    });
+    drawn.observe(document.body, { childList: true, subtree: true });
+    try {
+      compare();
+      if (index >= P) fireEvent.click(within(await notice()).getByRole('button', { name: 'Load more' }));
+      await waitFor(() => expect(spoken()).toHaveTextContent(`First divergence: Model calls pair #${index}`));
+      // The step is where Previous and Next go on from.
+      fireEvent.click(next());
+      expect(spoken()).toHaveTextContent('Difference 2 of 2');
+    } finally {
+      drawn.disconnect();
+    }
+  });
+
   it('keeps what is shown when a page is refused, and does not join a changed run', async () => {
     render(<DiffTab />);
     compare();

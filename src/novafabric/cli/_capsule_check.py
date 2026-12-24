@@ -8,17 +8,18 @@ write or print such a report share.
 It judges only what no other check owns, so existing refusals keep their wording
 and exit codes: a path that is not a directory, a manifest that is a link or a
 special file, and a sealed capsule (the seal check decides about that one) are
-all left to the command. The exception is a ``.seal`` that cannot be read: a command
-that does not verify the seal itself would read past it, so it is refused here.
+all left to the command. The exception is a command that does not verify the seal
+itself and would read past a broken one: a signed manifest that cannot be read is
+refused here, and any other seal that does not verify is said on stderr.
 """
 
 from __future__ import annotations
 
 import os
 import shlex
-import stat
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import typer
 
@@ -29,12 +30,19 @@ from novafabric._capsule_manifest import (
     CapsuleManifestError,
     read_capsule_manifest,
 )
+from novafabric._oneline import visible
 from novafabric._skipped_lines import count_skipped_lines, skipped_lines_notes
+
+if TYPE_CHECKING:
+    from novafabric.trust.novaseal.removed_seal import ConfiguredLog
 
 __all__ = [
     "capsule_problem",
     "echo_skipped_lines",
     "require_readable_capsule",
+    "require_readable_seal",
+    "say_broken_seal",
+    "say_seal_finding",
     "unusable_seal_problem",
     "warn_skipped_lines",
 ]
@@ -48,7 +56,7 @@ def require_readable_capsule(
     records: Sequence[str] = (),
     manifest_optional: bool = False,
     seal_checked: bool = False,
-) -> None:
+) -> bool:
     """Exit with *code* and one ``error:`` line when *capsule_dir* cannot be reported on.
 
     A manifest that is present must be a readable mapping. Without a manifest the
@@ -56,6 +64,10 @@ def require_readable_capsule(
     reads) or *manifest_optional* is set (*command* has its own answer for that).
     A ``.seal`` that cannot be read hides the signed manifest, so the directory is
     refused, unless *seal_checked* is set (*command* verifies the seal itself).
+
+    Returns False when the seal does not verify or could not be checked
+    (:func:`say_broken_seal`), for a command whose exit code is a verdict. Always True
+    with *seal_checked*.
     """
     problem = capsule_problem(
         capsule_dir,
@@ -65,7 +77,7 @@ def require_readable_capsule(
         seal_checked=seal_checked,
     )
     if problem is None:
-        return
+        return seal_checked or not say_broken_seal(capsule_dir)
     typer.echo(f"error: {problem}", err=True)
     raise typer.Exit(code=code)
 
@@ -73,18 +85,88 @@ def require_readable_capsule(
 def unusable_seal_problem(capsule_dir: Path) -> str | None:
     """Why a command that does not verify the seal refuses *capsule_dir*'s ``.seal``, or None.
 
-    A file or a link there, or a directory that may not be looked into, is not "not sealed".
+    A file or a link there, a directory that may not be looked into, or a signed manifest
+    that cannot be read is not "not sealed".
     """
-    try:
-        if stat.S_ISDIR(os.lstat(capsule_dir / ".seal").st_mode):
-            os.lstat(capsule_dir / SEALED_ENVELOPE)
-            return None
-    except (FileNotFoundError, NotADirectoryError):
+    if not os.path.lexists(capsule_dir / ".seal"):
         return None
-    except OSError:
-        pass
-    shown = shlex.quote(str(capsule_dir))
-    return f"the capsule's seal cannot be read; run `nova verify {shown}` for the reasons"
+    try:
+        read_capsule_manifest(capsule_dir, operation="this command")
+    except CapsuleManifestError as exc:
+        if exc.rel == SEALED_ENVELOPE:
+            shown = shlex.quote(str(capsule_dir))
+            return f"the capsule's seal cannot be read; run `nova verify {shown}` for the reasons"
+    return None
+
+
+def require_readable_seal(capsule_dir: Path, *, code: int) -> bool:
+    """The seal half of :func:`require_readable_capsule`, which has the same return value.
+
+    For a command with an answer of its own for a missing or damaged manifest.
+    """
+    problem = unusable_seal_problem(capsule_dir)
+    if problem is not None:
+        typer.echo(f"error: {problem}", err=True)
+        raise typer.Exit(code=code)
+    return not say_broken_seal(capsule_dir)
+
+
+def say_broken_seal(capsule_dir: Path, *, run_log: ConfiguredLog | None = None) -> bool:
+    """Say on stderr that the seal does not verify or could not be checked; True if so.
+
+    Never on stdout, which can be the report, and never an exit: that is the command's.
+    This reads every sealed file. *run_log* is one read of the NovaSeal log for a command
+    that checks many capsules.
+    """
+    from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+        seal_verdict_for_reading,
+    )
+
+    if not capsule_dir.is_dir():
+        return False
+    verdict = seal_verdict_for_reading(capsule_dir, run_log=run_log)
+    if verdict.coverage != "invalid":
+        return False
+    say_seal_finding(
+        capsule_dir, verdict.reason, verdict.detail if verdict.reason == "seal_removed" else ""
+    )
+    return True
+
+
+def say_seal_finding(
+    capsule_dir: Path, reason: str | None, detail: str = "", *, files_differ: bool = False
+) -> None:
+    """The one wording of :func:`say_broken_seal`; *detail* replaces it for a removed seal.
+
+    A check that did not finish (``verification_error``) says nothing about the capsule, so it
+    is not blamed, unless the caller compared the files itself (*files_differ*).
+    """
+    name = visible(capsule_dir.resolve().name)
+    meaning = "What this command reads from the capsule may have been changed."
+    if detail:
+        found = f"{name}: {visible(detail)}"
+    elif reason == "verification_error":
+        found = f"the seal of {name} could not be checked{_why_not_checked(reason)}."
+        if files_differ:
+            found += " Files differ from the digests it lists."
+        else:
+            meaning = "Whether the capsule was changed is not known."
+    else:
+        found = f"the seal of {name} does not verify (reason: {reason})."
+    typer.echo(
+        f"Finding: {found} {meaning} Run `nova verify "
+        f"{visible(shlex.quote(str(capsule_dir)))}` for the reasons.",
+        err=True,
+    )
+
+
+def _why_not_checked(reason: str) -> str:
+    from novafabric.trust.novaseal.config import seal_config_problem  # noqa: PLC0415
+
+    problem = seal_config_problem()
+    if problem is None:
+        return f" (reason: {reason})"
+    return f": the NovaSeal configuration of this host cannot be used: {visible(problem)}"
 
 
 def capsule_problem(

@@ -393,12 +393,20 @@ class S3CapsuleStore:
 
     def open_index(self, db_path: Path | None) -> sqlite3.Connection:
         """A database of its own, so no row of a local capsule is ever listed or pruned."""
+        conn = capsule_index.open_index(self._index_path(db_path))
+        conn.execute(_SEEN_DDL)
+        return conn
+
+    def open_index_copy(self, db_path: Path | None) -> sqlite3.Connection:
+        return capsule_index.open_copy(
+            self._index_path(db_path), ddl=_SEEN_DDL, tables=("runs_cache", "capsule_files")
+        )
+
+    def _index_path(self, db_path: Path | None) -> Path:
         base = db_path if db_path is not None else registry_db_path()
         where = f"{self._objects.endpoint_url}\n{self._objects.bucket}\n{self._prefix}"
         tag = hashlib.sha256(where.encode()).hexdigest()[:12]
-        conn = capsule_index.open_index(base.with_name(f"{base.stem}.capsules-{tag}.db"))
-        conn.execute(_SEEN_DDL)
-        return conn
+        return base.with_name(f"{base.stem}.capsules-{tag}.db")
 
     def index_published(
         self, db_path: Path | None, run_id: str, manifest: dict[str, Any]
@@ -606,6 +614,8 @@ class S3CapsuleStore:
         where = f"s3://{self._objects.bucket}/{self._commit_key(run_id)}"
         try:
             upsert_run(conn, capsule_index.summary_row(run_id, manifest, where))
+        except sqlite3.OperationalError:
+            raise  # the index is locked or cannot be written: that says nothing of the capsule
         except (sqlite3.Error, TypeError, ValueError, OverflowError):
             # A value the index cannot hold must not take the whole list down.
             logger.warning("capsule_store_unindexable_manifest run_id=%r", run_id)

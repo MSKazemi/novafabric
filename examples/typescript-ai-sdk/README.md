@@ -44,5 +44,5 @@ See [what this path does not capture](../../docs/integrations/typescript-ai-sdk.
 ## Versions
 
 `package.json` pins exact versions. `@opentelemetry/api` stays at 1.9.1 because `@ai-sdk/otel`
-depends on that version, and the OTLP exporter at 0.223.3 because 0.303.0 needs `api` 1.10. The
+depends on that version, and the OTLP exporter at 0.223.3 because 0.301 and later need `api` 1.10. The
 types in `agent.mts` are removed by Node, not checked.
