@@ -21,7 +21,7 @@ from novafabric._sqlite_util import (
     is_damaged_database,
     is_unusable_database,
 )
-from novafabric._stored_record import StoredRecordError, undecodable_column
+from novafabric._stored_record import StoredRecordError, named_record, undecodable_column
 from novafabric._token_env import UnusableTokenError
 from novafabric.buildinfo import detect_build
 from novafabric.capsule._manifest_write import SealedCapsuleError
@@ -360,9 +360,7 @@ class _NovaGroup(TyperGroup):
                 typer.echo(f"error: {exc}", err=True)
                 raise typer.Exit(code=2) from exc
             except StoredRecordError as exc:
-                # The notes name the record. The chained cause can repeat what is stored.
-                notes_text = "; ".join(getattr(exc, "__notes__", ()))
-                typer.echo(f"error: {exc}{notes_text and f' ({notes_text})'}", err=True)
+                typer.echo(f"error: {named_record(exc)}", err=True)
                 raise typer.Exit(code=1) from None
             except ValueError as exc:
                 if (reason := _json_input_error(exc)) is not None:

@@ -114,6 +114,13 @@ def _asset(stores: Stores) -> Seeded:
     return stores.registry, "assets", "version", "1.1.0"
 
 
+def _asset_id(stores: Stores, version: str) -> str:
+    connection = sqlite3.connect(stores.registry)
+    (found,) = connection.execute("SELECT id FROM assets WHERE version = ?", (version,)).fetchone()
+    connection.close()
+    return str(found)
+
+
 def _erasure(stores: Stores) -> Seeded:
     from novafabric.pii.erasure_queue import erasure_db_path, open_erasure_queue
 
@@ -188,13 +195,21 @@ def _damage(seeded: Seeded, column: str, stored: str | bytes) -> None:
 
 
 ASSET_DIFF = "/api/assets/stored-model/diff?from_version=1.0.0&to_version=1.1.0"
+ASSET_READS = (
+    "/api/assets/{asset_id}",
+    "/api/assets/stored-model/1.1.0",
+    "/api/assets/stored-model/latest",
+    ASSET_DIFF,
+)
 LISTS_OF_RUNS = ("/api/runs", "/api/runs/search", "/api/reports/run-history")
 
-CASES: list[tuple[Callable[[Stores], Seeded], str, str, tuple[str, ...], str]] = [
+CASES: list[tuple[Callable[[Stores], Seeded], str, str | bytes, tuple[str, ...], str]] = [
     (_run, "command_json", NOT_JSON, LISTS_OF_RUNS, "a run in the runs index"),
     (_run, "duration_ms", MARKER, ("/api/analytics/summary",), "a run in the runs index"),
     (_asset, "spec_json", NOT_JSON, (ASSET_DIFF,), "a stored asset spec"),
     (_asset, "spec_json", f'["{MARKER}"]', (ASSET_DIFF,), "a stored asset spec"),
+    (_asset, "spec_json", NOT_TEXT, ASSET_READS, "a stored asset"),
+    (_asset, "status", NOT_TEXT, (*ASSET_READS, "/api/assets"), "a stored asset"),
     (
         _erasure,
         "capsule_ids",
@@ -225,18 +240,27 @@ def test_a_malformed_record_is_refused_with_a_fixed_text(
     caplog: pytest.LogCaptureFixture,
     seed: Callable[[Stores], Seeded],
     column: str,
-    stored: str,
+    stored: str | bytes,
     paths: tuple[str, ...],
     what: str,
 ) -> None:
     seeded = seed(stores)
-    for path in paths:
+    templates = {
+        path: re.sub("/(1.1.0|latest)$", "/{version}", path.partition("?")[0]).replace(
+            "stored-model", "{name}"
+        )
+        for path in paths
+    }
+    if seed is _asset:
+        asset_id = _asset_id(stores, "1.1.0")
+        templates = {path.format(asset_id=asset_id): t for path, t in templates.items()}
+    for path in templates:
         answer = stores.get(path)
         assert answer.status_code == 200, f"{path}: {answer.text}"
     _damage(seeded, column, stored)
 
     documented = stores.app.openapi()["paths"]
-    for path in paths:
+    for path, template in templates.items():
         caplog.clear()
         with caplog.at_level(logging.WARNING):
             answer = stores.get(path)
@@ -247,10 +271,10 @@ def test_a_malformed_record_is_refused_with_a_fixed_text(
         reference = detail.rpartition(" ")[2].rstrip(")")
         logged = [r.getMessage() for r in caplog.records if reference in r.getMessage()]
         assert len(logged) == 1
-        if column not in ("duration_ms", "version"):
-            assert seeded[3] in logged[0], "the log does not say which record"
+        if column not in ("duration_ms", "version") and path != "/api/assets":
+            named = (seeded[3], "@latest", path.rpartition("/")[2])
+            assert any(name in logged[0] for name in named), "the log does not say which record"
 
-        template = path.partition("?")[0].replace("stored-model", "{name}")
         entry = documented[template]["get"]["responses"]["422"]
         schemas = entry["content"]["application/json"]["schema"]["anyOf"]
         texts = [s for s in schemas if s.get("properties", {}).get("detail") == {"type": "string"}]
@@ -305,10 +329,7 @@ def test_a_write_on_a_malformed_asset_is_refused_and_changes_nothing(
             connection.close()
 
     before = rows()
-    connection = sqlite3.connect(stores.registry)
-    (asset_id,) = connection.execute("SELECT id FROM assets WHERE version = '1.1.0'").fetchone()
-    connection.close()
-    path = template.format(asset_id=asset_id, name="stored-model", version="1.1.0")
+    path = template.format(asset_id=_asset_id(stores, "1.1.0"), name="stored-model", version="1.1.0")
     _refused_with_a_text(stores, stores.send(method, path, body), method, template, what)
     assert rows() == before
     failed = [e for e in stores.get("/api/audit").json()["entries"] if e.get("result") == "error"]
@@ -335,6 +356,39 @@ def test_a_rollback_to_a_malformed_version_is_refused_and_changes_nothing(
     found = connection.execute("SELECT status FROM assets ORDER BY version").fetchall()
     connection.close()
     assert found == [(b"production",), (stored,)]
+
+
+@pytest.mark.parametrize("stored", [NOT_JSON, NOT_TEXT])
+@pytest.mark.parametrize(
+    "template", ["/api/assets/{asset_id}/promote", "/api/assets/{name}/{version}/promote"]
+)
+def test_an_asset_with_a_damaged_spec_is_archived(
+    stores: Stores, template: str, stored: str | bytes
+) -> None:
+    seeded = _asset(stores)
+    _damage(seeded, "status", "production")
+    _damage(seeded, "spec_json", stored)
+    path = template.format(
+        asset_id=_asset_id(stores, "1.1.0"), name="stored-model", version="1.1.0"
+    )
+
+    answer = stores.send("POST", path, {**CONFIRMED, "to_status": "archived"})
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["asset"]["status"] == "archived"
+    assert MARKER not in answer.text
+
+
+def test_a_damaged_older_version_does_not_refuse_latest(stores: Stores) -> None:
+    seeded = _asset(stores)
+    _damage((*seeded[:3], "1.0.0"), "spec_json", NOT_TEXT)
+
+    answer = stores.get("/api/assets/stored-model/latest")
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["version"] == "1.1.0"
+    assert "the 'latest' label is not known" in answer.json()["latest_note"]
+    assert MARKER not in answer.text
 
 
 @pytest.mark.parametrize("stored", [NOT_JSON, f'"{MARKER}'])

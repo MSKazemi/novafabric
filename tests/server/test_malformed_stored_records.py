@@ -54,6 +54,15 @@ def _api_key(api: Api) -> Seeded:
     return api.db_path, "api_keys", "key_id", other, [("/v0/api-keys", {})]
 
 
+def _asset(api: Api) -> Seeded:
+    asset = api.call("POST", "/v0/assets", 201, json={"spec_yaml": ASSET_YAML}).json()["id"]
+    return api.db_path, "assets", "id", asset, [("/v0/assets/{asset_id}", {"asset_id": asset})]
+
+
+def _listed_asset(api: Api) -> Seeded:
+    return (*_asset(api)[:4], [("/v0/assets", {})])
+
+
 def _capsule(api: Api) -> Seeded:
     _store_capsule(api.runs)
     return api.db_path, "runs_cache", "run_id", RUN_ID, [("/v0/capsules", {})]
@@ -122,6 +131,9 @@ CASES: list[tuple[Callable[[Api], Seeded], str, str | bytes, str]] = [
     (_api_key, "expires_at", MARKER, "a stored API key"),
     (_api_key, "expires_at", NOT_TEXT, "a stored API key"),
     (_api_key, "owner", NOT_TEXT, "a stored API key"),
+    (_asset, "status", NOT_TEXT, "a stored asset"),
+    (_asset, "spec_json", NOT_TEXT, "a stored asset"),
+    (_listed_asset, "status", NOT_TEXT, "a stored asset"),
     (_capsule, "command_json", NOT_JSON, "a run in the runs index"),
     (_webhook, "event_types", NOT_JSON, "a stored webhook"),
     (_webhook, "event_types", f'"{MARKER}"', "a stored webhook"),
@@ -170,7 +182,7 @@ def test_a_malformed_record_is_refused_with_a_fixed_text(
         reference = _text(answer).rpartition(" ")[2].rstrip(")")
         logged = [r.getMessage() for r in caplog.records if reference in r.getMessage()]
         assert len(logged) == 1
-        if seed is not _policy:
+        if seed not in (_policy, _listed_asset):
             assert key in logged[0], "the log does not say which record"
 
 
@@ -249,8 +261,8 @@ def test_an_asset_with_a_damaged_status_is_not_promoted(
     home: Path, stored: str | bytes  # noqa: F811
 ) -> None:
     api = Api(home)
-    asset = api.call("POST", "/v0/assets", 201, json={"spec_yaml": ASSET_YAML}).json()["id"]
-    seeded: Seeded = (api.db_path, "assets", "id", asset, [])
+    seeded = _asset(api)
+    asset = seeded[3]
     _damage(seeded, "status", stored)
     answer = api.call(
         "PUT", "/v0/assets/{asset_id}/promote", 422, asset_id=asset, json={"to_status": "staging"}
@@ -258,6 +270,30 @@ def test_an_asset_with_a_damaged_status_is_not_promoted(
     api.check()
     assert re.match(REFUSED.format("a stored asset"), _text(answer)), answer.text
     assert MARKER not in answer.text
+
+
+@pytest.mark.parametrize("stored", [NOT_JSON, NOT_TEXT])
+def test_an_asset_with_a_damaged_spec_is_archived(
+    home: Path, stored: str | bytes  # noqa: F811
+) -> None:
+    api = Api(home)
+    seeded = _asset(api)
+    _damage(seeded, "status", "production")
+    _damage(seeded, "spec_json", stored)
+    one, body = {"asset_id": seeded[3]}, {"to_status": "archived"}
+    answer = api.call("PUT", "/v0/assets/{asset_id}/promote", 200, json=body, **one)
+    api.check()
+    assert answer.json()["status"] == "archived"
+
+
+def test_a_list_of_assets_with_an_old_cursor_is_refused_too(home: Path) -> None:  # noqa: F811
+    from novafabric.server.pagination import encode_cursor
+
+    api = Api(home)
+    _damage(_asset(api), "status", NOT_TEXT)
+    answer = api.call("GET", "/v0/assets", 422, params={"cursor": encode_cursor(0)})
+    api.check()
+    assert re.match(REFUSED.format("a stored asset"), _text(answer)), answer.text
 
 
 def test_a_refused_change_of_a_damaged_webhook_stores_nothing(home: Path) -> None:  # noqa: F811

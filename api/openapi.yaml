@@ -4728,8 +4728,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':
@@ -4869,8 +4872,11 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request does not match its schema (`detail`), or its content
+            is refused.
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '503':

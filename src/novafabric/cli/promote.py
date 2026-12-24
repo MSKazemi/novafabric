@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import getpass
-import hashlib
 import json
 from pathlib import Path
 from typing import Any, Optional
@@ -132,10 +131,11 @@ def _emit_slsa_provenance(
         promotion_provenance,
     )
     from novafabric.evidence.intoto import dsse_sign  # noqa: PLC0415
+    from novafabric.registry.service import stored_spec_sha256  # noqa: PLC0415
 
-    # Content-address the asset by the sha256 of its registered spec (authoritative content).
-    spec_json = result.get("spec_json") or ""
-    asset_sha256 = hashlib.sha256(spec_json.encode("utf-8")).hexdigest()
+    # Content-address the asset by the sha256 of its registered spec (authoritative content),
+    # read from the registry: an archived asset's record can hold replaced characters.
+    asset_sha256 = stored_spec_sha256(str(result["id"]))
     gate = "significance-gate/v1" if gated else None
     if ml_profile:
         # SLSA-for-ML (NF-057): bind the promoted model to the digest of the asset's

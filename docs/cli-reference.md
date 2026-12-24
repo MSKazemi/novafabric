@@ -437,15 +437,20 @@ A row of the registry can be damaged by a partial restore or a manual edit: a st
 that is not a JSON object, or text that is not UTF-8. These commands then print one line on stderr and exit 1, for example
 `error: a stored asset cannot be read (the record is 'my-agent@1.0.0')`, and change nothing:
 
-- `promote direct` and `promote approve`, when the status or the spec cannot be read, also with `--force`;
-- `rollback` to a version that was never in production, for the same reasons;
+- `promote direct` and `promote approve`, when the status or the spec cannot be read, also with `--force`.
+  `promote direct --to archived` needs the status only: archiving approves nothing;
+- `rollback` to a version whose status or spec cannot be read, and `rollback` without `--to` when it would come to a
+  version that was in production and is not UTF-8 text: name another one with `--to`. The version that is rolled back,
+  and any other version of the asset, may be damaged;
 - `unregister`, also with `--force`, when the **status** cannot be read: the asset may be in production;
 - `eval agent`, when the spec cannot be read or the row is not UTF-8 text;
 - `hold release`, for a hold ledger that is not UTF-8 text, when no other ledger has the hold. It names the ledger.
 
 `unregister` does remove an asset whose **spec** cannot be read. Register the asset again afterwards.
-A command that only reads, such as `inspect`, `diff` or `list`, also stops with one line at text that is not UTF-8. The
-line never repeats what is stored. `nova serve` answers 422 for the same records ([API reference](api-reference.md)).
+A command that only reads, such as `inspect` or `list`, also stops with one line at text that is not UTF-8. `diff` and
+`asset diff` exit 2, "cannot compare", for such text and for a spec that is not a JSON object. `capture` with
+`--warn-if-asset-status` prints a warning and runs the workload; `--require-asset-status` and `--require-registered`
+exit 2 and run nothing. The line never repeats what is stored. `nova serve` answers 422 for the same records ([API reference](api-reference.md)).
 
 ### Lines that cannot be read (works today)
 
@@ -2342,7 +2347,7 @@ Exit codes (capsule and `name@version` asset diffs, [ADR-0303](./decisions.md)):
 |---|---|
 | `0` | The comparison was made and found no difference — or found one, but no gate flag was given (the diff only reports) |
 | `1` | The comparison was made and found a difference: `--assert-no-regressions` saw a changed, added or removed entry in any section (checked first), or `--assert-same-shape` saw a shape change. `1` means nothing else |
-| `2` | The comparison could not be made: a capsule ref that does not resolve, an unreadable capsule file or a malformed `capsule.yaml` or `env.lock` (with or without a gate flag; see below), an asset ref not in the registry, a usage error, `--environment` excluded a capsule, `--assert-same-shape` could not build a graph for either capsule or skipped a malformed graph-source line (fail closed, checked before the shape verdict), or `--assert-no-regressions` read a capsule with malformed record lines (checked before any difference; see below) or, with no other difference, found keyed content digests that cannot be compared, or listed no difference under an approximate alignment, or, with no other difference, found a recorded asset whose version is unresolved, or a capture that did not finish |
+| `2` | The comparison could not be made: a capsule ref that does not resolve, an unreadable capsule file or a malformed `capsule.yaml` or `env.lock` (with or without a gate flag; see below), an asset ref not in the registry, an asset that cannot be read, a usage error, `--environment` excluded a capsule, `--assert-same-shape` could not build a graph for either capsule or skipped a malformed graph-source line (fail closed, checked before the shape verdict), or `--assert-no-regressions` read a capsule with malformed record lines (checked before any difference; see below) or, with no other difference, found keyed content digests that cannot be compared, or listed no difference under an approximate alignment, or, with no other difference, found a recorded asset whose version is unresolved, or a capture that did not finish |
 | `3` | `--significance` only: a significant regression (SPRT `accept_h1`) |
 
 A gate that only needs "pass or fail" can test for non-zero; one that must tell "the runs
@@ -10882,7 +10887,7 @@ Options:
 
 `--require-asset-status` and `--require-registered` need `--asset`. Without it, or with an empty
 status list, the command exits `2` and runs nothing. A registry that cannot be read (damaged, a directory, no
-permission) also exits `2` and writes nothing; with `--warn-if-asset-status` alone it is a warning and the capture
+permission), or an asset in it that cannot, also exits `2` and writes nothing; with `--warn-if-asset-status` alone it is a warning and the capture
 continues (works today).
 
 ---

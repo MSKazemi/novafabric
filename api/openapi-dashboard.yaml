@@ -2992,8 +2992,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: List Assets Endpoint
       x-nova-contract: pending
     post:
@@ -3142,8 +3150,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Get Asset By Id Endpoint
       x-nova-contract: pending
   /api/assets/{asset_id}/approvals:
@@ -3646,8 +3662,16 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-          description: Validation Error
+                anyOf:
+                - $ref: '#/components/schemas/HTTPValidationError'
+                - properties:
+                    detail:
+                      type: string
+                  required:
+                  - detail
+                  type: object
+          description: The request does not match its schema (`detail` is a list), or its content or a
+            stored record that the route reads cannot be used (`detail` is a text).
       summary: Get Asset Endpoint
       x-nova-contract: pending
   /api/assets/{name}/{version}/eval:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -84,6 +85,45 @@ def test_a_damaged_registry_does_not_block_a_warning_only_check(tmp_path: Path) 
     )
     assert (code, ran) == (0, True)
     assert f"warning: the status of asset {ASSET} was not checked" in output
+
+
+def _damage_the_row(tmp_path: Path, column: str) -> None:
+    _register(tmp_path)
+    connection = sqlite3.connect(tmp_path / "registry.db")
+    connection.execute(f"UPDATE assets SET {column} = CAST(? AS TEXT)", (b"stored-text\xff",))
+    connection.commit()
+    connection.close()
+
+
+@pytest.mark.parametrize("column", ["status", "spec_json"])
+def test_an_asset_that_is_not_text_does_not_block_a_warning_only_check(
+    tmp_path: Path, column: str
+) -> None:
+    _damage_the_row(tmp_path, column)
+    code, output, ran = _capture(
+        tmp_path, "--asset", ASSET, "--warn-if-asset-status", "development"
+    )
+    assert (code, ran) == (0, True), output
+    assert (
+        f"warning: the status of asset {ASSET} was not checked: "
+        f"a stored asset cannot be read (the record is '{ASSET}')" in output
+    )
+    assert "stored-text" not in output
+
+
+@pytest.mark.parametrize("column", ["status", "spec_json"])
+@pytest.mark.parametrize(
+    "requirement", [["--require-asset-status", "development"], ["--require-registered"]]
+)
+def test_an_asset_that_is_not_text_refuses_a_requirement(
+    tmp_path: Path, requirement: list[str], column: str
+) -> None:
+    _damage_the_row(tmp_path, column)
+    code, output, ran = _capture(tmp_path, "--asset", ASSET, *requirement)
+    assert (code, ran) == (2, False), output
+    assert f"error: asset {ASSET} cannot be checked: a stored asset cannot be read" in output
+    assert "stored-text" not in output
+    assert not (tmp_path / "nf" / "capsules").exists()
 
 
 def test_an_unmet_requirement_writes_nothing(tmp_path: Path) -> None:

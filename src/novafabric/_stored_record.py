@@ -17,6 +17,7 @@ from typing import Any
 
 __all__ = [
     "StoredRecordError",
+    "named_record",
     "reading_stored_record",
     "reading_stored_text",
     "stored_json",
@@ -26,6 +27,13 @@ __all__ = [
 
 class StoredRecordError(ValueError):
     """A stored record cannot be read. The message holds nothing that is stored."""
+
+
+def named_record(exc: StoredRecordError) -> str:
+    """The message and which record it is: for who runs a command, never for a client."""
+    # The chained cause is left out: it can repeat what is stored.
+    notes = "; ".join(getattr(exc, "__notes__", ()))
+    return f"{exc} ({notes})" if notes else str(exc)
 
 
 @contextmanager
