@@ -12010,6 +12010,11 @@ Which capsules "stay" is read from the `capsule.yaml` files of the deleted capsu
   and the command and `nova retention apply` exit 4. Repair or remove such a capsule **before** you
   delete for erasure: the kept rows are not removed later. Rows of a run that another capsule is
   known to have are that capsule's, and are not named.
+- The same holds when the **deleted capsule's own manifest** is missing, unreadable, damaged or
+  without a `run_id`, even if its text still shows one. Only the rows of its directory name are
+  removed. Each of these stores that still has rows of any run is then named, because they may be
+  this run's: other runs' rows cannot be told apart from them. To erase the run completely, repair
+  the manifest **before** you delete.
 - **Two stores that share one registry, metadata database or `NOVA_KG_PATH` graph** are not
   compared. Deleting a capsule from one store removes the rows of its `run_id` even when the other
   store holds a capsule with the same id. Give each store its own databases, or ingest the
@@ -12065,10 +12070,10 @@ store *may* hold the run's data. It is detected from:
 
 | Name under `not_erased` | Detected from |
 |---|---|
-| `local-lineage` | rows of the run kept in the registry database, because another capsule's manifest does not say which run it has |
+| `local-lineage` | rows of the run kept in the registry database, because another capsule's manifest does not say which run it has; or rows of any run, when the deleted capsule's own manifest does not say |
 | `local-metadata-store` | the same in the local metadata database |
 | `knowledge-graph` | the same for a local graph file, which is not searched, so it *may* hold the run; or a bulk delete whose second graph purge failed |
-| `postgresql-metadata-store` | `NOVAFABRIC_METADATA_BACKEND=postgres` |
+| `postgresql-metadata-store` | `NOVAFABRIC_METADATA_BACKEND=postgres` (a server delete that removed the run's rows there does not name it, unless the capsule's manifest does not say which run it has) |
 | `postgresql-lineage` | `NOVAFABRIC_BACKEND` or `NOVAFABRIC_SERVER_BACKEND` = `postgres`, or `NOVAFABRIC_POSTGRES_DSN` or `NOVA_DSN` set |
 | `kuzudb-lineage` | a file at `NOVA_KUZU_PATH` (else `./.nova/kg/lineage.kuzu`), or `NOVA_LINEAGE_BACKEND=kuzudb`, or `NOVA_KUZU_DB_PATH` set |
 | `janusgraph-lineage` | `NOVA_LINEAGE_BACKEND=janusgraph` or `NOVA_JANUSGRAPH_URL` set |
