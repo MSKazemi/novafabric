@@ -7,7 +7,11 @@ the same capsule as a hooked program that made no call.
 from __future__ import annotations
 
 import json
+import os
+import signal
+import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -114,6 +118,72 @@ def test_a_command_that_never_started_made_no_call(tmp_path: Path) -> None:
 
     assert manifest["error"]["type"] == "WorkloadNotStarted"
     assert "wire_capture" not in manifest.get("metadata", {})
+
+
+_WAITS = """
+import os, sys, time
+open(sys.argv[1], "w").write(str(os.getpid()))
+time.sleep(300)
+"""
+
+
+def test_a_pod_restarted_half_way_leaves_no_claim_and_spoils_no_later_run(tmp_path: Path) -> None:
+    """The container is killed while its workload runs; the next one shares the volume."""
+    store, ready = tmp_path / "runs", tmp_path / "pid"
+    nova = [sys.executable, "-m", "novafabric.cli.main", "capture", "-o", str(store), "--"]
+    first = subprocess.Popen(  # noqa: S603
+        [*nova, sys.executable, "-c", _WAITS, str(ready)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+    )
+    workload = 0
+    try:
+        deadline = time.monotonic() + 60
+        while not (ready.exists() and ready.read_text()):
+            assert first.poll() is None and time.monotonic() < deadline
+            time.sleep(0.05)
+        workload = int(ready.read_text())
+    finally:  # nothing in a killed container gets to clean up
+        first.kill()
+        if workload:
+            os.kill(workload, signal.SIGKILL)
+        first.wait(timeout=60)
+
+    (killed,) = (d for d in store.iterdir() if d.is_dir())
+    left = sorted(p.name for p in killed.iterdir())
+    assert any(name.startswith(wh.HOOKS_PREFIX) for name in left)  # it had reported
+    assert "capsule.yaml" not in left
+    assert compute_coverage(killed, "r").capture_incomplete == "no-manifest"
+
+    _, manifest = _capture(tmp_path, ["sh", "-c", "exit 0"])
+    assert manifest["metadata"]["wire_capture"] == "not-reported"  # not the first run's hooks
+    assert sorted(p.name for p in killed.iterdir()) == left
+
+
+#: Cuts off the report of its own process, which is written before the program starts. A
+#: normal exit writes it again, so the programs below end the way a killed one does.
+_CORRUPTS = """
+import glob, os
+(report,) = glob.glob(os.environ["NOVAFABRIC_CAPSULE_DIR"] + "/.capture-hooks.workload.*")
+open(report, "wb").write(b'{"hooks": ["openai"')
+"""
+
+
+def test_a_corrupt_report_is_not_a_claim_and_not_a_failure(tmp_path: Path) -> None:
+    capsule, manifest = _capture(tmp_path, [sys.executable, "-c", _CORRUPTS + "os._exit(0)"])
+
+    assert manifest["status"] == "success"
+    assert manifest["metadata"]["wire_capture"] == "not-reported"
+    assert "its report was not readable" in manifest["metadata"]["wire_capture_reason"]
+    assert compute_completeness(capsule, "r").active_hooks == []
+
+
+def test_a_corrupt_report_does_not_hide_a_good_one(tmp_path: Path) -> None:
+    program = _CORRUPTS + (
+        "import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'pass'])\nos._exit(0)"
+    )
+    _, manifest = _capture(tmp_path, [sys.executable, "-c", program])
+
+    assert "httpx" in _hooks(manifest)
 
 
 # ── the report is input from the recorded process ────────────────────────────

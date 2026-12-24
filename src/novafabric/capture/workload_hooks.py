@@ -90,7 +90,7 @@ _ZERO = "a model_call_count or tool_call_count of 0 does not mean that no call w
 _NOT_REPORTED = (
     "no process of this run reported its capture hooks: the workload is not a Python "
     "program, its interpreter skipped the hook loader (python -I, -E or -S), or its "
-    f"environment has no NovaFabric or an older one; {_ZERO}"
+    f"environment has no NovaFabric or an older one, or its report was not readable; {_ZERO}"
 )
 _NONE_ACTIVE = (
     "the workload's Python processes loaded NovaFabric, but no capture hook was in place "

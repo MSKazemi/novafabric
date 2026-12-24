@@ -1,0 +1,58 @@
+# The pod runs `nova capture` itself, with an agent that makes one model and one tool call.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: agent
+  namespace: nova-in-pod
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    spec:
+      serviceAccountName: workload
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: workload
+          image: novafabric-in-pod:local
+          imagePullPolicy: Never
+          command: [nova, capture, --output-dir, /work/capsules/agent, --, python, /opt/example/agent.py]
+          env:
+            # Everything NovaFabric and Python write goes to the one writable volume.
+            - {name: HOME, value: /work}
+            - {name: TMPDIR, value: /work}
+            - {name: NOVAFABRIC_HOME, value: /work/nova}
+            - {name: NOVAFABRIC_SEAL_CONFIG, value: /opt/example/novaseal.yaml}
+            - {name: MODEL_HOST, value: model}
+            - {name: MODEL_PORT, value: "8000"}
+            - {name: MODEL_KEY_FILE, value: /run/model/key}
+            - {name: TOOLS_URL, value: "http://tools:8001/mcp"}
+            - {name: FACTS_FILE, value: /work/facts.json}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+            limits: {cpu: "2", memory: 1Gi}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+            - {name: model-key, mountPath: /run/model, readOnly: true}
+            - {name: seal, mountPath: /run/nova-seal, readOnly: true}
+      volumes:
+        - name: work
+          persistentVolumeClaim: {claimName: work}
+        # Files, not environment variables: neither key is in the Job object.
+        - name: model-key
+          secret: {secretName: model-key, defaultMode: 0440}
+        - name: seal
+          secret: {secretName: nova-seal, defaultMode: 0440}
