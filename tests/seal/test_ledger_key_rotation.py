@@ -8,7 +8,9 @@ signs further lines and checkpoints. Nothing already signed is rewritten.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -591,3 +593,86 @@ def test_a_capsule_without_a_run_id_is_not_rotated(tmp_path: Path) -> None:
 
     assert not (capsule / anchor.ATTESTATION_STREAM).exists()
 
+
+def _anchored_by(tmp_path: Path, signer: LocalSigner) -> Path:
+    capsule = _anchorable(tmp_path)
+    anchor.anchor_capsule(capsule, signer)
+    return capsule
+
+
+@pytest.mark.parametrize("anchored", [False, True], ids=["before-anchor", "after-anchor"])
+def test_a_truncated_rotation_line_is_refused_and_never_restarts_trust(
+    anchored: bool, tmp_path: Path
+) -> None:
+    old, new = _signer(tmp_path, "old"), _signer(tmp_path, "new")
+    capsule = _anchored_by(tmp_path, old)
+    anchor.rotate_key(capsule, old, new.public_pem, root_public_pem=old.public_pem)
+    if anchored:
+        anchor.anchor_capsule(capsule, new, root_public_pem=old.public_pem)
+    whole = _stream(capsule)
+
+    # Up to the closing brace: only the final newline can go without losing the record.
+    for size in (1, len(whole) // 2, len(whole) - 2):
+        (capsule / anchor.ATTESTATION_STREAM).write_bytes(whole[:size])
+
+        verdict = verify_ledger(capsule, root_public_pem=old.public_pem)
+        assert verdict.exit == LedgerExit.TAMPER, size
+        for signer in (old, new):
+            with pytest.raises(anchor.UnsignedAttestationLineError):
+                anchor.anchor_capsule(capsule, signer, root_public_pem=old.public_pem)
+        with pytest.raises(anchor.UnsignedAttestationLineError):
+            anchor.rotate_key(capsule, old, new.public_pem, root_public_pem=old.public_pem)
+        assert _stream(capsule) == whole[:size]
+
+
+def test_a_rotation_write_that_fails_part_way_leaves_the_ledger_verifiable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old, new = _signer(tmp_path, "old"), _signer(tmp_path, "new")
+    capsule = _anchored_by(tmp_path, old)
+    real_write = os.write
+    stored: list[int] = []
+
+    def _disk_full(fd: int, data: bytes) -> int:
+        if stored:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        stored.append(real_write(fd, bytes(data)[:40]))
+        return stored[0]
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "write", _disk_full)
+        with pytest.raises(OSError, match="No space left"):
+            anchor.rotate_key(capsule, old, new.public_pem, root_public_pem=old.public_pem)
+
+    assert stored == [40]
+    assert _stream(capsule) == b""
+    assert verify_ledger(capsule, root_public_pem=old.public_pem).ok
+
+    assert anchor.rotate_key(capsule, old, new.public_pem, root_public_pem=old.public_pem)
+    anchor.anchor_capsule(capsule, new, root_public_pem=old.public_pem)
+    assert verify_ledger(
+        capsule, root_public_pem=old.public_pem, pinned_public_pem=new.public_pem
+    ).ok
+
+
+def test_a_rotation_killed_mid_write_recovers_once_the_partial_line_is_removed(
+    tmp_path: Path,
+) -> None:
+    old, new = _signer(tmp_path, "old"), _signer(tmp_path, "new")
+    capsule = _anchorable(tmp_path)
+    _write(capsule, _line(old))
+    anchor.anchor_capsule(capsule, old)
+    signed = _stream(capsule)
+    anchor.rotate_key(capsule, old, new.public_pem, root_public_pem=old.public_pem)
+    stream = capsule / anchor.ATTESTATION_STREAM
+    stream.write_bytes(_stream(capsule)[: len(signed) + 60])
+    assert not verify_ledger(capsule, root_public_pem=old.public_pem).ok
+
+    stream.write_bytes(signed)
+
+    assert verify_ledger(capsule, root_public_pem=old.public_pem).ok
+    assert anchor.rotate_key(capsule, old, new.public_pem, root_public_pem=old.public_pem)
+    anchor.anchor_capsule(capsule, new, root_public_pem=old.public_pem)
+    assert verify_ledger(
+        capsule, root_public_pem=old.public_pem, pinned_public_pem=new.public_pem
+    ).ok

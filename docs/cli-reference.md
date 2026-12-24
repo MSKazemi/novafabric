@@ -15595,7 +15595,11 @@ library. In a sealed capsule a rotation line must be signed for that seal or be 
 written before sealing). A rotation line, and every line after it, must name the manifest's
 `run_id`; lines before the first rotation may name the capsule directory instead, as earlier releases
 wrote them. A capsule whose manifest has no `run_id` cannot be rotated. If a run stops after the line was written and before the checkpoint, run the
-same command again; it adds no second line. If the old private key is lost, the capsule cannot be rotated and
+same command again; it adds no second line. A write that fails part way (a full disk) is undone, so the
+ledger still verifies as before. A process killed in the middle of the write can leave a partial last
+line: `nova ledger verify --root-pubkey` then exits `3`, and every anchor and rotation is refused. Compare
+the stream with a copy you trust, remove only the bytes after its last newline, and run the rotation
+again. If the old private key is lost, the capsule cannot be rotated and
 keeps its last checkpoint. On a sealed capsule a rotation can create `attestations.jsonl`, which
 `nova verify --strict` then reports, with or without `--ledger-pubkey`.
 
