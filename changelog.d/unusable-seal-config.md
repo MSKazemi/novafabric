@@ -7,7 +7,8 @@ section: Fixed
   was used instead of the configured one, so a capsule whose seal had been deleted read as never
   sealed and could be exported, `nova policy sign` wrote to another store, and
   `nova seal init --force` moved the log to the default place. Now the commands that need the log
-  exit `2`, `nova seal init` exits `1` and changes nothing, exports refuse
+  exit `2`, `nova seal init` exits `1` and changes nothing, as does `nova init --force` when a
+  signing key exists, exports refuse
   (`seal_config_unusable`), and `nova verify` and `nova assure` say what was not checked. A capture
   goes on and records why the capsule is not sealed. Messages name the file and the kind of error
   and quote nothing from it. **What may change for you:** with such a file, `nova verify` exits `1`
