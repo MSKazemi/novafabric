@@ -122,6 +122,13 @@ class CapsuleStore(Protocol):
         """Open the derived runs index of this store. The caller closes it."""
         ...
 
+    def open_index_copy(self, db_path: Path | None) -> sqlite3.Connection:
+        """A private copy of the index, in memory, that can be synced when the index is locked.
+
+        The caller closes it. It is empty when the index cannot be read.
+        """
+        ...
+
     def index_published(
         self, db_path: Path | None, run_id: str, manifest: dict[str, Any]
     ) -> None:
@@ -174,6 +181,9 @@ class FilesystemCapsuleStore:
 
     def open_index(self, db_path: Path | None) -> sqlite3.Connection:
         return capsule_index.open_index(db_path)
+
+    def open_index_copy(self, db_path: Path | None) -> sqlite3.Connection:
+        return capsule_index.open_copy(db_path)
 
     def index_published(
         self, db_path: Path | None, run_id: str, manifest: dict[str, Any]

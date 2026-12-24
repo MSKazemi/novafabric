@@ -363,12 +363,9 @@ async def list_capsules(
     from novafabric.registry.runs_cache import query_runs
 
     def _page() -> tuple[list[dict[str, Any]], int]:
-        conn = store.open_index(db_path)
-        try:
-            store.sync_index(conn)
-            return query_runs(conn, limit=limit + 1, after=parsed.key)
-        finally:
-            conn.close()
+        return capsule_index.read_synced(
+            store, db_path, lambda conn: query_runs(conn, limit=limit + 1, after=parsed.key)
+        )
 
     rows, total = await run_in_threadpool(_page)
 
