@@ -93,6 +93,8 @@ class Live:
         airflow_home = self.work / "airflow-home"
         env.update({
             "HOME": str(self.work / "home"),
+            # `airflow standalone` starts its parts as plain `airflow`.
+            "PATH": f"{Path(self.airflow).parent}{os.pathsep}{env.get('PATH', os.defpath)}",
             "AIRFLOW_HOME": str(airflow_home),
             "AIRFLOW__CORE__DAGS_FOLDER": str(self.work / "dags"),
             "AIRFLOW__CORE__LOAD_EXAMPLES": "False",
@@ -157,7 +159,8 @@ class Live:
         _run([self.nova, "seal", "init"], env=self.env)
 
     def start(self) -> None:
-        log = (self.work / "standalone.log").open("wb")
+        log_file = self.work / "standalone.log"
+        log = log_file.open("wb")
         self.server = subprocess.Popen(
             [self.airflow, "standalone"], env=self.env, stdin=subprocess.DEVNULL,
             stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
@@ -169,6 +172,9 @@ class Live:
             assert self.server is not None
             if self.server.poll() is not None:
                 raise RuntimeError(f"airflow standalone exited {self.server.returncode}")
+            # Each part runs in a thread. If one cannot start, standalone itself goes on.
+            if b"Exception in thread" in log_file.read_bytes():
+                raise RuntimeError("a part of airflow standalone did not start")
             try:
                 self.token = self.token or self.call("GET", "/auth/token")["access_token"]
                 return all(self.call("GET", f"/api/v2/dags/{dag}") for dag in wanted)
@@ -177,8 +183,11 @@ class Live:
 
         try:
             _until(ready, START_TIMEOUT_S, "Airflow and its DAGs")
-        except TimeoutError:
-            if self.token:
+        except Exception as exc:
+            time.sleep(1)  # for the rest of a traceback
+            lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+            print("\n".join(["--- end of standalone.log", *lines[-40:], "---"]), flush=True)
+            if self.token and isinstance(exc, TimeoutError):
                 print(json.dumps(self.call("GET", "/api/v2/importErrors"), indent=1))
             raise
 
@@ -240,11 +249,13 @@ class Live:
 
     # -- evidence --------------------------------------------------------------
 
-    def tries(self, name: str, task_id: str, map_index: int = -1) -> receipts.Loaded:
+    def tries(
+        self, name: str, task_id: str, map_index: int = -1, deployment: str | None = None
+    ) -> receipts.Loaded:
         dag_id, _, run_id = self.runs[name].removeprefix("/api/v2/dags/").partition("/dagRuns/")
         return receipts.load(
             str(self.root / "receipts"), dag_id=dag_id, dag_run_id=urllib.parse.unquote(run_id),
-            task_id=task_id, map_index=map_index)
+            task_id=task_id, map_index=map_index, deployment=deployment)
 
     def capsule_of(self, name: str, task_id: str) -> Path:
         (receipt,) = self.tries(name, task_id).receipts
@@ -445,14 +456,24 @@ def _(live: Live) -> None:
     expect(live.nova_ok("verify", "--ca-bundle", live.ca, str(copy)), False, "after the edit")
 
 
+@check("deployment", "a receipt matches its own deployment, and none or another one never")
+def _(live: Live) -> None:
+    found = {name: live.tries("gate-complete", "plan", deployment=name)
+             for name in ("live-a", "live-b", None)}
+    expect({name: (len(f.receipts), len(f.unknown_deployment)) for name, f in found.items()},
+           {"live-a": (1, 0), "live-b": (0, 0), None: (0, 1)}, "matching and unknown receipts")
+
+
 # -- checks: OpenLineage -------------------------------------------------------
 
 
-def _correlated(live: Live) -> tuple[lineage.Row, ...]:
+def _correlated(
+    live: Live, parent: lineage.ParentRun | None = None
+) -> tuple[lineage.Row, ...]:
     return lineage.correlate(
         str(live.root / "receipts"), str(live.root / "capsules"), dag_id="nova_live_operators",
         dag_run_id=SECRET_RUN_ID, task_id="failing", map_index=-1, expected_tries=[1, 2, 3],
-        nova=live.nova).rows
+        parent=parent, nova=live.nova).rows
 
 
 @check("lineage-tries", "real tries join their capsules; a try that never ran is UNKNOWN")
@@ -477,6 +498,19 @@ def _(live: Live) -> None:
         raise AssertionError("the provider wrote no event, so this checks nothing")
     ours = {row.openlineage_run_id for row in _correlated(live)} - {None}
     expect((len(ours), ours & theirs), (2, set()), "runs of the capsules, and shared ones")
+
+
+@check("lineage-parent", "the events name the Airflow run that its provider reported")
+def _(live: Live) -> None:
+    lines = (live.work / "openlineage.ndjson").read_text(encoding="utf-8").splitlines()
+    events = [json.loads(line) for line in lines if line.strip()]
+    (run_id, namespace), = {(e["run"]["runId"], e["job"]["namespace"]) for e in events
+                            if e["job"]["name"] == "nova_live_operators"}
+    parent = lineage.ParentRun(run_id, namespace, "nova_live_operators")
+    rows = [row for row in _correlated(live, parent) if row.state == lineage.MATCHED]
+    expect([row.parent_linked for row in rows], [True, True], "linked tries")
+    named = {e["run"]["facets"]["parent"]["run"]["runId"] for r in rows for e in r.events}
+    expect(named, {run_id}, "parent run")
 
 
 # ------------------------------------------------------------------------------
@@ -541,10 +575,12 @@ def main() -> int:
             try:
                 action()
             except Exception:
-                # The checks still run: each says what it could not find.
                 failed += 1
                 print(f"FAIL  set-up: {step}\n{traceback.format_exc()}", flush=True)
-                break
+                if step != "run the DAGs":
+                    print(f"FAIL: set-up failed, no check was run; everything is in {work}")
+                    return 1
+                # Some runs may have ended: each check says what it could not find.
         for name, text, function in CHECKS:
             try:
                 function(live)

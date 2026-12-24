@@ -4,7 +4,7 @@
 agent-like script, on success and on failure, and gate a downstream task on it.
 
 **Status: experimental.** The helper module has tests that need no Airflow. The
-DAG has **not yet been run on a real Airflow installation**.
+DAG was run on Airflow 3.4.1 on one machine, with `airflow standalone`.
 
 | File | What it is |
 |---|---|

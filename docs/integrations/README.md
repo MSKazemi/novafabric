@@ -32,7 +32,7 @@ These are honest gaps rather than an oversight — nothing packaged ships for th
   packaged integration to point you at.
 - **Airflow.** No packaged integration. There is an
   [experimental synthetic DAG example](https://github.com/MSKazemi/novafabric/tree/main/examples/airflow-dag),
-  not yet run on a real Airflow installation.
+  run on Airflow 3.4.1 on one machine.
 - **Prefect, Dagster.** Same shape, same absence.
 - **Slurm and Kubernetes** are *runners*, not integrations — see
   [`examples/hpc-slurm-job/`](https://github.com/MSKazemi/novafabric/tree/main/examples/hpc-slurm-job)

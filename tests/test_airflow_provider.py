@@ -454,3 +454,73 @@ def test_live_check_uses_the_airflow_version_of_the_example() -> None:
     version = pin.split("apache-airflow==")[1].split()[0]
     assert f'AIRFLOW_VERSION = "{version}"' in (LIVE / "check.py").read_text("utf-8")
     compile((LIVE / "nova_live_dags.py").read_text("utf-8"), "nova_live_dags.py", "exec")
+
+
+def test_a_check_accepts_only_its_own_deployment(
+    operators: ModuleType, tmp_path: Path
+) -> None:
+    nova = _nova()
+    root = tmp_path / "capsules"
+    store: dict[str, Any] = {}
+    root.mkdir()
+    operators.NovaCaptureOperator(
+        task_id="run", command=[sys.executable, "-c", "pass"], capsule_root=str(root),
+        nova_executable=nova, deployment="a",
+    ).execute({"ti": _TaskInstance("run", store)})
+    reference = store[operators.XCOM_KEY]
+    assert reference["deployment"] == "a"
+    unnamed = {k: v for k, v in reference.items() if k != "deployment"}
+    for given, asked, state in (
+        (reference, "a", evidence.VALID), (reference, "b", evidence.MISMATCH),
+        (reference, None, evidence.UNKNOWN), (unnamed, "a", evidence.UNKNOWN),
+        (unnamed, None, evidence.INVALID),  # stripped: the directory is not its own
+        ({**reference, "deployment": "b"}, "b", evidence.INVALID),
+        ({**reference, "deployment": ""}, "", evidence.UNKNOWN),
+    ):
+        assert evidence.check(
+            given, str(root), **IDENTITY, deployment=asked, nova=nova) == state
+    for asked, state in (("b", evidence.MISMATCH), (None, evidence.UNKNOWN)):
+        verify = operators.NovaVerifyOperator(
+            task_id="check", capture_task_id="run", capsule_root=str(root),
+            nova_executable=nova, deployment=asked,
+        )
+        with pytest.raises(operators.EvidenceGateError, match=state):
+            verify.execute({"ti": _TaskInstance("check", store)})
+
+
+def test_an_unnamed_deployment_leaves_the_reference_as_it_was() -> None:
+    attempt = evidence.Attempt("d", "r", "run", -1, 1)
+    assert "deployment" not in evidence.Outcome(0, "CAPTURED", "/c", "").reference(attempt)
+
+
+@pytest.mark.parametrize("deployment", ["", "x" * 251, 1])
+def test_a_bad_deployment_name_is_refused_when_the_dag_is_parsed(
+    operators: ModuleType, deployment: Any
+) -> None:
+    with pytest.raises(ValueError):
+        operators.NovaCaptureOperator(
+            task_id="run", command=["x"], capsule_root="/x", deployment=deployment)
+    with pytest.raises(ValueError):
+        operators.NovaVerifyOperator(
+            task_id="c", capture_task_id="run", capsule_root="/x", deployment=deployment)
+
+
+@pytest.mark.parametrize("ending", ["exec sleep 300", "exit 3"])
+def test_live_check_stops_at_once_when_standalone_does_not_start(
+    tmp_path: Path, ending: str
+) -> None:
+    """`airflow standalone` runs `airflow` from PATH, and goes on when that fails."""
+    for name, body in (
+        ("nova-venv/bin/nova", "exit 0"),
+        ("airflow-venv/bin/airflow",
+         f'command -v airflow; echo "Exception in thread Thread-1:" >&2; {ending}'),
+    ):
+        script = tmp_path / name
+        script.parent.mkdir(parents=True)
+        script.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        script.chmod(0o755)
+    done = _live_check("--work", str(tmp_path), "--reuse")
+    assert done.returncode == 1
+    assert "Exception in thread Thread-1:" in done.stdout
+    assert f"{tmp_path}/airflow-venv/bin/airflow" in done.stdout
+    assert "no check was run" in done.stdout and "PASS" not in done.stdout

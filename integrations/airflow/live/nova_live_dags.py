@@ -20,6 +20,7 @@ PYTHON = os.environ["NOVA_LIVE_PYTHON"]
 API = os.environ["NOVA_LIVE_API"]
 CA = os.environ["NOVA_LIVE_CA"]
 AGENT = [PYTHON, os.environ["NOVA_LIVE_AGENT"]]
+DEPLOYMENT = "live-a"
 SLEEPER = (
     "import os, sys, time; p = sys.argv[1];"
     "open(p + '.new', 'w').write(str(os.getpid())); os.replace(p + '.new', p);"
@@ -73,7 +74,7 @@ with DAG("nova_live_operators", schedule=None, catchup=False):
     uncaptured >> EmptyOperator(task_id="unrelated")
 
 with DAG("nova_live_interrupt", schedule=None, catchup=False):
-    for name, limit in (("timeout", timedelta(seconds=40)), ("killed", None)):
+    for name, limit in (("timeout", timedelta(seconds=60)), ("killed", None)):
         NovaCaptureOperator(
             task_id=name, command=[PYTHON, "-c", SLEEPER, str(ROOT / f"{name}.pid")],
             execution_timeout=limit, **CAPTURE,
@@ -97,7 +98,7 @@ with DAG("nova_live_gate", schedule=None, catchup=False):
         how = (run.conf or {}).get("damage")
         found = receipts.load(
             STORES["receipt_root"], dag_id=run.dag_id, dag_run_id=run.run_id,
-            task_id="plan", map_index=-1,
+            task_id="plan", map_index=-1, deployment=DEPLOYMENT,
         ).receipts
         for receipt in found:
             if how == "withhold":
@@ -124,15 +125,15 @@ with DAG("nova_live_gate", schedule=None, catchup=False):
         states = completeness.task_states(pages, dag_id=run.dag_id, dag_run_id=run.run_id)
         report = completeness.evaluate(
             policy, states, STORES["capsule_root"], STORES["receipt_root"],
-            dag_id=run.dag_id, dag_run_id=run.run_id, nova=NOVA,
+            dag_id=run.dag_id, dag_run_id=run.run_id, deployment=DEPLOYMENT, nova=NOVA,
         )
         (ROOT / f"gate-{run.run_id}.json").write_text(
             json.dumps(asdict(report)), encoding="utf-8")
         completeness.require_pass(report)
 
-    plan = NovaCaptureOperator(task_id="plan", command=AGENT, **CAPTURE)
+    plan = NovaCaptureOperator(task_id="plan", command=AGENT, deployment=DEPLOYMENT, **CAPTURE)
     work = NovaCaptureOperator.partial(
-        task_id="work", command=AGENT, **CAPTURE,
+        task_id="work", command=AGENT, deployment=DEPLOYMENT, **CAPTURE,
     ).expand(arguments=[["--note", "zero"], ["--note", "one"]])
     damaged = damage()
     plan >> work >> damaged >> gate() >> EmptyOperator(task_id="publish")
