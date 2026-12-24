@@ -60,8 +60,13 @@ def _first_time(key: tuple[str, str, str]) -> bool:
         return True
 
 
-def note_capture_failure(hook: str, stream: str, exc: BaseException) -> None:
-    """Log and count one record *hook* could not write to *stream*. Never raises."""
+def note_capture_failure(
+    hook: str, stream: str, exc: BaseException, *, counted_in: str | None = None
+) -> None:
+    """Log and count one record *hook* could not write to *stream*. Never raises.
+
+    *counted_in* is where the caller itself keeps a count, for the log line to name.
+    """
     try:
         error_type = type(exc).__name__
         extra = {
@@ -79,6 +84,7 @@ def note_capture_failure(hook: str, stream: str, exc: BaseException) -> None:
                 # Without a recorder (after the capsule was finished, or no run) there is
                 # no capture-health.json to count it in.
                 "counted in capture-health.json" if recorder is not None
+                else f"counted in {counted_in}" if counted_in is not None
                 else "recorded in this log only",
                 extra=extra,
             )
