@@ -1370,7 +1370,7 @@ def create_app(
 
         # Scale-S3: delegate startup indexing to CapsuleWatcher.
         try:
-            _indexed = _get_watcher().ingest_all()
+            _indexed = _get_watcher().ingest_all(trust_stamps=True)
             if _indexed:
                 logger.info(
                     "runs index: indexed %d capsule(s) on startup [%s backend].",

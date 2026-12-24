@@ -249,6 +249,10 @@ v0.122.0 reads the capsules written by this release, with three exceptions; keep
 v0.122.0 also verifies an Evidence Bundle from `nova evidence export-selection` without saying that it holds only some of
 the runs. Tell a reviewer who uses it to read the bundle's `README.md`. The extra ClickHouse table and column do no harm.
 
+The extra column `manifest_stamp` in the `runs_cache` table of `registry.db` does no harm either: v0.122.0 lists it as one
+more field of a run in `GET /api/runs` and clears it when it indexes the store. The next start of this release then reads
+every manifest once.
+
 ---
 
 ## 1. The compatibility contract: expand-contract, N/N+1

@@ -11046,7 +11046,7 @@ and the holder's is not (works today).
 
 | Flag | Default | Description |
 |---|---|---|
-| `--all` | off | Re-index all capsules in `capsule-dir` |
+| `--all` | off | Re-index all capsules in `capsule-dir`. Reads every manifest, also those a start of `nova serve` skips because they did not change |
 | `--watch` | off | Foreground watcher loop (Ctrl+C to stop) |
 | `--interval FLOAT` | `$NOVA_WATCHER_INTERVAL`, else 2.0 | Poll interval in seconds (`--watch` only). Must be a finite number > 0. |
 | `--backend TEXT` | `$NOVA_WATCHER_BACKEND`, else auto | `auto` \| `polling` \| `watchdog`. Any other value is refused (exit 2). |
