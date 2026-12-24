@@ -25,17 +25,19 @@ from novafabric.capture.event_recorder import (
     get_current_recorder,
     set_current_recorder,
 )
-from novafabric.capture.hooks import _deferred
+from novafabric.capture.hooks import _deferred, _import_watch
 
 
 @pytest.fixture(autouse=True)
 def _clean_meta_path_and_recorder():
-    """Keep ``sys.meta_path`` and the recorder singleton clean between tests."""
+    """Keep ``sys.meta_path``, ``importlib`` and the recorder singleton clean between tests."""
     _deferred._reset_for_testing()
+    _import_watch._reset_for_testing()
     set_current_recorder(None)
     hooks._installed.clear()
     yield
     _deferred._reset_for_testing()
+    _import_watch._reset_for_testing()
     set_current_recorder(None)
     hooks._installed.clear()
 

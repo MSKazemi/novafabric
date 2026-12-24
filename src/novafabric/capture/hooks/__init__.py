@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import functools
 import importlib
 import importlib.util
 import logging
@@ -7,6 +9,7 @@ import os
 import sys
 import threading
 import uuid
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from novafabric.capture import _locks
@@ -14,6 +17,8 @@ from novafabric.capture._locks import CaptureLock
 from novafabric.capture.hooks import _lifecycle
 
 if TYPE_CHECKING:
+    from types import ModuleType
+
     from novafabric.capture.capsule import CapsuleWriter
 
 _log = logging.getLogger(__name__)
@@ -47,7 +52,7 @@ _LAYER_LOCK = CaptureLock()
 #: How long a new capture waits for it: installing imports SDKs, which can be slow.
 _INSTALL_WAIT_S = 60.0
 # Read at each use: a forked child replaces both.
-#: True while the import-deferred layer is registered (it installs hooks lazily).
+#: True while hooks of the layer wait for the import of their SDK.
 _deferred_layer = False
 #: The span id the installed hooks were built with.
 _layer_span_id = ""
@@ -286,6 +291,20 @@ _BUILT_IN_HOOKS: tuple[tuple[str, str, str], ...] = (
     # hook records, so the capsule does not read as complete.
     ("urllib.request", "novafabric.capture.hooks._urllib", "UrllibHook"),
 )
+
+#: One method each hook patches: tells whether a library imported a second time
+#: brought new classes or the ones patched already.
+_PATCHED_METHOD: dict[str, tuple[str, str, str]] = {
+    "openai": ("openai.resources.chat.completions", "Completions", "create"),
+    "anthropic": ("anthropic.resources.messages", "Messages", "create"),
+    "mcp": ("mcp.client.session", "ClientSession", "call_tool"),
+    "requests": ("requests", "Session", "send"),
+    "httpx": ("httpx", "Client", "send"),
+    "httpx2": ("httpx2", "Client", "send"),
+    "aiohttp": ("aiohttp", "ClientSession", "_request"),
+    "urllib3": ("urllib3.connectionpool", "HTTPConnectionPool", "urlopen"),
+    "urllib.request": ("urllib.request", "AbstractHTTPHandler", "do_open"),
+}
 
 
 def _is_sdk_available(sdk_module: str) -> bool:
@@ -655,6 +674,134 @@ def _install_hooks(parent_span_id: str) -> None:
     _install_plugins(parent_span_id)
 
 
+#: Per SDK a hook waits for: the capture whose record is missing if it is never patched.
+_waiting_hooks: dict[str, _lifecycle.LiveCapture] = {}
+
+
+def _can_watch_imports() -> bool:
+    """Whether hooks can wait for their SDK here; if not, every SDK is imported now."""
+    from novafabric.capture.hooks._import_watch import can_watch
+
+    return can_watch()
+
+
+def _install_on_import(
+    sdk_module: str, make: Callable[[], Any], capture: _lifecycle.LiveCapture
+) -> None:
+    """Install one hook when the workload imports *sdk_module*; now, if it has.
+
+    The hook is used up only when :func:`_is_patched` says so. Several hooks install
+    nothing, and raise nothing, on an SDK that is not (fully) there: such a hook is
+    taken off again and a new one tried later. What is still not patched when the
+    process ends, or was used before it was, is a gap in ``capture-health.json``
+    (:func:`note_unpatched_sdks`).
+    """
+    from novafabric.capture.hooks._import_watch import register_post_import_hook
+
+    def on_import(_module: object) -> bool:
+        if not _deferred_layer:
+            return True  # the layer was taken down before the SDK was imported
+        if checked and _is_patched(sdk_module):
+            return True  # imported again around the same classes: a second patch records twice
+        hook = make()
+        try:
+            _install_listed(hook)
+            if not checked or _is_patched(sdk_module):
+                return True
+            _installed.remove(hook)
+        except Exception:  # noqa: BLE001 -- the workload's import goes on
+            _log.debug("capture: the %s hook did not install", sdk_module, exc_info=True)
+        hook.uninstall()  # it may have patched a part
+        return False
+
+    #: Whether there is a method to check. The other hooks patch nothing when installed.
+    checked = sdk_module in _PATCHED_METHOD
+    if not checked:
+        register_post_import_hook(sdk_module, on_import)
+        return
+    _waiting_hooks[sdk_module] = capture
+    register_post_import_hook(
+        sdk_module, on_import, once=False, late=lambda: _note_unpatched(sdk_module, capture)
+    )
+
+
+class SdkNotPatched(RuntimeError):
+    """An SDK was in use without its capture hook."""
+
+
+def _note_unpatched(sdk_module: str, capture: _lifecycle.LiveCapture) -> None:
+    from novafabric.capture.hooks._fail_open import (
+        MODEL_CALLS_STREAM,
+        TOOL_CALLS_STREAM,
+        note_capture_failure,
+    )
+
+    capture.gap = True
+    _ensure_recorder(capture.writer)  # with --fast-emit the first hook makes it
+    _adopt_recorder(capture)
+    stream = TOOL_CALLS_STREAM if sdk_module == "mcp" else MODEL_CALLS_STREAM
+    note_capture_failure(sdk_module, stream, SdkNotPatched(sdk_module))
+
+
+def note_unpatched_sdks() -> None:
+    """Count a lost record for each SDK the workload loaded that is not patched.
+
+    A module of the workload's own that only has the name of an SDK does not count.
+
+    Called when the captured process ends, before its losses are handed over. How many
+    calls were made is not known, so it is one per SDK. Never raises.
+    """
+    from novafabric.capture.hooks._import_watch import loaded_module
+
+    if not _deferred_layer:
+        return
+    for sdk_module, capture in tuple(_waiting_hooks.items()):
+        try:
+            module = loaded_module(sdk_module)
+            if module is None or _is_patched(sdk_module):
+                continue
+            if _is_the_sdk(sdk_module, module):
+                _note_unpatched(sdk_module, capture)
+        except Exception:  # noqa: BLE001 -- runs at the exit of the user's workload
+            _log.debug("capture: could not check the %s hook", sdk_module, exc_info=True)
+
+
+def _is_the_sdk(sdk_module: str, module: ModuleType) -> bool:
+    """Whether *module* is the SDK, not the workload's own module or stand-in of that name.
+
+    It has the class the hook patches, or, for an SDK that moved that class, its file is
+    in the installed distribution.
+    """
+    import importlib.metadata  # only here: it is slow to import, at every start
+    from pathlib import Path
+
+    where, class_name, _method = _PATCHED_METHOD[sdk_module]
+    if isinstance(getattr(sys.modules.get(where), class_name, None), type):
+        return True
+    file = getattr(module, "__file__", None)
+    if not isinstance(file, str):
+        return False
+    top = sdk_module.partition(".")[0]
+    try:
+        installed = Path(str(importlib.metadata.distribution(top).locate_file(top)))
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    return Path(file).resolve().is_relative_to(installed.resolve())
+
+
+def _is_patched(sdk_module: str) -> bool:
+    """Whether the classes *sdk_module* has now are ones a hook already patched."""
+    where, class_name, method = _PATCHED_METHOD[sdk_module]
+    function = getattr(getattr(sys.modules.get(where), class_name, None), method, None)
+    for _ in range(32):  # another tool may have wrapped the method after us
+        if function is None:
+            return False
+        if str(getattr(function, "__globals__", {}).get("__name__", "")).startswith(__name__):
+            return True
+        function = getattr(function, "__wrapped__", None)
+    return False
+
+
 def _install_listed(hook: Any) -> None:
     """Install *hook*, listed first: a child forked half way can then take it off."""
     _installed.append(hook)
@@ -738,8 +885,8 @@ def install_all_deferred(
     """Install built-in hooks *lazily*, triggered by the workload's own imports.
 
     Unlike :func:`install_all`, this does **not** import any target SDK at
-    startup. For each built-in hook it registers a one-shot ``sys.meta_path``
-    post-import callback (see :mod:`novafabric.capture.hooks._deferred`) that
+    startup. For each built-in hook it registers a post-import callback
+    (see :mod:`novafabric.capture.hooks._import_watch`) that
     fires only if/when the workload imports that SDK — at which point the SDK
     is already loaded (the workload's own cost) and patching adds ~nothing.
 
@@ -752,7 +899,7 @@ def install_all_deferred(
     is the identical hook class, and the EventRecorder singleton is set lazily
     in the callback before the patched method can fire an event. SDKs already
     imported when this runs are patched immediately (handled by
-    :func:`~novafabric.capture.hooks._deferred.register_post_import_hook`).
+    :func:`~novafabric.capture.hooks._import_watch.register_post_import_hook`).
     Plugin discovery still runs eagerly (small, opt-in, no uniform target SDK
     to gate on).
 
@@ -761,8 +908,6 @@ def install_all_deferred(
     second one. It returns no token: it lasts as long as the process.
     """
     global _deferred_layer, _layer_span_id
-    from novafabric.capture.hooks._deferred import register_post_import_hook
-
     with _LAYER_LOCK.within(_INSTALL_WAIT_S) as held:
         if not held:
             _log.warning("capture: the capture layer was busy; this run is not captured")
@@ -786,28 +931,21 @@ def install_all_deferred(
         _deferred_layer = True
     layer_writer: "CapsuleWriter" = _lifecycle.LayerWriter()  # type: ignore[assignment]
 
-    def _make_callback(hook_module_path: str, hook_class_name: str) -> object:
-        def _on_import(_module: object) -> None:
-            if not _deferred_layer:
-                return  # the layer was taken down before the SDK was imported
-            # Recorder must exist before the patched method can fire an event.
-            _ensure_recorder(writer)
-            _adopt_recorder(capture)
-            try:
-                hook_module = importlib.import_module(hook_module_path)
-                hook_cls = getattr(hook_module, hook_class_name)
-            except (ImportError, AttributeError):
-                return
-            hook = hook_cls(writer=layer_writer, parent_span_id=parent_span_id)
-            hook.install()
-            _installed.append(hook)
-        return _on_import
+    def _make(hook_module_path: str, hook_class_name: str) -> Any:
+        # Recorder must exist before the patched method can fire an event.
+        _ensure_recorder(writer)
+        _adopt_recorder(capture)
+        hook_cls = getattr(importlib.import_module(hook_module_path), hook_class_name)
+        return hook_cls(writer=layer_writer, parent_span_id=parent_span_id)
 
+    can_watch = _can_watch_imports()
     for sdk_module, hook_module_path, hook_class_name in _BUILT_IN_HOOKS:
-        register_post_import_hook(
-            sdk_module,
-            _make_callback(hook_module_path, hook_class_name),  # type: ignore[arg-type]
-        )
+        make = functools.partial(_make, hook_module_path, hook_class_name)
+        if can_watch:
+            _install_on_import(sdk_module, make, capture)
+        elif _is_sdk_available(sdk_module):
+            with contextlib.suppress(Exception):  # the workload goes on without this hook
+                _install_listed(make())
 
     _install_plugins(parent_span_id)
 

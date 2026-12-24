@@ -4,6 +4,7 @@ import os
 import platform
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -526,6 +527,11 @@ def _isolated_capture_recorder() -> Iterator[None]:
         _hooks._hook_owner = None
         _hooks._lifecycle.reset()
         _hooks._deferred_layer = False
+        # A test that installs the import-deferred layer has replaced two functions of
+        # importlib; the next test must not import through them.
+        import_watch = sys.modules.get("novafabric.capture.hooks._import_watch")
+        if import_watch is not None:
+            import_watch._reset_for_testing()
 
     _reset()
     yield
