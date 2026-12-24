@@ -728,8 +728,15 @@ Collect runs while you investigate, then export them as **one** signed Evidence 
   browser session (`sessionStorage`) and is never stored on the server; closing the session
   or pressing **Disconnect** clears it.
 - **Export cart** needs an **`admin`** credential and asks for confirmation. The confirmation
-  lists what the server will write before anything is sent: a `.zip` in its evidence directory,
-  a signing key if it has none yet (kept for later), and an audit-log entry. The server
+  is a **preview** worked out by the server, which writes nothing for it: the statements that
+  will be signed for each capsule and the digest they sign, the id of the signing key (or that
+  a **new key will be created and kept**, and at which path), the files left out because the
+  seal does not cover them, every file the export creates, and the audit logs it adds to. A
+  capsule the export would refuse is named with the reason, and the export is not offered. The
+  export policy is not evaluated for a preview, and the preview says so. The dashboard sends
+  what was previewed with the export: if a capsule or the signing key is another one by then,
+  the export is refused, nothing is written and no key is created. On a server without the
+  preview route the confirmation describes the same steps in general words. The server
   resolves every reference, writes the bundle to `~/.novafabric/evidence/cart-<id>-<time>.zip`
   (or `$NOVAFABRIC_EVIDENCE_DIR`), and shows its path, SHA-256 and the command that checks
   it: `nova verify <bundle>`. The bundle carries a `curation.json` (covered by the manifest
@@ -750,11 +757,14 @@ Collect runs while you investigate, then export them as **one** signed Evidence 
   dashboard audit record. If the chained entry cannot be written, the bundle is deleted and
   the export answers **503**.
 - **Bounds**: at most **50 items** and **256 MiB** of capsule content per export, one export
-  at a time per server (**429** otherwise). A cart that resolves to a single run is refused
-  — use the run's own **Export evidence** action (`nova export-evidence`).
+  or preview at a time per server (**429** otherwise). A cart that resolves to a single run is
+  exported like any other; one that resolves to no run is refused.
 
 API: `POST /api/evidence/cart/export` (`admin` scope) with
-`{items: [{kind, ref, added_at, added_from?, note?}], confirmed: true, accept_unresolved?}`.
+`{items: [{kind, ref, added_at, added_from?, note?}], confirmed: true, accept_unresolved?, expect?}`,
+and `POST /api/evidence/cart/preview` (`admin` scope) with the same `items`. `expect` is the value
+the preview returned; an export that carries it answers **409** `preview_outdated`, with what
+`changed`, instead of signing anything else.
 
 ### Lineage explorer: zoom levels, scoped neighbourhoods and a table view *(experimental)*
 

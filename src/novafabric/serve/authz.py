@@ -397,6 +397,7 @@ ROUTE_SCOPES: Final[dict[tuple[str, str], Scope]] = {
     ("GET", "/api/dashboard-widgets/{widget_id}/data"): Scope.read,
     ("GET", "/api/dashboard-widgets/{widget_id}/export"): Scope.read,
     ("POST", "/api/evidence/cart/export"): Scope.admin,
+    ("POST", "/api/evidence/cart/preview"): Scope.admin,
     ("GET", "/api/filter/parse"): Scope.read,
     ("GET", "/api/filter/runs"): Scope.read,
     ("GET", "/api/filter/suggest"): Scope.read,
