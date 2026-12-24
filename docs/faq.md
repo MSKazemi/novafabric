@@ -160,7 +160,8 @@ whether it **reproduced** the recording: exit code, normalized stdout, the files
 workload wrote, and the model and tool call sequence, with no divergence and no live
 call that replay can observe (it observes only part of the network). A zero count is not enough:
 the verdict is `not_compared` unless the launched program was a Python interpreter or script
-that replay observed, something beyond the exit code was compared, and every file the run
+that replay observed, the network observation has no known gap (a request made through
+`grpcio` or `uvloop` is one), something beyond the exit code was compared, and every file the run
 wrote, renamed or removed was compared — a file a served tool wrote is not, so such a run reads
 `not_compared` (see
 [what `faithful` covers](architecture/replay-modes.md#what-faithful-covers-the-supported-scope)).

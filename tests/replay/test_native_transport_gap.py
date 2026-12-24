@@ -1,15 +1,18 @@
-"""A native transport (grpcio, uvloop) loaded in an observed process is reported as a gap.
+"""A native transport (grpcio, uvloop) an observed process used is reported as a gap.
 
 The replay's network observer wraps ``socket.socket.connect`` / ``connect_ex``. grpcio and
 uvloop open their TCP connections in native code, so a model client built on either reaches a
 live service while ``network_connections_live`` reads 0 and ``network_observation_coverage``
 reads ``complete`` (measured with a loopback server as the oracle). The report now names such a
 transport (``network_observation_gaps``) and its coverage is ``partial``: the connection count
-is a lower bound, and "zero live calls" is not evidence that none were made.
+is a lower bound, and "zero live calls" is not evidence that none were made. The fidelity
+verdict of such a run is never ``faithful``.
 
-This reports the gap. It does not change the fidelity verdict, which stays what it was
-(a `--require-faithful` gate on it is planned, not implemented), and it does not turn a socket
-exchange into a model call (``model_calls_live`` is untouched).
+``grpc`` and ``uvloop`` are often imported and never used (``google.api_core`` imports
+``grpc``), so for them the gap is the use: a channel, or a connection, name lookup or child
+process asked of the event loop. When that cannot be watched, loading is the gap, as for the
+other transports. A gap does not turn a socket exchange into a model call
+(``model_calls_live`` is untouched).
 
 Real ``nova capture`` + ``nova replay`` runs; the oracle is a listener on 127.0.0.1 in the
 test process that counts accepted connections, independent of the replay's own counters.
@@ -87,8 +90,35 @@ elif STEP == "uvloop":
     except OSError:
         pass  # refused, as inside a sandbox: the attempt is the point
     loop.close()
+elif STEP == "grpc-aio":
+    import asyncio, grpc.aio
+
+    async def main():
+        async with grpc.aio.insecure_channel(f"127.0.0.1:{PORT}") as channel:
+            try:
+                await asyncio.wait_for(channel.channel_ready(), 3)
+            except asyncio.TimeoutError:
+                pass
+    asyncio.run(main())
+elif STEP == "uvloop-child":
+    import asyncio, uvloop
+
+    async def main():
+        await (await asyncio.create_subprocess_exec("true")).wait()
+    uvloop.run(main())
+elif STEP == "grpc-unused":
+    import grpc
+    from concurrent.futures import ThreadPoolExecutor
+    server = grpc.server(ThreadPoolExecutor(1))  # listens; it dials nowhere
+    server.add_insecure_port("127.0.0.1:0")
+    server.start()
+    server.stop(0).wait()
+elif STEP == "uvloop-unused":
+    import asyncio, uvloop
+    uvloop.run(asyncio.sleep(0))
 elif STEP == "grpc-and-socket":
     import grpc
+    grpc.insecure_channel(f"127.0.0.1:{PORT}").close()
     socket.create_connection(("127.0.0.1", PORT), timeout=5).close()
 elif STEP == "novafabric":
     # what an instrumented workload loads from NovaFabric: capture, OTel exporter, client
@@ -240,8 +270,38 @@ def test_a_native_transport_connection_is_a_reported_gap_not_a_zero_count(
     flat = _flat(result.output)
     assert f"native transport {transport}" in flat
     assert "lower bound" in flat
-    # Reported only: the verdict and the model counter are not changed by this.
+    # Everything compared was equal, and a live call may still have been made: cannot tell.
+    fidelity = doc["fidelity"]
+    assert fidelity["verdict"] == "not_compared", fidelity
+    (coverage,) = [c for c in fidelity["checks"] if c["name"] == "network_coverage"]
+    assert coverage["equal"] is None
+    assert transport in fidelity["reason"]
     assert contract["model_calls_live"] == 0
+
+
+@pytest.mark.parametrize(
+    ("step", "transport"), [("grpc-aio", "grpc"), ("uvloop-child", "uvloop")]
+)
+def test_the_other_routes_out_of_a_watched_transport_are_a_gap_too(
+    work: Workload, step: str, transport: str
+) -> None:
+    pytest.importorskip(transport)
+    _, doc = work.run(step)
+    assert doc["replay_contract"]["network_observation_gaps"] == [transport]
+    assert doc["fidelity"]["verdict"] == "not_compared"
+
+
+@pytest.mark.parametrize("transport", ["grpc", "uvloop"])
+def test_a_transport_that_is_loaded_and_not_used_costs_no_verdict(
+    work: Workload, transport: str
+) -> None:
+    pytest.importorskip(transport)
+    result, doc = work.run(f"{transport}-unused", "--require-faithful")
+    contract = doc["replay_contract"]
+    assert "network_observation_gaps" not in contract, contract
+    assert contract["network_observation_coverage"] == "complete"
+    assert doc["fidelity"]["verdict"] == "faithful", doc["fidelity"]
+    assert result.exit_code == 0, result.output
 
 
 @pytest.mark.parametrize("step", ["socket", "asyncio", "nothing"])
@@ -299,6 +359,7 @@ def test_a_request_through_a_native_http_client_leaves_coverage_partial(
     assert contract["network_observation_coverage"] == "partial"
     assert contract["network_observation_gaps"] == [client]
     assert f"native transport {client}" in _flat(result.output)
+    assert doc["fidelity"]["verdict"] == "not_compared", doc["fidelity"]
     strict, _ = work.replay(next(work.runs.iterdir()), "--require-faithful")
     assert strict.exit_code == 4, strict.output
 
@@ -458,6 +519,76 @@ def test_a_transport_already_loaded_at_install_is_reported(
     monkeypatch.setitem(sys.modules, "grpc", type(sys)("grpc"))
     obs.install()
     assert sink.transports == ["grpc"]
+
+
+_USE = r"""
+import json, sys
+sys.path.insert(0, sys.argv[1])  # -I ignores PYTHONPATH
+from novafabric.replay._child_observer import NativeTransportObserver
+seen = []
+class Sink:
+    def emit(self, event, **fields): seen.append(fields["transport"])
+if sys.argv[2] == "loaded-before":
+    import uvloop
+obs = NativeTransportObserver(Sink())
+assert obs.install() is True
+import uvloop, uvloop.loop
+from grpc._cython import cygrpc
+import grpc
+original = cygrpc.Channel.__mro__[1]
+before = list(seen)
+if sys.argv[2] == "base-loop":
+    uvloop.loop.Loop().close()  # the C class uvloop.Loop derives from, used directly
+elif sys.argv[2] == "channel":
+    channel = grpc.insecure_channel("127.0.0.1:1")
+    assert isinstance(channel._channel, cygrpc.Channel)
+    grpc.insecure_channel("127.0.0.1:1")
+obs.sweep()
+after = list(seen)
+obs.uninstall()
+print(json.dumps({"before": before, "after": after, "restored": cygrpc.Channel is original}))
+"""
+
+
+@pytest.mark.parametrize(
+    ("how", "before", "after"),
+    [
+        ("nothing", [], []),
+        ("channel", [], ["grpc"]),
+        ("base-loop", [], ["uvloop"]),
+        ("loaded-before", ["uvloop"], ["uvloop"]),  # it may have been used already
+    ],
+)
+def test_the_real_transports_report_their_use(
+    how: str, before: list[str], after: list[str]
+) -> None:
+    """On the installed grpcio and uvloop, in an interpreter of its own. If a release moves
+    what is watched, ``nothing`` fails here (the transport is then reported when loaded)."""
+    pytest.importorskip("grpc")
+    pytest.importorskip("uvloop")
+    ran = subprocess.run(
+        [sys.executable, "-I", "-c", _USE, str(REPO / "src"), how],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert json.loads(ran.stdout) == {"before": before, "after": after, "restored": True}
+
+
+def test_a_transport_whose_routes_cannot_all_be_watched_is_reported_when_loaded(
+    observer: tuple[NativeTransportObserver, _Sink], tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A release with another layout fails closed, and nothing of it is replaced."""
+    obs, sink = observer
+    (tmp_path / "uvloop.py").write_text(
+        "class Loop:\n    def create_connection(self): return 'untouched'\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    obs.install()
+    module = importlib.import_module("uvloop")
+    assert sink.transports == ["uvloop"]
+    assert not hasattr(module.Loop.create_connection, "__wrapped__")
 
 
 def test_a_probe_for_a_module_that_is_never_imported_reports_nothing(

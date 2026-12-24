@@ -20,7 +20,7 @@ import { shellQuote } from './modes';
 import BoundaryList from './BoundaryList';
 import { appliedBoundary } from './boundary';
 import {
-  callsOf, checkOutcome, faithfulCaveats, notServedRows, provenanceLabel, missingComparisons, recordedEventKey, uncheckedOf, uncomparedFiles, verdictView,
+  callsOf, checkOutcome, faithfulCaveats, incompleteCoverage, notServedRows, provenanceLabel, missingComparisons, recordedEventKey, uncheckedOf, uncomparedFiles, verdictView,
 } from './provenance';
 
 const LABEL = 'text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono';
@@ -245,6 +245,7 @@ function ReplayEntry({ replay, capsuleRef, runId, open }: {
   const unchecked = uncheckedOf(replay);
   const missing = missingComparisons(replay);
   const uncompared = uncomparedFiles(replay);
+  const coverage = incompleteCoverage(replay);
   // Null for a re-run: its per-call rows below say what was served, live or refused.
   const boundary = appliedBoundary(replay.mode, replay.status);
   // Mocked and intervention replays write a capsule beside the result (`nova diff` input).
@@ -262,6 +263,7 @@ function ReplayEntry({ replay, capsuleRef, runId, open }: {
           {/* Beside the verdict, so a collapsed entry does not hide it. */}
           {missing.length > 0 && <span className="text-[var(--color-status-pending)]">not compared: {missing.join(', ')}</span>}
           {uncompared > 0 && <span className="text-[var(--color-status-pending)]">not compared: {uncompared} recorded file(s)</span>}
+          {coverage !== null && <span className="text-[var(--color-status-pending)]">network coverage: {coverage}</span>}
           {replay.start_time && <span className="text-[var(--color-text-faint)] font-mono">{replay.start_time}</span>}
         </summary>
         <div className="px-3 pb-3 space-y-3">

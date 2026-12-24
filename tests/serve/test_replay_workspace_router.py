@@ -470,6 +470,29 @@ class TestRecordedReplays:
         (replay,) = _get(client).json()["recorded_replays"]
         assert replay["fidelity"]["verdict"] == "not_compared"
 
+    def test_a_stored_faithful_verdict_is_listed_with_its_coverage(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        """Recorded before the coverage decided the verdict: kept, and said beside it."""
+        fidelity = {"verdict": "faithful", "checks": [{"name": "exit_code", "equal": True}]}
+        contract = {
+            "network_observation_coverage": "partial", "network_observation_gaps": ["grpc"],
+        }
+        _write_replay(replays_root, _replay_result(fidelity=fidelity, replay_contract=contract))
+        (replay,) = _get(client).json()["recorded_replays"]
+        assert replay["fidelity"] == fidelity
+        assert replay["network_observation_coverage"] == "partial"
+        assert replay["network_observation_gaps"] == ["grpc"]
+
+    def test_a_result_that_records_no_coverage_lists_none(
+        self, client: TestClient, replays_root: Path
+    ) -> None:
+        contract = {"network_observation_gaps": "not a list"}
+        _write_replay(replays_root, _replay_result(replay_contract=contract))
+        (replay,) = _get(client).json()["recorded_replays"]
+        assert replay["network_observation_coverage"] is None
+        assert replay["network_observation_gaps"] == []
+
     def test_a_result_without_a_verdict_has_none(
         self, client: TestClient, replays_root: Path
     ) -> None:

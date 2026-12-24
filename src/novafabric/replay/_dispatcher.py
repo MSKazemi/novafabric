@@ -3287,7 +3287,7 @@ def install_from_env() -> None:
         if NetworkObserver(events).install():
             events.emit("network_observer_installed")
         # Native transports connect in native code, which the observer above cannot see:
-        # say when this process loads one (report only).
+        # say when this process may have used one (the verdict is then never faithful).
         NativeTransportObserver(events).install()
         # ADR-0319: the network observer sees this process only; say which
         # child processes it started, whose activity it cannot see.

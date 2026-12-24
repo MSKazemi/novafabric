@@ -36,6 +36,7 @@ from novafabric.evidence.intoto import (
     dsse_sign,
     make_intoto_statement,
 )
+from novafabric.replay._contract import COVERAGE_NONE, COVERAGE_PARTIAL
 from novafabric.replay._result import ReplayResult
 
 REPERFORMANCE_PREDICATE_TYPE = "https://novafabric.io/reperformance/v0"
@@ -151,6 +152,13 @@ def _bound_fidelity(
     return {**facet, "binding": binding}
 
 
+def _coverage_incomplete(result: ReplayResult) -> bool:
+    """Did the replay say that it may have missed a live call? A result written before that
+    decided the fidelity verdict can still say ``faithful``."""
+    coverage = (result.replay_contract or {}).get("network_observation_coverage")
+    return coverage in (COVERAGE_PARTIAL, COVERAGE_NONE)
+
+
 def verdict_for(result: ReplayResult, *, binding: dict[str, Any] | None = None) -> MatchVerdict:
     """The verdict a replay's own evidence supports, recorded alongside the mode.
 
@@ -161,7 +169,8 @@ def verdict_for(result: ReplayResult, *, binding: dict[str, Any] | None = None) 
     - a replay that did not succeed is ``mismatch`` (unchanged);
     - ``mocked`` with a ``faithful`` fidelity verdict whose required checks all compared and
       agreed, and whose comparison is bound (*binding*, from :func:`derive_binding`) to the
-      original and replay capsules, is ``semantic-match``; with a ``diverged`` verdict it is
+      original and replay capsules, is ``semantic-match``, unless the result says its network
+      observation coverage is not complete; with a ``diverged`` verdict it is
       ``mismatch``;
     - every other success (``exact`` and ``forensic`` and ``semantic`` check the recording
       and execute nothing; ``intervention`` changes the inputs; ``mocked`` with no
@@ -178,7 +187,7 @@ def verdict_for(result: ReplayResult, *, binding: dict[str, Any] | None = None) 
             "run_id": binding.get("original_run_id") if binding else None,
             "capsule_hash": binding.get("original_capsule_sha256") if binding else None,
         }
-        if comparison_backs_match(record):
+        if comparison_backs_match(record) and not _coverage_incomplete(result):
             return "semantic-match"
         if fidelity is not None and fidelity.get("verdict") == "diverged":
             return "mismatch"
@@ -247,6 +256,8 @@ def build_reperformance_attestation(
                 f"; the fidelity comparison was dropped because it lists more than "
                 f"{MAX_CHECKS} checks"
             )
+        if _coverage_incomplete(result):
+            notes += "; the replay's network observation coverage is not complete"
         if unbound:
             notes += f"; the comparison is not bound to a replay capsule: {unbound}"
     return ReperformanceAttestation(

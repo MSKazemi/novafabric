@@ -42,7 +42,7 @@ const VERDICTS: Record<string, { tone: BadgeTone; meaning: string }> = {
   not_compared: {
     tone: 'pending',
     meaning:
-      'a required check (exit code, normalised stdout, file effects, observation of the replayed program, something beyond the exit code to compare) could not be computed, so the outcome was not judged.',
+      'a required check (exit code, normalised stdout, file effects, observation of the replayed program, something beyond the exit code to compare) could not be computed, or the network observation coverage was not complete, so the outcome was not judged.',
   },
 };
 
@@ -121,6 +121,20 @@ export function servedCount(replay: RecordedReplay): number | null {
 }
 
 /**
+ * The recorded network observation coverage beside a `faithful` verdict when it is not
+ * `complete`, with the gaps it names; null otherwise. A current replay never writes that
+ * pair: the result dates from before the coverage decided the verdict.
+ */
+export function incompleteCoverage(replay: RecordedReplay): string | null {
+  if (replay.fidelity?.verdict !== 'faithful') return null;
+  const coverage: unknown = replay.network_observation_coverage;
+  if (typeof coverage !== 'string' || coverage === '' || coverage === 'complete') return null;
+  const gaps: unknown = replay.network_observation_gaps;
+  const named = Array.isArray(gaps) && gaps.length > 0 ? ` (${gaps.map(String).join(', ')})` : '';
+  return `${coverage}${named}`;
+}
+
+/**
  * Caveats for a `faithful` verdict, each a sentence; empty for any other verdict. The
  * verdict itself is never changed: these say what the result records beside it.
  *
@@ -129,6 +143,8 @@ export function servedCount(replay: RecordedReplay): number | null {
  * - it records calls not served or not observed (named, with their counts);
  * - it records no `observation` check: it does not show that the replayed program was
  *   observed at all (a result written by an earlier release, for one);
+ * - its network observation coverage was not complete, so a live call may be missing from
+ *   the counts;
  * - it lists a comparison in `unchecked`: the verdict does not cover it;
  * - it counts recorded files holding content that were not compared.
  */
@@ -153,6 +169,10 @@ export function faithfulCaveats(replay: RecordedReplay): string[] {
   const checks: unknown = replay.fidelity.checks;
   if (!Array.isArray(checks) || !checks.some(c => c?.name === 'observation' && c.equal === true)) {
     caveats.push('This result does not record that the replayed program was observed (no passing observation check, as in results written by an earlier release), so its verdict may rest only on no live call having been counted.');
+  }
+  const coverage = incompleteCoverage(replay);
+  if (coverage !== null) {
+    caveats.push(`Network observation coverage was ${coverage}: a live call may have been made without being counted. This verdict was recorded under an earlier rule; a replay now reads not_compared when that happens.`);
   }
   const unchecked = uncheckedOf(replay);
   if (unchecked.length > 0) {

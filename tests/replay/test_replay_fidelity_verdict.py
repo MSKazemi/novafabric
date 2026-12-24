@@ -318,6 +318,41 @@ def test_a_dispatcher_that_was_not_installed_is_failed(tmp_path: Path) -> None:
     assert fidelity.verdict == "failed"
 
 
+_GAP = {"event": "native_transport_loaded", "pid": 1, "transport": "grpc"}
+
+
+@pytest.mark.parametrize(
+    ("events", "stdout", "verdict"),
+    [
+        (root_events(), b"hi\n", "faithful"),
+        ([*root_events(), _GAP], b"hi\n", "not_compared"),
+        # a real difference stays one
+        ([*root_events(), _GAP], b"other\n", "diverged"),
+        # no process observer, or no network observer: the coverage is partial, or unknown
+        ([e for e in root_events() if e["event"] != "process_observer_installed"],
+         b"hi\n", "not_compared"),
+        ([e for e in root_events() if e["event"] != "network_observer_installed"],
+         b"hi\n", "not_compared"),
+    ],
+)
+def test_incomplete_network_coverage_is_never_faithful(
+    tmp_path: Path, events: list[dict[str, Any]], stdout: bytes, verdict: str
+) -> None:
+    capsule = _capsule(tmp_path)
+    report = summarize([], [], events, divergence_policy="fail", substitute_tools=True,
+                       launched_program=OBSERVED_LAUNCH)
+    fidelity = compute_fidelity(
+        capsule_dir=capsule, manifest=yaml.safe_load((capsule / "capsule.yaml").read_text()),
+        model_calls=[], tool_calls=[], events=events, report=report, exit_code=0,
+        run_error=None, stdout=stdout, stderr=b"", replay_capsule=None,
+    )
+    assert fidelity.verdict == verdict, fidelity.as_dict()
+    coverage = [c for c in fidelity.checks if c.name == "network_coverage"]
+    assert [c.equal for c in coverage] == ([] if verdict == "faithful" else [None])
+    if verdict == "not_compared":
+        assert "a live call cannot be ruled out" in (fidelity.reason or "")
+
+
 def test_a_refused_replay_is_failed_with_no_checks() -> None:
     fidelity = not_run("refused")
     assert fidelity.as_dict() == {

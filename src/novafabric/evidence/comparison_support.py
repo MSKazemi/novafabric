@@ -8,7 +8,8 @@ Only a ``mocked`` replay compares outputs with the recording (its ``fidelity`` b
 ADR-0321), so the record must say ``mocked`` and carry a ``faithful`` verdict together with
 the checks it rests on: every check the replay requires for that verdict
 (``REQUIRED_CHECKS`` of ``replay/_fidelity.py``, imported so the two cannot drift) is present
-and equal, the exit code and the normalised standard output having been compared with a value
+and equal, as is every check it requires when it reports it (``REQUIRED_WHEN_PRESENT``), the
+exit code and the normalised standard output having been compared with a value
 on both sides. A required check that could not be computed (``equal`` is ``None``) counts only
 where the replay itself leaves such a check out of the verdict
 (``UNCHECKED_WHEN_UNRECORDED``, where that exists). No other check may be unequal, except the
@@ -38,7 +39,12 @@ from novafabric.evidence.measured_outcome import (
 )
 from novafabric.replay import _fidelity
 from novafabric.replay._capsule_seal import read_capsule_seal
-from novafabric.replay._fidelity import ADVISORY_CHECKS, REQUIRED_CHECKS, VERDICT_FAITHFUL
+from novafabric.replay._fidelity import (
+    ADVISORY_CHECKS,
+    REQUIRED_CHECKS,
+    REQUIRED_WHEN_PRESENT,
+    VERDICT_FAITHFUL,
+)
 
 #: Checks that must have compared a value on both sides and found them equal.
 MUST_AGREE: tuple[str, ...] = ("exit_code", "stdout_normalized_sha256")
@@ -93,6 +99,8 @@ def _checks_agree(fidelity: Any) -> bool:
         if name in ADVISORY_CHECKS:
             continue
         if equal is False:
+            return False
+        if name in REQUIRED_WHEN_PRESENT and equal is not True:
             return False
         seen[name] = (equal, recorded, replayed)
     for name in REQUIRED_CHECKS:

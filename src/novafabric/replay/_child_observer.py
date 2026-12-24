@@ -533,6 +533,14 @@ UNOBSERVED_PATH_EVENT = "network_path_unobserved"
 #: Audit events the path observer reads (``sys.addaudithook``; they are raised in C, so they
 #: also fire for ``_socket.socket`` used directly and for UDP sent without ``connect``).
 _SOCKET_AUDIT_EVENTS = frozenset({"socket.connect", "socket.sendto", "socket.sendmsg"})
+#: The same for a name lookup (``gethostbyname_ex`` raises ``socket.gethostbyname``).
+_LOOKUP_AUDIT_EVENTS = frozenset({
+    "socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr", "socket.getnameinfo",
+})
+#: The event of one name lookup. It never carries the name.
+NAME_LOOKUP_EVENT = "network_name_lookup"
+#: Most name lookups logged per process.
+NAME_LOOKUP_EVENT_CAP = 1000
 #: Most (socket, destination) pairs the path observer remembers to count a datagram once.
 _DATAGRAM_MEMORY = 1024
 
@@ -552,7 +560,11 @@ class SocketPathObserver:
     * an AF_UNIX connect, or a datagram sent to an address, is not an IP destination: it is
       reported once per process as :data:`UNOBSERVED_PATH_EVENT` (``unix_socket``) and the
       coverage reads ``partial``. Past :data:`_DATAGRAM_MEMORY` pairs a datagram is still
-      counted, only no longer de-duplicated.
+      counted, only no longer de-duplicated;
+    * a name lookup through ``socket`` is reported as :data:`NAME_LOOKUP_EVENT`, without the
+      name. It may ask a name server, so it is said; it carries no request to a service, so
+      it is neither a connection nor a gap. A literal address needs no lookup, and the local
+      host's own names and addresses are not reported.
 
     The hook cannot be removed; ``uninstall`` makes it inert. Stdlib only: this module is
     copied into replayed children.
@@ -564,6 +576,7 @@ class SocketPathObserver:
         self._installed = False
         self._datagrams: set[tuple[int, str, int]] = set()
         self._reported: set[str] = set()
+        self._lookups = 0
         self._lock = threading.Lock()
 
     def install(self) -> bool:
@@ -580,10 +593,13 @@ class SocketPathObserver:
         self._active = False
 
     def _hook(self, event: str, args: tuple[Any, ...]) -> None:
-        if not self._active or event not in _SOCKET_AUDIT_EVENTS:
+        if not self._active:
             return
         try:
-            self._seen(event, args)
+            if event in _SOCKET_AUDIT_EVENTS:
+                self._seen(event, args)
+            elif event in _LOOKUP_AUDIT_EVENTS:
+                self._looked_up(event, args)
         except Exception:  # noqa: BLE001 -- observation must never break the workload
             pass
 
@@ -618,6 +634,28 @@ class SocketPathObserver:
             if len(self._datagrams) < _DATAGRAM_MEMORY:
                 self._datagrams.add(key)
         self._counter.seen(sock, address)
+
+    def _looked_up(self, event: str, args: tuple[Any, ...]) -> None:
+        import ipaddress
+
+        host = args[0] if args else None
+        if event == "socket.getnameinfo":
+            host = host[0] if isinstance(host, tuple) and host else None
+        if isinstance(host, (bytes, bytearray)):
+            host = bytes(host).decode("ascii", "replace")
+        if not isinstance(host, str) or not host or is_loopback_host(host):
+            return
+        if event in ("socket.getaddrinfo", "socket.gethostbyname"):
+            try:
+                ipaddress.ip_address(host.split("%", 1)[0])
+                return  # an address already: nothing is asked
+            except ValueError:
+                pass
+        with self._lock:
+            self._lookups += 1
+            if self._lookups > NAME_LOOKUP_EVENT_CAP:
+                return
+        self._counter.events.emit(NAME_LOOKUP_EVENT)
 
     def _report(self, path: str) -> None:
         with self._lock:
@@ -676,11 +714,41 @@ NATIVE_TRANSPORTS: tuple[str, ...] = (
     "tensorzero",
 )
 #: The event naming one native transport a process loaded, once per process and transport.
+#: For a transport in :data:`USE_POINTS` it is written when the process first uses it.
 NATIVE_TRANSPORT_EVENT = "native_transport_loaded"
+
+#: What a process must call to reach a peer through a transport that is often loaded and
+#: never used: ``google.api_core`` and the OTLP gRPC exporter import ``grpc``, and an event
+#: loop from ``uvloop`` may connect to nothing. ``{transport: ((module, class, methods), ...)}``;
+#: no methods means that creating an instance is the use. Every route the package offers to a
+#: peer, a name server or a child process must be here: one that is missing would let a run
+#: read ``complete`` that is not. A transport whose points cannot *all* be watched is reported
+#: as soon as it is loaded, like the ones not listed.
+USE_POINTS: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
+    # Every client channel, sync or asyncio, secure or not, is one of these two objects. A
+    # server is not a use; one with xDS on asks its control plane, and that is not reported.
+    "grpc": (
+        ("grpc._cython.cygrpc", "Channel", ()),
+        ("grpc._cython.cygrpc", "AioChannel", ()),
+    ),
+    "uvloop": (
+        ("uvloop", "Loop", (
+            "create_connection", "create_unix_connection", "create_datagram_endpoint",
+            "sock_connect", "sock_sendto", "getaddrinfo", "getnameinfo",
+            # libuv starts the child itself: no audit event, so it is not counted either
+            "subprocess_exec", "subprocess_shell",
+        )),
+        # The C class ``uvloop.Loop`` derives from: its methods cannot be watched.
+        ("uvloop.loop", "Loop", ()),
+    ),
+}
 
 
 class NativeTransportObserver:
-    """Report -- never block, never import -- that this process loaded a native transport.
+    """Report -- never block, never import -- that this process may have used a native transport.
+
+    A transport with :data:`USE_POINTS` is reported when one of them is called, so loading it
+    is not mistaken for using it; any other one is reported when it is loaded.
 
     Three layers, so a long-lived child killed with SIGTERM is still seen: a transport
     already in ``sys.modules`` when the observer installs; a ``sys.meta_path`` finder that
@@ -699,6 +767,9 @@ class NativeTransportObserver:
         self._guard = threading.local()
         self._finder: Any = None
         self._atexit = False
+        #: Transports loaded and watched: not reported until they are used.
+        self._watched: set[str] = set()
+        self._replaced: list[tuple[Any, str, Any]] = []
 
     def install(self) -> bool:
         try:
@@ -744,19 +815,70 @@ class NativeTransportObserver:
             if self._atexit:
                 atexit.unregister(self.sweep)
                 self._atexit = False
+            while self._replaced:
+                setattr(*self._replaced.pop())
+            self._watched.clear()
         except Exception:  # noqa: BLE001
             pass
 
     def _after_exec(self, spec: Any, name: str) -> None:
-        """Report *name* when *spec*'s loader finishes executing the module."""
+        """Watch or report *name* when *spec*'s loader finishes executing the module."""
         loader = spec.loader
         original = loader.exec_module
 
         def exec_module(module: Any) -> None:
             original(module)
-            self._note(name)
+            if self._watch(name):
+                self._watched.add(name)
+            else:
+                self._watched.discard(name)
+                self._note(name)
 
         loader.exec_module = exec_module
+
+    def _watch(self, name: str) -> bool:
+        """Watch every use point of *name*; ``False`` when any of them cannot be."""
+        points = USE_POINTS.get(name)
+        if not points:
+            return False
+        try:
+            # Look everything up first, so nothing is replaced for a layout not known here.
+            found = []
+            for module_name, class_name, methods in points:
+                module = sys.modules[module_name]
+                cls = getattr(module, class_name)
+                found.append((module, class_name, cls, [(m, getattr(cls, m)) for m in methods]))
+            for module, class_name, cls, methods_found in found:
+                if not methods_found:
+                    self._replace(module, class_name, cls, self._reporting_class(cls, name))
+                for method, original in methods_found:
+                    self._replace(cls, method, original, self._reporting(original, name))
+        except Exception:  # noqa: BLE001 -- reported as loaded instead
+            return False
+        return True
+
+    def _replace(self, owner: Any, attribute: str, original: Any, new: Any) -> None:
+        setattr(owner, attribute, new)
+        self._replaced.append((owner, attribute, original))
+
+    def _reporting(self, original: Any, name: str) -> Any:
+        @functools.wraps(original)
+        def used(*args: Any, **kwargs: Any) -> Any:
+            self._note(name)
+            return original(*args, **kwargs)
+
+        return used
+
+    def _reporting_class(self, cls: Any, name: str) -> Any:
+        """A subclass of the C class *cls* that reports *name* when one is created."""
+
+        def __new__(new_cls: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: N807
+            self._note(name)
+            return cls.__new__(new_cls, *args, **kwargs)
+
+        return type(cls.__name__, (cls,), {
+            "__new__": __new__, "__module__": cls.__module__, "__doc__": cls.__doc__,
+        })
 
     def _note(self, name: str) -> None:
         try:
@@ -770,9 +892,10 @@ class NativeTransportObserver:
             pass
 
     def sweep(self) -> None:
-        """Report every native transport in ``sys.modules`` not reported yet."""
+        """Report every native transport in ``sys.modules`` not reported yet, except the
+        ones watched since they were loaded: those report their own use."""
         for name in NATIVE_TRANSPORTS:
-            if sys.modules.get(name) is not None:
+            if sys.modules.get(name) is not None and name not in self._watched:
                 self._note(name)
 
 
