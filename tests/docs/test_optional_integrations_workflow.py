@@ -13,7 +13,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github" / "workflows" / "optional-integrations.yml"
-LIBRARIES = ("ray", "mlflow", "smolagents", "inspect_ai")
+LIBRARIES = ("ray", "mlflow", "smolagents", "inspect_ai", "pydantic_ai")
 
 
 def _doc() -> dict[Any, Any]:
@@ -43,7 +43,7 @@ def test_every_file_that_needs_one_of_the_libraries_is_run() -> None:
             f'importorskip("{lib}' in path.read_text(encoding="utf-8") for lib in LIBRARIES
         )
     }
-    assert needing == {row["path"] for row in _matrix()}
+    assert needing == {path for row in _matrix() for path in row["path"].split()}
 
 
 def test_exactly_the_by_design_real_agent_skips_are_deselected() -> None:
@@ -77,16 +77,21 @@ def test_the_run_step_fails_on_a_skip_or_an_empty_selection(
     (step,) = [s for s in _doc()["jobs"]["real-library"]["steps"] if "SELECT" in s.get("env", {})]
     python = tmp_path / ".venv" / "bin" / "python"
     python.parent.mkdir(parents=True)
-    python.write_text(f"#!/bin/sh\necho '{summary}'\nexit {status}\n")
+    python.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' \"$@\" > args\necho '{summary}'\nexit {status}\n"
+    )
     python.chmod(0o755)
     env = {
         "PATH": os.environ["PATH"],
         "RUNNER_TEMP": str(tmp_path),
-        "TEST_PATH": "tests/x.py",
-        "SELECT": "real",
+        "TEST_PATH": "tests/x.py tests/y.py",
+        "SELECT": "real or live",
         "DESELECT": "",
     }
     done = subprocess.run(
         ["bash", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, timeout=60
     )
     assert (done.returncode == 0) is passes
+    # Each file is its own argument; the selection stays one.
+    args = (tmp_path / "args").read_text().splitlines()
+    assert args[-4:] == ["tests/x.py", "tests/y.py", "-k", "real or live"]
