@@ -541,6 +541,61 @@ def test_a_score_for_another_metric_supersedes_nothing(
     assert _gate(base, cand, accept_unsigned_scores=True) == expected
 
 
+def _circle(size: int) -> list[Score]:
+    """*size* False scores, each superseded by the next and the last by the first."""
+    first = _score(False)
+    scores = [first]
+    for _ in range(size - 1):
+        scores.append(_score(False, supersedes=scores[-1].score_id))
+    scores[0] = first.model_copy(update={"supersedes": scores[-1].score_id})
+    return scores
+
+
+@pytest.mark.parametrize("size", [1, 2, 3])
+@pytest.mark.parametrize("place", ["sealed", "store"])
+def test_scores_that_supersede_each_other_do_not_vanish(
+    tmp_path: Path, place: str, size: int
+) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(
+        tmp_path,
+        "cand",
+        lambda _: [_score(True), *(_circle(size) if place == "sealed" else [])],
+        listed=1,
+    )
+    if place == "store":
+        for index in range(_ITEMS):
+            key = stored_score_keys(tmp_path / "cand" / f"i{index}")[-1]
+            for record in _circle(size):
+                score_store().append(key, record)
+    assert _gate(base, cand) == ("UNKNOWN", {"score_ambiguous"})
+    assert _gate(base, cand, accept_unsigned_scores=True) == ("UNKNOWN", {"score_ambiguous"})
+
+
+def test_a_store_record_does_not_settle_a_sealed_circle(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", lambda _: [_score(True), *_circle(2)], listed=1)
+    for index in range(_ITEMS):
+        capsule = tmp_path / "cand" / f"i{index}"
+        _, failed, _ = read_scores(capsule / SCORES_FILENAME)
+        correction = _score(True, supersedes=failed.score_id)
+        score_store().append(stored_score_keys(capsule)[-1], correction)
+    assert _gate(base, cand) == ("UNKNOWN", {"score_ambiguous"})
+    assert _gate(base, cand, accept_unsigned_scores=True) == ("PASS_CANDIDATE", set())
+
+
+def test_a_sealed_chain_that_ends_is_not_ambiguous(tmp_path: Path) -> None:
+    def scores(_: int) -> list[Score]:
+        first = _score(False)
+        second = _score(False, supersedes=first.score_id)
+        end = _score(False, supersedes=second.score_id, withdrawn=True)
+        return [_score(True), end, first, second]
+
+    base = _experiment(tmp_path, "base", [True] * _ITEMS)
+    cand = _runs(tmp_path, "cand", scores, listed=1)
+    assert _gate(base, cand) == ("PASS_CANDIDATE", set())
+
+
 def test_a_score_of_another_run_is_reported(tmp_path: Path) -> None:
     base = _experiment(tmp_path, "base", [True] * _ITEMS)
     ids = [new_ulid() for _ in range(_ITEMS)]

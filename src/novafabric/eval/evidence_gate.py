@@ -31,6 +31,7 @@ from novafabric.eval.registry import read_card
 from novafabric.eval.score_store import capsule_scores
 from novafabric.eval.scores import (
     SCORES_FILENAME,
+    Score,
     ScoreSource,
     effective_scores,
     read_scores,
@@ -185,12 +186,22 @@ def _check_side(
             )
         if any(s.run_id is not None and s.run_id != run_id for s in judged):
             add("score_of_another_run", "the score names a run that is not the capsule's", ref)
+        # The sealed log on its own first: a record in the store does not settle a circle there.
+        log = scores
         if not accept_unsigned_scores:
             log = [
                 s
                 for s in read_scores(directory / SCORES_FILENAME, capsule_member=True)
                 if s.name == metric
             ]
+        if _go_in_circles(log) or _go_in_circles(scores):
+            add(
+                "score_ambiguous",
+                f"the capsule holds {metric!r} scores that supersede each other, so which of "
+                "them counts is not known",
+                ref,
+            )
+        if not accept_unsigned_scores:
             sealed = judged_scores(set(run.score_ids), log, metric)
             # Whole records, both ways: a record in the store can reuse a sealed score's id, or
             # withdraw one that is sealed, also one the item leaves out (score_unlisted).
@@ -214,6 +225,27 @@ def _check_side(
             problem = _judge_card_problem(digest)
             if problem is not None:
                 add("judge_calibration_unknown", problem, ref)
+
+
+def _go_in_circles(scores: list[Score]) -> bool:
+    """Whether some of *scores* supersede each other, or themselves, without an end.
+
+    :func:`~novafabric.eval.scores.effective_scores` keeps none of those, as if they had
+    never been given. A chain of corrections or a withdrawal ends in a record that nothing
+    supersedes; whatever is not reached from such an end is in a circle or leads into one.
+    """
+    replaces: dict[str, set[str]] = {}
+    for score in scores:
+        targets = replaces.setdefault(score.score_id, set())
+        if score.supersedes is not None:
+            targets.add(score.supersedes)
+    pending = list(replaces.keys() - {target for ids in replaces.values() for target in ids})
+    settled = set(pending)
+    while pending:
+        new = replaces.get(pending.pop(), set()) - settled
+        settled |= new
+        pending.extend(new)
+    return not replaces.keys() <= settled
 
 
 def _repeated(
