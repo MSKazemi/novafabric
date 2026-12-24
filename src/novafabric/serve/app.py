@@ -3449,21 +3449,19 @@ def create_app(
         from novafabric.trust.novaseal.capsule_verify import verify_capsule
         from novafabric.trust.novaseal.manifest_digest import report_digest_fields
 
-        log_file = seal_dir / "log-entry.json"
         capsule_id = ""
-        if log_file.exists():
-            try:
-                entry = _json.loads(
-                    read_capsule_text(
-                        cdir,
-                        ".seal/log-entry.json",
-                        operation="nova serve",
-                        max_bytes=_SEAL_LOG_ENTRY_MAX_BYTES,
-                    )
+        try:
+            entry = _json.loads(
+                read_capsule_text(
+                    cdir,
+                    ".seal/log-entry.json",
+                    operation="nova serve",
+                    max_bytes=_SEAL_LOG_ENTRY_MAX_BYTES,
                 )
-                capsule_id = entry.get("entry", {}).get("capsule_id", "")
-            except Exception:
-                pass
+            )
+            capsule_id = entry.get("entry", {}).get("capsule_id", "")
+        except Exception:  # noqa: BLE001 — absent or unusable: the check below says which
+            pass
 
         try:
             # The same function `nova verify <capsule-dir>` reports from (audit
@@ -4312,7 +4310,7 @@ def create_app(
             if exc.status_code == 403:
                 raise  # present but refused: not the same as absent
             return None
-        if not (cdir / ".seal").is_dir():
+        if not os.path.lexists(cdir / ".seal"):
             return None
         # verify_capsule opens the configured log only if it already exists.
         # NovaSeal(...) opened it for writing and so created merkle_db on a
