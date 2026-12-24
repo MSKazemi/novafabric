@@ -270,3 +270,126 @@ def test_a_bad_deployment_name_writes_nothing(tmp_path: Path, deployment: object
     assert receipts.record(
         attempt, str(_capsule(capsules)), str(capsules), str(store)) is None
     assert list(store.iterdir()) == []
+
+
+def _put(store: Path, receipt: receipts.Receipt) -> None:
+    """File *receipt* as somebody who knows the format would: matching id and place."""
+    forged = replace(receipt, receipt_id=receipts._receipt_id(
+        receipt.attempt, receipt.capsule_run_id, receipt.capsule_digest))
+    directory = store / forged.attempt.directory_name()
+    directory.mkdir(exist_ok=True)
+    (directory / f"{forged.receipt_id}.json").write_text(
+        json.dumps(receipts._fields(forged)), encoding="utf-8")
+
+
+def _load(store: Path, attempt: evidence.Attempt) -> receipts.Loaded:
+    return receipts.load(
+        str(store), dag_id=attempt.dag_id, dag_run_id=attempt.dag_run_id,
+        task_id=attempt.task_id, map_index=attempt.map_index, deployment=attempt.deployment)
+
+
+def test_mapped_tasks_keep_their_own_receipts_over_retries(tmp_path: Path) -> None:
+    capsules, store = _roots(tmp_path)
+    recorded: dict[int, list[receipts.Receipt]] = {}
+    for try_number in (2, 1):  # the later try is delivered first
+        for index in (10, 1, 0, -1):  # -1 is a task that is not mapped
+            attempt = replace(ATTEMPT, map_index=index, try_number=try_number)
+            capsule = _capsule(capsules, f"M{index}T{try_number}")
+            receipt = _record(store, capsules, capsule, attempt)
+            assert _record(store, capsules, capsule, attempt) == receipt
+            recorded.setdefault(index, []).insert(0, receipt)
+    assert len(list(store.iterdir())) == len(list(store.rglob("*.json"))) == 8
+    for index, mine in recorded.items():
+        assert _load(store, replace(ATTEMPT, map_index=index)) == receipts.Loaded(
+            tuple(mine), 0, ())
+    assert _load(store, replace(ATTEMPT, map_index=2)).receipts == ()
+
+
+def test_a_receipt_does_not_count_for_another_map_index(tmp_path: Path) -> None:
+    capsules, store = _roots(tmp_path)
+    first, second = replace(ATTEMPT, map_index=0), replace(ATTEMPT, map_index=1)
+    capsule = _capsule(capsules)
+    receipt = _record(store, capsules, capsule, first)
+    (path,) = store.rglob("*.json")
+    other = store / second.directory_name()
+    other.mkdir()
+    shutil.copy(path, other / path.name)  # misfiled
+    edited = {**json.loads(path.read_text(encoding="utf-8")), "map_index": 1}
+    (other / "edited.json").write_text(json.dumps(edited), encoding="utf-8")
+    assert _load(store, second) == receipts.Loaded((), 2, ())
+    assert _load(store, first).receipts == (receipt,)
+
+    # A claim made with the right id is read, and both sides show the capsule as shared.
+    _record(store, capsules, capsule, second)
+    for attempt in (first, second):
+        loaded = _load(store, attempt)
+        assert len(loaded.receipts) == 1 and loaded.shared_capsules == (RUN_ID,)
+
+
+@pytest.mark.parametrize("letter", ["x", "é", "\U0001f600"])
+@pytest.mark.parametrize("field", ["dag_id", "dag_run_id", "task_id", "deployment"])
+def test_the_longest_identifier_is_kept_and_a_longer_one_is_not_read(
+    tmp_path: Path, field: str, letter: str
+) -> None:
+    capsules, store = _roots(tmp_path)
+    longest = replace(ATTEMPT, **{field: letter * receipts.MAX_ID_CHARS})
+    receipt = _record(store, capsules, _capsule(capsules), longest)
+    assert _load(store, longest) == receipts.Loaded((receipt,), 0, ())
+
+    too_long = replace(longest, **{field: letter * (receipts.MAX_ID_CHARS + 1)})
+    assert receipts.record(
+        too_long, str(capsules / "attempt" / RUN_ID), str(capsules), str(store)) is None
+    assert not (store / too_long.directory_name()).exists()
+    _put(store, replace(receipt, **{field: getattr(too_long, field)}))
+    loaded = _load(store, too_long)
+    assert (loaded.receipts, loaded.rejected) == ((), 1)
+
+
+@pytest.mark.parametrize("changes", [
+    {"recorded_at": "x" * 41}, {"recorded_at": "x"}, {"recorded_at": ""},
+    {"recorded_at": "2026-12-24T04:57:59.209359+00:00" + " " * 60_000},
+    {"capsule_path": "x" * 4097}, {"capsule_path": "x" * 60_000},
+])
+def test_a_field_the_id_does_not_cover_is_bounded_too(
+    tmp_path: Path, changes: dict[str, str]
+) -> None:
+    capsules, store = _roots(tmp_path)
+    receipt = _record(store, capsules, _capsule(capsules))
+    _put(store, replace(receipt, **changes))  # the same id, so the same file
+    assert _load(store, ATTEMPT) == receipts.Loaded((), 1, ())
+
+
+def test_a_receipt_of_another_tenant_cannot_be_relabelled(tmp_path: Path) -> None:
+    capsules, store = _roots(tmp_path)
+    theirs, mine = replace(ATTEMPT, deployment="a"), replace(ATTEMPT, deployment="b")
+    receipt = _record(store, capsules, _capsule(capsules), theirs)
+    (path,) = store.rglob("*.json")
+    relabelled = {**json.loads(path.read_text(encoding="utf-8")), "deployment": "b"}
+    directory = store / mine.directory_name()
+    directory.mkdir()
+    (directory / path.name).write_text(json.dumps(relabelled), encoding="utf-8")
+    assert _load(store, mine) == receipts.Loaded((), 1, ())
+
+    # Unsigned, so a tenant can claim the capsule with a correct id. That is not hidden:
+    # the digest is right, and the capsule is reported as claimed by both.
+    _put(store, replace(receipt, deployment="b"))
+    (directory / path.name).unlink()
+    for attempt in (theirs, mine):
+        loaded = _load(store, attempt)
+        assert [r.deployment for r in loaded.receipts] == [attempt.deployment]
+        assert (loaded.rejected, loaded.shared_capsules) == (0, (RUN_ID,))
+
+
+def test_a_reference_into_another_tenants_capsules_is_not_read(tmp_path: Path) -> None:
+    ours, store = _roots(tmp_path)
+    theirs = tmp_path / "theirs"
+    capsule = _capsule(theirs)
+    receipt = _record(store, theirs, capsule, replace(ATTEMPT, deployment="a"))
+    assert receipts.check_receipt(receipt, str(theirs)) == receipts.VERIFIED
+    (ours / "attempt").symlink_to(theirs / "attempt")
+    for path in (receipt.capsule_path, str(capsule), f"../theirs/{receipt.capsule_path}"):
+        reference = replace(receipt, capsule_path=path, deployment="b")
+        assert receipts.check_receipt(reference, str(ours)) == receipts.UNAVAILABLE
+    # Nor can one be recorded: the capsule is not below the tenant's own root.
+    linked = ours / "attempt" / RUN_ID
+    assert receipts.record(ATTEMPT, str(linked), str(ours), str(store)) is None
