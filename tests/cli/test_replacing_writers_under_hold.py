@@ -346,6 +346,31 @@ def test_a_file_beside_the_bundle_is_not_replaced_under_a_hold(capsule: Path, na
     assert _snapshot(capsule) == before
 
 
+def test_the_seal_beside_a_subject_proof_is_kept_under_a_hold(
+    capsule: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new report removed the seal of the earlier one, or replaced it with its own."""
+    from novafabric.compliance.pii.index import RedactionSubjectIndex
+
+    monkeypatch.setenv("NOVA_PII_PEPPER", "made-up")
+    index = capsule.parents[1] / "compliance" / "redaction_subject_idx.db"
+    index.parent.mkdir(parents=True)
+    with RedactionSubjectIndex(db_path=index):
+        pass
+    (capsule / "proof.seal.json").write_bytes(OLD)
+    before = _snapshot(capsule)
+    _hold(capsule)
+    args = ["subject-proof", "someone@example.com", "--output"]
+    code, output = _run(capsule, *args, str(capsule / "proof.txt"))
+    assert code == 2, output
+    assert "legal hold" in output and "proof.seal.json" in output
+    assert _snapshot(capsule) == before
+    code, output = _run(capsule, *args, str(capsule / "other.txt"))
+    assert code == 0, output
+    after = _snapshot(capsule)
+    assert "other.txt" in after and {k: v for k, v in after.items() if k in before} == before
+
+
 def test_a_file_beside_the_bundle_that_is_not_written_refuses_nothing(capsule: Path) -> None:
     (capsule / "b.zip.dsse.json").write_bytes(OLD)
     _hold(capsule)

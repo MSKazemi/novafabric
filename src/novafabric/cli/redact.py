@@ -170,6 +170,10 @@ def subject_proof_cmd(
     report_json = json.dumps(report, indent=2)
 
     if output is not None:
+        from novafabric.cli._sealed_output import refuse_chosen_output  # noqa: PLC0415
+
+        # A new report removes or replaces the seal of the earlier one beside it.
+        refuse_chosen_output(output.with_suffix(".seal.json"))
         output.parent.mkdir(parents=True, exist_ok=True)
         with _proof_pair_lock(output.parent):
             _write_proof_report(output, report_json.encode("utf-8"))
