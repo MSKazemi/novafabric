@@ -29,12 +29,20 @@ only; **not available** is not built. "Since" is the first release that has it.
 | [Run lookup](#checking-that-a-run-id-exists): does a run ID exist (`lookup_run`) | experimental | 0.124.0 | 3.19.0 |
 | [Score provenance receipts](#score-provenance-receipts) (`score_receipt`) | experimental | 0.124.0 | 3.19.0 |
 | [Regression alarm over saved receipts](#regression-alarm-over-saved-receipts) (`score_window`, `window_alarm`) | experimental | 0.125.0 | Not needed |
-| A `nova` command for MLflow, or an `mlflow` extra of the `novafabric` package | not available | — | — |
+| [Name the registered model version](mlflow-registry.md) a run used, in the capsule or in a signed statement (`record_registered_model`, `attest_model_version`) | experimental | Unreleased | 3.19.0, source tree only |
+| [Compare a run with a capsule](../cli-reference.md#nova-evidence-experimental-v0500-adr-0087) (`nova evidence completeness --coverage --mlflow-run`, `compare_run`) | experimental | Unreleased | 3.19.0, source tree only |
+| A `nova` command to link, publish, import or export, or an `mlflow` extra of the `novafabric` package | not available | — | — |
 
 NovaFabric sends no metrics, parameters, models or artifacts to MLflow and writes no feedback back.
 `import_feedback` never imports expectations, and feedback of a model judge or code only on request; a score
 receipt records model-judge scores as `imported_unverified`. `novafabric.adapters.validate_run_id` checks
 nothing and always returns `None`.
+
+Limits of the run comparison and of the store address:
+
+- Spans without a type are only counted in `mlflow_untyped_spans`; they do not make a side `not_readable`.
+- Traces in an experiment you may not see are not counted, and nothing says so.
+- A missing SQLite file is refused, but a missing file store (`./mlruns`) is not: MLflow creates the folder.
 
 ## Linking a run
 
