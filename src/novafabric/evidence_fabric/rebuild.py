@@ -36,7 +36,8 @@ from novafabric._safe_path import is_safe_path_segment
 from novafabric.evidence_fabric._nats_names import (
     DEFAULT_EVIDENCE_STREAM,
     DEFAULT_EVIDENCE_SUBJECT,
-    log_nats_error,
+    UnusableNatsUrlError,
+    connect_for_command,
     stream_not_found_message,
 )
 
@@ -298,7 +299,7 @@ class OffsetReplayRebuilder:
         complete one.
         """
         try:
-            import nats
+            import nats  # noqa: F401 — whether nats-py is installed
             from nats.errors import Error as NatsError
             from nats.js.api import ConsumerConfig, DeliverPolicy
             from nats.js.errors import NotFoundError
@@ -309,13 +310,14 @@ class OffsetReplayRebuilder:
 
         payloads: list[bytes] = []
         try:
-            nc = await nats.connect(
+            nc = await connect_for_command(
                 self._nats_url,
                 connect_timeout=3,
                 allow_reconnect=False,
                 max_reconnect_attempts=1,
-                error_cb=log_nats_error,
             )
+        except UnusableNatsUrlError as exc:
+            raise RebuildError(str(exc)) from exc
         except (NatsError, OSError, ValueError) as exc:
             raise RebuildError(
                 f"broker unreachable at {redact_url_credentials(self._nats_url)}: "

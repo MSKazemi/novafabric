@@ -35,6 +35,7 @@ from novafabric.capture.record_roles import (
     non_counting_model_call_ids,
     role_projection,
 )
+from novafabric.evidence_fabric._nats_names import connect_for_command
 from novafabric.kg.capsule_ingest import (
     FALLBACK_EVENT_FILE,
     PREFERRED_EVENT_FILES,
@@ -270,7 +271,7 @@ class CapsuleEventConsumer:
                 so a caller that buffers events loses them if its store fails.
         """
         try:
-            import nats  # noqa: PLC0415
+            import nats  # noqa: F401, PLC0415
         except ImportError:
             logger.warning(
                 "CapsuleEventConsumer.iter_from_nats: nats-py not installed. "
@@ -280,7 +281,7 @@ class CapsuleEventConsumer:
 
         nc = None
         try:
-            nc = await nats.connect(nats_url)
+            nc = await connect_for_command(nats_url, setting="--nats-url")
             js = nc.jetstream()
             # Push subscribe to pull consumer
             sub = await js.pull_subscribe(subject, durable="nova-kg-consumer")
