@@ -213,6 +213,7 @@ describe("with WebGL", () => {
     expect(buttons.style.flexWrap).toBe("wrap");
     expect(buttons.parentElement!.style.flexWrap).toBe("wrap");
     expect(main.style.width).toBe("100%");
+    expect([...container.querySelectorAll("h1")].map((h) => h.textContent)).toEqual(["Live topology"]);
     expect(container.querySelector('button[title="Zoom in"]')?.getAttribute("aria-label")).toBe("Zoom in");
   });
 
@@ -233,6 +234,7 @@ describe("a server without --topology", () => {
     expect(text).toMatch(/Live topology is not enabled on this server/);
     expect(text).toContain("nova serve --experimental --topology");
     expect(text).not.toMatch(/Nova Dashboard error/);
+    expect(container.querySelectorAll("main h1")).toHaveLength(1);
     // The streams are stopped: nothing keeps calling routes that are not there.
     expect(disconnect).toHaveBeenCalled();
   });

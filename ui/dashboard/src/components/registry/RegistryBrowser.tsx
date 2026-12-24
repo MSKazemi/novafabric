@@ -108,7 +108,7 @@ export default function RegistryBrowser({
       {/* Asset list */}
       <aside className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-3 overflow-y-auto">
         <p className="px-2 py-1.5 text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono">
-          {assetsList.length} assets · {grouped.size} unique names
+          {assetsList.length} {assetsList.length === 1 ? 'asset' : 'assets'} · {grouped.size} unique {grouped.size === 1 ? 'name' : 'names'}
         </p>
         <ul className="mt-2 space-y-0.5">
           {Array.from(grouped.entries()).map(([name, vs]) => (

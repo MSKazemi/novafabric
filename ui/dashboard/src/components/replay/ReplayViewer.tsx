@@ -3,6 +3,7 @@ import { clsx } from 'clsx';
 import { diffReport as fixtureDiffReport, capsules, type DiffReport } from '../../lib/fixtures';
 import { approximateNotice, approximateStreamsOf, notComparedNotice } from '../diff/alignedComparison';
 import { diffWords, type WordSegment } from '../../lib/wordDiff';
+import { shortId } from '../../lib/shortId';
 
 // ---- word-level diff helpers (D-1) ----
 
@@ -337,15 +338,15 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
   ], d.not_compared_total);
   return (
     <div>
-      <header className="flex items-center justify-between mb-4">
+      <header className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <div>
           <h2 className="text-2xl font-medium tracking-tight text-[var(--color-text)]">Structural diff</h2>
           <p className="mt-1 text-sm text-[var(--color-text-muted)]">
-            <code className="text-[var(--color-text)] font-mono text-xs">{d.run_a_id.slice(0, 10)}…</code> vs
-            <code className="text-[var(--color-text)] font-mono text-xs ml-1">{d.run_b_id.slice(0, 10)}…</code>
+            <code className="text-[var(--color-text)] font-mono text-xs">{shortId(d.run_a_id, 10)}</code> vs
+            <code className="text-[var(--color-text)] font-mono text-xs ml-1">{shortId(d.run_b_id, 10)}</code>
           </p>
         </div>
-        <div className="flex gap-3 text-xs">
+        <div className="flex flex-wrap gap-3 text-xs">
           <DiffSummaryStat label="changed" count={d.summary.changed} tone="failure" />
           <DiffSummaryStat label="added" count={d.summary.added} tone="success" />
           <DiffSummaryStat label="removed" count={d.summary.removed} tone="muted" />

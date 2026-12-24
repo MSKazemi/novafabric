@@ -10,7 +10,8 @@ import {
   normalizeModelCall,
   normalizeToolCall,
 } from '../../lib/traceUtils';
-import { runLabel, shortTs } from '../../lib/runUtils';
+import { runLabel } from '../../lib/runUtils';
+import RunName from '../ui/RunName';
 import { isFailedRunStatus } from '../dashboard/tabs/runs/eventModel';
 import { FIELD_EDGE } from '../../lib/fieldClass';
 
@@ -372,11 +373,10 @@ export default function CapsuleInspector({ capsuleData, onCompareTo }: CapsuleIn
                           <button
                             type="button"
                             onClick={() => { setPickerOpen(false); onCompareTo(runId, r.run_id); }}
-                            className="w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-[var(--color-bg-sunken)] transition-colors text-left"
+                            className="relative w-full flex items-center gap-2 px-3 py-2 text-xs hover:bg-[var(--color-bg-sunken)] transition-colors text-left"
                           >
                             <span role="img" aria-label={`Run outcome: ${pickerOutcome(r)}`} className={clsx('inline-block w-2 h-2 rounded-full shrink-0', OUTCOME_DOT[pickerOutcome(r)])} />
-                            <span className="flex-1 truncate font-mono text-[var(--color-text)]">{runLabel(r)}</span>
-                            <span className="shrink-0 text-[10px] text-[var(--color-text-faint)]">{shortTs(r.created_at)}</span>
+                            <RunName run={r} />
                           </button>
                         </li>
                       ))}
