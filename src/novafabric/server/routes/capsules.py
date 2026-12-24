@@ -15,6 +15,7 @@ import asyncio
 import logging
 import secrets
 import shutil
+import sqlite3
 import time
 import uuid
 import zipfile
@@ -39,6 +40,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
 )
 from novafabric._capsule_manifest import _MAX_MANIFEST_BYTES as MAX_MANIFEST_BYTES
+from novafabric._paths import dashboard_audit_path
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, is_reserved_store_name
 
 # Imported eagerly, unlike the rest of this module's novafabric.eval imports:
@@ -768,7 +770,7 @@ def _nothing_deleted_yet(run_id: str) -> Iterator[None]:
     """Name a full or read-only store while a delete has changed nothing (507 / 503)."""
     try:
         yield
-    except OSError as exc:
+    except (OSError, sqlite3.Error) as exc:
         refused = StorageWriteError.of(exc, deleting=True)
         if refused is None:
             raise
@@ -833,7 +835,8 @@ def _delete_one(
     graph = graph_entry(capsule_dir / run_id)  # before the delete moves it
     kept: list[str] = []  # local stores that keep rows of the run
     external = _external_stores(auth, tenant_id, get_hold_locations(request))
-    conn = capsule_index.open_index(db_path)
+    with _nothing_deleted_yet(run_id):
+        conn = capsule_index.open_index(db_path)
     try:
         outcome = capsule_delete.execute_delete(
             capsule_dir, run_id, conn,
@@ -842,6 +845,7 @@ def _delete_one(
                 drop_derived_rows, run_id, capsule_dir / run_id, db_path, graph=graph,
                 left=kept, external=external,
             ),
+            audit_path=dashboard_audit_path(),
         )
     except capsule_delete.DeleteFailedError as exc:
         try:
@@ -1154,6 +1158,7 @@ def _bulk_delete(
                         _drop_rows, run_id, graph, run_id not in ready, rows_left
                     ),
                     known=known,
+                    audit_path=dashboard_audit_path(),
                 )
             except Exception as exc:  # noqa: BLE001 — per-item report; item itself is rolled back
                 code = getattr(exc, "code", "delete_failed")

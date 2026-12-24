@@ -56,7 +56,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1008,6 +1008,7 @@ def execute_delete(
     drop_rows: Callable[[], None] | None = None,
     reap: bool = True,
     known: RunIdDirs | None = None,
+    audit_path: Path | None = None,
 ) -> DeleteOutcome:
     """Remove the capsule and both derived indexes, in a recoverable order.
 
@@ -1053,6 +1054,11 @@ def execute_delete(
     One ``run.index_delete`` audit entry is written when MetadataStore rows
     were actually removed.
 
+    *audit_path* is the log in which the caller records the delete once this returns.
+    Room for that entry is held there until then, and a log that cannot take one
+    refuses the delete before step 1 (``delete_failed``): the entry comes after the
+    bytes are gone, too late to refuse.
+
     *reap* ``False`` skips :func:`reap_tombstones`: a caller without an index
     connection cannot tell an orphan from the only copy of a still indexed run.
 
@@ -1078,6 +1084,45 @@ def execute_delete(
             code="delete_inconsistent_pending",
             details={"stage": "pending", "tombstone": str(pending[0])},
         )
+    with _room_for_entry(run_id, audit_path):
+        return _delete_in_order(
+            capsule_dir, run_id, conn, store, tenant_id, actor, audit_log, drop_rows, known
+        )
+
+
+@contextmanager
+def _room_for_entry(run_id: str, audit_path: Path | None) -> Iterator[None]:
+    """Hold room in *audit_path* for the caller's entry, or refuse the delete."""
+    if audit_path is None:
+        yield
+        return
+    from novafabric.audit import audit_room
+
+    with ExitStack() as held:
+        try:
+            held.enter_context(audit_room(audit_path))
+        except OSError as exc:
+            raise DeleteFailedError(
+                f"capsule '{run_id}' was not deleted: the audit log {audit_path} cannot "
+                f"take the entry that records it: {exc}",
+                code="delete_failed",
+                details={"stage": "audit"},
+            ) from exc
+        yield
+
+
+def _delete_in_order(
+    capsule_dir: Path,
+    run_id: str,
+    conn: sqlite3.Connection | None,
+    store: MetadataStore | None,
+    tenant_id: UUID | None,
+    actor: str,
+    audit_log: AuditLog | None,
+    drop_rows: Callable[[], None] | None,
+    known: RunIdDirs | None,
+) -> DeleteOutcome:
+    """Steps 1 to 4 of :func:`execute_delete`."""
     src = capsule_dir / run_id
     score_keys = keys_removed_with(src)  # read from the seal while it is still there
     tomb, lock_fd = _move_to_tombstone(capsule_dir, run_id)

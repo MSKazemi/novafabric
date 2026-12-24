@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from novafabric._bounded_yaml import YamlLimitError
+from novafabric._storage_full import is_full_volume
 from novafabric.capsule._manifest_write import SEALED_DIRECTORY_REFUSAL, SealedCapsuleError
 
 _log = logging.getLogger(__name__)
@@ -128,7 +129,7 @@ class StorageWriteError(Exception):
         number = exc.errno if isinstance(exc, OSError) else None
         # The low byte is the primary code, the rest says more about it.
         database = getattr(exc, "sqlite_errorcode", 0) & 0xFF
-        if number in (errno.ENOSPC, errno.EDQUOT) or database == sqlite3.SQLITE_FULL:
+        if is_full_volume(exc):
             return cls(full=True, deleting=deleting)
         if (
             number in (errno.EROFS, errno.EACCES, errno.EPERM)
