@@ -398,11 +398,13 @@ def replay_session(
     """Replay the members of *session_id* in ``sequence`` order.
 
     Each turn goes through the existing per-capsule replay engine in *mode*
-    (default ``mocked`` — safe, offline, deterministic by construction), or
-    in the mode pinned for it in *turn_modes*. The per-turn replay capsules
-    land under *base_dir* exactly as single-capsule ``nova replay`` output
-    does. *from_seq*/*to_seq* (inclusive) restrict the run to one contiguous
-    slice; the slice is recorded in the result's ``range``.
+    (default ``mocked``), or in the mode pinned for it in *turn_modes*.
+    ``mocked`` runs each turn's command again: recorded calls are served, any
+    tool replay cannot serve runs live, and the network is observed, not
+    blocked. The per-turn replay capsules land under *base_dir* exactly as
+    single-capsule ``nova replay`` output does. *from_seq*/*to_seq*
+    (inclusive) restrict the run to one contiguous slice; the slice is
+    recorded in the result's ``range``.
 
     Raises:
         SessionNotFoundError: No manifest exists for *session_id*.

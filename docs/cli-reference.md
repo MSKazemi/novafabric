@@ -15560,9 +15560,11 @@ Top-level alias: `from novafabric.adapters import register_openai_agents`
 
 **Status: experimental** (ADR-0306 slice 3; since v0.106.0). `register()`
 above records traces but its capsules cannot be replayed. A separate helper,
-`wrap_tools`, makes function-tool calls replayable offline. It does nothing on its own:
+`wrap_tools`, lets a mocked replay serve the recorded results of function tools instead of
+running them. It does nothing on its own:
 run the script under `nova capture python …`, then replay the capsule with `nova replay`
-(mocked).
+(mocked). The replay runs your script again: every other tool runs live, and network
+connections are observed, not blocked.
 
 ```python
 from agents import Agent, function_tool
@@ -15654,9 +15656,11 @@ Top-level alias: `from novafabric.adapters import make_google_adk_plugin`
 #### ADK tool plugin — record and serve ADK tool calls (experimental)
 
 **Status: experimental** (ADR-0306 slice 3; since v0.106.0). A second,
-separate plugin makes ADK tool calls replayable offline. It does nothing on its own:
+separate plugin lets a mocked replay serve recorded ADK tool results instead of running
+the tools. It does nothing on its own:
 run the script under `nova capture python …`, then replay the capsule with
-`nova replay` (mocked).
+`nova replay` (mocked). The replay runs your script again: every other tool runs live, and
+network connections are observed, not blocked.
 
 ```python
 from google.adk.runners import Runner
@@ -15893,9 +15897,11 @@ Top-level alias: `from novafabric.adapters import wrap_langgraph`
 
 **Status: experimental** (ADR-0306 slice 3; new in v0.109.0). `wrap()` above records graph
 runs, but its capsules cannot be replayed. A separate helper,
-`novafabric.adapters.langchain_tools.wrap_tools`, makes LangChain tool calls
-replayable offline. It does nothing on its own: run the script under
-`nova capture python …`, then replay the capsule with `nova replay` (mocked).
+`novafabric.adapters.langchain_tools.wrap_tools`, lets a mocked replay serve the recorded
+results of LangChain tools instead of running them. It does nothing on its own: run the
+script under `nova capture python …`, then replay the capsule with `nova replay` (mocked).
+The replay runs your script again: every other tool runs live, and network connections are
+observed, not blocked.
 
 ```python
 from langchain_core.tools import tool
