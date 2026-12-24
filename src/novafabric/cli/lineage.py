@@ -13,6 +13,7 @@ from rich.tree import Tree
 
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._capsule_check import capsule_problem, require_readable_capsule
+from novafabric.cli._lineage_args import check_node_kind
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
@@ -39,7 +40,7 @@ lineage_app = typer.Typer(
 
 _KindArg = Annotated[
     Optional[str],
-    typer.Option("--kind", help="Node kind: run|asset|artifact"),
+    typer.Option("--kind", callback=check_node_kind, help="Node kind: run|asset|artifact"),
 ]
 _OutputArg = Annotated[
     LineageOutputFormat,

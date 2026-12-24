@@ -3882,6 +3882,8 @@ Options:
 - `<ref>` — a run id, an artifact ref, or an asset ref. Asset nodes are stored as `<registry>:<name>@<version>`;
   a bare `name@version` resolves to `local:name@version`. An unknown bare asset ref exits 1 and names the
   `local:` form it tried.
+- `--kind` — `run`, `asset` or `artifact`. Any other value exits `2`; the same holds for `blast-radius`,
+  `time-travel` and `export-graph`.
 - `--with-facets` — print column-level lineage facets carried by traversed edges (experimental, ADR-0090): table, column names (never values), read/write access, extraction confidence. Also available on `blast-radius`.
 
 ```bash
