@@ -11,6 +11,10 @@ clients, and the number rises step by step until a lane gives:
 - ``upload``: capsule archives posted to ``nova server``;
 - ``server-reads``: the run list, run details and lineage of ``nova server``.
 
+With ``--workspaces N`` the ``upload`` clients take turns in N workspaces of ``nova server``,
+each with an API key of its own, and an eighth lane, ``isolation``, keeps asking with one
+workspace's key for what is another's. An answer that should have been a refusal ends the run.
+
 ``nova server`` runs with Postgres in a container (``--backend sqlite``: without).
 
 In 10 requests of the ``otlp`` and ``upload`` lanes, 6 are new; 1 is sent again after its
@@ -30,7 +34,9 @@ After the load the stored data is compared with what every client was told:
 - no reader was shown a listed run that is missing, unfinished or lacks records;
 - every accepted run is in the index (list) of its server, and has its one lineage edge;
 - every spool event that was not counted as dropped is in the stream; two copies of one
-  event are a redelivery (the forwarder is at-least-once), counted but not a failure.
+  event are a redelivery (the forwarder is at-least-once), counted but not a failure;
+- with ``--workspaces``: each workspace is metered for its own stored uploads and no others,
+  and its key is refused a stored run of another workspace.
 
     # On the VM: 1 minute with containers first, then the measurement
     python scripts/bench_mixed_load.py --out /var/tmp/mixed-pre \\
@@ -88,6 +94,13 @@ SCHEMA = "novafabric.mixed-load.report/v1"
 SERVE_LANES = ("capture", "otlp", "spool", "lineage", "dashboard")
 SERVER_LANES = ("upload", "server-reads")
 LANES = (*SERVE_LANES, *SERVER_LANES)
+#: Runs only with ``--workspaces``. Paced, so that it is a probe beside the load, not a load.
+ISOLATION = "isolation"
+ISOLATION_RATE = 5.0
+#: Operations that must never be answered with what was asked for (``own-usage``: with more
+#: than it asked for). A wrong answer to one of them ends the run.
+FOREIGN = ("foreign-usage", "foreign-workspace", "list", "foreign-run", "foreign-upload")
+GUARDED = frozenset({"wrong-token", "own-usage", *FOREIGN})
 #: Records of every run this script writes; a reader that sees another number saw a part.
 SPANS = 5
 TOOLS = 4
@@ -102,14 +115,23 @@ STREAM = "NOVA_EVIDENCE"
 MAX_LISTED = 20
 #: Issues of the mixed load this script does not exercise, so that a PASS is not read as it.
 NOT_COVERED = {
-    "faults": "no crash, power loss, database outage, full disk or revoked credential is injected",
+    "faults": "no crash, power loss, database outage or full disk is injected",
     "tenants": "one credential, one tenant: tenant isolation is not exercised",
     "rate_limits": "nova server runs with its default, no rate limits; only load refusals show",
     "proofs": "capsules are unsealed; no verification or evidence export runs beside the load",
     "remote_clients": "the clients share the machine with the servers and use loopback",
     "browser": "dashboard reads are API requests; nothing is rendered",
+    "revocation": "no API key is revoked and no role is taken away during the load",
     "capture_overhead": "the time of a whole captured run, not the overhead added to a call "
     "(scripts/bench_capture_overhead_providers.py measures that)",
+}
+#: What replaces the two entries above when ``--workspaces`` is set.
+NOT_COVERED_WORKSPACES = {
+    "tenants": "workspaces of one organization on nova server, by API key: an unbound key and "
+    "the server-reads lane see the whole store, which is shared by design. nova serve has one "
+    "credential, and Postgres row-level security is not exercised",
+    "rate_limits": "nova server runs with limits too high to be reached (metering needs them "
+    "on); only load refusals show",
 }
 
 
@@ -149,12 +171,15 @@ class Http:
         body: bytes | None = None,
         content_type: str = "application/json",
         token: str | None = None,
+        workspace: str | None = None,
     ) -> tuple[int, Any]:
         """``(status, answer)``; the answer is the parsed JSON, or the error's name."""
         headers = {
             "Authorization": f"Bearer {self.token if token is None else token}",
             "Content-Type": content_type,
         }
+        if workspace is not None:
+            headers["X-NovaFabric-Workspace"] = workspace
         try:
             conn = self._connection()
             conn.request(method, path, body, headers)
@@ -393,6 +418,67 @@ class UploadClient(PostClient):
         return got if got == marker else ""
 
 
+def bound_refusal(status: int, answer: Any) -> str:
+    """The outcome of a request a workspace-bound key must be refused *because it is bound*."""
+    outcome = judge(status, (403,))
+    if outcome != "ok":
+        return outcome
+    error = answer.get("error") if isinstance(answer, dict) else None
+    code = str((error or {}).get("code") or "") if isinstance(error, dict) else ""
+    # Refused for another reason (a missing role, say): nothing leaked, and nothing shown.
+    return "ok" if code.startswith("workspace_binding_") else f"error:403 {code}"
+
+
+def usage_shown(answer: Any) -> dict[str, int]:
+    """Uploads by workspace in an answer of ``GET /v0/usage``."""
+    return {
+        row["workspace"]: int(row["metrics"]["capsules_created"])
+        for row in (answer or {}).get("workspaces") or ()
+    }
+
+
+def own_usage(status: int, answer: Any, slug: str) -> str:
+    """The outcome of a bound key's request for its own usage."""
+    outcome = judge(status, (200,))
+    if outcome == "ok" and not usage_shown(answer).keys() <= {slug}:
+        return "wrong:usage of another workspace"
+    if outcome == "ok" and {"global", "drift"} & answer.keys():
+        return "wrong:usage of the whole server"
+    return outcome
+
+
+class IsolationClient(UploadClient):
+    """With one workspace's key: its own usage, then five ways to what is another's."""
+
+    def step(self) -> list[Op]:
+        spaces, own = self.spec["workspaces"], self.spec["workspace"]
+        kind = ("own-usage", *FOREIGN)[self.turn % (1 + len(FOREIGN))]
+        self.turn += 1
+        other = self.random.choice([n for n in range(len(spaces)) if n != own])
+        slug, ws_id = spaces[other]
+        marker, body = "", None
+        if kind == "foreign-upload":  # only its body's marker can show that it was stored
+            marker = self.marker()
+            body = self.body(marker)
+        begun = time.time()
+        if kind == "own-usage":
+            status, answer = self.http.request("GET", "/v0/usage")
+            return [_op(kind, begun, own_usage(status, answer, spaces[own][0]))]
+        if body is not None:
+            status, answer = self.http.request(
+                "POST", self.path, body, self.content_type, workspace=slug
+            )
+        else:
+            path = {
+                "foreign-usage": f"/v0/usage?workspace={slug}",
+                "foreign-workspace": f"/v0/workspaces/{ws_id}",
+                "list": "/v0/capsules?limit=1",
+                "foreign-run": f"/v0/capsules/wl-upload-{other}-1",
+            }[kind]
+            status, answer = self.http.request("GET", path)
+        return [_op(kind, begun, bound_refusal(status, answer), marker)]
+
+
 def _open_capsule() -> Path:
     """The capsule directory of the run being captured by the caller."""
     from novafabric.capture.event_recorder import get_current_recorder
@@ -482,7 +568,9 @@ class ReadClient(Client):
     def _get(self, kind: str, path: str) -> tuple[Op, Any]:
         begun = time.time()
         status, answer = self.http.request("GET", path)
-        return _op(kind, begun, judge(status, (200,))), answer
+        op = _op(kind, begun, judge(status, (200,)))
+        # Without an answer, `answer` is the name of the error: not something to read rows from.
+        return op, answer if op["outcome"] == "ok" else None
 
     def _run(self, path: str, rows: Any, problem: Callable[[Any], str | None]) -> list[Op]:
         """Read one of the listed runs, and hold it to what was written."""
@@ -545,6 +633,7 @@ CLIENTS: dict[str, type[Client]] = {
     "dashboard": DashboardClient,
     "upload": UploadClient,
     "server-reads": ServerReadClient,
+    ISOLATION: IsolationClient,
 }
 
 
@@ -705,6 +794,8 @@ class Services:
         self.serve_home, self.server_home = out / "serve-home", out / "server-home"
         self.serve_port = self.server_port = 0
         self.serve_token, self.server_token = "", secrets.token_hex(24)
+        #: ``(slug, id, key)`` of every workspace, with ``--workspaces``.
+        self.workspaces: list[tuple[str, str, str]] = []
         self.processes: dict[str, subprocess.Popen[bytes]] = {}
         self.containers: dict[str, str] = {}
         self.forwarders: list[subprocess.Popen[bytes]] = []
@@ -758,7 +849,43 @@ class Services:
             }
             self.migrate(env)
             argv += ["--backend", "postgres", "--workers", str(self.args.workers)]
+        if self.args.workspaces:
+            env |= {
+                "NOVAFABRIC_SERVER_API_KEYS_ENFORCE_WORKSPACE_BINDING": "1",
+                # Usage is metered only while rate limits are on: on, and out of reach.
+                "NOVAFABRIC_SERVER_RATE_LIMITS_ENABLED": "1",
+            }
+            for limit in ("INGEST", "READ", "ADMIN"):
+                env[f"NOVAFABRIC_SERVER_RATE_LIMITS_{limit}_RATE"] = "1000000"
+                env[f"NOVAFABRIC_SERVER_RATE_LIMITS_{limit}_BURST"] = "1000000"
         self._start("nova-server", argv, env, self.server_port)
+        if self.args.workspaces:
+            self.create_workspaces(self.args.workspaces)
+
+    def create_workspaces(self, count: int) -> None:
+        """*count* workspaces of the default organization, each with one writer key."""
+        admin = Http(self.server_port, self.server_token)
+
+        def call(method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+            data = None if body is None else json.dumps(body).encode()
+            status, answer = admin.request(method, path, data)
+            if status not in (200, 201):
+                raise BenchError(f"{method} {path} answered {status}")
+            return answer
+
+        (org,) = call("GET", "/v0/orgs")["orgs"]
+        for number in range(count):
+            slug = f"mixed-load-{number}"
+            made = call(
+                "POST", "/v0/workspaces", {"org_id": org["id"], "slug": slug, "name": slug}
+            )
+            key = call(
+                "POST",
+                "/v0/api-keys",
+                {"owner": f"svc:{slug}", "roles": ["writer"], "workspace": slug},
+            )
+            self.workspaces.append((slug, made["workspace"]["id"], key["key"]))
+        admin.close()
 
     def migrate(self, env: dict[str, str]) -> None:
         for track in (["--track", "registry"], []):
@@ -1161,6 +1288,33 @@ def summarise(ops: Sequence[Op], start: float, seconds: float) -> dict[str, Any]
     }
 
 
+def exposures(ops: Iterable[Op]) -> list[Op]:
+    """The operations that were given what they must be refused."""
+    return [
+        op for op in ops if op["kind"] in GUARDED and op["outcome"].startswith("wrong:")
+    ]
+
+
+def workspace_of(marker: str, count: int) -> int | None:
+    """The workspace, of *count*, an ``upload`` client sent run *marker* with; None: not one."""
+    parts = marker.split("-")
+    if len(parts) != 4 or parts[:2] != ["wl", "upload"]:
+        return None
+    return int(parts[2]) % count
+
+
+def by_workspace(ops: Iterable[Op], count: int) -> list[dict[str, Any]]:
+    """New uploads of each workspace in one step, so that one that waits longer shows."""
+    found: list[list[Op]] = [[] for _ in range(count)]
+    for op in ops:
+        number = workspace_of(op["marker"], count) if op["kind"] == "new" else None
+        if number is not None:
+            found[number].append(op)
+    keep = ("attempted", "n", "p50_ms", "p95_ms", "p99_ms", "busy", "errors")
+    rows = [summarise(group, 0, float("inf")) for group in found]
+    return [{key: row[key] for key in keep} for row in rows]
+
+
 def merge(windows: Sequence[dict[str, Any]], ops: Sequence[Op]) -> dict[str, Any]:
     """The windows of one step as one: the median rate with its range, all the times."""
     rates = [w["per_second"] for w in windows]
@@ -1239,7 +1393,7 @@ class Bench:
 
     def _spec(self, lane: str, number: int) -> tuple[dict[str, Any], dict[str, str]]:
         services = self.services
-        on_server = lane in SERVER_LANES
+        on_server = lane in SERVER_LANES or lane == ISOLATION
         home = services.server_home if on_server else services.serve_home
         spec: dict[str, Any] = {
             "lane": lane,
@@ -1252,8 +1406,17 @@ class Bench:
         }
         if lane == "spool":
             spec |= {"spool": str(services.spool(number)), "rate": self.args.spool_rate}
-        if lane == "upload":
+        if lane in ("upload", ISOLATION):
             spec["template"] = str(self.out / "template")
+            if services.workspaces:
+                own = number % len(services.workspaces)
+                spec["token"] = services.workspaces[own][2]
+        if lane == ISOLATION:
+            spec |= {
+                "rate": ISOLATION_RATE,
+                "workspace": own,
+                "workspaces": [(slug, ws_id) for slug, ws_id, _ in services.workspaces],
+            }
         return spec, clean_env(home)
 
     def _window(
@@ -1310,7 +1473,8 @@ class Bench:
                 now = {lane: merge(windows[lane], every[lane]) for lane in lanes}
                 gave = {}
                 for lane in lanes:
-                    offered = args.spool_rate * clients if lane == "spool" else None
+                    paces = {"spool": args.spool_rate, ISOLATION: ISOLATION_RATE}
+                    offered = paces[lane] * clients if lane in paces else None
                     if why := gives(now[lane], before.get(lane), args.min_gain, offered):
                         gave[lane] = why
                 self.steps.append(
@@ -1322,7 +1486,12 @@ class Bench:
                         "gave": gave,
                     }
                 )
+                if (count := len(self.services.workspaces)) and "upload" in lanes:
+                    self.steps[-1]["workspaces"] = by_workspace(every["upload"], count)
                 print_step(self.steps[-1])
+                if any(exposures(ops) for ops in every.values()):
+                    self.stopped = "an answer that should have been a refusal"
+                    break
                 before = now
                 if gave or after_knee:
                     after_knee += 1
@@ -1397,7 +1566,7 @@ def compare(
             failures["wrong answer"].append(f"{lane} {kind} {marker or op['id']}: {outcome[6:]}")
         if not marker:
             continue
-        if kind == "wrong-token":
+        if kind in ("wrong-token", "foreign-upload"):
             (refused if outcome == "ok" else unknown).add(marker)
         elif outcome == "ok":
             if accepted.setdefault(marker, op["id"]) != op["id"]:
@@ -1436,6 +1605,20 @@ def compare(
     )
     ids = {where[m][0] for m in accepted if m in where}
     return {k: v for k, v in failures.items() if v}, dict(counts), ids
+
+
+def compare_usage(
+    stored: Iterable[str], slugs: Sequence[str], shown: dict[str, int]
+) -> tuple[list[str], dict[str, int]]:
+    """Uploads stored for each workspace against those it was metered for: differences, counts."""
+    count = Counter(workspace_of(run, len(slugs)) for run in stored)
+    expected = {slug: count[number] for number, slug in enumerate(slugs)}
+    differ = [
+        f"{slug}: {shown.get(slug, 0)} metered, {expected.get(slug, 0)} stored"
+        for slug in sorted(expected.keys() | shown.keys())
+        if shown.get(slug, 0) != expected.get(slug, 0)
+    ]
+    return differ, expected
 
 
 def capsule_dirs(root: Path) -> tuple[list[str], int]:
@@ -1617,7 +1800,7 @@ class Correctness:
         services = self.services
         root = services.server_home / "capsules"
         stored, other = self._stored(root)
-        failures, counts, ids = compare(self._ops(SERVER_LANES), stored)
+        failures, counts, ids = compare(self._ops((*SERVER_LANES, ISOLATION)), stored)
         self._add("nova server", failures)
         # The archive's own bytes, not only the digests the manifest names.
         template = self.out / "template"
@@ -1648,8 +1831,45 @@ class Correctness:
             },
         )
         self.counts["nova server"] = counts | {"unfinished_directories": other, "index": index}
+        if services.workspaces:
+            self.workspaces(sorted(name for name, _, _ in stored))
         if services.dsn:
             self.counts["nova server"]["postgres_rows"] = postgres_rows(services.dsn)
+
+    def workspaces(self, stored: Sequence[str]) -> None:
+        """Metering, and every key against a run that is really there, now that all is quiet."""
+        services = self.services
+        slugs = [slug for slug, _, _ in services.workspaces]
+        admin = Http(services.server_port, services.server_token)
+        status, answer = admin.request("GET", "/v0/usage?limit=500")
+        admin.close()
+        if status != 200:
+            raise BenchError(f"GET /v0/usage answered {status}")
+        differ, expected = compare_usage(stored, slugs, usage_shown(answer))
+        given: list[str] = []
+        asked = 0
+        for own, (slug, _, key) in enumerate(services.workspaces):
+            http_ = Http(services.server_port, key)
+            answers = [own_usage(*http_.request("GET", "/v0/usage"), slug)]
+            for other in range(len(slugs)):
+                run = next((r for r in stored if workspace_of(r, len(slugs)) == other), None)
+                if other != own and run is not None:
+                    asked += 1
+                    answers.append(bound_refusal(*http_.request("GET", f"/v0/capsules/{run}")))
+            http_.close()
+            given += [f"{slug}: {outcome}" for outcome in answers if outcome != "ok"]
+        self._add(
+            "workspaces",
+            {
+                "metered uploads differ from those stored": differ,
+                "a key was not held to its workspace": given,
+            },
+        )
+        self.counts["workspaces"] = {
+            "stored_and_metered": expected,
+            "probes": dict(Counter(op["kind"] for _, op in self._ops((ISOLATION,)))),
+            "stored_runs_asked_for_with_another_key": asked,
+        }
 
     def spool(self) -> None:
         services = self.services
@@ -1690,6 +1910,9 @@ def print_step(step: dict[str, Any]) -> None:
             f"  {lane:<13}{row['per_second']:>9.1f}{f'{low:.1f}-{high:.1f}':>16}{cells}"
             f"{row['busy']:>6}{row['errors']:>5}{row['dropped']:>6}  {why}"
         )
+    if spaces := step.get("workspaces"):
+        cells = ", ".join(f"{n}: {w['n']} / {w['p95_ms'] or '-'}" for n, w in enumerate(spaces))
+        print(f"  uploads / p95 ms by workspace: {cells}")
     host = step["host"]
     groups = ", ".join(
         f"{n} {g['cores']} cores {g['peak_rss_mb']:.0f} MB" for n, g in host["groups"].items()
@@ -1755,6 +1978,7 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
     os.environ.update(env)
     bench, checks = Bench(out, args, services), Correctness(out, args, services)
     box = machine(out)
+    server_lanes = (*SERVER_LANES, ISOLATION) if args.workspaces else SERVER_LANES
     try:
         make_template(out)
         if args.no_drain:
@@ -1768,10 +1992,10 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
             checks.serve()
             services.stop("nova-serve")
             services.start_server()
-            bench.run(SERVER_LANES)
+            bench.run(server_lanes)
         else:
             services.start_server()
-            bench.run(LANES)
+            bench.run((*SERVE_LANES, *server_lanes))
             checks.spool()
             checks.serve()
         checks.server()
@@ -1809,7 +2033,8 @@ def measure(args: argparse.Namespace) -> dict[str, Any]:
             "sizes": sizes(out),
             "not_run": services.not_run
             | ({"postgres": "--backend sqlite"} if args.backend == "sqlite" else {}),
-            "not_covered": NOT_COVERED,
+            "not_covered": NOT_COVERED
+            | (NOT_COVERED_WORKSPACES if args.workspaces else {}),
         }
     finally:
         services.stop()
@@ -1894,6 +2119,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=_number(int, 1, 64),
         default=4,
         help="nova server processes, with postgres only (default 4)",
+    )
+    parser.add_argument(
+        "--workspaces",
+        type=_number(int, 2, 64),
+        default=0,
+        help="upload as this many workspaces of nova server, each with its own key, and "
+        "check that they stay apart (2 to 64; default: one credential, no workspaces)",
     )
     parser.add_argument(
         "--no-drain", action="store_true", help="write the spool without NATS and the forwarder"

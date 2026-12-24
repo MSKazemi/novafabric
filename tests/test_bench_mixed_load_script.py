@@ -12,7 +12,7 @@ import importlib.util
 import json
 import time
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -266,6 +266,7 @@ def test_a_client_that_dies_ends_the_run_instead_of_being_left_out(tmp_path: Pat
         ["--out", "x", "--levels", "0"],
         ["--out", "x", "--seconds", "0"],
         ["--out", "x", "--backend", "mysql"],
+        ["--out", "x", "--workspaces", "1"],
     ],
 )
 def test_unusable_arguments_are_refused_before_anything_starts(argv: list[str]) -> None:
@@ -280,3 +281,198 @@ def test_a_directory_with_something_in_it_is_left_alone(tmp_path: Path) -> None:
 
     assert _bench().main(["--out", str(tmp_path), "--smoke"]) == 3
     assert [p.name for p in tmp_path.iterdir()] == ["mine"]
+
+
+# ── workspaces ──────────────────────────────────────────────────────────
+
+
+class _AppHttp:
+    """``Http`` of the script, answered by an app in this process."""
+
+    def __init__(self, client: Any, key: str) -> None:
+        self.client, self.key = client, key
+
+    def request(
+        self, method: str, path: str, body: bytes | None = None,
+        content_type: str = "application/json", token: str | None = None,
+        workspace: str | None = None,
+    ) -> tuple[int, Any]:
+        headers = {"Authorization": f"Bearer {token or self.key}", "Content-Type": content_type}
+        if workspace is not None:
+            headers["X-NovaFabric-Workspace"] = workspace
+        answer = self.client.request(method, path, content=body, headers=headers)
+        return answer.status_code, answer.json()
+
+
+def _probe(bench: ModuleType, home: Path, monkeypatch: pytest.MonkeyPatch, enforce: bool) -> Any:
+    """The outcomes of one round of the isolation lane against a real server app."""
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from novafabric.server import api_keys, workspace_store
+    from novafabric.server.app import create_app
+    from novafabric.server.config import (
+        ApiKeysConfig,
+        RateLimitClassConfig,
+        RateLimitsConfig,
+        ServerConfig,
+    )
+
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(home / "audit.jsonl"))
+    monkeypatch.setenv("NOVAFABRIC_DASHBOARD_AUDIT_FILE", str(home / "dash.jsonl"))
+    monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(home / "capsules"))
+    db = home / "registry.db"
+    high = RateLimitClassConfig(rate=1e6, burst=10**6)
+    app = create_app(ServerConfig(
+        db_path=str(db),
+        api_keys=ApiKeysConfig(enforce_workspace_binding=enforce),
+        rate_limits=RateLimitsConfig(enabled=True, ingest=high, read=high, admin=high),
+    ))
+    workspace_store.ensure_default(db_path=db)
+    (org,) = workspace_store.list_orgs(db_path=db)
+    spaces, keys = [], []
+    for slug in ("mixed-load-0", "mixed-load-1"):
+        made = workspace_store.create_workspace(org["id"], slug, slug, "t", db_path=db)
+        spaces.append((slug, made["id"]))
+        keys.append(api_keys.create_key(
+            f"svc:{slug}", ["writer"], actor="t", workspace=slug, db_path=db
+        )[0])
+    template = home / "template"
+    template.mkdir()
+    (template / "capsule.yaml").write_text(yaml.safe_dump({
+        "run_id": "x", "status": "success", "command": ["true"], "exit_code": 0,
+        "created_at": "2026-04-15T10:00:00+00:00", "finished_at": "2026-04-15T10:00:01+00:00",
+        "duration_ms": 1000,
+    }))
+    spec = {
+        "seed": 1, "port": 0, "template": str(template), "workspaces": spaces,
+    }
+    with TestClient(app, raise_server_exceptions=False) as client:
+        other = bench.UploadClient(spec | {"lane": "upload", "number": 1, "token": ""})
+        other.http = _AppHttp(client, keys[1])
+        (stored,) = other.step()
+        assert (stored["outcome"], stored["marker"]) == ("ok", "wl-upload-1-1"), stored
+        probe = bench.IsolationClient(
+            spec | {"lane": "isolation", "number": 0, "token": "", "workspace": 0}
+        )
+        probe.http = _AppHttp(client, keys[0])
+        ops = [op for _ in range(1 + len(bench.FOREIGN)) for op in probe.step()]
+        _, usage = _AppHttp(client, keys[1]).request("GET", "/v0/usage")
+    return ops, bench.usage_shown(usage), sorted(p.name for p in (home / "capsules").glob("wl-*"))
+
+
+def test_a_bound_key_is_refused_what_is_another_workspaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bench = _bench()
+
+    ops, usage, stored = _probe(bench, tmp_path, monkeypatch, enforce=True)
+
+    assert {op["kind"]: op["outcome"] for op in ops} == dict.fromkeys(
+        ("own-usage", *bench.FOREIGN), "ok"
+    )
+    assert bench.exposures(ops) == []
+    assert stored == ["wl-upload-1-1"]
+    assert usage == {"mixed-load-1": 1}
+
+
+def test_a_server_that_does_not_hold_keys_to_their_workspace_is_found_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bench = _bench()
+
+    ops, _, stored = _probe(bench, tmp_path, monkeypatch, enforce=False)
+
+    # The list, the other workspace's run and an upload in its name are all given.
+    assert {op["kind"] for op in bench.exposures(ops)} >= {"list", "foreign-run", "foreign-upload"}
+    assert len(stored) == 2
+    failures, _, _ = bench.compare(
+        [("isolation", op) for op in ops], [(name, name, []) for name in stored]
+    )
+    assert "wrong answer" in failures
+
+
+@pytest.mark.parametrize(
+    ("status", "answer", "outcome"),
+    [
+        (403, {"error": {"code": "workspace_binding_mismatch"}}, "ok"),
+        (403, {"error": {"code": "forbidden"}}, "error:403 forbidden"),
+        (403, None, "error:403 "),
+        (404, {"error": {"code": "not_found"}}, "error:404"),
+        (429, None, "busy"),
+        (200, {}, "wrong:200"),
+    ],
+)
+def test_only_a_refusal_for_the_binding_counts_as_one(
+    status: int, answer: Any, outcome: str
+) -> None:
+    assert _bench().bound_refusal(status, answer) == outcome
+
+
+def test_usage_of_anyone_else_is_a_wrong_answer() -> None:
+    def shown(*slugs: str) -> dict[str, Any]:
+        return {"workspaces": [{"workspace": s, "metrics": {"capsules_created": 1}} for s in slugs]}
+
+    own_usage = _bench().own_usage
+
+    assert own_usage(200, shown(), "a") == own_usage(200, shown("a"), "a") == "ok"
+    assert own_usage(200, shown("a", "b"), "a") == "wrong:usage of another workspace"
+    assert own_usage(200, shown("a") | {"global": {}}, "a") == "wrong:usage of the whole server"
+    assert own_usage(500, None, "a") == "error:500"
+
+
+def test_uploads_metered_to_the_wrong_workspace_are_a_difference() -> None:
+    compare_usage = _bench().compare_usage
+    stored = ["wl-upload-0-1", "wl-upload-1-1", "wl-upload-2-1", "wl-isolation-0-6"]
+
+    assert compare_usage(stored, ["a", "b"], {"a": 2, "b": 1, "default": 0}) == (
+        [], {"a": 2, "b": 1}
+    )
+    assert compare_usage(stored, ["a", "b"], {"a": 1, "b": 1, "default": 1})[0] == [
+        "a: 1 metered, 2 stored", "default: 1 metered, 0 stored",
+    ]
+
+
+def test_an_exposure_ends_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bench = _bench()
+    args = argparse.Namespace(
+        smoke=True, levels=[1, 2, 4], seconds=0.1, repeats=1, after=5, min_gain=0.0,
+        spool_rate=1.0, max_bytes=1 << 42, seed=1,
+    )
+    run = bench.Bench(tmp_path, args, bench.Services(tmp_path, args))
+    leak = _op("", "wrong:200", kind="list")[1]
+    host = {"host_cpu_percent": 0, "pressure_percent": {}, "groups": {}}
+    monkeypatch.setattr(run, "_spec", lambda lane, number: ({}, {}))
+    monkeypatch.setattr(bench, "ThreadClients", lambda: SimpleNamespace(
+        add=lambda *a: None, ready=lambda: None, stop=lambda: None
+    ))
+    monkeypatch.setattr(run, "_window", lambda *a: (
+        {"isolation": bench.summarise([leak], 0, 1)}, {"isolation": [leak]}, host
+    ))
+
+    run.run(("isolation",))
+
+    assert [step["clients"] for step in run.steps] == [1]
+    assert run.stopped == "an answer that should have been a refusal"
+
+
+def test_each_workspace_has_its_own_times() -> None:
+    ops = [_op("wl-upload-0-1")[1], _op("wl-upload-2-1")[1], _op("wl-upload-1-1", "error:500")[1]]
+
+    first, second = _bench().by_workspace(ops, 2)
+
+    assert (first["n"], first["errors"], second["n"], second["errors"]) == (2, 0, 0, 1)
+
+
+@pytest.mark.parametrize("client", ["ServerReadClient", "DashboardClient"])
+@pytest.mark.parametrize(
+    ("answer", "outcome"), [((0, "TimeoutError"), "unknown"), ((500, "oops"), "error:500")]
+)
+def test_a_reader_counts_a_request_without_an_answer_and_goes_on(
+    client: str, answer: tuple[int, Any], outcome: str
+) -> None:
+    spec = {"lane": "reads", "number": 0, "seed": 1, "port": 0, "token": ""}
+    reader = getattr(_bench(), client)(spec)
+    reader.http = SimpleNamespace(request=lambda *a: answer)
+
+    assert [op["outcome"] for op in reader.step()] == [outcome]
