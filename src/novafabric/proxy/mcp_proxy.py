@@ -274,6 +274,10 @@ class MCPProxy:
                 pass
 
     def _pump_server_to_client(self, server_stdout: IO[bytes]) -> None:
+        if isinstance(server_stdout, io.RawIOBase):
+            # ``readline`` of an unbuffered pipe makes one system call per byte: an
+            # answer of a few megabytes took seconds.
+            server_stdout = io.BufferedReader(server_stdout)
         client_gone = False
         line = BoundedMessage()
         pending_line = False

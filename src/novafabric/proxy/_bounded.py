@@ -44,7 +44,14 @@ def parse(raw: bytes) -> Any:
         return None
     try:
         return json.loads(text)
-    except (json.JSONDecodeError, UnicodeDecodeError):
+    except UnicodeDecodeError:
+        # Forwarded as it came, and a client that decodes leniently has an answer in
+        # it: read it as such a client does.
+        try:
+            return json.loads(text.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError:
+            return None
+    except json.JSONDecodeError:
         return None
 
 
