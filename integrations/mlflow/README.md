@@ -15,7 +15,8 @@ REST API. It prints `PASS` or `FAIL` per check and exits 0 only if every check p
   publishers at once and a lost answer all leave one run
 - trace export: experiment, nesting, times, names, tokens and errors; the same trace sent again,
   also after a lost answer, is stored once; an experiment that does not exist
-- human feedback import: once, a correction, a withdrawal, no review text in the scores
+- feedback import: once, a correction, a withdrawal, no review text in the scores. Not run yet, added
+  after the run above: a value edited in MLflow and a model judge's score
 - score receipts of an MLflow evaluation with a deterministic scorer, and a score changed later
 - trace import: MLflow's own OTLP exporter to `nova serve`, with and without the GenAI attributes,
   with a wrong token, and the same request twice
