@@ -33,7 +33,9 @@ Checkpoint entries carry `digest` with `digest_source`:
 - `self_reported`: the `digest=` you passed, not checked.
 - No `digest`: neither was available; `not_verified_reason` says why.
 
-`ref` is always your own statement. Userinfo, query and fragment are removed from a URL.
+`ref` is always your own statement. Userinfo, query and fragment are removed from a URL; a URL that
+cannot be parsed is left out (`ref_rejected`) and the digest is kept. Both behaviours first ship in
+0.125.0.
 
 A file's digest is its SHA-256. A directory's is the SHA-256 of the line `novafabric-tree-v1`
 followed by one `[relative path, size, sha256]` JSON line per file, sorted by path; empty

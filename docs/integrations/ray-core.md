@@ -78,6 +78,8 @@ print(report.completeness)
   conflict and none of its copies is used.
 - `unknown`: no expected set was given. `complete`: every expected operation has at least one
   usable capsule, and nothing was rejected or in conflict. `partial`: anything else.
+- A capsule whose capture records `metadata.finalization_error` is rejected as
+  `incomplete_capture`, so it cannot make a report `complete`. This first ships in 0.125.0.
 - `complete` does **not** mean that every attempt was observed or that any attempt succeeded.
 - The digest tells two different copies of one capsule apart. It does not by itself show that a
   single copy is unaltered. A sealed capsule with an invalid seal is rejected.
@@ -96,4 +98,8 @@ print(report.completeness)
   secret scan. Below them the capsule records the error type.
 - If capture cannot start, the task runs without a capsule. Strict concurrent-capture refusal and
   replay divergence are deliberate refusals and are still raised.
+- The adapter does not record arguments or return values, but the model-call hooks record request
+  messages and response text by default, and these can quote them.
+- The secret scan finds known key formats and known secret values. It is not proof that an
+  exception message or `runtime_env` value of another shape is absent.
 - These capsules cannot re-run the task: replay has no command to start.

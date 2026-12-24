@@ -12,8 +12,8 @@ its copies is used.
 
 * ``unknown`` -- no expected set was given;
 * ``complete`` -- every expected operation has at least one usable capsule and no input was
-  rejected or in conflict. It does **not** say that every attempt was observed (a worker can die
-  before it writes), or that any attempt succeeded;
+  rejected (a capsule with a finalization error is) or in conflict. It does **not** say that
+  every attempt was observed (a worker can die before it writes), or that any attempt succeeded;
 * ``partial`` -- anything else.
 
 ``logical_id`` and the Ray identifiers are claims recorded by the worker, not proof of execution.
@@ -45,6 +45,8 @@ logger = logging.getLogger(__name__)
 EXTENSION_KEY = "io.novafabric.ray"
 _MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 _OPERATION = "Ray attempt aggregation"
+#: Same value as ``novafabric.capture.finalize.FINALIZATION_ERROR_KEY``; not imported, as above.
+FINALIZATION_ERROR_KEY = "finalization_error"
 
 Completeness = Literal["complete", "partial", "unknown"]
 RejectionReason = Literal["incomplete_capture", "invalid_seal", "unreadable", "not_a_ray_attempt"]
@@ -182,6 +184,10 @@ def _read_attempt(capsule_dir: Path) -> tuple[str, RayAttempt] | RejectionReason
         return "unreadable"
     if not isinstance(manifest, dict):
         return "unreadable"
+    # Capture finished but says it lost something (the capsule is left unsealed).
+    metadata = manifest.get("metadata")
+    if isinstance(metadata, dict) and metadata.get(FINALIZATION_ERROR_KEY):
+        return "incomplete_capture"
     extensions = manifest.get("extensions")
     facet = extensions.get(EXTENSION_KEY) if isinstance(extensions, dict) else None
     if not isinstance(facet, dict):
