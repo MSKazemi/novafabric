@@ -1,6 +1,7 @@
 # NovaSeal Key Management Guide
 
-**Status:** Works today (ADR-0041, NovaSeal v0.1+)
+**Status:** Experimental, opt-in (NovaSeal, ADR-0041): implemented and tested, and the interface
+may change before v1.0. "Works today" below marks behaviour that is in the current code.
 
 This document covers the full key lifecycle for NovaSeal: generation,
 deployment, rotation, compromise recovery, and multi-region availability.

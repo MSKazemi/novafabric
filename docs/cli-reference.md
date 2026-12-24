@@ -4767,8 +4767,8 @@ Options:
   and the request went to the next TSA in the list.
 - `--timestamp-optional` — if the TSA is unreachable or refuses, log a warning and still
   write the bundle; the reason is recorded in `manifest.json` as `timestamp_failure_reason`.
-- `--with-custody` (experimental, ADR-0095) — embed the FRE-902(14) court-admissibility
-  blocks (`chain_of_custody` + `self_authentication`, additive optional `$defs` on
+- `--with-custody` (experimental, ADR-0095) — embed the custody blocks
+  modelled on FRE 902(14) (technical material only; a court decides admissibility) (`chain_of_custody` + `self_authentication`, additive optional `$defs` on
   `evidence-bundle.schema.json`) in the bundle manifest, built from the hash-chained
   audit log + capsule Merkle root. Invariant I3: unwitnessed fields are `null` +
   `operator_declared`, never fabricated.
@@ -10156,7 +10156,7 @@ continues (works today).
 > | Command | Package extra | Purpose | Auth |
 > |---|---|---|---|
 > | `nova serve --experimental` | `novafabric[serve]` | **Local dashboard** — browse capsules, registry, and lineage in a browser. Single-user, loopback-only. **Not read-only** — it also exposes mutating and irreversible operations behind the session token. | Single-use token |
-> | `nova server start` | `novafabric[server]` | **Multi-user REST API** — Postgres/SQLite backend, OIDC + RBAC, offline tokens. For teams and CI pipelines. | OIDC Bearer / offline JWT |
+> | `nova server start` | `novafabric[server]` | **Multi-user REST API** (experimental) — data in SQLite, opt-in Postgres backend ([what is stored where](ops/server-deployment.md#what-is-stored-where)), OIDC + RBAC, offline tokens. For teams and CI pipelines. | OIDC Bearer / offline JWT |
 >
 > Local CLI commands (`nova capture`, `nova validate`, `nova replay`, etc.) require **neither** extra and work without any server.
 
@@ -16019,8 +16019,8 @@ nova safety-case export case.json --format json --stored --output stored.json
 
 ### nova evidence bind-custody
 
-Build the FRE-902(14) court-admissibility block (chain-of-custody + self-authentication) for a
-capsule, from the hash-chained audit log + capsule Merkle root. Invariant I3: unwitnessed fields
+Build the custody block modelled on FRE 902(14) (chain-of-custody + self-authentication;
+technical material only, a court decides admissibility) for a capsule, from the hash-chained audit log + capsule Merkle root. Invariant I3: unwitnessed fields
 are `null` + `operator_declared`, never fabricated. With `--key`, the capsule hash is signed and
 the signature itself is carried in the block (`self_authentication.certification.signature`) so a
 checker can re-verify it. Without `--key`, a `--provenance oidc` or `novaseal-identity` custodian

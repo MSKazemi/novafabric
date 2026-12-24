@@ -121,6 +121,16 @@ BANNED: dict[str, re.Pattern[str]] = {
     "every model call said to be captured": re.compile(
         r"captures\s+every\s+(?:LLM|model)\s+(?:round-trip|call)", re.I
     ),
+    # ``nova server --backend postgres`` leaves the /v0 data in SQLite
+    # (``server/deps.py:get_db_path``) and an upload adds no row-level-secured row.
+    "server data said to be in Postgres": re.compile(
+        r"writes\s+to\s+your\s+own\s+Postgres|Postgres\s+for\s+row-level\s+security"
+        r"|on\s+SQLite\s+or\s+Postgres|SQLite\s+by\s+default\s+or\s+Postgres",
+        re.I,
+    ),
+    "a scan record said to show that no secret leaked": re.compile(
+        r"show\s+that\s+no\s+secret\s+leaked", re.I
+    ),
 }
 
 
@@ -158,6 +168,8 @@ def test_no_public_doc_promises_offline_or_call_free_replay() -> None:
         "only intervention said to write a capsule",
         "a signature or anchor called non-repudiation",
         "every model call said to be captured",
+        "server data said to be in Postgres",
+        "a scan record said to show that no secret leaked",
     )
     documents = [
         path.relative_to(REPO).as_posix()
@@ -232,6 +244,10 @@ def test_the_banned_patterns_match_the_phrasings_they_exist_to_catch() -> None:
         "only intervention said to write a capsule": "only an `intervention` replay also writes a new",
         "a signature or anchor called non-repudiation": "finality, and non-repudiation binding (P1/P2)",
         "every model call said to be captured": "captures every LLM round-trip into",
+        "server data said to be in Postgres": "server mode writes to your own Postgres.",
+        "a scan record said to show that no secret leaked": (
+            "or show that no secret leaked into the record"
+        ),
     }
     assert set(shipped) == set(BANNED)
     for label, phrase in shipped.items():
@@ -239,6 +255,8 @@ def test_the_banned_patterns_match_the_phrasings_they_exist_to_catch() -> None:
     for label, phrase in (
         ("workload re-execution promised offline", "capture, validate, replay, diff, and"),
         ("core workflow promised offline", "the core features work fully offline."),
+        ("server data said to be in Postgres", "(SQLite by default, Postgres for row-level security"),
+        ("server data said to be in Postgres", "budgets and keyset pages, on SQLite or Postgres."),
     ):
         assert BANNED[label].search(phrase), f"{label!r} no longer matches {phrase!r}"
 
@@ -265,6 +283,41 @@ def test_readme_secret_rule_count_matches_the_rule_pack() -> None:
         f"README says {counts} rules; {secrets.PACK_NAME} {secrets.PACK_VERSION} "
         f"has {len(secrets._RULES)}"
     )
+
+
+def test_no_public_doc_states_a_stale_secret_rule_count() -> None:
+    """The glossary said 27 rules and the comparison page 18 while the pack had 31: the
+    README was the only page held to the code."""
+    count = re.compile(r"\((\d+)\s+(?:API-key(?:/|\s+and\s+)token\s+)?rules\b", re.I)
+    assert count.findall("(27 rules) (18 API-key/token rules; (31 API-key and token rules,") == [
+        "27",
+        "18",
+        "31",
+    ]
+    documents = [REPO / "README.md", REPO / "llms.txt"] + [
+        path for path in sorted((REPO / "docs").rglob("*.md")) if "releases" not in path.parts
+    ]
+    stated = {
+        (path.relative_to(REPO).as_posix(), int(number))
+        for path in documents
+        for number in count.findall(path.read_text(encoding="utf-8"))
+    }
+    assert {rel for rel, _ in stated} >= {"README.md", "docs/glossary.md", "docs/comparison.md"}
+    offenders = sorted(item for item in stated if item[1] != len(secrets._RULES))
+    assert not offenders, f"the pack has {len(secrets._RULES)} rules: {offenders}"
+
+
+def test_capsule_sealing_is_labelled_experimental_where_it_is_summarised() -> None:
+    """NovaSeal is experimental in the glossary; the README table called it ``works today``."""
+    glossary = (REPO / "docs/glossary.md").read_text(encoding="utf-8")
+    assert re.search(r"^\| \*\*NovaSeal\*\*.*\| experimental \|", glossary, re.M)
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    row = re.search(r"^\| \*\*Signed evidence\*\*.*$", readme, re.M)
+    assert row and "capsule seals experimental" in row.group(0)
+    assert "Sealing is opt-in and experimental." in readme
+    for rel in ("novaseal-configuration", "novaseal-key-management", "novaseal-stability"):
+        page = (REPO / "docs" / f"{rel}.md").read_text(encoding="utf-8")
+        assert "**Status:** Experimental" in page, rel
 
 
 _NUMBER_WORDS = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven"}

@@ -1,7 +1,7 @@
 # Python API Reference
 
-NovaFabric is a CLI-first toolkit, but every capability the `nova` command
-exposes is also reachable as a typed Python API. This reference documents the
+NovaFabric is a CLI-first toolkit whose main capabilities are also reachable as a
+typed Python API. This reference documents the
 public symbols for programmatic **capture, replay, diff, lineage, registry,
 spec validation, reporting, and signing** — so you can embed NovaFabric in a
 test harness, a CI script, an internal tool, or a notebook without shelling out.

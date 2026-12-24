@@ -999,7 +999,7 @@ STORY = Flow(
         Node("otlp", 406, 560, 170, 116, "OTLP ingest",
              ("traces → new capsule", "logs → sidecar store", "sealed: never written"), "rep"),
         Node("server", 598, 560, 170, 116, "nova server /v0",
-             ("team REST API", "API keys · quotas", "SQLite or Postgres"), "seal"),
+             ("team REST API", "API keys · quotas", "SQLite registry"), "seal"),
         Node("next", 790, 560, 170, 116, "Not built yet",
              ("3 more tool seams", "→ planned (ADR-0306)", "HTTP/exec · federation",
               "→ future design"), "amb", style="planned"),
@@ -1046,8 +1046,9 @@ STORY = Flow(
             ("wl_adapt", "adapt_cap"), ("agent run", "capsule"),
             "Or capture in-process: a framework adapter, or the sdk agent decorator, writes "
             "its own capsule with capture_mode sdk-decorator.",
-            "<p>Eleven adapters ship: LangGraph, CrewAI, AutoGen, DSPy, Google ADK, OpenAI "
-            "Agents, A2A, Bedrock AgentCore, LlamaIndex, Pydantic AI and Haystack, plus "
+            "<p>Twelve framework adapters ship: LangGraph, CrewAI, AutoGen, DSPy, Google ADK, "
+            "OpenAI Agents, A2A, Bedrock AgentCore, LlamaIndex, Pydantic AI, Haystack and "
+            "smolagents, plus "
             "<code>novafabric.sdk.agent</code>. Each records the measured host block and "
             "finalizes through the same path as <code>nova capture</code>: secret scan, "
             "manifest redaction, <code>lineage.jsonl</code>, residual pass, "
@@ -1299,10 +1300,11 @@ STORY = Flow(
             "experimental", "otlp", "rep", "POST /api/otlp/v1/traces → new capsule 01J9…"),
         _ss("server", "Share with nova server", ("server",), (), (),
             "nova server is the team REST API (/v0): API keys with workspace binding, budgets "
-            "and keyset pages, on SQLite or Postgres.",
-            "<p>SQLite is the default backend; Postgres (<code>--backend postgres</code>, the "
-            "<code>server</code> extra) applies row-level security per transaction. Local mode "
-            "never needs Postgres. Zoom in: <a href=\"#flow-server-data-plane-1\">the data "
+            "and keyset pages, with its data in SQLite.",
+            "<p>Runs, assets and access data are in the SQLite <code>registry.db</code>, also with "
+            "the opt-in <code>--backend postgres</code>, which allows more than one worker on one "
+            "host but does not hold that data today. Local mode never needs Postgres. "
+            "Zoom in: <a href=\"#flow-server-data-plane-1\">the data "
             "plane flow</a>.</p>",
             "server/config.py:ServerConfig · server/routes/capsules.py · "
             "metadata_store/postgres.py",
