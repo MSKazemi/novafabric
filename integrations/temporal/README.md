@@ -1,7 +1,8 @@
 # Record a history on a real Temporal server
 
-**Status: experimental.** The script has not been run against a server yet, so the tests that read
-its output are skipped.
+**Status: experimental.** Run once, on 2026-12-24, on one x86_64 Linux machine: Temporal CLI 1.11.0
+(server 1.33.0) and Python SDK 1.38.0. The tests in `tests/cli/test_temporal_recorded_history.py`
+read that recording.
 
 This folder holds a test tool, not an integration: installing NovaFabric does not install any of it.
 To import your own history, read
@@ -20,7 +21,7 @@ Docker is not needed. From a checkout of the repository:
 python3 integrations/temporal/live/record.py
 ```
 
-Then copy `history.json` and `MANIFEST.json` from `/tmp/nova-temporal-live/recorded/` to
+To replace the recording, copy `history.json` and `MANIFEST.json` from `/tmp/nova-temporal-live/recorded/` to
 `tests/fixtures/temporal/recorded/`, unchanged: the manifest holds the digest of the history.
 
 `--work FOLDER` names another new or empty folder. Keep it outside your home folder: a failure's

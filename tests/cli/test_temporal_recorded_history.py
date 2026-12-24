@@ -30,7 +30,7 @@ def recorded_history() -> Path:
     path = RECORDED / "history.json"
     if not path.is_file():
         pytest.skip(
-            "no recorded Temporal history yet: run integrations/temporal/live/record.py on a "
+            "the recorded Temporal history is missing: run integrations/temporal/live/record.py on a "
             "Linux machine and copy its two files to tests/fixtures/temporal/recorded/"
         )
     return path
