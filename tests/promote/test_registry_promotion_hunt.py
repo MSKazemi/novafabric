@@ -448,3 +448,46 @@ def test_verify_names_the_environment_that_was_approved(
     printed = CliRunner().invoke(seal_app, ["verify", str(capsule)])
     assert printed.exit_code == 0, printed.output
     assert "signed for environment: staging" in printed.output
+
+
+@pytest.mark.parametrize(
+    ("stored", "decision"),
+    [
+        ("approved", "approved"),
+        ("rejected", "rejected"),
+        ("damaged", "unreadable"),
+        ("not signed", "unreadable"),
+        ("missing", None),
+    ],
+)
+def test_the_proposal_lists_say_what_was_decided(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored: str, decision: str | None
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from novafabric.serve.app import create_app as create_serve_app
+    from novafabric.server.routes import seal
+
+    monkeypatch.setenv("NOVAFABRIC_PROMOTE_INSECURE_SELF_SIGNED", "1")
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path))
+    signed = "rejected" if stored == "rejected" else "approved"
+    _signed_pair(tmp_path, same_key=False, decision=signed)
+    [approval] = (tmp_path / "promote" / CAPSULE / "approval").glob("*.json")
+    if stored == "damaged":
+        approval.write_text("{")
+    elif stored == "not signed":
+        approval.write_text(json.dumps({"envelope": "{}"}))
+    elif stored == "missing":
+        approval.unlink()
+
+    [listed] = asyncio.run(seal.list_seal_proposals(CAPSULE))
+    app = create_serve_app(
+        capsule_dir=tmp_path / "capsules", db_path=tmp_path / "reg.db", token="t" * 32
+    )
+    [shown] = TestClient(app).get(
+        f"/api/seal/{CAPSULE}/proposals",
+        headers={"host": "localhost", "Authorization": "Bearer " + "t" * 32},
+    ).json()
+
+    assert (listed.decision, shown["decision"]) == (decision, decision)
+    assert listed.has_approval is shown["has_approval"] is (decision == "approved")

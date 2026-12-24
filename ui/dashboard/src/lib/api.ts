@@ -937,6 +937,8 @@ export interface SealProposalSummary {
   has_approval: boolean;
   approver_subject: string | null;
   approval_timestamp: string | null;
+  /** Null when no approval is stored; absent from servers that predate the field. */
+  decision?: 'approved' | 'rejected' | 'unreadable' | null;
 }
 
 export interface SealCheckResult {

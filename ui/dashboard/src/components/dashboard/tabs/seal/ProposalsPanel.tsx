@@ -18,7 +18,27 @@ interface ProposalCardProps {
   verifyResult: SealVerifyResponse | undefined;
 }
 
+const DECISION_STYLES = {
+  success:
+    'border-[color-mix(in_oklab,var(--color-status-success)_35%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_10%,transparent)] text-[var(--color-status-success)]',
+  pending:
+    'border-[color-mix(in_oklab,var(--color-status-pending)_35%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_10%,transparent)] text-[var(--color-status-pending)]',
+  failure:
+    'border-[color-mix(in_oklab,var(--color-status-failure)_35%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_10%,transparent)] text-[var(--color-status-failure)]',
+};
+
+// A server that predates `decision` sends only `has_approval`.
+function decisionBadge(proposal: SealProposalSummary) {
+  if (proposal.has_approval) return { label: 'Approved', style: DECISION_STYLES.success };
+  if (proposal.decision === 'rejected') return { label: 'Rejected', style: DECISION_STYLES.failure };
+  if (proposal.decision === 'unreadable') {
+    return { label: 'Unreadable approval', style: DECISION_STYLES.failure };
+  }
+  return { label: 'Awaiting approval', style: DECISION_STYLES.pending };
+}
+
 function ProposalCard({ proposal, onVerify, verifying, verifyResult }: ProposalCardProps) {
+  const decision = decisionBadge(proposal);
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-hidden">
       {/* Header row */}
@@ -30,12 +50,10 @@ function ProposalCard({ proposal, onVerify, verifying, verifyResult }: ProposalC
         <span
           className={clsx(
             'text-2xs font-mono uppercase tracking-wider px-2 py-0.5 rounded border shrink-0',
-            proposal.has_approval
-              ? 'border-[color-mix(in_oklab,var(--color-status-success)_35%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_10%,transparent)] text-[var(--color-status-success)]'
-              : 'border-[color-mix(in_oklab,var(--color-status-pending)_35%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_10%,transparent)] text-[var(--color-status-pending)]',
+            decision.style,
           )}
         >
-          {proposal.has_approval ? 'Approved' : 'Awaiting approval'}
+          {decision.label}
         </span>
       </div>
 

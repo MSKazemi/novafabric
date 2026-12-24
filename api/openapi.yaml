@@ -612,6 +612,11 @@ components:
         capsule_id:
           title: Capsule Id
           type: string
+        decision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Decision
         has_approval:
           title: Has Approval
           type: boolean

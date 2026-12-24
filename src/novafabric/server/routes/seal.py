@@ -28,12 +28,11 @@ from novafabric.promote.bundle_store import PromoteBundleStore
 from novafabric.promote.exceptions import BundleNotFoundError, PolicyNotFoundError
 from novafabric.promote.policy_store import PolicyStore
 from novafabric.promote.predicates import (
-    APPROVAL_PAYLOAD_TYPE,
     PROPOSAL_PAYLOAD_TYPE,
     EnvelopeError,
     verify_promote_envelope,
 )
-from novafabric.promote.verifier import verify_sod
+from novafabric.promote.verifier import stored_decision, verify_sod
 from novafabric.serve.refusal_text import path_refusal
 from novafabric.server.auth import AuthContext
 from novafabric.server.capsule_lease import keeps_capsules_locally, lend_capsule
@@ -69,6 +68,9 @@ class ProposalSummary(BaseModel):
     has_approval: bool
     approver_subject: str | None = None
     approval_timestamp: str | None = None
+    # "approved", "rejected", or "unreadable" (an approval is stored and no decision can
+    # be read from it); null when none is stored.
+    decision: str | None = None
 
 
 class VerifyResponse(BaseModel):
@@ -186,9 +188,6 @@ async def list_seal_proposals(
         justification = ""
         timestamp = ""
         policy_version = ""
-        has_approval = False
-        approver_subject: str | None = None
-        approval_timestamp: str | None = None
 
         try:
             proposal_bytes = bundle_store.get_proposal(capsule_id, proposal_uuid)
@@ -202,18 +201,8 @@ async def list_seal_proposals(
             # Envelope unreadable — still include with defaults
             pass
 
-        # Check for approval
-        try:
-            approval_bytes = bundle_store.get_approval(capsule_id, proposal_uuid)
-            apayload_bytes, as_ = verify_promote_envelope(approval_bytes, APPROVAL_PAYLOAD_TYPE)
-            apred = json.loads(apayload_bytes)
-            # A signed "rejected" is stored in the same place and is not an approval.
-            if apred.get("decision") == "approved":
-                has_approval = True
-                approver_subject = as_
-                approval_timestamp = apred.get("timestamp")
-        except (BundleNotFoundError, EnvelopeError, json.JSONDecodeError):
-            has_approval = False
+        # A signed "rejected" is stored in the same place and is not an approval.
+        stored = stored_decision(capsule_id, proposal_uuid, bundle_store)
 
         summaries.append(
             ProposalSummary(
@@ -223,9 +212,10 @@ async def list_seal_proposals(
                 justification=justification,
                 timestamp=timestamp,
                 policy_version=policy_version,
-                has_approval=has_approval,
-                approver_subject=approver_subject,
-                approval_timestamp=approval_timestamp,
+                has_approval=stored.decision == "approved",
+                approver_subject=stored.approver_subject,
+                approval_timestamp=stored.timestamp,
+                decision=stored.decision,
             )
         )
 

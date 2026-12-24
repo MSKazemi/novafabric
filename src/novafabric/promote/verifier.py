@@ -393,6 +393,54 @@ def governing_proposal(
     return max(proposal_uuids, key=rank)
 
 
+@dataclass(frozen=True)
+class StoredDecision:
+    """What the approver decided about a proposal, for a listing (see :func:`stored_decision`)."""
+
+    #: ``approved``, ``rejected``, ``unreadable``, or None when nothing is stored.
+    decision: str | None
+    #: Set for ``approved`` only.
+    approver_subject: str | None = None
+    timestamp: str | None = None
+
+
+def stored_decision(
+    capsule_id: str,
+    proposal_uuid: str,
+    bundle_store: PromoteBundleStore,
+    *,
+    trust: PromoteTrust | None = None,
+) -> StoredDecision:
+    """The decision stored for a proposal; it does not run the checks of :func:`verify_sod`.
+
+    ``unreadable`` means that an approval file exists and no decision can be taken from
+    it: the file is damaged, its signature or signer is not accepted, or it holds no
+    known decision. Reporting that as "no approval" would hide a damaged record.
+    """
+    try:
+        payload, subject = verify_promote_envelope(
+            bundle_store.get_approval(capsule_id, proposal_uuid),
+            APPROVAL_PAYLOAD_TYPE,
+            trust=trust,
+        )
+        predicate = json.loads(payload)
+    except DamagedBundleError as exc:
+        log.warning("%s", exc)
+        return StoredDecision("unreadable")
+    except BundleNotFoundError:
+        return StoredDecision(None)
+    except (EnvelopeError, ValueError, RecursionError) as exc:
+        log.warning("approval of %s for %s is unreadable: %s", proposal_uuid, capsule_id, exc)
+        return StoredDecision("unreadable")
+    decision = predicate.get("decision") if isinstance(predicate, dict) else None
+    if decision == "approved":
+        signed_at = predicate.get("timestamp")
+        return StoredDecision(
+            "approved", subject, signed_at if isinstance(signed_at, str) else None
+        )
+    return StoredDecision("rejected" if decision == "rejected" else "unreadable")
+
+
 class _PolicyShapeError(ValueError):
     """A stored policy asks for something ``verify_sod`` would not enforce."""
 

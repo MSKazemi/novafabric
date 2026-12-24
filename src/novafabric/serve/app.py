@@ -7328,12 +7328,12 @@ def create_app(
         from novafabric.promote.bundle_store import PromoteBundleStore
         from novafabric.promote.exceptions import BundleNotFoundError
         from novafabric.promote.predicates import (
-            APPROVAL_PAYLOAD_TYPE,
             PROPOSAL_PAYLOAD_TYPE,
             EnvelopeError,
             verify_promote_envelope,
         )
         from novafabric.promote.service_data_dir import service_seal_data_dir
+        from novafabric.promote.verifier import stored_decision
 
         data_dir = service_seal_data_dir()
         bundle_store = PromoteBundleStore(
@@ -7343,9 +7343,6 @@ def create_app(
 
         for proposal_uuid in bundle_store.list_proposals(capsule_id):
             proposer_subject = justification = timestamp = policy_version = ""
-            has_approval = False
-            approver_subject: str | None = None
-            approval_timestamp: str | None = None
 
             try:
                 payload_bytes, ps = verify_promote_envelope(
@@ -7359,18 +7356,8 @@ def create_app(
             except (BundleNotFoundError, EnvelopeError, ValueError):  # pragma: no cover
                 pass
 
-            try:
-                apayload_bytes, as_ = verify_promote_envelope(
-                    bundle_store.get_approval(capsule_id, proposal_uuid), APPROVAL_PAYLOAD_TYPE
-                )
-                apred = _json.loads(apayload_bytes)
-                # A signed "rejected" is stored in the same place and is not an approval.
-                if apred.get("decision") == "approved":
-                    has_approval = True
-                    approver_subject = as_
-                    approval_timestamp = apred.get("timestamp")
-            except (BundleNotFoundError, EnvelopeError, ValueError):
-                pass
+            # A signed "rejected" is stored in the same place and is not an approval.
+            stored = stored_decision(capsule_id, proposal_uuid, bundle_store)
 
             summaries.append({
                 "uuid": proposal_uuid,
@@ -7379,9 +7366,11 @@ def create_app(
                 "justification": justification,
                 "timestamp": timestamp,
                 "policy_version": policy_version,
-                "has_approval": has_approval,
-                "approver_subject": approver_subject,
-                "approval_timestamp": approval_timestamp,
+                "has_approval": stored.decision == "approved",
+                "approver_subject": stored.approver_subject,
+                "approval_timestamp": stored.timestamp,
+                # approved, rejected, unreadable, or null when no approval is stored
+                "decision": stored.decision,
             })
 
         return summaries
