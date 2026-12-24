@@ -17,7 +17,9 @@
 import { useId, useState, type KeyboardEvent } from 'react';
 import { ServeApiError, api } from '../../../lib/api';
 import type { DashboardApplyResponse, DashboardValidateResponse } from '../../../lib/dashboardTypes';
+import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
 import { useToast } from '../../../lib/ToastContext';
+import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
 import Badge from '../../ui/primitives/Badge';
 import Button from '../../ui/primitives/Button';
 import Field from '../../ui/primitives/Field';
@@ -119,7 +121,9 @@ export default function DashboardEditor({ initialText = '', onSaved, onClose }: 
   const inputError = 'error' in composed ? composed.error : null;
   const stale = verdict !== null && verdictInput !== input;
   const accepted = verdict?.ok === true && !stale ? verdict : null;
-  const canSave = accepted !== null && accepted.action !== 'unchanged' && !saving && saved === null;
+  // The scope the server reports for this credential; the server still decides the write.
+  const saveGate = useActionAvailability(FEATURE_CAPABILITY.dashboardApply);
+  const canSave = saveGate.enabled && accepted !== null && accepted.action !== 'unchanged' && !saving && saved === null;
 
   function edited() {
     // Any edit withdraws the verdict and any earlier outcome: what is on screen
@@ -205,7 +209,7 @@ export default function DashboardEditor({ initialText = '', onSaved, onClose }: 
           <Button onClick={validate} pending={validating} disabled={saved !== null}>
             Validate
           </Button>
-          <Button variant="primary" onClick={save} pending={saving} disabled={!canSave} aria-describedby={`${uid}-hint`}>
+          <Button variant="primary" onClick={save} pending={saving} disabled={!canSave} aria-describedby={saveGate.enabled ? `${uid}-hint` : `${uid}-gate`}>
             Save
           </Button>
         </>
@@ -324,6 +328,7 @@ export default function DashboardEditor({ initialText = '', onSaved, onClose }: 
           </div>
         )}
 
+        <ActionGateNote id={`${uid}-gate`} availability={saveGate} />
         <p id={`${uid}-hint`} className="text-2xs text-[var(--color-text-faint)]">
           {saved
             ? 'Saved. Close to return to the list, or edit and validate again.'
@@ -332,8 +337,12 @@ export default function DashboardEditor({ initialText = '', onSaved, onClose }: 
               : accepted
                 ? accepted.action === 'unchanged'
                   ? 'Nothing to save: the file already matches.'
-                  : 'Accepted by the server. Review the preview, then Save.'
-                : 'Save becomes available once the server accepts the document.'}
+                  : saveGate.enabled
+                    ? 'Accepted by the server. Review the preview, then Save.'
+                    : 'Accepted by the server, but it cannot be saved from here.'
+                : saveGate.enabled
+                  ? 'Save becomes available once the server accepts the document.'
+                  : 'You can still validate a document; nothing can be saved from here.'}
         </p>
 
         {requestError && (

@@ -152,7 +152,7 @@ export function SuggestRegisterPanel({
   const [registering, setRegistering] = useState<string | null>(null);
   const [flash, setFlash] = useState<{ name: string; ok: boolean; reason?: string } | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const gate = useActionAvailability(FEATURE_CAPABILITY.assetRegister);
+  const gate = useActionAvailability(FEATURE_CAPABILITY.assetRegisterSuggested);
   useEffect(() => () => { if (flashTimerRef.current) clearTimeout(flashTimerRef.current); }, []);
 
   const doRegister = async (s: RegistrationSuggestion) => {

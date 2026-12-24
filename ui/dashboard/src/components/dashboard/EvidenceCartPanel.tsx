@@ -129,9 +129,10 @@ export default function EvidenceCartPanel({ onFlash }: {
     }
     if (asked.current === mine) setPhase(next);
   };
-  // #283: disabled, with the reason and the CLI alternative, only when
-  // /api/version says POST /api/evidence/cart/export is not mounted. A 401/403
-  // from the export itself reads as a refusal; the server stays authoritative.
+  // #283, #276: disabled, with the reason and the CLI alternative, only when
+  // /api/version says POST /api/evidence/cart/export is not mounted, or that this
+  // credential does not hold its scope. A 401/403 from the export itself reads as
+  // a refusal; the server stays authoritative.
   const exportGate = useActionAvailability(
     FEATURE_CAPABILITY.evidenceCartExport,
     phase.kind === 'failed' ? phase.failure.status : null,
@@ -193,9 +194,9 @@ export default function EvidenceCartPanel({ onFlash }: {
             data-testid="cart-export"
             onClick={() => { void openConfirm(); }}
             disabled={phase.kind === 'busy' || cart.items.length === 0 || over || !exportGate.enabled}
-            aria-describedby={exportGate.unavailable ? 'cart-export-unavailable' : undefined}
+            aria-describedby={exportGate.enabled ? undefined : 'cart-export-unavailable'}
             title={!exportGate.enabled
-              ? `Not available on this server: ${exportGate.reason}`
+              ? `${exportGate.unavailable ? 'Not available on this server' : 'Not permitted'}: ${exportGate.reason}`
               : over ? `At most ${MAX_CART_ITEMS} items per export` : 'Export the cart as one signed Evidence Bundle'}
             className={clsx(
               'px-2 py-0.5 rounded border text-[10px] font-medium',
@@ -206,7 +207,7 @@ export default function EvidenceCartPanel({ onFlash }: {
         </span>
       </div>
 
-      {exportGate.unavailable && (
+      {!exportGate.enabled && (
         <div className="mt-2">
           <ActionGateNote id="cart-export-unavailable" availability={exportGate} />
         </div>
