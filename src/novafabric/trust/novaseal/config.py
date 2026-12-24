@@ -310,6 +310,21 @@ def resolve_merkle_db_uri(config_path: Path | None = None) -> str:
     return str(_merkle_location(configured))
 
 
+def log_place_is_a_guess() -> bool:
+    """Whether the default log is used while the config has a key that nothing reads.
+
+    That key may be a misspelt ``merkle_db``. What the default log does not hold then
+    proves nothing about the log this host seals into.
+
+    Raises:
+        SealConfigError: as :func:`resolve_merkle_db_uri`.
+    """
+    if os.environ.get("NOVAFABRIC_SEAL_DB_PATH"):
+        return False
+    _, raw = _discovered_config()
+    return raw is not None and not raw.get("merkle_db") and bool(unknown_seal_keys(raw))
+
+
 def resolve_merkle_db_path() -> Path:
     """``resolve_merkle_db_uri()`` for callers that need a SQLite file.
 

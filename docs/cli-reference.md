@@ -4452,13 +4452,13 @@ SKIP means the category was not assessed. It is neither a finding nor a clean re
 | `digest_mismatch` | a file or `capsule.yaml` differs from what was sealed; `integrity_detail` names it | FAIL, exit `1` |
 | `seal_invalid` | the files match the envelope and the seal does not verify: signature, certificate, timestamp token, log entry, capsule id, recorded capture tampering, or a link or special file in the capsule. Also a [removed seal](architecture/sealing-and-verification.md#a-removed-seal) | FAIL, exit `1` |
 | `unbound_evidence` | the seal verifies but records no evidence digests at all (as older releases did), so it covers none of the files | FAIL, exit `1` |
-| `unverifiable` | `.seal` is present but its envelope is missing, unreadable or not an envelope, or `novaseal.yaml` cannot be used | FAIL, exit `1` |
+| `unverifiable` | `.seal` is present but its envelope is missing, unreadable or not an envelope, or the NovaSeal configuration cannot be used. Also a capsule **without a seal**, even one that was never sealed, when it is not known which log to search for a removed one: `novaseal.yaml` cannot be used, `NOVAFABRIC_SEAL_CONFIG` names a missing file, or there is an unknown key and no `merkle_db` | FAIL, exit `1` |
 
 A seal that verifies is **not** proof of who sealed: anyone can seal a capsule with their own key. `signer_trust` (the `Signer:` line) is `self-asserted` unless an anchor configured in `novaseal.yaml` vouches for the signer (`local-ca-pinned`, `ca-anchored`), and `not_checked` when no seal verified. When `novaseal.yaml` sets `ca_bundle`, a seal whose signer that chain does not vouch for is `seal_invalid`; an unsealed capsule is still not failed. Other files derived after sealing (such as a C2PA manifest) do not fail. A file the signed manifest names with a `*_ref` field does count if it was added after sealing.
 
 **Completeness.** `completeness` (the `Completeness:` line) is `incomplete`, and the report FAIL with exit `1`, when a top-level `*.jsonl` file has an unreadable line or cannot be read, the capture stopped part way, or `tool-calls.jsonl` holds fewer distinct `tool_call_id`s than `tool_call_count`; `completeness_detail` names each. Otherwise it is `unknown`: nothing in a capsule shows that every event of the run was recorded.
 
-Removing `.seal` can leave an `unsealed` capsule, which can PASS: `nova assure` does not require a seal without `--strict`, and `--require` cannot demand one. Only where the configured NovaSeal log records the run does a removal fail, as in `nova verify`. A PASS on an unsealed capsule says nothing about whether it was edited.
+Removing `.seal` can leave an `unsealed` capsule, which can PASS: `nova assure` does not require a seal without `--strict`, and `--require` cannot demand one. A removal fails only where the configured NovaSeal log records the run, as in `nova verify`, or where the place of that log is unknown (`unverifiable` above). A PASS on an unsealed capsule says nothing about whether it was edited.
 
 **Requiring checks.** `--require` names checks that must be PASS for this run, for a CI gate:
 
