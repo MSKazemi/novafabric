@@ -443,34 +443,51 @@ def query_runs(
         f"SELECT COUNT(*) FROM runs_cache WHERE {' AND '.join(where_parts)}", params
     ).fetchone()[0]
 
-    # The cursor position is applied after the count: it selects the page only.
-    seek_parts: list[str] = []
-    seek_params: list[Any] = []
-    if after is not None:
-        if after[0] is None:
-            # Cursor already in the NULL created_at tail: page by run_id.
-            seek_parts.append("(created_at IS NULL AND run_id < ?)")
-            seek_params.append(after[1])
+    return _page(
+        conn, " AND ".join(where_parts), params, limit=limit, offset=offset, after=after
+    ), total
+
+
+def _page(
+    conn: sqlite3.Connection,
+    where: str,
+    params: list[Any],
+    *,
+    limit: int,
+    offset: int,
+    after: tuple[str | None, str] | None,
+) -> list[dict[str, Any]]:
+    """The rows of one page, newest first, undated runs last."""
+
+    def fetch(seek: str, seek_params: list[Any], limit: int, offset: int = 0) -> list[Any]:
+        return conn.execute(
+            f"SELECT * FROM runs_cache WHERE {where}{seek}"
+            " ORDER BY created_at DESC, run_id DESC LIMIT ? OFFSET ?",
+            [*params, *seek_params, limit, offset],
+        ).fetchall()
+
+    if after is None:
+        rows = fetch("", [], limit, offset)
+    else:
+        # The dated runs older than the cursor, then the undated ones, as two
+        # statements: "older OR undated" in one makes SQLite walk the index from the
+        # newest run, or read and sort every older run, for each page.
+        created_at, run_id = after
+        rows = []
+        tail, tail_params = " AND created_at IS NULL", list[Any]()
+        if created_at is None:
+            tail, tail_params = f"{tail} AND run_id < ?", [run_id]
         else:
-            # DESC keyset: strictly older than the cursor position — plus the
-            # NULL tail, which sorts after every non-NULL created_at.
-            seek_parts.append(
-                "((created_at, run_id) < (?, ?) OR created_at IS NULL)"
-            )
-            seek_params.extend([after[0], after[1]])
-    where = " AND ".join([*where_parts, *seek_parts])
-    rows = conn.execute(
-        f"SELECT * FROM runs_cache WHERE {where} ORDER BY created_at DESC, run_id DESC"
-        f" LIMIT ? OFFSET ?",
-        [*params, *seek_params, limit, 0 if after is not None else offset],
-    ).fetchall()
+            rows = fetch(" AND (created_at, run_id) < (?, ?)", [created_at, run_id], limit)
+        if len(rows) < limit:
+            rows += fetch(tail, tail_params, limit - len(rows))
     out = []
     for row in rows:
         d = dict(row)
         cmd = d.pop("command_json", None)
         d["command"] = json.loads(cmd) if cmd else []
         out.append(d)
-    return out, total
+    return out
 
 
 def _window_where(

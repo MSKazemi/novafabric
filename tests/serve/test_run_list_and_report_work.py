@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from novafabric.registry import runs_cache
 from novafabric.registry import store as registry_store
-from novafabric.registry.runs_cache import PAGE_CACHE_KIB, ensure_runs_cache
+from novafabric.registry.runs_cache import PAGE_CACHE_KIB, ensure_runs_cache, query_runs
 from novafabric.serve import reports
 from novafabric.serve.app import create_app
 
@@ -163,3 +163,63 @@ def test_the_run_lists_have_the_larger_page_cache(
     listed = [size for size, sql in opened if "nf_text_matches" in sql]
     assert listed
     assert set(listed) == {-PAGE_CACHE_KIB}
+
+
+# ── one page of the list ─────────────────────────────────────────────────────
+
+_FILTERS: list[dict[str, Any]] = [
+    {},
+    {"status": "failure"},
+    {"since": "2026-07-05"},
+    {"until": "2026-07-09"},
+    {"since": "2026-07-05", "until": "2026-07-09", "status": "success"},
+    {"q": "agent-3"},
+    {"q": "nowhere"},
+]
+
+
+def _matching(rows: list[dict[str, Any]], f: dict[str, Any]) -> list[str]:
+    def keep(r: dict[str, Any]) -> bool:
+        day = (r["created_at"] or "")[:10]
+        return (
+            f.get("status", r["status"]) == r["status"]
+            and f.get("since", "") <= day
+            and ("until" not in f or "" < day <= f["until"])
+            and f.get("q", "") in " ".join(r["command"])
+        )
+
+    return [r["run_id"] for r in rows if keep(r)]
+
+
+@pytest.mark.parametrize("filters", _FILTERS)
+def test_the_cursor_pages_hold_every_run_once_in_order(
+    tmp_path: Path, filters: dict[str, Any]
+) -> None:
+    db = tmp_path / "registry.db"
+    expected = _matching(_seed(db, 600), filters)
+    conn = registry_store.get_connection(db)
+    walked: list[str] = []
+    after: tuple[str | None, str] | None = None
+    # 7 ends pages inside a shared time, between the dated and the undated runs, and in both.
+    for _ in range(600):
+        page, total = query_runs(conn, limit=7, after=after, **filters)
+        assert total == len(expected)
+        walked += [r["run_id"] for r in page]
+        if len(page) < 7:
+            break
+        after = (page[-1]["created_at"], page[-1]["run_id"])
+    conn.close()
+    assert walked == expected
+
+
+def test_a_page_deep_in_the_list_reads_no_more_runs_than_the_first(tmp_path: Path) -> None:
+    db = tmp_path / "registry.db"
+    rows = _seed(db)
+    conn = registry_store.get_connection(db)
+    count = _steps(conn, lambda: query_runs(conn, limit=0))
+    first = _steps(conn, lambda: query_runs(conn, limit=20)) - count
+    for depth in (20, 1500, 2900, 2980):
+        cursor = (rows[depth]["created_at"], rows[depth]["run_id"])
+        page = _steps(conn, lambda cursor=cursor: query_runs(conn, limit=20, after=cursor))
+        assert page - count < 3 * first, f"after {depth} runs"
+    conn.close()
