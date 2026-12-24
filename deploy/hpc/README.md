@@ -315,7 +315,7 @@ limit is reached, the events not yet acknowledged stay in the spool, and `epilog
 drain saves its position about once a second, so a drain killed at the limit is not lost work: the
 next one goes on from there and sends at most about the last second again. Run the forwarder on it
 again before the directory is cleared (`/tmp` is cleared on reboot); it is drained when the
-forwarder exits `0`. A job killed while it wrote an event can leave a `*.jsonl.tmp` file, which a
+forwarder exits `0`. A job killed while it wrote an event can leave a `*.jsonl.staged` file, which a
 drain sends only once the file is 5 minutes old; until then the forwarder exits `3`. An `.unreadable` file
 holds events that were **not** sent (see §2e): do not clear it with the directory.
 

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -26,6 +28,7 @@ func TestWriterFollowsTheFormatCases(t *testing.T) {
 			Checkpoint *string
 			Segments   []struct{ Seq uint64 }
 			Others     []string
+			Leftovers  []struct{ Name string }
 			NextSeq    uint64 `json:"next_seq"`
 		}
 	}
@@ -41,6 +44,10 @@ func TestWriterFollowsTheFormatCases(t *testing.T) {
 			files := map[string]string{}
 			for _, name := range c.Others {
 				files[name] = ""
+			}
+			for _, left := range c.Leftovers {
+				name := strings.ReplaceAll(left.Name, "{pid}", strconv.Itoa(os.Getpid()))
+				files[name] = "a killed writer's event"
 			}
 			for _, seg := range c.Segments {
 				files[fmt.Sprintf("%020d.jsonl", seg.Seq)] = ""
@@ -66,6 +73,14 @@ func TestWriterFollowsTheFormatCases(t *testing.T) {
 			binary.LittleEndian.PutUint64(header[4:12], c.NextSeq)
 			if want := string(header) + "{\"e\":9}\n"; string(got) != want {
 				t.Fatalf("segment is %q, want %q", got, want)
+			}
+			for name, content := range files {
+				if after, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(after) != content {
+					t.Errorf("the write changed %s: %q, %v", name, after, err)
+				}
+			}
+			if entries, _ := os.ReadDir(dir); len(entries) != len(files)+1 {
+				t.Errorf("%d files, want %d: the write left one behind", len(entries), len(files)+1)
 			}
 		})
 	}

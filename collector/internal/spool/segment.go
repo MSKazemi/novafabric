@@ -4,11 +4,13 @@
 package spool
 
 import (
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // headerSize is the fixed byte length of every segment file header.
@@ -60,7 +62,32 @@ func decodeHeader(buf [headerSize]byte) (segmentHeader, error) {
 	return h, nil
 }
 
-// segmentWriter stages events into a <seq>.jsonl.tmp file and atomically
+// Suffixes of a file that holds an event its writer has not committed yet. Writers up to
+// v0.123.0 used oldStagedSuffix; recovery accepts both.
+const (
+	stagedSuffix    = ".jsonl.staged"
+	oldStagedSuffix = ".jsonl.tmp"
+)
+
+// StagedName returns the name under which a writer stages the event it wants to commit as
+// seq: <seq>.<pid>.<random>.jsonl.staged.
+//
+// The random part keeps a writer from ever meeting the file of a killed one: a container
+// that restarts gives its writer the same PID, and the killed writer never used its
+// sequence. The suffix differs from the old one because a released forwarder deletes a
+// *.jsonl.tmp whose sequence was used again; it leaves a suffix it does not know alone.
+func StagedName(seq uint64) string {
+	var random [8]byte
+	_, _ = rand.Read(random[:]) // never fails (crypto/rand)
+	return fmt.Sprintf("%020d.%d.%x%s", seq, os.Getpid(), random, stagedSuffix)
+}
+
+// isStaged reports whether name is that of a staged file, of this or an older version.
+func isStaged(name string) bool {
+	return strings.HasSuffix(name, stagedSuffix) || strings.HasSuffix(name, oldStagedSuffix)
+}
+
+// segmentWriter stages events into a file named by StagedName and atomically
 // promotes it to <seq>.jsonl on commit.
 //
 // The only atomic commit primitive used is os.Rename.  No flock, mmap, or
@@ -73,13 +100,13 @@ type segmentWriter struct {
 	file    *os.File
 }
 
-// newSegmentWriter opens a new <seq>.jsonl.tmp file, writes the 16-byte header,
+// newSegmentWriter opens a new staged file, writes the 16-byte header,
 // and returns a segmentWriter ready to accept events.
 func newSegmentWriter(dir string, seq uint64) (*segmentWriter, error) {
-	tmpPath := filepath.Join(dir, fmt.Sprintf("%020d.jsonl.tmp", seq))
+	tmpPath := filepath.Join(dir, StagedName(seq))
 	dstPath := filepath.Join(dir, fmt.Sprintf("%020d.jsonl", seq))
 
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("spool: open segment tmp %s: %w", tmpPath, err)
 	}
@@ -118,7 +145,7 @@ func (sw *segmentWriter) writeEvent(data []byte) error {
 }
 
 // commit sets the write-complete flag to 1 in the header, fsyncs, then
-// atomically renames the .tmp file to .jsonl.
+// atomically renames the staged file to .jsonl.
 //
 // The function seeks back to byte 12 to overwrite the WriteComplete flag
 // without rewriting the entire header.
@@ -149,7 +176,7 @@ func (sw *segmentWriter) commit() error {
 	return nil
 }
 
-// abort closes and removes the .tmp file without committing.
+// abort closes and removes the staged file without committing.
 func (sw *segmentWriter) abort() {
 	_ = sw.file.Close()
 	_ = os.Remove(sw.tmpPath)

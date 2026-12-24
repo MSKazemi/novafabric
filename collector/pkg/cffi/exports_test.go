@@ -79,9 +79,8 @@ func TestNoTempFileIsLeftBehind(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tmps, _ := filepath.Glob(filepath.Join(dir, "*.tmp"))
-	if len(tmps) != 0 {
-		t.Fatalf("temp files left: %v", tmps)
+	if all, _ := filepath.Glob(filepath.Join(dir, "*")); len(all) != 3 {
+		t.Fatalf("temp files left: %v", all)
 	}
 	if got := len(segments(t, dir)); got != 3 {
 		t.Fatalf("want 3 segments, got %d", got)

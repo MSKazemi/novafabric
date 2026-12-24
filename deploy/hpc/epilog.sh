@@ -155,7 +155,7 @@ else
     rc=$?
     case "${rc}" in
         0) log "spool ${SPOOL_DIR} drained" ;;
-        3) log "spool ${SPOOL_DIR} not empty after the drain limits; kept for a later drain (or it holds *.unreadable or *.jsonl.tmp files)" ;;
+        3) log "spool ${SPOOL_DIR} not empty after the drain limits; kept for a later drain (or it holds *.unreadable or *.jsonl.staged files)" ;;
         4) log "another forwarder is draining spool ${SPOOL_DIR}; not drained here, kept" ;;
         124|143|137) log "spool drain gave up after ${DRAIN_TIMEOUT} s; spool ${SPOOL_DIR} kept" ;;
         *) log "spool drain failed: exit ${rc}; spool ${SPOOL_DIR} kept" ;;

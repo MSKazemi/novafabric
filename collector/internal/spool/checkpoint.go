@@ -12,12 +12,13 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
 
-// tmpGrace is how old a .jsonl.tmp must be before recovery treats it as a
-// crashed writer's and removes it; younger ones may belong to a live writer.
+// tmpGrace is how old a staged file must be before recovery treats it as a
+// crashed writer's and commits or removes it; younger ones may belong to a live writer.
 const tmpGrace = 5 * time.Minute
 
 // checkpointFile is the name of the checkpoint JSON file within the spool dir.
@@ -184,9 +185,8 @@ func partlyAcked(path string, cp *Checkpoint) (resume int64, ok bool) {
 }
 
 // recoverSegments scans dir and returns the paths of all fully committed
-// .jsonl segment files, sorted by sequence number.  Any .jsonl.tmp files
-// are discarded (logged at WARN level for each one) — they represent
-// incomplete writes from a prior process that crashed before committing.
+// .jsonl segment files, sorted by sequence number. A complete event that a killed
+// writer staged is committed first; a half-written one is deleted (both with a warning).
 func recoverSegments(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -196,28 +196,16 @@ func recoverSegments(dir string) ([]string, error) {
 	var segments []string
 	for _, e := range entries {
 		name := e.Name()
-		if strings.HasSuffix(name, ".jsonl.tmp") {
-			fullPath := filepath.Join(dir, name)
+		if isStaged(name) {
 			// Review go-collector-ts-packages-04: a writer in another process holds
 			// its temp file for milliseconds between write and rename; deleting it
 			// on every forwarder restart lost that event silently. Only a temp file
 			// older than tmpGrace is a crashed writer's.
-			if info, statErr := e.Info(); statErr == nil && time.Since(info.ModTime()) < tmpGrace {
+			if info, statErr := e.Info(); statErr != nil || time.Since(info.ModTime()) < tmpGrace {
 				continue
 			}
-			// A temp that finished writing (header WriteComplete=1, fsynced) whose rename a
-			// power loss did not persist holds an acknowledged-to-the-writer event: promote it
-			// (review go-collector-ts-packages-16). Never over an existing segment.
-			if promoted, ok := promoteCompleteTmp(dir, fullPath); ok {
+			if promoted := recoverStaged(dir, filepath.Join(dir, name)); promoted != "" {
 				segments = append(segments, promoted)
-				continue
-			}
-			// Incomplete segment from a crashed writer — discard it.
-			slog.Warn("spool: discarding incomplete segment from crashed writer",
-				"path", fullPath)
-			if rmErr := os.Remove(fullPath); rmErr != nil {
-				slog.Warn("spool: failed to remove incomplete segment",
-					"path", fullPath, "error", rmErr)
 			}
 			continue
 		}
@@ -229,6 +217,37 @@ func recoverSegments(dir string) ([]string, error) {
 	// Sort by filename, which sorts by sequence number (zero-padded 20-digit format).
 	sort.Strings(segments)
 	return segments, nil
+}
+
+// recoverStaged commits the event a crashed writer staged at path and returns the new
+// segment, or "" if there is none. It deletes a file only if it knows that its event is
+// half-written or committed already; one it cannot read or commit now is kept for the next
+// start.
+func recoverStaged(dir, path string) string {
+	hdr, complete, err := stagedHeader(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "" // its writer has just committed it
+	}
+	if err == nil && !complete {
+		slog.Warn("spool: discarding incomplete segment from crashed writer", "path", path)
+		if rmErr := os.Remove(path); rmErr != nil {
+			slog.Warn("spool: failed to remove incomplete segment", "path", path, "error", rmErr)
+		}
+		return ""
+	}
+	var dst string
+	if err == nil {
+		// A temp that finished writing (header WriteComplete=1, fsynced) whose rename a
+		// power loss did not persist holds an acknowledged-to-the-writer event: promote it
+		// (review go-collector-ts-packages-16). Never over an existing segment.
+		dst, err = promoteStaged(dir, path, hdr)
+	}
+	if err != nil {
+		slog.Warn("spool: could not commit the event a crashed writer left; it is kept, unsent",
+			"path", path, "error", err)
+		return ""
+	}
+	return dst
 }
 
 // setHeaderSeq rewrites and syncs the sequence in a segment file's header.
@@ -246,25 +265,33 @@ func setHeaderSeq(path string, seq uint64) error {
 	return errors.Join(err, f.Close())
 }
 
-// completeTmpHeader returns the header of a .jsonl.tmp file whose writer finished writing the
-// event but may not have committed it; false for a half-written or unreadable one.
-func completeTmpHeader(path string) (segmentHeader, bool) {
+// stagedHeader reads the header of a staged file. complete is false for a half-written
+// event. An error means that the file could not be read, or that its complete event has a
+// format this version does not know.
+func stagedHeader(path string) (hdr segmentHeader, complete bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return segmentHeader{}, false
+		return segmentHeader{}, false, err
 	}
 	defer f.Close()
 	var buf [headerSize]byte
 	if _, err := io.ReadFull(f, buf[:]); err != nil {
-		return segmentHeader{}, false
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return segmentHeader{}, false, nil
+		}
+		return segmentHeader{}, false, err
 	}
-	hdr, err := decodeHeader(buf)
-	return hdr, err == nil && hdr.WriteComplete == 1
+	if buf[12] != 1 {
+		return segmentHeader{}, false, nil
+	}
+	hdr, err = decodeHeader(buf)
+	return hdr, err == nil, err
 }
 
-// UncommittedEvents counts the temp files in dir that hold a complete event. Its writer is
-// about to commit it, or was killed first; recovery promotes the file once it is older than
-// tmpGrace. Until then a drain does not send it, so a spool that holds one is not drained.
+// UncommittedEvents counts the staged files in dir that hold a complete event, or that
+// cannot be read and so may hold one. The writer is about to commit it, or was killed first;
+// recovery commits it once it is older than tmpGrace. Until then a drain does not send it, so
+// a spool that holds one is not drained.
 func UncommittedEvents(dir string) (int, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -272,65 +299,71 @@ func UncommittedEvents(dir string) (int, error) {
 	}
 	n := 0
 	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".jsonl.tmp") {
+		if !isStaged(e.Name()) {
 			continue
 		}
-		if _, ok := completeTmpHeader(filepath.Join(dir, e.Name())); ok {
+		_, complete, err := stagedHeader(filepath.Join(dir, e.Name()))
+		if complete || (err != nil && !errors.Is(err, fs.ErrNotExist)) {
 			n++
 		}
 	}
 	return n, nil
 }
 
-// promoteCompleteTmp renames a completed <seq>[.pid].jsonl.tmp to <seq>.jsonl and returns the
-// new path. It reports false (leaving the file for the caller to discard) when the header is
-// unreadable, the writer had not finished, the sequence in the header disagrees with the
-// name, or a committed segment with that sequence already exists.
+// promoteStaged commits the complete event at path as a segment and returns the segment's
+// path, or "" if its writer had committed it before it was killed.
 //
-// A sequence the checkpoint has reached would be skipped by the reader and then deleted as
-// acknowledged, so such a segment is given a new one above the checkpoint and every committed
-// segment. If it had been forwarded after all, it is sent twice (delivery is at least once).
-func promoteCompleteTmp(dir, tmpPath string) (string, bool) {
-	hdr, ok := completeTmpHeader(tmpPath)
-	if !ok {
-		return "", false
-	}
-	base := filepath.Base(tmpPath)
-	if seqFromPath(strings.SplitN(base, ".", 2)[0]) != hdr.Seq {
-		return "", false
+// The event gets the first free sequence from the one in its name. The header does not
+// decide: a writer that was killed while it moved to another sequence left the two
+// different. Another writer may have used the sequence since, and one the checkpoint has
+// reached would be skipped by the reader and then deleted as acknowledged, so the search
+// starts above the checkpoint. An event that had been forwarded after all is sent twice
+// (delivery is at least once).
+func promoteStaged(dir, path string, hdr segmentHeader) (string, error) {
+	name, _, _ := strings.Cut(filepath.Base(path), ".")
+	seq, err := strconv.ParseUint(name, 10, 64)
+	if err != nil {
+		seq = hdr.Seq
 	}
 	cp, err := LoadCheckpoint(dir)
 	if err != nil {
-		return "", false
+		return "", err
 	}
-	seq, renumber := hdr.Seq, cp.HasAcked() && hdr.Seq <= cp.LastAckSeq()
-	if renumber {
+	if cp.HasAcked() && seq <= cp.LastAckSeq() {
 		seq = cp.LastAckSeq() + 1
 	}
-	var dst string
-	for {
-		if renumber {
-			if err := setHeaderSeq(tmpPath, seq); err != nil {
-				slog.Warn("spool: could not renumber a completed temp segment", "path", tmpPath, "error", err)
-				return "", false
+	self, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	for ; ; seq++ {
+		dst := filepath.Join(dir, fmt.Sprintf("%020d.jsonl", seq))
+		if taken, err := os.Lstat(dst); err == nil {
+			if os.SameFile(self, taken) {
+				return "", os.Remove(path)
 			}
+			continue
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
 		}
-		dst = filepath.Join(dir, fmt.Sprintf("%020d.jsonl", seq))
+		if hdr.Seq != seq {
+			if err := setHeaderSeq(path, seq); err != nil {
+				return "", err
+			}
+			hdr.Seq = seq
+		}
 		// link(2) fails if dst exists, where rename(2) would replace a committed segment.
-		err := os.Link(tmpPath, dst)
-		if err == nil {
-			break
+		if err := os.Link(path, dst); errors.Is(err, fs.ErrExist) {
+			continue
+		} else if err != nil {
+			return "", err
 		}
-		if !renumber || !errors.Is(err, fs.ErrExist) {
-			return "", false
+		_ = os.Remove(path)
+		if err := syncDirFn(dir); err != nil {
+			slog.Warn("spool: promoted a completed temp segment but the directory fsync failed",
+				"path", dst, "error", err)
 		}
-		seq++
+		slog.Warn("spool: committed the event a crashed writer had staged", "path", dst)
+		return dst, nil
 	}
-	_ = os.Remove(tmpPath)
-	if err := syncDirFn(dir); err != nil {
-		slog.Warn("spool: promoted a completed temp segment but the directory fsync failed",
-			"path", dst, "error", err)
-	}
-	slog.Warn("spool: promoted a completed temp segment whose rename was not persisted", "path", dst)
-	return dst, true
 }

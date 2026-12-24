@@ -6,7 +6,7 @@ The Go shared library (libnovaspool.so) is built via::
 
 If the shared library is not present, falls back to a pure-Python atomic-rename
 spool implementation that matches the Go spool wire format (16-byte binary header
-+ JSONL event body, committed via os.rename from a .tmp staging file).
++ JSONL event body, committed via os.link from a .staged file).
 
 Usage::
 
@@ -218,7 +218,7 @@ def _segment_bytes(data: bytes) -> int:
 def _scan_segments(spool_dir: Path) -> list[tuple[int, Path, int]]:
     """Committed ``<seq>.jsonl`` segments as ``(seq, path, size)``, oldest first.
 
-    Staging ``.jsonl.tmp`` files, ``checkpoint.json`` and anything that is not a
+    Staged files, ``checkpoint.json`` and anything that is not a
     regular file are ignored. An unreadable directory reads as empty: the write
     that follows fails on its own and is counted there.
     """
@@ -389,14 +389,14 @@ class _PurePythonSpool:
     """Pure-Python spool writer; the same on-disk format and rules as the Go writer.
 
     Each call to ``write()`` commits one new segment ``<seq:020d>.jsonl``: a
-    16-byte header plus the event. It is staged as ``<seq>.<pid>.jsonl.tmp`` and
-    committed with ``link(2)``, which fails when the name exists — ``rename(2)``
-    silently replaced another process's segment. The sequence starts above every
-    committed segment and the forwarder's ``checkpoint.json``, so a new writer
-    never reuses an acknowledged number the reader would skip. Only segments the
-    checkpoint acknowledges are ever evicted; a spool full of unforwarded events
-    raises :class:`SpoolFullError` (review capture-runners-16, mirroring
-    go-collector-ts-packages-03).
+    16-byte header plus the event. It is staged as
+    ``<seq>.<pid>.<random>.jsonl.staged`` and committed with ``link(2)``, which fails
+    when the name exists — ``rename(2)`` silently replaced another process's segment.
+    The sequence starts above every committed segment and the forwarder's
+    ``checkpoint.json``, so a new writer never reuses an acknowledged number the
+    reader would skip. Only segments the checkpoint acknowledges are ever evicted; a
+    spool full of unforwarded events raises :class:`SpoolFullError` (review
+    capture-runners-16, mirroring go-collector-ts-packages-03).
 
     Thread-safe: a ``threading.Lock`` serialises writes in this process; ``link``
     arbitrates between processes (it is a POSIX commit primitive, not a lock, and
@@ -497,7 +497,10 @@ class _PurePythonSpool:
 
     def _write_segment(self, seq: int, data: bytes) -> int:
         """Commit *data* at the first free sequence from *seq*; return that sequence."""
-        tmp_path = self._dir / f"{seq:020d}.{self._pid}.jsonl.tmp"
+        # Random, as in Go's spool.StagedName: a killed writer's file can carry this PID and
+        # this sequence (a restarted container reuses both). It holds an event; leave it.
+        name = f"{seq:020d}.{self._pid}.{os.urandom(8).hex()}.jsonl.staged"
+        tmp_path = self._dir / name
         body = data if data.endswith(b"\n") else data + b"\n"
         fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:

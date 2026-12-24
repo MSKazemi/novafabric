@@ -162,11 +162,8 @@ func writeBounded(dir string, data []byte, maxBytes int64) error {
 	if err != nil {
 		return err
 	}
-	// The temp name carries the PID, so two processes never share one; it keeps
-	// the .jsonl.tmp suffix the spool's crash recovery looks for.
-	tmpPath := filepath.Join(dir, fmt.Sprintf("%020d.%d.jsonl.tmp", seq, os.Getpid()))
+	tmpPath := filepath.Join(dir, spool.StagedName(seq))
 	if err := writeTemp(tmpPath, seq, data); err != nil {
-		_ = os.Remove(tmpPath)
 		return err
 	}
 	defer func() { _ = os.Remove(tmpPath) }()
@@ -231,7 +228,8 @@ func nextSeq(dir string) (uint64, error) {
 	return next, nil
 }
 
-// writeTemp writes the header, the event and the WriteComplete flag, and fsyncs.
+// writeTemp writes the header, the event and the WriteComplete flag, and fsyncs. If it
+// fails it removes the file, but never one it did not create.
 //
 // Wire layout (little-endian, mirrors spool/segment.go):
 //
@@ -262,10 +260,12 @@ func writeTemp(path string, seq uint64, data []byte) error {
 	} {
 		if err := step.run(); err != nil {
 			_ = f.Close()
+			_ = os.Remove(path)
 			return fmt.Errorf("SpoolWrite: %s: %w", step.what, err)
 		}
 	}
 	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
 		return fmt.Errorf("SpoolWrite: close: %w", err)
 	}
 	return nil

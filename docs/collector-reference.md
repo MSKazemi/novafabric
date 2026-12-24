@@ -132,7 +132,7 @@ Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
 | `--subject-prefix P` | `nova.evidence` | `NOVAFABRIC_SPOOL_SUBJECT` | Each event goes to `<P>.<run_id>`; an event with no parseable `run_id`, or a `run_id` that is not one NATS subject token (it contains a space, control character, `.`, `*` or `>`, or is over 256 bytes), goes to `<P>.unknown` |
 | `--interval D` | `500ms` | — | Pause between drain passes (Go duration: `500ms`, `2s`). Must be positive |
 | `--max-events N` | `1000` | — | Most events read and published in one pass. Must be positive |
-| `--drain-until-empty` | off | — | Job-end mode (experimental): run drain passes until the spool is empty, then exit `0`. It stops early at `--max-passes` or `--drain-timeout`, keeps the events it did not forward and exits `3`. It also exits `3` when the spool holds `*.unreadable` segments, or a complete event its writer was killed before committing (a `*.jsonl.tmp` file; a drain started 5 minutes after it was written sends it). It never deletes the spool, and it does not stay resident |
+| `--drain-until-empty` | off | — | Job-end mode (experimental): run drain passes until the spool is empty, then exit `0`. It stops early at `--max-passes` or `--drain-timeout`, keeps the events it did not forward and exits `3`. It also exits `3` when the spool holds `*.unreadable` segments, or a complete event its writer was killed before committing (a `*.jsonl.staged` file; a drain started 5 minutes after it was written sends it). It never deletes the spool, and it does not stay resident |
 | `--max-passes N` | `100` | — | Job-end mode only: most drain passes. Must be positive |
 | `--drain-timeout D` | `60s` | — | Job-end mode only: wall-clock limit for the whole drain (Go duration: `45s`). Checked between passes, so a pass already running finishes first; if something kills it instead, what it committed is kept. Must be positive |
 
@@ -229,7 +229,7 @@ never calls that code, so the variable has no effect on it. The same is true of
 | `0` | Stopped cleanly on SIGINT/SIGTERM; also `-h` / `--help` |
 | `1` | The spool could not be opened, NATS was unreachable, the stream could not be created or was refused (`--create-stream`), a spool read failed, or an event was not acknowledged |
 | `2` | Usage error: no spool directory (neither `--spool` nor `NOVAFABRIC_SPOOL_DIR`), a zero or negative `--interval` or `--max-events`, a server URL that is not `tls://`, a credential in `--nats`, or an unknown flag |
-| `3` | Job-end mode only (`--drain-until-empty`): events are left unsent, because a pass or time limit stopped the drain, or the spool holds `*.unreadable` segments or a complete event its writer never committed (`*.jsonl.tmp`). They stay in the spool |
+| `3` | Job-end mode only (`--drain-until-empty`): events are left unsent, because a pass or time limit stopped the drain, or the spool holds `*.unreadable` segments or a complete event its writer never committed (`*.jsonl.staged`). They stay in the spool |
 | `4` | Another forwarder is draining the spool directory. Nothing was sent, and the spool is unchanged |
 
 **Files** (in the spool directory):
@@ -237,7 +237,8 @@ never calls that code, so the variable has no effect on it. The same is true of
 | File | Written by | Meaning |
 |---|---|---|
 | `<seq>.jsonl` | the spool writers | One committed segment: a 16-byte header (writer PID, 64-bit sequence, complete flag, version 1, little-endian) followed by JSONL events. `<seq>` is 20 zero-padded digits |
-| `<seq>[.<pid>].jsonl.tmp` | the spool writers | A segment being written. When the forwarder starts, a temp file older than 5 minutes is promoted if its header says the write completed, and deleted otherwise |
+| `<seq>.<pid>.<random>.jsonl.staged` | the spool writers | An event being written. A writer that is killed leaves it, and no other writer touches it. When the forwarder starts, a staged file older than 5 minutes is committed if its header says the write completed (under the next free `<seq>` if its own is taken), and deleted if the write did not complete. One the forwarder cannot read or commit is kept, with a warning. Forwarders up to v0.123.0 do not know this name: they neither send nor delete the file, and a newer one sends it |
+| `<seq>[.<pid>].jsonl.tmp` | spool writers up to v0.123.0 | The same, under the old name. The forwarder still recovers it |
 | `checkpoint.json` | the forwarder | The last acknowledged sequence and offset |
 | `forwarder.lock` | the forwarder | Empty. The running forwarder holds a lock on it; it stays when the forwarder ends. Do not delete it while one runs: a second one could then start |
 | `<seq>.jsonl.<unix-nanos>.unreadable` | the forwarder | A committed segment whose content it cannot take (unknown header version, unfinished header, a line over 1 MiB). It is renamed aside with a warning that names it, and **its events are not forwarded**. Nothing deletes it, and its bytes count toward the spool's size bound, so enough of them make writers drop new events. To re-send one after fixing it, move it into an **empty** spool directory as `<seq>.jsonl`; renamed back in place after the checkpoint has passed it, it counts as acknowledged and is deleted unsent |
