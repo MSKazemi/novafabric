@@ -426,10 +426,14 @@ Unbound keys and non-key credentials are unaffected. Each refusal is written
 to the audit log as `api_key.binding_refused` (refs only, never the key),
 at most once per (subject, reason, requested workspace, operation) per 60 s.
 
-Before turning it on, check what your bound keys are used for. A bound key that
-reads capsules back after an upload, exports evidence, runs replays, registers
-assets or scrapes `/metrics` stops working: give that job an unbound key with
-the narrowest role it needs. A webhook scoped to a workspace still receives no
+Before turning it on, run `nova server api-key list` and look for `""` in the
+`workspace` column: such a key is refused everywhere, and so is its successor when
+you rotate it. Create a new key in its place.
+
+Also check what your bound keys are used for. A bound key that reads capsules
+back after an upload, exports evidence, runs replays, registers assets or scrapes
+`/metrics` stops working: give that job an unbound key with the narrowest role it
+needs. A webhook scoped to a workspace still receives no
 `capsule.created` events (they are not attributed to a workspace).
 
 Env overrides: `NOVAFABRIC_SERVER_USAGE_{METERING_ENABLED,FLUSH_INTERVAL_S,`

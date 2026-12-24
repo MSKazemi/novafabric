@@ -1404,7 +1404,7 @@ def api_key_list_cmd(
             row["key_id"],
             row["owner"],
             ", ".join(row["roles"]),
-            row["workspace"] or "—",
+            _workspace_cell(row["workspace"]),
             row["created_at"],
             row["expires_at"] or "—",
             status,
@@ -1531,6 +1531,15 @@ def api_key_rotate_cmd(
 # ---------------------------------------------------------------------------
 # Private helpers
 # ---------------------------------------------------------------------------
+
+
+def _workspace_cell(workspace: Optional[str]) -> str:  # noqa: UP007
+    """A key's workspace for a table: a blank name in quotes, so it is not taken for none."""
+    import json
+
+    if workspace is None:
+        return "—"
+    return workspace if workspace.strip() else json.dumps(workspace)
 
 
 def _resolve_key_path(key_path: Optional[Path]) -> Path:  # noqa: UP007

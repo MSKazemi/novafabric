@@ -362,7 +362,8 @@ def _refuse_binding(ctx: AuthContext, binding: str, why: str) -> NoReturn:
     raise WorkspaceBindingError(
         REASON_INVALID,
         f"API key is bound to workspace {binding!r}, {why}; "
-        "rebind or rotate the key (ADR-0294)",
+        "create a new key for a workspace that exists, or one without a workspace "
+        "(a rotated key keeps the binding) (ADR-0294)",
         details,
     )
 

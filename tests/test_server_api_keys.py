@@ -878,6 +878,25 @@ class TestCli:
         assert key_id in result.output
         assert secret not in result.output
 
+    @pytest.mark.parametrize(
+        ("workspace", "shown"), [("", '""'), ("  ", '"  "'), (None, "—"), ("ml", "ml")]
+    )
+    def test_list_tells_a_blank_workspace_from_none(
+        self, db: Path, workspace: str | None, shown: str
+    ) -> None:
+        """An older release could store a blank name; its key must be findable."""
+        import sqlite3
+
+        from novafabric.cli.main import app
+
+        _, key_id = self._create(db)
+        with sqlite3.connect(db) as conn:
+            conn.execute("UPDATE api_keys SET workspace = ?", (workspace,))
+        result = runner.invoke(app, ["server", "api-key", "list", "--db-path", str(db)])
+        assert result.exit_code == 0, result.output
+        (row,) = [line for line in result.output.splitlines() if key_id in line]
+        assert row.split("│")[4][1:].rstrip() == shown
+
     def test_revoke_by_key_id(self, db: Path) -> None:
         from novafabric.cli.main import app
 
