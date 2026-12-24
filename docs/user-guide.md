@@ -140,6 +140,13 @@ On success:
 ✓ Capsule written: /home/me/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX  (run_id=01HXAY7M5JZ8R7K4P9DPBYK2WX)
 ```
 
+When the command fails, a second line says where its output is:
+
+```
+✗ Capsule written: /home/me/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX  (run_id=01HXAY7M5JZ8R7K4P9DPBYK2WX)
+  The command exited with status 1. Its output is in /home/me/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/outputs/stderr.txt
+```
+
 **What gets captured.** The following transports are hooked automatically via a
 `sitecustomize.py` injected over `PYTHONPATH` — no SDK decorator, no import in
 your code. If the library is not installed, its hook is silently skipped, and a

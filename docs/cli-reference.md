@@ -610,6 +610,14 @@ apart, so the never-started case prints an extra line naming the reason:
 ✗ Capsule written: ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX  (run_id=01HXAY7M5JZ8R7K4P9DPBYK2WX)
 ```
 
+A command that ran and failed prints no reason of its own, because its output goes into the
+capsule. The line after `Capsule written` says where to read it (works today):
+
+```
+✗ Capsule written: ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX  (run_id=01HXAY7M5JZ8R7K4P9DPBYK2WX)
+  The command exited with status 1. Its output is in ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/outputs/stderr.txt
+```
+
 The capsule says the same thing: its `error` block carries
 `type: WorkloadNotStarted` and the runner's reason as `message`, instead of the
 `NonZeroExit` / "Command exited with code 127" it records for a program that ran
