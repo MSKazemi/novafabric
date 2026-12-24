@@ -7,7 +7,7 @@ import { useRunIdSuggestions, useSuggestions } from '../../../lib/useSuggestions
 import CopyButton from '../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
-import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
+import { FEATURE_CAPABILITY, mayRead } from '../../../lib/featureGate';
 
 // DB-CAP-1 — Capture-level policy panel (v0.18.0, cap-004)
 function CaptureLevelPanel() {
@@ -54,7 +54,7 @@ function CaptureLevelPanel() {
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
       <div className="flex items-center justify-between">
         <div>
-          <h3 className="text-xs font-semibold text-[var(--color-text)]">Capture Level Policy</h3>
+          <h2 className="text-xs font-semibold text-[var(--color-text)]">Capture Level Policy</h2>
           <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
             cap-004 · only forensic / air_gapped change capture today
           </p>
@@ -124,7 +124,7 @@ function CaptureLevelPanel() {
             <div className="rounded border border-[color-mix(in_oklab,var(--color-status-pending)_35%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_8%,transparent)] px-3 py-2 space-y-2">
               <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">Restart required for {result.level}</p>
               <div className="relative">
-                <pre className="text-[11px] font-mono text-[var(--color-text)] pr-12">{result.instruction}</pre>
+                <pre className="text-[11px] font-mono text-[var(--color-text)] whitespace-pre-wrap break-all pr-24">{result.instruction}</pre>
                 <div className="absolute top-0 right-0">
                   <CopyButton text={result.instruction} label="cmd" />
                 </div>
@@ -164,8 +164,10 @@ export default function PolicyTab() {
   const [unsafeSkips, setUnsafeSkips] = useState('');
 
   // Suggestion pools loaded from the server
-  const assetRefs = useSuggestions(async () =>
-    (await api.listAssets({ limit: 500 })).assets.map(a => `${a.name}@${a.version}`));
+  const assetRefs = useSuggestions(async () => {
+    if (!(await mayRead('registry'))) return [];
+    return (await api.listAssets({ limit: 500 })).assets.map(a => `${a.name}@${a.version}`);
+  });
   const runs = useRunIdSuggestions(500);
 
   // Rego source linting
@@ -522,7 +524,7 @@ function PolicyTestPanel() {
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
       <div className="flex items-center justify-between">
         <div>
-          <h3 className="text-xs font-semibold text-[var(--color-text)]">Policy Test Suite</h3>
+          <h2 className="text-xs font-semibold text-[var(--color-text)]">Policy Test Suite</h2>
           <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
             Run OPA test suite against the bundle — <code className="font-mono">nova policy test</code>
           </p>
@@ -615,7 +617,7 @@ function PolicyExplainPanel() {
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
       <div>
-        <h3 className="text-xs font-semibold text-[var(--color-text)]">Policy Explain</h3>
+        <h2 className="text-xs font-semibold text-[var(--color-text)]">Policy Explain</h2>
         <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
           Look up a decision by ID from the audit log — <code className="font-mono">nova policy explain &lt;decision_id&gt;</code>
         </p>
@@ -694,7 +696,7 @@ function PolicyInventoryPanel() {
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
       <div>
-        <h3 className="text-xs font-semibold text-[var(--color-text)]">Policy Inventory</h3>
+        <h2 className="text-xs font-semibold text-[var(--color-text)]">Policy Inventory</h2>
         <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
           Rego bundle files and signed promotion policies — <code className="font-mono">nova policy list</code>
         </p>
@@ -816,7 +818,7 @@ function PolicySignPanel() {
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
       <div>
-        <h3 className="text-xs font-semibold text-[var(--color-text)]">Sign Promotion Policy</h3>
+        <h2 className="text-xs font-semibold text-[var(--color-text)]">Sign Promotion Policy</h2>
         <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
           Create a versioned ECDSA-signed maker-checker policy — <code className="font-mono">nova policy sign</code>
         </p>

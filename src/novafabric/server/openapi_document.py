@@ -122,7 +122,8 @@ _RESPONSES: Final[dict[str, dict[str, Any]]] = {
     ),
     "Unavailable": _refusal(
         "The server cannot answer now: it is busy, or the registry or the capsule store "
-        "did not answer. `Retry-After` is present when the server knows how long to wait.",
+        "did not answer or cannot be written. `Retry-After` is present when the server knows "
+        "how long to wait.",
         _ENVELOPE,
         headers={
             "Retry-After": _RETRY_AFTER,

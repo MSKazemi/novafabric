@@ -8,7 +8,8 @@ export default function CommandsTab() {
   const [selected, setSelected] = useState<CommandDef>(COMMANDS[0]!);
 
   return (
-    <div className="flex h-full overflow-hidden -m-4">
+    // Below `sm` the list stands above the command: side by side left the command one letter per line.
+    <div className="flex max-sm:flex-col sm:h-full sm:overflow-hidden -m-4">
       <CommandList selectedId={selected.id} onSelect={setSelected} />
       <CommandBuilder key={selected.id} cmd={selected} />
     </div>

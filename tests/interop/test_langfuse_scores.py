@@ -1,7 +1,9 @@
 """Offline mapping of an exported Langfuse score file onto ``Score``.
 
-The file shapes follow Langfuse's published OpenAPI document; they are not an
-export taken from a running Langfuse.
+``EXPORT`` is the unchanged answer of a self-hosted Langfuse 4.104.0 to
+``GET /api/public/v3/scores?limit=100&fields=details,subject``, with made-up scores,
+left by ``integrations/langfuse/live/check.py``. The other file shapes follow
+Langfuse's published OpenAPI document.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from novafabric.interop.langfuse_scores import (
     read_langfuse_scores,
 )
 
+EXPORT = Path(__file__).parents[1] / "fixtures/langfuse-scores/langfuse-4.104.0-api-v3.json"
 SPAN = "sha256:" + "a" * 64
 CAPSULE = "sha256:" + "b" * 64
 CARD = "sha256:" + "c" * 64
@@ -201,3 +204,45 @@ def test_a_score_of_another_capsule_is_skipped(capsule: Path) -> None:
     (item,) = import_langfuse_scores(capsule, _map(_score()))
     assert (item.status, item.score_id) == ("subject_not_in_capsule", None)
     assert not (capsule / "scores.jsonl").exists()
+
+
+def test_a_file_exported_by_a_real_langfuse_is_imported(capsule: Path) -> None:
+    (capsule / "tool-calls.jsonl").write_text(
+        json.dumps({"extensions": {"io.novafabric.result_digest": SPAN}}) + "\n", encoding="utf-8"
+    )
+    whole = annotation_subject_digest(capsule)
+    binding = EvaluatorBinding(
+        "made-up-check", CARD, source=ScoreSource.CODE, categories=frozenset({"polite"})
+    )
+    expected = {
+        "numeric": (0.25, ScoreValueType.NUMERIC, whole),
+        "numeric-observation": (3, ScoreValueType.NUMERIC, SPAN),
+        "categorical": ("polite", ScoreValueType.CATEGORICAL, whole),
+        "boolean-true": (True, ScoreValueType.BOOLEAN, SPAN),
+        "boolean-false": (False, ScoreValueType.BOOLEAN, whole),
+        "changed": (0.9, ScoreValueType.NUMERIC, whole),
+    }
+
+    result = read_langfuse_scores(
+        EXPORT,
+        subjects={
+            ("trace", "2b66f734ab9f2cab1c5e653aa3b3cc92"): whole,
+            ("observation", "45c01ec921bca8be"): SPAN,
+        },
+        evaluators={(name, "API"): binding for name in expected},
+    )
+
+    assert (result.unmapped, result.more_pages) == ((), False)
+    assert {i.langfuse_id for i in result.mapped if "comment" in i.not_carried} == {
+        "score-numeric", "score-boolean-true"}
+    for status in ("imported", "already_imported"):
+        items = import_langfuse_scores(capsule, result)
+        assert {(item.status, item.grade) for item in items} == {(status, "imported_unverified")}
+    scores = read_scores(capsule / "scores.jsonl")
+    assert len(scores) == len(expected)
+    assert {s.name: (s.value, s.value_type, s.subject) for s in scores} == expected
+    assert {s.external_ref for s in scores} == {f"langfuse:score-{name}" for name in expected}
+    assert {s.created_at for s in scores} == {"2026-12-01T10:00:00+00:00"}
+    comment = "a made-up comment that must not be imported"
+    assert comment in EXPORT.read_text(encoding="utf-8")
+    assert comment not in (capsule / "scores.jsonl").read_text(encoding="utf-8")

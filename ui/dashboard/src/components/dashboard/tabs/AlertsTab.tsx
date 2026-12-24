@@ -249,6 +249,7 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
           }
           onRetry={() => void query.refresh()}
           rowHeight={36}
+          minWidth={860}
           rowActions={(row) => (
             <Button
               size="sm"

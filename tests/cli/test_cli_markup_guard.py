@@ -18,7 +18,8 @@ The checker is an AST scan, not a regex. It looks at every call ``<recv>.print(.
 When the call does not pass ``markup=False`` and its first positional argument is an
 f-string, every top-level replacement field of that f-string is an offender unless:
 
-* its value is wrapped: ``safe(...)``, ``escape(...)``, ``markup.escape(...)``;
+* its value is wrapped: ``safe(...)``, ``escape(...)``, ``markup.escape(...)``, or a
+  helper of the same module that can only return such a call (``_escaping_helpers``);
 * it cannot carry markup: a constant, ``len()``/``int()``/``float()``/``round()``/
   ``abs()``/``bool()``/``hex()``/``oct()``/``bin()``, a comparison, a unary
   operator, a conditional whose branches are both constants, or a field with a
@@ -187,14 +188,19 @@ def _has_numeric_spec(field: ast.FormattedValue) -> bool:
     return bool(text) and (text[-1] in _NUMERIC_SPEC_TYPES or "," in text or "_" in text)
 
 
-def _is_safe_field(field: ast.FormattedValue) -> bool:
-    return _has_numeric_spec(field) or _is_safe_value(field.value)
+def _is_safe_field(field: ast.FormattedValue, helpers: set[str]) -> bool:
+    value = field.value
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+        if value.func.id in helpers:
+            return True
+    return _has_numeric_spec(field) or _is_safe_value(value)
 
 
 class _Scanner(ast.NodeVisitor):
-    def __init__(self, path: str, aliases: set[str]) -> None:
+    def __init__(self, path: str, tree: ast.Module) -> None:
         self.path = path
-        self.aliases = aliases
+        self.aliases = _console_aliases(tree)
+        self.helpers = _escaping_helpers(tree)
         self.stack: list[str] = []
         self.offenders: list[Offender] = []
 
@@ -228,7 +234,9 @@ class _Scanner(ast.NodeVisitor):
         ):
             function = self.stack[-1] if self.stack else _MODULE
             for part in node.args[0].values:
-                if isinstance(part, ast.FormattedValue) and not _is_safe_field(part):
+                if isinstance(part, ast.FormattedValue) and not _is_safe_field(
+                    part, self.helpers
+                ):
                     self.offenders.append(
                         Offender(
                             path=self.path,
@@ -243,16 +251,32 @@ class _Scanner(ast.NodeVisitor):
 def find_offenders(source: str, path: str = "<string>") -> list[Offender]:
     """Unescaped f-string fields in markup-parsed console calls in *source*."""
     tree = ast.parse(source, filename=path)
-    scanner = _Scanner(path, _console_aliases(tree))
+    scanner = _Scanner(path, tree)
     scanner.visit(tree)
     return scanner.offenders
 
 
 def _escaping_helpers(tree: ast.Module) -> set[str]:
-    """Module functions whose every ``return`` is an escape call."""
+    """Module functions whose every ``return`` is an escape call.
+
+    Not one with a decorator, or whose name is bound a second time anywhere in the module
+    (another function, a parameter, a variable, an import): a call may then not reach it.
+    """
+    bound = Counter(
+        name
+        for node in ast.walk(tree)
+        for name in (
+            [node.name] if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            else [node.arg] if isinstance(node, ast.arg)
+            else [node.id] if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)
+            else [node.asname or node.name] if isinstance(node, ast.alias)
+            else [node.name] if isinstance(node, ast.ExceptHandler) and node.name
+            else []
+        )
+    )
     helpers: set[str] = set()
     for node in tree.body:
-        if isinstance(node, ast.FunctionDef):
+        if isinstance(node, ast.FunctionDef) and not node.decorator_list and bound[node.name] == 1:
             returns = [n.value for n in ast.walk(node) if isinstance(n, ast.Return)]
             if returns and all(v is not None and _is_escape_call(v) for v in returns):
                 helpers.add(node.name)
@@ -406,6 +430,51 @@ def test_unescaped_value_in_markup_is_flagged() -> None:
 )
 def test_wrapped_value_is_not_flagged(wrapped: str) -> None:
     assert _exprs(f'console.print(f"[red]{{{wrapped}}}[/red]")') == []
+
+
+_HELPER = "def shown(value):\n    return escape(visible(value))\n"
+_USE = 'console.print(f"[red]{shown(x)}[/red] {shown(y)!r:>9}")\n'
+
+
+def test_a_helper_that_always_escapes_is_not_flagged() -> None:
+    assert _exprs(_HELPER + _USE) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        _USE,  # defined elsewhere: not seen, so not trusted
+        "def shown(value):\n    return visible(value)\n" + _USE,
+        "def shown(value):\n    if value:\n        return value\n    return escape(value)\n" + _USE,
+        "def shown(value):\n    escape(value)\n" + _USE,
+        "def shown(value):\n    return escape(value) + value\n" + _USE,
+        "@undo\n" + _HELPER + _USE,
+        _HELPER + "shown = str\n" + _USE,
+        _HELPER + "from x import shown\n" + _USE,
+        _HELPER + "def f(shown):\n    " + _USE,
+        _HELPER + "class C:\n    def shown(self, value):\n        return value\n" + _USE,
+    ],
+)
+def test_a_helper_that_may_not_escape_is_flagged(source: str) -> None:
+    assert _exprs(source) == ["shown(x)", "shown(y)"]
+
+
+def test_only_the_helpers_own_result_is_trusted() -> None:
+    assert _exprs(_HELPER + 'console.print(f"{shown(x) + y} {str(shown(x))}")') == [
+        "shown(x) + y", "str(shown(x))",
+    ]
+
+
+def test_the_helpers_of_nova_verify_print_hostile_text_as_written() -> None:
+    from rich.console import Console
+
+    from novafabric.cli import verify
+
+    hostile = "[/red] [link=https://example.invalid]x[/link] [conceal]hidden[/conceal] \\"
+    for helper in (verify._archive_text, verify._shown):
+        console = Console(record=True, width=200, color_system=None)
+        console.print(f"[red]{helper(hostile)}[/red]")
+        assert hostile in console.export_text()
 
 
 def test_markup_false_is_not_flagged() -> None:

@@ -132,8 +132,10 @@ export default function Modal({
   const titleId = useId();
 
   return (
+    // The overlay scrolls and the panel is centred by its margins: a panel taller than the
+    // window (200 % zoom) keeps its title and its buttons reachable.
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-[var(--color-bg-overlay)] p-4"
+      className="fixed inset-0 z-[60] m-0 flex overflow-y-auto bg-[var(--color-bg-overlay)] p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby={title !== undefined ? titleId : undefined}
@@ -143,7 +145,7 @@ export default function Modal({
         ref={containerRef}
         tabIndex={-1}
         className={clsx(
-          'w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] shadow-[var(--shadow-2)]',
+          'm-auto w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] shadow-[var(--shadow-2)]',
           widthClass,
         )}
         onClick={(e) => e.stopPropagation()}

@@ -22,7 +22,15 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric.diff import DiffEngine
+from novafabric.lineage._store import LineageStore
 from novafabric.promote.bundle_store import PromoteBundleStore
+from novafabric.promote.dossier_records import (
+    LineageEvidence,
+    RecordEvidence,
+    lineage_signal,
+    tool_permission_signal,
+    tool_schema_signal,
+)
 from novafabric.promote.dossier_signals import (
     EvaluationEvidence,
     EvaluationQuery,
@@ -41,14 +49,17 @@ from novafabric.trust.novaseal.capsule_verify import verify_capsule
 _MODEL_VERSION = "registry model version"
 _EVALUATION = "evaluation results"
 _HUMAN_REVIEW = "human review scores"
+_TOOL_SCHEMAS = "tool call schemas"
 
 #: Release signals a dossier has no answer for, so that their absence is never read as
-#: "nothing wrong". The first three leave the list only when their records gave one;
-#: nothing assesses the last two.
+#: "nothing wrong". The first four leave the list only when their records gave one.
+#: The last two never do: lineage records only the inputs a run declared, and a permission
+#: decision names no call, so neither record can show that it is complete.
 NOT_ASSESSED = (
     _MODEL_VERSION,
     _EVALUATION,
     _HUMAN_REVIEW,
+    _TOOL_SCHEMAS,
     "prompt and model lineage",
     "risk policy and tool behaviour rules",
 )
@@ -96,6 +107,9 @@ class PromotionDossier:
     model_version: ModelVersionEvidence
     evaluation: EvaluationEvidence
     human_review: HumanReviewEvidence
+    tool_schemas: RecordEvidence
+    tool_permissions: RecordEvidence
+    lineage: LineageEvidence
     #: Everything absent or unverified, one sentence each.
     gaps: tuple[str, ...]
     #: Signals with no answer here. Not a pass.
@@ -117,13 +131,15 @@ def build_dossier(
     model_version: ModelVersionQuery | None = None,
     evaluation: EvaluationQuery | None = None,
     data_dir: Path | None = None,
+    lineage_store: LineageStore | None = None,
 ) -> PromotionDossier:
     """Assemble the dossier for promoting *candidate* (compared with *baseline*).
 
     *ca_bundle* and *tsa_ca_bundle* anchor the capsule seals; *trust* anchors the
     proposal and approval signers. Open *policy_store* with ``read_only=True``.
     *model_version* and *evaluation* name records to join. *data_dir* holds the score
-    store of sealed capsules (default: the NovaFabric data directory).
+    store of sealed capsules (default: the NovaFabric data directory). Open
+    *lineage_store* with ``read=True``.
     """
     gaps: list[str] = []
     candidate_evidence = _capsule(candidate, "candidate", ca_bundle, tsa_ca_bundle, gaps)
@@ -147,18 +163,29 @@ def build_dossier(
         candidate, candidate_evidence.run_id, policy_store, bundle_store, trust, gaps
     )
     version_evidence = model_version_signal(candidate, model_version, gaps)
+
+    def held(capsule: Path) -> bool:
+        # The scores of every item carry the verdict, so each capsule is held to the
+        # candidate's standard. The gate reports the ones that fall short.
+        return _capsule(capsule, "item", ca_bundle, tsa_ca_bundle, []).verification == "verified"
+
     evaluation_evidence = evaluation_signal(
         candidate,
         baseline,
         evaluation,
-        candidate_verified=candidate_evidence.verification == "verified",
+        verified=held,
         gaps=gaps,
     )
     review_evidence = human_review_signal(candidate, data_dir, gaps)
+    run_id, verified = candidate_evidence.run_id, candidate_evidence.verification == "verified"
+    schema_evidence = tool_schema_signal(candidate, verified, gaps)
+    permission_evidence = tool_permission_signal(candidate, run_id, verified, gaps)
+    lineage_evidence = lineage_signal(candidate, run_id, lineage_store, verified, gaps)
     assessed = {
         _MODEL_VERSION: version_evidence.status == "attested",
         _EVALUATION: evaluation_evidence.status in ("PASS_CANDIDATE", "FAIL"),
         _HUMAN_REVIEW: review_evidence.status == "recorded",
+        _TOOL_SCHEMAS: schema_evidence.status == "recorded",
     }
     return PromotionDossier(
         candidate=candidate_evidence,
@@ -168,6 +195,9 @@ def build_dossier(
         model_version=version_evidence,
         evaluation=evaluation_evidence,
         human_review=review_evidence,
+        tool_schemas=schema_evidence,
+        tool_permissions=permission_evidence,
+        lineage=lineage_evidence,
         gaps=tuple(gaps),
         not_assessed=tuple(name for name in NOT_ASSESSED if not assessed.get(name, False)),
     )

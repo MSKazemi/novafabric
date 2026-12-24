@@ -35,7 +35,7 @@ export default function RecordLink({ side, runId, stream, recordId, tabIndex, on
       tabIndex={tabIndex}
       // Not hidden text: the cell's text stays the id, and a browser adds no space to the name.
       aria-label={`${recordId}: open in the events of run ${side}`}
-      className="rounded text-[var(--color-accent)] hover:underline focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
+      className="rounded text-[var(--color-accent)] underline decoration-dotted underline-offset-2 hover:decoration-solid focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
       onClick={e => {
         // The row around a link is itself clickable.
         e.stopPropagation();

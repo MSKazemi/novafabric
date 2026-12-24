@@ -87,7 +87,7 @@ export default function SchemaTab() {
         <div>
           <h2 className="text-sm font-semibold text-[var(--color-text)]">Capsule Event Schema</h2>
           <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
-            The 25 canonical event types + Pydantic models (cap-001 · ADR-0066)
+            The canonical event types + Pydantic models (cap-001 · ADR-0066)
           </p>
         </div>
         <div className="flex gap-1.5">
@@ -109,7 +109,7 @@ export default function SchemaTab() {
       {schema && (
         <>
           <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-3">
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2">
                 <p className={labelClass}>schema_version</p>
                 <p className="text-base font-mono font-bold text-[var(--color-text)]">{schema.schema_version}</p>
@@ -118,12 +118,10 @@ export default function SchemaTab() {
                 <p className={labelClass}>event types</p>
                 <p className="text-base font-mono font-bold text-[var(--color-text)]">{schema.event_type_count}</p>
               </div>
-              <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2 relative">
+              <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2">
                 <p className={labelClass}>spec path</p>
-                <p className="text-[11px] font-mono text-[var(--color-text-muted)] truncate pr-8">{schema.spec_path}</p>
-                <div className="absolute top-1.5 right-1.5">
-                  <CopyButton text={schema.spec_path} label="path" />
-                </div>
+                <p className="text-[11px] font-mono text-[var(--color-text-muted)] break-all mb-1.5">{schema.spec_path}</p>
+                <CopyButton text={schema.spec_path} label="path" />
               </div>
             </div>
           </section>

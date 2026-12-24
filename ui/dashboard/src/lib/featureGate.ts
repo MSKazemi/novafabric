@@ -311,6 +311,25 @@ export function useCapabilityState(capability: string): CapabilityState {
   return capabilityState(s.diagnosis, capability);
 }
 
+/**
+ * Whether a background read of `capability` (a badge, a suggestion list, a search source) should
+ * go out: resolves once the first read of the capability list has answered, or its bounded wait
+ * is over. Only a server that says it lacks the capability is not asked; `unknown` still is.
+ */
+export function mayRead(capability: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    let unsubscribe: (() => void) | null = null;
+    const answer = (): boolean => {
+      if (snap.firstReadPending) return false;
+      unsubscribe?.();
+      resolve(!isUnavailable(capabilityState(snap.diagnosis, capability)));
+      return true;
+    };
+    unsubscribe = subscribe(answer);
+    answer();
+  });
+}
+
 /** React hook: whether the shared capability answer is stale (a re-read of it failed). */
 export function useCapabilityStale(): boolean {
   adoptSettledAnswer();

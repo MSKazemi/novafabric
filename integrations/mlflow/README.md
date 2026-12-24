@@ -56,6 +56,20 @@ server does ask for one, a price list on GitHub, and works without it.
 At the end, also after a failure, Ctrl-C or `kill`, it stops the servers. It leaves the work
 folder; delete it when you are done.
 
+## Run the offline demo from a wheel
+
+`live/demo_from_wheel.py` needs no MLflow and starts no server. It installs only NovaFabric's wheel in
+a new environment, copies the [offline demo](../../examples/mlflow-demo/README.md) out of the checkout
+and runs it there, then runs every command of the demo's page as written. It prints how long each
+step took and the machine, and exits 1 on any failure:
+
+```bash
+python3 integrations/mlflow/live/demo_from_wheel.py --work ~/nova-mlflow-demo-check
+```
+
+Last run on 2026-12-24 on an AWS c7i.8xlarge (32 CPUs, 62 GiB) with Python 3.12.3: the demo and the
+six commands passed. The demo took 26 s there. That is one run, not a benchmark.
+
 ## Licences of what it downloads
 
 NovaFabric does not contain or redistribute any of this. MLflow 3.19.0, `openai` and

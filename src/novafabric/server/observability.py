@@ -3,8 +3,10 @@
 Implements the contract in ``the private design/spec/ops-observability-surface-v0.md``:
 
 - ``/livez``   — process liveness only; never checks dependencies.
-- ``/readyz``  — itemized dependency readiness (db, migrations, object_store);
-  503 when any required check fails, each check named in the JSON body.
+- ``/readyz``  — itemized dependency readiness (db, migrations, disk_space,
+  storage_writable, object_store);
+  503 when any required check fails, each check named in the JSON body. The two
+  storage checks only degrade the answer (200): stored capsules stay readable.
 - ``/v0/version`` — structured build/deployment identity, role-gated (reader).
 - ``/metrics`` — Prometheus text exposition; gated by default on the server app
   (operator may exempt via config), behind the existing token on the serve app.
@@ -80,6 +82,9 @@ logger = logging.getLogger(__name__)
 
 CHECK_OK = "ok"
 CHECK_FAIL = "fail"
+#: Something an operator must fix, while requests are still answered (reads, on a full
+#: volume). Named in the body and 0 in the gauge, but never a 503.
+CHECK_DEGRADED = "degraded"
 CHECK_SKIPPED = "skipped"
 CHECK_UNKNOWN = "unknown"
 #: A local store that does not exist yet and is created on first write
@@ -655,12 +660,13 @@ def readiness_response(
     """Run itemized readiness *checks* and build the /readyz response.
 
     200 ``{"status": "ok"}`` when no check fails; 503 ``{"status": "degraded"}``
-    when any check reports ``"fail"``. ``"skipped"``, ``"unknown"`` and ``"not_created"`` never
+    when any check reports ``"fail"``; 200 ``{"status": "degraded"}`` when one reports
+    ``"degraded"`` and none fails. ``"skipped"``, ``"unknown"`` and ``"not_created"`` never
     fail readiness. The body contains only check names and statuses — never
     DSNs, hostnames, or error strings (spec normative rule).
 
     When *metrics* is given, each check also sets its
-    ``nova_readyz_check_status`` gauge (1 = passing, 0 = failing).
+    ``nova_readyz_check_status`` gauge (1 = passing, 0 = failing or degraded).
     """
     results: dict[str, str] = {}
     for name, check in checks.items():
@@ -672,12 +678,13 @@ def readiness_response(
     if metrics is not None:
         try:
             for name, status in results.items():
-                metrics.set_readyz_check(name, status != CHECK_FAIL)
+                metrics.set_readyz_check(name, status not in (CHECK_FAIL, CHECK_DEGRADED))
         except Exception:  # noqa: BLE001 — metrics must never break the probe
             logger.debug("readyz gauge update failed", exc_info=True)
-    degraded = any(v == CHECK_FAIL for v in results.values())
+    failed = CHECK_FAIL in results.values()
+    degraded = failed or CHECK_DEGRADED in results.values()
     return JSONResponse(
-        status_code=503 if degraded else 200,
+        status_code=503 if failed else 200,
         content={"status": "degraded" if degraded else "ok", "checks": results},
     )
 
@@ -710,6 +717,75 @@ def check_sqlite_db(db_path: Path | None) -> str:
         return CHECK_OK
     except Exception:  # noqa: BLE001
         return CHECK_FAIL
+
+
+#: Less than this left for the server's user counts as a full volume: a capsule, an audit
+#: entry or a SQLite journal page no longer fits reliably.
+MIN_FREE_BYTES = 1 << 20
+
+
+def _nearest_existing(path: Path) -> Path:
+    """*path*, or the closest parent that exists: a store is created on its first write."""
+    for candidate in (path, *path.parents):
+        if os.path.exists(candidate):
+            return candidate
+    return path
+
+
+def _no_space_problem(path: Path) -> str | None:
+    """Why the volume of *path* takes no more data, or ``None``. Writes nothing."""
+    if not hasattr(os, "statvfs"):  # Windows
+        return None
+    st = os.statvfs(_nearest_existing(path))
+    if st.f_blocks == 0:  # not a storage volume (a pipe, /dev/stdout): it has no size
+        return None
+    root = os.geteuid() == 0  # root may use the reserved blocks
+    free = (st.f_bfree if root else st.f_bavail) * st.f_frsize
+    if free < MIN_FREE_BYTES:
+        return f"the volume of {path} is full (less than {MIN_FREE_BYTES} bytes free)"
+    # A filesystem without a fixed number of inodes (btrfs) reports none at all.
+    if st.f_files and (st.f_ffree if root else st.f_favail) == 0:
+        return f"the volume of {path} has no free inode"
+    return None
+
+
+def _not_writable_problem(path: Path) -> str | None:
+    """Why *path* cannot be written, or ``None``. Asks the kernel; writes nothing."""
+    target = _nearest_existing(path)
+    if os.access(target, os.W_OK | os.X_OK if target.is_dir() else os.W_OK):
+        return None
+    return f"{target} is not writable (a read-only volume, or its permissions)"
+
+
+def storage_checks(paths: Callable[[], Iterable[Path]]) -> dict[str, ReadinessCheck]:
+    """Readiness checks for the local places the process must write to.
+
+    ``disk_space`` is degraded when one of their volumes is full, ``storage_writable`` when
+    one is read-only or forbids writing. Never ``fail``: what is stored can still be read,
+    and a 503 would take that away with the only replica of a chart. The check name is the
+    reason in the public body; the path goes to the log only, once per change and not once
+    per probe. Like the other checks they write nothing, so a quota that ``statvfs`` does
+    not show is not seen.
+    """
+    reported: dict[str, list[str]] = {}
+
+    def check(name: str, problem: Callable[[Path], str | None]) -> str:
+        try:
+            found = [p for p in map(problem, paths()) if p]
+        except OSError as exc:  # a volume that answers no question is no reason to stop reads
+            found = [str(exc)]
+        if found != reported.get(name, []):
+            reported[name] = found
+            if found:
+                logger.warning("storage degraded: %s: %s", name, "; ".join(found))
+            else:
+                logger.info("storage recovered: %s", name)
+        return CHECK_DEGRADED if found else CHECK_OK
+
+    return {
+        "disk_space": lambda: check("disk_space", _no_space_problem),
+        "storage_writable": lambda: check("storage_writable", _not_writable_problem),
+    }
 
 
 def check_postgres_db(dsn: str | None) -> str:
@@ -986,16 +1062,29 @@ def install_server_observability(app: FastAPI, config: ServerConfig) -> None:
             return check_migrations_postgres(config.postgres_dsn)
         return check_migrations_sqlite(db_path)
 
+    def _written_paths() -> list[Path]:
+        from novafabric._paths import default_capsule_dir  # noqa: PLC0415
+        from novafabric.audit import resolve_audit_log_path  # noqa: PLC0415
+
+        # With an S3 capsule store the local directory still holds the upload spool.
+        # The registry file holds the API keys, SCIM users and workspaces with backend
+        # "postgres" too.
+        registry = db_path or _default_db_path()
+        return [default_capsule_dir(), resolve_audit_log_path(), registry.parent]
+
     checks: dict[str, ReadinessCheck] = {
         "db": _db_check,
         "migrations": _migrations_check,
+        **storage_checks(_written_paths),
         # The server app has no object-store configuration surface yet; the
         # spec mandates checking it ONLY when configured — so: skipped.
         "object_store": lambda: CHECK_SKIPPED,
     }
 
+    # Not async: the checks wait for a database or a volume, and on the event loop that
+    # would hold up /livez too, which gets the pod killed.
     @app.get("/readyz", include_in_schema=False)
-    async def readyz() -> JSONResponse:
+    def readyz() -> JSONResponse:
         return readiness_response(checks, metrics=metrics)
 
     @app.get(

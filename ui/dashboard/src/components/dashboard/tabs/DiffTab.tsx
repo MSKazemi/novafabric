@@ -32,6 +32,7 @@ import MultiAlignedTable from '../../diff/MultiAlignedTable';
 import TimelineView from '../../diff/TimelineView';
 import { refusalText } from '../../../lib/freshness';
 import { classifyRunLookupError } from '../../../lib/investigationContext';
+import { shortId } from '../../../lib/shortId';
 
 /**
  * What a failed `/api/diff` request is shown as (issue #270). Only the
@@ -600,7 +601,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
                 N-run comparison — {multiResults.length + 1} runs
               </p>
               <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-                Baseline: <code className="text-[var(--color-accent)]">{multiBaseline.slice(0, 16)}…</code>
+                Baseline: <code className="text-[var(--color-accent)]">{shortId(multiBaseline, 16)}</code>
                 {' · '}{multiResults.length} run{multiResults.length !== 1 ? 's' : ''} compared against it
               </p>
             </div>
@@ -873,7 +874,7 @@ function MultiDiffCard({
       >
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-[10px] font-mono text-[var(--color-text-faint)] uppercase tracking-wider shrink-0">vs</span>
-          <code className="font-mono text-xs text-[var(--color-text)] truncate">{result.runId.slice(0, 16)}…</code>
+          <code className="font-mono text-xs text-[var(--color-text)] truncate">{shortId(result.runId, 16)}</code>
           {result.busy && (
             <span className="text-[10px] font-mono text-[var(--color-text-faint)]">diffing…</span>
           )}

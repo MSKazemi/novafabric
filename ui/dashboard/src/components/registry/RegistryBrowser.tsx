@@ -148,8 +148,8 @@ export default function RegistryBrowser({
       {/* Detail */}
       <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-sunken)] overflow-hidden flex flex-col">
         <header className="px-5 py-4 border-b border-[var(--color-border)] bg-[var(--color-bg-raised)]">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 grow basis-48">
               <p className="text-xs uppercase tracking-wider text-[var(--color-text-faint)]">{TYPE_LABEL[selected.asset_type]}</p>
               <h3 className="mt-0.5 text-lg font-medium font-mono break-words">
                 {selected.name}<span className="text-[var(--color-text-muted)]">@{selected.version}</span>
@@ -202,7 +202,7 @@ export default function RegistryBrowser({
 
         <div className="flex-1 grid md:grid-cols-2 gap-0 divide-y md:divide-y-0 md:divide-x divide-[var(--color-border)] overflow-hidden">
           {/* Spec */}
-          <div className="p-5 overflow-auto max-h-[420px]">
+          <div className="p-5 overflow-auto max-h-[420px]" tabIndex={0} role="region" aria-label="Asset spec">
             <h4 className="text-xs uppercase tracking-wider text-[var(--color-text-faint)] mb-3">Spec</h4>
             {detailState === 'ready' ? (
               <pre className="text-xs font-mono leading-relaxed whitespace-pre-wrap text-[var(--color-text)]">
@@ -216,7 +216,7 @@ export default function RegistryBrowser({
           </div>
 
           {/* Eval results */}
-          <div className="p-5 overflow-auto max-h-[420px]">
+          <div className="p-5 overflow-auto max-h-[420px]" tabIndex={0} role="region" aria-label="Asset eval results">
             <h4 className="text-xs uppercase tracking-wider text-[var(--color-text-faint)] mb-3">Eval results</h4>
             {detailState !== 'ready' ? (
               <p className="text-sm text-[var(--color-text-muted)]">

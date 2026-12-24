@@ -50,7 +50,7 @@ export default function CommandList({
   return (
     <nav
       aria-label="Command list"
-      className="w-64 shrink-0 border-r border-[var(--color-border)] overflow-y-auto flex flex-col"
+      className="w-full max-sm:max-h-56 border-b sm:w-64 sm:border-b-0 shrink-0 sm:border-r border-[var(--color-border)] overflow-y-auto flex flex-col"
     >
       <div className="sticky top-0 z-10 bg-[var(--color-bg)] border-b border-[var(--color-border)] p-2">
         <input
@@ -101,7 +101,7 @@ export default function CommandList({
                       )}>
                         {cmd.name}
                       </div>
-                      <div className="text-[10px] text-[var(--color-text-faint)] truncate mt-px">
+                      <div className="text-[10px] text-[var(--color-text-faint)] truncate mt-px" title={cmd.description}>
                         {cmd.description.split('—')[0].trim()}
                       </div>
                     </div>

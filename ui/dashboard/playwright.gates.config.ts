@@ -65,6 +65,8 @@ export default defineConfig({
     'tenant-isolation.spec.ts',
     // #283: capability states (not served, stale) and the frontend build digest.
     'dashboard-capability-states.spec.ts',
+    // The Issue token window keeps a token that is shown once until Done is chosen.
+    'dashboard-issue-token.spec.ts',
     // #270: the Diff tab's run A and run B live in the URL; Back and Forward restore them.
     'dashboard-diff-url-state.spec.ts',
     // #280: axe and keyboard checks of the Diff tab's results, two runs and several.

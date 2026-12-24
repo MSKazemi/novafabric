@@ -535,7 +535,7 @@ Options:
 - `--experiment TEXT`, `--variant TEXT`, `--variant-source TEXT` (+ optional `--variant-label TEXT`, `--variant-assigned-at RFC3339`) — **experimental** ([ADR-0116](./decisions.md)). Record which A/B experiment and variant an **external** allocator had active for this run, as the additive optional `variant` block on the capsule manifest (`experiment_id`, `variant_id`, `assignment_source`, plus optional `variant_label`, `assigned_at`). **Record-only:** every field is copied verbatim from what you supply — NovaFabric never assigns, splits, samples, or analyzes variants (that is LaunchDarkly/Statsig/GrowthBook territory, an explicit non-goal), so `--variant-source` (the external assigner, e.g. `launchdarkly`, `statsig`, `upstream-router`) is required with the other two and is never defaulted, and `--variant-assigned-at` is never substituted with the capture time. Precedence: these flags > the `NOVAFABRIC_VARIANT*` env vars > the SDK `variant=` mapping argument, resolved atomically per source (no cross-source mixing). If nothing supplies a block it stays absent and the manifest is byte-compatible with earlier capsules. An incomplete flag set fails before capture starts; incomplete ambient env vars warn and are ignored (never block the workload). Example: `nova capture --experiment exp1 --variant arm-b --variant-source statsig -- python agent.py`
 - `--session-id ULID`, `--session-sequence INT` — **experimental** ([ADR-0122](./decisions.md)). Tag the run as one ordered turn of a multi-turn *session* (a conversation or workflow of N otherwise-independent runs), recorded as the additive optional `session_id` / `sequence` back-reference fields on the capsule manifest. `--session-id` must be a ULID (create one with `nova session new`); `--session-sequence` is the zero-based turn index and requires `--session-id`. Precedence: these flags > the `NOVAFABRIC_SESSION_ID` / `NOVAFABRIC_SESSION_SEQUENCE` env vars > the SDK `session_id=`/`session_sequence=` arguments, resolved atomically per source. Absent = a standalone run, byte-compatible with earlier capsules. The `session.json` manifest (`nova session`, below) stays the **authoritative** ordered index; the capsule-side fields are advisory. **Not** the parent/child distributed-run hierarchy (ADR-0039) — that groups the workers of *one* job; a session groups *separate* runs over time. Example: `nova capture --session-id 01HZ8S9K3M4YZ2K7N9DPBYK2W0 --session-sequence 2 -- python agent.py`
 - `--mark-provenance` — write a C2PA synthetic-content provenance marker (`c2pa-manifest.json`, with the `c2pa.ai.generated: true` EU AI Act Art.50 disclosure as evidence; it does not mark the output itself) into the capsule when the run produces model output. The marker is written before NovaSeal so it is covered by the capsule signature (ADR-0074). Opt-in; non-blocking. Example: `nova capture --mark-provenance python agent.py`
-- `--fast-emit` — install capture hooks **lazily** in the workload subprocess (ADR-0092 slice B). The default path imports every present SDK (`openai`, `mcp`, `requests`, …) at startup purely to patch it — measured at ~717 ms for `openai`, ~340 ms for `mcp`, paid even if the workload never calls them. `--fast-emit` patches each SDK only if/when the workload itself imports it, so unused SDKs are never imported by capture. **Measured (warm-fs, orchestrator):** a compute-only workload **2068 ms → 464 ms (−78 %)**; an `import openai` workload **2223 ms → 1509 ms (−32 %)** — the saving scales inversely with SDK usage. Fidelity is unchanged. Runs in-process (not delegated to the warm daemon). Example: `nova capture --fast-emit python agent.py`
+- `--fast-emit` — install capture hooks **lazily** in the workload subprocess (ADR-0092 slice B). The default path imports every present SDK (`openai`, `mcp`, `requests`, …) at startup purely to patch it — measured at ~717 ms for `openai`, ~340 ms for `mcp`, paid even if the workload never calls them. `--fast-emit` patches each SDK only if/when the workload itself imports it, so unused SDKs are never imported by capture. **Measured (warm-fs, orchestrator):** a compute-only workload **2068 ms → 464 ms (−78 %)**; an `import openai` workload **2223 ms → 1509 ms (−32 %)** — the saving scales inversely with SDK usage. Fidelity is unchanged. When the process ends, an SDK it loaded that is not patched, or was patched only some time after its load, counts as a lost record in `capture-health.json`; a process that ends with `os._exit`, or a forked child, makes no such check. Runs in-process (not delegated to the warm daemon). Example: `nova capture --fast-emit python agent.py`
 - `--emit-spool` — **experimental** (ADR-0092 slice C). Also write run-boundary EventEnvelope v1 records (`run.start`, `capsule.finalize`) to the local event spool (`$NOVAFABRIC_SPOOL_DIR`, default `$NOVAFABRIC_HOME/spool`) so the resident `novafabric-spool-forwarder` can drain and forward them to the collector tier over NATS JetStream. Off by default; fail-open — an event the spool cannot take (for example 10 000 segments no forwarder has drained) is dropped with a logged warning (`capture.record_dropped`, stream `spool`), never evicting an undrained one. If the spool cannot be set up at all (for example the spool path is a file), emission is disabled for the run with one `capture.emitter_disabled` warning and `disabled_emitters` in `capture-health.json`, and the capture continues; **edge-keyless** — signing happens at the hub, not here (hub-sign default). Runs in-process (not delegated to the warm daemon). Example: `nova capture --emit-spool python agent.py`
 
   **Byte bound — experimental.** `NOVAFABRIC_SPOOL_MAX_MB` (MiB, default `256`, minimum `16`; there is no unbounded value) caps the committed segments in the spool directory, with either spool backend. Before a write that would cross it, segments the forwarder's `checkpoint.json` acknowledges are evicted, oldest first. If only unforwarded segments are left, the new event is dropped: counted in `SpoolSink.dropped` and on the run's capture recorder (stream `spool` in `capture-health.json`), and logged as `capture.record_dropped` with `reason: spool_full_bytes` (one `WARNING` per minute, the rest at `DEBUG`). An unforwarded segment is never evicted and the workload is never blocked. A value that is not a whole number of at least 16 raises `SpoolSizeConfigError` when the sink is built; `nova capture` then logs `capture.spool_config_invalid` and runs without spool emission. A free-disk-space floor is **planned**, not built.
@@ -724,6 +724,46 @@ The hook captures at the `ClientSession.call_tool` boundary (`experimental`, v0.
 tested in `test_mcp_proxy.py`). For uninstrumented agents (Claude Desktop, Cursor,
 Continue, third-party SDKs that do not import the Python `mcp` package), use
 `nova mcp-proxy` below.
+
+---
+
+#### Recording the git commit (experimental)
+
+Off by default. `NOVAFABRIC_CAPTURE_GIT=on` makes `nova capture` ask git about the directory it was
+started in, just before the command starts, and record the answer in `capsule.yaml`:
+
+```bash
+NOVAFABRIC_CAPTURE_GIT=on nova capture -- python agent.py
+```
+
+| Field of `git` | Meaning |
+|---|---|
+| `commit_sha` | The commit that is checked out |
+| `branch` | Its branch, or `HEAD` when detached |
+| `dirty` | `true` if anything is uncommitted, untracked files included |
+
+`git` is left out, and a warning says why, when one of the three is not certain: no repository, no
+commit yet, no answer within 3 seconds, a directory of another owner that git refuses, a repository
+with SHA-256 commits or a branch name that the secret scanner would redact. A clean working tree with
+submodules is left out too, because submodules are not looked into. So is one where only a content
+filter, such as Git LFS, could tell whether a file changed.
+
+The repository can be somebody else's, so git runs without the hooks, file system monitor and content
+filters its config names, and fetches nothing. The remote's URL is never recorded. Outside a repository
+no process starts.
+
+What it does not prove:
+
+- **That this commit ran.** It is what git said about the working directory. The command can run code
+  from anywhere else, and with `--runner` the code in the image or on the node can differ.
+- **What was uncommitted.** `dirty: true` does not say which files or what was in them. Ignored files,
+  and files marked `assume-unchanged` or `skip-worktree`, do not count as changes.
+- **Which packages were installed.** They are listed in `env.lock`, not identified by the commit.
+- **Anything, when it is absent.** A capsule without `git` may come from a repository.
+
+Only `nova capture` and the runs of `nova experiment run` record it. The
+`@agent` decorator, the framework adapters and `nova replay` do not. It was tried on Linux only; on
+Windows it records nothing.
 
 ---
 
@@ -5045,7 +5085,7 @@ nova evidence completeness <capsule> --coverage \
 |---|---|---|
 | `capsule_run_id`, `capsule_digest` | its own | the tags `link_run` or `publish_run` wrote |
 | `outcome` | `status` | run status; only success against no success |
-| `git_commit` | `git.commit_sha` | tag `mlflow.source.git.commit` |
+| `git_commit` | `git.commit_sha`, recorded only with [`NOVAFABRIC_CAPTURE_GIT=on`](#recording-the-git-commit-experimental) | tag `mlflow.source.git.commit` |
 | `model_calls` | logical model calls | `LLM`, `CHAT_MODEL` and `EMBEDDING` spans; one directly inside another counts once |
 | `tool_calls` | tool call records | `TOOL` spans |
 
@@ -8831,10 +8871,34 @@ print(json.dumps(dossier.as_dict(), indent=2))
 |---|---|---|
 | `model_version` | The [signed model-version statement](integrations/mlflow-registry.md) | It verifies with your key, matches the candidate capsule and names this version (`attested`) |
 | `evaluation` | The [evidence gate](#nova-eval-evidence-gate-experimental) over two experiments | The candidate capsule is one of the experiment's items, and the gate says `PASS_CANDIDATE` or `FAIL` |
+| `tool_schemas` | The [schema verdict](#nova-validate-path) capture recorded for each tool call | Every call has a verdict for its arguments and its result, under a verified seal |
+| `tool_permissions` | `tool-permission-events.jsonl` of the candidate, which only your own code writes | Never |
+| `lineage` | The inputs in `assets.jsonl`, compared with `lineage_store=LineageStore(read=True)` (from `novafabric.lineage`) | Never |
 | `human_review` | Human scores of the candidate, such as those from [`nova annotate`](#nova-annotate-experimental-adr-0118) | At least one is recorded, favourable or not |
 
-Prompt and model lineage, and risk policy and tool behaviour rules, are always in `not_assessed`:
-nothing here checks them, however good the scores are.
+Prompt and model lineage, and risk policy and tool behaviour rules, are always in `not_assessed`,
+however good the scores are. Lineage records only the inputs a run declared, so a prompt or model that
+was never declared leaves no trace. A permission decision names a tool, not one call of it, so the
+records cannot show that every call was decided.
+
+**Counts.** `evaluation`, `tool_schemas`, `tool_permissions` and `lineage` have `counts`. The four are
+never added together, and no rate is given:
+
+| Signal (unit) | `passed` | `failed` | `unevaluable` | `missing` |
+|---|---|---|---|---|
+| `evaluation` (item) | Score is true | Score is false | The item errored, the metric cannot be judged, or its capsule does not support the score | No score or capsule, or only the baseline ran it |
+| `tool_schemas` (two per call: arguments, result) | Valid | Not valid | A schema is declared and gave no verdict | No schema is declared |
+| `tool_permissions` (decision) | Allowed, with the approval it needed | Refused, or allowed without that approval | Undecided, malformed, or for another run | Calls that ran beyond the decisions that let that tool run (at least this many) |
+| `lineage` (declared input) | The store holds it too | Only the store holds it | It resolved to no version, or the line is unusable | The store does not hold it |
+
+A refused tool call counts as `failed` even if the refusal worked: the run asked for something its
+policy forbids. For `lineage`, `passed` means that the two records agree, not that the input is good.
+`model_version` and `human_review` have no counts: the first is one answer, and a human score does not
+say whether true is good.
+
+**Evaluation and your trust anchors.** Every capsule of both experiments is checked as the candidate
+is, with the `ca_bundle` and `tsa_ca_bundle` you pass. One that does not verify gives `UNKNOWN` instead
+of `PASS_CANDIDATE` (`capsule_not_verified`), and its item counts as `unevaluable`.
 
 Limits: `attested` is the signer's own statement, and the weights are not identified. The approval
 covers the candidate capsule, not the experiment's other items. Reviewer names are as recorded; the
@@ -9053,7 +9117,12 @@ Options: `--metric` and `--direction higher-better|lower-better` (both required)
 
 **Unsigned scores.** A score added after a capsule was sealed, which includes what
 `nova experiment run` writes for a sealed capsule, is in the [score store](#score-store-experimental),
-which no seal covers. It gives `UNKNOWN` unless you pass `--accept-unsigned-scores`.
+which no seal covers. It gives `UNKNOWN` (`score_unsigned`) unless you pass
+`--accept-unsigned-scores`. The whole record must be in the sealed log: a store record that reuses the
+id of a sealed score, or withdraws a sealed score, gives `UNKNOWN` too.
+
+**One score, one result.** A score that counts for more than one item, or for both experiments, gives
+`UNKNOWN` (`score_repeated`). This includes a capsule that is listed twice and a copy of a capsule.
 
 **Scores from a judge** (experimental). A score whose source is `judge` gives `UNKNOWN`
 (`judge_calibration_unknown`) unless the [evaluator card](#nova-eval-card--nova-eval-score-experimental) it
@@ -9063,7 +9132,8 @@ does not say whether the calibration is good enough, and it does not check the c
 
 **Not covered:** only boolean, higher-is-better metrics are judged (anything else is `UNKNOWN`);
 experiment records are not signed; a seal is checked as `nova verify` checks it, so without a
-pinned CA it does not say who signed; the score's subject is not checked;
+pinned CA it does not say who signed (from Python, `evaluate_evidence_gate(..., verified=…)` takes your
+own check of each capsule: one it refuses gives `capsule_not_verified`); the score's subject is not checked;
 no MLflow call is made.
 
 ### nova eval cost \<document\>
@@ -12194,6 +12264,7 @@ create`, for example) also exit `1`.
 | `NOVAFABRIC_COMMUNITY_HINT` | `1` | Set to `0` to hide the one-line pointer to GitHub Discussions that `nova capture` prints after the first capsule in a directory, and that `nova --version` prints to stderr. Shown only on an interactive terminal; it is plain text, never a network call. |
 | `NOVAFABRIC_ENVIRONMENT` | — | Deployment-environment tag recorded on captured capsules as `deployment_environment` with `environment_source: env-var` (ADR-0126). Overridden by `nova capture --environment`; overrides the SDK `deployment_environment=` argument. Distinct from the `env.lock` technical environment. |
 | `NOVAFABRIC_CAPTURE_WIRE_RESPONSES` | on | `off` (also `0`, `false`, `no`) stores no response bodies for generic wire calls — registry model hosts reached through `httpx`/`httpx2`, `requests` or `aiohttp` outside an SDK call (ADR-0324, **experimental**). By default `httpx` and `requests` bodies are stored at every capture level, like OpenAI responses; `aiohttp` bodies only at `NOVA_CAPTURE_LEVEL=forensic`, and `off` wins over that too. A value other than `on`/`1`/`true`/`yes` or `off`/`0`/`false`/`no` logs a warning and counts as `off`. With it off the records say why (`io.novafabric.response_not_recorded`) and a strict `nova replay` refuses them (`ModelSurfaceNotServable`). Read once, when a run starts. |
+| `NOVAFABRIC_CAPTURE_GIT` | off | `on` (also `1`, `true`, `yes`) makes `nova capture` record git's commit, branch and whether anything is uncommitted ([Recording the git commit](#recording-the-git-commit-experimental)). **Experimental.** Any other value records nothing and logs a warning. |
 | `NOVAFABRIC_CAPTURE_STRICT` | off | Truthy (`1`/`true`/`yes`/`on`) makes a capture that would overlap another in the same process raise `ConcurrentCaptureRefused` instead of degrading to a scoped, contended capsule (ADR-0224 OQ-2; **works today**, opt-in). Equivalent to `install_all(..., strict=True)`. See [multi-agent capture](tutorials/multi-agent-capture.md#several-captures-in-one-process-scope-and-strict-mode). |
 | `NOVAFABRIC_VARIANT` | — | ADR-0116 (**experimental**, record-only): id of the externally assigned A/B variant (arm), recorded verbatim as `variant.variant_id`. Must be set together with `NOVAFABRIC_VARIANT_EXPERIMENT` and `NOVAFABRIC_VARIANT_SOURCE` (an incomplete set warns and is ignored). Overridden by the `nova capture --experiment/--variant/--variant-source` flags; overrides the SDK `variant=` argument. |
 | `NOVAFABRIC_VARIANT_EXPERIMENT` | — | ADR-0116: experiment id recorded verbatim as `variant.experiment_id`. |

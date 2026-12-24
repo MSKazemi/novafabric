@@ -36,6 +36,17 @@ interface DataTableProps<T> {
   onRowClick?: (row: T) => void;
   /** Per-row trailing controls. */
   rowActions?: (row: T) => ReactNode;
+  /**
+   * Width class of the row-actions column. The header and every row use the same
+   * one, or the headers stand beside the wrong cells.
+   */
+  rowActionsClassName?: string;
+  /**
+   * Narrowest width in px at which every column can still be read. On a smaller
+   * screen the table scrolls sideways in its own box; without it a `flex-1`
+   * column shrinks to nothing and its text disappears.
+   */
+  minWidth?: number;
   /** Fixed row height in px (virtualization estimate). */
   rowHeight?: number;
   /** Max viewport height for the scroll area. */
@@ -66,6 +77,8 @@ export default function DataTable<T>({
   empty,
   onRowClick,
   rowActions,
+  rowActionsClassName = 'w-24',
+  minWidth,
   rowHeight = 40,
   maxHeight = 560,
   onEndReached,
@@ -140,6 +153,10 @@ export default function DataTable<T>({
     return <>{empty ?? <EmptyState message="No data." />}</>;
   }
 
+  // A box that scrolls must be reachable from the keyboard (WCAG 2.1.1). A sort
+  // button, a clickable row or a row action already takes focus inside it.
+  const hasTabStop = Boolean(onRowClick || rowActions) || columns.some((c) => c.sortValue);
+
   return (
     // ARIA table semantics on the div layout: the body is virtualized, so
     // aria-rowcount / aria-rowindex give screen readers the real size and position.
@@ -148,6 +165,13 @@ export default function DataTable<T>({
       aria-rowcount={sorted.length + 1}
       className={clsx('rounded border border-[var(--color-border)] overflow-hidden', className)}
     >
+      <div
+        role="presentation"
+        data-testid="table-scroll"
+        className="relative overflow-x-auto"
+        tabIndex={minWidth !== undefined && !hasTabStop ? 0 : undefined}
+      >
+      <div role="presentation" style={{ minWidth }}>
       {/* Header */}
       <div
         role="row"
@@ -178,7 +202,7 @@ export default function DataTable<T>({
           </div>
         ))}
         {rowActions && (
-          <div role="columnheader" className="relative w-px">
+          <div role="columnheader" className={clsx('relative shrink-0', rowActionsClassName)}>
             <span className="sr-only">Actions</span>
           </div>
         )}
@@ -227,7 +251,7 @@ export default function DataTable<T>({
                 {rowActions && (
                   <div
                     role="cell"
-                    className="flex items-center gap-1 shrink-0"
+                    className={clsx('flex items-center gap-1 shrink-0', rowActionsClassName)}
                     onClick={(e) => e.stopPropagation()}
                   >
                     {rowActions(row)}
@@ -237,6 +261,8 @@ export default function DataTable<T>({
             );
           })}
         </div>
+      </div>
+      </div>
       </div>
 
       {footer}

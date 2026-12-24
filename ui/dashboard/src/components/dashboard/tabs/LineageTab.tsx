@@ -12,7 +12,7 @@ import { SuggestInput } from '../../ui/SuggestInput';
 import CopyButton from '../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import ActionGateNote, { useActionAvailability } from '../../ui/ActionGateNote';
-import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
+import { FEATURE_CAPABILITY, mayRead } from '../../../lib/featureGate';
 
 const LIMIT_OPTIONS = [
   { label: '50', value: 50 },
@@ -299,7 +299,7 @@ export function LineageImportPanel({ runIds }: { runIds: string[] }) {
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-4">
       <div className="flex items-center justify-between">
         <div>
-          <h3 className="text-xs font-semibold text-[var(--color-text)]">Import Lineage from Capsule</h3>
+          <h2 className="text-xs font-semibold text-[var(--color-text)]">Import Lineage from Capsule</h2>
           <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
             Import OpenLineage events from a capsule directory into the lineage store.
           </p>
@@ -379,7 +379,7 @@ export function LineageImportPanel({ runIds }: { runIds: string[] }) {
       {/* CLI equivalent */}
       <div className="space-y-1">
         <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">CLI equivalent</p>
-        <div className="relative rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2">
+        <div className="relative rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] pl-3 pr-24 py-2">
           <pre className="text-[10px] font-mono text-[var(--color-text-muted)]">$ {cliCmd}</pre>
           <div className="absolute top-1.5 right-1.5">
             <CopyButton text={cliCmd} label="CLI" />
@@ -435,7 +435,7 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
   return (
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-4">
       <div>
-        <h3 className="text-xs font-semibold text-[var(--color-text)]">Export OpenLineage Events</h3>
+        <h2 className="text-xs font-semibold text-[var(--color-text)]">Export OpenLineage Events</h2>
         <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
           Build OpenLineage-compatible job/run events from a capsule and return them as JSON.
         </p>
@@ -470,7 +470,7 @@ export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
       </button>
 
       {/* CLI reference */}
-      <div className="relative rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2">
+      <div className="relative rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] pl-3 pr-24 py-2">
         <pre className="text-[11px] font-mono text-[var(--color-text-muted)] whitespace-pre-wrap">{cliCmd}</pre>
         <div className="absolute top-1.5 right-1.5">
           <CopyButton text={cliCmd} label="CLI" />
@@ -539,7 +539,7 @@ function ProvJsonExportPanel({ runIds }: { runIds: string[] }) {
     <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-4">
       <div className="flex items-start justify-between gap-2">
         <div>
-          <h3 className="text-xs font-semibold text-[var(--color-text)]">PROV-JSON Export</h3>
+          <h2 className="text-xs font-semibold text-[var(--color-text)]">PROV-JSON Export</h2>
           <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
             Export W3C PROV-JSON lineage document — mirrors <code className="font-mono">nova lineage export-prov</code>
           </p>
@@ -625,11 +625,15 @@ export default function LineageTab({
   const refresh = useCallback(async () => {
     setError(null);
     try {
-      const [e, a] = await Promise.all([api.edges(limit), api.listAssets()]);
+      const [e, a] = await Promise.all([
+        api.edges(limit),
+        // The graph does not need the asset list, so a server without it still shows the edges.
+        mayRead('registry').then(async ok => (ok ? (await api.listAssets()).assets : [])),
+      ]);
       setEdges(e.edges);
       setStoreTotal(typeof e.total === 'number' ? e.total : undefined);
       setTruncated(e.truncated === true);
-      setAssets(a.assets);
+      setAssets(a);
       onCountChangeRef.current?.(e.count);
     } catch (e) {
       setError((e as Error).message);
@@ -693,6 +697,7 @@ export default function LineageTab({
 
   return (
     <div className="space-y-3">
+      <h2 className="sr-only">Lineage explorer</h2>
       <LineageInvestigationBar edges={adaptedEdges} truncated={truncated} onInvestigate={onInvestigate} />
       {error && (
         // A failed reload (refresh tick, or a new "Show" limit) keeps the last edges on
@@ -706,8 +711,8 @@ export default function LineageTab({
         </p>
       )}
       {/* Toolbar */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-3">
           <p className="text-xs text-[var(--color-text-muted)]">
             {filteredEdges.length}{filteredEdges.length !== adaptedEdges.length ? ` / ${adaptedEdges.length}` : ''} edge{filteredEdges.length === 1 ? '' : 's'}
             {truncated && storeTotal !== undefined ? ` loaded of ${storeTotal}` : ''}

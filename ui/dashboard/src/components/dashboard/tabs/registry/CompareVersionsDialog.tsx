@@ -36,8 +36,8 @@ export default function CompareVersionsDialog({
   onClose: () => void;
 }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
-      <div className="w-full max-w-lg rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] shadow-xl p-5 space-y-4">
+    <div className="fixed inset-0 z-50 flex overflow-y-auto bg-black/50">
+      <div className="m-auto w-full max-w-lg rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] shadow-xl p-5 space-y-4">
         <div className="flex items-start justify-between">
           <div>
             <h2 className="text-sm font-semibold text-[var(--color-text)]">Compare versions — {assetName}</h2>

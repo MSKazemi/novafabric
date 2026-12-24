@@ -326,7 +326,7 @@ meant to capture. Without it (`states=None`) such a try is not shown, and
 Airflow 3.4.1, MLflow 3.19.0 and NovaFabric into three virtual environments, starts `airflow
 standalone` and `mlflow server`, runs synthetic DAGs (no key, no model) and prints `PASS` or `FAIL`
 per check: installation, success and failure, retries, mapped tasks, timeout and
-kill, redaction, deployment names, the completeness gate, the OpenLineage join and the
+kill, redaction, shell text and tokens in conf, params and a connection, deployment names, the completeness gate, the OpenLineage join and the
 join to MLflow runs (retries, mapped tasks, a backfill, failures in another DAG, a missing
 side, and two MLflow runs for one capsule).
 
@@ -354,6 +354,11 @@ python3 integrations/airflow/live/check.py --work ~/nova-airflow-live
   is what you named it. Nothing signs them.
 - The command's output is not copied to the task log. XCom holds identifiers, the
   capsule path and statuses.
+- **Secrets in `arguments`.** The capsule masks a value with a known token shape, a password in a URL and
+  the value after a flag such as `--password`. A password without a known shape is **kept** in a
+  JSON argument (`{{ dag_run.conf | tojson }}`), as a bare argument or in the command's output. See
+  [what capture masks](../../docs/architecture/run-capsule.md). Airflow also stores and shows the
+  rendered `arguments` itself. Let the command read a secret from its environment instead.
 - A worker that ends without a signal the task can handle (SIGKILL, out of memory,
   a lost machine) may leave no capsule or an incomplete one, and the command may
   run on.

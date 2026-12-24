@@ -194,11 +194,16 @@ function LineageGraphInner({
   return (
     <div className={clsx(
       'grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4',
-      isFullscreen ? 'fixed inset-0 z-50 bg-[var(--color-bg)] p-4' : 'h-[640px]',
+      isFullscreen
+        ? 'fixed inset-0 z-50 bg-[var(--color-bg)] p-4 max-lg:grid-rows-[minmax(0,1fr)_minmax(0,40%)]'
+        : 'lg:h-[640px]',
     )}>
-      <div className="relative rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-sunken)] overflow-hidden">
+      <div className={clsx(
+        'relative flex flex-col rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-sunken)] overflow-hidden',
+        !isFullscreen && 'max-lg:h-[480px]',
+      )}>
         {/* Toolbar */}
-        <div className="absolute top-3 left-3 z-10 inline-flex items-center gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)]/90 backdrop-blur p-1 shadow-lg">
+        <div className="absolute top-3 left-3 z-10 inline-flex flex-wrap max-w-[calc(100%-1.5rem)] items-center gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)]/90 backdrop-blur p-1 shadow-lg">
           {TOOLBAR_MODES.map((m) => (
             <button
               key={m.value}
@@ -237,9 +242,13 @@ function LineageGraphInner({
           </button>
         </div>
 
-        <div className="absolute bottom-3 left-3 z-10 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)]/90 backdrop-blur p-3 text-xs">
+        {/* On a small screen the legend stands under the graph: over it, it covered the mode buttons. */}
+        <div
+          data-testid="lineage-legend"
+          className="order-last border-t border-[var(--color-border)] bg-[var(--color-bg)]/90 p-3 text-xs lg:absolute lg:bottom-3 lg:left-3 lg:z-10 lg:rounded-lg lg:border lg:backdrop-blur"
+        >
           <div className="font-semibold text-[var(--color-text-muted)] uppercase tracking-wider mb-2">Edge types</div>
-          <div className="space-y-1">
+          <div className="flex flex-wrap gap-x-4 gap-y-1 lg:block lg:space-y-1">
             {(Object.keys(EDGE_TYPE_COLOR) as Array<keyof typeof EDGE_TYPE_COLOR>).map((k) => (
               <div key={k} className="flex items-center gap-2 text-[var(--color-text-muted)]">
                 <span className="w-3 h-0.5 rounded" style={{ background: EDGE_TYPE_COLOR[k] }} />
@@ -249,6 +258,7 @@ function LineageGraphInner({
           </div>
         </div>
 
+        <div className="flex-1 min-h-0">
         <ReactFlow
           nodes={nodes}
           edges={edges}
@@ -275,7 +285,9 @@ function LineageGraphInner({
             color="var(--color-border)"
           />
           <Controls position="bottom-right" showInteractive={false} />
+          {/* A small screen has no room for it beside the mode and zoom buttons. */}
           <MiniMap
+            className="max-lg:hidden"
             position="top-right"
             nodeColor={(node) => {
               const d = node.data as LineageNodeData;
@@ -294,6 +306,7 @@ function LineageGraphInner({
             pannable
           />
         </ReactFlow>
+        </div>
       </div>
 
       {/* Side panel */}
@@ -316,8 +329,7 @@ function EmptyDetail() {
         Click a node to see its lineage edges, payload, and the surrounding subgraph.
       </p>
       <p className="mt-4">
-        Try clicking <code className="text-[var(--color-text)] font-mono text-xs bg-[var(--color-bg-sunken)] px-1.5 py-0.5 rounded">code-review-prompt</code>
-        with the <strong>Blast radius</strong> mode active to see which runs depend on it.
+        Select an asset with the <strong>Blast radius</strong> mode active to see which runs depend on it.
       </p>
     </div>
   );

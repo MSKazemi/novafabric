@@ -65,12 +65,12 @@ export default function EvalTab() {
 
   const suiteColumns = useMemo<Column<Suite>[]>(() => [
     { key: 'suite_id', header: 'Suite', className: 'flex-1', sortValue: (r) => r.suite_id,
-      render: (r) => <span className="font-mono">{r.suite_id}</span> },
+      render: (r) => <span className="font-mono truncate" title={r.suite_id}>{r.suite_id}</span> },
     { key: 'version', header: 'Version', className: 'w-24', render: (r) => r.version ?? '—' },
     { key: 'oci_digest', header: 'OCI digest', className: 'w-40',
       render: (r) => <span className="font-mono text-[10px] text-[var(--color-text-faint)] truncate">{r.oci_digest ?? '—'}</span> },
     { key: 'entry_point', header: 'Entry point', className: 'flex-1',
-      render: (r) => <span className="font-mono text-[10px] truncate">{r.entry_point}</span> },
+      render: (r) => <span className="font-mono text-[10px] truncate" title={r.entry_point}>{r.entry_point}</span> },
   ], []);
 
   return (
@@ -92,6 +92,7 @@ export default function EvalTab() {
           error={suitesError}
           onRetry={loadSuites}
           maxHeight={240}
+          minWidth={840}
           empty={<EmptyState message="No eval suites registered." />}
         />
       </section>

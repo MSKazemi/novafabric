@@ -63,6 +63,13 @@ export type FirstFailureTarget =
   | { kind: 'found'; key: string; label: string }
   | { kind: 'none'; message: string };
 
+/** A ruler tick. A long trace is counted in seconds: in ms the labels ran into each other. */
+export function rulerLabel(ms: number, totalMs: number): string {
+  if (totalMs < 10_000) return `${Math.round(ms)}ms`;
+  const s = ms / 1000;
+  return totalMs < 100_000 ? `${Number(s.toFixed(1))}s` : `${Math.round(s)}s`;
+}
+
 /** DOM id of a call row for an event key (used to scroll it into view). */
 export function traceRowId(key: string): string {
   return `trace-row-${key.replace(/[^A-Za-z0-9_-]/g, '_')}`;
@@ -576,7 +583,8 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, part, syn
   const tickCount = 5;
   const ticks = Array.from({ length: tickCount + 1 }, (_, i) => ({
     pct: (i / tickCount) * 100,
-    label: root.timed ? `${Math.round((totalMs * i) / tickCount)}ms` : '',
+    label: root.timed ? rulerLabel((totalMs * i) / tickCount, totalMs) : '',
+    exact: root.timed ? `${Math.round((totalMs * i) / tickCount)}ms` : undefined,
   }));
 
   // Unique agents with colours for legend
@@ -664,6 +672,7 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, part, syn
                 <span
                   key={t.pct}
                   className="absolute transform -translate-x-1/2"
+                  title={t.exact}
                   style={{ left: `${t.pct}%` }}
                 >
                   {t.label}

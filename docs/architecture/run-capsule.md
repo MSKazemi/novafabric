@@ -454,7 +454,7 @@ a capsule contains no secret: detection is by pattern, so a secret in a format o
 rule knows passes through unchanged and the proof shows zero findings for it. The known
 limits are listed below.
 
-**Detected** by `gitleaks-core-v0` 0.13.0 (32 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.13.1 (32 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); from pack 0.11.0
 Groq (`gsk_`) and Perplexity (`pplx-`) keys with 40 or more letters or digits; from pack 0.13.0
@@ -472,7 +472,8 @@ the name and the value may be on two lines); GitHub tokens (`ghp_`, `gho_`, `ghu
 `scheme://user:password@host` URL (only the password is replaced, and the proof's
 `match_hash` for it is keyed, so it is not a plain SHA-256 of the password), and from pack
 0.12.1 (works today) a PostgreSQL, MySQL or MariaDB URL password that holds an unencoded
-`/`, `?` or `#`; from
+`/`, `?` or `#`, from pack 0.13.1 (works today) one in any URL but an `http(s)`, `ws(s)` or
+`ssh` one (`redis://`, `mongodb://`, `amqp://`, `nats://`, …); from
 pack 0.10.0 a token alone in an `http(s)` URL (`https://<token>@host`: 20 or more letters,
 digits, `_` or `-`, with a letter and a digit, so `git@` and `ssh://` user names stay); from
 pack 0.9.0 the body of a PEM private key (also when each line carries a short prefix: a line
@@ -492,7 +493,7 @@ pack 0.12.3 (works today) more names, such as `passwd`, `password_confirmation`,
 cursor and title sequences next to or inside a token are read through, except in the forms
 listed under "Not detected".
 
-**Not detected** by the default pack (checked against pack 0.13.0):
+**Not detected** by the default pack (checked against pack 0.13.1):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
@@ -515,9 +516,9 @@ listed under "Not detected".
   before it (`user[password]=…`), which reads as an assignment in code;
 - a nested `key` or `code` parameter (`filter[key]=…`), which usually holds a plain name;
 - a URL password that contains an unencoded space, quote `"`, backslash, `<` or `>`, and,
-  outside PostgreSQL, MySQL and MariaDB URLs (so in `redis://`, `mongodb://` and `amqp://`
-  ones too), an unencoded `/`, `?` or `#`;
-- such a database URL password with a `/`, `?` or `#` when it starts like a port (1 to 5
+  in an `http(s)`, `ws(s)` or `ssh` URL (`git+https://` and `git+ssh://` too), an unencoded
+  `/`, `?` or `#`;
+- in any other URL, a password with a `/`, `?` or `#` when it starts like a port (1 to 5
   digits, then `/`, `?`, `#` or `,`), when it holds `?name=` or `://`, or when it holds a
   quote `'` followed by punctuation such as `,`, `.` or `)`; and one that holds `@` before
   its first `/` and a quote, `,`, `;`, `:`, `|` or bracket after it (only the part before

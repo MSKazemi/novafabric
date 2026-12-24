@@ -48,6 +48,10 @@ from novafabric.capture.hooks import uninstall_all
 from novafabric.capture.spool_sink import emit_call_events_from_capsule
 
 REPO = Path(__file__).resolve().parents[2]
+#: Written on every MCP tool call since after ``legacy.json`` was recorded, whatever the
+#: policy: ``unknown`` says that the recorder looked and no listing told it the definition,
+#: which an older record without the field does not say. It holds no content.
+ADDED_SINCE = {codec.MCP_TOOL_DEFINITION_EXT: "unknown"}
 LEGACY = json.loads(
     (REPO / "tests" / "fixtures" / "tool-content" / "legacy.json").read_text(encoding="utf-8")
 )
@@ -66,6 +70,17 @@ def _clean_hooks() -> Iterator[None]:
     uninstall_all()
 
 
+def _without_what_was_added(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*records* as the recorder of ``legacy.json`` wrote them, after checking the additions."""
+    for record in records:
+        extensions = record.get("extensions", {})
+        added = {key: extensions.pop(key) for key in ADDED_SINCE if key in extensions}
+        assert added == (ADDED_SINCE if record.get("transport") == "mcp" else {})
+        if added and not extensions:
+            del record["extensions"]
+    return records
+
+
 @pytest.mark.parametrize("level", surfaces.LEVELS)
 @pytest.mark.parametrize("surface", surfaces.SURFACES)
 def test_without_a_policy_every_surface_stores_what_it_stored_before(
@@ -75,7 +90,7 @@ def test_without_a_policy_every_surface_stores_what_it_stored_before(
 
     capsule = surfaces.SURFACES[surface](tmp_path, surfaces.writers())
 
-    stored = surfaces.masked(surfaces.tool_records(capsule))
+    stored = _without_what_was_added(surfaces.masked(surfaces.tool_records(capsule)))
     # Serialised, so that a reordered key counts as a change too.
     assert json.dumps(stored) == json.dumps(LEGACY[f"{surface}@{level}"])
 
@@ -202,7 +217,7 @@ def test_full_with_a_key_keeps_the_record_and_adds_commitments(
         tmp_path, surfaces.writers(_policy(key_dir, "forensic"))
     )
 
-    stored = surfaces.masked(surfaces.tool_records(capsule))
+    stored = _without_what_was_added(surfaces.masked(surfaces.tool_records(capsule)))
     legacy = LEGACY[f"{surface}@forensic"]
     assert len(stored) == len(legacy)
     for record, before in zip(stored, legacy, strict=True):

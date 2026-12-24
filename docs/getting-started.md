@@ -535,7 +535,9 @@ nova lineage import examples/lineage-chain/runs/
 ```
 
 The lineage graph written by capture is **derivable** from the `lineage.jsonl` files.
-The database file also holds the asset registry, which is not: back up `registry.db`. NovaFabric can also
+The database file also holds the asset registry, which is not: back it up with
+`nova backup create`, or [stop the server before you copy the file](ops/backup-restore.md#copy-or-replace-the-registry-file).
+NovaFabric can also
 emit these as OpenLineage 2.0.2 events (START / COMPLETE / FAIL) to Marquez,
 Atlan, or OpenMetadata; see [User guide: lineage](user-guide.md).
 

@@ -38,8 +38,9 @@ export default function TabShell({
 
   return (
     <div className="space-y-4">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
+      {/* Wraps: on a phone the actions had pushed the subtitle to one word per line. */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 grow basis-56">
           <div className="flex items-center gap-2">
             {icon && (
               <span
@@ -65,7 +66,7 @@ export default function TabShell({
           </div>
           {subtitle && <p className="text-xs text-[var(--color-text-muted)] mt-0.5">{subtitle}</p>}
         </div>
-        {actions && <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">{actions}</div>}
+        {actions && <div className="flex items-center gap-2 shrink-0 max-w-full flex-wrap justify-end">{actions}</div>}
       </div>
 
       {showHelp && (help || cliList.length > 0) && (

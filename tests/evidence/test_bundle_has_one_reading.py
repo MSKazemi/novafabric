@@ -263,11 +263,13 @@ def _blobs(size: int, *names: str) -> dict[str, bytes]:
     return {name: random.Random(name).randbytes(size) for name in names}
 
 
+# "members-past-the-limit" needs every member well below the limit and all of them together
+# above it. The bundle's own schemas are members too, and grow.
 # name -> (limit, incompressible outputs, has ZIP64 in a header, has ZIP64 in the directory)
 _PAST_THE_LIMIT = {
     "large-members": (20_000, _blobs(40_000, "a.bin", "b.bin"), True, True),
     "size-near-the-limit": (4_190_000, _blobs(4_000_000, "a.bin"), True, False),
-    "members-past-the-limit": (50_000, _blobs(40_000, "a.bin", "b.bin"), False, True),
+    "members-past-the-limit": (200_000, _blobs(80_000, "a.bin", "b.bin", "c.bin"), False, True),
 }
 
 
