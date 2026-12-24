@@ -1233,6 +1233,8 @@ def ratchet_rotate_cmd(
     Best-effort secure erase (overwrite + delete) — see ADR-0089 for the
     honest limits on journaling filesystems and SSDs.
 
+    One entry goes to the audit log first; if it cannot, nothing is rotated.
+
     Scope: local ratchet state under NOVAFABRIC_HOME/seal/ratchet.
 
     \b
@@ -1242,7 +1244,7 @@ def ratchet_rotate_cmd(
     from novafabric.trust.novaseal.ratchet import RatchetError, rotate
 
     try:
-        state = rotate(node_id)
+        state = rotate(node_id, actor="cli-user")
     except RatchetError as exc:
         console.print(f"[red]✗[/red] {escape(str(exc))}")
         raise typer.Exit(code=1) from exc
