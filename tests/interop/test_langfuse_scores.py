@@ -15,8 +15,10 @@ from typing import Any
 import pytest
 import yaml
 
+from novafabric.eval import score_submission
 from novafabric.eval.annotation_store import annotation_subject_digest
-from novafabric.eval.scores import ScoreSource, ScoreValueType, read_scores
+from novafabric.eval.scores import ScoreSource, ScoreValueType, append_score, read_scores
+from novafabric.interop import langfuse_scores
 from novafabric.interop.langfuse_scores import (
     MAX_RECORDS,
     EvaluatorBinding,
@@ -246,3 +248,59 @@ def test_a_file_exported_by_a_real_langfuse_is_imported(capsule: Path) -> None:
     comment = "a made-up comment that must not be imported"
     assert comment in EXPORT.read_text(encoding="utf-8")
     assert comment not in (capsule / "scores.jsonl").read_text(encoding="utf-8")
+
+
+def _several(capsule: Path, count: int) -> Any:
+    records = [_score(id=f"s{index}", observationId=...) for index in range(count)]
+    subjects = {("trace", "tr-1"): annotation_subject_digest(capsule)}
+    return map_langfuse_scores(
+        json.dumps(records).encode(), subjects=subjects, evaluators=EVALUATORS
+    )
+
+
+def test_an_import_reads_the_scores_once(capsule: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[Path] = []
+    real = score_submission.capsule_scores
+
+    def counted(directory: Path) -> Any:
+        reads.append(directory)
+        return real(directory)
+
+    hashed: list[Path] = []
+    known = score_submission.capsule_known_digests
+
+    def counted_hash(directory: Path) -> Any:
+        hashed.append(directory)
+        return known(directory)
+
+    monkeypatch.setattr(score_submission, "capsule_scores", counted)
+    monkeypatch.setattr(score_submission, "capsule_known_digests", counted_hash)
+    result = _several(capsule, 6)
+    for status in ("imported", "already_imported"):
+        reads.clear()
+        assert [i.status for i in import_langfuse_scores(capsule, result)] == [status] * 6
+        assert len(reads) == 1 and len(hashed) == 1
+    assert len(read_scores(capsule / "scores.jsonl")) == 6
+
+
+def test_an_import_sees_what_another_writer_adds_meanwhile(
+    capsule: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = _several(capsule, 4)
+    same, changed = result.mapped[2].score, result.mapped[3].score
+    real, calls = langfuse_scores.submit_request, []
+
+    def submit(*args: Any, **kwargs: Any) -> Any:
+        calls.append(args)
+        if len(calls) == 2:
+            append_score(capsule / "scores.jsonl", same)
+        if len(calls) == 3:
+            append_score(capsule / "scores.jsonl", changed.model_copy(update={"value": 0.5}))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(langfuse_scores, "submit_request", submit)
+    assert [item.status for item in import_langfuse_scores(capsule, result)] == [
+        "imported", "imported", "already_imported", "conflict",
+    ]
+    ids = [score.score_id for score in read_scores(capsule / "scores.jsonl")]
+    assert len(ids) == len(set(ids)) == 4

@@ -29,6 +29,7 @@ from typing import Any, Literal, Mapping
 from novafabric.eval.score_config import ScoreConfigViolation
 from novafabric.eval.score_submission import (
     IdempotencyConflictError,
+    SeenScores,
     SubjectNotFoundError,
     submit_request,
 )
@@ -200,11 +201,12 @@ def import_langfuse_scores(
     a score. Records before it are kept, and importing again skips them.
     """
     items: list[ImportedScore] = []
+    seen = SeenScores(capsule_dir)
     for item in result.mapped:
         request = _ImportedScore(**item.score.model_dump())
         status: ImportStatus
         try:
-            submitted = submit_request(capsule_dir, request, db_path=db_path)
+            submitted = submit_request(capsule_dir, request, db_path=db_path, seen=seen)
         except IdempotencyConflictError:
             status = "conflict"
         except ScoreConfigViolation:

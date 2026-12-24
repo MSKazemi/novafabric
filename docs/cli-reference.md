@@ -9978,9 +9978,10 @@ Prints the replay-verifiable frozen reference.
 **Invisible characters** (works today): when the text holds characters that a person cannot see
 but a model reads, the command prints one warning on stderr with their number, their code points
 and the first line, never the text. It registers the text as it is and exits `0`. It looks for
-zero-width and other invisible format characters, bidi controls, tag characters and runs of
-variation selectors. Those that Persian, Arabic, Hindi, Thai and similar text or an emoji needs are
-not reported. Comments and look-alike letters are not searched, so no warning does not mean that
+zero-width and other invisible format characters, bidi controls, tag characters, letters and symbols
+that show a blank (such as the Hangul fillers and the Braille blank), and runs of variation selectors
+or direction marks. Those that Persian, Arabic, Hindi, Thai, Korean, Mongolian and similar text or an
+emoji needs are not reported. Comments and look-alike letters are not searched, so no warning does not mean that
 the text is safe.
 
 A version number is never reused. The next number is one past the highest the registry has

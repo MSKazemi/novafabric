@@ -32,10 +32,11 @@ Every export is audit-logged with its ``cli_equivalent`` — not because it
 mutates state (it does not) but because disclosure artifacts leave the trust
 boundary. The audit sink is an injected callable (the ``serve`` app passes
 ``novafabric.serve.audit.append``) so this module never reaches into app
-internals. Errors: unknown kind → 404, missing/mistyped required field → 422,
-builder refusal (a plain ``ValueError``) → 400 with the message, any other
-``ValueError``/``TypeError``/``KeyError`` → 400 with a fixed text and an error
-reference, missing optional dependency → 501 with an install hint.
+internals; of a failed export it gets the exception type, not the text. Errors:
+unknown kind → 404, missing/mistyped required field → 422, builder refusal (a plain
+``ValueError``) → 400 with the message, any other ``ValueError``/``TypeError``/
+``KeyError`` → 400 with a fixed text and an error reference, missing optional
+dependency → 501 with an install hint.
 """
 
 from __future__ import annotations
@@ -715,7 +716,7 @@ def build_compliance_exports_router(
         try:
             document = spec.runner(values)
         except ImportError as exc:
-            _audit("error", error=str(exc))
+            _audit("error", error=type(exc).__name__)
             raise HTTPException(
                 status_code=501,
                 detail=client_error_text(exc, where=f"exporter module for '{kind}'")
@@ -723,11 +724,11 @@ def build_compliance_exports_router(
                 "(pip install 'novafabric[compliance]').",
             ) from exc
         except (ValueError, TypeError, KeyError) as exc:
+            # Any of these texts can quote the payload, so the audit log gets the type only.
+            _audit("error", error=type(exc).__name__)
             if type(exc) is ValueError:  # a sentence the builder wrote for the caller
-                _audit("error", error=str(exc))
                 detail = _bounded_refusal(str(exc), values)
-            else:  # text of Python or a library, which can also quote the payload
-                _audit("error", error=type(exc).__name__)
+            else:  # text of Python or a library
                 detail = client_error_text(
                     exc,
                     where=f"export '{kind}'",

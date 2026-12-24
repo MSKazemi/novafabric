@@ -326,10 +326,13 @@ class ScoreTarget:
         append_score(self.capsule_log, score)
 
 
-def score_target(capsule_dir: str | Path, data_dir: Path | None = None) -> ScoreTarget:
+def score_target(
+    capsule_dir: str | Path, data_dir: Path | None = None, *, store_checked: bool = False
+) -> ScoreTarget:
     """Where the next score of a capsule is written.
 
     A sealed capsule's seal is verified first: a broken one takes no score.
+    *store_checked* says that the caller has read the stored scores as they are now.
 
     Raises:
         ScoreSealBrokenError: the capsule's seal does not verify.
@@ -353,7 +356,8 @@ def score_target(capsule_dir: str | Path, data_dir: Path | None = None) -> Score
             "scores have no place to go. Nothing was written."
         )
     try:
-        store.read(key)  # a linked or unreadable place is refused before any work
+        if not store_checked:
+            store.read(key)  # a linked or unreadable place is refused before any work
     except ValueError as exc:
         raise ScoreStoreError(f"{exc}. Nothing was written.") from exc
     return ScoreTarget(None, store, key)

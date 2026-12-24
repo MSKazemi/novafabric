@@ -1184,7 +1184,8 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 required/optional fields) that the dashboard's dynamic export panel renders;
 `POST /api/compliance/export/{kind}` runs the matching CLI-only exporter's own
 builder function given a JSON body instead of CLI flags, and every call is
-audit-logged with its `cli_equivalent`. A body key that is neither `run_id` nor
+audit-logged with its `cli_equivalent` (a failed one with the error type, not its text,
+which can quote the body). A body key that is neither `run_id` nor
 one of the kind's catalog fields is refused with `400`, naming the key (the
 whistleblower kind passes extra keys to its builder, which refuses any
 source-identifying one). This complements — and does not
