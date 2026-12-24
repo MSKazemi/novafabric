@@ -12,7 +12,7 @@ from pathlib import Path
 
 from novafabric.masking._models import MaskerSpec, MaskingConfigError, load_masking_config
 from novafabric.masking._pipeline import MaskingPipeline
-from novafabric.masking._registry import inside, load_maskers
+from novafabric.masking._registry import MaskerRegistrationError, inside, load_maskers
 
 #: Relative to the working directory of the process that writes the capsule.
 PROJECT_MASKING_CONFIG = Path(".novafabric") / "masking.yaml"
@@ -85,7 +85,10 @@ def load_project_pipeline(
         config = load_masking_config(config_path)
         if config.masking.enabled:
             specs.extend(config.masking.maskers)
-    specs.extend(MaskerSpec(id=name) for name in extra_maskers)
+    for name in extra_maskers:
+        if not name.strip():
+            raise MaskerRegistrationError("a masker name is empty")
+        specs.append(MaskerSpec(id=name))
     if not specs:
         return None
     return MaskingPipeline(load_maskers(specs, untrusted_root), untrusted_root=untrusted_root)

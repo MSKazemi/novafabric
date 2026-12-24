@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import sys
 import warnings
 from importlib.metadata import PackageNotFoundError, version
@@ -12,11 +13,14 @@ from typer.core import TyperGroup
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._capsule_manifest import CapsuleManifestError
-from novafabric._paths import looks_like_url
+from novafabric._paths import looks_like_url, nova_home
+from novafabric._sqlite_util import DatabaseUnusableError, is_unusable_database
+from novafabric._token_env import UnusableTokenError
 from novafabric.buildinfo import detect_build
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.capsule.cli import capsule_phase3_app
 from novafabric.cli._community import VERSION_INVITE, hint_enabled
+from novafabric.cli._finite import guard_decimal_options
 from novafabric.cli._missing_extra import missing_extra_message
 from novafabric.cli._sealed_output import guard_output_options
 from novafabric.cli.a2a_card import app as a2a_card_app
@@ -249,13 +253,15 @@ class _NovaGroup(TyperGroup):
     (:class:`~novafabric._bounded_yaml.YamlLimitError`) ends the same way.
 
     Every output option of every sub-command also refuses a file a capsule's seal
-    covers (:mod:`novafabric.cli._sealed_output`).
+    covers (:mod:`novafabric.cli._sealed_output`), and every decimal option refuses
+    ``nan`` and an infinity (:mod:`novafabric.cli._finite`).
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         # The sub-commands are built before this group, so this reaches all of them.
         guard_output_options(self)
+        guard_decimal_options(self)
 
     def invoke(self, ctx: Any) -> Any:  # typer's vendored click Context
         # Lazy: the gate imports the seal verifier, which `nova --help` does not need.
@@ -294,13 +300,13 @@ class _NovaGroup(TyperGroup):
                 typer.echo(f"error: {exc}", err=True)
                 raise typer.Exit(code=2) from exc
             except ValueError as exc:
-                # A refused Merkle log location: its message masks the password,
-                # which a traceback would show.
+                # A refused Merkle log location or token variable: the message
+                # leaves out the secret, which a traceback would show.
                 from novafabric.trust.novaseal.log_location import (  # noqa: PLC0415
                     MerkleLocationError,
                 )
 
-                if not isinstance(exc, MerkleLocationError):
+                if not isinstance(exc, (MerkleLocationError, UnusableTokenError)):
                     raise
                 typer.echo(f"error: {exc}", err=True)
                 raise typer.Exit(code=2) from exc
@@ -311,6 +317,19 @@ class _NovaGroup(TyperGroup):
                     raise
                 typer.echo(message, err=True)
                 raise typer.Exit(code=1) from exc
+            except sqlite3.OperationalError as exc:
+                # A store under a home (or at a path) this user may not write to.
+                if not is_unusable_database(exc):
+                    raise
+                text = str(exc)
+                if not isinstance(exc, DatabaseUnusableError):
+                    # Raised past the open, where SQLite no longer names the file.
+                    text = (
+                        f"cannot use a database: {exc}. Check that you may write to "
+                        f"NOVAFABRIC_HOME ({nova_home()}) and to any database path you set."
+                    )
+                typer.echo(f"error: {text}", err=True)
+                raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from exc
             except (OSError, RuntimeError) as exc:
                 if not _is_path_error(exc):
                     raise

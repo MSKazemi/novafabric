@@ -151,8 +151,9 @@ source table with rows this migration does not carry (label protections,
 approvals and comments, for example; listed under `Tables not migrated`, and
 also on `--dry-run`); `2` a connection or driver error, a missing source
 database, or no target DSN. `nova db migrate-to-postgres` exits `1` when a
-Postgres table ends with fewer rows than its SQLite source or Postgres refuses
-a row, and `2` on a
+Postgres table ends with fewer rows than its SQLite source, Postgres refuses
+a row, or the source holds rows with no `tenant_id` (it counts them and copies
+nothing), and `2` on a
 missing source, a missing `psycopg`, a connection or schema-bootstrap error, a connection lost
 part-way (run it again), or existing tables whose ids are text instead of `uuid`, which it names and
 leaves as they are.

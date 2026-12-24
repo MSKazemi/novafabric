@@ -6,7 +6,7 @@ novafabric_nova_bin: "{{ novafabric_venv_dir }}/bin/nova"
 novafabric_server_config_path: "{{ novafabric_config_dir }}/server.yaml"
 novafabric_env_file: "{{ novafabric_config_dir }}/novafabric.env"
 novafabric_secrets_file: "{{ novafabric_config_dir }}/secrets.env"
-novafabric_tls_enabled: "{{ (novafabric_tls_cert_path | length > 0) and (novafabric_tls_key_path | length > 0) }}"
+novafabric_native_tls_active: "{{ (novafabric_tls_cert_path | length > 0) and (novafabric_tls_key_path | length > 0) }}"
 
 novafabric_requirement: >-
   {{ novafabric_package_name
@@ -80,7 +80,7 @@ novafabric_health_target_host: >-
      else ('[::1]' if novafabric_host == '::'
      else ('[' ~ novafabric_host ~ ']' if ':' in novafabric_host else novafabric_host)) }}
 novafabric_health_url: >-
-  {{ ('https' if novafabric_tls_enabled | bool else 'http') ~ '://' ~ novafabric_health_target_host
+  {{ ('https' if novafabric_native_tls_active | bool else 'http') ~ '://' ~ novafabric_health_target_host
      ~ ':' ~ novafabric_port ~ novafabric_health_path }}
 
 # server.yaml content. Keys are top-level (a nested `server:` block is ignored).
@@ -89,9 +89,45 @@ novafabric_server_config: >-
      | combine({'oidc': {'issuer_url': novafabric_oidc_issuer_url, 'audience': novafabric_oidc_audience}}
                if novafabric_oidc_issuer_url | length > 0 else {})
      | combine({'tls': {'enabled': true, 'cert_path': novafabric_tls_cert_path, 'key_path': novafabric_tls_key_path}}
-               if novafabric_tls_enabled | bool else {})
+               if novafabric_native_tls_active | bool else {})
      | combine({'rate_limits': {'enabled': true}} if novafabric_rate_limits_enabled | bool else {})
      | combine(novafabric_server_config_extra, recursive=true) }}
 
 # Keys the server drops from server.yaml; secrets go through the inventory/vault.
 novafabric_secret_config_keys: [postgres_dsn, offline_key_path, scim_token, local_token]
+
+# For tasks/check_names.yml. Inputs with no default on purpose (see defaults/main.yml):
+novafabric_names_without_default:
+  - novafabric_version
+  - novafabric_postgres_dsn
+  - novafabric_server_token
+  - novafabric_scim_token
+# Names the tasks register, set or pass themselves; they are still set when the role runs
+# twice in one play.
+novafabric_names_set_by_tasks:
+  - novafabric_backup_timer_unit
+  - novafabric_derived_names
+  - novafabric_health
+  - novafabric_input_names
+  - novafabric_installed
+  - novafabric_migrate_metadata
+  - novafabric_migration_pending
+  - novafabric_migration_record_file
+  - novafabric_nova_argv
+  - novafabric_pre_upgrade_backup
+  - novafabric_proxy_binary
+  - novafabric_proxy_key
+  - novafabric_proxy_mark
+  - novafabric_proxy_nginx_before
+  - novafabric_proxy_site
+  - novafabric_python_version
+  - novafabric_recorded_release
+  - novafabric_recorded_release_backup
+  - novafabric_recorded_release_file
+  - novafabric_restore_bin
+  - novafabric_restore_health
+  - novafabric_restore_target
+  - novafabric_uninstall_units
+  - novafabric_unknown_names
+  - novafabric_upgrading
+  - novafabric_venv_python

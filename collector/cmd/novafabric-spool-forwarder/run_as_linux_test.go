@@ -84,6 +84,22 @@ func TestRunAsHelper(t *testing.T) {
 	}
 }
 
+// copyForAnyUser copies a program to where every user can run it: "go test" builds the test
+// binary in a directory of mode 0700, and t.TempDir is in one too.
+func copyForAnyUser(t *testing.T, program string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "nf-run-as-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	require.NoError(t, os.Chmod(dir, 0o755))
+	content, err := os.ReadFile(program)
+	require.NoError(t, err)
+	path := filepath.Join(dir, "helper")
+	require.NoError(t, os.WriteFile(path, content, 0o755))
+	require.NoError(t, os.Chmod(path, 0o755)) // whatever the umask is
+	return path
+}
+
 func TestTheUserCannotLookIntoTheForwarder(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root; deploy/hpc/slurm-testbed/epilog-drain.sh checks the same on a cluster")
@@ -105,6 +121,7 @@ func TestTheUserCannotLookIntoTheForwarder(t *testing.T) {
 	require.Equal(t, "ready 2001 2001 2001 [2001 2002]\n", line)
 
 	look := helper(fmt.Sprintf("look %d", forwarder.Process.Pid))
+	look.Path = copyForAnyUser(t, os.Args[0])
 	look.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 2001, Gid: 2001}}
 	out, err := look.CombinedOutput()
 	require.NoError(t, err, "%s", out)

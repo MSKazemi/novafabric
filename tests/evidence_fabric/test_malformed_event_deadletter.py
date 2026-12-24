@@ -97,8 +97,8 @@ def test_nats_dead_letters_and_settles_only_the_malformed_event() -> None:
     flags = asyncio.run(consumer._process_raw(raws))
 
     assert flags == [True, True, True, True]
-    acc.ingest_edges.assert_called_once_with([_EDGE])
-    acc.ingest_capsule_events.assert_called_once_with([_EVENT])
+    acc.ingest_edges.assert_called_once_with([{**_EDGE, "tenant": "default"}])
+    acc.ingest_capsule_events.assert_called_once_with([{**_EVENT, "tenant": "default"}])
     assert consumer.stats["processed"] == 2
     assert consumer.stats["errors"] == 0
     letters = consumer._dead_letter
@@ -180,8 +180,8 @@ def test_queue_dead_letters_only_the_malformed_event() -> None:
         return await consumer._process_batch()
 
     assert asyncio.run(scenario()) == 3
-    acc.ingest_capsule_events.assert_called_once_with([_EVENT])
-    acc.ingest_edges.assert_called_once_with([_EDGE])
+    acc.ingest_capsule_events.assert_called_once_with([{**_EVENT, "tenant": "default"}])
+    acc.ingest_edges.assert_called_once_with([{**_EDGE, "tenant": "default"}])
     assert consumer.dead_letter == [bad]
     assert consumer.stats["processed"] == 2
     assert consumer.stats["errors"] == 0

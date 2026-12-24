@@ -87,6 +87,19 @@ def _print_signer(report: AssuranceReport) -> None:
     )
 
 
+def _print_strict(report: AssuranceReport) -> None:
+    if not report.strict:
+        return
+    if not report.strict_refusals:
+        console.print("Strict: nothing further to refuse", highlight=False)
+        return
+    console.print("Strict: [red bold]FAIL[/red bold]", highlight=False)
+    for refusal in report.strict_refusals:
+        console.print(
+            f"  {refusal.code}: {refusal.reason}", soft_wrap=True, highlight=False, markup=False
+        )
+
+
 def _print_completeness(report: AssuranceReport) -> None:
     line = (
         "[red bold]FAIL[/red bold] — evidence is missing or unreadable"
@@ -164,7 +177,11 @@ def assure_cmd(
         bool,
         typer.Option(
             "--strict",
-            help="Fail (exit 1) if the capsule holds a file its seal does not cover.",
+            help=(
+                "Also fail (exit 1) on an unsealed capsule, a signer no configured ca_bundle"
+                " vouches for, a file the seal does not cover, or a suspected attack recorded"
+                " as allowed."
+            ),
         ),
     ] = False,
 ) -> None:
@@ -175,20 +192,26 @@ def assure_cmd(
     LLM01 never passes: it fails or warns only on a recorded injection or
     jailbreak attempt that was allowed. A sealed capsule fails if its seal does
     not verify, its files differ from what was sealed, or a file the checks read
-    is outside the seal. No signer is required: the report says who vouches for
-    it, and nova verify --ca-bundle requires yours. A capsule with an unreadable
-    or missing record fails as incomplete; completeness is otherwise unknown.
+    is outside the seal. No signer is required without --strict: the report says
+    who vouches for it, and nova verify --ca-bundle requires yours. A capsule with
+    an unreadable or missing record fails as incomplete; completeness is otherwise
+    unknown.
 
     Exits 0 if nothing fails, so exit 0 does not mean every category was
     assessed. Exits 1 if a check, the seal check or completeness fails, a
-    --require check is not PASS, or --strict finds a file outside the seal.
+    --require check is not PASS, or --strict refuses the capsule.
     Exits 2 (no report) for an unknown --require id, or an evidence file that
     is present but unusable (a link, FIFO, directory, or content that does not
     parse).
 
     A file added after sealing is listed as not covered by the seal; a check that
-    would rest on it is skipped, and the run still exits 0. --strict exits 1
-    instead, as nova verify --strict does.
+    would rest on it is skipped, and the run still exits 0.
+
+    --strict exits 1 on such a file, and also on a capsule with no seal, a seal
+    whose signer no ca_bundle in novaseal.yaml vouches for, and a suspected
+    jailbreak recorded as allowed. strict_refusals (--format json) gives each
+    reason. It cannot see an event that was never written, or tell that a capsule
+    is of another run than the one you expect.
 
     Scope: single capsule.
 
@@ -260,6 +283,7 @@ def assure_cmd(
     _print_not_covered(report)
     _print_signer(report)
     _print_completeness(report)
+    _print_strict(report)
     if report.required_not_passed:
         statuses = {r.check_id: r.status.value for r in report.results}
         unmet = ", ".join(
@@ -268,11 +292,12 @@ def assure_cmd(
         console.print(
             "Required but not PASS: " + _encodable(unmet), soft_wrap=True, markup=False
         )
-    console.print(
-        "nova assure pins no signer; run nova verify --ca-bundle to require yours.",
-        soft_wrap=True,
-        highlight=False,
-    )
+    if not strict:  # --strict does require a signer the configured CA vouches for
+        console.print(
+            "nova assure pins no signer; run nova verify --ca-bundle to require yours.",
+            soft_wrap=True,
+            highlight=False,
+        )
 
     if _exit_code(report):
         raise typer.Exit(1)

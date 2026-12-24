@@ -39,17 +39,20 @@
 import { useSyncExternalStore } from 'react';
 import { getConnection } from './api';
 import {
+  CAPABILITY_SINCE,
   FLAG_HINTS,
   PROBE_RETRY_DELAYS_MS,
   capabilityLabel,
+  contractOlder,
   diagnoseContract,
   loadServerVersion,
-  parseContract,
   peekServerVersion,
   refreshServerVersion,
   type ContractDiagnosis,
   type VersionProbe,
 } from './versionContract';
+
+export { CAPABILITY_SINCE };
 
 export type CapabilityState =
   | { state: 'available' }
@@ -63,49 +66,6 @@ export const ENABLE_FLAG: Readonly<Record<string, string>> = {
   topology: '--topology',
   topology_live: '--tv5',
 };
-
-/**
- * The dashboard API contract (`MAJOR.MINOR`) in which each gated capability
- * NAME first appeared in `/api/version`. A server speaking an older contract
- * cannot have reported the name, so its absence there says nothing: `unknown`.
- * A gated capability with no entry here is never called missing.
- */
-export const CAPABILITY_SINCE: Readonly<Record<string, string>> = {
-  analytics: '1.0',
-  dashboards: '1.0',
-  registry: '1.0',
-  lineage: '1.0',
-  evidence: '1.0',
-  evidence_cart: '1.0',
-  saved_views: '1.0',
-  holds: '1.0',
-  reports: '1.0',
-  incidents: '1.0',
-  alerts: '1.0',
-  knowledge_graph: '1.0',
-  topology: '1.0',
-  topology_live: '1.0',
-  runs: '1.0',
-  query: '1.0',
-  forensics_timeline: '1.0',
-  trust_surfaces: '1.0',
-  replay_workspace: '1.0',
-  backup_status: '1.0',
-  admin_tokens: '1.9',
-  seal_bypass: '1.9',
-  erasure: '1.9',
-  registry_write: '1.9',
-  policy_actions: '1.9',
-  cost_analysis: '1.9',
-};
-
-/** Whether contract `a` is older than contract `b` (both `MAJOR.MINOR`). */
-function contractOlder(a: string | null, b: string): boolean | null {
-  const x = parseContract(a);
-  const y = parseContract(b);
-  if (!x || !y) return null;
-  return x.major < y.major || (x.major === y.major && x.minor < y.minor);
-}
 
 /** Pure: the state of `capability` for one diagnosis (`null` = nothing known). */
 export function capabilityState(

@@ -493,7 +493,9 @@ def diff_cmd(
     ] = False,
     hamming_threshold: Annotated[
         int,
-        typer.Option("--hamming", help="Near-duplicate distance for --perceptual."),
+        typer.Option(
+            "--hamming", min=0, max=64, help="Near-duplicate distance for --perceptual."
+        ),
     ] = 10,
     graph_shape: Annotated[
         bool,
@@ -721,6 +723,11 @@ def _why_incomplete(report: DiffReport) -> str:
         return (
             f"{len(report.assets_not_comparable)} recorded asset(s) have an unresolved "
             "version, so the runs cannot be shown to agree (exit 2)."
+        )
+    if report.withheld_not_compared:
+        return (
+            f"content was withheld ({', '.join(report.withheld_not_compared)}), so the runs "
+            "cannot be shown to agree (exit 2)."
         )
     return (
         f"the content of {report.content_not_comparable_count} call(s) is held as keyed "

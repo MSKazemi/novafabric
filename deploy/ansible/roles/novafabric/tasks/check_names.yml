@@ -1,0 +1,23 @@
+---
+# Ansible ignores a variable no role reads, so a misspelt novafabric_rate_limits_enabled
+# would leave the rate limits off without a word. Stop before anything changes instead.
+# The input names are read from defaults/main.yml here, at play time, and the two lists in
+# vars/main.yml are compared with the task files by tests/docs/test_ansible_variable_names.py.
+# Only names are printed, never a value: the variable may be a misspelt secret.
+
+- name: Refuse a novafabric_ variable this role does not have
+  ansible.builtin.assert:
+    that:
+      - novafabric_unknown_names | length == 0
+    fail_msg: "{{ lookup('ansible.builtin.template', 'unknown_names.j2') }}"
+    quiet: true
+  vars:
+    novafabric_input_names: >-
+      {{ (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml | list)
+         + novafabric_names_without_default }}
+    novafabric_derived_names: >-
+      {{ lookup('ansible.builtin.file', role_path ~ '/vars/main.yml') | from_yaml | list }}
+    novafabric_unknown_names: >-
+      {{ lookup('ansible.builtin.varnames', '^novafabric_', wantlist=True)
+         | difference(novafabric_input_names + novafabric_derived_names + novafabric_names_set_by_tasks)
+         | sort }}

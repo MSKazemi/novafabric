@@ -95,7 +95,9 @@ from novafabric.query import (
     run_query,
     validate_query_object,
 )
+from novafabric.query.cache import ScanLimits
 from novafabric.serve.body_limits import declared_over
+from novafabric.serve.query_reads import QueryReads
 from novafabric.serve.routers.query_panel import ROW_CAP, _cli_equivalent
 from novafabric.serve.safe_errors import client_error_text
 
@@ -465,6 +467,7 @@ def build_dashboards_router(
     verify_token: Callable[..., Any],
     *,
     capsule_dir: FsPath,
+    reads: QueryReads,
     audit_append: Callable[..., dict[str, Any]],
     dashboards_root: Callable[[], FsPath] = dashboards_dir,
 ) -> APIRouter:
@@ -602,8 +605,10 @@ def build_dashboards_router(
         responses={200: {"model": WidgetDataResponse}},
         response_model=None,
     )
-    async def widget_data(widget_id: str = Path(pattern=ID_PATTERN)) -> dict[str, Any]:
-        def _run() -> dict[str, Any]:
+    async def widget_data(
+        request: Request, widget_id: str = Path(pattern=ID_PATTERN)
+    ) -> dict[str, Any]:
+        def _run(limits: ScanLimits | None) -> dict[str, Any]:
             widget = _get_widget(_store(), widget_id)
             try:
                 plan = validate_query_object(widget.query)
@@ -611,7 +616,7 @@ def build_dashboards_router(
                 # load_widget already ran this; kept so a refusal stays a 422.
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             try:
-                result = run_query(plan, capsule_dir)
+                result = run_query(plan, capsule_dir, limits=limits)
             except (QueryParseError, QueryExecutionError, ValueError) as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             except QueryIndexError as exc:
@@ -644,7 +649,7 @@ def build_dashboards_router(
                 "cli_equivalent": _cli_equivalent(plan),
             }
 
-        return await asyncio.to_thread(_run)
+        return await reads.run(request, _run)
 
     @router.post(
         "/api/dashboards/validate",

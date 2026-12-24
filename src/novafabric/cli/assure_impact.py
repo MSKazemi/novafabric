@@ -49,7 +49,7 @@ def report(
         ),
     ],
     worst_n: Annotated[
-        int, typer.Option("--worst", help="How many regressions to list.")
+        int, typer.Option("--worst", min=0, help="How many regressions to list.")
     ] = DEFAULT_WORST_N,
     out: Annotated[
         Path | None, typer.Option("--out", help="Write the report JSON here.")

@@ -92,11 +92,17 @@ def run_op(
         )
     if op == "agent_edges":
         agent_id = args["agent_id"]
-        return {
-            "models": store.query_agent_models(agent_id),
-            "tools": store.query_agent_tools(agent_id),
-            "mcp_servers": store.query_agent_mcp_servers(agent_id),
+        most = args.get("limit", 10_000)
+        found = {
+            "models": store.query_agent_models(agent_id, limit=most + 1),
+            "tools": store.query_agent_tools(agent_id, limit=most + 1),
+            # Counted from two sources, so cut here, still outside the server's process.
+            "mcp_servers": store.query_agent_mcp_servers(agent_id)[: most + 1],
         }
+        edges: dict[str, Any] = {kind: rows[:most] for kind, rows in found.items()}
+        if any(len(rows) > most for rows in found.values()):
+            edges["truncated"] = True
+        return edges
     if op == "ingest":
         store.init_schema()
         pipeline = KGIngestionPipeline(store)
@@ -250,7 +256,22 @@ def _watch_parent(stop: threading.Event) -> None:
     os._exit(1)
 
 
+def _keep_memory_out_of_core_dumps() -> None:
+    """Let a crash end this process at once, and leave no graph content in a core file.
+
+    Kuzu reserves 8 TiB of address space. Where core dumps are on, the kernel walks all
+    of it before the process ends: minutes, in which the parent takes a crashed worker
+    for a hanging one and drops a write that had finished. A core size limit of 0 is not
+    enough, because the kernel ignores it for a core handler behind a pipe.
+    """
+    try:
+        Path("/proc/self/coredump_filter").write_text("0", encoding="ascii")
+    except OSError:
+        pass  # not Linux, or no /proc: only the end of a crashed worker is slower
+
+
 def main() -> None:
+    _keep_memory_out_of_core_dumps()
     # Keep the protocol on its own descriptor: anything a library prints to
     # stdout goes to stderr instead of corrupting a reply.
     protocol = os.fdopen(os.dup(1), "w", encoding="utf-8")

@@ -29,6 +29,20 @@ _FINE_TTL_SECONDS: int = 24 * 3600  # 24 hours
 _COARSE_TTL_SECONDS: int = 7 * 24 * 3600  # 7 days
 
 
+def _max_snapshots(variable: str, default: int) -> int:
+    """How many snapshots *variable* keeps; *default* when it is not 1 or more.
+
+    A negative number used to delete that many snapshots at every save.
+    """
+    raw = os.environ.get(variable, "").strip()
+    if not raw:
+        return default
+    if raw.isascii() and raw.isdigit() and int(raw) > 0:
+        return int(raw)
+    logger.warning("%s=%r is not a positive whole number; using %d", variable, raw, default)
+    return default
+
+
 class SnapshotStore3D:
     """Stores TV-5 topology snapshots.
 
@@ -59,8 +73,8 @@ class SnapshotStore3D:
         self.coarse_dir = self.base_dir / "coarse"
         self.fine_dir.mkdir(parents=True, exist_ok=True)
         self.coarse_dir.mkdir(parents=True, exist_ok=True)
-        self._max_fine = int(os.getenv("TV5_MAX_FINE_SNAPSHOTS", "288"))
-        self._max_coarse = int(os.getenv("TV5_MAX_COARSE_SNAPSHOTS", "168"))
+        self._max_fine = _max_snapshots("TV5_MAX_FINE_SNAPSHOTS", 288)
+        self._max_coarse = _max_snapshots("TV5_MAX_COARSE_SNAPSHOTS", 168)
 
     def _encode(self, data: dict[str, Any]) -> bytes:
         try:

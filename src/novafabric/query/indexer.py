@@ -40,7 +40,7 @@ from __future__ import annotations
 import json
 import logging
 import math
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -477,13 +477,26 @@ def scan_capsule_dir(capsule_dir: str | Path) -> IndexRows:
     directory. An empty or capsule-free directory yields zero rows (not an
     error).
     """
-    base = Path(capsule_dir)
-    if not base.is_dir():
-        raise QueryIndexError(f"capsule directory not found: {base}")
     calls: list[CallRow] = []
     score_rows: list[ScoreRow] = []
     capsule_count = 0
     unusable: list[UnusableCapsule] = []
+    for found_calls, found_scores in each_capsule(capsule_dir, unusable):
+        capsule_count += 1
+        calls.extend(found_calls)
+        score_rows.extend(found_scores)
+    return IndexRows(
+        calls=calls, scores=score_rows, capsule_count=capsule_count, unusable=unusable
+    )
+
+
+def each_capsule(
+    capsule_dir: str | Path, unusable: list[UnusableCapsule]
+) -> Iterator[tuple[list[CallRow], list[ScoreRow]]]:
+    """:func:`scan_capsule_dir`, a capsule at a time; one left out goes to *unusable*."""
+    base = Path(capsule_dir)
+    if not base.is_dir():
+        raise QueryIndexError(f"capsule directory not found: {base}")
     for child in sorted(base.iterdir()):
         if child.is_symlink() or not child.is_dir():
             continue  # a scan never lists a linked entry (novafabric._capsule_fs)
@@ -492,13 +505,6 @@ def scan_capsule_dir(capsule_dir: str | Path) -> IndexRows:
         except UNUSABLE_CAPSULE_ERRORS as exc:
             unusable.append(note_unusable(child, exc))
             continue
-        if scanned is None:
-            continue
-        capsule_count += 1
-        capsule_calls, capsule_scores = scanned
-        calls.extend(capsule_calls)
-        score_rows.extend(capsule_scores)
+        if scanned is not None:
+            yield scanned
     warn_unusable(unusable)
-    return IndexRows(
-        calls=calls, scores=score_rows, capsule_count=capsule_count, unusable=unusable
-    )

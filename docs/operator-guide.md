@@ -1250,7 +1250,7 @@ receiver), not by `nova server`. Full walkthrough:
 | Variable | Default | Effect |
 |---|---|---|
 | `NOVA_COLLECTOR_TOKEN` | unset (local mode) | Every `POST /capsule` must send `X-Nova-Token: <token>`, from any address. Unset: only loopback callers with a localhost `Host` and no proxy header are served, everyone else gets `403` |
-| `NOVA_COLLECTOR_TENANT` | `default` | The tenant the caller is authenticated as; every event is stored under it |
+| `NOVA_COLLECTOR_TENANT` | `default` | The tenant the caller is authenticated as; every event is stored under it. The NATS consumer and the DuckDB cost report of `nova serve` read it too: [whose event it is](collector-reference.md#what-the-accumulators-store-of-an-event) |
 
 Each event in a batch needs a string `event_type`; a malformed event (no `event_type`,
 a field of the wrong type, a token count out of range) refuses the whole batch with
@@ -1546,7 +1546,7 @@ goes on.
 |---|---|---|
 | `NOVAFABRIC_SERVER_TOKEN` | — | Pin the local auth token instead of letting the server generate one (see §5d) |
 | `NOVAFABRIC_WEBHOOKS_QUEUE_MAX` | `1000` | Accepted as an alias of `NOVAFABRIC_SERVER_WEBHOOKS_QUEUE_MAX` |
-| `NOVA_NATS_DUPLICATE_WINDOW_S` | `120` | Lineage consumer de-duplication window |
+| `NOVA_NATS_DUPLICATE_WINDOW_S` | `120` | Lineage consumer de-duplication window in seconds; a value that is not a number above 0 is refused |
 | `NOVAFABRIC_TRUTHFUL_QA_OCI_IMAGE` | — | TruthfulQA eval suite image reference. Required, no default (no eval image is published; ADR-0308) |
 | `NOVAFABRIC_TRUTHFUL_QA_OCI_DIGEST` | — | Pins that image to an exact digest. Required, no default (ADR-0308) |
 

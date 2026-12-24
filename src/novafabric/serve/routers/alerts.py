@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import stat
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Final
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from novafabric._oneline import PATH_LIMIT, one_line
+from novafabric._safe_path import is_reserved_store_name
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.safe_errors import client_error_text
 
@@ -101,6 +103,59 @@ def alert_run_link(source: Any) -> dict[str, Any]:
     }
 
 
+def failed_run_ref(source: Any, store_root: Path) -> dict[str, Any] | None:
+    """Which run of this server's store the alert's failed directory is (issue #276).
+
+    ``GET /api/runs/{name}`` serves ``<store_root>/<name>``, so a recorded
+    ``capsule_dir`` directly inside the store has an exact run view: the one named
+    by the directory. Only the path is compared; ``capsule.yaml`` is not read,
+    because the seal that failed does not vouch for it. The answer is about the
+    directory now, not when the alert was raised.
+
+    ``None`` when the alert records no directory, otherwise ``{state, run_id}``:
+
+    - ``held``: the run view ``run_id`` opens exactly that directory;
+    - ``missing``: the directory would be in this store, and no capsule is there now;
+    - ``outside_store``: it is not directly inside this server's store;
+    - ``not_linkable``: it has no run view (linked, or not a plain run id);
+    - ``unreadable``: the store could not be read, so nothing is known.
+
+    ``run_id`` is set only for ``held``.
+    """
+    raw = source.get("capsule_dir") if isinstance(source, dict) else None
+    if not isinstance(raw, str) or not raw:
+        return None
+
+    def answer(state: str, run_id: str | None = None) -> dict[str, Any]:
+        return {"state": state, "run_id": run_id}
+
+    failed = Path(raw)
+    try:
+        if failed.parent != store_root.resolve():
+            return answer("outside_store")
+        if not _RUN_ID_RE.match(failed.name) or is_reserved_store_name(failed.name):
+            return answer("not_linkable")
+        try:
+            linked = any(
+                stat.S_ISLNK(entry.lstat().st_mode)
+                for entry in (failed, failed / "capsule.yaml")
+            )
+        except (FileNotFoundError, NotADirectoryError):
+            return answer("missing")
+    except (OSError, ValueError, RuntimeError) as exc:
+        logger.warning("alert feed: a failed capsule directory was not read: %s", exc)
+        return answer("unreadable")
+    return answer("not_linkable") if linked else answer("held", failed.name)
+
+
+def _link_fields(source: Any, store_root: Path | None) -> dict[str, Any]:
+    """The row's link fields; ``failed_run`` only when a store was given to look in."""
+    fields = alert_run_link(source)
+    if store_root is not None:
+        fields["failed_run"] = failed_run_ref(source, store_root)
+    return fields
+
+
 def parse_alert_ts(value: str) -> datetime:
     """Best-effort ISO8601 → aware datetime for sorting; epoch on failure."""
     try:
@@ -110,7 +165,11 @@ def parse_alert_ts(value: str) -> datetime:
 
 
 def delivery_rows(
-    audit_path: Path, limit: int, *, budget: TailBudget | None = None
+    audit_path: Path,
+    limit: int,
+    *,
+    budget: TailBudget | None = None,
+    store_root: Path | None = None,
 ) -> tuple[list[dict[str, Any]], set[str]]:
     """Up to *limit* newest `alert.delivery` audit rows + covered event ids.
 
@@ -147,7 +206,7 @@ def delivery_rows(
             "outcome": _OUTCOME_MAP.get(outcome, outcome),
             "endpoint_id": details.get("endpoint_id"),
             "attempts": int(details.get("attempts", 0) or 0),
-            **alert_run_link(details),
+            **_link_fields(details, store_root),
         })
         if len(rows) >= limit:
             break
@@ -160,6 +219,7 @@ def emitted_rows(
     limit: int,
     *,
     budget: TailBudget | None = None,
+    store_root: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Up to *limit* newest `emitted` rows for `ops.*` events lacking delivery.
 
@@ -192,7 +252,7 @@ def emitted_rows(
             "outcome": "emitted",
             "endpoint_id": None,
             "attempts": 0,
-            **alert_run_link(rec.get("payload")),
+            **_link_fields(rec.get("payload"), store_root),
         })
         if len(rows) >= limit:
             break
@@ -203,6 +263,7 @@ def build_alerts_router(
     verify_token: Callable[..., Any],
     *,
     db_path: Path | None,
+    capsule_dir: Path,
 ) -> APIRouter:
     router = APIRouter(dependencies=[Depends(verify_token)], tags=["alerts"])
 
@@ -236,7 +297,9 @@ def build_alerts_router(
         rows: list[dict[str, Any]] = []
         covered: set[str] = set()
         try:
-            rows, covered = delivery_rows(audit_path, scan_cap, budget=audit_budget)
+            rows, covered = delivery_rows(
+                audit_path, scan_cap, budget=audit_budget, store_root=capsule_dir
+            )
         except Exception as exc:  # noqa: BLE001 — any read failure is reported
             raise HTTPException(
                 status_code=503,
@@ -245,7 +308,13 @@ def build_alerts_router(
         if events_cfg.log_path is not None:
             try:
                 rows.extend(
-                    emitted_rows(events_cfg.log_path, covered, scan_cap, budget=events_budget)
+                    emitted_rows(
+                        events_cfg.log_path,
+                        covered,
+                        scan_cap,
+                        budget=events_budget,
+                        store_root=capsule_dir,
+                    )
                 )
             except Exception as exc:  # noqa: BLE001 — any read failure is reported
                 raise HTTPException(

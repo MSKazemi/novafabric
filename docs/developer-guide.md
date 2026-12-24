@@ -612,6 +612,26 @@ ports [development CORS](api-reference.md#cross-origin-dashboards-development-co
 (`tests/serve/test_command_parity_classification.py`) in JS, so a navigation
 change fails locally in vitest before it fails in CI.
 
+### Two releases together
+
+`ui/dashboard/tests/live/mixed-version.spec.ts` *(experimental)* opens the published 0.122.0
+dashboard on this checkout's server, and this checkout's dashboard on a 0.122.0 server. It fails on a
+wrong run count, a missing explanation, or a refused call, crash, empty view or value like `NaN` that
+the same dashboard does not have on its own server. CI skips it, because it needs the old release in
+an environment of its own. From the repository root, with Python 3.12 and Node 22.23.4 or later:
+
+```bash
+uv sync --frozen --no-dev --extra serve
+uv venv --python 3.12 /tmp/nova-0.122.0
+uv pip install --python /tmp/nova-0.122.0/bin/python 'novafabric[serve]==0.122.0'
+cd ui/dashboard && npm ci && npm run build:dashboard && npx playwright install --with-deps chromium
+NOVA_E2E_REQUIRED=1 NOVA_E2E_OLD_PYTHON=/tmp/nova-0.122.0/bin/python \
+  npx playwright test -c playwright.live.config.ts mixed-version
+```
+
+Without `NOVA_E2E_OLD_PYTHON` it is skipped. With it, a missing browser or interpreter is a failure.
+`npm run build:dashboard` rewrites `src/novafabric/serve/static/`; do not commit that by accident.
+
 ### Design-system primitives (v0.97.0)
 
 Build UI from `ui/dashboard/src/components/ui/primitives/` rather than raw Tailwind
@@ -1673,7 +1693,7 @@ reachable from two places today: the collector's `novaseal_batch_signer` process
 
 On first use it generates an Ed25519 key at `~/.novafabric/dev-keys/dev-key.pem` (mode 0400)
 and logs a `USING LOCAL DEV KEY — NOT FOR PRODUCTION` warning; it refuses to run when
-`NOVAFABRIC_ENV=production`.
+`NOVAFABRIC_ENV` is `production` or `prod`.
 
 > **Signer wiring in `novafabric-collector`.** The `novaseal_batch_signer` processor builds its
 > signer from its config: `local_wal: true` uses the dev-key keystore; `keystore_endpoint` is
@@ -2594,8 +2614,8 @@ trees, and a change to the other universe needs its own revisions.
 **Touching `runs` in the MetadataStore Postgres track?** It is partitioned by `started_at`, so
 any unique constraint must include that column, and its key is
 `(run_id, tenant_id, started_at)` (ADR-0226). `register_run` keeps the documented
-`(run_id, tenant_id)` idempotency with a `WHERE NOT EXISTS` guard rather than an
-`ON CONFLICT` clause — see [architecture](architecture.md#schema-migrations). The registry
+`(run_id, tenant_id)` idempotency with an advisory lock on the pair and a `WHERE NOT EXISTS`
+guard rather than an `ON CONFLICT` clause — see [architecture](architecture.md#schema-migrations). The registry
 universe is also shipped inside the wheel: the repo-root `alembic/` tree is mapped to
 `novafabric/migrations/registry` at build time (`[tool.hatch.build.targets.wheel.force-include]`
 in `pyproject.toml`; there is no such directory under `src/`), so an installed CLI can migrate

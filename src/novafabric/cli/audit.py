@@ -160,7 +160,8 @@ def _print_findings(report: AuditReport) -> None:
         label = "[red]Finding[/red]  " if finding.blocking else "[yellow]Notice[/yellow]   "
         console.print(
             f"  {label}: {finding.code} — capsule "
-            f"{escape(finding.capsule_id)}: {escape(finding.message)}"
+            f"{escape(finding.capsule_id)}: {escape(finding.message)}",
+            soft_wrap=True,  # one finding, one line: a piped report is read by line
         )
     if unsealed:
         scored = (
@@ -170,7 +171,8 @@ def _print_findings(report: AuditReport) -> None:
         )
         console.print(
             f"  [yellow]Notice[/yellow]   : integrity_not_established — "
-            f"{safe(unsealed)} capsule(s) without a seal; their files are {safe(scored)}"
+            f"{safe(unsealed)} capsule(s) without a seal; their files are {safe(scored)}",
+            soft_wrap=True,
         )
 
 

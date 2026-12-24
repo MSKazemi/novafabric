@@ -417,27 +417,33 @@ def kg_ingest_cmd(
             console.print(f"[red]Error:[/red] {escape(exc)}", highlight=False, soft_wrap=True)
             raise typer.Exit(1)
 
+        # Events that added an edge, and those that did not; ``batch_*``: not stored yet.
         stored = batch = written = 0
+        skipped = batch_skipped = 0
         unstored = False
 
         def _flush() -> bool:
             # Called before the batch is acked (a failed write must not lose it).
-            nonlocal stored, batch, written, unstored
+            nonlocal stored, batch, written, unstored, skipped, batch_skipped
             unstored = True  # stays set if the flush raises
             written += pipeline.flush_to_store()
             unstored = pipeline.pending_count > 0
             if not unstored:
                 stored, batch = stored + batch, 0
+                skipped, batch_skipped = skipped + batch_skipped, 0
             return not unstored
 
+        consumer = CapsuleEventConsumer()
+
         async def _run_nats() -> int:
-            nonlocal batch
-            consumer = CapsuleEventConsumer()
+            nonlocal batch, batch_skipped
             async for event in consumer.iter_from_nats(
                 nats_url, nats_subject, flush=_flush
             ):
-                pipeline.ingest_event(event, novaseal_valid=novaseal_verified)
-                batch += 1
+                if pipeline.ingest_event(event, novaseal_valid=novaseal_verified):
+                    batch += 1
+                else:
+                    batch_skipped += 1
             return stored
 
         failure: str | None = None
@@ -449,6 +455,18 @@ def kg_ingest_cmd(
             f"Ingested [cyan]{ingested}[/cyan] NATS events → "
             f"wrote [green]{written}[/green] KG edge updates to {path}"
         )
+        if skipped:
+            console.print(
+                f"Skipped {escape(skipped)} event(s) that add no KG edge: another event type "
+                "(a run start or end, for example), or no agent, model, tool or endpoint named.",
+                highlight=False,
+            )
+        if consumer.unusable_messages:
+            console.print(
+                f"[yellow]Warning:[/yellow] {escape(consumer.unusable_messages)} message(s) held "
+                "no JSON event object and will not be delivered again; the stream has them.",
+                highlight=False,
+            )
         if failure is not None:
             console.print("NATS ingest failed: " + failure, style="red", markup=False)
             raise typer.Exit(1)
@@ -1172,7 +1190,8 @@ def kg_detect_cmd(
         ),
     ] = [],
     top: Annotated[
-        int, typer.Option("--top", "-k", help="Number of most-anomalous edges to report.")
+        int,
+        typer.Option("--top", "-k", min=0, help="Number of most-anomalous edges to report."),
     ] = 5,
     as_json: Annotated[
         bool,

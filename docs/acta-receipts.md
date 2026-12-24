@@ -65,6 +65,27 @@ It is not a conforming verifier in the draft's sense. It does not check the flat
 was valid at `issued_at`), evidence entries, `ES256` or `ML-DSA-65`, and it refuses a payload that
 carries a key.
 
+## Checking with another verifier
+
+The author of the draft publishes a verifier,
+[`@veritasacta/verify`](https://github.com/VeritasActa/verify) (Apache-2.0). It shares no code with
+NovaFabric, but it is not independent of the draft: both have the same author.
+
+`scripts/acta_independent_verify.py` (experimental, in the source repository) downloads release
+0.11.1 and its dependencies, refuses an archive whose SHA-512 is not the pinned one, captures a run
+and signs a receipt for its bundle. The verifier must accept that receipt, and must refuse it with a
+changed payload, signature or `kid`, or under another key. The script runs third-party code, so use
+a disposable machine; it needs Node 18 or later.
+
+```bash
+uv run python scripts/acta_independent_verify.py
+```
+
+No result of this script is published yet, so the status above stands. That release describes itself
+as following revision 03 of the draft, with some checks from the revision 04 text; a pass would show
+that it accepts the signature and envelope, not that it knows the `novafabric:evidence-bundle` type
+or compared the receipt with the bundle.
+
 ## Not covered
 
 - No decision receipts from tool-permission events, approvals or gateway records.

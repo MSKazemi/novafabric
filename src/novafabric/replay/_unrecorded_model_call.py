@@ -60,12 +60,16 @@ Limits -- none of these is seen, so such a request is still sent:
 from __future__ import annotations
 
 import json
-import posixpath
-import re
 from collections.abc import Callable, Iterable
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
+from novafabric.capture._model_request import (
+    MAX_JUDGED_BODY,
+    MODEL_API_PATHS,
+    is_model_request_body,
+    model_api_path,
+)
 from novafabric.capture.hooks._url_registry import _env_bedrock_match
 
 __all__ = [
@@ -98,27 +102,6 @@ MODEL_API_SURFACE = "HTTP request to a model-API path"
 
 #: ... and for one recognised by its body only.
 MODEL_BODY_SURFACE = "HTTP request with a model-request body"
-
-#: The largest body parsed to see whether it is a model request. A larger one is not
-#: recognised by its body, so a workload's big upload costs replay no parse.
-MAX_JUDGED_BODY = 16 * 1024 * 1024
-
-#: A request path ending in one of these asks a model for something, on any host.
-MODEL_API_PATHS = (
-    "/chat/completions", "/completions", "/responses", "/embeddings", "/messages",
-    ":generateContent", ":streamGenerateContent",
-    "/api/chat", "/api/generate",  # Ollama
-    "/v2/chat",  # Cohere
-)
-
-#: AWS Bedrock runtime ``Converse`` / ``InvokeModel``, streamed too. An action alone is
-#: far too common (``/invoke``), so it counts only after ``/model/<modelId>``. A model id
-#: is one segment, except an ARN, whose ``/`` arrives percent-encoded and is decoded here.
-_BEDROCK_PATH = re.compile(
-    r"/model/(?:[^/]+|arn:.+)/"
-    r"(converse|converse-stream|invoke|invoke-with-response-stream"
-    r"|invoke-with-bidirectional-stream)$"
-)
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
@@ -156,48 +139,6 @@ def json_rpc_exempts(path: str | None, read_body: Callable[[], Any]) -> bool:
         return False
 
 
-def is_model_request_body(body: Any) -> bool:
-    """*body* (bytes or text, already in memory) is a JSON object that names a model and
-    holds what to ask it, in the shape a model API takes. ``model`` alone is far too
-    common (a device, a car, a database table), and so is ``model`` with a ``message``:
-    each input is held to its type, and Cohere v1's ``message`` to a field beside it."""
-    if isinstance(body, memoryview):
-        body = bytes(body)
-    if not isinstance(body, (bytes, bytearray, str)) or len(body) > MAX_JUDGED_BODY:
-        return False
-    try:
-        asked = json.loads(body)
-    except (ValueError, RecursionError):
-        return False
-    if not isinstance(asked, dict):
-        return False
-    if _is_name(asked.get("modelId")) and isinstance(asked.get("modelInput"), dict):
-        return True  # Bedrock async invoke
-    if not _is_name(asked.get("model")):
-        return False
-    given = asked.get("input")
-    if isinstance(given, dict):  # DashScope nests the chat under ``input``
-        given = given.get("messages", given.get("prompt"))
-    text_or_list = (asked.get("prompt"), asked.get("inputs"), given)
-    return (
-        any(isinstance(asked.get(name), list) for name in ("messages", "contents", "texts"))
-        or any(isinstance(value, (str, list)) for value in text_or_list)
-        or (isinstance(asked.get("query"), str) and isinstance(asked.get("documents"), list))
-        or (
-            isinstance(asked.get("message"), str)
-            and (
-                isinstance(asked.get("stream"), bool)
-                or isinstance(asked.get("chat_history"), list)
-                or isinstance(asked.get("preamble"), str)
-            )
-        )
-    )
-
-
-def _is_name(value: Any) -> bool:
-    return isinstance(value, str) and bool(value.strip())
-
-
 def sends_model_request(read_body: Callable[[], Any]) -> bool:
     """:func:`is_model_request_body` of a request; one whose body cannot be read without
     consuming it (*read_body* raises) is not recognised."""
@@ -217,27 +158,6 @@ def _canonical_host(host: str) -> str:
         return host.encode("idna").decode("ascii").lower()
     except UnicodeError:
         return host
-
-
-def model_api_path(url: Any) -> str | None:
-    """The :data:`MODEL_API_PATHS` entry the path of *url* ends in, or the Bedrock runtime
-    route it ends in, or ``None``. Case, percent-encoding, dot segments, a ``;`` parameter,
-    a trailing slash and a URL ``urlsplit`` refuses do not hide one.
-    Only the route is returned, never the request's own text: a path can hold a token."""
-    if not isinstance(url, str):
-        return None
-    try:
-        path = urlsplit(url).path
-    except ValueError:
-        path = url.split("?", 1)[0].split("#", 1)[0]
-    # Decoded first, then "." and ".." resolved: what a server that normalises routes.
-    segments = (segment.split(";", 1)[0] for segment in unquote(path).split("/"))
-    path = posixpath.normpath("/".join(segments)).lower()
-    for known in MODEL_API_PATHS:
-        if path.endswith(known.lower()):
-            return known
-    bedrock = _BEDROCK_PATH.search(path)
-    return f"/model/{{modelId}}/{bedrock.group(1)}" if bedrock else None
 
 
 def _host_port(url: Any) -> tuple[str, str, int | None] | None:

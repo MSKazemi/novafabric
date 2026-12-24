@@ -15,9 +15,11 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from novafabric.evidence_fabric._event_fields import (
+    event_label,
     invalid_fields,
     missing_required_fields,
 )
+from novafabric.evidence_fabric._ingest_tenant import IngestTenant
 
 if TYPE_CHECKING:  # pragma: no cover - typing-only, never executed at runtime
     # Annotation-only use (the module has `from __future__ import annotations`,
@@ -45,6 +47,10 @@ class EventQueueConsumer:
     - ``"model_call"`` / ``"tool_call"`` / anything else
                           → ``DuckDBAccumulator.ingest_capsule_events``
 
+    An event that names no tenant is stored for the one this deployment has
+    (``NOVA_COLLECTOR_TENANT``, else ``default``), when it has one:
+    :mod:`novafabric.evidence_fabric._ingest_tenant`.
+
     Args:
         accumulator: A :class:`DuckDBAccumulator` instance to write into.
         batch_size:  Maximum number of events to drain per ``_process_batch``
@@ -55,6 +61,7 @@ class EventQueueConsumer:
         self, accumulator: DuckDBAccumulator, batch_size: int = 100
     ) -> None:
         self._accumulator = accumulator
+        self._tenant = IngestTenant()
         self._batch_size = batch_size
         self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(
             maxsize=_QUEUE_MAX
@@ -160,8 +167,9 @@ class EventQueueConsumer:
                 # group, dead-lettering every valid event batched with it. Set the
                 # malformed event aside alone; its group is still ingested.
                 logger.warning(
-                    "EventQueueConsumer: event field(s) %s missing or invalid; dead-lettered",
+                    "EventQueueConsumer: event field(s) %s missing or invalid; dead-lettered (%s)",
                     ", ".join(missing),
+                    event_label(event),
                 )
                 self._add_to_dead_letter([event])
                 continue
@@ -178,7 +186,7 @@ class EventQueueConsumer:
         if edges:
             try:
                 await loop.run_in_executor(
-                    None, self._accumulator.ingest_edges, edges
+                    None, self._accumulator.ingest_edges, self._tenant.stamp(edges)
                 )
                 self._processed += len(edges)
             except asyncio.CancelledError:
@@ -199,7 +207,9 @@ class EventQueueConsumer:
         if capsule_events:
             try:
                 await loop.run_in_executor(
-                    None, self._accumulator.ingest_capsule_events, capsule_events
+                    None,
+                    self._accumulator.ingest_capsule_events,
+                    self._tenant.stamp(capsule_events),
                 )
                 self._processed += len(capsule_events)
             except asyncio.CancelledError:

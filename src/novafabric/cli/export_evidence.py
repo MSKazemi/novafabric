@@ -5,6 +5,8 @@ import json
 import logging
 import os
 import zipfile
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, Optional  # noqa: UP007
 
@@ -186,6 +188,31 @@ def _rewrite_zip_entry(bundle_path: Path, entry_name: str, new_data: bytes) -> N
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
+
+
+@contextmanager
+def _staging_folder() -> Iterator[Path | None]:
+    """The server exports' staging folder, or ``None`` when it cannot be used.
+
+    The evidence folder need not be where this command writes, so one that is read-only
+    or belongs to another user does not stop the export: the copy then goes to the
+    system's temporary folder, and the command says so.
+    """
+    from novafabric.capsule._manifest_write import ManifestWriteError  # noqa: PLC0415
+    from novafabric.evidence.workspace import export_workspace  # noqa: PLC0415
+
+    folder = _nf_paths.evidence_dir()
+    with ExitStack() as stack:
+        work: Path | None = None
+        try:
+            work = stack.enter_context(export_workspace(folder))
+        except (OSError, ManifestWriteError) as exc:
+            typer.echo(
+                f"note: the evidence folder {folder} cannot be used for staging ({exc}); "
+                "using the system's temporary folder, where a killed export leaves its copy.",
+                err=True,
+            )
+        yield work
 
 
 def _add_timestamp_to_bundle(
@@ -519,16 +546,6 @@ def export_evidence_cmd(
             identity=custodian,
             provenance=custodian_provenance,  # type: ignore[arg-type]
         )
-    builder = EvidenceBundleBuilder(
-        capsule_dir=capsule_dir,
-        signer=signer,
-        output_path=output,
-        allow_unsafe_skips=allow_unsafe_skips,
-        require_seal=require_seal,
-        with_custody=with_custody,
-        custodian=custody_arg,
-        include_derived=include_derived,
-    )
     from novafabric.compliance.export._seal_guard import (
         CapsuleSealInvalidError,
         StrictCoverageError,
@@ -538,7 +555,19 @@ def export_evidence_cmd(
     try:
         if strict:
             refuse_uncovered(capsule_dir)
-        out_path = builder.build()
+        with _staging_folder() as work:
+            builder = EvidenceBundleBuilder(
+                capsule_dir=capsule_dir,
+                signer=signer,
+                output_path=output,
+                allow_unsafe_skips=allow_unsafe_skips,
+                require_seal=require_seal,
+                with_custody=with_custody,
+                custodian=custody_arg,
+                include_derived=include_derived,
+                workspace=work,
+            )
+            out_path = builder.build()
     except CapsuleSealInvalidError as exc:
         # As the compliance exporters do: exit 2, no file written.
         raise typer.BadParameter(str(exc)) from exc

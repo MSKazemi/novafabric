@@ -54,6 +54,8 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, TypeVar, overload
 
+from novafabric.capture._content_policy import withholds_content
+from novafabric.capture._content_projection import WITHHELD_TEXT
 from novafabric.capture._tool_codec import MUTATION_CLASSES
 from novafabric.capture.event_recorder import get_current_recorder
 from novafabric.capture.run_settings import run_settings
@@ -113,8 +115,11 @@ def _error_message(message: str, writer: Any = None) -> str:
     """*message* at a payload capture level, else a placeholder.
 
     Exception text can quote prompts or tool data; the ``error.type`` recorded
-    beside it still says what failed. Never raises.
+    beside it still says what failed. A content policy that withholds content
+    withholds it at every level. Never raises.
     """
+    if withholds_content(writer):
+        return WITHHELD_TEXT
     return message if _payloads_enabled(writer) else "(not recorded at this capture level)"
 
 

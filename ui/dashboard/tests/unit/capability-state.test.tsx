@@ -21,6 +21,8 @@ const listSavedViews = vi.fn();
 const handlers: Record<string, unknown> = {
   serverVersion: (...a: unknown[]) => serverVersion(...a),
   exportEvidenceCart: (...a: unknown[]) => exportEvidenceCart(...a),
+  // A server without the preview route: the confirmation goes on without one.
+  previewEvidenceCart: async () => ({ ok: false, status: 404, message: '', unresolved: [] }),
   listSavedViews: (...a: unknown[]) => listSavedViews(...a),
   saveView: async () => ({ ok: true }),
   deleteView: async () => ({ ok: true }),
@@ -257,7 +259,9 @@ describe('gated actions in the console', () => {
     });
     render(<EvidenceCartPanel />);
     fireEvent.click(screen.getByTestId('cart-export'));
-    fireEvent.click(screen.getByRole('button', { name: 'Export' }));
+    const confirm = screen.getByRole('button', { name: 'Export' });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
     const denied = await screen.findByTestId('action-denied');
     expect(denied).toHaveTextContent('Refused by the server');
     expect(denied).toHaveTextContent('HTTP 403');

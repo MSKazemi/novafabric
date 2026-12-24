@@ -431,6 +431,7 @@ def restore_cmd(
         int,
         typer.Option(
             "--sample",
+            min=0,
             help="Manifest-only sets: spot-check this many capsule payload "
             "hashes against the live bucket (0 = off).",
         ),

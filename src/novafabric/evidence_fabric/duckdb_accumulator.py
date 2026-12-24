@@ -27,9 +27,11 @@ from novafabric.cost.pricing_catalog import (
     usd_cost_for_model_call_record,
 )
 from novafabric.evidence_fabric._event_fields import (
-    event_model,
+    MODEL_CALL_EVENT_TYPES,
+    analytic_fields,
+    event_tenant,
     event_time,
-    event_tokens_in_out,
+    unknown_tenant_warning,
 )
 
 logger = logging.getLogger(__name__)
@@ -191,8 +193,9 @@ class DuckDBAccumulator:
     def ingest_edges(self, edges: list[dict[str, Any]]) -> int:
         """Bulk-ingest lineage edges.
 
-        Each dict must contain ``from_ref``, ``to_ref``, ``edge_type``,
-        ``tenant``.  Optional: ``created_at`` (datetime or ISO-8601 string, read as
+        Each dict must contain ``from_ref``, ``to_ref``, ``edge_type``, and should name
+        its ``tenant``: one that does not is stored for the tenant ``(unknown)``, with a
+        warning.  Optional: ``created_at`` (datetime or ISO-8601 string, read as
         an event's ``ts`` is), ``meta`` (any JSON value; a string holding a JSON
         document is stored as that document).
 
@@ -216,7 +219,7 @@ class DuckDBAccumulator:
             rows["from_ref"].append(e["from_ref"])
             rows["to_ref"].append(e["to_ref"])
             rows["edge_type"].append(e["edge_type"])
-            rows["tenant"].append(e.get("tenant", "default"))
+            rows["tenant"].append(event_tenant(e))
             ts = _utc_naive(e.get("created_at"))
             if ts is None and e.get("created_at") is not None:
                 unreadable += 1
@@ -237,16 +240,20 @@ class DuckDBAccumulator:
                 "got the ingest time",
                 unreadable,
             )
+        if warning := unknown_tenant_warning("duckdb_accumulator", rows["tenant"], "edge"):
+            logger.warning(warning)
         return len(edges)
 
     def ingest_capsule_events(self, events: list[dict[str, Any]]) -> int:
         """Bulk-ingest capsule events (tool calls, model calls).
 
-        Each dict must contain ``run_id``, ``event_type``, ``tenant``.
+        Each dict must contain ``run_id`` and ``event_type``, and should name its
+        ``tenant``: one that does not is stored for the tenant ``(unknown)``, with a warning.
         Optional: ``model`` or ``model_id`` (str), ``tool_name`` (str), ``ts`` (datetime or
         ISO-8601 string, stored as UTC; the ingest time when missing or unreadable),
-        ``tokens_in`` (int), ``tokens_out`` (int) — read like the ClickHouse accumulator
-        reads them (:mod:`novafabric.evidence_fabric._event_fields`). A bare
+        ``tokens_in`` (int), ``tokens_out`` (int). An Event Envelope v1 is read from its
+        own fields (``tenant_id``, ``started_at``, ``payload``) — both like the ClickHouse
+        accumulator (:mod:`novafabric.evidence_fabric._event_fields`). A bare
         ``tokens_total`` is not split into input and output: this table has no total column.
         ``nova.usage.cached_tokens`` and a recorded ``nova.cost`` are kept for pricing.
 
@@ -274,24 +281,19 @@ class DuckDBAccumulator:
         catalog = None  # loaded only when an event carries a recorded cost
         unreadable_ts = 0
         for ev in events:
+            fields = analytic_fields(ev)
             rows["run_id"].append(ev["run_id"])
             rows["event_type"].append(ev["event_type"])
-            rows["model"].append(event_model(ev) or "")
-            rows["tool_name"].append(ev.get("tool_name") or "")
-            rows["tenant"].append(ev.get("tenant", "default"))
-            ts = _utc_naive(ev.get("ts"))
-            if ts is None and ev.get("ts") is not None:
-                unreadable_ts += 1
-            rows["ts"].append(ts or now)
-            tokens_in, tokens_out = event_tokens_in_out(ev)
-            rows["tokens_in"].append(tokens_in)
-            rows["tokens_out"].append(tokens_out)
+            rows["model"].append(fields.model or "")
+            rows["tool_name"].append(fields.tool_name or "")
+            rows["tenant"].append(fields.tenant)
+            unreadable_ts += fields.time_unreadable
+            rows["ts"].append(fields.time.replace(tzinfo=None) if fields.time else now)
+            rows["tokens_in"].append(fields.tokens_in or 0)
+            rows["tokens_out"].append(fields.tokens_out or 0)
             cached = _cached_tokens(ev)
             rows["cached_tokens"].append(cached)
-            # 0/0 alone is how "no usage" is written, not a measured free call.
-            rows["usage_reported"].append(
-                cached is not None or bool(tokens_in or tokens_out)
-            )
+            rows["usage_reported"].append(cached is not None or fields.usage_reported)
             recorded = recorded_cost(ev) is not None
             rows["cost_recorded"].append(recorded)
             usd = None
@@ -313,6 +315,8 @@ class DuckDBAccumulator:
                 "duckdb_accumulator: %d event(s) with an unreadable ts got the ingest time",
                 unreadable_ts,
             )
+        if warning := unknown_tenant_warning("duckdb_accumulator", rows["tenant"], "event"):
+            logger.warning(warning)
         return len(events)
 
     # ------------------------------------------------------------------
@@ -329,7 +333,9 @@ class DuckDBAccumulator:
         """Return per-model cost aggregation for a tenant within a time window,
         for one run when *run_id* is given.
 
-        Queries ``capsule_events`` for rows with ``event_type='model_call'``.
+        Queries ``capsule_events`` for the rows that are a model call
+        (:data:`~novafabric.evidence_fabric._event_fields.MODEL_CALL_EVENT_TYPES`).
+        Events that named no tenant are in the report of the tenant ``(unknown)`` only.
         Each call is priced by
         :func:`~novafabric.cost.pricing_catalog.usd_cost_for_model_call_record`:
         a recorded ``nova.cost`` wins, else its input, output and cache-read
@@ -342,7 +348,7 @@ class DuckDBAccumulator:
         """
         # A price is linear in the token counts, so the calls that need an
         # estimate are priced from their per-model sums.
-        sql = """
+        sql = f"""
             SELECT
                 model,
                 COUNT(*)               AS calls,
@@ -363,7 +369,7 @@ class DuckDBAccumulator:
                 COUNT(*) FILTER (WHERE usage_reported IS FALSE) AS without_tokens
             FROM capsule_events
             WHERE tenant = ?
-              AND event_type = 'model_call'
+              AND event_type IN ({", ".join("?" * len(MODEL_CALL_EVENT_TYPES))})
               AND ts >= ?
               AND ts <= ?
               AND (? IS NULL OR run_id = ?)
@@ -371,9 +377,11 @@ class DuckDBAccumulator:
               AND model != ''
             GROUP BY model
             ORDER BY calls DESC
-        """
+        """  # noqa: S608 - only "?" marks are formatted in
         with self._lock:
-            result = self._conn.execute(sql, [tenant, start, end, run_id, run_id]).fetchall()
+            result = self._conn.execute(
+                sql, [tenant, *MODEL_CALL_EVENT_TYPES, start, end, run_id, run_id]
+            ).fetchall()
 
         catalog = load_merged_catalog()
         report: dict[str, Any] = {}

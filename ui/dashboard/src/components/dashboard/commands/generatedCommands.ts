@@ -750,7 +750,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "strict",
         "label": "--strict",
         "type": "toggle",
-        "hint": "Fail (exit 1) if the capsule holds a file its seal does not cover.",
+        "hint": "Also fail (exit 1) on an unsealed capsule, a signer no configured ca_bundle vouches for, a file the seal does not cover, or a suspected attack recorded as allowed.",
         "flag": "--strict"
       }
     ],
@@ -9385,7 +9385,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "key",
         "label": "--key",
         "type": "text",
-        "hint": "PEM ed25519 private key (DSSE-signs the checkpoint)",
+        "hint": "PEM ed25519 private key (DSSE-signs the checkpoint); `nova init` creates one at $NOVAFABRIC_HOME/keys/signing_key.pem",
         "flag": "--key",
         "required": true
       },
@@ -12644,7 +12644,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "require-faithful",
         "label": "--require-faithful",
         "type": "toggle",
-        "hint": "mocked mode only, experimental (ADR-0321): exit 4 unless the replay's fidelity verdict is `faithful` -- the replay reproduced the recorded exit code, stdout (UUIDs masked), every file it wrote, renamed or removed, and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process it observed, with something beyond the exit code compared. Anything required that was not compared or not observed (a file a served tool wrote, a capsule with no file record) is `not_compared`, exit 4 -- and exit 0 when it is, even for a faithful replay of a run that failed -- unless network observation coverage is partial (for example grpc or uvloop was loaded), which also exits 4. A replay refused before it ran keeps its refusal code.",
+        "hint": "mocked mode only, experimental (ADR-0321): exit 4 unless the replay's fidelity verdict is `faithful` -- the replay reproduced the recorded exit code, stdout (UUIDs masked), every file it wrote, renamed or removed, and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process it observed, with something beyond the exit code compared. Anything required that was not compared or not observed (a file a served tool wrote, a capsule with no file record) is `not_compared`, exit 4 -- and exit 0 when it is, even for a faithful replay of a run that failed. Network observation coverage that is not complete (for example a request made through grpc or uvloop) is `not_compared` too, exit 4. A replay refused before it ran keeps its refusal code.",
         "flag": "--require-faithful"
       },
       {

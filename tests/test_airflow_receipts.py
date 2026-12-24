@@ -7,6 +7,7 @@ import shutil
 import sys
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -18,7 +19,7 @@ from novafabric_airflow import evidence, receipts  # noqa: E402
 from novafabric.evidence.merkle import capsule_root as nova_capsule_root  # noqa: E402
 
 ATTEMPT = evidence.Attempt("d", "r", "run", -1, 1)
-TASK = {"dag_id": "d", "dag_run_id": "r", "task_id": "run", "map_index": -1}
+TASK: dict[str, Any] = {"dag_id": "d", "dag_run_id": "r", "task_id": "run", "map_index": -1}
 RUN_ID = "01MAHV03GR9WB4G9YZR1YXFRFF"
 
 
@@ -185,3 +186,87 @@ def test_store_inside_the_capsule_or_missing_is_refused(tmp_path: Path) -> None:
     for store in (str(capsule), str(capsule / "outputs"), str(gone), ""):
         assert receipts.record(ATTEMPT, str(capsule), str(capsules), store) is None
     assert not gone.exists() and list(capsule.rglob("*.json")) == []
+
+
+#: Written by version 0.1.0 of the format, before ``deployment`` existed.
+_OLD_DIRECTORY = "ee43ed30c13e305c388a35239a33c4f3"
+_OLD_RECEIPT = {
+    "capsule_digest": "sha256:46b4fcb9c855a8d34a1f3e5eb29a07969bfe644923a8e8e7bbfe754722ae27b9",
+    "capsule_path": f"attempt/{RUN_ID}", "capsule_run_id": RUN_ID,
+    "dag_id": "d", "dag_run_id": "r", "digest_trust": "self-reported",
+    "identity_trust": "self-reported", "map_index": -1,
+    "receipt_id": "38b2bb5f5d1699a29c54b4b52de761a048c7dee9dfe49a012de4c72bd45524d2",
+    "recorded_at": "2026-12-24T04:57:59.209359+00:00", "schema_version": "0.1.0",
+    "task_id": "run", "try_number": 1,
+}
+
+
+def _store_old(store: Path, **changes: object) -> None:
+    directory = store / _OLD_DIRECTORY
+    directory.mkdir(exist_ok=True)
+    (directory / f"{_OLD_RECEIPT['receipt_id']}.json").write_text(
+        json.dumps({**_OLD_RECEIPT, **changes}), encoding="utf-8")
+
+
+def test_an_old_receipt_is_read_and_keeps_its_place(tmp_path: Path) -> None:
+    capsules, store = _roots(tmp_path)
+    capsule = _capsule(capsules)
+    _store_old(store)
+    (old,) = receipts.load(str(store), **TASK).receipts
+    assert (old.schema_version, old.deployment) == ("0.1.0", None)
+    assert receipts.check_receipt(old, str(capsules)) == receipts.VERIFIED
+    # The same capsule recorded again goes to the same file, which stays as it was.
+    assert ATTEMPT.directory_name() == _OLD_DIRECTORY
+    assert _record(store, capsules, capsule) == old
+
+
+@pytest.mark.parametrize("changes", [
+    {"deployment": "a"}, {"deployment": None},
+    {"schema_version": "0.2.0", "deployment": None},
+    {"schema_version": "0.2.0", "deployment": "a"}, {"schema_version": "0.3.0"},
+])
+def test_a_receipt_with_an_impossible_deployment_is_rejected(
+    tmp_path: Path, changes: dict[str, object]
+) -> None:
+    _, store = _roots(tmp_path)
+    _store_old(store, **changes)
+    for deployment in (None, "a"):
+        loaded = receipts.load(str(store), **TASK, deployment=deployment)
+        assert (loaded.receipts, loaded.unknown_deployment, loaded.rejected) == ((), (), 1)
+
+
+def test_deployments_with_the_same_ids_do_not_mix(tmp_path: Path) -> None:
+    capsules, store = _roots(tmp_path)
+    mine = _record(store, capsules, _capsule(capsules, "A"), replace(ATTEMPT, deployment="a"))
+    other = _record(store, capsules, _capsule(capsules, "B"), replace(ATTEMPT, deployment="b"))
+    assert mine.schema_version == "0.2.0" and mine.attempt.deployment == "a"
+    assert len({p.parent for p in store.rglob("*.json")}) == 2
+    for name, receipt in (("a", mine), ("b", other)):
+        assert receipts.load(str(store), **TASK, deployment=name) == receipts.Loaded(
+            (receipt,), 0, ())
+        assert receipts.load_run(
+            str(store), dag_id="d", dag_run_id="r", deployment=name) == ((receipt,), 0)
+
+
+def test_a_missing_deployment_is_unknown_and_never_equal(tmp_path: Path) -> None:
+    capsules, store = _roots(tmp_path)
+    unnamed = _record(store, capsules, _capsule(capsules, "A"))
+    named = _record(store, capsules, _capsule(capsules, "B"), replace(ATTEMPT, deployment="a"))
+    assert "deployment" not in json.loads(
+        next(store.rglob(f"{unnamed.receipt_id}.json")).read_text(encoding="utf-8"))
+    for asked, found, unknown in (("a", named, unnamed), (None, unnamed, named)):
+        loaded = receipts.load(str(store), **TASK, deployment=asked)
+        assert (loaded.receipts, loaded.unknown_deployment) == ((found,), (unknown,))
+    loaded = receipts.load(str(store), **TASK, deployment="b")
+    assert (loaded.receipts, loaded.unknown_deployment) == ((), (unnamed,))
+    with pytest.raises(ValueError):
+        receipts.load(str(store), **TASK, deployment="")
+
+
+@pytest.mark.parametrize("deployment", ["", "x" * 251, 1])
+def test_a_bad_deployment_name_writes_nothing(tmp_path: Path, deployment: object) -> None:
+    capsules, store = _roots(tmp_path)
+    attempt = replace(ATTEMPT, deployment=deployment)
+    assert receipts.record(
+        attempt, str(_capsule(capsules)), str(capsules), str(store)) is None
+    assert list(store.iterdir()) == []

@@ -30,7 +30,7 @@ class InsightsOutputFormat(str, Enum):
 
 def insights_cmd(
     top: Annotated[
-        int, typer.Option("--top", help="How many hub nodes to include.")
+        int, typer.Option("--top", min=0, help="How many hub nodes to include.")
     ] = 10,
     output: Annotated[
         InsightsOutputFormat,
@@ -82,7 +82,7 @@ def insights_cmd(
 
     try:
         report = build_insights_report(
-            LineageStore(), top_n=top, cost_db=cost_db
+            LineageStore(read=True), top_n=top, cost_db=cost_db
         )
     except LineageGraphTooLargeError as exc:
         console.print(f"[red]x[/red] {safe(exc)}")

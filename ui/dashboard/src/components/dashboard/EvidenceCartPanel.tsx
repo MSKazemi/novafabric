@@ -6,6 +6,9 @@
  * no change (spec acceptance criterion 1). Export is `admin`-scoped and
  * audited server-side; this panel's job is to make every outcome legible:
  *
+ * - **preview** — before anything is written: which statements are signed for
+ *   which capsule, with which key, and which files the server creates. The export
+ *   carries the preview's `expect`, so the server signs that or refuses;
  * - **progress** — a busy state while the server resolves and signs;
  * - **unresolved items** (409) — listed per item with the server's reason, and
  *   the only way forward is an explicit "export and record the omissions";
@@ -15,14 +18,15 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { clsx } from 'clsx';
-import { api, type CartExportFailure, type CartExportOk } from '../../lib/api';
+import { api, type CartExportFailure, type CartExportOk, type CartPreviewOk } from '../../lib/api';
 import { MAX_CART_ITEMS, useEvidenceCart } from '../../lib/evidenceCart';
 import { FEATURE_CAPABILITY } from '../../lib/featureGate';
 import ActionGateNote, { useActionAvailability } from '../ui/ActionGateNote';
 
 type Phase =
   | { kind: 'idle' }
-  | { kind: 'confirm' }
+  /** `plan` is `loading`, then the preview, or `none` when the server has no preview route. */
+  | { kind: 'confirm'; plan: CartPreviewOk | 'loading' | 'none' }
   | { kind: 'busy' }
   | { kind: 'done'; result: CartExportOk }
   | { kind: 'failed'; failure: CartExportFailure };
@@ -34,6 +38,62 @@ const STATUS_HINT: Record<number, string> = {
   429: 'Another cart export is running on this server — retry when it finishes.',
   503: 'The audit entry could not be written, so no bundle was kept.',
 };
+
+/** A server without the preview route answers 404 or, for a known path, 405. */
+const NO_PREVIEW = new Set([404, 405]);
+
+const failureOf = (e: unknown): CartExportFailure => ({
+  ok: false, status: 0, error: null, message: (e as Error).message, remedy: null, unresolved: [],
+});
+
+/** `https://novafabric.io/redaction-proof/v0` → `redaction-proof`. */
+const statementName = (predicate: string) => predicate.split('/').at(-2) || predicate;
+
+/** What the export signs, with which key, and what it creates on the server's disk. */
+function CartPlan({ plan }: { plan: CartPreviewOk }) {
+  const key = plan.signing_key;
+  return (
+    <div data-testid="cart-export-plan" className="space-y-1 text-[var(--color-text-muted)]">
+      <p>
+        {key.action === 'use'
+          ? <>Signs with key <code className="font-mono break-all">{key.key_id}</code> ({key.path}).</>
+          : <>The server has no signing key: a <strong>new key is created</strong> and kept. Its id is not known until then.</>}
+      </p>
+      <p>Signed for each capsule:</p>
+      <ul className="font-mono text-[11px] space-y-0.5">
+        {plan.capsules.map(c => (
+          <li key={c.ref} className={clsx(c.problem && 'text-[var(--color-status-failure)]')}>
+            {c.run_id ?? c.ref} — {c.problem
+              ? c.problem
+              : <>{c.statements.map(statementName).join(', ')} · <span className="break-all">{c.capsule_hash}</span></>}
+            {c.left_out.length > 0 && ` · left out, not covered by the seal: ${c.left_out.join(', ')}`}
+          </li>
+        ))}
+      </ul>
+      <p>Signed once over the whole bundle: {plan.bundle_statements.map(statementName).join(', ')}.</p>
+      <p>Created on the server:</p>
+      <ul className="font-mono text-[11px]">
+        {plan.creates.map(f => <li key={f.path} className="break-all">{f.path} — {f.what}</li>)}
+      </ul>
+      <p>Added to: {plan.appends_to.map(f => `${f.path} (${f.what})`).join(', ')}.</p>
+      {plan.legal_holds.length > 0 && <p>Legal holds disclosed: {plan.legal_holds.join(', ')}.</p>}
+      {plan.legal_hold_status_unknown_count > 0 && (
+        <p>Legal-hold status unknown for {plan.legal_hold_status_unknown_count} item(s); the bundle says so.</p>
+      )}
+      {plan.not_checked.length > 0 && <p>Not checked yet: {plan.not_checked.join('; ')}.</p>}
+      {plan.unresolved.length > 0 && (
+        <>
+          <p className="text-[var(--color-status-failure)]">{plan.unresolved.length} reference(s) could not be resolved:</p>
+          <ul className="font-mono text-[11px]">
+            {plan.unresolved.map(u => (
+              <li key={`${u.kind}:${u.ref}`}>{u.kind} {u.ref} — {u.unresolved_reason ?? 'unresolved'}</li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
 
 export default function EvidenceCartPanel({ onFlash }: {
   onFlash?: (tone: 'success' | 'error', text: string) => void;
@@ -48,9 +108,26 @@ export default function EvidenceCartPanel({ onFlash }: {
   useEffect(() => {
     if (phase.kind === 'confirm') confirmRef.current?.focus();
   }, [phase.kind]);
+  // Counts the previews asked for, so an answer that arrives after a cancel is dropped.
+  const asked = useRef(0);
   const cancelConfirm = () => {
+    asked.current += 1;
     openerRef.current?.focus();
     setPhase({ kind: 'idle' });
+  };
+  const openConfirm = async () => {
+    const mine = ++asked.current;
+    setPhase({ kind: 'confirm', plan: 'loading' });
+    let next: Phase;
+    try {
+      const res = await api.previewEvidenceCart(cart.items);
+      if (res.ok) next = { kind: 'confirm', plan: res };
+      else if (NO_PREVIEW.has(res.status)) next = { kind: 'confirm', plan: 'none' };
+      else next = { kind: 'failed', failure: res };
+    } catch (e) {
+      next = { kind: 'failed', failure: failureOf(e) };
+    }
+    if (asked.current === mine) setPhase(next);
   };
   // #283: disabled, with the reason and the CLI alternative, only when
   // /api/version says POST /api/evidence/cart/export is not mounted. A 401/403
@@ -64,10 +141,12 @@ export default function EvidenceCartPanel({ onFlash }: {
 
   const over = cart.items.length > MAX_CART_ITEMS;
 
-  const runExport = async (acceptUnresolved: boolean) => {
+  const runExport = async (acceptUnresolved: boolean, plan?: CartPreviewOk) => {
     setPhase({ kind: 'busy' });
     try {
-      const res = await api.exportEvidenceCart(cart.items, { accept_unresolved: acceptUnresolved });
+      const res = await api.exportEvidenceCart(cart.items, {
+        accept_unresolved: acceptUnresolved, ...(plan ? { expect: plan.expect } : {}),
+      });
       if (res.ok) {
         setPhase({ kind: 'done', result: res });
         onFlash?.('success', `Cart bundle written: ${res.bundle_path}`);
@@ -75,14 +154,13 @@ export default function EvidenceCartPanel({ onFlash }: {
         setPhase({ kind: 'failed', failure: res });
       }
     } catch (e) {
-      setPhase({
-        kind: 'failed',
-        failure: {
-          ok: false, status: 0, error: null, message: (e as Error).message, remedy: null, unresolved: [],
-        },
-      });
+      setPhase({ kind: 'failed', failure: failureOf(e) });
     }
   };
+  const plan = phase.kind === 'confirm' && typeof phase.plan === 'object' ? phase.plan : undefined;
+  // Only an omission can be accepted: a refused capsule stops the export whatever is chosen.
+  const omissionsOnly = !!plan && plan.unresolved.length > 0
+    && plan.capsules.length > 0 && plan.capsules.every(c => !c.problem);
 
   return (
     <section
@@ -105,7 +183,7 @@ export default function EvidenceCartPanel({ onFlash }: {
         <span className="ml-auto flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => { cart.clear(); setPhase({ kind: 'idle' }); }}
+            onClick={() => { asked.current += 1; cart.clear(); setPhase({ kind: 'idle' }); }}
             disabled={phase.kind === 'busy' || cart.items.length === 0}
             className="px-2 py-0.5 rounded border border-[var(--color-border)] text-[10px] text-[var(--color-text-muted)] hover:text-[var(--color-text)] disabled:opacity-40"
           >Clear</button>
@@ -113,7 +191,7 @@ export default function EvidenceCartPanel({ onFlash }: {
             ref={openerRef}
             type="button"
             data-testid="cart-export"
-            onClick={() => setPhase({ kind: 'confirm' })}
+            onClick={() => { void openConfirm(); }}
             disabled={phase.kind === 'busy' || cart.items.length === 0 || over || !exportGate.enabled}
             aria-describedby={exportGate.unavailable ? 'cart-export-unavailable' : undefined}
             title={!exportGate.enabled
@@ -149,7 +227,11 @@ export default function EvidenceCartPanel({ onFlash }: {
               <span className="text-[10px] text-[var(--color-text-faint)] shrink-0">{item.added_at.slice(0, 19)}</span>
               <button
                 type="button"
-                onClick={() => cart.remove(item.kind, item.ref)}
+                onClick={() => {
+                  // The preview shown is of another selection now.
+                  if (phase.kind === 'confirm') { asked.current += 1; setPhase({ kind: 'idle' }); }
+                  cart.remove(item.kind, item.ref);
+                }}
                 aria-label={`Remove ${item.ref} from the cart`}
                 className="ml-auto text-[var(--color-text-faint)] hover:text-[var(--color-status-failure)]"
               >×</button>
@@ -172,13 +254,35 @@ export default function EvidenceCartPanel({ onFlash }: {
             The bundle states it is an <strong>operator-curated subset</strong>, discloses any legal holds,
             and the export is recorded in the hash-chained audit log. Requires an <code>admin</code> credential.
           </p>
-          <ul className="list-disc pl-4 text-[var(--color-text-muted)]">
+          {phase.plan === 'loading' && (
+            <p role="status" className="text-[var(--color-text-muted)]">Working out what will be signed…</p>
+          )}
+          {plan && <CartPlan plan={plan} />}
+          {phase.plan === 'none' && <ul className="list-disc pl-4 text-[var(--color-text-muted)]">
             <li>The server writes a new .zip in the server’s evidence directory.</li>
             <li>It signs with its local signing key; if it has no signing key yet, one is created now and kept.</li>
             <li>It adds an entry to the audit log, also when the export is refused after signing starts.</li>
-          </ul>
+          </ul>}
+          {plan && !plan.exportable && !omissionsOnly && (
+            <p role="alert" className="text-[var(--color-status-failure)]">
+              This cart cannot be exported as it is. Remove the items named above, then try again.
+            </p>
+          )}
           <div className="flex gap-2">
-            <button type="button" onClick={() => runExport(false)} className="px-2 py-0.5 rounded border border-[var(--color-accent)] text-[var(--color-accent)]">Export</button>
+            {omissionsOnly ? (
+              <button
+                type="button"
+                onClick={() => runExport(true, plan)}
+                className="px-2 py-0.5 rounded border border-[var(--color-border)] text-[var(--color-text)]"
+              >Export anyway and record the omissions</button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => runExport(false, plan)}
+                disabled={phase.plan === 'loading' || (!!plan && !plan.exportable)}
+                className="px-2 py-0.5 rounded border border-[var(--color-accent)] text-[var(--color-accent)] disabled:opacity-40 disabled:cursor-not-allowed"
+              >Export</button>
+            )}
             <button type="button" onClick={cancelConfirm} className="px-2 py-0.5 rounded border border-[var(--color-border)]">Cancel</button>
           </div>
         </div>
@@ -225,6 +329,11 @@ export default function EvidenceCartPanel({ onFlash }: {
                 className="px-2 py-0.5 rounded border border-[var(--color-border)] text-[var(--color-text)]"
               >Export anyway and record the omissions</button>
             </>
+          )}
+          {!!phase.failure.changed?.length && (
+            <ul className="font-mono text-[11px] text-[var(--color-text-muted)]">
+              {phase.failure.changed.map(line => <li key={line}>{line}</li>)}
+            </ul>
           )}
           {phase.failure.remedy && phase.failure.error !== 'unresolved_items' && (
             <p className="text-[var(--color-text-muted)]">{phase.failure.remedy}</p>

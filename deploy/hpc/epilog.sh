@@ -57,7 +57,7 @@
 # Exit codes: ALWAYS 0. A non-zero epilog exit causes Slurm to mark the node
 # as failed (slurmctld drain), which is never the right response to a missing or
 # slow evidence stream. The epilog can take up to NOVAFABRIC_EPILOG_FLUSH_TIMEOUT +
-# NOVAFABRIC_EPILOG_DRAIN_TIMEOUT + 40 s (130 s with the defaults), so keep that sum
+# NOVAFABRIC_EPILOG_DRAIN_TIMEOUT + 43 s (133 s with the defaults), so keep that sum
 # below Slurm's EpilogTimeout (or PrologEpilogTimeout): an epilog that times out
 # drains the node too.
 
@@ -215,6 +215,13 @@ if [ -n "${LOG_OK}" ] && ! (: >> "${LOG_FILE}") 2>/dev/null; then
     LOG_FILE=/dev/null
 fi
 
+# For a drain that failed: one line for syslog as well, since nobody reads the log of every job.
+# (log itself tells syslog when there is no log file.)
+fail() {
+    log "$*"
+    [ "${LOG_FILE}" = /dev/null ] || say "job ${SLURM_JOB_ID}: $* (see ${BASE}/${LOG_FILE#./})"
+}
+
 log() {
     [ -n "${LOG_OK}" ] || return 0
     [ "${LOG_FILE}" != /dev/null ] &&
@@ -315,7 +322,7 @@ else
         3) log "spool ${SPOOL_DIR} not empty after the drain limits; kept for a later drain (or it holds *.unreadable or *.jsonl.staged files)" ;;
         4) log "another forwarder is draining spool ${SPOOL_DIR}; not drained here, kept" ;;
         124|143|137)
-            log "spool drain gave up after ${DRAIN_TIMEOUT} s; spool ${SPOOL_DIR} kept"
+            fail "spool drain gave up after ${DRAIN_TIMEOUT} s; spool ${SPOOL_DIR} kept"
             # A process that waits for a filesystem inside the kernel outlives its SIGKILL.
             PID=$(sed -n 's/^forwarder pid \([0-9][0-9]*\)$/\1/p' "${LOG_FILE}" | tail -n 1)
             [ ! -d "/proc/${PID:-none}" ] || sleep 1
@@ -324,7 +331,7 @@ else
                 ''|Z*|X*) ;;
                 *) log "forwarder ${PID} is still running, state ${STATE}: SIGKILL did not end it" ;;
             esac ;;
-        *) log "spool drain failed: exit ${rc}; spool ${SPOOL_DIR} kept" ;;
+        *) fail "spool drain failed: exit ${rc}; spool ${SPOOL_DIR} kept" ;;
     esac
 fi
 

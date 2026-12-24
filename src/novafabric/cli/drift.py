@@ -531,7 +531,9 @@ def collect(
     ] = None,
     depth: Annotated[
         int,
-        typer.Option("--depth", help="Lineage walk depth (--emit root-cause)."),
+        typer.Option(
+            "--depth", min=1, max=1000, help="Lineage walk depth (--emit root-cause)."
+        ),
     ] = 5,
     lineage_db: Annotated[
         Path | None,
@@ -609,7 +611,7 @@ def collect(
                     "--baseline-run <baseline_run_id>"
                 )
             payload = root_cause_document(
-                LineageStore(lineage_db),
+                LineageStore(lineage_db, read=True),
                 baseline_run=baseline_run,
                 drifted_run=run,
                 kinds=kinds or None,

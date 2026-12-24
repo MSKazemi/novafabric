@@ -145,6 +145,8 @@ NO_CAPSULE = (
     "dashboard validate",
     "eval card verify",
     "eval dataset-version verify",
+    # Reads a capsule only with ``--capsule`` and a statement that names it; that it changes
+    # nothing is tested in tests/evidence/test_runai_capsule_binding.py.
     "evidence runai verify",
     "export-accessibility-claim",
     "export-citizen-explanation",

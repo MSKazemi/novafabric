@@ -728,8 +728,15 @@ Collect runs while you investigate, then export them as **one** signed Evidence 
   browser session (`sessionStorage`) and is never stored on the server; closing the session
   or pressing **Disconnect** clears it.
 - **Export cart** needs an **`admin`** credential and asks for confirmation. The confirmation
-  lists what the server will write before anything is sent: a `.zip` in its evidence directory,
-  a signing key if it has none yet (kept for later), and an audit-log entry. The server
+  is a **preview** worked out by the server, which writes nothing for it: the statements that
+  will be signed for each capsule and the digest they sign, the id of the signing key (or that
+  a **new key will be created and kept**, and at which path), the files left out because the
+  seal does not cover them, every file the export creates, and the audit logs it adds to. A
+  capsule the export would refuse is named with the reason, and the export is not offered. The
+  export policy is not evaluated for a preview, and the preview says so. The dashboard sends
+  what was previewed with the export: if a capsule or the signing key is another one by then,
+  the export is refused, nothing is written and no key is created. On a server without the
+  preview route the confirmation describes the same steps in general words. The server
   resolves every reference, writes the bundle to `~/.novafabric/evidence/cart-<id>-<time>.zip`
   (or `$NOVAFABRIC_EVIDENCE_DIR`), and shows its path, SHA-256 and the command that checks
   it: `nova verify <bundle>`. The bundle carries a `curation.json` (covered by the manifest
@@ -749,12 +756,24 @@ Collect runs while you investigate, then export them as **one** signed Evidence 
   else `~/.local/share/novafabric/audit.jsonl`) naming the actor, the items and the bundle digest, plus a
   dashboard audit record. If the chained entry cannot be written, the bundle is deleted and
   the export answers **503**.
+- **An export that is killed leaves no bundle** *(works today)*. While it runs, the server keeps the
+  copy it works on in `.export-staging/` inside the evidence folder, readable only by its own user
+  (`0700`), not in the system's temporary folder. The next export, or the next start of
+  `nova serve`, removes what a killed one left; a running export holds a lock and is not touched. A
+  copy with no lock is removed once it is a day old, and one made on another host is kept: remove
+  it by hand when that host is gone. A finished cart bundle that the audit log already names is
+  moved into place instead of removed. Leftovers of earlier releases (`cart-*.zip.partial`,
+  `.cart-*.tmp`) are not removed. The single-run export and
+  `nova export-evidence` work the same way.
 - **Bounds**: at most **50 items** and **256 MiB** of capsule content per export, one export
-  at a time per server (**429** otherwise). A cart that resolves to a single run is refused
-  — use the run's own **Export evidence** action (`nova export-evidence`).
+  or preview at a time per server (**429** otherwise). A cart that resolves to a single run is
+  exported like any other; one that resolves to no run is refused.
 
 API: `POST /api/evidence/cart/export` (`admin` scope) with
-`{items: [{kind, ref, added_at, added_from?, note?}], confirmed: true, accept_unresolved?}`.
+`{items: [{kind, ref, added_at, added_from?, note?}], confirmed: true, accept_unresolved?, expect?}`,
+and `POST /api/evidence/cart/preview` (`admin` scope) with the same `items`. `expect` is the value
+the preview returned; an export that carries it answers **409** `preview_outdated`, with what
+`changed`, instead of signing anything else.
 
 ### Lineage explorer: zoom levels, scoped neighbourhoods and a table view *(experimental)*
 
@@ -923,9 +942,9 @@ about a system condition, not one run. An incident links runs only when it is op
 (in **Incidents** → **Open incident**, or **Open incident from this alert**, below).
 **Verification status** is what the record says: a seal alert is shown as a *recorded* failure
 with its time; everything else reads **not checked here** — the panel never runs a check.
-API: `GET /api/alerts/recent` rows carry three additive, nullable fields: `capsule_dir`,
-`claimed_run_id` (unverified, as above) and `first_divergence`
-(`{path, reason, stream, divergent_files}`); see
+API: `GET /api/alerts/recent` rows carry four additive, nullable fields: `capsule_dir`,
+`claimed_run_id` (unverified, as above), `first_divergence`
+(`{path, reason, stream, divergent_files}`) and `failed_run` (`{state, run_id}`); see
 [Monitoring](ops/monitoring.md) (§ “Dashboard read endpoint”).
 **Exact or lower-bound counts** *(experimental)*. The **recent alerts**, **critical** and **delivery failures** tiles show a plain number only when the bounded read is provably complete (`truncated: false` and a `total` below the 100 requested); otherwise they read *at least N* (critical and failures say *of the N shown*) and a note names why — never a truncated count as the total.
 
@@ -946,8 +965,16 @@ The Infra **Backups** card lists the backup sets its count covers, and says when
 **The journey on a real server** *(experimental)*. A jump from an alert's triage panel to a run view is a browser history entry: **Back** returns to Alerts, **Forward** opens the view again, and focus moves to the main region. `tests/live/alert-triage-journey.spec.ts` drives this by keyboard only against a real `nova serve`, at 1280 px and 390 px wide: a changed sealed capsule fails `nova verify`, and from that alert the operator opens the run, its Events view and its Integrity checks, runs the verification, and comes back each time.
 
 **What this alert points to** *(experimental, second slice)*. For an alert, the panel lists
-four references, each either a link to another view of this dashboard or a sentence naming
-the id the alert does not carry:
+these references, each either a link to another view of this dashboard or a sentence naming
+what is missing:
+- **Capsule that failed** (seal alerts that record the failed directory) — *Open the failed
+  capsule* and *Open the failed capsule's Integrity checks*. The server says which of its runs
+  that directory is, by its place in the capsule store and never by its `capsule.yaml`, so the
+  link opens the directory that failed, as it is now. When the manifest names a different run,
+  the panel says so. There is no link, and the reason is given, when the capsule was moved or
+  deleted, is outside this server's store, is or contains a link, or the store cannot be read, or
+  when the server is too old to answer. The panel names no cause: the alert records only that
+  the check failed. Covered by `tests/unit/triage-failed-capsule.test.tsx`.
 - **Run** — *Open in the Run Explorer*, only when the alert carries `claimed_run_id`; badged
   **unverified**, for the reason above.
 - **Recorded event** — the same run's **Events** view with nothing selected. No alert names a
@@ -960,8 +987,8 @@ the id the alert does not carry:
 - **Alert rule** — never a link: alerts carry no rule id; each `ops.*` type is raised by a
   built-in source.
 
-Without a run id (every quota, rate-limit, policy, drift and backup alert, and seal alerts
-raised before the field existed) no link is built. Each link is checked against the
+With neither a run id nor a failed directory (every quota, rate-limit, policy, drift and backup
+alert, and seal alerts raised before the fields existed) no link is built. Each link is checked against the
 server's `/api/version` capability list (`runs`): when the server does not serve the view,
 the link is replaced by why and how to enable it. While that answer is pending or unknown,
 the link is shown and the server answers.
@@ -1150,6 +1177,22 @@ graph views need WebGL. The Table and Treemap views work as usual. The three Web
 views are disabled, and each says why in its title. The page checks this once when
 it opens. If the graph renderer fails to start even though a context was available,
 the page falls back the same way rather than going blank. With WebGL, nothing changes.
+
+**When a load fails or the data may be old** *(works today in the viewer's source; the
+viewer bundle that `nova serve --topology` serves has not been rebuilt, so the served page
+does not do this yet)*. The viewer keeps the last good data on screen and says what is wrong:
+
+- **Nothing loaded yet:** the message gives the reason, for example `HTTP 500`, and a
+  **Retry** button. The other views stay usable.
+- **A reload failed:** the graph, table or treemap stays, marked as "from the last
+  successful load", with **Retry**. The Table view also has a **Refresh** button.
+- **Only the clusters loaded:** the graph shows them and says that the links between
+  clusters are missing, with **Retry**.
+- **3D view:** a failed window list or snapshot can be retried. A closed live connection
+  is stated in words, because a newer window then does not show itself.
+
+The viewer reads the clusters again by itself when the server regroups them and when a
+dropped topology stream reconnects. Such a reload closes clusters that you had expanded.
 
 **On a server without `--topology`** *(works today)*. `nova serve` mounts the topology
 routes only with `--topology`. Started without it, it still serves the `/topology/`
@@ -1476,7 +1519,7 @@ It says, in words:
 | Situation | Shown as |
 |---|---|
 | Same contract, every capability this dashboard uses is served | nothing (compatible) |
-| A capability this dashboard uses is not served, or the server's contract MINOR is lower | server is older: names the missing views; upgrade the server |
+| A capability this dashboard uses is not served, or the server's contract MINOR is lower | server is older: names the missing views; upgrade the server. A feature whose name is newer than the server's contract is not called missing: the notice says that the server is too old to report it, the control stays, and the server answers it *(experimental, v0.124.0)* |
 | The server serves capabilities this dashboard does not know, or its MINOR is higher | server is newer: this dashboard is older, so some views may fail and newer features are not shown; use the dashboard that ships with the server |
 | Different contract MAJOR | different major API contract: views may fail; use the dashboard `nova serve` serves, or the same release on both sides |
 | `GET /api/version` returns 404 | the server predates version reporting: upgrade it; `nova --version` on that host prints the installed release |
@@ -1485,6 +1528,16 @@ It says, in words:
 A capability that is off because of a `nova serve` flag is configuration, not a version difference: it
 does not raise the notice. **Dismiss** hides the notice for this browser session (until the server's
 version or contract changes).
+
+**A page left open while the server is upgraded** *(experimental, v0.124.0)*. A view's code is loaded
+when the view is first opened, and the new release no longer holds the files of the old page. Such a
+view says "A file of this dashboard could not be loaded" and offers **Reload page**, which loads the
+dashboard the server has now. The address keeps the view.
+
+**Two releases together** *(experimental)*. A repeatable check, not part of CI, runs this dashboard on a
+0.122.0 server, and the 0.122.0 dashboard on this server
+([developer guide](developer-guide.md#two-releases-together)). The topology viewer with a server of
+another release is **NOT_RUN**.
 
 **About this console** *(works today)*. Press **?** (or the sidebar's **Keyboard shortcuts** button):
 the overlay ends with an "About this console" section listing the dashboard's release (the
@@ -1548,11 +1601,11 @@ A short list, for completeness — the dashboard is not strictly a subset:
 
 - **Localhost only** by default. `--host 0.0.0.0` is rejected without `--insecure`. With `--insecure`, serve over TLS: either first-party (`--tls-cert` / `--tls-key`, or `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`; ADR-0241) or behind a TLS-terminating reverse proxy. If the proxy runs on the same host and does not add a forwarding header, set the [diff caps](api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (`--max-diff-calls` / `--max-diff-bytes`, or `NOVA_SERVE_MAX_DIFF_CALLS` / `NOVA_SERVE_MAX_DIFF_BYTES`), because the server then treats requests as local.
 - **Token authentication.** A cryptographically random URL-safe token (`secrets.token_urlsafe(32)`) is generated at start-up and written to `$NOVAFABRIC_HOME/.serve-token` (mode 0600); the start-up panel prints the resolved path. It is **not** rotated on every restart — an existing token file is reused so a restart does not invalidate a token pasted into the connect form, and the token therefore survives on disk after the server exits until something deletes it. The token must be passed on every protected `/api/*` request. On plain HTTP routes it goes in an `Authorization: Bearer …` header; since v0.111.0, `?token=…` is refused there. Since v0.117.0 the event streams (`/api/runs/stream`, `/metrics/stream`) and the WebSockets (`/topology/stream`, `/api/tv5/ws`) refuse it too: they take the header, or a single-use [stream ticket](api-reference.md#live-streams-tickets-and-token-re-checks). (Bearer support was added in v0.97.0; this paragraph previously stated that Bearer headers were rejected, which has not been accurate since.)
-- **Browser security headers** *(works today)*. Every response carries `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` — the last so that nothing in a page URL (a link ticket, or a `?token=` someone types) leaks to a linked site through the `Referer` header. Every response also carries a `Content-Security-Policy` with `object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`. Capsule-derived text (run labels, commands) is rendered as text, never as markup.
+- **Browser security headers** *(works today)*. Every response carries `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` — the last so that nothing in a page URL (a link ticket, or a `?token=` someone types) leaks to a linked site through the `Referer` header. Every response also carries a `Content-Security-Policy` with `object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`. Capsule-derived text (run labels, commands) is rendered as text, never as markup. An unhandled server error (500) carries the same headers, and its body is only `Internal Server Error` *(experimental, v0.124.0)*.
 - **What a browser keeps** *(experimental, v0.124.0)*. An answer to a request that carries a token or a session, and names no cache policy of its own, is sent with `Cache-Control: private, no-store`. The polled reads that a browser may keep name the credential headers in `Vary`, so an answer cached for one token or session is not reused for another.
 - **Script and connection policy** *(works today, issue #278)*. Every response except `/api/docs` also carries `default-src 'self'`, `script-src 'self' 'sha256-…'`, `worker-src 'self'`, `connect-src`, `style-src 'self' 'unsafe-inline'`, `img-src 'self' data: blob:` and `font-src 'self' data:`. The `sha256-…` entries are the hashes of the inline scripts in the dashboard HTML being served (Astro's island loader, the theme bootstrap, the `/` redirect). `nova serve` computes them from those files when it starts, so a rebuilt bundle takes effect on the next restart. There is no `'unsafe-inline'` for scripts: an injected `<script>`, an inline event handler (`onclick=…`), a `javascript:` URL or a script from another origin does not run. There is no `'unsafe-eval'` either: the run inspector still validates a capsule in the browser against the JSON Schema, with validators that Ajv compiles when the dashboard is built. Workers load only from the serving origin: the topology view's layout worker comes from `/topology/assets/`, and its 3D text renderer typesets on the main thread. `connect-src` allows the page's own origin and any port on `127.0.0.1` and `localhost` over `http`, `https`, `ws` and `wss`: the connect screen accepts a server URL other than the page's own, and every `nova serve` answers only a loopback `Host`, so that is the whole set the dashboard can reach; the browser refuses a connection to any other host. Styles may be inline (Astro inlines small stylesheets; styles cannot run script), images may be `data:`/`blob:` (the chart PNG export), and fonts are the bundled ones. `/api/docs` is a page without script that links to the OpenAPI document (it replaces the Swagger UI page, which loaded its script from a CDN); it is served with `default-src 'none'; script-src 'none'` and the base directives.
 - **The dashboard link holds no token** *(experimental)*. `nova serve` prints and opens links with a single-use `?ticket=` that expires after 10 minutes. The dashboard removes it from the address bar and exchanges it for an HttpOnly, SameSite=Strict session cookie whose session the server ends after 30 minutes without a request and after 8 hours in any case, and stores no token in the browser, only the page key that the cookie needs beside it. A link that carries the token itself (`?token=`) no longer signs in. Reloads and further tabs use the session; **Disconnect** ends it; revoking an issued token or restarting the server ends it too, and `nova serve --end-sessions` ends every session without a restart. `nova serve --new-link --scope read` (or `operate`) makes a link with less than admin rights. A link works once: `nova serve --new-link` prints another for the running server, or paste the token into the connect form. A token you paste into the connect form is not stored either: the form exchanges it for the same cookie session and keeps only the page key, and a token an earlier version had stored is removed when the dashboard starts. Where there can be no cookie session (the form points at a server on another origin, or that server does not open one) the token is held in the page's memory, so a reload asks for it again. Details: [Browser sessions](api-reference.md#browser-sessions-the-dashboard-link-and-its-cookie).
-- **What the browser forgets** *(experimental)*. **Disconnect** removes what you worked on from the browser: the Home tab's resume list, the evidence cart and the last compared pair. Other tabs on the same server go back to the connect form and forget the same. A session that merely ran out leaves those three, which hold names and ids only, so that you can go on after signing in again: on a shared computer, use **Disconnect**. The values suggested by the compliance forms (data-subject, incident and deployment ids) stay in the page's memory: they are never stored, and are gone on a reload or when the sign-in ends. Values that an earlier version stored are removed when the dashboard starts. Interface settings and saved views are kept, and so is the page address, which can name a run.
+- **What the browser forgets** *(experimental)*. **Disconnect** removes what you worked on from the browser: the Home tab's resume list, the evidence cart and the last compared pair. Other tabs on the same server go back to the connect form and forget the same. A session that merely ran out keeps those three on purpose, so that you can go on after signing in again. They hold names and ids only, but the next person at the same browser can read them: on a shared computer, use **Disconnect**. Every view ends an expired session the same way: when the server no longer accepts the sign-in, the dashboard goes back to the connect form. The values suggested by the compliance forms (data-subject, incident and deployment ids) stay in the page's memory: they are never stored, and are gone on a reload or when the sign-in ends. Values that an earlier version stored are removed when the dashboard starts. Interface settings and saved views are kept, and so is the page address, which can name a run.
 - **Share links carry no token** *(in the bundled `nova serve` dashboard since v0.110.0, issue #278)*. The dashboard already removes `?token=` and `?ticket=` from the address bar when it starts. It now does that even if saving the token fails. The run summary's **Copy link** and the evidence cart's `added_from` (which is written into the exported bundle) also remove `token` and `access_token` from the query and the fragment themselves.
 - **Token in a header, not in request URLs** *(in the bundled `nova serve` dashboard since v0.110.0, issue #278)*. Every API request the dashboard makes with `fetch()` sends the token as `Authorization: Bearer …`, or relies on the session cookie, so the token is not part of those request URLs. The `/api/runs/stream` event stream (`EventSource`) cannot set a header, so each connection carries a single-use [stream ticket](api-reference.md#live-streams-tickets-and-token-re-checks). The **Topology** button sends none either, on any origin: the viewer reads the dashboard's stored connection, or asks the dashboard tab for the token and keeps it in memory only (since v0.115.0; see the topology viewer's token handling above). The evidence bundle **Download** buttons send neither: each click mints a single-use ticket with the header (`POST /api/evidence/{bundle_id}/download-ticket`) and then navigates to the download with `?ticket=` (see [Evidence bundles](#download-button)). Since v0.111.0 the server refuses `?token=` on plain HTTP routes, and since v0.117.0 on the live streams too ([API reference](api-reference.md#token-is-refused-on-plain-http-routes)). `ui/dashboard/tests/unit/token-never-in-fetch-url.test.ts` fails if dashboard code puts a token into a URL.
 - **No token in server logs** *(works today, issue #278)*. `nova serve` runs uvicorn with the access log off and at `warning` level, so no request line is logged. As a second layer, a filter on uvicorn's loggers replaces the value of any `…token=` parameter, and of the evidence-download `ticket=`, with `[REDACTED]`, in case those loggers are ever turned up. Parameters named like a secret, a password, an API key or the session page key are redacted the same way, and so is one whose name is percent-encoded or that is encoded inside another value (experimental, since v0.123.0). The start-up panel prints links with a single-use ticket only when stdout is a terminal; where stdout is collected (a container or a systemd journal) it prints neither a ticket nor the token. Read the token from `$NOVAFABRIC_HOME/.serve-token`.
@@ -1745,7 +1798,7 @@ swimlane shows a single root lane.
 
 See [ADR-0037](./decisions.md).
 
-The Evidence Tab is a fully operational view over real bundles on disk. It requires `nova export-evidence` to have been run at least once (bundles live in `$NOVAFABRIC_EVIDENCE_DIR`, else `$NOVAFABRIC_HOME/evidence/`).
+The Evidence Tab is a fully operational view over real bundles on disk. It needs at least one exported bundle. A single-run export and an evidence cart export both write to the folder this tab lists: `$NOVAFABRIC_EVIDENCE_DIR`, else `$NOVAFABRIC_HOME/evidence/` (works today). `nova export-evidence` writes where its `--output` says.
 
 **Bundle list view** — table of all bundles found in the evidence directory, showing `run_id`, timestamp, file size, and a manifest-hash integrity badge. The badge is a shallow check (SHA-256 of `manifest.json` fields) that runs at list time; use the Verify button for cryptographic assurance. *(Works today.)* The server lists only the newest bundles; when there are more, the list says how many are not shown, and Home counts `verified` and `unverified` over the listed ones only. A verify request that gets no verdict reads `Not verified` with the reason.
 

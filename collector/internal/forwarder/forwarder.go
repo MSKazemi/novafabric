@@ -50,7 +50,8 @@ type Publisher interface {
 }
 
 // Drainer reads up to maxEvents from the spool, calls fn for each, and commits
-// only events whose fn call succeeded. If fn returns spool.ErrStopDrain, it commits the
+// only events whose fn call succeeded, or that it kept elsewhere because fn's error
+// wraps spool.ErrEventRefused. If fn returns spool.ErrStopDrain, it commits the
 // events before that one and returns nil. *hpc.SpoolStore satisfies this.
 type Drainer interface {
 	Drain(maxEvents int, fn func([]byte) error) error
@@ -75,27 +76,29 @@ func New(drainer Drainer, pub Publisher, prefix string) *Forwarder {
 }
 
 // DrainBatch drains up to maxEvents and publishes each one. The underlying
-// Drainer commits the whole batch iff every publish succeeds.
+// Drainer commits the whole batch iff every publish succeeds or is refused for
+// good; a refused event is set aside and the ones behind it are still sent.
 //
 // maxEvents must be positive: the spool reads nothing for zero or less, so such
 // a pass would "succeed" while forwarding nothing, forever.
 func (f *Forwarder) DrainBatch(maxEvents int) error {
-	_, err := f.drainPass(maxEvents, func([]byte) error { return nil })
+	_, _, err := f.drainPass(maxEvents, func([]byte) error { return nil })
 	return err
 }
 
 // drainPass is DrainBatch that also reports how many events the committed
-// batch held; 0 for a failed one, although the Drainer may have committed its start.
+// batch held (read) and how many of them were published (forwarded); the others were set
+// aside. Both are 0 for a failed one, although the Drainer may have committed its start.
 // admit is asked before each event is published.
-func (f *Forwarder) drainPass(maxEvents int, admit func([]byte) error) (int, error) {
+func (f *Forwarder) drainPass(maxEvents int, admit func([]byte) error) (read, forwarded int, err error) {
 	if maxEvents <= 0 {
-		return 0, fmt.Errorf("%w: max events per pass must be positive, got %d", ErrInvalidOptions, maxEvents)
+		return 0, 0, fmt.Errorf("%w: max events per pass must be positive, got %d", ErrInvalidOptions, maxEvents)
 	}
-	forwarded := 0
-	err := f.drainer.Drain(maxEvents, func(ev []byte) error {
+	err = f.drainer.Drain(maxEvents, func(ev []byte) error {
 		if err := admit(ev); err != nil {
 			return err
 		}
+		read++
 		if err := f.pub.Publish(f.subjectFor(ev), ev); err != nil {
 			return fmt.Errorf("forwarder: publish: %w", err)
 		}
@@ -103,14 +106,14 @@ func (f *Forwarder) drainPass(maxEvents int, admit func([]byte) error) (int, err
 		return nil
 	})
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return forwarded, nil
+	return read, forwarded, nil
 }
 
 // DrainUntilEmpty is the job-end drain. It drains the spool in passes of
 // at most maxEvents, for at most maxPasses passes, and stops early when a pass
-// finds nothing to forward, at MaxDrainBytes, or when ctx is done (the time limit). It returns how
+// finds nothing to read, at MaxDrainBytes, or when ctx is done (the time limit). It returns how
 // many events were forwarded and committed, and whether the spool was found
 // empty (drained). An unfinished drain is not an error: the events it did not
 // forward stay in the spool for a later drain.
@@ -127,28 +130,28 @@ func (f *Forwarder) DrainUntilEmpty(ctx context.Context, maxEvents, maxPasses in
 	if maxPasses <= 0 {
 		return 0, false, fmt.Errorf("%w: max passes must be positive, got %d", ErrInvalidOptions, maxPasses)
 	}
-	sent, full := int64(0), false
+	admitted, full := int64(0), false // bytes of events, those the destination refused included
 	admit := func(ev []byte) error {
-		if f.MaxDrainBytes > 0 && sent > 0 && sent+int64(len(ev)) > f.MaxDrainBytes {
+		if f.MaxDrainBytes > 0 && admitted > 0 && admitted+int64(len(ev)) > f.MaxDrainBytes {
 			full = true
 			return spool.ErrStopDrain
 		}
-		sent += int64(len(ev))
+		admitted += int64(len(ev))
 		return nil
 	}
 	for pass := 0; pass < maxPasses; pass++ {
 		if ctx.Err() != nil {
 			return forwarded, false, nil
 		}
-		n, err := f.drainPass(maxEvents, admit)
+		read, sent, err := f.drainPass(maxEvents, admit)
 		if err != nil {
 			return forwarded, false, err
 		}
-		forwarded += n
+		forwarded += sent
 		if full {
 			return forwarded, false, nil
 		}
-		if n == 0 {
+		if read == 0 {
 			return forwarded, true, nil
 		}
 	}
@@ -192,13 +195,16 @@ func (f *Forwarder) Run(ctx context.Context, interval time.Duration, maxEvents i
 // one such event stopped the spool from ever forwarding again. A '.', '*' or
 // '>' would split the run across subjects or turn it into a wildcard.
 func (f *Forwarder) subjectFor(eventJSON []byte) string {
-	var env struct {
-		RunID string `json:"run_id"`
-	}
-	if err := json.Unmarshal(eventJSON, &env); err != nil || !isSubjectToken(env.RunID) {
+	// A map, not a struct: encoding/json matches a struct's field names without regard
+	// to case, so "RUN_ID" beside (or instead of) "run_id" chose the subject. Every other
+	// reader of the envelope takes the exact name only.
+	var env map[string]json.RawMessage
+	var runID string
+	if json.Unmarshal(eventJSON, &env) != nil || json.Unmarshal(env["run_id"], &runID) != nil ||
+		!isSubjectToken(runID) {
 		return f.prefix + ".unknown"
 	}
-	return f.prefix + "." + env.RunID
+	return f.prefix + "." + runID
 }
 
 // maxRunIDToken bounds the run_id used as a subject token. The envelope's

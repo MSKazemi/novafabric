@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -13,6 +14,7 @@ pytest.importorskip("httpx")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+from novafabric.promote.exceptions import BundleNotFoundError  # noqa: E402
 from novafabric.server.app import create_app  # noqa: E402
 from novafabric.server.config import ServerConfig  # noqa: E402
 
@@ -127,6 +129,26 @@ class TestSealProposals:
             r = client.get(f"/v0/seal/{capsule_id}/proposals")
         assert r.status_code == 400, r.text[:200]
         assert "outside-the-store" not in r.text
+
+    def test_more_proposals_than_the_row_limit_are_refused(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.server.routes import seal
+
+        with patch("novafabric.server.routes.seal.PromoteBundleStore") as store:
+            store.return_value.list_proposals.return_value = ["u1", "u2"]
+            store.return_value.get_proposal.side_effect = BundleNotFoundError("none")
+            monkeypatch.setattr(seal, "MAX_LIST_ROWS", 2)
+            with patch("novafabric.server.routes.seal.stored_decision") as decision:
+                decision.return_value = SimpleNamespace(
+                    decision=None, approver_subject=None, timestamp=None
+                )
+                at_limit = client.get("/v0/seal/cap-1/proposals")
+            assert at_limit.status_code == 200 and len(at_limit.json()) == 2
+            monkeypatch.setattr(seal, "MAX_LIST_ROWS", 1)
+            over = client.get("/v0/seal/cap-1/proposals")
+        assert over.status_code == 413
+        assert over.json()["error"]["code"] == "too_many_proposals"
 
     def test_proposals_without_approval(
         self, client: TestClient, tmp_path: Path

@@ -142,6 +142,16 @@ export interface AlertRow {
   claimed_run_id?: string | null;
   /** Issue #276: first evidence file the seal no longer matches (file granularity, #74). */
   first_divergence?: AlertFirstDivergence | null;
+  /** Issue #276: which run of this server's store `capsule_dir` is now. Null when the alert
+   *  records no directory; absent from servers that do not look it up. */
+  failed_run?: AlertFailedRun | null;
+}
+
+export interface AlertFailedRun {
+  /** `held`: `GET /api/runs/{run_id}` serves exactly the directory that failed. */
+  state: 'held' | 'missing' | 'outside_store' | 'not_linkable' | 'unreadable';
+  /** The directory's name; set only for `held`. */
+  run_id: string | null;
 }
 
 export interface AlertFirstDivergence {
@@ -225,6 +235,8 @@ export interface FilterSuggestResult {
   truncated: boolean;
   since: string;
   until: string;
+  /** Why whole runs were left out of `values`. Sent only then. */
+  incomplete_reasons?: string[];
 }
 
 /** The DSL's filterable dimensions (query/model.py DIMENSIONS). */
@@ -551,8 +563,9 @@ async function credentialRefused(token: string, base: string): Promise<boolean> 
 /**
  * A request answered 401. One route's 401 does not end the session: the stored
  * connection is cleared, and the app told, only when the probe is refused as well.
+ * Outside this file, call `authedFetch()` (lib/authedFetch.ts) instead.
  */
-async function refused401(token: string, base: string): Promise<ServeApiError> {
+export async function refused401(token: string, base: string): Promise<ServeApiError> {
   const key = `${base} ${token}`;
   let probe = sessionProbes.get(key);
   if (!probe) {
@@ -670,14 +683,42 @@ export interface CartExportOk {
   cli_verify: string;
 }
 
+/** What an export of the cart would sign and create (experimental). Nothing is written. */
+export interface CartPreviewOk {
+  ok: true;
+  exportable: boolean;
+  signing_key: { action: 'use' | 'create'; key_id: string | null; path: string; public_key_path: string };
+  creates: Array<{ path: string; what: string }>;
+  appends_to: Array<{ path: string; what: string }>;
+  capsules: Array<{
+    ref: string;
+    run_id: string | null;
+    capsule_hash: string | null;
+    /** Predicate types of the statements signed for this capsule. */
+    statements: string[];
+    /** Files the seal does not cover: named in the bundle, not carried. */
+    left_out: string[];
+    problem: string | null;
+  }>;
+  bundle_statements: string[];
+  unresolved: CartExportFailure['unresolved'];
+  legal_holds: string[];
+  legal_hold_status_unknown_count: number;
+  not_checked: string[];
+  /** Sent back unchanged with the export, which refuses to sign anything else. */
+  expect: Record<string, unknown>;
+}
+
 export interface CartExportFailure {
   ok: false;
   status: number;
-  /** Machine-readable error (`unresolved_items`, `audit_unavailable`) when the server sent one. */
+  /** Machine-readable error (`unresolved_items`, `preview_outdated`, …) when the server sent one. */
   error: string | null;
   message: string;
   remedy: string | null;
   unresolved: Array<{ kind: string; ref: string; unresolved_reason?: string }>;
+  /** `preview_outdated`: what differs from the preview. */
+  changed?: string[];
 }
 
 /**
@@ -685,10 +726,12 @@ export interface CartExportFailure {
  * thrown, because its body carries what the UI must show: the per-item
  * unresolved list (409) or the audit refusal (503).
  */
-async function postCartExport(body: unknown): Promise<CartExportOk | CartExportFailure> {
+async function postCart<T extends { ok: true }>(
+  what: 'export' | 'preview', body: unknown,
+): Promise<T | CartExportFailure> {
   const { token, base } = getCfg();
   if (!token) throw new ServeApiError(401, 'no token configured — connect first');
-  const res = await fetch(`${base}/api/evidence/cart/export`, withBearer(token, {
+  const res = await fetch(`${base}/api/evidence/cart/${what}`, withBearer(token, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -696,7 +739,7 @@ async function postCartExport(body: unknown): Promise<CartExportOk | CartExportF
   if (res.status === 401) throw await refused401(token, base);
   let payload: Record<string, unknown> = {};
   try { payload = (await res.json()) as Record<string, unknown>; } catch { /* empty body */ }
-  if (res.ok) return payload as unknown as CartExportOk;
+  if (res.ok) return { ...payload, ok: true } as unknown as T;
   const detail = payload.detail;
   return {
     ok: false,
@@ -707,6 +750,7 @@ async function postCartExport(body: unknown): Promise<CartExportOk | CartExportF
     unresolved: Array.isArray(payload.unresolved)
       ? (payload.unresolved as CartExportFailure['unresolved'])
       : [],
+    changed: Array.isArray(payload.changed) ? payload.changed.map(String) : [],
   };
 }
 
@@ -2076,8 +2120,14 @@ export const api = {
     ),
   exportEvidenceCart: (
     items: Array<{ kind: string; ref: string; added_at: string; added_from?: string; note?: string }>,
-    opts: { accept_unresolved?: boolean } = {},
-  ) => postCartExport({ items, confirmed: true, accept_unresolved: !!opts.accept_unresolved }),
+    opts: { accept_unresolved?: boolean; expect?: Record<string, unknown> } = {},
+  ) => postCart<CartExportOk>('export', {
+    items, confirmed: true, accept_unresolved: !!opts.accept_unresolved,
+    ...(opts.expect ? { expect: opts.expect } : {}),
+  }),
+  previewEvidenceCart: (
+    items: Array<{ kind: string; ref: string; added_at: string; added_from?: string; note?: string }>,
+  ) => postCart<CartPreviewOk>('preview', { items }),
   exportEvidence: (run_id: string, opts: { output_path?: string; key_path?: string; allow_unsafe_skips?: boolean } = {}, confirmed = true) =>
     postJson<{ ok: boolean; bundle_path: string; size_bytes: number; key_autogenerated?: boolean }>(
       `/api/evidence/${encodeURIComponent(run_id)}`,
@@ -2355,6 +2405,8 @@ export const api = {
       models: Array<{ model_id: string; call_count: number; verified_count: number; confidence: number }>;
       tools: Array<{ tool_id: string; call_count: number; verified_count: number; confidence: number }>;
       mcp_servers: Array<{ server_id: string; server_name: string; call_count: number }>;
+      /** Sent only when a list is cut at the server's row limit. */
+      truncated?: boolean;
     }>(`/api/kg/agents/${encodeURIComponent(agent_id)}/edges`),
 
   // ---------- DB-CAP-1: Capture-level policy (v0.18.0 — cap-004) ----------
@@ -2839,6 +2891,8 @@ export const api = {
       rego_files: Array<{ file: string; size_bytes: number }>;
       policy_db: string;
       signed_policies: Array<{ version: number; namespace: string; created_at: string }>;
+      /** Sent only when `signed_policies` is cut at the server's row limit. */
+      truncated?: boolean;
     }>('/api/policy/list', namespace ? { namespace } : {}),
 
   // nova policy sign

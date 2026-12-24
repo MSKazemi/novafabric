@@ -1,4 +1,7 @@
 ---
+- name: Check the variable names
+  ansible.builtin.import_tasks: check_names.yml
+
 - name: Require a pinned package version
   ansible.builtin.assert:
     that:

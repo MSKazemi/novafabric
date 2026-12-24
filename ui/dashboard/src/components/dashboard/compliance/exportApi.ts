@@ -6,11 +6,12 @@
  * so there is no per-kind TypeScript surface to keep in sync — this thin
  * module only speaks the two generic endpoints. It reuses the same
  * connection/token convention as the shared client (token in an
- * `Authorization: Bearer` header, never the URL — #278).
+ * `Authorization: Bearer` header, never the URL — #278) and the same answer to a
+ * 401 (lib/authedFetch.ts).
  */
 
-import { getConnection, ServeApiError } from '../../../lib/api';
-import { withBearer } from '../../../lib/bearer';
+import { ServeApiError } from '../../../lib/api';
+import { authedFetch } from '../../../lib/authedFetch';
 
 export interface ExportFieldSpec {
   key: string;
@@ -40,9 +41,7 @@ export interface ExportRunResult {
 }
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const { token, base } = getConnection();
-  if (!token) throw new ServeApiError(401, 'no token configured — connect first');
-  const res = await fetch(`${base}${path}`, withBearer(token, init));
+  const res = await authedFetch(path, init);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {

@@ -53,6 +53,14 @@ Honesty rules (ADR-0021 §4, ADR-0009):
   export failed, or the export shows that something is missing, repeated or
   mixed (see :class:`_TraceCheck`). A span the exporter left out without a trace
   of it cannot be noticed.
+- A span delivered again unchanged in one request is one call, and the copies are
+  counted. Spans that share an id and differ are all kept and marked: ingest has
+  no ground to choose one (:func:`_drop_repeats`).
+- When one capsule holds several traces, ``trace.jsonl`` gets a span per trace and
+  each call's ``parent_span_id`` names it, so the runs can be told apart.
+- The manifest names the instrumentation scopes that sent the spans and whether
+  their versions were tested against this mapping (:func:`_producers`). The label
+  never changes the run's status.
 - Span, tool and agent names are kept, cut to ``content_gate.MAX_NAME_CHARS``.
 - Every event is stamped with the same ``novafabric.mapping_version`` the
   emitter uses, so consumers can tell which capsule↔OTLP mapping produced it.
@@ -91,6 +99,7 @@ One request is one capsule, unless the server sets :data:`ENV_SPLIT_TRACES`
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -99,8 +108,9 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from itertools import chain, repeat
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric.capture.hooks._finish_reason import (
@@ -183,6 +193,23 @@ MAX_SPLIT_TRACES = 32
 #: Deepest attribute value accepted. Semantic conventions nest a few levels; the
 #: bound keeps a hostile value from exhausting the interpreter's stack.
 MAX_VALUE_DEPTH = 32
+
+#: Instrumentation scopes, as ``name@version``, whose real output is a fixture
+#: tested against this mapping (ADR-0344). A new row needs such a fixture. The
+#: version is the one the scope reports, so what else was installed is not covered.
+TESTED_PRODUCERS = frozenset({
+    "@mastra/otel-exporter@1.6.5",
+    "nemo-guardrails@0.25.0",
+    "nemo_guardrails@0.25.0",
+})
+#: Scopes whose version is not their producer's: NeMo Agent Toolkit 1.10.0 reports
+#: ``nat`` 1.0.0, so the version cannot tell one toolkit release from another.
+_SCOPES_WITH_A_FIXED_VERSION = frozenset({"nat"})
+#: Name under which the spans of our own emitter are listed. They carry the mapping
+#: version as an attribute, whatever scope wraps them.
+_OWN_EMITTER = "novafabric-mapping"
+#: Most producers named in the manifest; the label covers all of them.
+MAX_PRODUCERS = 16
 
 #: A trace or span id as OTLP/JSON writes it.
 _HEX_ID = re.compile(r"[0-9a-fA-F]+")
@@ -634,6 +661,26 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
     ``ExportTraceServiceRequest``-shaped (``resourceSpans`` → ``scopeSpans`` →
     ``spans``).
     """
+    return [
+        {key: value for key, value in span.items() if key not in ("raw", "scope")}
+        for span in _parse_export(payload)
+    ]
+
+
+def _scope_of(scope_block: dict[str, Any]) -> tuple[str, str]:
+    """``(name, version)`` of a block's instrumentation scope; ``""`` when not sent."""
+    scope = scope_block.get("scope")
+    if not isinstance(scope, dict):
+        return "", ""
+    name, version = scope.get("name"), scope.get("version")
+    return (
+        _utf8_text(name) if isinstance(name, str) else "",
+        _utf8_text(version) if isinstance(version, str) else "",
+    )
+
+
+def _parse_export(payload: Any) -> list[dict[str, Any]]:
+    """:func:`parse_otlp_json`, with each span's ``scope`` and the span as sent (``raw``)."""
     if not isinstance(payload, dict):
         raise OTLPIngestError("OTLP payload must be a JSON object")
     resource_spans = payload.get("resourceSpans")
@@ -647,6 +694,7 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
         for scope_block in _span_list(block, "scopeSpans"):
             if not isinstance(scope_block, dict):
                 raise OTLPIngestError("each scopeSpans entry must be an object")
+            scope = _scope_of(scope_block)
             for raw in _span_list(scope_block, "spans"):
                 if not isinstance(raw, dict):
                     raise OTLPIngestError("each span must be an object")
@@ -677,11 +725,25 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
                     ),
                     "attributes": attributes,
                     "events": _parse_events(raw.get("events")),
+                    "scope": scope,
+                    "raw": raw,
                 })
     return spans
 
 
 # ── span → capsule-event mapping ─────────────────────────────────────────────
+
+
+class CallOrigin(NamedTuple):
+    """Which spans of the export a call record came from; 0 means nothing to tell.
+
+    Numbers, not ids: a capsule holds no id of the exporting system.
+    """
+
+    #: 1-based number of the call's trace, when the capsule holds several.
+    trace: int = 0
+    #: 1-based number of the span id this call shares with another, different span.
+    shared_id: int = 0
 
 
 @dataclass
@@ -720,6 +782,18 @@ class GenAIIngestResult:
     content_digest_unavailable: str | None = None
     #: fixed codes for why the run cannot be called successful; empty when it can.
     status_reasons: list[str] = field(default_factory=list)
+    #: spans that repeated another one unchanged and were not counted again.
+    spans_repeated: int = 0
+    #: distinct trace ids among the spans.
+    trace_count: int = 0
+    #: one entry per record of ``model_calls``; empty on a result built by hand.
+    model_call_origins: list[CallOrigin] = field(default_factory=list)
+    #: one entry per record of ``tool_calls``; empty on a result built by hand.
+    tool_call_origins: list[CallOrigin] = field(default_factory=list)
+    #: instrumentation scopes that sent the spans, ``name@version`` where known.
+    producers: list[str] = field(default_factory=list)
+    #: ``tested``, ``untested`` or ``unidentified``, see :func:`_producers`.
+    producer_support: str | None = None
 
     @property
     def genai_spans(self) -> int:
@@ -856,9 +930,9 @@ class _TraceCheck:
     """What the export as a whole says about whether the run's outcome is known.
 
     Every span counts, recorded or not. The reason codes: a span failed or has an
-    unknown outcome; a span names a parent the export does not hold; a span id
-    repeats; the export mixes traces or sessions, which one capsule cannot keep
-    apart; a model requested a tool call that no tool span reports; or a span
+    unknown outcome; a span names a parent the export does not hold; different spans
+    share a span id (an exact repeat was dropped before); the export mixes traces or
+    sessions; a model requested a tool call that no tool span reports; or a span
     reports a tool call in attributes ingest does not map.
     """
 
@@ -1196,7 +1270,7 @@ def ingest_otlp_json(
     """
     mode = resolve_content_mode(content)
     # a malformed payload fails before the key is read
-    spans = _fold_ids(parse_otlp_json(payload))
+    spans = _fold_ids(_parse_export(payload))
     return _map_spans(spans, mode, resolve_digester(digest_key))
 
 
@@ -1216,6 +1290,92 @@ def _fold_ids(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
         {**span, **{key: fold(span[key]) for key in ("trace_id", "span_id", "parent_span_id")}}
         for span in spans
     ]
+
+
+def _span_key(span: dict[str, Any]) -> tuple[str, str]:
+    return span["trace_id"], span["span_id"]
+
+
+def _drop_repeats(spans: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """*spans* without exact repeats, and how many were left out.
+
+    An exporter or a collector that retries can put one span into a request twice,
+    and counted twice its tokens and cost double. Only a span with a trace id and a
+    span id, sent again with the same content, is a repeat. The whole span as sent
+    is compared, not only what ingest reads, and any difference keeps both.
+    """
+    delivered = Counter(map(_span_key, spans))
+    seen: set[tuple[str, str, bytes]] = set()
+    kept = []
+    for span in spans:
+        trace_id, span_id = key = _span_key(span)
+        if delivered[key] > 1 and trace_id.strip("0") and span_id.strip("0"):
+            sent = {
+                **span["raw"],
+                "traceId": trace_id,
+                "spanId": span_id,
+                "parentSpanId": span["parent_span_id"],
+            }
+            # JSON text, not ==: Python takes true, 1 and 1.0 for one value.
+            content = hashlib.sha256(json.dumps(sent, sort_keys=True).encode()).digest()
+            if (*key, content) in seen:
+                continue
+            seen.add((*key, content))
+        kept.append(span)
+    return kept, len(spans) - len(kept)
+
+
+def _origins(spans: list[dict[str, Any]]) -> tuple[list[CallOrigin], int]:
+    """The :class:`CallOrigin` of each of *spans*, and the number of trace ids."""
+    traces: dict[str, int] = {}
+    for span in spans:
+        if span["trace_id"]:
+            traces.setdefault(span["trace_id"], len(traces) + 1)
+    delivered = Counter(map(_span_key, spans))
+    shared: dict[tuple[str, str], int] = {}
+    for span in spans:
+        if span["span_id"] and delivered[_span_key(span)] > 1:
+            shared.setdefault(_span_key(span), len(shared) + 1)
+    return [
+        CallOrigin(
+            trace=traces.get(span["trace_id"], 0) if len(traces) > 1 else 0,
+            shared_id=shared.get(_span_key(span), 0),
+        )
+        for span in spans
+    ], len(traces)
+
+
+def _producers(spans: list[dict[str, Any]]) -> tuple[list[str], str | None]:
+    """The scopes that sent *spans*, and whether the mapping was tested with them.
+
+    ``unidentified`` when a span does not say which version of what produced it,
+    else ``untested`` when one names a version not in :data:`TESTED_PRODUCERS`,
+    else ``tested``. For the first two, how the span's attributes were read is a
+    guess: another version may use a name differently. Every span counts, because
+    one this mapping does not recognise is skipped. ``None`` without any span.
+    """
+    names: dict[str, None] = {}
+    support = set()
+    for scope, own in {
+        (span["scope"], own if isinstance(own, str) else "")
+        for span in spans
+        for own in (span["attributes"].get("novafabric.mapping_version"),)
+    }:
+        name, version = (_OWN_EMITTER, own) if own else scope
+        if name:
+            names[f"{name}@{version}" if version else name] = None
+        if not name or not version or name in _SCOPES_WITH_A_FIXED_VERSION:
+            support.add("unidentified")
+        elif f"{name}@{version}" in TESTED_PRODUCERS or own == MAPPING_VERSION:
+            support.add("tested")
+        else:
+            support.add("untested")
+    label = next((x for x in ("unidentified", "untested", "tested") if x in support), None)
+    # Redacted before the cut: part of a secret matches no rule.
+    listed = [bound_name(redact_text(name)) for name in sorted(names)]
+    if len(listed) > MAX_PRODUCERS:
+        listed = [*listed[: MAX_PRODUCERS - 1], f"and {len(listed) - MAX_PRODUCERS + 1} more"]
+    return listed, label
 
 
 def split_traces_enabled() -> bool:
@@ -1241,7 +1401,7 @@ def ingest_otlp_json_by_trace(
     single result covers all of it and names ``multiple_traces``.
     """
     mode = resolve_content_mode(content)
-    spans = _fold_ids(parse_otlp_json(payload))
+    spans = _fold_ids(_parse_export(payload))
     digester = resolve_digester(digest_key)
     groups: dict[str, list[dict[str, Any]]] = {}
     for span in spans:
@@ -1284,10 +1444,13 @@ def _map_spans(
         content_key_id=digester.key_id,
         content_digest_unavailable=digester.unavailable,
     )
+    result.spans_seen = len(spans)
+    result.producers, result.producer_support = _producers(spans)
+    spans, result.spans_repeated = _drop_repeats(spans)
+    origins, result.trace_count = _origins(spans)
     check = _TraceCheck()
     framework_tools = _framework_tool_spans(spans)
-    for span in spans:
-        result.spans_seen += 1
+    for span, origin in zip(spans, origins, strict=True):
         attrs = span["attributes"]
         # ADR-0098: translate the OpenInference vocabulary (LangChain,
         # LlamaIndex, CrewAI, Phoenix) into gen_ai.* BEFORE the filter below,
@@ -1391,10 +1554,12 @@ def _map_spans(
             # A span need not have a name; the schema's tool_name may not be empty.
             event["tool_name"] = bound_name(tool_name) or "unknown"
             result.tool_calls.append(event)
+            result.tool_call_origins.append(origin)
         else:
             event.setdefault("gen_ai.operation.name", "chat")
             event["semconv_version"] = SEMCONV_VERSION
             result.model_calls.append(event)
+            result.model_call_origins.append(origin)
 
     # Appended per span and made unique once: a search per key was quadratic.
     result.unmapped_keys = sorted(set(result.unmapped_keys))
@@ -1511,6 +1676,55 @@ def _parse_iso(ts: str) -> datetime | None:
         return None
 
 
+def _origin_spans(
+    result: GenAIIngestResult, root_span_id: str, new_span_id: Callable[[], str]
+) -> tuple[list[dict[str, Any]], dict[CallOrigin, str]]:
+    """The ``trace.jsonl`` spans that keep mixed calls apart, and the one per origin.
+
+    Without them, the calls of two traces in one capsule read as one run, and two
+    calls that contradict each other as two ordinary calls. The spans are
+    NovaFabric's own, like the ingest span they hang from: they group records, and
+    their times and status come from those records. A trace's span comes first, and
+    under it one for each span id that its calls share.
+    """
+    members: dict[CallOrigin, list[dict[str, Any]]] = {}
+    for records, origins in (
+        (result.model_calls, result.model_call_origins),
+        (result.tool_calls, result.tool_call_origins),
+    ):
+        for record, origin in zip(records, origins, strict=False):
+            for group in {CallOrigin(origin.trace), origin} - {CallOrigin()}:
+                members.setdefault(group, []).append(record)
+    ids = {CallOrigin(): root_span_id}
+    spans = []
+    for group in sorted(members):
+        records = members[group]
+        started = min((r["started_at"] for r in records if "started_at" in r), default=None)
+        finished = max((r["finished_at"] for r in records if "finished_at" in r), default=None)
+        start, end = _parse_iso(started or ""), _parse_iso(finished or "")
+        duration = int((end - start).total_seconds() * 1000) if start and end else None
+        attributes: dict[str, Any] = {"calls": len(records)}
+        if group.trace:
+            attributes["trace_number"] = group.trace
+        failed = any(r.get("status") != "success" for r in records)
+        ids[group] = new_span_id()
+        spans.append({
+            "span_id": ids[group],
+            "parent_span_id": ids[CallOrigin(group.trace if group.shared_id else 0)],
+            "name": (
+                "novafabric.otlp_ingest.shared_span_id"
+                if group.shared_id
+                else "novafabric.otlp_ingest.trace"
+            ),
+            "started_at": started,
+            "finished_at": finished,
+            "duration_ms": duration if duration is None or duration >= 0 else None,
+            "status": "error" if failed or group.shared_id else "ok",
+            "attributes": attributes,
+        })
+    return spans, ids
+
+
 def write_ingest_capsule_finalized(
     result: GenAIIngestResult, base_dir: Path, *, run_id: str | None = None
 ) -> tuple[Path, FinalizeResult]:
@@ -1556,16 +1770,21 @@ def write_ingest_capsule_finalized(
 
     writer = CapsuleWriter(run_id, base_dir)
     writer.open()
-    # The one span of this capsule's trace, so every record's parent. The
-    # exporter's own span ids and parent links are not kept.
+    # The root of this capsule's trace, and every record's parent unless the export
+    # was mixed. The exporter's own span ids and parent links are not kept.
     root_span_id = new_span_id()
-    for record in result.model_calls:
+    origin_spans, parents = _origin_spans(result, root_span_id, new_span_id)
+    # A result built by hand has no origins: its calls hang from the root.
+    unknown = repeat(CallOrigin())
+    for record, origin in zip(result.model_calls, chain(result.model_call_origins, unknown)):
+        parent = parents[origin]
         writer.append_model_call(
-            {"model_call_id": new_ulid(), "parent_span_id": root_span_id, **record}
+            {"model_call_id": new_ulid(), "parent_span_id": parent, **record}
         )
-    for record in result.tool_calls:
+    for record, origin in zip(result.tool_calls, chain(result.tool_call_origins, unknown)):
+        parent = parents[origin]
         writer.append_tool_call(
-            {"tool_call_id": new_ulid(), "parent_span_id": root_span_id, **record}
+            {"tool_call_id": new_ulid(), "parent_span_id": parent, **record}
         )
     for record in result.guardrail_events:
         rail = GuardrailEvent(
@@ -1602,6 +1821,8 @@ def write_ingest_capsule_finalized(
             "spans_skipped": result.skipped_spans + result.unclassified_spans,
         },
     })
+    for origin_span in origin_spans:
+        writer.append_trace_span(origin_span)
 
     # Every file is written before finalization, which scans them all (ADR-0009).
     # env.lock describes the importing machine as it is now, so it is stamped with
@@ -1620,7 +1841,14 @@ def write_ingest_capsule_finalized(
         "otlp.spans_seen": str(result.spans_seen),
         "otlp.spans_ingested": str(result.genai_spans),
         "otlp.spans_skipped": str(result.skipped_spans + result.unclassified_spans),
+        "otlp.spans_repeated": str(result.spans_repeated),
     }
+    if result.trace_count > 1:
+        metadata["otlp.trace_count"] = str(result.trace_count)
+    if result.producer_support is not None:
+        # The names are the sender's text: JSON, so that no name can pass for two.
+        metadata["otlp.producers"] = json.dumps(result.producers, ensure_ascii=False)
+        metadata["otlp.producer_support"] = result.producer_support
     if reasons:
         metadata["otlp.status_reasons"] = ",".join(reasons)
     if result.agent and result.agent.get("agent_name"):

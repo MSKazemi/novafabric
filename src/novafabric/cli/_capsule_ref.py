@@ -138,7 +138,10 @@ def resolve_capsule_ref(
 
     # Only a single path segment can be a run id; "a/b" is a path the user got wrong,
     # and reporting it as an unknown id would be actively misleading.
-    looks_like_id = candidate.parent == Path(".") and candidate.name == str(ref)
+    # Pass what the user typed: a Path has already lost the "./" or "/" that says so.
+    looks_like_id = (
+        candidate.parent == Path(".") and candidate.name == str(ref) and candidate.name != ".."
+    )
 
     searched = _search_dirs(capsule_dir)
     if looks_like_id:

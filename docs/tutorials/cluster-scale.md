@@ -112,7 +112,7 @@ uvicorn --factory novafabric.collector_app:create_collector_app --host 0.0.0.0 -
   this, which is why there is no separate "allow unauthenticated local" switch: a
   token already turns local mode off entirely.
 - **The tenant comes from the token, not the request.** A body `tenant_id` or an
-  event `tenant` that differs from `NOVA_COLLECTOR_TENANT` is refused with `403` and
+  event `tenant` or `tenant_id` that differs from `NOVA_COLLECTOR_TENANT` is refused with `403` and
   nothing in the batch is ingested. `tenant_id` is optional. Serving several tenants
   means one collector, with its own token, per tenant.
 - **The caller is checked before the body is read, and the body is bounded.** A

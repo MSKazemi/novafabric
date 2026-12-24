@@ -45,8 +45,8 @@ def postgres_url():
 class _Op:
     """Minimal stand-in for Alembic's `op`, so the migration runs unmodified.
 
-    The revision only ever calls `op.execute`, so binding that to psycopg lets
-    the real migration code be tested rather than a paraphrase of it.
+    The revision calls `op.execute`, and reads through `op.get_bind()`. Binding both to
+    psycopg lets the real migration code be tested rather than a paraphrase of it.
     """
 
     def __init__(self, conn: Any) -> None:
@@ -54,6 +54,9 @@ class _Op:
 
     def execute(self, sql: str) -> None:
         self._conn.execute(sql)
+
+    def get_bind(self) -> Any:
+        return types.SimpleNamespace(exec_driver_sql=self._conn.execute)
 
 
 def _load_v004():
@@ -144,6 +147,34 @@ def test_v004_upgrade_widens_the_key_and_preserves_rows(postgres_url: str) -> No
         assert _pkey_columns(conn) == ["run_id", "tenant_id", "started_at"]
         kept = conn.execute("SELECT count(*) FROM runs WHERE run_id = %s", (str(run_id),)).fetchone()
         assert kept[0] == 2, "both tenants' rows must survive the rebuild"
+
+
+@pytest.mark.parametrize("twice", [0, 1, 25])
+def test_v004_logs_how_many_rows_it_drops_and_names_the_runs(
+    postgres_url: str, caplog: pytest.LogCaptureFixture, twice: int
+) -> None:
+    v004 = _load_v004()
+    tenant, once = uuid.uuid4(), uuid.uuid4()
+    runs = sorted((uuid.uuid4() for _ in range(twice)), key=str)
+    with psycopg.connect(postgres_url, autocommit=True) as conn:
+        _seed_v002_shape(conn)
+        rows = [(once, "2026-02-01")]
+        rows += [(run, f"2026-02-0{day}") for run in runs for day in (1, 2, 3)]
+        for run, when in rows:
+            conn.execute(
+                "INSERT INTO runs (run_id, tenant_id, started_at) VALUES (%s, %s, %s)",
+                (run, tenant, when),
+            )
+
+        _swap(v004, conn, pkey_columns="run_id, tenant_id, started_at", dedupe_on="run_id, tenant_id")
+
+        assert conn.execute("SELECT count(*) FROM runs").fetchone()[0] == twice + 1
+    if not twice:
+        assert "v004 drops" not in caplog.text
+        return
+    assert f"v004 drops {2 * twice} row(s) from runs" in caplog.text
+    assert [run for run in runs if str(run) in caplog.text] == runs[:20]
+    assert str(once) not in caplog.text
 
 
 def test_v004_adds_a_default_partition(postgres_url: str) -> None:

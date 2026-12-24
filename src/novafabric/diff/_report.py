@@ -38,6 +38,9 @@ class DiffReport:
     #: Sides (``a``/``b``) whose capture stopped before it finished
     #: (``novafabric._capsule_incomplete``): records may be missing from them.
     incomplete_captures: list[str] = field(default_factory=list)
+    #: What a content policy withheld outside the model and tool calls and is not shown
+    #: to be equal -> why (``diff._withheld``). Internal and experimental, as the policy.
+    withheld_not_compared: dict[str, str] = field(default_factory=dict)
 
     @property
     def changed_count(self) -> int:
@@ -72,7 +75,8 @@ class DiffReport:
 
     @property
     def content_not_comparable_count(self) -> int:
-        """Paired calls whose keyed content digests could not be compared.
+        """Paired calls whose keyed content digests could not be compared, and each
+        entry of :attr:`withheld_not_compared`.
 
         OTLP ingest keeps a keyed digest in place of withheld content. Digests
         under different keys (another installation), or missing, establish
@@ -83,7 +87,7 @@ class DiffReport:
             1
             for p in (*self.model_call_pairs, *self.tool_call_pairs)
             if p.get("content_not_comparable")
-        )
+        ) + len(self.withheld_not_compared)
 
     @property
     def malformed_line_count(self) -> int:
@@ -188,6 +192,8 @@ class DiffReport:
             document["assets_not_comparable"] = list(self.assets_not_comparable)
         if self.incomplete_captures:
             document["incomplete_captures"] = list(self.incomplete_captures)
+        if self.withheld_not_compared:
+            document["withheld_not_compared"] = dict(self.withheld_not_compared)
         return document
 
     def write(self, output_path: Path) -> None:

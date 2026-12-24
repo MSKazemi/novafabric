@@ -303,7 +303,7 @@ def test_runs_index_failure_is_500_without_the_server_path(
 def test_suggest_index_failure_is_500_without_the_server_path(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(filter_bar_module, "scan_capsule_dir_cached", _raise_index_error)
+    monkeypatch.setattr(filter_bar_module, "CapsuleScan", _raise_index_error)
     with caplog.at_level(logging.ERROR, logger="novafabric.serve.safe_errors"):
         resp = client.get("/api/filter/suggest", params={"dimension": "model"}, headers=HEADERS)
     _assert_withheld_and_logged(resp, caplog)

@@ -91,6 +91,10 @@ const commitInterval = time.Second
 // error is returned. If that error is [spool.ErrStopDrain], the events fn accepted
 // are committed and Drain returns nil; the store must be reopened to drain the rest.
 //
+// An event fn refuses for good (spool.ErrEventRefused) does not stop the ones behind it:
+// it is kept beside the spool's segments, reported with a warning, and acknowledged. If it
+// cannot be kept, the error is returned and the event stays where it is.
+//
 // The commits within a pass are what lets a drain that is always killed before the
 // pass ends (a job epilog's time limit) get further each time.
 //
@@ -108,13 +112,24 @@ func (ss *SpoolStore) Drain(maxEvents int, fn func([]byte) error) error {
 		}
 		accepted := 0
 		for _, ev := range batch {
-			if err := fn(ev); errors.Is(err, spool.ErrStopDrain) {
+			err := fn(ev)
+			if errors.Is(err, spool.ErrStopDrain) {
 				return ss.sp.Commit(accepted)
-			} else if err != nil {
+			}
+			refused := errors.Is(err, spool.ErrEventRefused)
+			if err != nil && !refused {
 				return err
 			}
+			if refused {
+				kept, keepErr := ss.sp.SetAsideEvent(ev)
+				if keepErr != nil {
+					return errors.Join(err, keepErr)
+				}
+				slog.Warn("spool: the destination refuses this event; it is set aside and was not sent",
+					"path", kept, "bytes", len(ev), "error", err)
+			}
 			accepted++
-			if time.Since(lastCommit) >= commitInterval {
+			if refused || time.Since(lastCommit) >= commitInterval {
 				if err := ss.sp.Commit(accepted); err != nil {
 					return err
 				}

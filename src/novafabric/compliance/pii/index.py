@@ -116,8 +116,13 @@ class RedactionSubjectIndex:
     # Query
     # ------------------------------------------------------------------
 
-    def lookup_subject(self, subject_id_hmac: str) -> list[SubjectRedactionRecord]:
-        """Return all redaction records for the given HMAC-ed subject ID."""
+    def lookup_subject(
+        self, subject_id_hmac: str, limit: int | None = None
+    ) -> list[SubjectRedactionRecord]:
+        """Return the redaction records for the given HMAC-ed subject ID, oldest first.
+
+        All of them, or the first *limit*; ask for one more than is used to see a cut.
+        """
         if self._conn is None:
             raise RuntimeError("RedactionSubjectIndex is not open")
         rows = self._conn.execute(
@@ -126,8 +131,9 @@ class RedactionSubjectIndex:
             FROM redaction_subject_idx
             WHERE subject_id_hmac = ?
             ORDER BY redacted_at_utc
+            LIMIT ?
             """,
-            (subject_id_hmac,),
+            (subject_id_hmac, -1 if limit is None else limit),
         ).fetchall()
         return [SubjectRedactionRecord(*row) for row in rows]
 

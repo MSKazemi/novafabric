@@ -6633,7 +6633,10 @@ paths:
 
         one safe path segment (no ``..``, separator or NUL): 400 otherwise, before
 
-        the store is read.'
+        the store is read. More than ``MAX_LIST_ROWS`` of them are a 413: the answer
+        is a
+
+        bare array, which cannot say that it is cut.'
       operationId: list_seal_proposals_v0_seal__capsule_id__proposals_get
       parameters:
       - in: path
@@ -6664,6 +6667,13 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '413':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The request body, or a capsule file the route reads, exceeds
+            a size limit.
         '422':
           content:
             application/json:

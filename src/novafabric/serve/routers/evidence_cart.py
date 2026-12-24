@@ -24,18 +24,23 @@ through the shipped pieces and nothing new:
   (ADR-0011 Amendment 1), with the curation record as a hashed ``curation.json``
   artifact (D5) — so the shipped ``nova verify`` checks it unmodified.
 
+``POST /api/evidence/cart/preview`` is the same export up to the first write: what would be
+signed for each capsule, with which key, and which files the export creates. It writes
+nothing. Its ``expect`` value, sent back with the export, refuses the export (409) when a
+capsule or the signing key is no longer the one the preview showed.
+
 ## Why each guard exists
 
 * **``admin`` scope (D6).** Classified in ``serve.authz.ROUTE_SCOPES``; export
   takes evidence out of the system, the highest-consequence non-destructive
   action the dashboard offers.
-* **No unaudited export.** The bundle is built under a ``.partial`` name, the
-  hash-chained ``evidence.export`` entry (``audit.AuditLog``) is appended, and
-  only then is the file moved into place. If the chained entry cannot be
-  written the partial bundle is deleted and the export answers 503: an
-  evidence export the audit trail cannot account for is exactly what D6 exists
-  to prevent. The Layer-B dashboard audit (``serve.audit``) records it as well,
-  so it shows in the Audit tab.
+* **No unaudited export.** The bundle is built in a private folder inside the
+  evidence folder (``evidence.workspace``), the hash-chained ``evidence.export``
+  entry (``audit.AuditLog``) is appended, and only then is the file moved into
+  place. If the chained entry cannot be written the partial bundle is deleted and
+  the export answers 503: an evidence export the audit trail cannot account for is
+  exactly what D6 exists to prevent. The Layer-B dashboard audit (``serve.audit``)
+  records it as well, so it shows in the Audit tab.
 * **Unresolved is never silent (spec §2.1).** If any reference does not resolve
   the export stops with 409 and the per-item reasons, unless the caller sets
   ``accept_unresolved`` — in which case the omissions are recorded in
@@ -71,10 +76,11 @@ import hashlib
 import json
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated, Any, Final
+from typing import TYPE_CHECKING, Annotated, Any, Final, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import JSONResponse
@@ -85,6 +91,10 @@ from novafabric._capsule_fs import CapsuleEntryError, CapsuleLinkError
 from novafabric._safe_path import fsync_dir, fsync_file
 from novafabric.retention.holds import HoldLocations
 from novafabric.serve.safe_errors import client_error_text
+
+if TYPE_CHECKING:
+    from novafabric.evidence.cart import CartItem, ResolvedCart
+    from novafabric.evidence.signing import LocalSigner
 
 logger = logging.getLogger(__name__)
 
@@ -103,10 +113,6 @@ RESOLVABLE_KINDS: Final[frozenset[str]] = frozenset({"run", "capsule"})
 #: server's insecure-mode audit honours).
 AUDIT_LOG_PATH_ENV: Final[str] = "NOVAFABRIC_AUDIT_LOG_PATH"
 
-#: Where bundles land unless overridden (the Reports tab's evidence inventory
-#: reads the same directory).
-EVIDENCE_DIR_ENV: Final[str] = "NOVAFABRIC_EVIDENCE_DIR"
-
 
 class CartItemIn(BaseModel):
     """One cart reference as the browser holds it (spec §1)."""
@@ -119,15 +125,79 @@ class CartItemIn(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
-class CartExportRequest(BaseModel):
+class CartSelection(BaseModel):
     #: Joined into the bundle's file name, so one plain segment only.
     cart_id: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     items: Annotated[list[CartItemIn], FailFast()] = Field(default_factory=list)
-    confirmed: bool = False
     #: Proceed when some references did not resolve, recording the omissions.
     accept_unresolved: bool = False
     #: Refuse the export (409) when any capsule carries no ``.seal``. Default: it exports.
     require_seal: bool = False
+
+
+class CartExpectedItem(BaseModel):
+    """One reference as the preview resolved it; ``digest`` null when it did not resolve."""
+
+    kind: str = Field(max_length=32)
+    ref: str = Field(max_length=512)
+    digest: str | None = Field(default=None, max_length=128)
+
+
+class CartExpect(BaseModel):
+    """What a preview showed. The export refuses to sign anything else."""
+
+    #: ``null``: the server had no signing key, and the export creates one.
+    signing_key_id: str | None = Field(default=None, max_length=128)
+    items: list[CartExpectedItem] = Field(default_factory=list, max_length=MAX_CART_ITEMS)
+
+
+class CartExportRequest(CartSelection):
+    confirmed: bool = False
+    #: The ``expect`` of a preview. Default: export what the cart resolves to now.
+    expect: CartExpect | None = None
+
+
+class CartSigningKey(BaseModel):
+    #: ``create``: there is no key yet, so its id is not known before the export.
+    action: Literal["use", "create"]
+    key_id: str | None
+    path: str
+    public_key_path: str
+
+
+class CartPlannedFile(BaseModel):
+    path: str
+    what: str
+
+
+class CartPlannedCapsule(BaseModel):
+    ref: str
+    run_id: str | None = None
+    #: The digest the run statement signs.
+    capsule_hash: str | None = None
+    #: Predicate types of the statements signed for this capsule.
+    statements: list[str] = Field(default_factory=list)
+    #: Files the seal does not cover: named in the bundle, not carried.
+    left_out: list[str] = Field(default_factory=list)
+    #: Why the export would refuse this capsule, and with it the whole cart.
+    problem: str | None = None
+
+
+class CartPreviewResponse(BaseModel):
+    exportable: bool
+    signing_key: CartSigningKey
+    creates: list[CartPlannedFile]
+    appends_to: list[CartPlannedFile]
+    capsules: list[CartPlannedCapsule]
+    #: Predicate types of the statements signed once, over the whole bundle.
+    bundle_statements: list[str]
+    unresolved: list[dict[str, Any]]
+    contains_held_evidence: bool
+    legal_holds: list[str]
+    legal_hold_status_unknown_count: int
+    #: What only the export itself decides.
+    not_checked: list[str]
+    expect: CartExpect
 
 
 class CartExportResponse(BaseModel):
@@ -162,11 +232,6 @@ def _audit_log_path() -> Path:
     from novafabric.audit import resolve_audit_log_path
 
     return resolve_audit_log_path()
-
-
-def _evidence_dir() -> Path:
-    env = os.environ.get(EVIDENCE_DIR_ENV, "").strip()
-    return Path(env) if env else _nf_paths.nova_home() / "evidence"
 
 
 def _default_key_path() -> Path:
@@ -255,6 +320,118 @@ def _refusal_detail(refused: list[str]) -> str:
     )
 
 
+def _capsule_refusal(exc: Exception) -> tuple[int, str, str | None]:
+    """``(status, reason, capsule name)`` for a capsule the bundle builder refuses.
+
+    The reason is fixed text: the exception's own can carry a server path.
+    """
+    from novafabric.compliance.export._seal_guard import (
+        CapsuleSealInvalidError,
+        CapsuleSealRequiredError,
+    )
+    from novafabric.evidence.bundle import CapsuleChangedError, UnsafeSkipsError
+
+    if isinstance(exc, CapsuleSealRequiredError):
+        return 409, "no .seal and a seal was required", exc.capsule_dir.name
+    if isinstance(exc, CapsuleSealInvalidError):
+        reason = f"seal verification failed (reason: {exc.reason})"
+        return 409, reason, exc.capsule_dir.name
+    if isinstance(exc, UnsafeSkipsError):
+        return 409, "a capsule in the cart records unsafe_skips", None
+    if isinstance(exc, CapsuleChangedError):
+        return 409, "a capsule in the cart changed while it was being exported", None
+    return (
+        422,
+        "a capsule in the cart is incomplete or malformed, or two share a run id",
+        None,
+    )
+
+
+@dataclass(frozen=True)
+class _Selection:
+    """The cart as it stood at one read point."""
+
+    cart_id: str
+    read_point: str
+    resolved: ResolvedCart
+    #: Distinct capsule directories, in cart order.
+    dirs: list[Path]
+    #: Per directory: the first reference that named it, and its Merkle root.
+    refs: dict[Path, str]
+    roots: dict[Path, str]
+
+    @property
+    def unresolved(self) -> list[dict[str, Any]]:
+        return [item.as_dict() for item in self.resolved.unresolved]
+
+    @property
+    def digests(self) -> dict[tuple[str, str], str | None]:
+        return {(i.kind, i.ref): i.digest for i in self.resolved.items}
+
+
+def _changes(
+    expect: CartExpect, digests: Mapping[tuple[str, str], str | None], *, have_key: bool
+) -> list[str]:
+    """What differs from the preview, one line each; empty when nothing does."""
+    was = {(i.kind, i.ref): i.digest for i in expect.items}
+    changed = []
+    for identity in [*was, *(i for i in digests if i not in was)]:
+        name = " ".join(identity)
+        if identity not in digests:
+            changed.append(f"{name}: in the preview, not in this export")
+        elif identity not in was:
+            changed.append(f"{name}: not in the preview")
+        elif was[identity] != digests[identity]:
+            if digests[identity] is None:
+                changed.append(f"{name}: can no longer be read")
+            elif was[identity] is None:
+                changed.append(f"{name}: can be read now")
+            else:
+                changed.append(f"{name}: its files changed")
+    if have_key and expect.signing_key_id is None:
+        changed.append("the signing key: the server has one now")
+    elif not have_key and expect.signing_key_id is not None:
+        changed.append("the signing key: the server no longer has it")
+    return changed
+
+
+def _preview_outdated(changed: list[str]) -> JSONResponse:
+    return JSONResponse(
+        status_code=409,
+        content={
+            "error": "preview_outdated",
+            "detail": "the export is not what the preview showed; nothing was exported",
+            "changed": changed,
+            "remedy": "preview the cart again, then export it",
+        },
+    )
+
+
+def _check_size(dirs: list[Path]) -> None:
+    total_bytes = sum(_dir_bytes(d) for d in dirs)
+    if total_bytes > MAX_CART_CAPSULE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=(
+                f"the cart's capsules total {total_bytes} bytes; one dashboard "
+                f"export is bounded at {MAX_CART_CAPSULE_BYTES} bytes. Split the "
+                "cart, or export from the CLI."
+            ),
+        )
+
+
+def _load_signer(key_path: Path) -> LocalSigner:
+    from novafabric.evidence.signing import LocalSigner
+
+    try:
+        return LocalSigner(key_path)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=500,
+            detail=client_error_text(exc, where="loading the signing key"),
+        ) from exc
+
+
 def build_evidence_cart_router(
     verify_token: Callable[..., Any],
     *,
@@ -281,30 +458,14 @@ def build_evidence_cart_router(
         label = f"dashboard:{actor_fp}"
         return label, source
 
-    def _export(body: CartExportRequest, actor_fp: str) -> dict[str, Any] | JSONResponse:
-        from novafabric.audit import AuditEventType, AuditLog
-        from novafabric.compliance.export._seal_guard import (
-            CapsuleSealInvalidError,
-            CapsuleSealRequiredError,
-        )
-        from novafabric.evidence.bundle import (
-            CapsuleSetBundleBuilder,
-            CapsuleValidationError,
-            PolicyAuditUnavailableError,
-            UnsafeSkipsError,
-        )
+    def _resolve(body: CartSelection, actor_label: str) -> _Selection:
+        """Read every reference once. Raises 422 when a capsule may not be exported at all."""
         from novafabric.evidence.cart import (
-            CURATION_DISCLOSURE,
             CartItem,
             CartItemKind,
             EvidenceCart,
             capsule_holds,
         )
-        from novafabric.evidence.signing import LocalSigner
-        from novafabric.policy import PolicyDeniedError
-        from novafabric.policy._denial import public_denial
-
-        actor_label, identity_source = _identity(actor_fp)
 
         cart = EvidenceCart(owner=actor_label)
         for raw in body.items:
@@ -380,7 +541,142 @@ def build_evidence_cart_router(
             # The builder refuses such a capsule too (422); refusing here keeps
             # a linked capsule from becoming a recorded "omission" in a bundle.
             raise HTTPException(status_code=422, detail=_refusal_detail(refused))
-        unresolved = [item.as_dict() for item in resolved.unresolved]
+        # Two references (a run id and a capsule id) can name one directory;
+        # the builder refuses a repeated subject, so collapse here and say so.
+        unique: list[Path] = []
+        refs: dict[Path, str] = {}
+        roots: dict[Path, str] = {}
+        for item in resolved.items:
+            found = dirs.get((item.kind, item.ref))
+            if item.digest is None or found is None:
+                continue
+            real = found.resolve()
+            if real not in roots:
+                unique.append(found)
+                refs[real] = item.ref
+                roots[real] = item.digest
+        cart_id = body.cart_id or hashlib.sha256(
+            json.dumps(
+                [list(i.identity()) for i in cart.items], separators=(",", ":")
+            ).encode()
+        ).hexdigest()[:16]
+        return _Selection(cart_id, read_point, resolved, unique, refs, roots)
+
+    def _preview(body: CartSelection, actor_fp: str) -> CartPreviewResponse:
+        from novafabric.capsule._manifest_write import check_export_directory
+        from novafabric.evidence.bundle import (
+            PREDICATE_BUNDLE_MEMBERS,
+            CapsulePlan,
+            plan_capsule_set,
+        )
+        from novafabric.evidence.signing import public_key_path_for
+
+        actor_label, _source = _identity(actor_fp)
+        sel = _resolve(body, actor_label)
+        _check_size(sel.dirs)
+        out_dir, key_path = _nf_paths.evidence_dir(), _default_key_path()
+        check_export_directory(out_dir)
+
+        creates = []
+        if key_path.exists():
+            key_id = _load_signer(key_path).keyid
+        else:
+            check_export_directory(key_path.parent)
+            key_id = None
+            creates = [
+                CartPlannedFile(path=str(key_path), what="a new private signing key, kept"),
+                CartPlannedFile(
+                    path=str(public_key_path_for(key_path)), what="its public key"
+                ),
+            ]
+        creates.append(
+            CartPlannedFile(
+                path=str(out_dir / f"cart-{sel.cart_id}-<UTC time of the export>.zip"),
+                what="the signed Evidence Bundle",
+            )
+        )
+
+        capsules = []
+        plans = plan_capsule_set(sel.dirs, require_seal=body.require_seal) if sel.dirs else {}
+        for path, plan in plans.items():
+            if isinstance(plan, CapsulePlan):
+                capsules.append(
+                    CartPlannedCapsule(
+                        ref=sel.refs[path],
+                        run_id=plan.run_id,
+                        capsule_hash=plan.capsule_hash,
+                        statements=list(plan.statements),
+                        left_out=list(plan.left_out),
+                    )
+                )
+                continue
+            problem = client_error_text(
+                plan, where="evidence cart preview", message=_capsule_refusal(plan)[1]
+            )
+            capsules.append(CartPlannedCapsule(ref=sel.refs[path], problem=problem))
+
+        unresolved = sel.unresolved
+        held = sorted({hold for item in sel.resolved.items for hold in item.legal_holds})
+        return CartPreviewResponse(
+            exportable=(
+                bool(capsules)
+                and not any(c.problem for c in capsules)
+                and (body.accept_unresolved or not unresolved)
+            ),
+            signing_key=CartSigningKey(
+                action="create" if key_id is None else "use",
+                key_id=key_id,
+                path=str(key_path),
+                public_key_path=str(public_key_path_for(key_path)),
+            ),
+            creates=creates,
+            appends_to=[
+                CartPlannedFile(path=str(_audit_log_path()), what="the hash-chained audit log"),
+                CartPlannedFile(
+                    path=str(_nf_paths.dashboard_audit_path()), what="the dashboard audit log"
+                ),
+            ],
+            capsules=capsules,
+            bundle_statements=[PREDICATE_BUNDLE_MEMBERS],
+            unresolved=unresolved,
+            contains_held_evidence=bool(held),
+            legal_holds=held,
+            legal_hold_status_unknown_count=len(sel.resolved.hold_status_unknown),
+            not_checked=[
+                "the export policy: it is evaluated, and its decision recorded, at the export"
+            ],
+            expect=CartExpect(
+                signing_key_id=key_id,
+                items=[
+                    CartExpectedItem(kind=kind, ref=ref, digest=digest)
+                    for (kind, ref), digest in sel.digests.items()
+                ],
+            ),
+        )
+
+    def _export(body: CartExportRequest, actor_fp: str) -> dict[str, Any] | JSONResponse:
+        from novafabric.audit import AuditEventType, AuditLog
+        from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+        from novafabric.evidence.bundle import (
+            CapsuleSetBundleBuilder,
+            CapsuleValidationError,
+            PolicyAuditUnavailableError,
+            UnsafeSkipsError,
+        )
+        from novafabric.evidence.cart import CURATION_DISCLOSURE
+        from novafabric.evidence.workspace import export_workspace
+        from novafabric.policy import PolicyDeniedError
+        from novafabric.policy._denial import public_denial
+
+        actor_label, identity_source = _identity(actor_fp)
+        sel = _resolve(body, actor_label)
+        resolved, cart_id, read_point = sel.resolved, sel.cart_id, sel.read_point
+        key_path = _default_key_path()
+        if body.expect is not None:
+            changed = _changes(body.expect, sel.digests, have_key=key_path.exists())
+            if changed:
+                return _preview_outdated(changed)
+        unresolved = sel.unresolved
         if unresolved and not body.accept_unresolved:
             return JSONResponse(
                 status_code=409,
@@ -394,19 +690,7 @@ def build_evidence_cart_router(
                     ),
                 },
             )
-
-        capsule_dirs = [
-            dirs[(item.kind, item.ref)]
-            for item in resolved.items
-            if item.digest is not None and (item.kind, item.ref) in dirs
-        ]
-        # Two references (a run id and a capsule id) can name one directory;
-        # the builder refuses a repeated subject, so collapse here and say so.
-        unique_dirs: list[Path] = []
-        for d in capsule_dirs:
-            if d.resolve() not in {u.resolve() for u in unique_dirs}:
-                unique_dirs.append(d)
-        if not unique_dirs:
+        if not sel.dirs:
             raise HTTPException(
                 status_code=422,
                 detail=(
@@ -414,24 +698,9 @@ def build_evidence_cart_router(
                     "Add at least one run or capsule reference."
                 ),
             )
-
-        total_bytes = sum(_dir_bytes(d) for d in unique_dirs)
-        if total_bytes > MAX_CART_CAPSULE_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail=(
-                    f"the cart's capsules total {total_bytes} bytes; one dashboard "
-                    f"export is bounded at {MAX_CART_CAPSULE_BYTES} bytes. Split the "
-                    "cart, or export from the CLI."
-                ),
-            )
+        _check_size(sel.dirs)
 
         contains_held = any(item.legal_holds for item in resolved.items)
-        cart_id = body.cart_id or hashlib.sha256(
-            json.dumps(
-                [list(i.identity()) for i in cart.items], separators=(",", ":")
-            ).encode()
-        ).hexdigest()[:16]
         assembly_by = {"id": actor_label, "identity_source": identity_source}
         curation: dict[str, Any] = {
             **resolved.as_dict(),
@@ -457,8 +726,7 @@ def build_evidence_cart_router(
 
         from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
-        check_export_directory(_evidence_dir())
-        key_path = _default_key_path()
+        check_export_directory(_nf_paths.evidence_dir())
         try:
             key_autogenerated = _ensure_signing_key(key_path)
         except Exception as exc:  # noqa: BLE001
@@ -466,121 +734,116 @@ def build_evidence_cart_router(
                 status_code=500,
                 detail=client_error_text(exc, where="loading the signing key"),
             ) from exc
+        signer = _load_signer(key_path)
+        if body.expect is not None and (
+            not key_autogenerated
+            if body.expect.signing_key_id is None
+            else body.expect.signing_key_id != signer.keyid
+        ):
+            return _preview_outdated(["the signing key: it is not the one the preview named"])
 
-        out_dir = _evidence_dir()
-        out_dir.mkdir(parents=True, exist_ok=True)
-        final_path = _free_bundle_path(
-            out_dir, f"cart-{cart_id}-{read_point[:19].replace(':', '')}"
-        )
-        partial = final_path.with_suffix(".zip.partial")
-        cli_verify = f"nova verify {final_path}"
-        refs = [{"kind": i.kind, "ref": i.ref} for i in resolved.items]
+        out_dir = _nf_paths.evidence_dir()
+        with export_workspace(out_dir) as work:
+            final_path = _free_bundle_path(
+                out_dir, f"cart-{cart_id}-{read_point[:19].replace(':', '')}"
+            )
+            partial = work / final_path.name
+            cli_verify = f"nova verify {final_path}"
+            refs = [{"kind": i.kind, "ref": i.ref} for i in resolved.items]
 
-        def _record_failure(error: str) -> None:
-            audit_append(
-                action="evidence_cart_export",
-                args={"cart_id": cart_id, "items": refs},
-                cli_equivalent=cli_verify,
-                actor_token_fp=actor_fp,
-                result="error",
-                error=error,
-                identity_source=identity_source,
-                actor_id=actor_label,
-                required_scope="admin",
-            )
+            def _record_failure(error: str) -> None:
+                audit_append(
+                    action="evidence_cart_export",
+                    args={"cart_id": cart_id, "items": refs},
+                    cli_equivalent=cli_verify,
+                    actor_token_fp=actor_fp,
+                    result="error",
+                    error=error,
+                    identity_source=identity_source,
+                    actor_id=actor_label,
+                    required_scope="admin",
+                )
 
-        try:
-            CapsuleSetBundleBuilder(
-                unique_dirs,
-                LocalSigner(key_path),
-                partial,
-                actor=actor_label,
-                curation=curation,
-                require_seal=body.require_seal,
-            ).build()
-        except PolicyDeniedError as exc:
-            partial.unlink(missing_ok=True)
-            _record_failure(f"policy denied: {exc}")
-            detail = client_error_text(
-                exc,
-                where="evidence cart export",
-                message=f"policy denied export {public_denial(exc.reason)}; nothing was exported",
-            )
-            raise HTTPException(status_code=403, detail=detail) from exc
-        except CapsuleSealInvalidError as exc:
-            partial.unlink(missing_ok=True)
-            detail = client_error_text(
-                exc,
-                where="evidence cart export",
-                run_id=exc.capsule_dir.name,
-                message=(
-                    "no .seal and a seal was required; nothing was exported"
-                    if isinstance(exc, CapsuleSealRequiredError)
-                    else f"seal verification failed (reason: {exc.reason}); nothing was exported"
-                ),
-            )
-            _record_failure(detail)
-            raise HTTPException(status_code=409, detail=detail) from exc
-        except UnsafeSkipsError as exc:
-            partial.unlink(missing_ok=True)
-            _record_failure(str(exc))
-            detail = client_error_text(
-                exc,
-                where="evidence cart export",
-                message="a capsule in the cart records unsafe_skips; nothing was exported",
-            )
-            raise HTTPException(status_code=409, detail=detail) from exc
-        except CapsuleValidationError as exc:
-            partial.unlink(missing_ok=True)
-            _record_failure(str(exc))
-            detail = client_error_text(
-                exc,
-                where="evidence cart export",
-                message=(
-                    "a capsule in the cart is incomplete or malformed, or two share a "
-                    "run id; nothing was exported"
-                ),
-            )
-            raise HTTPException(status_code=422, detail=detail) from exc
-        except PolicyAuditUnavailableError as exc:
-            # The builder's policy decision rides the same chained audit log; if
-            # it cannot be recorded, nothing was built and nothing is exported.
-            partial.unlink(missing_ok=True)
-            logger.error("evidence cart export refused: %s", exc)
-            _record_failure("audit append failed: policy decision")
-            return _audit_unavailable()
+            try:
+                CapsuleSetBundleBuilder(
+                    sel.dirs,
+                    signer,
+                    partial,
+                    actor=actor_label,
+                    curation=curation,
+                    require_seal=body.require_seal,
+                    expected_roots=sel.roots,
+                    workspace=work,
+                ).build()
+            except PolicyDeniedError as exc:
+                partial.unlink(missing_ok=True)
+                _record_failure(f"policy denied: {exc}")
+                detail = client_error_text(
+                    exc,
+                    where="evidence cart export",
+                    message=(
+                        f"policy denied export {public_denial(exc.reason)}; nothing was exported"
+                    ),
+                )
+                raise HTTPException(status_code=403, detail=detail) from exc
+            except (CapsuleSealInvalidError, UnsafeSkipsError, CapsuleValidationError) as exc:
+                partial.unlink(missing_ok=True)
+                status, reason, name = _capsule_refusal(exc)
+                detail = client_error_text(
+                    exc,
+                    where="evidence cart export",
+                    run_id=name,
+                    message=f"{reason}; nothing was exported",
+                )
+                _record_failure(detail if isinstance(exc, CapsuleSealInvalidError) else str(exc))
+                raise HTTPException(status_code=status, detail=detail) from exc
+            except PolicyAuditUnavailableError as exc:
+                # The builder's policy decision rides the same chained audit log; if
+                # it cannot be recorded, nothing was built and nothing is exported.
+                partial.unlink(missing_ok=True)
+                logger.error("evidence cart export refused: %s", exc)
+                _record_failure("audit append failed: policy decision")
+                return _audit_unavailable()
+            except Exception as exc:
+                # A full disk, a file that went unreadable: the attempt is still on record.
+                partial.unlink(missing_ok=True)
+                try:
+                    _record_failure(type(exc).__name__)
+                except Exception:  # noqa: BLE001 — the first failure is the one to report
+                    logger.exception("the failed evidence cart export could not be recorded")
+                raise
 
-        bundle_sha = _sha256_file(partial)
-        size = partial.stat().st_size
-        details = {
-            "cart_id": cart_id,
-            "bundle_sha256": bundle_sha,
-            "bundle_path": str(final_path),
-            "size_bytes": size,
-            "items": refs,
-            "unresolved_count": len(unresolved),
-            "contains_held_evidence": contains_held,
-            "legal_holds": curation["legal_holds_present"],
-            "legal_hold_status_unknown_count": len(resolved.hold_status_unknown),
-            "identity_source": identity_source,
-            "read_point": read_point,
-            "adr": "ADR-0239",
-        }
-        try:
-            entry = AuditLog(_audit_log_path()).append(
-                event_type=AuditEventType.EVIDENCE_EXPORT,
-                actor=actor_label,
-                resource_id=f"sha256:{bundle_sha}",
-                details=details,
-            )
-        except Exception as exc:  # noqa: BLE001 — no audit, no export
-            partial.unlink(missing_ok=True)
-            logger.error("evidence cart export refused: chained audit append failed: %s", exc)
-            _record_failure(f"audit append failed: {type(exc).__name__}")
-            return _audit_unavailable()
-        fsync_file(partial)
-        os.replace(partial, final_path)
-        fsync_dir(final_path.parent)
+            bundle_sha = _sha256_file(partial)
+            size = partial.stat().st_size
+            details = {
+                "cart_id": cart_id,
+                "bundle_sha256": bundle_sha,
+                "bundle_path": str(final_path),
+                "size_bytes": size,
+                "items": refs,
+                "unresolved_count": len(unresolved),
+                "contains_held_evidence": contains_held,
+                "legal_holds": curation["legal_holds_present"],
+                "legal_hold_status_unknown_count": len(resolved.hold_status_unknown),
+                "identity_source": identity_source,
+                "read_point": read_point,
+                "adr": "ADR-0239",
+            }
+            try:
+                entry = AuditLog(_audit_log_path()).append(
+                    event_type=AuditEventType.EVIDENCE_EXPORT,
+                    actor=actor_label,
+                    resource_id=f"sha256:{bundle_sha}",
+                    details=details,
+                )
+            except Exception as exc:  # noqa: BLE001 — no audit, no export
+                partial.unlink(missing_ok=True)
+                logger.error("evidence cart export refused: chained audit append failed: %s", exc)
+                _record_failure(f"audit append failed: {type(exc).__name__}")
+                return _audit_unavailable()
+            fsync_file(partial)
+            os.replace(partial, final_path)
+            fsync_dir(final_path.parent)
 
         extra: dict[str, Any] = {
             "bundle_sha256": bundle_sha,
@@ -607,7 +870,7 @@ def build_evidence_cart_router(
             "bundle_sha256": bundle_sha,
             "size_bytes": size,
             "item_count": len(resolved.items),
-            "capsule_count": len(unique_dirs),
+            "capsule_count": len(sel.dirs),
             "unresolved": unresolved,
             "contains_held_evidence": contains_held,
             "legal_holds": curation["legal_holds_present"],
@@ -616,6 +879,40 @@ def build_evidence_cart_router(
             "key_autogenerated": key_autogenerated,
             "cli_verify": cli_verify,
         }
+
+    async def _alone(work: Callable[[Any, str], Any], body: CartSelection, actor_fp: str) -> Any:
+        """Run *work* on a cart within bounds, one at a time per server."""
+        if not body.items:
+            raise HTTPException(status_code=422, detail="the cart is empty")
+        if len(body.items) > MAX_CART_ITEMS:
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    f"{len(body.items)} items; one export is bounded at "
+                    f"{MAX_CART_ITEMS} items. Split the cart."
+                ),
+            )
+        if single_flight.locked():
+            raise HTTPException(
+                status_code=429,
+                detail="another evidence-cart export or preview is running; retry when it finishes",
+            )
+        async with single_flight:
+            return await asyncio.to_thread(work, body, actor_fp)
+
+    @router.post(
+        "/api/evidence/cart/preview",
+        operation_id="dashboardPreviewEvidenceCart",
+        responses={200: {"model": CartPreviewResponse}},
+        response_model=None,
+    )
+    async def preview_cart(
+        body: CartSelection = Body(...),
+        actor_fp: str = Depends(verify_token),
+    ) -> Any:
+        """What an export of this cart would sign, with which key, and which files it
+        would create. Writes nothing. Experimental."""
+        return await _alone(_preview, body, actor_fp)
 
     @router.post(
         "/api/evidence/cart/export",
@@ -632,22 +929,6 @@ def build_evidence_cart_router(
             raise HTTPException(
                 status_code=400, detail="confirmation required (set confirmed=true)"
             )
-        if not body.items:
-            raise HTTPException(status_code=422, detail="the cart is empty")
-        if len(body.items) > MAX_CART_ITEMS:
-            raise HTTPException(
-                status_code=413,
-                detail=(
-                    f"{len(body.items)} items; one export is bounded at "
-                    f"{MAX_CART_ITEMS} items. Split the cart."
-                ),
-            )
-        if single_flight.locked():
-            raise HTTPException(
-                status_code=429,
-                detail="another evidence-cart export is running; retry when it finishes",
-            )
-        async with single_flight:
-            return await asyncio.to_thread(_export, body, actor_fp)
+        return await _alone(_export, body, actor_fp)
 
     return router

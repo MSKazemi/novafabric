@@ -464,8 +464,8 @@ or defaulted to `chat`, `tool_name` when taken from the span name or `unknown`, 
 call counts and `lineage.jsonl`.
 
 **Filled in by the importer** on each call record: `schema_version`, `semconv_version` (of
-the attribute names the record uses, not the exporter's), `parent_span_id` (the capsule's one
-ingest span, never the exported parent), and on tool calls `tool_version`, `tool_provider` and
+the attribute names the record uses, not the exporter's), `parent_span_id` (the capsule's
+ingest span, or one that groups calls as in the table below; never the exported parent), and on tool calls `tool_version`, `tool_provider` and
 `mutation_class` as `unknown`, with `agent_call_id`, `arguments_schema_ref` and
 `result_schema_ref` null.
 
@@ -495,7 +495,7 @@ OpenTelemetry's `generate_content`; releases before this change reject that name
 | `mutating_tool_count` | Always `0`. Ingest does not decide whether a tool changes anything, so `0` is **not** evidence that none did |
 | `command`, `inputs`, `outputs` | Empty because an import carries none, not because the run had none |
 | `created_at`, `finished_at`, `duration_ms` | From the earliest start and latest end of the mapped calls. With no start time, `created_at` is the earliest end time, or the ingest time if there is none either; with no end time, `finished_at` equals `created_at`; `duration_ms` is then `0` |
-| the record in `trace.jsonl`, named by `trace_root_span_id` | A root span **NovaFabric makes itself**, named `novafabric.otlp_ingest`, to record the import. It is not a span from the export: its `status` is `error` when the run is `partial` and `ok` when it is `success`, and its attributes are the capture level and the span counts |
+| the records in `trace.jsonl`; the first is named by `trace_root_span_id` | A root span **NovaFabric makes itself**, named `novafabric.otlp_ingest`, to record the import. It is not a span from the export: its `status` is `error` when the run is `partial` and `ok` when it is `success`, and its attributes are the capture level and the span counts. A mixed export adds the grouping spans described in the table below, also made by NovaFabric |
 
 **Unavailable** (not recorded, and not guessed): the command line and process output, span
 and parent ids, anything the exporter sampled out or never emitted, and whether the trace is
@@ -517,8 +517,9 @@ lists the codes, comma separated; the codes hold no value from the export.
 | A model asked for a tool call and no tool span has that call id (without an id: that tool name) | Run: `tool_outcome_missing`. Tool spans that carry no call id give this too |
 | More requested tool calls in one attribute than ingest reads | Run: `tool_requests_truncated` |
 | A tool call under the Vercel AI SDK `LegacyOpenTelemetry` names (`ai.toolCall.*`, `ai.response.toolCalls`) | No tool call record: ingest does not map these names. Run: `tool_call_not_recorded` |
-| The same span id twice | Both calls are recorded; nothing is removed. Run: `duplicate_span_id` |
-| More than one trace id, or more than one `gen_ai.conversation.id` or `session.id` | **One** capsule holding all of them (by default; see "One capsule per trace" below). Run: `multiple_traces`, `multiple_sessions`. A collector that batches unrelated traces gives this |
+| The same span again in one request: same trace id, same span id, same content (a retry inside a collector gives this) | One call. The copies left out are counted in `metadata.otlp.spans_repeated`; the run's status does not change |
+| Different spans with one trace id and span id, or a repeated span without a trace id | All are recorded, because nothing shows which one is right, so token and call totals may be too high. Run: `duplicate_span_id`, and the server logs a warning. The calls concerned have one `parent_span_id`, a `novafabric.otlp_ingest.shared_span_id` span in `trace.jsonl` |
+| More than one trace id, or more than one `gen_ai.conversation.id` or `session.id` | **One** capsule holding all of them (by default; see "One capsule per trace" below). Run: `multiple_traces`, `multiple_sessions`. With several trace ids, `metadata.otlp.trace_count` says how many, and `trace.jsonl` has one `novafabric.otlp_ingest.trace` span per trace that has a call, with that trace's own times; each call's `parent_span_id` names its trace's span. The manifest's `duration_ms`, the token totals and `otlp.agent_name` do not separate them, and a guardrail record does not say which trace it is from. A collector that batches unrelated traces gives this |
 | A span with an end time and no status | `success`: OpenTelemetry leaves the status unset on a normal end. It does **not** show the operation did what it was meant to |
 | A span that is left out and that nothing else points at | Its call is absent. Nothing reports the gap |
 | A NeMo Guardrails rail span with `rail.stop` true: the rail blocked the request | A `GuardrailEvaluated` record in `guardrail_events.jsonl`, outcome `blocked`. Run: `guardrail_blocked` |
@@ -530,6 +531,23 @@ lists the codes, comma separated; the codes hold no value from the export.
 | A token count that is text, negative or fractional | Not recorded as usage; kept under `otlp.unmapped` |
 | `NaN` or `Infinity` | The string `"NaN"`, `"Infinity"` or `"-Infinity"`. In a numeric model-call field (such as `temperature`) the string is not written under that name: by default only its length and keyed digest are kept, under `otlp.content_withheld` |
 | An attribute value nested more than 32 levels, or a body that is not valid JSON or protobuf | The whole export is refused with HTTP 400; nothing is written |
+
+**Which producer versions the mapping was tested with (experimental).** Producers rename
+attributes between versions, so reading a version nobody tested is a guess. Two manifest fields
+say so; neither changes the run's `status`:
+
+- `metadata.otlp.producers`: a JSON list of the instrumentation scopes that sent the spans, as
+  `name@version` (at most 16 entries; the last then says how many more).
+- `metadata.otlp.producer_support`:
+
+| Value | Meaning |
+|---|---|
+| `tested` | Every scope is one whose real output is a fixture in this repository: `@mastra/otel-exporter` 1.6.5, `nemo-guardrails` and `nemo_guardrails` 0.25.0, or NovaFabric's own exporter at the current mapping version |
+| `untested` | At least one scope has another name or version. **The mapping is a guess for its spans**: a call may be missing or a field misread |
+| `unidentified` | At least one span does not say which version produced it (no scope, no version, or a version that is not the producer's), so nothing can be said. NeMo Relay, NeMo Agent Toolkit and the Vercel AI SDK give this, although releases of them were tested |
+
+All spans count, also the skipped ones, because a renamed attribute makes a span look like one
+that is not a GenAI span. `tested` covers the named scope, not what else was installed with it.
 
 **One capsule per trace (experimental).** An OTLP request is a transport batch, not a run: a
 collector may put unrelated traces into one. Start the server with
@@ -544,7 +562,8 @@ must be `1`, and a request cannot change it.
 - A request with more than 32 trace ids is not split. It becomes one capsule, `partial` with
   `multiple_traces`, as with the setting off. Nothing is refused or dropped.
 - A trace sent in two requests stays two capsules. Capsules are never appended to.
-- The same export sent twice makes two capsules: ingest does not deduplicate requests, and a
+- The same export sent twice makes two capsules, and a total over both counts its tokens twice:
+  only repeats inside one request are left out. Ingest does not deduplicate requests, and a
   capsule records no trace id or request digest to match them by.
 - Resource attributes are not a split key: two tenants' traces in one request are kept apart
   only if their trace ids differ.

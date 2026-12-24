@@ -30,6 +30,8 @@ def list_cmd(
     stale_days: int = typer.Option(
         30,
         "--stale-days",
+        min=0,
+        max=36_500,
         help="Number of days of inactivity that classifies an asset as stale (default: 30).",
     ),
 ) -> None:

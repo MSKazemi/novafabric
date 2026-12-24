@@ -376,13 +376,13 @@ def test_a_missing_parent_span_is_reported() -> None:
     assert "parent_span_missing" in result.status_reasons
 
 
-def test_a_repeated_span_is_recorded_twice() -> None:
+def test_a_repeated_span_is_recorded_once() -> None:
     payload = _export("gen_ai")
     _spans(payload).append(copy.deepcopy(_tool_span(payload, "call-ok")))
     result = ingest_otlp_json(payload)
-    assert len(result.tool_calls) == 3
-    assert reconcile(result)["duplicated"] == ["call-ok"]
-    assert "duplicate_span_id" in result.status_reasons
+    assert reconcile(result) == CLEAN
+    assert (len(result.tool_calls), result.spans_repeated) == (2, 1)
+    assert "duplicate_span_id" not in result.status_reasons
 
 
 def test_two_spans_that_disagree_about_one_call_are_both_recorded() -> None:
@@ -393,6 +393,8 @@ def test_two_spans_that_disagree_about_one_call_are_both_recorded() -> None:
     _spans(payload).append(twin)
     result = ingest_otlp_json(payload)
     assert reconcile(result)["conflicting"] == ["call-fail"]
+    assert "duplicate_span_id" in result.status_reasons
+    assert [o.shared_id for o in result.tool_call_origins].count(1) == 2
 
 
 def test_span_order_changes_record_order_only() -> None:
@@ -404,7 +406,7 @@ def test_span_order_changes_record_order_only() -> None:
     assert result.model_calls == original.model_calls
 
 
-def test_spans_from_another_trace_and_session_are_merged() -> None:
+def test_spans_from_another_trace_and_session_are_kept_apart_in_one_capsule() -> None:
     payload = _export("gen_ai")
     foreign = _tool_span(payload, "call-ok")
     foreign["traceId"] = "f" * 32
@@ -415,6 +417,8 @@ def test_spans_from_another_trace_and_session_are_merged() -> None:
     sessions = {r["otlp.unmapped"]["gen_ai.conversation.id"] for r in result.tool_calls}
     assert len(sessions) == 2
     assert {"multiple_sessions", "multiple_traces"} <= set(result.status_reasons)
+    assert result.trace_count == 2
+    assert {o.trace for o in result.tool_call_origins} == {1, 2}
 
 
 def test_a_split_export_yields_two_partial_results() -> None:
@@ -427,14 +431,19 @@ def test_a_split_export_yields_two_partial_results() -> None:
     assert all(p.genai_spans for p in parts)  # each would be written as its own run
 
 
-def test_an_unknown_producer_or_scope_version_is_not_detected() -> None:
+def test_an_unknown_scope_version_is_labelled_and_changes_nothing_else() -> None:
     payload = _export("gen_ai")
     (resource,) = payload["resourceSpans"]
     resource["scopeSpans"][0]["scope"] = {"name": "nemo-relay", "version": "999.0.0"}
     resource["resource"]["attributes"] = [
         {"key": "service.version", "value": {"stringValue": "999.0.0"}}
     ]
-    assert ingest_otlp_json(payload) == ingest_otlp_json(_export("gen_ai"))
+    result, plain = ingest_otlp_json(payload), ingest_otlp_json(_export("gen_ai"))
+    assert (result.producers, result.producer_support) == (["nemo-relay@999.0.0"], "untested")
+    # The real export has no version in its scope, so its release cannot be known.
+    assert (plain.producers, plain.producer_support) == (["opentelemetry"], "unidentified")
+    assert (result.model_calls, result.tool_calls) == (plain.model_calls, plain.tool_calls)
+    assert result.status_reasons == plain.status_reasons
 
 
 # ── the HTTP route ───────────────────────────────────────────────────────────

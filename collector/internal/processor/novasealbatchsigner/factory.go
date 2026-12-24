@@ -30,7 +30,7 @@ func NewFactory() processor.Factory {
 // Review go-collector-ts-packages-01: it used to build no signer at all, so every
 // build forwarded every batch UNSIGNED — even with `fail_open: false`. Now:
 //   - local_wal: true → the local dev-key keystore; the signer is fetched in Start
-//     (the keystore refuses NOVAFABRIC_ENV=production);
+//     (refused when NOVAFABRIC_ENV is production or prod);
 //   - keystore_endpoint set → refused: the KMS keystore needs an mTLS client
 //     certificate the config has no fields for yet (planned), and silently
 //     ignoring a configured keystore is the defect this replaces;

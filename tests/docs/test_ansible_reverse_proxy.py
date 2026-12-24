@@ -55,6 +55,7 @@ def _settings(**overrides: Any) -> dict[str, Any]:
         "novafabric_proxy_tls_key_path": "/etc/ssl/nova/privkey.pem",
         "novafabric_proxy_max_body_size": "256m",
         "novafabric_port": 7433,
+        "novafabric_service_name": "novafabric",
         "novafabric_server_config": {"host": "127.0.0.1", "port": 7433, "backend": "sqlite"},
     }
     settings.update(overrides)
@@ -81,10 +82,12 @@ def test_the_proxy_is_off_by_default_and_has_no_default_identity() -> None:
     assert defaults["novafabric_proxy_port"] == 443
 
 
-def test_the_default_body_limit_admits_the_largest_capsule_upload() -> None:
+def test_an_upload_just_over_the_limit_is_refused_by_the_server_not_nginx() -> None:
+    # At the server's own bound nginx would answer first, with an HTML page in place of the
+    # server's `payload_too_large` error.
     size = _load("defaults/main.yml")["novafabric_proxy_max_body_size"]
     assert size.endswith("m")
-    assert int(size[:-1]) * 1024 * 1024 >= IngestConfig().max_upload_bytes
+    assert int(size[:-1]) * 1024 * 1024 > IngestConfig().max_upload_bytes
 
 
 def test_a_valid_proxy_configuration_is_accepted() -> None:
@@ -155,6 +158,27 @@ def test_the_site_does_not_pass_client_supplied_addresses_or_host_through() -> N
     assert "proxy_set_header Host nova.example.org;" in site
     assert "$http_host" not in site
     assert "proxy_set_header Host nova.example.org:8443;" in _render(novafabric_proxy_port=8443)
+
+
+def test_the_access_log_has_no_query_string_and_no_referer() -> None:
+    # nginx's default format logs both, and a client may put `?token=` in either.
+    site = _render(novafabric_service_name="novafabric")
+    (name, fmt) = re.findall(r"^log_format (\S+)((?:\s+'[^']*')+);", site, re.MULTILINE)[0]
+    assert re.findall(r"access_log (\S+) (\S+);", site) == [("/var/log/nginx/access.log", name)]
+    logged = set(re.findall(r"\$(\w+)", fmt))
+    assert {"remote_addr", "uri", "status"} <= logged
+    assert not logged & {
+        "request", "request_uri", "args", "query_string", "http_referer", "http_authorization"
+    }
+
+
+def test_two_services_on_one_host_do_not_share_a_log_format_name() -> None:
+    # nginx refuses a second log_format of the same name, which would take both sites down.
+    names = [
+        re.findall(r"^log_format (\S+)", _render(novafabric_service_name=s), re.MULTILINE)
+        for s in ("nova-a", "nova-b")
+    ]
+    assert len(names[0]) == 1 and names[0] != names[1]
 
 
 def test_the_site_file_name_cannot_collide_with_a_hand_written_one() -> None:

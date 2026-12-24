@@ -132,7 +132,8 @@ class _FakeConn:
 
     def execute(self, sql: str, params: list[Any]) -> _FakeResult:
         self.calls.append((sql, list(params)))
-        return _FakeResult(self.rows)
+        # "repeated" is the column the query adds: is there an earlier row of the run?
+        return _FakeResult([{**row, "repeated": False} for row in self.rows])
 
 
 @contextmanager

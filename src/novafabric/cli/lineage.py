@@ -47,7 +47,7 @@ _OutputArg = Annotated[
 ]
 _DepthArg = Annotated[
     int,
-    typer.Option("--depth", "-d", help="Max traversal depth"),
+    typer.Option("--depth", "-d", min=1, max=1000, help="Max traversal depth"),
 ]
 #: Derived from the edge-type vocabularies (M15): ``nova capture`` writes ``consumed``
 #: and ``produced_by``, which a hand-kept list here once rejected.
@@ -125,7 +125,7 @@ def _parse_edge_types(edge_type: str | None) -> set[str] | None:
 
 
 def _get_store() -> LineageStore:
-    return LineageStore()
+    return LineageStore(read=True)
 
 
 def _resolve_ref(store: LineageStore, ref: str, kind: str | None) -> str:

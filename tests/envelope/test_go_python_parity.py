@@ -12,7 +12,13 @@ from typing import Any
 
 import pytest
 
-from novafabric.envelope import EventEnvelope, from_cloudevents, to_cloudevents
+from novafabric.envelope import (
+    EventEnvelope,
+    EventEnvelopeValidationError,
+    from_cloudevents,
+    to_cloudevents,
+    validate_event,
+)
 
 _ROOT = Path(__file__).parents[2]
 _CASES: dict[str, Any] = json.loads(
@@ -98,3 +104,26 @@ def test_started_at_keeps_its_text(case: dict[str, str]) -> None:
 
     assert _through_json(envelope).started_at == case["text"]
     assert from_cloudevents(to_cloudevents(envelope)).started_at == case["text"]
+
+
+#: No RFC 3339 times either, but Go's ``time`` package reads them.
+_GO_IS_LAXER = [
+    "2026-12-24T5:00:00Z",
+    "2026-12-24T05:00:00,5Z",
+    "2026-12-24T05:00:00+24:00",
+    "2026-12-24T05:00:00+05:60",
+]
+
+
+@pytest.mark.parametrize("text", _CASES["started_at_refused"] + _GO_IS_LAXER, ids=ascii)
+def test_a_text_that_is_no_time_is_refused(text: str) -> None:
+    with pytest.raises(ValueError, match="started_at"):
+        EventEnvelope(**_envelope(started_at=text))
+    with pytest.raises(EventEnvelopeValidationError) as refused:
+        validate_event(_envelope(started_at=text))
+    assert refused.value.path == "started_at"
+
+
+@pytest.mark.parametrize("case", _CASES["started_at"], ids=lambda case: case["text"])
+def test_the_schema_check_takes_the_same_times(case: dict[str, str]) -> None:
+    validate_event(_envelope(started_at=case["text"]))

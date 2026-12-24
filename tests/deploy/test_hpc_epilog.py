@@ -383,6 +383,17 @@ def test_a_failed_drain_is_logged_and_keeps_the_spool(node: dict[str, Path], she
     assert result.returncode == 0
     assert "spool drain failed: exit 1" in _log(node)
     assert (node["spool"] / "4242").is_dir()
+    for told in (result.stderr, (node["bin"] / "syslog").read_text()):  # nobody reads every log
+        assert told.count("spool drain failed: exit 1") == 1
+        assert f"(see {node['spool']}/4242.epilog.log)" in told
+
+
+def test_a_failed_drain_without_a_log_is_named_once(node: dict[str, Path], shell: list[str]) -> None:
+    (node["spool"] / "4242.epilog.log").mkdir()
+    result = _run(node, shell, FWD_ARGV_LOG=str(_forwarder(node)), FAKE_FWD_RC="1")
+    assert result.returncode == 0
+    for told in (result.stderr, (node["bin"] / "syslog").read_text()):
+        assert told.count("spool drain failed: exit 1") == 1
 
 
 def test_a_spool_another_forwarder_drains_is_kept_and_named(

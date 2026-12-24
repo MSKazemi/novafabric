@@ -66,7 +66,7 @@ afterEach(() => {
 });
 
 function alertText(): string | null {
-  return container.querySelector('[role="alert"]')?.textContent ?? null;
+  return container.querySelector('[role="alert"] span')?.textContent ?? null;
 }
 
 async function push(windowId: string): Promise<void> {

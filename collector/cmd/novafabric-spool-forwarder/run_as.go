@@ -9,7 +9,7 @@ import (
 
 // maxFilesRunAs is how many entries a spool directory of another user may hold. That user can
 // put any number there, or mount a filesystem whose listing never ends. The drain of such a
-// spool fails, and the spool is kept. At this limit a drain took 160 of the 256 MiB of maxDataRunAs.
+// spool fails, and the spool is kept. A drain of 457,000 files stayed 100 MiB under maxDataRunAs.
 const maxFilesRunAs = 500_000
 
 // maxFiles is the limit for the spool of these options; 0 is none.

@@ -115,6 +115,8 @@ def export_blob_cmd(
         int,
         typer.Option(
             "--worm-retention-days",
+            min=1,
+            max=36_500,
             help="Retention window in days for --worm (default: 365).",
         ),
     ] = 365,

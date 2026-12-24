@@ -473,7 +473,7 @@ it. A backup taken on nats-server 2.15.3 does not restore on 2.14 or older.
 | `NOVAFABRIC_SPOOL_BASE` | `/var/spool/novafabric-jobs` | Base directory for per-job spools. Keep it on a local disk: on shared storage the nodes of a job share one spool (§2d). An absolute path without symbolic links, in which only root can create or rename anything (nor in the directories above it, unless they are sticky like `/tmp`); otherwise it is not used, and jobs run without a spool. The prolog creates it with mode `0711`. The default was `/tmp/novafabric` up to v0.123.0. **Do not set it to a directory in `/tmp`**: any user can take the name first, which leaves the node without spools or, with a file system that never answers mounted there, hangs the prolog; and a job with a private `/tmp` (`job_container/tmpfs`) does not see the spool there. |
 | `NOVAFABRIC_HPC_STORAGE` | _(unset)_ | Set to `lustre` to use a Lustre-based spool path instead of local disk. |
 | `LUSTRE_SPOOL_PATH` | _(unset)_ | Lustre mount point for spool; required when `NOVAFABRIC_HPC_STORAGE=lustre`. The rules for `NOVAFABRIC_SPOOL_BASE` hold for the path below it. Where root is squashed, the prolog cannot give the spool to the job's user, and the job runs without one. |
-| `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the epilog's stream-info request may take, connect included (capped with `timeout` when the node has it). The whole epilog takes up to this, the drain timeout (40 s) and 40 s: 130 s with the defaults. Keep that below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`). The name is historical: nothing is flushed. |
+| `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the epilog's stream-info request may take, connect included (capped with `timeout` when the node has it). The whole epilog takes up to this, the drain timeout (40 s) and 43 s: 133 s with the defaults. Keep that below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`). The name is historical: nothing is flushed. |
 | `NOVAFABRIC_EPILOG_DRAIN_MAX_BYTES` | `268435456` | Most bytes of events the epilog's drain sends for one job on one node (256 MiB), if the job is not root's; `0` means no limit. What is over it stays in the spool, and a drain by hand (§2d) sends it. |
 | `NOVAFABRIC_HUB_ADDRESS` | `localhost:7422` | The hub's leaf node listener (`host:port`); see §2c. |
 | `NOVAFABRIC_CLUSTER_ID` | `local` | Cluster identifier string, embedded in NATS subjects and event envelopes. |
@@ -502,7 +502,7 @@ the epilog names what is at `/tmp/novafabric/<job id>` for the job that ends, wh
 
 The outcome of a drain is in `<base>/<job id>.epilog.log`. What the scripts cannot write there, such
 as a job that runs without a spool, a base that is not used, or a log that cannot be opened, goes to
-syslog with the tag `novafabric`:
+syslog with the tag `novafabric`. So does one line for each drain that failed or was killed:
 
 ```bash
 journalctl -t novafabric     # or: grep novafabric /var/log/syslog

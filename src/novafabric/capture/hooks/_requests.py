@@ -59,6 +59,7 @@ from novafabric.capture.hooks._otel_genai import (
     safe_response_size,
 )
 from novafabric.capture.hooks._sdk_streams import CaptureBinding, _StreamState
+from novafabric.capture.hooks._unlisted_host import note_unlisted_model_call
 from novafabric.capture.hooks._url_registry import (
     UrlRegistry,
     load_url_registry,
@@ -254,10 +255,17 @@ class RequestsHook:
         loses the record, never the user's request (ADR-0021)."""
         try:
             url = str(getattr(prepared_request, "url", ""))
-            return url if self._registry.is_known(url) else None
+            if self._registry.is_known(url):
+                return url
         except Exception as exc:  # noqa: BLE001 -- capture must never block the workload
             note_capture_failure(_LIBRARY, MODEL_CALLS_STREAM, exc)
             return None
+        if not _is_redirected(prepared_request):  # a hop is the call already counted
+            note_unlisted_model_call(
+                _LIBRARY, getattr(prepared_request, "method", ""), url,
+                lambda: getattr(prepared_request, "body", None),
+            )
+        return None
 
     def _wrapped_send(
         self, prepared_request: Any, original: Any = None, **kwargs: Any

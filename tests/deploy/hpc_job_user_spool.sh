@@ -227,7 +227,8 @@ has "old base, syslog" "$(tail -n 1 /tmp/syslog)" "-t novafabric -p daemon.warni
 ok "default base" "$(meta $NEW) $(meta $NEW/22)" "0 711 $ALICE 700"
 ok "old base, later prolog" "$(hook prolog 23 $ALICE)" ""
 has "old base, epilog" "$(hook epilog 21 $ALICE)" "$OLD/21 (of user 0); it was not drained, and is kept"
-ok "old base, job with a new spool" "$(hook epilog 23 $ALICE)" ""
+# A real forwarder (the second argument) has no NATS server here, and that is told too.
+ok "old base, job with a new spool" "$(hook epilog 23 $ALICE | grep -v "spool drain failed")" ""
 ok "old base, job without any" "$(hook epilog 24 $ALICE)" ""
 mkdir $OLD/23
 has "a spool in both bases" "$(hook epilog 23 $ALICE)" "$OLD/23 (of user 0); it was not drained, and is kept"
