@@ -217,7 +217,7 @@ next one (no cron) and are retention-bounded
 `usage.ledger_retention_months`, default 3). A write that arrives for a month
 already frozen (it waited across midnight, or its server's clock is behind) is
 booked in the first open month, so the frozen total does not move and the usage
-is still counted.
+is still counted. A delete is never booked before the month of its upload.
 
 **Reporting — `GET /v0/usage`** (`?period=YYYY-MM`, default current):
 per-workspace metric totals, org rollups, and — for admin/auditor only — the

@@ -15,6 +15,8 @@ interface ConfirmDialogProps {
   cancelLabel?: string;
   tone?: 'default' | 'danger';
   pending?: boolean;
+  /** Something the dialog asks for is still missing. */
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -26,6 +28,7 @@ export default function ConfirmDialog({
   cancelLabel = 'Cancel',
   tone = 'default',
   pending = false,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -43,6 +46,7 @@ export default function ConfirmDialog({
             variant={tone === 'danger' ? 'danger' : 'primary'}
             onClick={onConfirm}
             pending={pending}
+            disabled={confirmDisabled}
             autoFocus
           >
             {pending ? 'Working…' : confirmLabel}
