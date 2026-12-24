@@ -543,10 +543,12 @@ published.
   shreds a subject with several capsules, the later records (`already_shredded`) name the receipt of
   the first; they count as repeats when the record that owns the receipt is in the logs too.
   A subject captured again after its shred has a new key, which is **kept**: only a key with the
-  fingerprint in the receipt, or one made before the shred (by the time in the
-  receipt or in the log), is destroyed. When the receipt or the
-  key has no usable time, the two cannot be told apart: the key is kept, and the step fails and
-  names the item.
+  fingerprint in the receipt, or one made before the time in the receipt, is destroyed. The log
+  record of the shred has a slightly later time. A key made between the two may be from a capture
+  that ran at that moment, or may be one that a second shred destroyed whose receipt is lost. The
+  restore cannot tell, nor when the receipt or the key has no usable time: it keeps the key, and
+  the step fails and names the item. If the subject was not captured again after its last shred,
+  destroy the key with `nova pii erase`.
   **Legal holds win.** If any hold is active, in the deployment's hold store or
   in the restored home's `registries/`, no resurrected key is destroyed and the
   step fails, naming the holds. Destruction cannot be undone, and only a person
