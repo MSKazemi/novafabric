@@ -60,8 +60,13 @@ _KEYS_WITH_AT = _SECRET_KEYS | {
 }
 
 #: A host or database name that is a whole DSN, or the user info of one. libpq takes it
-#: for the name as it is, password included.
-_DSN_AS_NAME = re.compile(r"://|:.*@", re.DOTALL)
+#: for the name as it is, password included. In a keyword DSN only a secret counts: a
+#: database may be called ``region=eu``.
+_DSN_AS_NAME = re.compile(
+    r"://|:.*@"
+    r"|(?:passw(?:or)?d|pwd|oauth_client_secret|scram_(?:client|server)_key)\s*=",
+    re.DOTALL | re.IGNORECASE,
+)
 
 #: What may stand before ``://`` in a log: a scheme the NATS client accepts, alone or
 #: after the words of an error message. Anything else may be a password.
@@ -224,6 +229,7 @@ def _check_hosts(hosts: str) -> None:
         # An "@" in front is the name of an abstract socket.
         if "@" in unquote(name)[1:]:
             raise _misplaced("@")
+        _check_name("host", unquote(name))
 
 
 def _host_name(hosts: str) -> str:

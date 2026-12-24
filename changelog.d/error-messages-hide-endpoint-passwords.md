@@ -16,5 +16,5 @@ section: Security
   A URL password with an unescaped `#` or `?`, and a keyword password that contains `://`, were passed on in the
   arguments. A DSN whose password cannot be located, for example one with an unescaped `/`, is now refused with the
   advice to percent-encode it. So is one with an unescaped `@` in the database name of a URL, and one whose `host` or
-  `dbname` is itself a DSN, also in the path of a URL. Other secrets, such as the passphrase of a client key (`sslpassword`) and
+  `dbname` is itself a DSN (a URL, or `key=value` pairs with a password), also in the path of a URL. Other secrets, such as the passphrase of a client key (`sslpassword`) and
   `oauth_client_secret`, are still passed on in the arguments, because there is no environment variable for them.
