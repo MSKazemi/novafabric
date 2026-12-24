@@ -1475,6 +1475,9 @@ export NOVAFABRIC_GLOBAL_RUN_ID=$(nova run new-run-id)
 nova run new-run-id   # prints e.g. 01HXAY7MZPQRSTUVWXYZ
 ```
 
+`nova capture` does not record this id in the capsule; only the prototype [distributed writer](architecture/run-capsule.md#parent-and-child-capsules-prototype)
+does. Setting it before `nova capture` does not link the capsules of a job.
+
 ### nova run validate-distributed \<capsule-dir\>
 
 Validate a distributed (parent/child) run from the parent's `capsule.json`: its `status`
@@ -10725,9 +10728,10 @@ With `--check-scheduler` (**works today**, OQ-06 / PAR-ADR-003 condition 2): det
 mismatch between a scheduler's own native env vars (e.g. Slurm's `SLURM_JOB_ID`, set by
 the scheduler daemon itself) and the `NOVAFABRIC_*` env-var contract (FR-18) a submission
 wrapper should have propagated into the job. This surfaces, on demand, the case FR-20's
-runtime fallback otherwise handles silently: capture still defaults to
-`capsule_role=STANDALONE` with a synthesised `global_run_id` so the workload is never
-blocked, but that quietly loses parent/child linkage for the run. For Slurm specifically,
+runtime fallback otherwise handles silently: the prototype distributed writer still uses a
+synthesised `global_run_id` so the workload is never blocked, but that quietly loses
+parent/child linkage for the run. (`nova capture` records no such linkage, whether the
+variables are set or not.) For Slurm specifically,
 also reads `SLURM_EXPORT_ENV` to distinguish a site `--export=NONE`/`NIL` policy (env
 export disabled at the cluster level) from a submission-script gap (the wrapper simply
 never set `NOVAFABRIC_GLOBAL_RUN_ID`). Exits 0 if no scheduler is detected or the contract
@@ -12307,11 +12311,11 @@ create`, for example) also exit `1`.
 | `NOVAFABRIC_VARIANT_SOURCE` | — | ADR-0116: the **external** system that assigned the arm (e.g. `launchdarkly`, `statsig`), recorded verbatim as `variant.assignment_source`. Never defaulted — NovaFabric never allocates variants. |
 | `NOVAFABRIC_VARIANT_LABEL` | — | ADR-0116 (optional): human-readable arm name recorded verbatim as `variant.variant_label`. |
 | `NOVAFABRIC_VARIANT_ASSIGNED_AT` | — | ADR-0116 (optional): RFC 3339 UTC timestamp of the external assignment, recorded verbatim as `variant.assigned_at`. Never substituted with the capture time; a malformed value warns and is dropped (the arm itself is still recorded). |
-| `NOVAFABRIC_GLOBAL_RUN_ID` | — | Distributed-run contract: parent run ID injected by SlurmRunner/KubernetesRunner into worker subprocesses. |
-| `NOVAFABRIC_PARENT_RUN_ID` | — | Distributed-run contract: direct parent run ID for child capsule linkage. |
-| `NOVAFABRIC_RANK` | — | Distributed-run contract: MPI/DDP rank of this worker (integer, 0-based). A negative or non-integer value warns and is ignored. |
-| `NOVAFABRIC_WORLD_SIZE` | — | Distributed-run contract: total number of workers in this distributed run. A value below 1 or a non-integer warns and is ignored; the scheduler's own variable (`SLURM_NTASKS`, `WORLD_SIZE`, …) is used instead when one is set. |
-| `NOVAFABRIC_DISTRIBUTION_ROLE` | — | Distributed-run contract: `driver` or `worker`. |
+| `NOVAFABRIC_GLOBAL_RUN_ID` | — | Distributed-run contract: one id for all capsules of a distributed run. Set it yourself; no NovaFabric runner sets it. **`nova capture` does not record it**; only the prototype [distributed writer](architecture/run-capsule.md#parent-and-child-capsules-prototype) does. `nova capture --emit-spool` puts it on its spool events, not in the capsule. |
+| `NOVAFABRIC_PARENT_RUN_ID` | — | Distributed-run contract: direct parent run ID for child capsule linkage. **`nova capture` does not record it**; only the prototype [distributed writer](architecture/run-capsule.md#parent-and-child-capsules-prototype) does. `nova capture --emit-spool` puts it on the `RunStarted` spool event, not in the capsule. |
+| `NOVAFABRIC_RANK` | — | Distributed-run contract: MPI/DDP rank of this worker (integer, 0-based). **`nova capture` does not record it**; only the prototype [distributed writer](architecture/run-capsule.md#parent-and-child-capsules-prototype) does. There, a negative or non-integer value warns and is ignored. The launcher's own rank (`SLURM_PROCID`, `OMPI_COMM_WORLD_RANK`) is never used as the rank. |
+| `NOVAFABRIC_WORLD_SIZE` | — | Distributed-run contract: total number of workers in this distributed run. **`nova capture` does not record it**; only the prototype [distributed writer](architecture/run-capsule.md#parent-and-child-capsules-prototype) does. There, a value below 1 or a non-integer warns and is ignored; the scheduler's own variable (`SLURM_NTASKS`, `WORLD_SIZE`, …) is used instead when one is set. |
+| `NOVAFABRIC_DISTRIBUTION_ROLE` | — | Distributed-run contract: `driver` or `worker`. **`nova capture` does not record it**; only the prototype [distributed writer](architecture/run-capsule.md#parent-and-child-capsules-prototype) does. |
 | `NOVAFABRIC_FAIL_MODE` | `fail-open` | Distributed-run contract: `fail-open` or `fail-closed`. With `fail-closed` a parent capsule is marked `FAILED` when any child failed, that is, arrived with a status other than `COMPLETE`. The value is recorded in the parent's `capsule.json` and `ParentCapsuleTracker.finalize()` reads it from there unless the caller passes a fail mode. Each child counts once, by run id: a repeated arrival is not counted again. An unknown value warns and is treated as `fail-closed`. |
 | `NOVAFABRIC_PENDING_PARENT_TIMEOUT` | `86400` | Distributed-run contract: seconds (float) a child may wait for its parent capsule before the link is treated as orphaned. Must be a positive finite number; NaN, infinity, zero, a negative or a non-numeric value warns and falls back to `86400`. |
 | `NOVAFABRIC_INFERENCE_ENGINE` | — | Inference-determinism contract (recorded in `env.lock` `hardware.inference`): serving engine, e.g. `vllm`, `tgi`, `sglang`. Best-effort; omitted when unset. |

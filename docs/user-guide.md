@@ -1085,7 +1085,8 @@ nova capture --runner slurm \
 > lineage` — see the [CLI reference](cli-reference.md)). It is implemented and
 > tested but not yet validated at target scale. Each single-node `nova capture`
 > still produces one capsule with one writer; a one-node run is the degenerate
-> case of the distributed model.
+> case of the distributed model. `nova capture` does not record a rank or a
+> `global_run_id`, even when the `NOVAFABRIC_*` variables for them are set.
 
 ---
 

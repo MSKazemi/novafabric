@@ -1354,7 +1354,7 @@ Mounted only when `nova serve` is started with `--topology`.
 |---|---|---|
 | `GET` | `/api/admin/api-keys` | Read-only, secret-free API-key projection (ADR-0193). Bounded: `limit` (default 500, max 2000) pushed into SQL; `total` is a true `COUNT(*)`; adds `truncated` (ADR-0199 B2). Works on a `novafabric[serve]` install without the `server` extra (the read path needs no PyJWT): it lists the keys the registry holds. A missing store is `{"keys": [], "total": 0}`; a store that exists but cannot be read is still a 200 but answers `keys: null`, `total: null` and `error: "key store unreadable: … error ref …"`, never an empty list, and the Admin tab shows that error. |
 | `POST` | `/api/admin/flush-jwks-cache` | Flush the JWKS cache, forcing a re-fetch from the OIDC provider. |
-| `GET` | `/api/admin/new-run-id` | Generate a fresh ULID for use as NOVAFABRIC_GLOBAL_RUN_ID (cap-007 FR-27). |
+| `GET` | `/api/admin/new-run-id` | Generate a fresh ULID for use as NOVAFABRIC_GLOBAL_RUN_ID (cap-007 FR-27). `nova capture` does not record that variable in the capsule, although the answer's `cli_cmd` shows it. |
 | `POST` | `/api/admin/rebuild-metadata-db` | Disaster-recovery rebuild of the metadata DB from the chain log. |
 | `POST` | `/api/admin/reindex-runs` | Confirm-gated (`{"confirmed": true}`, else 400), idempotent INSERT-OR-REPLACE rebuild of the `runs_cache` index from the capsule filesystem — never deletes a capsule or a row with a still-existing capsule (ADR-0201 P8). Optional `{"prune": true}` (default false) also drops rows whose capsule directory is gone; response gains `pruned`. |
 | `GET` | `/api/admin/roles` | List role assignments (local mode). |
