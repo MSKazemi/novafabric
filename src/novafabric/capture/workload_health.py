@@ -78,6 +78,7 @@ from novafabric.capture._locks import CaptureBusy, CaptureLock
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import EventRecorder, get_process_recorder
 from novafabric.capture.streams import CAPSULE_STREAMS
+from novafabric.capture.workload_hooks import report_active_hooks, update_report
 
 __all__ = [
     "HeldCall",
@@ -155,19 +156,35 @@ def flush_workload_drops(capsule_dir: Path, recorder: EventRecorder | None) -> P
         return None
 
 
-def _flush_at_exit(capsule_dir: Path, registered_pid: int) -> None:
+def _flush_at_exit(
+    capsule_dir: Path, registered_pid: int, hooks_report: Path | None = None
+) -> None:
     if os.getpid() != registered_pid:
         return  # a fork() child: its counts include the parent's; never double-count
     # Imported by the time a process that installed the hooks exits; if not, none wait.
     hooks = sys.modules.get("novafabric.capture.hooks")
     if hooks is not None:
         hooks.note_unpatched_sdks()
+        if hooks_report is not None:  # with --fast-emit, hooks came with the imports
+            update_report(hooks_report, hooks.active_hooks())
     flush_workload_drops(capsule_dir, get_process_recorder())
 
 
 def register_workload_flush(capsule_dir: Path) -> None:
-    """Flush this process's drop counts into *capsule_dir* at interpreter exit."""
-    atexit.register(_flush_at_exit, Path(capsule_dir), os.getpid())
+    """Flush this process's drop counts into *capsule_dir* at interpreter exit, and say
+    now which hooks are active (:mod:`novafabric.capture.workload_hooks`).
+
+    Both start here because the loader calls this one function: its text comes from the
+    submitting host, and an older NovaFabric in a container image has no other to call.
+    """
+    report = None
+    try:
+        from novafabric.capture.hooks import active_hooks
+
+        report = report_active_hooks(Path(capsule_dir), active_hooks())
+    except Exception as exc:  # noqa: BLE001 -- the drop counts are still flushed
+        _log.warning("capture_hooks_not_reported", extra={"error_type": type(exc).__name__})
+    atexit.register(_flush_at_exit, Path(capsule_dir), os.getpid(), report)
 
 
 def _write_handoff(capsule_dir: Path, name: str, drops: dict[str, int]) -> None:

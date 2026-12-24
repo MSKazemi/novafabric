@@ -360,7 +360,7 @@ def test_a_clean_workload_records_no_tamper(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr[-2000:]
     assert "capture integrity" not in proc.stderr
     assert not (capsule / "capture-health.json").exists()
-    assert "metadata" not in _manifest(capsule)
+    assert set(_manifest(capsule)["metadata"]) == {"wire_capture_hooks"}
     assert not [t for t in _proof(capsule)["targets"] if t["ref"].endswith("#tampered")]
     assert (capsule / "outputs" / "stdout.txt").read_text() == "clean\n"
     validated = runner.invoke(app, ["validate", str(capsule)])
@@ -545,5 +545,5 @@ def test_a_clean_capture_has_no_special_entries(tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr[-2000:]
     assert "capture integrity" not in proc.stderr
     assert _special_entries(capsule) == []
-    assert "metadata" not in _manifest(capsule)
+    assert set(_manifest(capsule)["metadata"]) == {"wire_capture_hooks"}
     assert (capsule / "inputs" / "a" / "b" / "data.txt").read_text() == "plain\n"

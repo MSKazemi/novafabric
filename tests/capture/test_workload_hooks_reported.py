@@ -1,0 +1,172 @@
+"""A capsule says which capture hooks were active, so a zero count is never "no calls".
+
+``nova capture`` in a pod (or anywhere) of a program that no hook can see used to write
+the same capsule as a hooked program that made no call.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import jsonschema
+import pytest
+import yaml
+
+from novafabric.capture import workload_hooks as wh
+from novafabric.capture.hooks import _BUILT_IN_HOOKS
+from novafabric.capture.orchestrator import CaptureOrchestrator
+from novafabric.evidence.completeness import compute_completeness, compute_coverage
+
+_SCHEMA = Path(__file__).parents[2] / "src/novafabric/schemas/run-capsule.schema.json"
+
+
+def _capture(tmp_path: Path, command: list[str], **options: Any) -> tuple[Path, dict[str, Any]]:
+    result = CaptureOrchestrator(base_dir=tmp_path / "runs", **options).run(command=command)
+    manifest: dict[str, Any] = yaml.safe_load((result.capsule_dir / "capsule.yaml").read_text())
+    jsonschema.validate(manifest, json.loads(_SCHEMA.read_text()))
+    assert not list(result.capsule_dir.glob(".capture-hooks*")), "a report was left behind"
+    return result.capsule_dir, manifest
+
+
+def _hooks(manifest: dict[str, Any]) -> list[str]:
+    return str(manifest["metadata"][wh.WIRE_CAPTURE_HOOKS_KEY]).split(", ")
+
+
+def test_a_python_workload_lists_its_active_hooks(tmp_path: Path) -> None:
+    capsule, manifest = _capture(tmp_path, [sys.executable, "-c", "pass"])
+
+    # Hard dependencies of NovaFabric, or its own: there in every environment.
+    assert {"novafabric.capture.record", "httpx", "urllib.request"} <= set(_hooks(manifest))
+    assert "wire_capture" not in manifest["metadata"]
+    assert compute_completeness(capsule, "r").active_hooks == _hooks(manifest)
+    assert compute_coverage(capsule, "r").not_captured == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [["sh", "-c", "exit 0"], [sys.executable, "-I", "-c", "pass"]],
+    ids=["not-python", "isolated-python"],
+)
+def test_a_workload_without_hooks_never_reads_as_no_calls(
+    tmp_path: Path, command: list[str]
+) -> None:
+    capsule, manifest = _capture(tmp_path, command)
+
+    assert (manifest["status"], manifest["model_call_count"]) == ("success", 0)
+    assert manifest["metadata"]["wire_capture"] == "not-reported"
+    assert "does not mean that no call was made" in manifest["metadata"]["wire_capture_reason"]
+    assert compute_completeness(capsule, "r").active_hooks == []
+    [stated] = compute_coverage(capsule, "r").not_captured
+    assert "not-reported" in stated and "model and tool calls" in stated
+
+
+@pytest.mark.parametrize(
+    ("wire_capture", "gap"),
+    [("unavailable", True), ("none-active", True), ("skipped-concurrent", True),
+     ("installed", False), ("[not a string]", False)],
+)
+def test_coverage_names_the_gap_whoever_recorded_it(
+    tmp_path: Path, wire_capture: str, gap: bool
+) -> None:
+    # `unavailable` is what the Kubernetes runner writes on the submitting host.
+    (tmp_path / "capsule.yaml").write_text(f"metadata:\n  wire_capture: {wire_capture}\n")
+
+    report = compute_coverage(tmp_path, "r")
+    assert bool(report.not_captured) is gap
+    assert {s.state for s in report.streams if s.stream == "model-calls.jsonl"} == {"unknown"}
+
+
+def test_a_hook_install_that_fails_is_not_reported_as_active(tmp_path: Path) -> None:
+    # What an image with a broken or missing NovaFabric does: the loader's import fails.
+    broken = tmp_path / "site" / "novafabric"
+    broken.mkdir(parents=True)
+    (broken / "__init__.py").write_text("raise ImportError('not usable here')\n")
+    # The loader's directory stays first on PYTHONPATH; the broken package follows it.
+    shell = f'PYTHONPATH="${{PYTHONPATH%%:*}}:{broken.parent}" exec "{sys.executable}" -c pass'
+    capsule, manifest = _capture(tmp_path, ["sh", "-c", shell])
+
+    assert "hook install failed" in (capsule / "outputs" / "stderr.txt").read_text()
+    assert (manifest["status"], manifest["metadata"]["wire_capture"]) == (
+        "success", "not-reported",
+    )
+
+
+def test_a_killed_process_has_already_reported(tmp_path: Path) -> None:
+    _, manifest = _capture(tmp_path, [sys.executable, "-c", "import os; os._exit(0)"])
+
+    assert "httpx" in _hooks(manifest)
+
+
+def test_fast_emit_lists_only_what_was_imported(tmp_path: Path) -> None:
+    _, idle = _capture(tmp_path / "a", [sys.executable, "-c", "pass"], fast_emit=True)
+    _, used = _capture(tmp_path / "b", [sys.executable, "-c", "import httpx"], fast_emit=True)
+
+    assert idle["metadata"]["wire_capture"] == "none-active"
+    assert "--fast-emit" in idle["metadata"]["wire_capture_reason"]
+    assert "httpx" in _hooks(used) and "openai" not in _hooks(used)
+
+
+def test_a_command_that_never_started_made_no_call(tmp_path: Path) -> None:
+    _, manifest = _capture(tmp_path, [str(tmp_path / "no-such-program")])
+
+    assert manifest["error"]["type"] == "WorkloadNotStarted"
+    assert "wire_capture" not in manifest.get("metadata", {})
+
+
+# ── the report is input from the recorded process ────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"", b"[]", b'{"hooks": "openai"}', b'{"hooks": ["openai", "made-up"]}',
+     b'{"hooks": [["openai"]]}', b'{"hooks": ["openai"]}' + b" " * wh.MAX_REPORT_BYTES],
+    ids=["empty", "list", "string", "unknown-name", "nested", "too-large"],
+)
+def test_an_invalid_report_counts_as_none_and_is_removed(tmp_path: Path, content: bytes) -> None:
+    report = tmp_path / f"{wh.HOOKS_PREFIX}1-aa.json"
+    report.write_bytes(content)
+
+    assert wh.collect_active_hooks(tmp_path) is None
+    assert not report.exists()
+
+
+def test_a_planted_link_is_removed_and_its_target_kept(tmp_path: Path) -> None:
+    capsule = tmp_path / "capsule"
+    capsule.mkdir()
+    target = tmp_path / "target.json"
+    target.write_text('{"hooks": ["openai"]}')
+    (capsule / f"{wh.HOOKS_PREFIX}1-aa.json").symlink_to(target)
+
+    assert wh.collect_active_hooks(capsule) is None
+    assert target.exists() and not list(capsule.iterdir())
+
+
+def test_reports_are_a_union_in_a_fixed_order(tmp_path: Path) -> None:
+    assert wh.report_active_hooks(tmp_path, {"httpx", "not-a-hook"})
+    assert wh.report_active_hooks(tmp_path, {"openai"})
+    assert wh.report_active_hooks(tmp_path, set())
+
+    assert wh.collect_active_hooks(tmp_path) == ("openai", "httpx")
+    assert wh.collect_active_hooks(tmp_path) is None  # read once
+
+
+def test_an_update_never_creates_a_file_in_a_finished_capsule(tmp_path: Path) -> None:
+    report = wh.report_active_hooks(tmp_path, set())
+    assert report is not None
+    wh.update_report(report, {"mcp"})
+    assert wh.collect_active_hooks(tmp_path) == ("mcp",)
+
+    wh.update_report(report, {"mcp"})
+    assert not list(tmp_path.iterdir())
+
+
+def test_a_directory_that_cannot_be_written_does_not_stop_the_workload(tmp_path: Path) -> None:
+    assert wh.report_active_hooks(tmp_path / "gone", {"mcp"}) is None
+    assert wh.collect_active_hooks(tmp_path / "gone") is None
+
+
+def test_every_built_in_hook_has_its_name() -> None:
+    assert wh.HOOK_NAMES == (*(sdk for sdk, _, _ in _BUILT_IN_HOOKS), wh.PLUGIN)
