@@ -36,15 +36,22 @@ BODY = b'{"model":"m","messages":[]}'
 class _Handler(BaseHTTPRequestHandler):
     """``/v1/flaky`` 503 then 200, ``/v1/down`` always 503, ``/v1/drop`` closes the
     first connection unanswered, ``/v1/moved`` 307 to ``/v1/ok``, ``/v1/gone`` 307
-    to ``/v1/down``."""
+    to ``/v1/down``. ``/v1/away`` 307 to ``other`` (a second server), with a
+    password and a signature in the URL; ``/v1/far`` 307 to ``other``'s
+    ``/v1/moved``, so the chain has two hops there."""
 
     protocol_version = "HTTP/1.1"
     seen: list[str] = []
+    other: str = ""
 
     def do_POST(self) -> None:  # noqa: N802 -- http.server's name
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
         first = self.path not in self.seen
         self.seen.append(self.path)
+        away = {
+            "/v1/away": self.other.replace("//", "//user:" + "pw@") + "/v1/flaky?sig=" + "abc",
+            "/v1/far": self.other + "/v1/moved",
+        }.get(self.path)
         if self.path == "/v1/drop" and first:
             self.close_connection = True
             return
@@ -53,6 +60,8 @@ class _Handler(BaseHTTPRequestHandler):
             status = 503
         elif self.path in ("/v1/moved", "/v1/gone"):
             status, location = 307, "/v1/ok" if self.path == "/v1/moved" else "/v1/down"
+        if away is not None:
+            status, location = 307, away
         self.send_response(status)
         if location:
             self.send_header("Location", location)
@@ -65,8 +74,9 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class _Capture:
-    def __init__(self, base: str, capsule_dir: Path) -> None:
+    def __init__(self, base: str, other: str, capsule_dir: Path) -> None:
         self.base = base
+        self.other = other
         self._dir = capsule_dir
 
     def _lines(self, name: str) -> list[dict[str, Any]]:
@@ -86,12 +96,14 @@ class _Capture:
 
 @contextmanager
 def _captured(tmp_path: Path) -> Iterator[_Capture]:
-    """A local server registered as a model host, with both hooks installed."""
+    """A local server registered as a model host, with both hooks installed, and a
+    second one (another port, so another origin) that is not registered."""
     _Handler.seen = []
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    base = f"http://127.0.0.1:{server.server_address[1]}"
+    servers = [ThreadingHTTPServer(("127.0.0.1", 0), _Handler) for _ in range(2)]
+    for server in servers:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    base, other = (f"http://127.0.0.1:{s.server_address[1]}" for s in servers)
+    _Handler.other = other
     registry = UrlRegistry(patterns=[UrlRegistryEntry(match=base, gen_ai_system="openai")])
     writer = CapsuleWriter(run_id=RUN_ID, base_dir=tmp_path)
     writer.open()
@@ -103,13 +115,14 @@ def _captured(tmp_path: Path) -> Iterator[_Capture]:
     for hook in hooks:
         hook.install()
     try:
-        yield _Capture(base, writer.capsule_dir)
+        yield _Capture(base, other, writer.capsule_dir)
     finally:
         for hook in reversed(hooks):
             hook.uninstall()
         set_current_recorder(None)
-        server.shutdown()
-        server.server_close()
+        for server in servers:
+            server.shutdown()
+            server.server_close()
 
 
 def _retry(**kwargs: Any) -> Retry:
@@ -207,3 +220,54 @@ def test_requests_redirect_followed_by_hand_records_each_hop(tmp_path: Path) -> 
         assert first.next is not None
         session.send(first.next)
         assert cap.network() == [("/v1/moved", 307), ("/v1/ok", 200)]
+
+
+#: ``/v1/away`` sends the call to the other server, which answers 503 then 200.
+_MASKED = "/v1/flaky?sig=[REDACTED:url-credential]"
+
+
+def test_requests_redirect_to_another_host_lists_it(tmp_path: Path) -> None:
+    """One call record; the other host gets one event, retry included, with the
+    URL's password and signature masked as in every network event."""
+    with _captured(tmp_path) as cap:
+        session = _session(max_retries=_retry())
+        assert session.post(cap.base + "/v1/away", data=BODY).status_code == 200
+        assert cap.calls() == ["success"]
+        assert cap.network() == [("/v1/away", 200), (cap.other + _MASKED, 200)]
+
+
+def test_requests_lists_every_hop_off_the_asked_host(tmp_path: Path) -> None:
+    with _captured(tmp_path) as cap:
+        assert _session().post(cap.base + "/v1/far", data=BODY).status_code == 200
+        assert cap.calls() == ["success"]
+        assert cap.network() == [
+            ("/v1/far", 200), (cap.other + "/v1/moved", 307), (cap.other + "/v1/ok", 200),
+        ]
+
+
+def test_requests_redirect_to_an_unreachable_host_lists_it(tmp_path: Path) -> None:
+    with _captured(tmp_path) as cap:
+        _Handler.other = "http://127.0.0.1:1"  # nothing listens there
+        with pytest.raises(requests.ConnectionError):
+            _session().post(cap.base + "/v1/far", data=BODY)
+        assert cap.calls() == ["error"]
+        assert cap.network() == [("/v1/far", 599), ("http://127.0.0.1:1/v1/moved", 599)]
+
+
+def test_urllib3_redirect_sent_to_another_host_lists_it(tmp_path: Path) -> None:
+    """``assert_same_host=False``, as for a proxy: urllib3 sends the absolute URL."""
+    with _captured(tmp_path) as cap:
+        response = _urlopen(cap.base, "/v1/far", retries=_retry(), assert_same_host=False)
+        assert response.status == 200
+        assert cap.calls() == ["success"]
+        assert cap.network() == [
+            ("/v1/far", 200), (cap.other + "/v1/moved", 200),
+        ]
+
+
+def test_urllib3_refused_cross_host_redirect_lists_no_other_host(tmp_path: Path) -> None:
+    """urllib3 raises before sending, so the other host was not contacted."""
+    with _captured(tmp_path) as cap:
+        with pytest.raises(urllib3.exceptions.HostChangedError):
+            _urlopen(cap.base, "/v1/far", retries=_retry())
+        assert cap.network() == [("/v1/far", 599)]

@@ -1802,7 +1802,8 @@ Besides the served model surfaces, this covers a `POST` that replay does not ser
   `:generateContent`, `:streamGenerateContent`, `/api/chat`, `/api/generate` or `/v2/chat`, or is
   a Bedrock runtime `/model/<modelId>/converse` or `invoke` route (streamed ones included), on
   **any** host, loopback and through `HTTP_PROXY` included; or
-- it goes to a `host:port` the capsule recorded a model call to, or to a host the URL registry
+- it goes to a `host:port` the capsule recorded a model call to or names in a network event (the
+  target of a redirect at capture, for example), or to a host the URL registry
   classifies as a provider the capsule recorded calls for, on any path except metadata and
   control-plane requests (Ollama `/api/tags`, `/api/show`, `/api/version`, `/api/ps`; the Bedrock
   control plane).

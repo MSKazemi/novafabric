@@ -55,6 +55,7 @@ from novafabric.replay._contract import (
     summarize,
 )
 from novafabric.replay._dispatcher import (
+    CONTACTED_URLS_FILE,
     REFUSE_UNDECLARED_ENV,
     REPLAY_DISPATCHER_UNAVAILABLE_EXIT,
     TOOL_LADDER_ENV,
@@ -1854,6 +1855,11 @@ class ReplayEngine:
             # `_contract.model_queues`).
             queue_path = Path(tmp) / "model_queue.json"
             queue_path.write_text(json.dumps(model_calls))
+            (Path(tmp) / CONTACTED_URLS_FILE).write_text(json.dumps([
+                event["url"]
+                for event in _read_jsonl(self._capsule_dir / "network_events.jsonl")
+                if isinstance(event, dict) and isinstance(event.get("url"), str)
+            ]))
             events_path = Path(tmp) / "replay_events.jsonl"
 
             # A service's environment holds its credentials: its command gets a few.
