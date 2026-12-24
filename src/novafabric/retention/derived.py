@@ -545,8 +545,9 @@ def _would_remove(
     run_ids: Iterable[str],
 ) -> bool:
     """Whether *remove* finds rows of any of *run_ids*. Changes nothing."""
-    before = conn.total_changes
     conn.execute("SAVEPOINT would_remove")
+    # Counted after it: FTS5 writes its pending deletes when a savepoint opens.
+    before = conn.total_changes
     try:
         for run_id in run_ids:
             remove(conn, run_id)
@@ -689,6 +690,8 @@ def drop_derived_rows(
             set_ingest_tracked([graph], False)
         if has_graph and (graph.run_id in doubt or unsure):
             remains.append("knowledge-graph")
+        if registry is not None:
+            ensure_runs_cache(registry)  # commits, so before any delete: the jobs may be here too
         jobs = _existing(default_jobs_db_path())
         running = False
         if jobs is not None:
@@ -697,7 +700,6 @@ def drop_derived_rows(
                 _remove_replay_report(graph.capsule_path.parent, replay_id)
                 running = running or state == "running"  # it may still write its output
         if registry is not None:
-            ensure_runs_cache(registry)
             for i in ids:
                 if i not in kept or not _listed_elsewhere(registry, i, graph):
                     capsule_index.remove_run(registry, i)

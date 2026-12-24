@@ -119,6 +119,6 @@ def upsert_capsule(
 
 
 def remove_run(conn: sqlite3.Connection, run_id: str) -> None:
-    """Remove a run's derived rows: runs_cache + content-search index."""
+    """Remove a run's derived rows: runs_cache + content-search index. No commit."""
     conn.execute("DELETE FROM runs_cache WHERE run_id = ?", (run_id,))
     _content_delete_run(conn, run_id)  # idempotent; no-op without tables
