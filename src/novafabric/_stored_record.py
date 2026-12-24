@@ -9,12 +9,19 @@ Both servers answer :class:`StoredRecordError` with a 422, its message and an er
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-__all__ = ["StoredRecordError", "reading_stored_record", "reading_stored_text", "stored_json"]
+__all__ = [
+    "StoredRecordError",
+    "reading_stored_record",
+    "reading_stored_text",
+    "stored_json",
+    "undecodable_column",
+]
 
 
 class StoredRecordError(ValueError):
@@ -38,6 +45,15 @@ def reading_stored_record(what: str, key: object = None) -> Iterator[None]:
         raise error from exc
 
 
+def undecodable_column(exc: sqlite3.OperationalError) -> str | None:
+    """The column that *exc* says is not UTF-8 text, or None when it is another error.
+
+    The error's own text goes on to repeat what is stored.
+    """
+    found = re.match(r"Could not decode to UTF-8 column '(\w*)'", str(exc))
+    return found[1] if found else None
+
+
 @contextmanager
 def reading_stored_text(what: str, key: object = None) -> Iterator[None]:
     """Turn sqlite3's error for a row with text that is not UTF-8 into :class:`StoredRecordError`.
@@ -48,7 +64,7 @@ def reading_stored_text(what: str, key: object = None) -> Iterator[None]:
     try:
         yield
     except sqlite3.OperationalError as exc:
-        if not str(exc).startswith("Could not decode to UTF-8"):
+        if undecodable_column(exc) is None:
             raise
         error = StoredRecordError(f"{what} cannot be read")
         if key is not None:

@@ -6,6 +6,7 @@ can find it, and never repeats what the record holds.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -148,3 +149,63 @@ def test_a_hold_ledger_that_is_not_text_is_named(
     assert result.exit_code == 1, result.output
     assert f"error: a hold ledger cannot be read (the ledger is {str(ledger)!r})\n" in result.stderr
     assert ledger.read_bytes() == b"\xff\n"
+
+
+@pytest.mark.parametrize("stored", [_STORED.encode(), b"[]", _STORED.encode() + b"\xff"])
+@pytest.mark.parametrize("extra", [[], ["--force"]])
+def test_an_asset_whose_spec_cannot_be_read_is_not_promoted_but_can_be_removed(
+    registry: Path, stored: bytes, extra: list[str]
+) -> None:
+    """Nobody can say what such a promotion approves. Removing it is how the registry is repaired."""
+    _set(registry, "spec_json", stored, "1.0.0")
+    before = _rows(registry)
+
+    refused = runner.invoke(
+        app,
+        ["promote", "direct", "damaged-asset@1.0.0", "--to", "staging", *extra],
+        input="damaged-asset\n",
+    )
+
+    assert refused.exit_code == 1, refused.output
+    assert isinstance(refused.exception, SystemExit), repr(refused.exception)
+    assert "cannot be read (the record is 'damaged-asset@1.0.0')\n" in refused.stderr
+    assert _STORED not in refused.output
+    assert _rows(registry) == before
+
+    removed = runner.invoke(app, ["unregister", "damaged-asset@1.0.0", "--yes", *extra])
+
+    assert removed.exit_code == 0, removed.output
+    assert _STORED not in removed.output
+    assert [version for version, *_ in _rows(registry)] == [b"2.0.0"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [["eval", "agent", "damaged-asset@1.0.0"], ["inspect", "damaged-asset@1.0.0"], ["list"],
+     ["diff", "damaged-asset@1.0.0", "damaged-asset@2.0.0"]],
+)
+@pytest.mark.parametrize("column", ["status", "spec_json"])
+def test_reading_an_asset_that_is_not_text_never_shows_what_is_stored(
+    registry: Path, column: str, command: list[str]
+) -> None:
+    _set(registry, column, _STORED.encode() + b"\xff", "1.0.0")
+
+    result = runner.invoke(app, command)
+
+    if command == ["list"] and result.exit_code == 0:  # it does not read every column
+        assert _STORED not in result.output
+        return
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert re.search(r"^error: a stored .* cannot be read \(.+\)$", result.stderr, re.M)
+    assert _STORED not in result.output
+
+
+def test_a_hold_reason_that_is_not_text_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    result = runner.invoke(app, ["hold", "create", "r", "--reason", "case \udcff"])
+    assert result.exit_code == 1
+    assert "the reason holds a character that is not valid Unicode" in result.output
+    assert not list(tmp_path.rglob("holds.jsonl"))

@@ -472,10 +472,10 @@ These writes read a stored record first. When it cannot be read they answer 422 
 | Server | Record | Routes |
 |---|---|---|
 | `nova serve` | the status of an asset | `POST /api/assets/{asset_id}/promote`, `POST /api/assets/{name}/{version}/promote`, `POST /api/assets/{name}/rollback`, `DELETE /api/assets/{name}/{version}` |
-| `nova serve` | an asset spec | `POST /api/assets/{asset_id}/eval`, `POST /api/assets/{name}/{version}/eval` |
+| `nova serve` | an asset spec | `POST /api/assets/{asset_id}/eval`, `POST /api/assets/{name}/{version}/eval`, both `promote` routes (also with `force`), and `rollback` to a version that was never in production. `DELETE` does remove such an asset |
 | `nova serve` | the creation time of a data subject's key | `POST /api/compliance/pii/erase`: the retention window cannot be checked, so the key is kept. The server log does not name the subject |
 | `nova serve` | a legal-hold ledger that is not UTF-8 text | `POST /api/holds/{hold_id}/release`, when no other ledger has the hold. The ledger stays an active hold, and holds in other registries can be released |
-| `nova server` | the status of an asset | `PUT /v0/assets/{asset_id}/promote` |
+| `nova server` | the status or the spec of an asset | `PUT /v0/assets/{asset_id}/promote` |
 | `nova server` | the event filter of a webhook | `PATCH /v0/webhooks/{hook_id}` without `event_types` |
 
 A line of the issued-token file that cannot be read, for example because of one byte that is not UTF-8

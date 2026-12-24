@@ -11,7 +11,7 @@ from typing import Any
 
 from novafabric._capsule_fs import open_capsule_member_for_write
 from novafabric._paths import default_capsule_dir
-from novafabric._stored_record import reading_stored_record, reading_stored_text
+from novafabric._stored_record import reading_stored_record, reading_stored_text, stored_json
 from novafabric.adapters.git import get_head_sha
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.capture._line_append import append_line
@@ -598,6 +598,7 @@ def get_asset(
 
     Raises:
         AssetNotFoundError: no such asset.
+        StoredRecordError: its row holds text that is not UTF-8.
     """
     conn = get_read_connection(db_path)
     init_schema(conn)
@@ -605,23 +606,18 @@ def get_asset(
         # "latest" and None both mean newest.
         effective_version = version if version and version != "latest" else None
         if effective_version:
-            row = conn.execute(
-                "SELECT * FROM assets WHERE name = ? AND version = ?",
-                (name, effective_version),
-            ).fetchone()
+            row = _asset_row(conn, name, effective_version)
             # Retry with normalized semver if exact match fails (e.g. v1 → v1.0.0).
             if not row:
                 normalized = _normalize_version(effective_version)
                 if normalized != effective_version:
-                    row = conn.execute(
-                        "SELECT * FROM assets WHERE name = ? AND version = ?",
-                        (name, normalized),
-                    ).fetchone()
+                    row = _asset_row(conn, name, normalized)
         else:
-            row = conn.execute(
-                f"SELECT * FROM assets WHERE name = ? ORDER BY {ASSET_KEYSET_ORDER} LIMIT 1",
-                (name,),
-            ).fetchone()
+            with reading_stored_text("a stored asset", f"{name}@latest"):
+                row = conn.execute(
+                    f"SELECT * FROM assets WHERE name = ? ORDER BY {ASSET_KEYSET_ORDER} LIMIT 1",
+                    (name,),
+                ).fetchone()
         if not row:
             raise AssetNotFoundError(f"Asset '{name}@{version or 'latest'}' not found.")
         return _row_to_dict(row)
@@ -1072,6 +1068,7 @@ def _check_promote_gates(
 
     Raises:
         InvalidLifecycleTransitionError: *to_status* is not reachable from the row's status.
+        StoredRecordError: the status or the spec of the row cannot be read.
         PromotionBlockedError: a gate refused and *force* does not override it.
     """
     name, version = row["name"], row["version"]
@@ -1081,6 +1078,9 @@ def _check_promote_gates(
             f"Cannot transition '{name}@{version}' from "
             f"{current_status.value} to {to_status.value}."
         )
+    # Not even *force* passes this: nobody can say what such a promotion approves.
+    with reading_stored_record("a stored asset spec", f"{name}@{version}"):
+        stored_json(row["spec_json"], dict)
 
     # Policy gate — evaluated before the eval-score gate so that OPA
     # decisions are always logged regardless of the eval state.
@@ -2000,7 +2000,11 @@ def unregister_asset(
         # and the delete would otherwise be deleted without --force.
         conn.execute("BEGIN EXCLUSIVE")
         try:
+            # Removing an asset is how a damaged one is repaired, so its spec may hold anything,
+            # text that is not UTF-8 too. A damaged status still refuses: it may be production.
+            conn.text_factory = lambda raw: raw.decode(errors="replace")
             row = _asset_row(conn, name, version)
+            conn.text_factory = str
             if not row:
                 raise AssetNotFoundError(f"Asset '{name}@{version}' not found.")
 

@@ -266,6 +266,8 @@ WRITES: list[tuple[str, str, Any, str, str | bytes, str]] = [
     ("POST", "/api/assets/{asset_id}/promote", STAGING, "status", NOT_TEXT, "a stored asset"),
     ("POST", "/api/assets/{name}/{version}/promote", STAGING, "status", NOT_TEXT, "a stored asset"),
     ("DELETE", "/api/assets/{name}/{version}", None, "status", NOT_TEXT, "a stored asset"),
+    ("POST", "/api/assets/{asset_id}/promote", STAGING, "spec_json", NOT_JSON, "a stored asset spec"),
+    ("POST", "/api/assets/{name}/{version}/eval", CONFIRMED, "spec_json", NOT_TEXT, "a stored asset"),
     ("POST", "/api/assets/{asset_id}/eval", CONFIRMED, "spec_json", NOT_JSON, "a stored asset spec"),
     ("POST", "/api/assets/{name}/{version}/eval", CONFIRMED, "spec_json", "[]", "a stored asset spec"),
 ]
@@ -462,6 +464,53 @@ def test_a_token_label_that_no_answer_can_hold_is_refused(stores: Stores, tmp_pa
     assert [entry["label"] for entry in listed] == ["\U0001f511"]
     token = emoji.json()["token"]
     assert stores.send("GET", "/api/runs", token=token).status_code == 200
+
+
+def test_a_hold_reason_that_no_answer_can_hold(stores: Stores, tmp_path: Path) -> None:
+    """The hold was stored and answered with a 500, and then the list was a 500 for everybody."""
+    content = b'{"registry": "alpha", "reason": "\\ud800"}'
+    refused = stores.client.post(
+        "/api/holds", headers={**HEADERS, "Content-Type": "application/json"}, content=content
+    )
+    assert refused.status_code == 422, refused.text
+    assert stores.get("/api/holds").json()["total_active"] == 0, "the hold was stored"
+
+    good = stores.send("POST", "/api/holds", {"registry": "alpha", "reason": "\U0001f511"})
+    (ledger,) = (tmp_path / "home").rglob("alpha/holds.jsonl")
+    old = {**good.json(), "hold_id": "hold-old", "reason": "case \ud800", "released_at": None}
+    ledger.write_bytes(ledger.read_bytes() + json.dumps(old).encode() + b"\n")
+    listed = stores.get("/api/holds")
+    assert listed.status_code == 200, listed.text
+    (registry,) = listed.json()["registries"]
+    assert [hold["reason"] for hold in registry["holds"]] == ["\U0001f511", "case \\ud800"]
+    released = stores.send("POST", "/api/holds/hold-old/release")
+    assert released.status_code == 200, released.text
+    assert stores.get("/api/holds").json()["total_active"] == 1
+
+
+def test_a_run_path_with_a_nul_is_refused_before_the_csv_starts(stores: Stores) -> None:
+    _damage(_run(stores), "capsule_path", f"/{MARKER}\0")
+    template = "/api/reports/run-history"
+    for query in ("?format=csv", ""):
+        answer = stores.get(template + query)
+        _refused_with_a_text(stores, answer, "GET", template, "a run in the runs index")
+
+
+def test_a_token_field_of_another_type_does_not_break_the_list(
+    stores: Stores, tmp_path: Path
+) -> None:
+    issued = stores.send("POST", "/api/admin/tokens", {**CONFIRMED, "label": "good"})
+    path = tmp_path / "home" / "tokens.jsonl"
+    record = json.loads(path.read_text())
+    lines = [path.read_text().rstrip("\n")]
+    for field in ("label", "fingerprint", "created_at", "expires_at", "revoked"):
+        nested = "[" * 900 + "]" * 900
+        lines.append(json.dumps({**record, field: "NESTED"}).replace('"NESTED"', nested))
+    path.write_text("\n".join(lines) + "\n")
+    listed = stores.get("/api/admin/tokens")
+    assert listed.status_code == 200, listed.text
+    assert len(listed.json()["tokens"]) == 6
+    assert stores.send("GET", "/api/runs", token=issued.json()["token"]).status_code == 200
 
 
 def test_a_hold_ledger_line_nested_too_deep_blocks_no_release_and_no_list(

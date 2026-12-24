@@ -433,13 +433,19 @@ nova seal init                   # optional next step: local, self-asserted seal
 
 ### Stored records that cannot be read (works today)
 
-A row of the registry can be damaged by a partial restore or a manual edit. `promote direct`, `unregister`
-(also with `--force`), `eval agent` and a `rollback` to a version that was never in production then change nothing,
-print one line on stderr and exit 1, for example
-`error: a stored asset cannot be read (the record is 'my-agent@1.0.0')`. `hold release` does the same for a
-hold ledger that is not UTF-8 text, when no other ledger has the hold, and names the ledger. The line never
-repeats what is stored. `nova serve` answers 422 for the same records
-([API reference](api-reference.md)).
+A row of the registry can be damaged by a partial restore or a manual edit: a status that is not a known one, a spec
+that is not a JSON object, or text that is not UTF-8. These commands then print one line on stderr and exit 1, for example
+`error: a stored asset cannot be read (the record is 'my-agent@1.0.0')`, and change nothing:
+
+- `promote direct` and `promote approve`, when the status or the spec cannot be read, also with `--force`;
+- `rollback` to a version that was never in production, for the same reasons;
+- `unregister`, also with `--force`, when the **status** cannot be read: the asset may be in production;
+- `eval agent`, when the spec cannot be read or the row is not UTF-8 text;
+- `hold release`, for a hold ledger that is not UTF-8 text, when no other ledger has the hold. It names the ledger.
+
+`unregister` does remove an asset whose **spec** cannot be read. Register the asset again afterwards.
+A command that only reads, such as `inspect`, `diff` or `list`, also stops with one line at text that is not UTF-8. The
+line never repeats what is stored. `nova serve` answers 422 for the same records ([API reference](api-reference.md)).
 
 ### Lines that cannot be read (works today)
 

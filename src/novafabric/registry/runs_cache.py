@@ -610,11 +610,14 @@ def check_rows(
 
 
 def _row_summary(row: sqlite3.Row) -> dict[str, Any]:
-    """The summary a row holds. Raises ``StoredRecordError`` when its command is not JSON."""
+    """The summary a row holds. ``StoredRecordError`` when its command is not JSON or its
+    path cannot be one."""
     d = dict(row)
     cmd = d.pop("command_json", None)
     with reading_stored_record("a run in the runs index", d.get("run_id")):
         d["command"] = json.loads(cmd) if cmd else []
+        if "\0" in str(d.get("capsule_path")):
+            raise ValueError("the stored path holds a NUL, so no file can have it")
     return d
 
 

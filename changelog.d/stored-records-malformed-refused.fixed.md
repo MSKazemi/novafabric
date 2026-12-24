@@ -25,11 +25,18 @@ section: Fixed
   /v0/assets/{asset_id}/promote` answers 422, `PATCH /v0/webhooks/{hook_id}` no longer stores a change that it then
   refuses, and an API key whose stored digest is damaged gets 401, not a 503 that says to retry.
 - **Commands print one line for a damaged stored record, not a traceback** (works today). `nova promote direct`,
-  `nova unregister`, `nova rollback` and `nova eval agent` ended in a Python traceback when the stored status or spec of
-  the asset could not be read. They now print an `error:` line that names the asset, change nothing and exit 1, as before.
-  `nova hold release` names the hold ledger that cannot be read.
+  `nova unregister`, `nova rollback` and `nova eval agent` ended in a Python traceback when the stored status (for
+  `eval agent`: the spec) of the asset could not be read. They now print an `error:` line that names the asset, change
+  nothing and exit 1, as before. `nova hold release` names the hold ledger that cannot be read, now on stderr.
 - **An API key row or an asset status that is not UTF-8 text is a damaged record, not an outage** (works today). A request
   with such a key got a 503 that said to retry shortly; it now gets 401, and the other keys work as before. Only a damaged
   `last_used_at` refuses nothing. Listing and rotating answer 422, and revoking the key works. Promoting, rolling back or
   unregistering an asset with such a status answered 500, or ended in a traceback in the CLI; it is now refused with the
   same text as any other damaged status, and nothing is changed.
+- **An asset whose stored spec cannot be read is no longer promoted** (works today), not with `--force` either: nobody can
+  say what such a promotion approves. `nova unregister` still removes it, now also when the spec is not UTF-8 text.
+  Commands that read an asset with such text print one line; the traceback before repeated the stored text.
+- **A legal-hold reason with a lone surrogate is refused** (works today). `POST /api/holds` answered 500 but stored the
+  hold, and from then on `GET /api/holds` was a 500 for everybody. A reason that is stored already is listed with the
+  character escaped. A run whose stored path holds a NUL no longer cuts off the run-history CSV, and a token record
+  with a field of the wrong type no longer breaks the list of tokens.
