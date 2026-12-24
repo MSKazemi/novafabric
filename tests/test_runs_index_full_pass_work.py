@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 import yaml
 
-from novafabric.registry import runs_cache, store
+from novafabric.registry import _index_stamp, runs_cache, store
 from novafabric.registry.runs_cache import index_runs
 from novafabric.serve import capsule_loader
 
@@ -58,8 +58,10 @@ def db(tmp_path: Path) -> Path:
 
 
 @pytest.fixture()
-def conn(capsules: Path, db: Path) -> Any:
+def conn(capsules: Path, db: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     """A registry whose index holds every capsule."""
+    # No row gets a stamp: writing one is tests/test_runs_index_manifest_stamp.py's subject.
+    monkeypatch.setattr(_index_stamp, "SETTLE_NS", 3_600_000_000_000)
     conn = store.get_connection(db)
     store.init_schema(conn)
     runs_cache.ensure_runs_cache(conn)

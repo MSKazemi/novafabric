@@ -8,6 +8,9 @@
 // of the inputs, not of the emitted files: the bundle cannot contain the hash of
 // itself. Files are hashed in a fixed order (by path, `/`-separated) and each one
 // is framed by its path and length, so neither renaming nor reordering collides.
+// CRLF counts as LF in a text file, so a checkout with Windows line endings gives the
+// same digest. tests/packaging_metadata/test_dashboard_bundle_is_current.py computes it
+// too and fails when the committed bundle was built from other inputs: change both.
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
@@ -31,6 +34,12 @@ function walk(dir, out) {
   }
 }
 
+/** The bytes that are hashed: *body* with LF line endings, unless it is binary (holds a NUL). */
+function normalised(body) {
+  if (body.includes(0) || !body.includes('\r\n')) return body;
+  return Buffer.from(body.toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
+}
+
 /** sha256 (hex) over the build inputs under `root` (the ui/dashboard directory). */
 export function frontendDigest(root) {
   const files = [];
@@ -43,7 +52,7 @@ export function frontendDigest(root) {
   const rel = files.map((f) => relative(root, f).split(sep).join('/')).sort();
   const h = createHash('sha256');
   for (const r of rel) {
-    const body = readFileSync(join(root, r));
+    const body = normalised(readFileSync(join(root, r)));
     h.update(`${r}\0${body.length}\0`);
     h.update(body);
   }

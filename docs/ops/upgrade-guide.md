@@ -60,13 +60,19 @@ This release has no database migration.
 | A model call through `nova api-proxy` whose stream delivers an `error` event is recorded with `status: error`. Counts of failed calls can go up. | `grep -c '"status": *"error"' <capsule>/model-calls.jsonl` |
 | Parallel tool calls that a gateway streams without an `index` are recorded as separate calls, by `nova api-proxy` and the OpenAI SDK hook. They were merged into one. Counts of tool calls can go up. | capture one run and compare its tool calls |
 | A delete is refused, with the capsule whole, when the volume of the audit log has no room for the entry. `nova capsule delete` and `nova retention apply` exit 1; the delete routes answer 507 `storage_full`. See [Deleting on a full volume](incident-runbook.md#deleting-on-a-full-volume). | `df -h` on the volume of the audit log |
+| The same check now also refuses a delete, a redaction or another change of a stored capsule when the audit log is a directory, a pipe or a device such as `/dev/null`, or a file that the user cannot read and write. Before, the change was made and its entry was lost. | `test -f <audit log> -a -r <audit log> -a -w <audit log>`, as the user that runs NovaFabric |
 | `nova redact`, `POST /api/runs/{run_id}/redact` and `nova migrate-schema` change nothing while a legal hold is active in any registry or a WORM lock is on the run. `nova migrate-schema` exits 1 for such a capsule: run it before you place a hold. | `nova migrate-schema --dry-run` lists what would be left as it is |
+| `nova doctor --recover` follows the same holds and locks (experimental). It leaves a held capsule as the killed run left it, prints `held` and exits 1. It also exits 1 when the audit log cannot take its entry. Run it again once the hold is released. | `nova doctor --recover` prints no `held` line |
+| `nova consent record` and `withdraw`, and the `--write` of `nova insurance`, `nova provenance` and `nova science`, are refused under a hold or a WORM lock, and when the audit log cannot take the entry (experimental): exit 1 for `consent` and `provenance`, 2 for `insurance` and `science`. No flag overrides it. The Python call `record_registered_model` raises `MlflowLinkError`, and `nova serve` no longer counts a repeated OTLP request in such a capsule; its answer stays the same. | scripts that run these commands read the exit code |
+| `nova seal verify` prints a `replaced approval` line for each earlier approval of a proposal (experimental). The exit code is the same. `nova seal approve` keeps the approval it replaces, and exits 1 with nothing approved when it cannot. | scripts that parse the output of `nova seal verify` |
+| A signing-key ratchet rotation, by `nova seal ratchet rotate`, the dashboard or `nova backup restore`, needs an audit log that can take its entry (experimental). Otherwise nothing is rotated, and `nova seal ratchet rotate` exits 1. | the audit log has a `seal.ratchet.rotate` entry after a rotation |
+| The audit log has two new event types, `capsule.rewrite` and `seal.ratchet.rotate`, and `run.index_delete_refused` now also records a delete that the retention window refused. See [the export reference](../cli-reference.md#nova-audit-log-export-experimental-adr-0191). | your SIEM filters and alert rules |
 | A `nova capture` capsule names the active hooks in `metadata.wire_capture_hooks` (experimental), or says `wire_capture: not-reported` or `none-active`. A call count of `0` with one of these two does not mean that no call was made. | `grep -A3 '^metadata:' <capsule>/capsule.yaml` |
 | `nova verify` exits 1, no longer 2, for a `.seal` that cannot be read, and `--json` then prints a result with `valid: false`. | `nova verify <capsule> --json` |
 | Airflow completeness gate (experimental): it answers `UNKNOWN` with `tries_out_of_order`, not `PASS`, when a later try did not start later than an earlier one. A wrong clock can cause this too. | the `findings` of the verdict |
 | `cli_cmd` of `GET /api/admin/new-run-id` now suggests `nova capture --emit-spool` (experimental). | scripts that run or parse this text |
 | Log watchers: `nova server start` logs the missing migration stamp of its own SQLite registry as information, no longer as a warning, and a first `nova serve` in a new home prints a hint instead of a warning. | your alert rules |
-| Support bundles, `nova serve` logs and SIEM exports mask more (ruleset `v17`). Make a support bundle again before you share it. | `nova support-bundle` |
+| Support bundles, `nova serve` logs and SIEM exports mask more (ruleset `v18`). Make a support bundle again before you share it. | `nova support-bundle` |
 
 Then run the general checks in [§8](#8-post-upgrade-verification).
 
@@ -248,6 +254,10 @@ v0.122.0 reads the capsules written by this release, with three exceptions; keep
 
 v0.122.0 also verifies an Evidence Bundle from `nova evidence export-selection` without saying that it holds only some of
 the runs. Tell a reviewer who uses it to read the bundle's `README.md`. The extra ClickHouse table and column do no harm.
+
+The extra column `manifest_stamp` in the `runs_cache` table of `registry.db` does no harm either: v0.122.0 lists it as one
+more field of a run in `GET /api/runs` and clears it when it indexes the store. The next start of this release then reads
+every manifest once.
 
 ---
 

@@ -1371,7 +1371,7 @@ def create_app(
 
         # Scale-S3: delegate startup indexing to CapsuleWatcher.
         try:
-            _indexed = _get_watcher().ingest_all()
+            _indexed = _get_watcher().ingest_all(trust_stamps=True)
             if _indexed:
                 logger.info(
                     "runs index: indexed %d capsule(s) on startup [%s backend].",
@@ -4578,12 +4578,12 @@ def create_app(
             # refused (as `/api/kg/ingest` does).
             single = (cap_dir / "capsule.yaml").is_file()
             invalid = await _seal_invalid_dirs(
-                cap_dir if single else cap_dir / r.capsule_run_id for r in results
+                cap_dir if single else cap_dir / r.folder for r in results
             )
             imported = sum(r.edges_indexed for r in results)
             skipped = sum(1 for r in results if r.skipped)
             # Named, without the parser's text: it can quote the capsule.
-            bad = sorted(r.capsule_run_id for r in results if r.invalid)
+            bad = sorted(r.folder for r in results if r.invalid)
             note = f"Imported {imported} lineage event(s) from {len(results)} capsule(s)"
             if bad:
                 note += f"; {len(bad)} capsule(s) have lineage that could not be imported"
@@ -4803,7 +4803,9 @@ def create_app(
                             earlier,
                         )
                         cdir = capsule_dir / earlier
-                        await asyncio.to_thread(otlp_resend.count_in_capsule, cdir)
+                        await asyncio.to_thread(
+                            otlp_resend.count_in_capsule, cdir, actor=f"serve:{actor_fp}"
+                        )
                         manifest = (
                             await asyncio.to_thread(otlp_resend.stored_manifest, cdir) or {}
                         )
@@ -14004,7 +14006,9 @@ def create_app(
             }
 
     @app.post("/api/seal/ratchet/rotate", dependencies=[Depends(verify_token)])
-    async def api_ratchet_rotate(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    async def api_ratchet_rotate(
+        body: dict[str, Any] = Body(...), actor_fp: str = Depends(verify_token)
+    ) -> dict[str, Any]:
         """Advance to the next signing epoch; erase the previous chain key."""
         require_types(body, strings=("node_id",))
         node_id = str(body.get("node_id") or "").strip()
@@ -14018,7 +14022,7 @@ def create_app(
         try:
             from novafabric.trust.novaseal.ratchet import rotate
 
-            state = rotate(node_id)
+            state = rotate(node_id, actor=f"serve:{actor_fp}")
             return {"ok": True, "state": _ratchet_state_public(state)}
         except RatchetError as exc:
             # NovaFabric's own message (no state yet, corrupt state by file name).

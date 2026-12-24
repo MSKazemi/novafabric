@@ -1130,7 +1130,7 @@ quoted or unquoted; one with no timezone offset is a gap (works today). Each sou
 | `GET` | `/api/lineage/blast-radius/{ref:path}` | Nodes that depend on a ref. A bare `name@version` means the local asset. `known` is `false` when the ref is not in the graph, so an empty `descendants` list is not mistaken for "nothing depends on it". |
 | `GET` | `/api/lineage/edges` | Return lineage edges (newest-first). Powers the dashboard's full-DAG view. Keyset `cursor`/`next_cursor` over `(created_at, edge_id)`, plus true `total` and `truncated` (ADR-0199 B2). |
 | `POST` | `/api/lineage/export-prov` | Export W3C PROV-JSON lineage document for a capsule. `skipped_lines` counts the lines of `lineage.jsonl` that could not be read and are not in the document. |
-| `POST` | `/api/lineage/import` | Import capsule lineage events into the store — mirrors `nova lineage import`. A capsule whose lineage cannot be imported gives `"ok": false` and is named in `invalid_runs`; the others are still imported. |
+| `POST` | `/api/lineage/import` | Import capsule lineage events into the store — mirrors `nova lineage import`. A capsule is indexed under the `run_id` of its `capsule.yaml`. One whose lineage cannot be imported gives `"ok": false` and is named, by its folder, in `invalid_runs`; the others are still imported. |
 | `GET` | `/api/lineage/provenance/{ref:path}` | What a ref was derived from. Bare refs and `known` as for blast radius. |
 | `GET` | `/api/lineage/replay-chain/{run_id}` | The runs a run was replayed from. `known` is `false` when the run is not in the graph. |
 | `GET` | `/api/lineage/time-travel/{ref:path}` | Lineage edges near a node as of `at`. A bare `name@version` means the local asset. `known` is `false` when the ref is not in the graph, so an empty `ancestors` list is not mistaken for "no edges". |
@@ -1360,7 +1360,7 @@ Mounted only when `nova serve` is started with `--topology`.
 | `POST` | `/api/admin/flush-jwks-cache` | Flush the JWKS cache, forcing a re-fetch from the OIDC provider. |
 | `GET` | `/api/admin/new-run-id` | Generate a fresh ULID for use as NOVAFABRIC_GLOBAL_RUN_ID (cap-007 FR-27). `nova capture` puts that ID on its `--emit-spool` events, as in the answer's `cli_cmd`, and does not record it in the capsule. |
 | `POST` | `/api/admin/rebuild-metadata-db` | Disaster-recovery rebuild of the metadata DB from the chain log. |
-| `POST` | `/api/admin/reindex-runs` | Confirm-gated (`{"confirmed": true}`, else 400), idempotent INSERT-OR-REPLACE rebuild of the `runs_cache` index from the capsule filesystem — never deletes a capsule or a row with a still-existing capsule (ADR-0201 P8). Optional `{"prune": true}` (default false) also drops rows whose capsule directory is gone; response gains `pruned`. |
+| `POST` | `/api/admin/reindex-runs` | Confirm-gated (`{"confirmed": true}`, else 400), idempotent INSERT-OR-REPLACE rebuild of the `runs_cache` index from the capsule filesystem, reading every manifest — never deletes a capsule or a row with a still-existing capsule (ADR-0201 P8). Optional `{"prune": true}` (default false) also drops rows whose capsule directory is gone; response gains `pruned`. |
 | `GET` | `/api/admin/roles` | List role assignments (local mode). |
 | `POST` | `/api/admin/roles` | Assign a role to a subject (idempotent). Local-mode admin shortcut. |
 | `DELETE` | `/api/admin/roles/{subject}/{role}` | Revoke a role from a subject. 404 if not found, 409 if lockout would occur. |

@@ -89,21 +89,18 @@ def _capsule_dir(ref: str) -> Path:
 
 
 def _write_manifest(capsule_dir: Path, updated: dict[str, Any], *, force_unseal: bool) -> None:
-    """Atomically replace capsule.yaml; a sealed capsule is refused (exit 2) unless forced."""
-    from novafabric.capsule._manifest_write import (
-        UNSEAL_WARNING,
-        ManifestWriteError,
-        write_capsule_manifest,
-    )
+    """Atomically replace capsule.yaml; exit 2 for a held capsule, or a sealed one unless forced."""
+    from novafabric.capsule._manifest_write import ManifestWriteError
+    from novafabric.cli._capsule_rewrite import rewrite_manifest
 
     text = yaml.safe_dump(updated, sort_keys=False)
     try:
-        result = write_capsule_manifest(capsule_dir, text, force_unseal=force_unseal)
+        rewrite_manifest(
+            capsule_dir, text, force_unseal=force_unseal, command="nova science receipt build"
+        )
     except ManifestWriteError as exc:
         err_console.print(f"[red]Refusing --write:[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(2) from exc
-    if result.was_sealed:
-        err_console.print(f"[bold red]{escape(UNSEAL_WARNING)}[/bold red]", soft_wrap=True)
 
 
 def _read_manifest(capsule_dir: Path) -> dict[str, Any]:

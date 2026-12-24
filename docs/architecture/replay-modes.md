@@ -995,6 +995,21 @@ when no record holds the raw value, recorded order decides between them, and the
 match is reported with `how: redacted-signature` in the event log. Raw digests are
 computed in memory only; divergences and the event log carry the redacted digest.
 
+<a id="masked-values"></a>
+**What masking hides from a comparison** (works today). This applies to arguments, to tool results and to
+model requests. Two different values that one rule masks compare as equal, because the capsule holds
+neither: a changed password is not reported. From pack 0.14.0 this includes values that are no secret but
+stand after a name, such as `secret=web-tls-1` changed to `secret=web-tls-2`. The replay result does not
+count such places. To see them, search the capsule for `[REDACTED:`.
+
+An older capsule is compared with the rules it was recorded with: `redaction-proof.json` states the version
+of the rule pack, and the rules added since are left out of the comparison on both sides. An argument or a
+result that such a capsule holds in clear is therefore still compared in full. Some releases before pack
+0.13.2 also changed existing rules, and these cannot be repeated exactly. When such a capsule holds only a
+digest, a rule masks something in the live arguments and no digest matches, the refused call says that the
+arguments *could not be compared*, not that they are others. When an older capsule was redacted again later,
+the newer version is the one its proof states, and an argument digest taken at capture may then not match.
+
 **Divergence policy.** Under the default `fail` policy the replayed process
 raises a named `ReplayDivergenceError` subclass (`replay/_errors.py`) at the call
 that diverged, instead of fabricating a reply or reaching the network (except
@@ -1282,7 +1297,8 @@ the difference is then only reported (advisory check and a `warning:` line).
 **Compared:** the model and the messages of OpenAI Chat Completions, the
 Responses API (`instructions` and `input`), Anthropic Messages, Ollama
 `/api/chat` and `/api/generate`, and Bedrock `Converse` / `ConverseStream`.
-Both sides go through the capture serialisation and secret redaction, and fields
+Both sides go through the capture serialisation and secret redaction
+([with the rules the capsule was recorded with](#masked-values)), and fields
 that are `null` or empty lists are ignored. A request served by the generic wire
 layer counts as matched because that layer serves only a matching request.
 
@@ -1291,7 +1307,8 @@ sent back, only what replay serves of it is compared (text and tool calls, with
 tool arguments parsed), so thinking and reasoning blocks, extra response fields
 and the item ids of a Responses reply may differ.
 
-**Not compared** (a change there is not detected): tool definitions and sampling
+**Not compared** (a change there is not detected): a value that a secret rule
+[masked](#masked-values), also when it is no secret; tool definitions and sampling
 parameters; Bedrock `system`; an Anthropic `system` added to a request whose
 record holds none. A request that cannot be compared (inline media, a capsule
 without request messages, a record a masker or a PII token rewrote at capture,

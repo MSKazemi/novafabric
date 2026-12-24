@@ -584,6 +584,37 @@ def test_a_request_the_masker_rewrote_is_not_compared(
     assert gated.exit_code == 4, gated.output
 
 
+def test_a_known_key_after_a_name_is_not_a_change(  # type: ignore[no-untyped-def]
+    capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = "ghp" + "_Ab3dEf6hIjAb3dEf6hIjAb3dEf6hIjKl3mNp"
+    monkeypatch.setenv("PROMPT", f"push with GITHUB_TOKEN={key}")
+    run = capture("chat_sync")
+    assert "GITHUB_TOKEN=[REDACTED:github-token]" in json.dumps(run.records())
+    _assert_unchanged(*run.replay(), calls=1)
+
+
+def test_an_older_capsule_is_compared_with_the_rules_it_was_recorded_with(  # type: ignore[no-untyped-def]
+    capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PROMPT", "deploy secret=web-tls-1")
+    run = capture("chat_sync")
+    # What a capsule of pack 0.13.2, which had no rule for this value, holds.
+    calls, proof = run.capsule / "model-calls.jsonl", run.capsule / "redaction-proof.json"
+    masked = calls.read_text()
+    assert "secret=[REDACTED:named-secret-value]" in masked
+    calls.write_text(masked.replace("[REDACTED:named-secret-value]", "web-tls-1"))
+    stated = json.loads(proof.read_text())
+    stated["packs"][0]["version"] = "0.13.2"
+    proof.write_text(json.dumps(stated))
+
+    _, same = run.replay()
+    assert _check(same)["equal"] is True, same["fidelity"]
+    monkeypatch.setenv("PROMPT", "deploy secret=web-tls-2")
+    _, other = run.replay()
+    assert _kinds(other) == ["model_request_mismatch"]
+
+
 def test_a_record_without_messages_is_not_compared(capture) -> None:  # type: ignore[no-untyped-def]
     run = capture("chat_sync")
     records = run.records()

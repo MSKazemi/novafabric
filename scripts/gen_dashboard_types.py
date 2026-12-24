@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Write dashboard TypeScript types from ``api/openapi-dashboard.yaml``.
 
-Only the schemas named in ``SCHEMAS`` are generated. The output is types only, so it
+Only the schemas named in ``SCHEMAS`` are generated, and a schema that one of them
+refers to must be named there too. The output is types only, so it
 adds nothing to the bundle, and there is no generator dependency. The OpenAPI file is
 itself checked against the server (``gen_openapi_dashboard.py --check``).
 
@@ -14,6 +15,7 @@ Usage:
 
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -24,7 +26,14 @@ from novafabric import _bounded_yaml
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = ROOT / "api" / "openapi-dashboard.yaml"
 OUT = ROOT / "ui" / "dashboard" / "src" / "lib" / "apiTypes.gen.ts"
-SCHEMAS = ("FilterRunsResponse",)
+SCHEMAS = (
+    "Scope",
+    "UnusableCapsules",
+    "FilterParseResponse",
+    "FilterRunsResponse",
+    "FilterSuggestResponse",
+)
+_REF = "#/components/schemas/"
 
 _PRIMITIVES = {"string": "string", "integer": "number", "number": "number", "boolean": "boolean"}
 
@@ -34,7 +43,17 @@ class UnsupportedSchema(ValueError):
 
 
 def ts_type(schema: Mapping[str, Any]) -> str:
+    ref = schema.get("$ref")
+    if ref is not None:
+        name = str(ref).removeprefix(_REF)
+        if name not in SCHEMAS:
+            raise UnsupportedSchema(f"{ref} is not in SCHEMAS")
+        return name
     kind = schema.get("type")
+    if "enum" in schema:
+        if kind != "string":
+            raise UnsupportedSchema(f"unsupported enum: {dict(schema)!r}")
+        return " | ".join(json.dumps(value) for value in schema["enum"])
     if kind in _PRIMITIVES:
         return _PRIMITIVES[kind]
     if kind == "array":
@@ -51,6 +70,9 @@ def render(spec: Mapping[str, Any]) -> str:
     ]
     for name in SCHEMAS:
         schema = spec["components"]["schemas"][name]
+        if "properties" not in schema:
+            lines += ["", f"export type {name} = {ts_type(schema)};"]
+            continue
         required = set(schema.get("required", ()))
         lines += ["", f"export interface {name} {{"]
         for field, sub in schema["properties"].items():

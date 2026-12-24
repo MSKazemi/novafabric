@@ -208,18 +208,21 @@ def _existing_facet(manifest: dict[str, Any]) -> dict[str, Any]:
 
 
 def _write(
-    capsule_dir: Path, manifest: dict[str, Any], key: str, value: Any, *, force_unseal: bool
+    capsule_dir: Path,
+    manifest: dict[str, Any],
+    key: str,
+    value: Any,
+    *,
+    force_unseal: bool,
+    command: str,
 ) -> None:
     """Merge ``key`` into ``facets.risk_transfer`` after whole-facet validation.
 
     The manifest is replaced atomically; a sealed capsule is refused (exit 2)
-    unless ``force_unseal``, and a symlinked manifest/capsule dir always is.
+    unless ``force_unseal``, and a held one or a symlinked manifest/capsule dir always is.
     """
-    from novafabric.capsule._manifest_write import (
-        UNSEAL_WARNING,
-        ManifestWriteError,
-        write_capsule_manifest,
-    )
+    from novafabric.capsule._manifest_write import ManifestWriteError
+    from novafabric.cli._capsule_rewrite import rewrite_manifest
     from novafabric.risk_transfer import RiskTransferFacet, attach_facet
 
     merged = _existing_facet(manifest)
@@ -228,11 +231,9 @@ def _write(
     updated = attach_facet(manifest, facet)
     text = yaml.safe_dump(updated, sort_keys=False)
     try:
-        result = write_capsule_manifest(capsule_dir, text, force_unseal=force_unseal)
+        rewrite_manifest(capsule_dir, text, force_unseal=force_unseal, command=command)
     except ManifestWriteError as exc:
         raise _fail(str(exc)) from exc
-    if result.was_sealed:
-        err_console.print(f"[bold red]{UNSEAL_WARNING}[/bold red]", soft_wrap=True)
 
 
 def _emit_json(key: str, body: Any, capsule_dir: Path) -> None:
@@ -322,7 +323,10 @@ def liability_show(
         edges = build_liability_chain(entries or [])
         body = None if edges is None else [e.model_dump(mode="json") for e in edges]
         if write and body is not None:
-            _write(capsule_dir, manifest, "liability_chain", body, force_unseal=force_unseal)
+            _write(
+                capsule_dir, manifest, "liability_chain", body,
+                force_unseal=force_unseal, command="nova insurance liability show",
+            )
     except _input_errors() as exc:
         raise _fail(f"Invalid liability chain: {exc}") from exc
 
@@ -415,7 +419,10 @@ def sla_verify(
         )
         body = record.model_dump(mode="json", exclude_none=True)
         if write:
-            _write(capsule_dir, manifest, "sla_breach", body, force_unseal=force_unseal)
+            _write(
+                capsule_dir, manifest, "sla_breach", body,
+                force_unseal=force_unseal, command="nova insurance sla verify",
+            )
     except _input_errors() as exc:
         raise _fail(f"Invalid SLA input: {exc}") from exc
 
@@ -500,7 +507,10 @@ def coverage_check(
         )
         body = record.model_dump(mode="json", exclude_none=True)
         if write:
-            _write(capsule_dir, manifest, "coverage_trigger", body, force_unseal=force_unseal)
+            _write(
+                capsule_dir, manifest, "coverage_trigger", body,
+                force_unseal=force_unseal, command="nova insurance coverage check",
+            )
     except _input_errors() as exc:
         raise _fail(f"Invalid coverage input: {exc}") from exc
 

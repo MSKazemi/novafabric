@@ -634,7 +634,8 @@ NOVA_E2E_REQUIRED=1 NOVA_E2E_OLD_PYTHON=/tmp/nova-0.122.0/bin/python \
 ```
 
 Without `NOVA_E2E_OLD_PYTHON` it is skipped. With it, a missing browser or interpreter is a failure.
-`npm run build:dashboard` rewrites `src/novafabric/serve/static/`; do not commit that by accident.
+`npm run build:dashboard` rewrites `src/novafabric/serve/static/`; commit that only together with the
+sources it was built from (a test compares the two, see below).
 
 ### Design-system primitives (v0.97.0)
 
@@ -709,6 +710,9 @@ fails for any route that is neither **annotated** — an `operation_id` starting
 exists to shrink it — so annotate a new route; annotated routes get unique ids), and it fails
 when the committed `api/openapi-dashboard.yaml` differs from
 `uv run python scripts/gen_openapi_dashboard.py` (`--check` reports staleness without writing).
+If the route's models are in `SCHEMAS` of `scripts/gen_dashboard_types.py`, run that script next: it writes the
+dashboard's types to `ui/dashboard/src/lib/apiTypes.gen.ts` from the document, and
+`tests/serve/test_dashboard_types_generated.py` fails while they differ.
 
 ```python
 @app.get("/api/example/{run_id}", dependencies=[Depends(verify_token)])
@@ -1919,6 +1923,13 @@ npm run build      # production build, written straight to src/novafabric/serve/
 production build needs no copy step; `make topology-build` is the same `npm run build` run
 from the repository root.
 
+Both web bundles are build output kept in git. Each build writes a sha256 of its inputs (tracked
+sources, `package.json`, lock file, configuration) into its output: the dashboard into its "About this
+console" chunk, the viewer into `topology/build-inputs.sha256`.
+`tests/packaging_metadata/test_dashboard_bundle_is_current.py` computes it again and fails when a
+bundle is older than its sources. Line endings, file modes and untracked files do not count. After a
+merge that touches either package, run `npm ci` and the build once more.
+
 The SPA talks to the Python server at the same origin. In dev mode, configure
 `vite.config.ts` proxy to point at your running `nova serve` instance.
 
@@ -2246,7 +2257,8 @@ added to one edge — and 4 relationship tables.  To add a new node type:
 2. Add a `merge_<type>()` method on `KGStore` and the corresponding upsert logic.
 3. Register the type in `EntityNormaliser.normalise()` dispatch (`kg/entity_normaliser.py`).
 4. Add extraction logic in `KGIngestionPipeline.ingest_event()` (`kg/pipeline.py`), resolving
-   each raw name through `_resolve_entity()`.
+   each raw name through `_resolve_entity()`. It looks in the alias table only when the pipeline
+   was built with an `alias_resolver`; no `nova` command or server route does that today.
 5. Include the new type in `get_node_counts()` / `get_topology_graph()` in `kg/store.py`.
 6. Add the type to `KGTopology` in `ui/dashboard/src/components/dashboard/tabs/kg/shared.ts` and
    update `TopologyLayerPanel` in `ui/dashboard/src/components/dashboard/tabs/kg/TopologyLayerPanel.tsx`
@@ -2261,7 +2273,8 @@ adding other auto-detection heuristics.
 ### `nova kg alias register --type mcp_server`
 
 The alias table accepts `mcp_server` as an entity type (alongside `model`, `agent`,
-`tool`, `endpoint`).  Register a display-name alias for a raw MCP server prefix:
+`tool`, `endpoint`).  This records a display name for a raw MCP server prefix; ingest does
+not apply it, so the graph keeps the raw name:
 
 ```bash
 nova kg alias register "filesystem" "nova-mcp-filesystem" --type mcp_server

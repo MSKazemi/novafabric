@@ -192,6 +192,7 @@ from novafabric.replay._policy import (
     gating_mutation_class,
 )
 from novafabric.replay._process_observer import ProcessObserver
+from novafabric.replay._recorded_pack import pack_of
 from novafabric.replay._request_compare import (
     ECHO_REWRITTEN,
     REQUEST_CHANGES_ENV,
@@ -2186,6 +2187,7 @@ class MockModelDispatcher:
             recorded_messages = tool_result_messages(record.get("gen_ai.request.messages"))
             recorded = recorded_messages or {}
             rewritten = self._served_rewritten or rewritten_at_capture(record)[0]
+            pack = pack_of(record)
             if not any(cid not in self._echo_seen for cid in (*live, *recorded)):
                 return
             base = {
@@ -2204,7 +2206,9 @@ class MockModelDispatcher:
                     outcome, reason = "not_checked", ECHO_REWRITTEN
                 elif cid not in recorded:
                     outcome, reason = "not_checked", ECHO_NO_COUNTERPART
-                elif _tool_codec.echo_digest(value) == _tool_codec.echo_digest(recorded[cid]):
+                elif _tool_codec.echo_digest(value, pack=pack) == _tool_codec.echo_digest(
+                    recorded[cid], pack=pack
+                ):
                     outcome, reason = "matched", None
                 else:
                     outcome, reason = "mismatched", ECHO_DIFFERS
@@ -2828,7 +2832,8 @@ class _PythonToolServer:
             # ladder flag -- re-execute. A matching record is consumed (it was
             # asked for), so leftover accounting stays exact; nothing is served.
             consumed = call.not_canonical is None and self._matcher.match_digest(
-                None, spec.name, str(call.digest), raw_digest=call.raw_digest
+                None, spec.name, self._matcher.digest(call.arguments),
+                raw_digest=call.raw_digest,
             ).record is not None
             self._events.emit(
                 "tool_live", tool_name=spec.name, surface=TOOL_SURFACE_PYTHON,
@@ -2841,7 +2846,9 @@ class _PythonToolServer:
                 "cannot be matched", call.not_canonical, consumed=False,
             )
         digest = str(call.digest)
-        match = self._matcher.match_digest(None, spec.name, digest, raw_digest=call.raw_digest)
+        match = self._matcher.match_digest(
+            None, spec.name, self._matcher.digest(call.arguments), raw_digest=call.raw_digest
+        )
         if match.record is None:
             return self._diverge(
                 spec, ReplayToolUnmatchedError, digest,

@@ -13,7 +13,8 @@ import time
 
 import pytest
 
-from novafabric.capture._url_params import CREDENTIAL_PARAMS
+from novafabric.capture._url_params import RECORDED_CREDENTIAL_PARAMS
+from novafabric.capture.secrets import redact_secrets_in_text
 from novafabric.support_bundle._redact import (
     REDACTED,
     REDACTION_RULESET_VERSION,
@@ -134,7 +135,7 @@ def test_a_url_without_a_password_is_unchanged() -> None:
 
 
 def test_the_ruleset_version_says_so() -> None:
-    assert REDACTION_RULESET_VERSION == "v17"
+    assert REDACTION_RULESET_VERSION == "v18"
 
 
 @pytest.mark.parametrize(("line", "expected"), [
@@ -178,17 +179,39 @@ def test_a_nested_secret_parameter_is_redacted(name: str, shown: str) -> None:
     assert redact_value({"u": line}) == {"u": expected}
 
 
-@pytest.mark.parametrize("name", CREDENTIAL_PARAMS)
+@pytest.mark.parametrize("name", RECORDED_CREDENTIAL_PARAMS)
 def test_every_name_a_capsule_masks_is_redacted(name: str) -> None:
     value = _PW * 2 + ",tail"  # over the 16 characters ``code`` needs
     forms = [name, name.upper()]
-    if name != "code":  # nested, it usually holds a plain code
+    if name not in ("code", "auth"):  # nested, a capsule keeps these two
         forms += [f"user[{name}]", f"user%5B{name}%5D"]
     for form in forms:
         shown = redact_line(f"GET /x?n=1&{form}={value} 200")
         assert _PW not in shown and shown.endswith(" 200"), form
         if name != "key":  # the key rule ends its value at a comma
             assert "tail" not in shown, form
+
+
+@pytest.mark.parametrize("name", [
+    "auth", "AUTH", "auth[]", "auth[0]", "auth%5B%5D", "au%74h", "au%74h%5B%5D", "code[]",
+    "code%5B0%5D", "key[]", "key%5B%5D", "k%65y", "c%6fde",
+])
+@pytest.mark.parametrize("before", ["", "a=1&", "a=1;", "a=1&amp;"])
+def test_a_spelling_a_capsule_masks_is_redacted(before: str, name: str) -> None:
+    line = f"GET /x?{before}{name}={_PW * 2}&page=2 200"
+    assert _PW not in redact_secrets_in_text(line)  # the capsule's rule
+    shown = redact_line(line)
+    assert _PW not in shown
+    assert shown.startswith(f"GET /x?{before}") and shown.endswith(" 200")
+    assert redact_line(shown) == shown
+
+
+@pytest.mark.parametrize("name", [
+    "author", "auth_type", "filter[auth]", "filter%5Bauth%5D", "auth[name]", "filter[code]",
+])
+def test_a_parameter_a_capsule_keeps_is_kept(name: str) -> None:
+    line = f"GET /x?a=1&{name}={'plainvalue' * 2}&code[]=short 200"
+    assert redact_secrets_in_text(line) == redact_line(line) == line
 
 
 @pytest.mark.parametrize("before", ["#", "/cb#a=1&", r"/x?a=1\u0026", r"/x\u0026", "/x?a[b]=/cb?",

@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from novafabric._time_bounds import lower_bound, stored_time, upper_bound
+from novafabric.registry._index_stamp import StampedRead, current_stamp, stamped_size
 
 logger = logging.getLogger(__name__)
 
@@ -202,17 +204,62 @@ def _row_is(conn: sqlite3.Connection, values: tuple[Any, ...]) -> bool:
     return row is not None and tuple(row) == values
 
 
+def _has_stamp_column(conn: sqlite3.Connection) -> bool:
+    return any(r[1] == "manifest_stamp" for r in conn.execute("PRAGMA table_info(runs_cache)"))
+
+
+def _add_stamp_column(conn: sqlite3.Connection) -> bool:
+    """Add ``manifest_stamp`` to the table if it lacks it; whether it is there now.
+
+    Not part of ``_DDL``: only a full pass needs the column, and requests that read the
+    index must not have to write. Whoever cannot add it (a read-only or busy registry)
+    works without it, which costs reading every manifest. Every write that does not name
+    the column, an earlier release's too, leaves it NULL: no stamp.
+    """
+    if not _has_stamp_column(conn):
+        try:
+            conn.execute("ALTER TABLE runs_cache ADD COLUMN manifest_stamp TEXT")
+        except sqlite3.OperationalError as exc:
+            # Another process may have added it since the look above.
+            logger.debug("runs index: manifest_stamp not added: %s", exc)
+    return _has_stamp_column(conn)
+
+
+def _keep_stamps(
+    conn: sqlite3.Connection, stamps: list[tuple[str, tuple[Any, ...]]]
+) -> None:
+    """Store the stamps of rows a pass read and found right, a few thousand at a time.
+
+    Each only where the row still holds exactly the values read with that stamp: another
+    process may have replaced it since. Losing them costs a read at the next start.
+    """
+    same = " AND ".join(f"{column} IS ?" for column in _COLUMNS.split(", "))
+    try:
+        for i in range(0, len(stamps), 5000):
+            conn.executemany(
+                f"UPDATE runs_cache SET manifest_stamp = ? WHERE {same}",
+                [(stamp, *values) for stamp, values in stamps[i : i + 5000]],
+            )
+            conn.commit()
+    except sqlite3.OperationalError as exc:
+        conn.rollback()
+        logger.debug("runs index: manifest stamps not stored: %s", exc)
+
+
 def build_runs_index(
     capsule_dir: Path,
     conn: sqlite3.Connection,
     *,
     incremental: bool = True,
+    trust_stamps: bool = False,
 ) -> int:
     """Populate runs_cache from the capsule filesystem; return rows inserted.
 
     See :func:`index_runs`, which also reports run_id conflicts.
     """
-    return index_runs(capsule_dir, conn, incremental=incremental).inserted
+    return index_runs(
+        capsule_dir, conn, incremental=incremental, trust_stamps=trust_stamps
+    ).inserted
 
 
 def index_runs(
@@ -220,6 +267,7 @@ def index_runs(
     conn: sqlite3.Connection,
     *,
     incremental: bool = True,
+    trust_stamps: bool = False,
 ) -> RunsIndexResult:
     """Populate runs_cache from the capsule filesystem.
 
@@ -238,11 +286,21 @@ def index_runs(
     One exception to "first seen": a capsule whose directory is named after
     the run_id takes the row from a holder whose directory is not, so the
     result does not depend on directory sort order or the index's history.
+
+    With ``trust_stamps`` a full pass keeps the row of a capsule whose ``capsule.yaml``
+    is, by its stamp, the file the row was made from (:mod:`._index_stamp`), and reads
+    all others. Only the start of ``nova serve`` asks for that. A rebuild does not.
     """
     import yaml  # noqa: PLC0415
 
+    from novafabric.query.content_index import (  # noqa: PLC0415
+        delete_run,
+        maybe_index_capsule,
+    )
     from novafabric.serve.capsule_loader import (  # noqa: PLC0415
+        UNREADABLE_STATUS,
         discover_capsule_dirs,
+        index_max_manifest_bytes,
         load_manifest_for_index,
     )
 
@@ -253,6 +311,23 @@ def index_runs(
         for r in conn.execute("SELECT run_id, capsule_path FROM runs_cache").fetchall()
     }
     existing: set[str] = set(owners) if incremental else set()
+
+    # A poll neither adds the column nor needs it: it reads no indexed capsule again.
+    stamping = _has_stamp_column(conn) if incremental else _add_stamp_column(conn)
+    stamps: dict[str, str] = {}
+    if stamping and not incremental:
+        stamps = dict(
+            conn.execute(
+                "SELECT run_id, manifest_stamp FROM runs_cache WHERE manifest_stamp IS NOT NULL"
+            ).fetchall()
+        )
+    # (capsule path, stamp) -> run_id of the row made from that file.
+    kept: dict[tuple[object, str], str] = {}
+    if trust_stamps:
+        kept = {(owners.get(run_id), stamp): run_id for run_id, stamp in stamps.items()}
+    root = os.path.realpath(capsule_dir)
+    max_bytes = index_max_manifest_bytes()
+    to_stamp: list[tuple[str, tuple[Any, ...]]] = []
 
     inserted = 0
     conflicts = 0
@@ -266,11 +341,24 @@ def index_runs(
         # no stat, so a steady-state poll stays O(new).
         if incremental and d.name in existing and _held_under_name(owners[d.name], d.name):
             continue
+        manifest_file = os.path.join(d, "capsule.yaml")
+        if kept:
+            # A listed capsule directory is never a link, so this is d.resolve().
+            path = os.path.join(root, d.name)
+            now = current_stamp(manifest_file)
+            unread = kept.get((path, now)) if now else None
+            # The row may have gone to another capsule earlier in this pass, and a file
+            # over the limit is listed as unreadable: both are for the full read.
+            if unread and owners[unread] == path and stamped_size(now or "") <= max_bytes:
+                inserted += 1
+                maybe_index_capsule(conn, d, unread)
+                continue
         # One unreadable capsule must not stop the index. Every caller (the
         # serve watcher's poll, the maintenance reindex, server startup) used
         # to get the exception, and the poll met the same capsule first on
         # every pass, so no capsule after it was ever listed. Skipped, and
         # named in the log; the capsule is still on disk for `nova verify`.
+        read = StampedRead(manifest_file)
         try:
             m = load_manifest_for_index(d)
         except FileNotFoundError:
@@ -330,12 +418,17 @@ def index_runs(
             # Written only when it differs: the first write takes the registry's write
             # lock and the scan commits at its end, so a full pass over a store that did
             # not change would keep every other writer out for as long as it reads.
+            stamp = read.stamp() if stamping and m.get("status") != UNREADABLE_STATUS else None
             if run_id not in owners or not _row_is(conn, values):
                 conn.execute(
                     f"INSERT OR REPLACE INTO runs_cache ({_COLUMNS})"
                     " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     values,
                 )
+                stamps.pop(run_id, None)
+            if stamp and stamps.get(run_id) != stamp:
+                # After the scan, for the same reason.
+                to_stamp.append((stamp, values))
         except (
             sqlite3.ProgrammingError,
             sqlite3.InterfaceError,
@@ -353,11 +446,6 @@ def index_runs(
         inserted += 1
         # ADR-0204 (experimental): content-index the redacted capsule text.
         # Fail-open — never blocks runs_cache population.
-        from novafabric.query.content_index import (  # noqa: PLC0415
-            delete_run,
-            maybe_index_capsule,
-        )
-
         if moved:
             # The run's content rows were extracted from the previous holder, and
             # maybe_index_capsule skips a run whose index state is current, so
@@ -373,6 +461,8 @@ def index_runs(
                 )
         maybe_index_capsule(conn, d, run_id)
     conn.commit()
+    if to_stamp:
+        _keep_stamps(conn, to_stamp)
     return RunsIndexResult(inserted=inserted, conflicts=conflicts)
 
 
@@ -464,7 +554,7 @@ def query_runs_page(
 
     def fetch(seek: str, seek_params: list[Any], limit: int, offset: int = 0) -> list[Any]:
         return conn.execute(
-            f"SELECT * FROM runs_cache WHERE {where}{seek}"
+            f"SELECT {_COLUMNS} FROM runs_cache WHERE {where}{seek}"
             " ORDER BY created_at DESC, run_id DESC LIMIT ? OFFSET ?",
             [*params, *seek_params, limit, offset],
         ).fetchall()
@@ -750,7 +840,7 @@ def get_run_summary(
     directory is missing on disk but the run's metadata is still indexed.
     """
     row = conn.execute(
-        "SELECT * FROM runs_cache WHERE run_id = ?", (run_id,)
+        f"SELECT {_COLUMNS} FROM runs_cache WHERE run_id = ?", (run_id,)
     ).fetchone()
     if row is None:
         return None

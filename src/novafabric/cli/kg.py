@@ -21,6 +21,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric._oneline import printable
 from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe as escape
@@ -707,6 +708,8 @@ def kg_alias_list_cmd(
       nova kg alias list "gpt-4o-mini-2024-07-18"
       nova kg alias list "my-agent" --output json
     """
+    if output not in ("json", "text"):
+        raise typer.BadParameter(f"{output!r} is not one of json, text", param_hint="--output")
     require_sqlite_database(Path(alias_db), what="alias database (--alias-db)")
     from novafabric.kg.alias_resolver import AliasTableResolver
 
@@ -784,7 +787,10 @@ def kg_alias_register_cmd(
     ] = 1.0,
     alias_db: _AliasDBAr = _DEFAULT_ALIAS_DB_PATH,
 ) -> None:
-    """Register an alias → canonical entity mapping.
+    """Register an alias → canonical entity mapping, replacing the one it had.
+
+    The table is a record you look up: KG ingest does not read it, so node names stay
+    as the capsule events give them.
 
     Scope: knowledge graph alias table.
 
@@ -809,12 +815,18 @@ def kg_alias_register_cmd(
         source="manual",
         created_at=datetime.now(timezone.utc),
     )
-    resolver.register(entry)
+    replaced = resolver.register(entry)
     resolver.close()
     console.print(
         f"[green]Registered:[/green] {alias!r} → {canonical!r} "
         f"(type={entity_type}, confidence={confidence:.3f})"
     )
+    if replaced is not None and replaced.canonical != canonical:
+        typer.echo(
+            f"Replaced mapping: {alias!r} → {replaced.canonical!r} "
+            f"(source={printable(replaced.source)}, "
+            f"registered {replaced.created_at.isoformat(timespec='seconds')})"
+        )
 
 
 # ---------------------------------------------------------------------------

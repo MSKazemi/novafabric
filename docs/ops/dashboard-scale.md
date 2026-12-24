@@ -76,7 +76,9 @@ also pinned as counts, in tests that run with the normal suite and need no large
 - The run-history CSV never counts the matching runs, and reads each run about once.
 - A text search that ends on its first page compares each command once.
 - The pass over the store when `nova serve` starts writes only the rows that differ, so
-  other commands can write to the registry meanwhile. It still reads every manifest.
+  other commands can write to the registry meanwhile.
+- That pass reads only the manifests that are new or changed since the last start
+  (`tests/test_runs_index_manifest_stamp.py`). The first start after an upgrade reads all.
 
 ## Query and filter routes over many runs (measured, not a latency gate)
 
