@@ -25,6 +25,7 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "novafabric"
 OWN_SENTENCES = frozenset(
     """
     AirGappedError ApprovalNoteTooLongError AssetNotFoundError BadRequestError
+    BlankWorkspaceError
     BundleTooLargeError BypassRefusedError CapsuleNotSealedError CapsuleRejectedError
     CapsuleSealBrokenError CapsuleSystemError ConflictError ContentIndexUnavailableError
     DuplicateAssetError DuplicateUserNameError ForbiddenError IdempotencyConflictError

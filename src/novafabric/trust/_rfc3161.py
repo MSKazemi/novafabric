@@ -387,6 +387,7 @@ def add_rfc3161_timestamp(dsse_bytes: bytes, tsa_url: str) -> bytes:
 
     # A TSA URL may hold a password; these messages are logged by the sealer.
     shown = redacted_url(tsa_url)
+    response: httpx.Response | None = None
     try:
         response = httpx.post(
             tsa_url,
@@ -397,12 +398,15 @@ def add_rfc3161_timestamp(dsse_bytes: bytes, tsa_url: str) -> bytes:
             follow_redirects=not air_gapped(),
         )
     except (httpx.InvalidURL, UnicodeError):
-        # Neither is an httpx.HTTPError. Their text can quote a part of the password.
-        raise TimestampError(f"the TSA URL is not valid ({shown})") from None
+        # Neither is an httpx.HTTPError. Their text can quote a part of the password, and
+        # ``from None`` only hides it: raised below, our error does not hold theirs.
+        pass
     except httpx.TransportError as exc:
         raise TimestampError(f"TSA unreachable at {shown!r}: {exc}") from exc
     except httpx.HTTPError as exc:
         raise TimestampError(f"TSA HTTP error from {shown!r}: {exc}") from exc
+    if response is None:
+        raise TimestampError(f"the TSA URL is not valid ({shown})")
 
     if response.status_code != 200:
         raise TimestampError(

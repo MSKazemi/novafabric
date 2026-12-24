@@ -27,6 +27,7 @@ from novafabric.masking._models import MaskingConfigError, load_masking_config
 from novafabric.mcp_scanner.scanner import ManifestError, RiskScanner
 from novafabric.replay._intervention import InterventionSpecError, load_intervention_spec
 from novafabric.serve.capsule_loader import ManifestFormatError, load_capsule_manifest
+from novafabric.trust._rfc3161 import TimestampError, add_rfc3161_timestamp
 from novafabric.trust.novaseal.envelope import EnvelopeError, extract_payload
 from novafabric.viewer.view import CapsuleViewError, _load_manifest
 
@@ -132,6 +133,14 @@ def test_text_and_other_errors_are_left_alone() -> None:
     assert decode_utf8(b"a\xff", "replace") == "a\ufffd"
     other = ValueError("a", 1)
     assert without_document(other) is other and other.args == ("a", 1)
+
+
+@pytest.mark.parametrize("url", ["https://u:{}/x@tsa.example/", "https://u:{}#@tsa.example/"])
+def test_the_error_of_a_timestamp_url_holds_no_password(url: str) -> None:
+    with pytest.raises(TimestampError, match="the TSA URL is not valid") as info:
+        add_rfc3161_timestamp(b"x", url.format(WORD))
+    for item in _chain(info.value):
+        assert WORD not in f"{item} {item!r} {item.args}"
 
 
 def _calls(nodes: list[ast.stmt]) -> set[str]:

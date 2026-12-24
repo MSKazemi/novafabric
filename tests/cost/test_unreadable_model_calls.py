@@ -163,7 +163,8 @@ def test_session_show_says_a_turn_could_not_be_read(
     assert result.exit_code == 0, result.output
     assert ("could not be read" in result.output) is bool(unreadable)
     result = CliRunner().invoke(app, [*args, "--json"])
-    assert json.loads(result.output)["stats"]["cost_unreadable_members"] == unreadable
+    # The warning about the turn goes to stderr, which ``output`` mixes in.
+    assert json.loads(result.stdout)["stats"]["cost_unreadable_members"] == unreadable
 
 
 def _ch_client(unread: int) -> MagicMock:
