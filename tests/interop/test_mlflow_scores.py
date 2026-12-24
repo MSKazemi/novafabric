@@ -8,9 +8,10 @@ from typing import Any
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from novafabric.interop.mlflow_link import MlflowLinkError
-from novafabric.interop.mlflow_scores import check_score_receipt, score_receipt
+from novafabric.interop.mlflow_scores import ScoreReceipt, check_score_receipt, score_receipt
 
 TRACE = "tr-" + "a" * 32
 REVIEWER = "reviewer@example.invalid"
@@ -99,6 +100,36 @@ def test_declared_provenance_is_kept_and_content_is_not(capsule: Path) -> None:
     assert str(entry.value_digest).startswith("hmac-sha256:")
     for secret in (REVIEWER, COMMENT, "Paris"):
         assert secret not in receipt.model_dump_json()
+
+
+def test_a_failed_scorer_and_an_overridden_score_are_not_plain_scores(capsule: Path) -> None:
+    failed = assessment("a-1", None, source_type="CODE", source_id="exact-match")
+    failed.feedback.error = SimpleNamespace(error_code="SCORER_ERROR", error_message=COMMENT)
+    zero = assessment("a-2", 0, source_type="CODE", source_id="exact-match")
+    replaced = assessment("a-3")
+    replaced.valid = False
+    client = FakeClient(failed, zero, replaced)
+    receipt = score_receipt(capsule, TRACE, client=client)
+
+    assert [(e.value, e.error, e.valid) for e in receipt.scores] == [
+        (None, True, True),
+        (0.0, False, True),
+        (0.9, False, False),
+    ]
+    assert COMMENT not in receipt.model_dump_json()
+
+    # A scorer that failed and then succeeded with zero is a change, not the same result.
+    failed.feedback = SimpleNamespace(value=0, error=None)
+    assert check_score_receipt(receipt, client=client).changed == ("a-1",)
+
+
+def test_no_receipt_can_carry_another_grade(capsule: Path) -> None:
+    receipt = score_receipt(capsule, TRACE, client=FakeClient(assessment()))
+    raised = receipt.model_dump(mode="json")
+    raised["scores"][0]["grade"] = "evidence"
+
+    with pytest.raises(ValidationError, match="grade"):
+        ScoreReceipt.model_validate(raised)
 
 
 def test_changed_remote_score_is_stale_and_receipt_is_unchanged(capsule: Path) -> None:

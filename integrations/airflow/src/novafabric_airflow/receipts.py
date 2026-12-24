@@ -44,6 +44,8 @@ UNAVAILABLE = "unavailable"
 
 MAX_ID_CHARS = 250  # the width of Airflow's identifier columns
 _MAX_RECEIPT_BYTES = 64 * 1024
+_MAX_PATH_CHARS = 4096  # PATH_MAX on Linux
+_MAX_TIME_CHARS = 40
 _CHUNK = 1 << 20
 #: Appended to a capsule after sealing; they must not change its digest.
 _ANNOTATION_FILES = frozenset({"scores.jsonl", "comments.jsonl"})
@@ -253,6 +255,10 @@ def _read(path: Path) -> Receipt | None:
             and _valid_attempt(receipt.attempt)
             and _RUN_ID_RE.fullmatch(receipt.capsule_run_id)
             and _DIGEST_RE.fullmatch(receipt.capsule_digest)
+            # The id covers neither of these two, so an edit of them shows only here.
+            and len(receipt.capsule_path) <= _MAX_PATH_CHARS
+            and len(receipt.recorded_at) <= _MAX_TIME_CHARS
+            and datetime.fromisoformat(receipt.recorded_at)
             and receipt.receipt_id == _receipt_id(
                 receipt.attempt, receipt.capsule_run_id, receipt.capsule_digest
             )

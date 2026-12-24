@@ -29,6 +29,7 @@ import {
 } from './alignedComparison';
 import { REVEAL_CHUNK, WINDOW_ROWS, collapseUnchanged, tallyItems, windowStartFor, type WindowItem } from './collapseRows';
 import InvestigationLinks from '../dashboard/InvestigationLinks';
+import PartNotice, { BOUNDARY_BUTTON } from '../ui/PartNotice';
 import PairDetail, { type StreamRecords } from './PairDetail';
 import RecordLink, { type OpenInvestigation } from './RecordLink';
 import TimelineView from './TimelineView';
@@ -66,8 +67,6 @@ import { VerdictBadge } from './VerdictBadge';
 
 const STREAM_TITLE: Record<StreamKey, string> = { model_calls: 'Model calls', tool_calls: 'Tool calls' };
 const STREAMS: StreamKey[] = ['model_calls', 'tool_calls'];
-
-const BOUNDARY_BUTTON = 'rounded border border-[var(--color-border-strong)] px-2.5 py-1 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-bg-raised)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]';
 
 /** The items of one stream in list order: every differing pair, or also the unchanged ones and their gaps. */
 function streamItems(rows: AlignedRow[], onlyDifferences: boolean, revealed: Record<string, number>): WindowItem[] {
@@ -284,28 +283,6 @@ function StreamTable({
           )}
         </tbody>
       </table>
-    </div>
-  );
-}
-
-/** Says that a comparison is shown in part, and loads the next page on request. */
-export function PartNotice({ shown, more, children }: {
-  shown: string;
-  more?: { load: () => void; loading: boolean; error: string | null };
-  children: ReactNode;
-}) {
-  return (
-    <div className="rounded border border-[var(--color-border-strong)] bg-[var(--color-bg-sunken)] px-3 py-2 text-xs text-[var(--color-text)]" data-testid="comparison-part">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p><strong className="font-semibold">{shown}</strong> {children}</p>
-        {more && (
-          // Stays focusable while it loads, so the focus is not lost to the page.
-          <button type="button" aria-disabled={more.loading} onClick={() => { if (!more.loading) more.load(); }} className={BOUNDARY_BUTTON}>
-            {more.loading ? 'Loading…' : 'Load more'}
-          </button>
-        )}
-      </div>
-      {more?.error && <p role="alert" className="mt-1 text-[var(--color-status-failure)]">{more.error}</p>}
     </div>
   );
 }

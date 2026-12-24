@@ -14,7 +14,8 @@ import {
   minOf,
 } from '../../lib/traceUtils';
 import { QUIET_TEXT_ON_TINT } from '../../lib/quietText';
-import { WINDOW_ABOVE } from './rowFind';
+import { WINDOW_ABOVE, uniqueKeys } from './rowFind';
+import { loadedCount, type TracePart } from './tracePart';
 import WindowedRows from './WindowedRows';
 import { callOutcome, durationText, recordedDuration } from './callFacts';
 
@@ -452,11 +453,13 @@ interface TraceWaterfallProps {
   trace: unknown[];
   modelCalls: unknown[];
   toolCalls: unknown[];
+  /** Set when only the first records of the run are loaded. */
+  part?: TracePart;
   /** Selection shared with the Events view (#268); omitted = read-only waterfall. */
   sync?: TraceSync;
 }
 
-export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: TraceWaterfallProps) {
+export default function TraceWaterfall({ trace, modelCalls, toolCalls, part, sync }: TraceWaterfallProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [announcement, setAnnouncement] = useState('');
 
@@ -487,6 +490,7 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
     [selectedKey, root],
   );
   const rows = useMemo(() => visibleRows(root, collapsed), [root, collapsed]);
+  const keys = useMemo(() => uniqueKeys(rows.map(node => `${node.kind}:${node.id}`)), [rows]);
   const total = useMemo(() => visibleRows(root, NONE_COLLAPSED).length, [root]);
   // By the whole tree, not by what is open: collapsing must not swap the list
   // under the focused button.
@@ -550,6 +554,7 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
     </p>
   ) : null;
 
+  const spansNotLoaded = !!part && part.totals.spans > trace.length;
   if (!root) {
     return (
       <div>
@@ -557,7 +562,9 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
         {notDrawnNote}
         <div className="p-8 text-center">
           <p className="text-sm text-[var(--color-text-muted)]">
-            {trace.length === 0
+            {spansNotLoaded
+              ? `The root span is not among the trace spans loaded so far (${loadedCount(trace.length, part.totals.spans)}), so the tree cannot be drawn yet. The Thread shows the loaded calls without it.`
+              : trace.length === 0
               ? 'No trace spans recorded in this capsule.'
               : `${trace.length} span${trace.length === 1 ? ' is' : 's are'} recorded, but no root span, so the tree cannot be drawn.`}
           </p>
@@ -608,15 +615,15 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
       )}
       {undrawn > 0 && (
         <p className="px-2 mb-2 text-[10px] text-[var(--color-text-muted)]" data-testid="trace-undrawn">
-          {undrawn} of {trace.length} spans {undrawn === 1 ? 'is' : 'are'} not drawn: no recorded parent links {undrawn === 1 ? 'it' : 'them'} to the root span shown.
+          {undrawn} of {trace.length} {spansNotLoaded && 'loaded '}spans {undrawn === 1 ? 'is' : 'are'} not drawn: no {spansNotLoaded ? 'loaded' : 'recorded'} parent links {undrawn === 1 ? 'it' : 'them'} to the root span shown.
         </p>
       )}
       {/* Stats bar */}
       <div className="flex items-center gap-4 px-2 py-2 mb-2 text-[10px] font-mono text-[var(--color-text-faint)]">
         <span>total: <strong className="text-[var(--color-text)]">{root.timed ? `${totalMs}ms` : root.durationText}</strong></span>
-        <span>spans: {trace.length}</span>
-        <span>models: {modelCalls.length}</span>
-        <span>tools: {toolCalls.length}</span>
+        <span>spans: {loadedCount(trace.length, part?.totals.spans)}</span>
+        <span>models: {loadedCount(modelCalls.length, part?.totals.modelCalls)}</span>
+        <span>tools: {loadedCount(toolCalls.length, part?.totals.toolCalls)}</span>
       </div>
 
       {/* Legend */}
@@ -678,7 +685,8 @@ export default function TraceWaterfall({ trace, modelCalls, toolCalls, sync }: T
           {windowed ? (
             <WindowedRows
               label="Trace rows"
-              count={rows.length}
+              keys={keys}
+              partial={!!part}
               rowHeight={ROW_PX}
               selectedKey={selectedKey}
               selectedIndex={selectedIndex}

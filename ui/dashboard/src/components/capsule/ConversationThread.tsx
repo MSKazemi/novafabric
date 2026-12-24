@@ -14,7 +14,8 @@ import { QUIET_TEXT_ON_TINT } from '../../lib/quietText';
 import type { TraceRowEvent, TraceSync } from './TraceWaterfall';
 import { callOutcome, cutLabel, durationText, statedPrompt } from './callFacts';
 import { CallSelectionNotes, callRowId, outcomeWords, useCallSelection } from './callSelection';
-import { WINDOW_ABOVE } from './rowFind';
+import { WINDOW_ABOVE, uniqueKeys } from './rowFind';
+import type { TracePart } from './tracePart';
 import WindowedRows from './WindowedRows';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -331,6 +332,8 @@ function AgentDivider({ agent, color }: { agent: string; color: string }) {
 interface ConversationThreadProps {
   modelCalls: unknown[];
   toolCalls: unknown[];
+  /** Set when only the first records of the run are loaded. */
+  part?: TracePart;
   /**
    * Selection shared with the Events view and the Waterfall (#268, third
    * slice); omitted = read-only thread, as before.
@@ -348,7 +351,7 @@ type EventItem =
   | { kind: 'model'; ts: number; data: NormalizedModelCall }
   | { kind: 'tool';  ts: number; data: NormalizedToolCall };
 
-export default function ConversationThread({ modelCalls, toolCalls, sync }: ConversationThreadProps) {
+export default function ConversationThread({ modelCalls, toolCalls, part, sync }: ConversationThreadProps) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
   const toggleExpand = (id: string) => setExpanded(prev => {
@@ -398,6 +401,11 @@ export default function ConversationThread({ modelCalls, toolCalls, sync }: Conv
     () => (drawn ? events.findIndex(ev => rows?.get(ev.data.raw) === drawn) : -1),
     [drawn, rows, events],
   );
+  // The event key does not change when more calls are loaded; a position would.
+  const keys = useMemo(
+    () => uniqueKeys(events.map(({ kind, data }, i) => rows?.get(data.raw)?.key ?? `${kind}:${data.id || `#${i}`}`)),
+    [events, rows],
+  );
   const textOf = useCallback((i: number) => {
     const { kind, data } = events[i];
     const label = rows?.get(data.raw)?.label ?? '';
@@ -432,7 +440,7 @@ export default function ConversationThread({ modelCalls, toolCalls, sync }: Conv
     const id = ev.kind === 'model' ? ev.data.id : ev.data.id;
     const agent = (ev.kind === 'model' ? ev.data.agent : ev.data.agent) ?? UNKNOWN;
     const color = agentColors.get(agent) ?? UNKNOWN_COLOR;
-    const isExpanded = expanded.has(id || String(i));
+    const isExpanded = expanded.has(keys[i]);
 
     const showDivider = i === 0 || agent !== (events[i - 1].data.agent ?? UNKNOWN);
     const rowEvent = rows?.get(ev.data.raw);
@@ -501,7 +509,7 @@ export default function ConversationThread({ modelCalls, toolCalls, sync }: Conv
             color={color}
             expanded={isExpanded}
             tabIndex={tabIndex}
-            onToggle={() => toggleExpand(id || String(i))}
+            onToggle={() => toggleExpand(keys[i])}
           />
         ) : (
           <ToolBubble
@@ -509,7 +517,7 @@ export default function ConversationThread({ modelCalls, toolCalls, sync }: Conv
             color={color}
             expanded={isExpanded}
             tabIndex={tabIndex}
-            onToggle={() => toggleExpand(id || String(i))}
+            onToggle={() => toggleExpand(keys[i])}
           />
         )}
         </div>
@@ -533,7 +541,8 @@ export default function ConversationThread({ modelCalls, toolCalls, sync }: Conv
       {windowed ? (
         <WindowedRows
           label="Calls"
-          count={events.length}
+          keys={keys}
+          partial={!!part}
           rowHeight={CALL_PX}
           measured
           selectedKey={selectedKey}

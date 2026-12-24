@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -185,3 +186,68 @@ def test_an_export_kind_refusal_has_a_total_cap(client: TestClient) -> None:
     detail = _export_kind(client, "citizen-explanation", json.dumps(body))
 
     assert "raw identifiers" in detail and len(detail) <= 1000
+
+
+# --- The whole answer of each route, from real bad input ------------------------------
+
+_REF = r" \(details in the server log, error ref [0-9a-f]+\)"
+_PROFILE = "unknown or unusable control profile; name a packaged one or a valid file"
+_SHAPE = "a field does not hold the structure this export needs"
+_KIND = "/api/compliance/export/"
+
+#: ``(method, path, body, status, the fixed sentence, what the log has instead)``.
+_FIXED: dict[str, tuple[str, str, Any, int, str, str]] = {
+    "audit-map": (
+        "GET", "/api/compliance/audit/map?profile={bad}", None, 422, _PROFILE, "bad-profile.yaml"),
+    "audit-report": (
+        "POST", "/api/compliance/audit/report", {"run_id": RUN, "profile": "{bad}"},
+        422, _PROFILE, "bad-profile.yaml"),
+    "euaiact-from-date": (
+        "POST", "/api/compliance/euaiact/export", {"from_date": "CANARY"},
+        422, "invalid date format; use ISO 8601 (YYYY-MM-DD)", "isoformat"),
+    "euaiact-to-date": (
+        "POST", "/api/compliance/euaiact/export", {"to_date": "CANARY"},
+        422, "invalid date format; use ISO 8601 (YYYY-MM-DD)", "isoformat"),
+    "export-kind-library-error": (
+        "POST", _KIND + "foia", {"decision_ref": "d", "redactions": [{"CANARY": 1}]},
+        400, _SHAPE, "validation errors for FOIARedaction"),
+    "export-kind-type-error": (
+        "POST", _KIND + "control-attestation", {"capsule_root": "c", "catalog": ["CANARY"]},
+        400, _SHAPE, "string indices must be integers"),
+    "export-kind-key-error": (
+        "POST", _KIND + "control-attestation", {"capsule_root": "c", "catalog": [{"CANARY": 1}]},
+        400, _SHAPE, "KeyError"),
+}
+
+
+@pytest.mark.parametrize("route", list(_FIXED))
+def test_a_route_answers_with_its_fixed_text_only(
+    client: TestClient, tmp_path: Path, caplog: pytest.LogCaptureFixture, route: str
+) -> None:
+    method, path, body, status, sentence, logged = _FIXED[route]
+    bad = tmp_path / "runs" / "bad-profile.yaml"
+    bad.write_text("id: CANARY\ncontrols: 7\n")
+    if body and "profile" in body:
+        body = {**body, "profile": str(bad)}
+
+    with caplog.at_level(logging.WARNING):
+        r = client.request(method, path.format(bad=bad), headers=HEADERS, json=body)
+
+    assert r.status_code == status, r.text
+    assert list(r.json()) == ["detail"]
+    assert re.fullmatch(re.escape(sentence) + _REF, r.json()["detail"]), r.text
+    assert logged in caplog.text
+
+
+def test_a_payload_a_library_quotes_does_not_reach_the_audit_log(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    audit = tmp_path / "dashboard-audit.jsonl"
+    monkeypatch.setenv("NOVAFABRIC_DASHBOARD_AUDIT_FILE", str(audit))
+    _, path, body, status, _, _ = _FIXED["export-kind-library-error"]
+
+    assert client.post(path, headers=HEADERS, json=body).status_code == status
+
+    entry = json.loads(audit.read_text().splitlines()[-1])
+    assert (entry["action"], entry["error"]) == ("export_foia", "ValidationError")
+    assert "CANARY" not in audit.read_text()

@@ -985,10 +985,14 @@ def test_a_large_trace_is_verified_without_entering_the_result(runs: Path, seal_
 
 
 def test_a_whole_session_runs_offline_and_starts_no_process(
-    runs: Path, make_sealed: Callable[[Path, str], Path], monkeypatch: pytest.MonkeyPatch
+    runs: Path,
+    tmp_path: Path,
+    make_sealed: Callable[[Path, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     make_sealed(runs, "c1")
     write_capsule(runs, "c2")
+    write_bundle(runs, tmp_path / "bundle-work")
     attempts: list[str] = []
 
     def refuse(what: str) -> Callable[..., Any]:
@@ -1005,17 +1009,28 @@ def test_a_whole_session_runs_offline_and_starts_no_process(
     monkeypatch.setattr(subprocess, "Popen", refuse("subprocess.Popen"))
     monkeypatch.setattr(os, "system", refuse("os.system"))
 
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ("list_capsules", {}),
+        ("get_capsule_summary", {"capsule": "c1"}),
+        ("verify_capsule", {"capsule": "c1"}),
+        ("verify_capsule", {"capsule": "c2"}),
+        ("diff_capsules", {"capsule_a": "c1", "capsule_b": "c2"}),
+        ("get_capsule_lineage", {"capsule": "c1"}),
+        ("verify_bundle", {"bundle": "run.zip"}),
+        ("replay_support", {"capsule": "c1"}),
+    ]
+    # A new tool must join this session, or nothing shows that it stays offline.
+    assert {name for name, _ in calls} == {tool["name"] for tool in TOOLS}
     responses, _ = _session(
         [runs],
         [
             _request(1, "tools/list"),
-            _tool_call(2, "list_capsules"),
-            _tool_call(3, "get_capsule_summary", {"capsule": "c1"}),
-            _tool_call(4, "verify_capsule", {"capsule": "c1"}),
-            _tool_call(5, "verify_capsule", {"capsule": "c2"}),
+            *(_tool_call(n, name, args) for n, (name, args) in enumerate(calls, start=2)),
         ],
     )
     assert attempts == []
+    assert len(responses) == len(calls) + 1
     for response in responses[1:]:
         assert _tool_payload(response)[0] is False
     assert _tool_payload(responses[3])[1]["valid"] is True
+    assert _tool_payload(responses[7])[1]["valid"] is True

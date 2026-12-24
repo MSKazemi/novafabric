@@ -5384,6 +5384,20 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "toggle",
         "hint": "Report each stream as observed, missing, unsupported or unknown (experimental; not signed, so not with --key).",
         "flag": "--coverage"
+      },
+      {
+        "key": "mlflow-run",
+        "label": "--mlflow-run",
+        "type": "text",
+        "hint": "With --coverage: also compare the capsule with this MLflow run (experimental; reads --mlflow-uri, needs the mlflow package).",
+        "flag": "--mlflow-run"
+      },
+      {
+        "key": "mlflow-uri",
+        "label": "--mlflow-uri",
+        "type": "text",
+        "hint": "Tracking server of --mlflow-run. MLFLOW_TRACKING_URI is not read.",
+        "flag": "--mlflow-uri"
       }
     ],
     "docsPath": "/docs/cli-reference/",
