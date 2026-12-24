@@ -117,7 +117,7 @@ function RecordCell({ id, placeholder, status }: { id: ReactNode; placeholder: s
 }
 
 function StreamTable({
-  stream, part, rows, items, start, onPage, tableRef, onlyDifferences, rowRef, domId, onRowKeyDown, currentKey, onRowClick, canExpand, expandedKey, renderDetail, onReveal, inconclusive, runsDiffer, activeKey, renderId,
+  stream, part, unknownNotLoaded, rows, items, start, onPage, tableRef, onlyDifferences, rowRef, domId, onRowKeyDown, currentKey, onRowClick, canExpand, expandedKey, renderDetail, onReveal, inconclusive, runsDiffer, activeKey, renderId,
 }: {
   /** The row whose links are in the Tab order. */
   activeKey: string | null;
@@ -129,6 +129,8 @@ function StreamTable({
   stream: StreamKey;
   /** Set when `rows` are only the stream's first pairs. */
   part: StreamPart | null;
+  /** Calls of either stream that are not loaded and whose content was not compared. */
+  unknownNotLoaded: number;
   rows: AlignedRow[];
   /** What the table lists, and where its window of `WINDOW_ROWS` starts. */
   items: WindowItem[];
@@ -199,7 +201,7 @@ function StreamTable({
           {items.length === 0 && (
             <tr>
               <td colSpan={stream === 'tool_calls' ? 6 : 5} className="py-2 text-[var(--color-text-muted)]">
-                {rows.length === 0 ? `Neither run recorded ${stream === 'model_calls' ? 'a model call' : 'a tool call'}.` : part && part.differencesNotLoaded > 0 ? `No difference among the calls shown; ${part.differencesNotLoaded} in the calls that are not loaded.` : inconclusive ? 'No difference listed for this stream; the comparison is incomplete.' : runsDiffer ? 'Every call in this stream is unchanged.' : 'No differences in this stream.'}
+                {rows.length === 0 ? `Neither run recorded ${stream === 'model_calls' ? 'a model call' : 'a tool call'}.` : part && part.differencesNotLoaded > 0 ? `No difference among the calls shown; ${part.differencesNotLoaded} in the calls that are not loaded.` : part && unknownNotLoaded > 0 ? 'No difference among the calls shown; some calls that are not loaded could not be compared.' : inconclusive ? 'No difference listed for this stream; the comparison is incomplete.' : runsDiffer ? 'Every call in this stream is unchanged.' : 'No differences in this stream.'}
               </td>
             </tr>
           )}
@@ -816,7 +818,7 @@ export default function AlignedDiffView({
         </PartNotice>
       )}
       {STREAMS.map(stream => (
-        <StreamTable key={stream} stream={stream} part={part && isPart(part[stream]) ? part[stream] : null} rows={comparison.rows[stream]} items={items[stream]} start={starts[stream]} onPage={onPage} tableRef={tableRef} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} onRowKeyDown={onRowKeyDown} currentKey={currentKey} onRowClick={onRowClick} canExpand={detailEnabled} expandedKey={expandedKey} renderDetail={renderDetail} onReveal={onReveal} inconclusive={comparison.serverIncomplete || comparison.skippedLines > 0 || comparison.approximateStreams.includes(stream)} runsDiffer={comparison.hasChanges} activeKey={activeKey} renderId={renderId} />
+        <StreamTable key={stream} stream={stream} part={part && isPart(part[stream]) ? part[stream] : null} unknownNotLoaded={comparison.notComparedCount - uncompared.length} rows={comparison.rows[stream]} items={items[stream]} start={starts[stream]} onPage={onPage} tableRef={tableRef} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} onRowKeyDown={onRowKeyDown} currentKey={currentKey} onRowClick={onRowClick} canExpand={detailEnabled} expandedKey={expandedKey} renderDetail={renderDetail} onReveal={onReveal} inconclusive={comparison.serverIncomplete || comparison.skippedLines > 0 || comparison.approximateStreams.includes(stream)} runsDiffer={comparison.hasChanges} activeKey={activeKey} renderId={renderId} />
       ))}
 
       {recordsA && (

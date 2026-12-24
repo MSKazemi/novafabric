@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, type RefObject } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../lib/api';
 import { askWhenFree } from '../../../lib/askWhenFree';
@@ -71,6 +71,16 @@ async function nextRunPage(capsule: FullCapsule, id: string, lists: readonly str
 /** Lines of a run's `trace.jsonl` the server left out of its records. */
 function unreadTraceLines(capsule: FullCapsule): number {
   return capsule.unparsed_lines?.['trace.jsonl'] ?? 0;
+}
+
+/** Moves the focus to `target` when a notice leaves with the button that had it. */
+function useFocusAfter(shown: boolean, target: RefObject<HTMLElement | null>) {
+  const before = useRef(shown);
+  useEffect(() => {
+    const left = before.current && !shown;
+    before.current = shown;
+    if (left && document.activeElement === document.body) target.current?.focus({ preventScroll: true });
+  }, [shown, target]);
 }
 
 function spansLoaded(side: 'A' | 'B', capsule: FullCapsule): string {
@@ -385,7 +395,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
       setCapsuleB(nextB);
       setPartError(failure === null ? null : { of: what, text: failure });
       // The button that asked for the spans leaves once they are all here.
-      if (what === 'trace' && document.activeElement?.closest('[data-testid="trace-part"]')) {
+      if (what === 'trace' && failure === null && document.activeElement?.closest('[data-testid="trace-part"]')) {
         traceToggle.current?.focus({ preventScroll: true });
       }
       if (raw !== rawDiff) {
@@ -533,6 +543,13 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
     const page = pageOf(m.raw);
     return page ? page.offset + page.limit : 0;
   })));
+  const multiView = useRef<HTMLParagraphElement>(null);
+  useFocusAfter(multiParts.length > 0, multiView);
+  // Every pair is loaded, but reading a run's records failed on the way.
+  const recordsPart = report !== null && nextOffset(rawDiff, CALL_LISTS) === null
+    && [capsuleA, capsuleB].some(c => nextOffset(c, CALL_LISTS) !== null);
+  const pairView = useRef<HTMLDivElement>(null);
+  useFocusAfter(recordsPart, pairView);
   const busyMulti = multiResults?.some(m => m.busy) ?? false;
 
   // Swap A and B. With a comparison on screen it is re-run the other way round,
@@ -578,7 +595,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
         <div className="space-y-3">
           <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 flex items-center justify-between gap-4 flex-wrap">
             <div>
-              <p className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider mb-0.5">
+              <p ref={multiView} tabIndex={-1} className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider mb-0.5">
                 N-run comparison — {multiResults.length + 1} runs
               </p>
               <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
@@ -601,6 +618,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
           <p role="status" className="sr-only">
             {`${multiResults.filter(m => m.report).length} of ${multiResults.length} runs compared with the baseline.`}
             {multiResults.some(m => m.error) && ` ${multiResults.filter(m => m.error).length} could not be compared.`}
+            {multiParts.length > 0 ? ` Only part of the calls is shown: ${multiParts.join('; ')}.` : multiLoaded > DIFF_PAGE_ITEMS && ' All calls shown.'}
           </p>
           {multiParts.length > 0 && (
             <PartNotice
@@ -738,8 +756,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
 
       {error && <ErrorBox message={error} />}
       {report && recordsNotice && <ErrorBox message={recordsNotice} />}
-      {report && nextOffset(rawDiff, CALL_LISTS) === null && [capsuleA, capsuleB].some(c => nextOffset(c, CALL_LISTS) !== null) && (
-        // Every pair is loaded, but reading a run's records failed on the way.
+      {recordsPart && (
         <PartNotice
           shown="Some records of the two runs are not loaded."
           more={{ load: () => void loadPart('calls'), loading: loadingPart !== null, error: partError?.of === 'calls' ? partError.text : null }}
@@ -748,7 +765,7 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
         </PartNotice>
       )}
       {report && rawDiff != null && (
-        <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-5">
+        <div ref={pairView} tabIndex={-1} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-5">
           {/* The capsules feed the selected pair's field detail (#270, third slice). */}
           <AlignedDiffView
             raw={rawDiff}

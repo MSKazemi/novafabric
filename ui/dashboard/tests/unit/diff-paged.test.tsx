@@ -7,6 +7,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import DiffTab, { adaptDiffReport } from '@/components/dashboard/tabs/DiffTab';
+import AlignedDiffView from '@/components/diff/AlignedDiffView';
 import { buildAlignedComparison, comparisonVerdict, describePart, notComparedNotice } from '@/components/diff/alignedComparison';
 import { alignRuns, rowDiffers } from '@/components/diff/multiAlignment';
 import { ServeApiError } from '@/lib/api';
@@ -255,5 +256,65 @@ describe('the Diff tab on a comparison in pages', () => {
     expect(diffMock.mock.calls.map(c => c[2])).toEqual([undefined, undefined, P, P]);
     fireEvent.click(screen.getByRole('button', { name: 'Show calls in time order' }));
     expect(await screen.findByTestId('timeline-part')).toHaveTextContent('Only part of the calls is loaded: 4003 are placed here');
+  });
+
+  it('keeps the focus and says so when the last page takes the button of several runs with it', async () => {
+    render(<DiffTab initialIds={['RUN-A', 'RUN-B', 'RUN-C']} />);
+    await waitFor(() => expect(screen.getAllByText('4 differences')).toHaveLength(2));
+    expect(screen.getAllByText(/^Model calls, run [23]: 2 differences are in calls that are not loaded/)).toHaveLength(2);
+    const button = screen.getByRole('button', { name: 'Load more' });
+    button.focus();
+    fireEvent.click(button);
+    expect(await screen.findByText(/Only part of the calls is shown: run 2: First 4,000/)).toHaveAttribute('role', 'status');
+    await waitFor(() => expect(button).toHaveTextContent('Load more'));
+    expect(button).toHaveFocus();
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.queryByTestId('comparison-part')).toBeNull());
+    expect(screen.getByText(/All calls shown\./)).toHaveAttribute('role', 'status');
+    await waitFor(() => expect(screen.getByText(/N-run comparison/)).toHaveFocus());
+    expect(screen.queryByText(/are in calls that are not loaded/)).toBeNull();
+  });
+
+  it('leaves the focus on the button when the spans could not be read', async () => {
+    getRunMock.mockImplementation(async (id: string, page: { limit: number; offset?: number }) => runPage(id, page, 2 * P + 1));
+    render(<DiffTab />);
+    compare();
+    fireEvent.click(await screen.findByRole('button', { name: /Trace comparison/ }));
+    const button = screen.getByRole('button', { name: 'Load all spans and compare' });
+    getRunMock.mockRejectedValue(new ServeApiError(409, 'The run changed while it was read.'));
+    button.focus();
+    fireEvent.click(button);
+    expect(await screen.findByRole('alert')).toHaveTextContent('The run changed while it was read.');
+    expect(button).toHaveFocus();
+  });
+
+  it('keeps the focus when the missing records of the runs arrive', async () => {
+    const small = { models: 40, changed: [5] };
+    diffMock.mockImplementation(async (a: string, b: string) => diffPage(a, b, 0, small));
+    render(<DiffTab />);
+    compare();
+    // Run A and run B hold more records than there are pairs loaded.
+    const button = within(await notice()).getByRole('button', { name: 'Load more' });
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toHaveTextContent('Load more'));
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.queryByTestId('comparison-part')).toBeNull());
+    await waitFor(() => expect(document.body).not.toHaveFocus());
+    expect(document.activeElement).toContainElement(screen.getByTestId('aligned-diff'));
+  });
+
+  it('does not call a stream unchanged while calls that could not be compared are not loaded', () => {
+    render(<AlignedDiffView raw={diffPage('A', 'B', 0, { changed: [], first: null, notCompared: 3 })} />);
+    fireEvent.click(screen.getByRole('checkbox', { name: /only differences/i }));
+    expect(screen.getByText('No difference among the calls shown; some calls that are not loaded could not be compared.')).toBeInTheDocument();
+    expect(screen.queryByText('Every call in this stream is unchanged.')).toBeNull();
+  });
+
+  it('says in the time order that the first divergence is not loaded', async () => {
+    diffMock.mockImplementation(async (a: string, b: string, offset?: number) => diffPage(a, b, offset, { changed: [P + 7] }));
+    render(<DiffTab initialIds={['RUN-A', 'RUN-B', 'RUN-C']} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Show calls in time order' }));
+    expect(await screen.findByText('Run 2: first divergence is a model call that is not loaded.')).toBeInTheDocument();
   });
 });

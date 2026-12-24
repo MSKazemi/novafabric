@@ -102,6 +102,11 @@ function StreamRows({ stream, title, data, runs, onlyDifferences, shown, onMore,
           );
         })}
       </tr>
+      {comparisons.map((c, column) => c?.part != null && c.part[stream].differencesNotLoaded > 0 && (
+        <Fragment key={`part ${runs[column].runId}`}>
+          {note(`${title}, run ${column + 2}: ${c.part[stream].differencesNotLoaded.toLocaleString('en-US')} difference${c.part[stream].differencesNotLoaded === 1 ? ' is' : 's are'} in calls that are not loaded, so not in this table.`)}
+        </Fragment>
+      ))}
       {data.unplaced.map(({ pairs, differing }, column) => pairs > 0 && (
         <Fragment key={runs[column].runId}>
           {note(`${title}, run ${column + 2}: ${pairs} pair${pairs !== 1 ? 's are' : ' is'} not in the table, because no record id names one baseline call (${differing} differ${differing === 1 ? 's' : ''} or ${differing === 1 ? 'was' : 'were'} not compared).`)}

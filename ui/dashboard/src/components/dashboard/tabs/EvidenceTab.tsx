@@ -109,7 +109,11 @@ export default function EvidenceTab({ onNavigate, onCountChange }: Props) {
     return (
       <EvidenceDetailPanel
         bundleId={selectedId}
-        onBack={() => setSelectedId(null)}
+        onBack={() => {
+          setSelectedId(null);
+          // Back to the row it was opened from, once the list is drawn.
+          setTimeout(() => document.getElementById(`evidence-select-${selectedId}`)?.focus(), 0);
+        }}
       />
     );
   }

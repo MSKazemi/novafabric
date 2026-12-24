@@ -34,6 +34,7 @@ function divergenceLine(run: MultiRun, name: string, rows: TimedRow[], column: n
   if (fd.kind === 'not_derivable') return `${name}: first divergence not derivable.`;
   const call = WORD[fd.detail.stream];
   if (fd.detail.reason === 'added') return `${name}: first divergence is a ${call} only ${name} has, so it has no row.`;
+  if (fd.notLoaded) return `${name}: first divergence is a ${call} that is not loaded.`;
   const at = rows.findIndex(t => t.row.cells[column]?.isFirstDivergence);
   return at < 0
     ? `${name}: first divergence is a ${call} that is not in this order.`

@@ -93,4 +93,15 @@ describe('EvidenceList verify result', () => {
     expect(screen.getByText(/^signer unanchored/)).toBeTruthy();
     expect(screen.getByText(/^sig ✓/)).toBeTruthy();
   });
+
+  it('says beside the check marks, in words, that a bundle is a selection', async () => {
+    const scope_note = 'PARTIAL hand-over: this bundle holds 2 of the 5 runs its producer listed; 3 left out';
+    vi.spyOn(api, 'verifyEvidence').mockResolvedValue({ ...BASE, signer_trust: 'anchored', scope_note });
+    render(
+      <EvidenceList bundles={bundles} selectedId={null} onSelect={() => {}} onRefresh={() => {}} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+    expect(await screen.findByText(`${scope_note}.`)).toBeTruthy();
+    expect(screen.getByText(/^valid ✓/)).toBeTruthy();
+  });
 });
