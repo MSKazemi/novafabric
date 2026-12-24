@@ -8960,7 +8960,9 @@ would never be checked), a facet that is a symlink, a FIFO or a device, a facet 
 `extensions/` directory that is a symlink. Facet files match `*.json` case-insensitively (`m.JSON` is read).
 
 **Exit codes:** `4` when any dataset is contaminated, superseded, or `invalid` (CI-gateable), `0` when all are
-current/unknown, `2` on a usage error.
+current/unknown, `2` on a usage error. A `--registry` file with neither a `contaminated` nor a `superseded`
+key is a usage error (experimental): a misspelled key would otherwise load as an empty registry and report
+every dataset clean. One list on its own, empty or not, is enough.
 
 ### nova eval import-inspect / export-inspect (experimental)
 

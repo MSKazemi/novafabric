@@ -165,6 +165,31 @@ def test_cli_contamination_check_flagged_exit4(tmp_path: Path) -> None:
     assert "superseded" in result.output
 
 
+@pytest.mark.parametrize(
+    "document",
+    [{}, {"contamined": ["sha256:aa11"]}, {"Superseded": ["sha256:aa11"]}],
+    ids=["empty", "mistyped", "wrong-case"],
+)
+def test_cli_a_registry_with_neither_list_is_a_usage_error(
+    tmp_path: Path, document: dict[str, list[str]]
+) -> None:
+    """Such a registry matched nothing, so a listed dataset read as current (exit 0)."""
+    cap = _capsule(tmp_path)
+    write_facet(cap, _facet(status="current", dataset_hash="sha256:aa11"))
+    reg = tmp_path / "known-bad.json"
+    reg.write_text(json.dumps(document))
+    result = runner.invoke(
+        app, ["eval", "contamination-check", str(cap), "--registry", str(reg)]
+    )
+    assert result.exit_code == 2, result.output
+
+
+def test_a_registry_with_one_empty_list_loads(tmp_path: Path) -> None:
+    reg = tmp_path / "known-bad.json"
+    reg.write_text(json.dumps({"contaminated": [], "note": "nothing known yet"}))
+    assert ContaminationRegistry.from_path(reg).contaminated == []
+
+
 @pytest.mark.parametrize("name", ["bench[/]", "[/bold]x", "[green]ok[/green]"])
 def test_cli_markup_in_a_dataset_name_is_shown_as_text(tmp_path: Path, name: str) -> None:
     """A facet name went into the table as Rich markup: "[/]" crashed the render."""
