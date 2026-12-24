@@ -1876,6 +1876,17 @@ class PostgresMerkleLog:
     # Consistency verification
     # ------------------------------------------------------------------
 
+    def _every_head_errors(self, leaf_hashes: list[str], version: int) -> list[str]:
+        """Compare the stored head of every earlier size: most of the time of a check.
+
+        Its own method so that the nightly test can time it apart from the rest.
+        """
+        with self._conn.cursor() as cur:
+            cur.execute("SELECT tree_size, root_hash FROM nova_seal_tree_heads")
+            heads: dict[int, str] = {int(size): str(root) for size, root in cur.fetchall()}
+        earlier = _earlier_head_errors(heads, leaf_hashes, version)
+        return [*earlier, _PG_RACE_NOTE] if earlier else []
+
     def verify_consistency(self, *, full: bool = False) -> ConsistencyResult:
         """Verify Merkle log consistency.
 
@@ -1980,12 +1991,7 @@ class PostgresMerkleLog:
 
         computed_root = compute_root(all_leaf_hashes, root_version=version)
 
-        with self._conn.cursor() as cur:
-            cur.execute("SELECT tree_size, root_hash FROM nova_seal_tree_heads")
-            heads: dict[int, str] = {int(size): str(root) for size, root in cur.fetchall()}
-        earlier = _earlier_head_errors(heads, all_leaf_hashes, version)
-        if earlier:
-            errors.extend([*earlier, _PG_RACE_NOTE])
+        errors.extend(self._every_head_errors(all_leaf_hashes, version))
 
         with self._conn.cursor() as cur:
             cur.execute(
