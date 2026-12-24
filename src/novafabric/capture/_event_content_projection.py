@@ -12,6 +12,7 @@ a number, a boolean, null or a short string. Withheld:
 * of a request's ``url``, all but scheme, host, port and the words of a known API route
   (:func:`~novafabric.capture._content_projection._endpoint`);
 * of a retrieved or reranked document, its ``content`` and ``content_hash``;
+* a ``host`` that is not shaped like one, and any user info in it;
 * ``error``, unless it is an exception type alone; the message can quote the query;
 * the digests of a state transition, which are not keyed.
 
@@ -31,6 +32,7 @@ from novafabric.capture._content_projection import (
     WITHHELD_TEXT,
     _endpoint,
     _error_type,
+    _host,
     _structural,
     apply_stream_content_policy,
     project_entry,
@@ -66,6 +68,8 @@ def _kept(stream: str, name: str, value: Any) -> Any:
         return None
     if name == "url":
         return _endpoint(value) or WITHHELD_TEXT
+    if name == "host" and value:
+        return _host(value) or WITHHELD_TEXT
     if name == "error":
         # The caller's own text: one word is not enough to call it an exception type.
         named = _error_type(value)

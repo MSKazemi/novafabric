@@ -16,6 +16,7 @@ from novafabric.capture._content_policy import (
     resolve_run_content_policy,
 )
 from novafabric.capture._content_projection import CONTENT_EXT, WITHHELD_TEXT
+from novafabric.capture._event_content_projection import apply_event_content_policy
 from novafabric.capture.capsule import CapsuleWriter
 from novafabric.capture.content_digest import load_or_create_digest_key
 from novafabric.capture.event_recorder import EventRecorder, bind_capture, unbind_capture
@@ -139,6 +140,47 @@ def test_an_error_is_kept_only_as_an_exception_type(
         unbind_capture(handle)
     [event] = (writer.capsule_dir / "file_events.jsonl").read_text().splitlines()
     assert json.loads(event)["error"] == kept
+
+
+@pytest.mark.parametrize(("host", "kept"), [
+    ("h.test", "h.test"), ("My_Service", "My_Service"), ("bücher.example", "bücher.example"),
+    ("127.0.0.1", "127.0.0.1"), ("::1", "::1"), ("fe80::1%eth0", "fe80::1%eth0"), ("", ""),
+    (f"u:{TEXT}@h.test:8443", "h.test"), (f"u:{TEXT}@[::1]:80", "::1"),
+    (f"h.test/{TEXT}?q={TEXT}", "h.test"),
+    (f"order {TEXT}", WITHHELD_TEXT), (f"fe80::1%a {TEXT}", WITHHELD_TEXT),
+    (f"[{TEXT}", WITHHELD_TEXT),
+])
+def test_a_host_is_only_a_host(tmp_path: Path, host: str, kept: str) -> None:
+    event = {"host": host}
+    stored = apply_event_content_policy(
+        "network_events.jsonl", event, _policy(tmp_path, "standard")
+    )
+    assert stored["host"] == kept and TEXT not in json.dumps(stored)
+    assert ("host_digest" in stored["extensions"][CONTENT_EXT]) is (kept != host)
+
+
+@pytest.mark.parametrize(("policies", "expected"), [
+    (("standard", None), "standard"), ((None, "standard"), "standard"),
+    (("forensic", "standard"), "standard"), (("standard", "forensic"), "standard"),
+    ((None, "forensic"), "forensic"), (("no key", "standard"), "no key"),
+    (("forensic", "no key"), "no key"),
+])
+def test_a_recorder_bound_twice_follows_the_stricter_policy(
+    tmp_path: Path, policies: tuple[str | None, str | None], expected: str
+) -> None:
+    known = {
+        None: LEGACY_CONTENT_POLICY,
+        "standard": _policy(tmp_path, "standard"), "forensic": _policy(tmp_path, "forensic"),
+        "no key": _policy(tmp_path, "forensic", key=False),
+    }
+    capsule = tmp_path / "capsule"
+    capsule.mkdir()
+    recorder = EventRecorder(capsule, "r", "r")
+    for number, name in enumerate(policies):
+        writer = CapsuleWriter(f"w{number}", tmp_path / "runs", content_policy=known[name])
+        unbind_capture(bind_capture(recorder, writer))
+    unbind_capture(bind_capture(recorder))  # without a writer nothing changes
+    assert recorder.content_policy is known[expected]
 
 
 def test_the_recorder_the_hooks_make_follows_the_policy_of_their_writer(tmp_path: Path) -> None:

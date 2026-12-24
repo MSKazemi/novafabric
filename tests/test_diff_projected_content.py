@@ -191,13 +191,13 @@ def test_a_withheld_field_that_varies_per_run_reads_as_changed(tmp_path: Path) -
     def projected(created: int) -> dict[str, Any]:
         record = _call("same reply", {})
         del record["extensions"][EXT]
-        record["extensions"]["io.novafabric.example_response_meta"] = {"created": created}
+        record["extensions"]["io.novafabric.bedrock.response_headers"] = {"created": created}
         out, omitted = apply_content_policy(record, policy)
         assert omitted is None
         return out
 
     first, again, later = projected(1), projected(1), projected(2)
     block = later["extensions"][EXT]
-    assert "extensions.io.novafabric.example_response_meta" in block["withheld"]
+    assert "extensions.io.novafabric.bedrock.response_headers" in block["withheld"]
     assert compare_content_digests(first, again) == (False, None)
     assert compare_content_digests(first, later) == (True, None)
