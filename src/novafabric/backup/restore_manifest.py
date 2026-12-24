@@ -46,7 +46,11 @@ from novafabric.backup.restore import (
     _verify_state_dbs,
 )
 from novafabric.backup.verify import read_manifest
-from novafabric.object_capsule_store._failure import store_failure_text
+from novafabric.object_capsule_store._failure import (
+    NO_ANSWERS_TO_STOP,
+    store_failure_text,
+    store_gave_no_answer,
+)
 from novafabric.object_capsule_store.worm.base import WormAdapter
 
 #: The metadata database that a restore rebuilds from the chain, in the restored home.
@@ -286,6 +290,11 @@ def _store_lost(exc: Exception) -> str:
     return f"the object store failed: {type(exc).__name__}: {store_failure_text(exc)}"
 
 
+def _not_read(exc: Exception) -> str:
+    """For one chain that the store refuses or returns damaged; the next one is still read."""
+    return f"the chain cannot be read: {type(exc).__name__}: {store_failure_text(exc)}"
+
+
 def _verify_chains(adapter: WormAdapter, listing: ObjectStoreListing) -> RestoreStepResult:
     """Every recorded head must verify as an ANCESTOR of the live chain."""
     from novafabric.object_capsule_store.exceptions import ChainIntegrityError
@@ -296,22 +305,30 @@ def _verify_chains(adapter: WormAdapter, listing: ObjectStoreListing) -> Restore
     verified = 0
     advanced = 0
     failures: list[str] = []
+    unanswered = 0  # chains in a row
     chains = [(tenant.tenant, run) for tenant in listing.tenants for run in tenant.runs]
     for number, (tenant_id, run) in enumerate(chains):
         label = f"{tenant_id}/{run.run_id}"
         try:
             commits = writer.read_chain(tenant_id, run.run_id, verify_integrity=True)
         except ChainIntegrityError as exc:
+            unanswered = 0
             failures.append(f"{label}: chain integrity broken ({exc})")
             continue
         except ValueError as exc:  # its text can repeat what is stored
+            unanswered = 0
             failures.append(f"{label}: a commit cannot be read ({type(exc).__name__})")
             continue
         except Exception as exc:  # noqa: BLE001 — network, auth: SDK-specific types
+            unanswered = unanswered + 1 if store_gave_no_answer(exc) else 0
+            if unanswered < NO_ANSWERS_TO_STOP:
+                failures.append(f"{label}: {_not_read(exc)}")
+                continue
             # Not tried again for each chain: a store that is gone takes a timeout every time.
-            left = len(chains) - number
+            left = len(chains) - number + unanswered - 1
             failures.insert(0, f"{label}: {_store_lost(exc)}; {left} chain(s) not checked")
             break
+        unanswered = 0
         by_version = {c.version: c for c in commits}
         head = by_version.get(run.head_version)
         if head is None:
@@ -351,8 +368,11 @@ def _rebuild_metadata(
         try:
             report = rebuild_metadata_db(adapter, tenant.tenant, target_db=str(target))
         except RebuildListingError as exc:
+            before = "".join(f"; {warning}" for warning in warnings[:3])
             return RestoreStepResult(
-                name=name, ok=False, detail=f"{exc}; {total} capsule(s) rebuilt before that"
+                name=name,
+                ok=False,
+                detail=f"{exc}; {total} capsule(s) rebuilt before that{before}",
             )
         except (sqlite3.Error, OSError) as exc:  # as a full disk: the later steps still run
             return RestoreStepResult(
@@ -361,6 +381,9 @@ def _rebuild_metadata(
                 detail=f"{target.name} cannot be written: {type(exc).__name__}: {exc}",
             )
         total += report.capsules_found
+        if report.store_lost:  # the next tenant is in the same store
+            warnings = [*report.integrity_warnings, *warnings]
+            break
         warnings.extend(report.integrity_warnings)
     if warnings:
         return RestoreStepResult(
@@ -385,6 +408,7 @@ def _sample_capsules(
     name = "verify-capsule-sample"
     writer = ManifestChainWriter(adapter)
     checked = 0
+    unanswered = 0  # reads in a row
     failures: list[str] = []
     for tenant in listing.tenants:
         for run in tenant.runs:
@@ -393,23 +417,33 @@ def _sample_capsules(
             try:
                 commits = writer.read_chain(tenant.tenant, run.run_id, verify_integrity=False)
             except ValueError as exc:
+                unanswered = 0
                 failures.append(
                     f"{tenant.tenant}/{run.run_id}: a commit cannot be read "
                     f"({type(exc).__name__})"
                 )
                 continue
             except Exception as exc:  # noqa: BLE001 — network, auth: SDK-specific types
-                return RestoreStepResult(
-                    name=name,
-                    ok=False,
-                    detail=f"{_store_lost(exc)}; {checked} capsule payload(s) checked before that",
-                )
+                unanswered = unanswered + 1 if store_gave_no_answer(exc) else 0
+                if unanswered == NO_ANSWERS_TO_STOP:
+                    detail = f"{_store_lost(exc)}; {checked} capsule payload(s) tried before that"
+                    return RestoreStepResult(name=name, ok=False, detail=detail)
+                failures.append(f"{tenant.tenant}/{run.run_id}: {_not_read(exc)}")
+                continue
+            unanswered = 0
             for commit in commits:
                 if checked >= sample:
                     break
                 if commit.operation != "put":
                     continue
                 result = verify_capsule(adapter, commit.capsule_uri, commit.capsule_sha256)
+                unanswered = unanswered + 1 if result.no_answer else 0
+                if unanswered == NO_ANSWERS_TO_STOP:
+                    detail = (
+                        f"the object store failed: {commit.capsule_uri}: {result.error}; "
+                        f"{checked} capsule payload(s) tried before that"
+                    )
+                    return RestoreStepResult(name=name, ok=False, detail=detail)
                 checked += 1
                 if not result.ok:
                     failures.append(f"{commit.capsule_uri}: {result.error}")
