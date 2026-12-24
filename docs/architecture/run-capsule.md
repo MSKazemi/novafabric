@@ -595,22 +595,34 @@ that would re-run a recorded command holding the marker is refused
 (`error.guard: argv_redacted`). Short flags such as `-p`, and a secret passed as a bare
 positional argument, are not recognised.
 
+An option that names a tokenizer's marker or a count is not a secret, although it ends in `token`:
+`--eos-token`, `--max-token`, `--forced_bos_token`, `--image-start-token`. For that, every word before
+`token` has to be one that model libraries use there, and at least one of them a marker (`bos`, `eos`,
+`pad`, `unk`, `sep`, `cls`, `mask`, `start`, `stop`, `end`) or a count (`max`, `min`, `num`). With any other
+word (`--front-end-token`, `--acme-eos-token`), or no marker at all (`--image-token`), the value is masked.
+
 *Experimental.* An argument that is itself a JSON object or list, or a flag with one as its value
 (`agent '{"password": "x"}'`, `agent --config='{"password": "x"}'`), has the value of every key of such a name masked the same way, at any
 depth: `{"password": "[REDACTED:secret-flag-value]"}`. A list or object under such a key is masked as
 one value; `true`, `false`, `null` and empty values stay. The rest of the argument stays as typed. An
 argument over 1,048,576 characters, nested more than 512 levels deep or with a number too long to read
 is masked whole (after `--config=`, only what follows the `=`). So is one that starts like JSON and
-names such a key but is not valid JSON: a trailing comma, single quotes, two documents, text after
-the end. White space or a byte order mark before the JSON, and a line break inside a string, are
-allowed. **Not read as JSON:** `config={...}` with no dash before the name, JSON inside a JSON string or inside
+names such a key but is not valid JSON: a trailing comma, single quotes, `=>` for the colon, two
+documents, text after the end. White space (also a no-break or zero-width space) or a byte order mark
+before the JSON, and a line break inside a string, are allowed. **Not seen as almost JSON,** so kept as
+typed: `{password=x}`, a pair such as `('password', 'x')`, a name in back quotes or triple quotes, a comment
+between the name and the value, and a name with an octal or `\U` escape. **Not read as JSON:** `config={...}` with no dash before the name, JSON inside a JSON string or inside
 an `sh -c` string, and the command's output.
 
 *Experimental.* When a Slurm, PBS, LSF or Kubernetes client refuses a job, its message is recorded
 without the values masked above, also where it shows one alone or shows the JSON with other spacing.
+A value is found as typed, quoted for a shell, in YAML or Python, and as JSON, also inside another JSON
+string and with `&`, `<` and `>` as `\u0026`, `\u003c` and `\u003e`, which is how `kubectl` prints them. It is
+not found percent-encoded, in base64 or broken over two lines.
 A value under 4 characters, or `true`, `false`, `null` or `none`, is masked there only after a secret
 name or, from a JSON argument, as a whole string or number, because replacing it everywhere would make
-the message unreadable. With more than 1,000 such values the whole message is masked.
+the message unreadable. A value of only letters or only digits that is shorter than 8 characters is
+kept inside a longer word or number (`queue` in `queues`, but also `hunter` in `-phunter`). With more than 1,000 such values the whole message is masked.
 
 Inside an `sh -c` string the value is the whole shell word, quoted, escaped and substituted
 parts included (`--password=abc'def'`, `` --password `cmd` ``), and the flag is read without

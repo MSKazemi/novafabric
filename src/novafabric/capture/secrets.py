@@ -1222,10 +1222,22 @@ _SECRET_FLAG_RE = re.compile(
     r"|(?:api|access)[_-]?key)",
     re.IGNORECASE,
 )
-#: Names that end like a secret's and are not one: counts and tokenizer markers. The
-#: whole name: in ``--front-end-secret`` or ``--min.io-secret`` the word means nothing.
+#: Names that end like a secret's and are not one: counts and tokenizer markers, such as
+#: ``--eos-token``, ``--forced_bos_token`` and ``--image-start-token``. Every word of the
+#: name has to be known: in ``--front-end-token`` or ``--launch-pad-token`` the marker's
+#: word means something else, and a missed secret is worse than a masked option.
+_MARKER_WORD = r"(?:max|min|num|eos|bos|pad|unk|sep|cls|mask|stop|start|end)"
+#: What model libraries write around such a word. No word that can say whose a secret is
+#: (``user``, ``chat``, ``session``, ``model``, ``tool``).
+_BESIDE_A_MARKER = (
+    r"(?:add|added|use|skip|drop|with|without|forced|force|override|custom|default"
+    r"|decoder|encoder|tokenizer|text|label|image|img|vision|video|audio|codec|speech"
+    r"|semantic|coarse|fim|think|thinking|reasoning|of|turn|utterance|slice|patch|grid"
+    r"|entity|per|experts)"
+)
 _PLAIN_FLAG_RE = re.compile(
-    r"--?(?:max|min|num|eos|bos|pad|unk|sep|cls|mask|stop|start|end)[_.\-]?token",
+    rf"--?(?:{_BESIDE_A_MARKER}[_.\-])*{_MARKER_WORD}"
+    rf"(?:[_.\-](?:{_BESIDE_A_MARKER}|{_MARKER_WORD}))*[_.\-]?token",
     re.IGNORECASE,
 )
 #: ``--show-token``, ``--ask-password``, ``--no-password``: switches, so the next argument is not
@@ -1365,11 +1377,13 @@ def _mask_shell_flags(line: str, replace: Callable[[str], str]) -> str:
 _JSON_TOKEN_RE = re.compile(
     r"\"(?:[^\"\\]|\\.)*+\"|[{}\[\]:,]|[^\s{}\[\]:,\"]++", re.DOTALL
 )
-#: What may stand before a JSON value: white space, or a byte order mark.
-_JSON_LEAD = " \t\r\n\ufeff"
-#: ``"name":``, ``'name':``, ``\"name\":`` and ``{name:``, in a text that is almost JSON.
+#: What may stand before a JSON value: white space, a byte order mark, or what a page or
+#: a chat leaves in a copied text (no-break and zero-width spaces).
+_JSON_LEAD = " \t\r\n\v\f\ufeff\u00a0\u200b"
+#: ``"name":``, ``'name':``, ``\"name\":``, ``{name:`` and the same with ``=>``, in a text
+#: that is almost JSON. Not ``{name=``: that is a shell group.
 _ALMOST_JSON_KEY_RE = re.compile(
-    r"""(?:["'](?P<quoted>[\w.\-]++)\\*+["']|[{,]\s*+(?P<bare>[\w.\-]++))\s*+:"""
+    r"""(?:["'](?P<quoted>[\w.\-]++)\\*+["']|[{,]\s*+(?P<bare>[\w.\-]++))\s*+(?::|=>)"""
 )
 _CHARACTER_ESCAPE_RE = re.compile(r"\\(?:u00|x)([0-9A-Fa-f]{2})")
 
@@ -1504,7 +1518,7 @@ def mask_flag_values_in_text(text: str, argv: Sequence[str], values: Sequence[st
 
     For text that may quote the command, such as a submit client's error: without
     the flag beside it nothing says a value is a password. A value is matched as
-    is, shell-quoted, JSON-escaped and with Kubernetes' ``$$``; each string and number
+    is, in each of its :func:`_spellings` and with Kubernetes' ``$$``; each string and number
     inside a secret JSON object counts as one. What would garble the text everywhere is
     masked only where it reads as a value: see :class:`_Remembered`. With more than
     :data:`_MAX_REMEMBERED` values the text is not searched but masked whole.
@@ -1525,10 +1539,10 @@ def mask_flag_values_in_text(text: str, argv: Sequence[str], values: Sequence[st
             continue
         leaves += _json_leaves(body, whole=safe == marker)
         for whole, shown in ((arg, kept), (body, safe), (body.strip(), safe.strip())):
-            for quote in (str, shlex.quote, lambda plain: json.dumps(plain)[1:-1]):
-                for double in ("$", "$$"):
-                    wholes[quote(whole.replace("$", double))] = quote(
-                        shown.replace("$", double))
+            for double in ("$", "$$"):
+                wholes.update(zip(
+                    _spellings(whole.replace("$", double)),
+                    _spellings(shown.replace("$", double)), strict=True))
     if len({*given, *leaves}) > _MAX_REMEMBERED:
         return marker
     remembered = _Remembered(given, leaves, values, marker)
@@ -1557,7 +1571,7 @@ _OWN_MARKER_RE = re.compile(
 #: makes it a key. An open string takes the rest, so nothing is read twice.
 _ALMOST_JSON_LEAF_RE = re.compile(
     r"""(?:"(?P<double>(?:[^"\\]|\\.?)*+)"?|'(?P<single>(?:[^'\\]|\\.?)*+)'?"""
-    r"""|(?P<bare>[^\s"'{}\[\],:]++))(?P<key>\s*+:)?""",
+    r"""|(?P<bare>[^\s"'{}\[\],:]++))(?P<key>\s*+(?::|=>))?""",
     re.DOTALL,
 )
 
@@ -1591,6 +1605,26 @@ def _json_leaves(body: str, *, whole: bool) -> list[str]:
     return out
 
 
+def _escaped_for_html(text: str) -> str:
+    """The JSON string *text* as Go writes it, and so ``kubectl``: safe inside HTML."""
+    return text.replace("&", r"\u0026").replace("<", r"\u003c").replace(">", r"\u003e")
+
+
+def _spellings(text: str) -> list[str]:
+    """*text*, and the ways a client may print it: quoted for a shell, in YAML or Python,
+    as JSON, and as JSON inside JSON (a manifest in an annotation). The same ways in the
+    same order for every text.
+    """
+    escaped = [json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]]
+    escaped += [_escaped_for_html(form) for form in escaped]
+    inner = [json.dumps(form)[1:-1] for form in escaped]
+    escaped += [*inner, *map(_escaped_for_html, inner)]
+    escaped += [
+        re.sub(r"\\u[0-9a-f]{4}", lambda m: r"\u" + m[0][2:].upper(), form) for form in escaped
+    ]
+    return [text, shlex.quote(text), text.replace("'", "''"), repr(text)[1:-1], *escaped]
+
+
 class _Remembered:
     """The secret values of one command, to find in a text.
 
@@ -1613,10 +1647,7 @@ class _Remembered:
                 ordinary = len(value) < _MIN_EVERYWHERE or value.lower() in _ORDINARY_WORDS
                 for forms in short if short and ordinary else (self._everywhere,):
                     for plain in (value, value.replace("$", "$$")):
-                        forms |= {
-                            plain, shlex.quote(plain), json.dumps(plain)[1:-1],
-                            json.dumps(plain, ensure_ascii=False)[1:-1],
-                        }
+                        forms.update(_spellings(plain))
         self._named = named and re.compile(
             r"(?<![\w-])(?P<name>--?[A-Za-z][\w-]*|[A-Za-z][\w-]*(?=\\*[\"']?\s*[:=]))"
             r"(?:[=:,\[\s]|\\*[\"']|\\n|-\s)+" + self._any(named) + r"(?![A-Za-z0-9_])"

@@ -102,9 +102,14 @@ def test_a_secret_flag_name_still_masks_all_of_its_value() -> None:
     ["tool", json.dumps({"config": json.dumps({"password": PW})})],
     ["tool", f'config={{"password": "{PW}"}}'],
     ["sh", "-c", f"tool '{{\"password\": \"{PW}\"}}'"],
+    ["tool", f"{{password={PW}}}"],
+    ["tool", f"[('password', '{PW}')]"],
+    ["tool", f"{{`password`: `{PW}`}}"],
+    ["tool", f'{{"password" /* x */: "{PW}"}}'],
 ])
 def test_documented_limits(argv: list[str]) -> None:
-    """Not read as JSON: in a JSON string, after a name with no dash, in a shell line."""
+    """Not read as JSON: in a JSON string, after a name with no dash, in a shell line.
+    Not seen as almost JSON: another sign or a comment between the name and its value."""
     assert mask_secret_flag_values(argv) == argv
 
 
@@ -131,7 +136,9 @@ def test_only_a_brace_or_bracket_starts_a_parse(monkeypatch: pytest.MonkeyPatch)
             mask_secret_flag_values([argument])
 
 
-@pytest.mark.parametrize("before", ["", "\ufeff", " \ufeff ", "--config=\ufeff"])
+@pytest.mark.parametrize("before", [
+    "", "\ufeff", " \ufeff ", "--config=\ufeff", "\u00a0", "\u200b", "\n\u200b\u00a0", "\v\f",
+])
 @pytest.mark.parametrize("value", ["line 1\nline 2", "tab\there", "nul\x00\x1b"])
 def test_control_characters_and_a_byte_order_mark_are_read(before: str, value: str) -> None:
     """A key of several lines that was pasted into a string."""
@@ -146,6 +153,7 @@ def test_control_characters_and_a_byte_order_mark_are_read(before: str, value: s
     f"{{'n': None, 'db_password': '{PW}'}}", f"{{password: {PW}}}", f"{{n: 1, token : {PW}}}",
     f'{{\\"password\\": \\"{PW}\\"}}', f"{{'p\\x61ssword': '{PW}'}}", f'{{"p\\u0061ssword": "{PW}",}}',
     f'{{"password": "{PW}"', f'[{{"api_key" : "{PW}"}}, ...]',
+    f'{{"password" => "{PW}"}}', f"{{:n => 1, password => '{PW}'}}",
 ])
 def test_what_strict_json_refuses_is_masked_whole_if_it_names_a_secret(argument: str) -> None:
     assert _masked(argument) == MARK
