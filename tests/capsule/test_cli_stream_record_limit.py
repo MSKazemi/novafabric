@@ -11,7 +11,7 @@ from novafabric.diagnose.attribution import _read_jsonl_counted
 from novafabric.diff._engine import CapsuleFileError
 from novafabric.diff._engine import _read_jsonl as diff_read
 from novafabric.replay._engine import _read_jsonl as replay_read
-from novafabric.replay._replayability_summary import _read_jsonl as summary_read
+from novafabric.replay._replayability_summary import _read_member, parse_jsonl
 
 
 def test_stream_within_the_limit_is_read_whole_and_one_over_is_refused(
@@ -23,7 +23,7 @@ def test_stream_within_the_limit_is_read_whole_and_one_over_is_refused(
     monkeypatch.setenv(ENV_MAX_STREAM_RECORDS, "3")
 
     assert len(replay_read(stream)) == 3
-    assert len(summary_read(tmp_path, stream.name, "replayability")) == 3
+    assert len(parse_jsonl(_read_member(tmp_path, stream.name, "replayability"))[0]) == 3
     assert len(_read_jsonl_counted(tmp_path, stream.name)[0]) == 3
     assert len(diff_read(stream)[0]) == 3
 
@@ -31,7 +31,7 @@ def test_stream_within_the_limit_is_read_whole_and_one_over_is_refused(
     with pytest.raises(TooManyRecordsError, match="holds 3 records, over the limit of 2"):
         replay_read(stream)
     with pytest.raises(TooManyRecordsError):
-        summary_read(tmp_path, stream.name, "replayability")
+        _read_member(tmp_path, stream.name, "replayability")
     with pytest.raises(TooManyRecordsError):
         _read_jsonl_counted(tmp_path, stream.name)
     with pytest.raises(CapsuleFileError, match="over the limit of 2"):

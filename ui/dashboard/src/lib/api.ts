@@ -1773,6 +1773,8 @@ export interface ReplayabilitySummary {
   model_calls: Record<string, number>;
   tool_calls: Record<string, number>;
   reasons: ReplayabilityReason[];
+  /** Only ever `true`: the call streams are empty and were read completely. Absent = not established. */
+  nothing_recorded?: true;
 }
 export interface ReplayabilityView {
   run_id: string;
