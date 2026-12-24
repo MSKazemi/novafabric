@@ -11061,6 +11061,10 @@ The same holds for a capsule under a legal hold (any registry) or a WORM lock, a
 cannot be read (experimental): it is not changed, with or without `--backup`. Release the hold, or use
 `nova migrate`.
 
+Each capsule that is changed gets one `capsule.rewrite` entry in the hash-chained audit log, with the
+changes and the SHA-256 of the replaced `manifest.json` (experimental). When the log cannot take the
+entry, the capsule is not changed and is reported as failed.
+
 ```bash
 # Preview changes without writing (recommended first pass)
 nova migrate-schema --capsule-dir ~/.novafabric/capsules --dry-run

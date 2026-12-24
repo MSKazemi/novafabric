@@ -20,6 +20,7 @@ Exit codes
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -35,6 +36,11 @@ from rich.table import Table
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import find_capsule_links
 from novafabric._safe_path import atomic_write_bytes, fsync_dir, is_reserved_store_name
+from novafabric.audit._rewrite import (
+    RewriteNotRecordableError,
+    RewriteUnrecordedError,
+    recorded_rewrite,
+)
 from novafabric.capsule._manifest_write import is_sealed
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._path_arg import require_directory
@@ -273,23 +279,31 @@ def migrate_capsule(
     # The manifest goes last: its new schema_version makes a re-run skip the
     # capsule, so it is written only once everything else is done.
     try:
-        if rename_event_log:
-            if backup:
-                shutil.copy2(legacy_path, legacy_path.with_suffix(".jsonl.v0.bak"))
-            legacy_path.rename(model_calls_path)
-            fsync_dir(capsule_dir)
+        with recorded_rewrite(
+            capsule_dir, command="nova migrate-schema", actor="cli-user"
+        ) as entry:
+            entry["changes"] = actions_taken
+            entry["backup"] = backup
+            entry["replaced_manifest_sha256"] = hashlib.sha256(
+                manifest_path.read_bytes()
+            ).hexdigest()
+            if rename_event_log:
+                if backup:
+                    shutil.copy2(legacy_path, legacy_path.with_suffix(".jsonl.v0.bak"))
+                legacy_path.rename(model_calls_path)
+                fsync_dir(capsule_dir)
 
-        if manifest_changed:
-            if backup:
-                shutil.copy2(manifest_path, manifest_path.with_suffix(".json.v0.bak"))
-            # Atomic and durable: an in-place write_text could leave a torn manifest.
-            atomic_write_bytes(
-                manifest_path,
-                json.dumps(new_manifest, indent=2, ensure_ascii=False).encode("utf-8"),
-                mode=stat.S_IMODE(os.lstat(manifest_path).st_mode),
-            )
+            if manifest_changed:
+                if backup:
+                    shutil.copy2(manifest_path, manifest_path.with_suffix(".json.v0.bak"))
+                # Atomic and durable: an in-place write_text could leave a torn manifest.
+                atomic_write_bytes(
+                    manifest_path,
+                    json.dumps(new_manifest, indent=2, ensure_ascii=False).encode("utf-8"),
+                    mode=stat.S_IMODE(os.lstat(manifest_path).st_mode),
+                )
 
-    except OSError as exc:
+    except (OSError, RewriteNotRecordableError, RewriteUnrecordedError) as exc:
         return _CapsuleResult(
             capsule_id=capsule_id,
             old_version=old_version,
