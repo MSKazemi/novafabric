@@ -4,8 +4,6 @@ import hashlib
 import logging
 import sqlite3
 import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 
 from novafabric._paths import registry_db_path
@@ -63,32 +61,6 @@ def get_read_connection(db_path: Path | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     return conn
-
-
-@contextmanager
-def registry_held_open(db_path: Path | None = None) -> Iterator[None]:
-    """Keep one idle connection to the registry open while a server runs.
-
-    In WAL mode the first connection creates the ``-shm`` file and the last one deletes
-    it. On a full volume it cannot be created, so not even a read opens the database:
-    every API key is refused and the readiness probe fails. While this connection is
-    open the file exists and the others share it. It holds no transaction, so it blocks
-    neither a writer nor a checkpoint. A registry that does not exist yet is left alone,
-    and a failure here never stops the start.
-    """
-    conn: sqlite3.Connection | None = None
-    try:
-        path = db_path or get_db_path()
-        if not database_is_absent(path):
-            conn = get_connection(path)
-            conn.execute("PRAGMA schema_version").fetchone()  # the open itself is lazy
-    except Exception as exc:  # noqa: BLE001 — the requests report an unusable registry
-        logger.warning("the registry is not held open: %s", exc)
-    try:
-        yield
-    finally:
-        if conn is not None:
-            conn.close()
 
 
 def _main_db_file(conn: sqlite3.Connection) -> str | None:

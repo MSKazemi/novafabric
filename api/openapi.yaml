@@ -5087,7 +5087,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
-          description: The server's storage is full; nothing was stored.
+          description: The server's storage is full; the request changed nothing.
       security:
       - bearer: []
       summary: Upload a run capsule archive
@@ -5183,7 +5183,11 @@ paths:
 
         ``capsule_delete.execute_delete``); a failure midway restores the capsule
 
-        (500). A delete whose process was killed is finished by calling this again,
+        (500, or 507 when the volume is full: even a delete needs a little space for
+        its
+
+        marker and its audit entry). A delete whose process was killed is finished
+        by calling this again,
 
         after the same checks and under the same lock as ``nova capsule delete``.
 
@@ -5246,6 +5250,12 @@ paths:
           $ref: '#/components/responses/NotWithObjectStore'
         '503':
           $ref: '#/components/responses/Unavailable'
+        '507':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: The server's storage is full; the request changed nothing.
       security:
       - bearer: []
       summary: Delete Capsule

@@ -1416,7 +1416,7 @@ def create_app(
             daemon=True, name="nova-serve-stats-refresh",
         )
         _refresh_thread.start()
-        from novafabric.registry.store import registry_held_open  # noqa: PLC0415
+        from novafabric.registry.hold import registry_held_open  # noqa: PLC0415
 
         try:
             # Reads must go on when the volume fills up.
@@ -10436,6 +10436,7 @@ def create_app(
         )
         from novafabric.retention.external import ExternalStores  # noqa: PLC0415
         from novafabric.server import capsule_delete, capsule_index  # noqa: PLC0415
+        from novafabric.server.errors import StorageWriteError  # noqa: PLC0415
 
         # One safe path segment, the same rule as DELETE /v0/capsules and every
         # other run route: never ``.``, ``..``, a separator, NUL or a control
@@ -10517,14 +10518,22 @@ def create_app(
                 ),
             )
         except capsule_delete.DeleteFailedError as exc:
-            audit.append(
-                action="capsule_delete_failed",
-                args={"run_id": run_id, "code": exc.code, **exc.details},
-                cli_equivalent=f"nova capsule delete {run_id}",
-                actor_token_fp=actor_fp,
-                result="error",
-                error=str(exc),
-            )
+            try:
+                audit.append(
+                    action="capsule_delete_failed",
+                    args={"run_id": run_id, "code": exc.code, **exc.details},
+                    cli_equivalent=f"nova capsule delete {run_id}",
+                    actor_token_fp=actor_fp,
+                    result="error",
+                    error=str(exc),
+                )
+            except OSError as lost:  # often what made the delete fail: a full volume
+                logger.error("delete of %r failed and is not in the audit log: %s", run_id, lost)
+            refused = StorageWriteError.of_delete(exc)
+            if refused is not None:
+                raise HTTPException(
+                    status_code=refused.status_code, detail=f"{refused.code}: {refused}"
+                ) from exc
             # The message carries server paths and the wrapped OS / index error: keep the
             # stable code a client branches on, withhold the prose (it is in the log).
             raise HTTPException(

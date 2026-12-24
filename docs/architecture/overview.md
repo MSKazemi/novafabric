@@ -17,7 +17,8 @@ layer over capsules and bundles, not a sixth primitive.
 > index are derived from capsules, and can be rebuilt from them.
 
 The asset registry (assets, eval results, promotions, approvals) is **not**
-derived from capsules and cannot be rebuilt: back up `registry.db`. The server
+derived from capsules and cannot be rebuilt: back it up with `nova backup create`, or
+[stop the server before you copy `registry.db`](../ops/backup-restore.md#copy-or-replace-the-registry-file). The server
 metadata database is only partly rebuildable (`nova rebuild-metadata-db` restores
 capsule records from the object store), so back it up too.
 

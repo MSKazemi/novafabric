@@ -449,6 +449,11 @@ registry schema change with no ROADMAP target).
   files and index never silently disagree, and a purge failure leaves hidden
   residue that is reaped after an hour. Also served by `nova serve`'s
   `DELETE /api/runs/{id}`.
+  **On a full volume** the answer is 507 `storage_full` (503 `storage_not_writable` on a
+  read-only one) and the capsule is kept: a delete first needs a little space for its marker, the
+  index and its audit entry. So a volume that is completely full cannot be freed through the API.
+  Free a few megabytes outside NovaFabric or grow the volume, then delete. If the capsule was
+  deleted and only the audit entry could not be written, the answer is 500 `audit_append_failed`.
   When the capsule directory is its own mount, or its parent cannot be written,
   the tombstone is `<capsule-dir>/.novafabric/deleting/` instead (works today;
   removed once empty), and the `<data>/.deleting/` paths below mean that

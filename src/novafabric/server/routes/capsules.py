@@ -86,6 +86,7 @@ from novafabric.server.errors import (
     ConflictError,
     NotFoundError,
     PayloadTooLargeError,
+    StorageWriteError,
     ValidationError,
     error_response,
 )
@@ -729,7 +730,7 @@ def _external_stores(
         Depends(require_local_capsules),
         Depends(require_step_up("capsule.delete")),
     ],
-    responses=answers(200, CapsuleDeleted, 400, 404, 409, 500),
+    responses=answers(200, CapsuleDeleted, 400, 404, 409, 500, 507),
 )
 async def delete_capsule(
     request: Request,
@@ -749,8 +750,10 @@ async def delete_capsule(
     ``sealed_capsule`` (unless ``NOVAFABRIC_ALLOW_SEALED_DELETE=1``). Capsule
     and index rows are removed in a recoverable order (see
     ``capsule_delete.execute_delete``); a failure midway restores the capsule
-    (500). A delete whose process was killed is finished by calling this again,
-    after the same checks and under the same lock as ``nova capsule delete``.
+    (500, or 507 when the volume is full: even a delete needs a little space for its
+    marker and its audit entry). A delete whose process was killed is finished by
+    calling this again, after the same checks and under the same lock as ``nova
+    capsule delete``.
     Deleting an already-deleted id is a 404 (delete is evidenced, not
     idempotent-silent).
     """
@@ -758,6 +761,19 @@ async def delete_capsule(
     return await capsule_delete.in_delete_thread(
         partial(_delete_one, request, run_id, capsule_dir, db_path, auth)
     )
+
+
+@contextmanager
+def _nothing_deleted_yet(run_id: str) -> Iterator[None]:
+    """Name a full or read-only store while a delete has changed nothing (507 / 503)."""
+    try:
+        yield
+    except OSError as exc:
+        refused = StorageWriteError.of(exc, deleting=True)
+        if refused is None:
+            raise
+        logger.warning("delete of %r refused, no room or no write access: %s", run_id, exc)
+        raise refused from exc
 
 
 def _delete_one(
@@ -783,7 +799,10 @@ def _delete_one(
             )
     # A delete that was killed left the capsule aside: it is put back so that the
     # checks below apply to it, and moved aside again if one refuses.
-    with capsule_delete.interrupted_delete_restored(capsule_dir, run_id):
+    with (
+        _nothing_deleted_yet(run_id),
+        capsule_delete.interrupted_delete_restored(capsule_dir, run_id),
+    ):
         if not capsule_delete.capsule_exists(capsule_dir, run_id):
             raise NotFoundError(f"Capsule '{run_id}' not found.")
         try:
@@ -825,14 +844,21 @@ def _delete_one(
             ),
         )
     except capsule_delete.DeleteFailedError as exc:
-        _audit_append(
-            action="capsule_delete_failed",
-            args={"run_id": run_id, "code": exc.code, **exc.details},
-            cli_equivalent=f"nova capsule delete {run_id}",
-            actor_token_fp=auth.subject,
-            result="error",
-            error=str(exc),
-        )
+        try:
+            _audit_append(
+                action="capsule_delete_failed",
+                args={"run_id": run_id, "code": exc.code, **exc.details},
+                cli_equivalent=f"nova capsule delete {run_id}",
+                actor_token_fp=auth.subject,
+                result="error",
+                error=str(exc),
+            )
+        except OSError as lost:  # often what made the delete fail: a full volume
+            logger.error("delete of %r failed and is not in the audit log: %s", run_id, lost)
+        refused = StorageWriteError.of_delete(exc)
+        if refused is not None:
+            logger.warning("delete of %r refused, no room or no write access: %s", run_id, exc)
+            raise refused from exc
         # The message carries server paths and the wrapped OS / index error: the
         # stable code is answered, the prose goes to the log.
         return error_response(
@@ -852,12 +878,19 @@ def _delete_one(
     partly: dict[str, Any] = {"not_erased": left} if left else {}
     if outcome.residue:  # name only: the path is the server's
         partly["residue"] = Path(outcome.residue).name
-    _audit_append(
-        action="capsule_delete",
-        args={"run_id": run_id, "via": "api", **partly},
-        cli_equivalent=f"nova capsule delete {run_id}",
-        actor_token_fp=auth.subject,
-    )
+    try:
+        _audit_append(
+            action="capsule_delete",
+            args={"run_id": run_id, "via": "api", **partly},
+            cli_equivalent=f"nova capsule delete {run_id}",
+            actor_token_fp=auth.subject,
+        )
+    except OSError as lost:  # as in a bulk delete: the capsule is gone, so say that
+        reason = client_error_text(lost, where=f"deleting capsule {run_id!r}: the audit log")
+        return error_response(
+            500, "audit_append_failed",
+            f"the capsule was deleted, but its audit entry was not written: {reason}",
+        )
     return {"ok": True, "run_id": run_id, "audit": {"action": "capsule_delete"}, **partly}
 
 
@@ -1124,9 +1157,12 @@ def _bulk_delete(
                 )
             except Exception as exc:  # noqa: BLE001 — per-item report; item itself is rolled back
                 code = getattr(exc, "code", "delete_failed")
+                message = client_error_text(exc, where=f"deleting capsule {run_id!r}")
+                refused = StorageWriteError.of_delete(exc)
+                if refused is not None:
+                    code, message = refused.code, str(refused)
                 results.append({
-                    "run_id": run_id, "outcome": "error", "code": code,
-                    "message": client_error_text(exc, where=f"deleting capsule {run_id!r}"),
+                    "run_id": run_id, "outcome": "error", "code": code, "message": message,
                 })
                 counts["errors"] += 1
                 continue

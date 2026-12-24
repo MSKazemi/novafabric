@@ -78,7 +78,8 @@ The compiled-in checks today:
   `unknown` (never a fake `ok`). Fix a `fail` with
   `nova db upgrade --track registry --backend <sqlite|postgres>`.
 - **`disk_space`** — a volume the process writes to has less than 1 MiB, or no inode,
-  left. `nova server` checks the capsule store, the audit log and a SQLite registry;
+  left. `nova server` checks the capsule store, the audit log and the volume of
+  `registry.db`, which holds the API keys with `--backend postgres` too;
   `nova serve` the registry, the audit log and, unless it can only read it, the capsule store.
   The check asks the filesystem and writes nothing, so it does not see a quota that the
   filesystem does not report as free space.

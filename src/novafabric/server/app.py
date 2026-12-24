@@ -183,11 +183,11 @@ def create_app(config: ServerConfig) -> FastAPI:
         # Startup: initialise SQLite schema eagerly so the first request is fast.
         from pathlib import Path
 
+        from novafabric.registry.hold import registry_held_open
         from novafabric.registry.store import (
             get_connection,
             get_db_path,
             init_schema,
-            registry_held_open,
         )
 
         db_path = Path(config.db_path) if config.db_path else get_db_path()

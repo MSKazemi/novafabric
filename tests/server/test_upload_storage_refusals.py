@@ -10,6 +10,7 @@ import errno
 import io
 import os
 import sqlite3
+import time
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -20,9 +21,11 @@ import starlette.formparsers
 import yaml
 from fastapi.testclient import TestClient
 
-from novafabric.registry.store import get_connection, init_schema, registry_held_open
+from novafabric.registry.hold import registry_held_open
+from novafabric.registry.store import get_connection, init_schema
+from novafabric.serve import audit as serve_audit
 from novafabric.serve.app import create_app as create_dashboard
-from novafabric.server import api_keys, capsule_store, ingest
+from novafabric.server import api_keys, capsule_delete, capsule_store, ingest
 from novafabric.server.app import create_app as create_server
 from novafabric.server.config import ServerConfig
 
@@ -216,3 +219,122 @@ def test_an_absent_or_unusable_registry_stops_nothing(tmp_path: Path) -> None:
         assert list(tmp_path.iterdir()) == []
     with registry_held_open(tmp_path):  # a directory
         pass
+
+
+def test_a_key_does_not_wait_for_a_locked_registry(tmp_path: Path) -> None:
+    """The check runs on the event loop: a wait there holds up ``/livez`` too."""
+    db = tmp_path / "registry.db"
+    key, record = api_keys.create_key(
+        "ci", ["reader"], actor="test", db_path=db, audit_log_path=tmp_path / "audit.jsonl"
+    )
+
+    def last_used() -> Any:
+        rows = api_keys.list_keys(db_path=db)
+        return {k["key_id"]: k["last_used_at"] for k in rows}[record["key_id"]]
+
+    writer = get_connection(db)
+    writer.execute("BEGIN IMMEDIATE")
+    try:
+        start = time.monotonic()
+        assert api_keys.verify_key(key, db_path=db) is not None
+        assert time.monotonic() - start < 2.5  # SQLite's default wait is 5 s
+    finally:
+        writer.rollback()
+        writer.close()
+    assert last_used() is None
+    assert api_keys.verify_key(key, db_path=db) is not None
+    assert last_used() is not None
+
+
+def _full_marker(monkeypatch: pytest.MonkeyPatch, number: int) -> None:
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError(number, os.strerror(number), "/srv/secret-path")
+
+    monkeypatch.setattr(capsule_delete, "_lock_marker", refuse)
+
+
+def _full_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(**_kwargs: Any) -> None:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), "/srv/secret-path")
+
+    monkeypatch.setattr(serve_audit, "append", refuse)
+
+
+def _full_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        exc = sqlite3.OperationalError("database or disk is full")
+        exc.sqlite_errorcode = sqlite3.SQLITE_FULL
+        raise exc
+
+    monkeypatch.setattr(capsule_delete, "_remove_index_and_capsule", _rolled_back(refuse))
+
+
+def _rolled_back(step: Callable[..., None]) -> Callable[..., None]:
+    """*step* inside the real rollback: the capsule is renamed back."""
+    real = capsule_delete._remove_index_and_capsule
+
+    def run(*args: Any) -> None:
+        capsule_dir, run_id, tomb, conn, store, tenant_id, _drop_rows, known = args
+        real(capsule_dir, run_id, tomb, conn, store, tenant_id, step, known)
+
+    return run
+
+
+@pytest.mark.parametrize("breaks", ["marker", "index"])
+def test_a_delete_on_a_full_volume_is_named_and_keeps_the_capsule(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, breaks: str
+) -> None:
+    assert _upload(client).status_code == 201
+    with monkeypatch.context() as broken:
+        _full_audit(broken)  # it is on the same volume
+        _full_marker(broken, errno.ENOSPC) if breaks == "marker" else _full_index(broken)
+        answer = client.delete("/v0/capsules/run-1")
+        batch = client.post("/v0/capsules/bulk-delete", json={"run_ids": ["run-1"]})
+    assert (answer.status_code, answer.json()["error"]["code"]) == (507, "storage_full")
+    assert "Nothing was deleted" in answer.text and "secret-path" not in answer.text
+    assert batch.json()["results"][0]["code"] == "storage_full"
+    assert client.get("/v0/capsules/run-1").status_code == 200
+    assert client.delete("/v0/capsules/run-1").status_code == 200
+    assert not (tmp_path / "capsules" / "run-1").exists()
+
+
+@pytest.mark.parametrize(
+    ("number", "status", "code"),
+    [(errno.EROFS, 503, "storage_not_writable"), (errno.EIO, 500, "delete_failed")],
+)
+def test_a_delete_that_fails_otherwise_is_not_called_full(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, number: int, status: int, code: str
+) -> None:
+    assert _upload(client).status_code == 201
+    _full_marker(monkeypatch, number)
+    answer = client.delete("/v0/capsules/run-1")
+    assert (answer.status_code, answer.json()["error"]["code"]) == (status, code)
+    assert client.get("/v0/capsules/run-1").status_code == 200
+
+
+def test_a_finished_delete_is_not_reported_as_refused(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit log may be on another volume: the capsule is gone, and the answer says so."""
+    assert _upload(client).status_code == 201
+    _full_audit(monkeypatch)
+    answer = client.delete("/v0/capsules/run-1")
+    assert (answer.status_code, answer.json()["error"]["code"]) == (500, "audit_append_failed")
+    assert "was deleted" in answer.text and "secret-path" not in answer.text
+    assert not (tmp_path / "capsules" / "run-1").exists()
+
+
+def test_the_dashboard_names_a_full_volume_too(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _upload(client).status_code == 201
+    dashboard = TestClient(_dashboard(tmp_path), raise_server_exceptions=False)
+    _full_audit(monkeypatch)
+    _full_marker(monkeypatch, errno.ENOSPC)
+    answer = dashboard.delete(
+        "/api/runs/run-1",
+        headers={"host": "127.0.0.1:4321", "Authorization": "Bearer " + "t" * 43},
+    )
+    assert answer.status_code == 507, answer.text
+    assert answer.json()["detail"].startswith("storage_full: ")
+    assert (tmp_path / "capsules" / "run-1").is_dir()

@@ -45,9 +45,30 @@ tar czf novafabric-local-$(date +%F).tar.gz \
 there instead of `~/.novafabric/capsules/`. `nova backup create` (Part 2) covers both
 automatically.
 
-Restore = untar to the same paths, then verify (see §1.5). If you cannot stop
-the writer, use SQLite's online backup (`sqlite3 ~/.novafabric/registry.db
-".backup 'registry-backup.db'"`), which is safe against a live database.
+Restore = with everything stopped, delete `registry.db-wal` and `registry.db-shm`, untar to the
+same paths, then verify (see §1.5). If you cannot stop the writer, use `nova backup create`, or
+SQLite's online backup (`sqlite3 ~/.novafabric/registry.db ".backup 'registry-backup.db'"`):
+both are safe against a live database.
+
+<a id="copy-or-replace-the-registry-file"></a>
+**Copy or replace `registry.db` by hand only while the server is stopped.** New commits first go to
+`registry.db-wal`, and SQLite reads that file over whatever `registry.db` is beside it. Both servers
+move the commits into `registry.db` one to two seconds after the last write (works today), which
+narrows the risk and does not remove it:
+
+| While the server runs | Registry idle | Written to a moment ago |
+|---|---|---|
+| `cp registry.db elsewhere` | complete | **recent commits are missing**, without an error |
+| `cp saved.db registry.db` or `mv` | the saved content is served; until the server lets the old file go, about two seconds, requests can fail with "malformed" | **undone or mixed**: the old commits are applied over the saved file, also after the server stops |
+
+The server cannot prevent this. When it sees the file replaced, removed or written over, it logs an
+error, `the registry … was replaced while this server runs`, and does not write the old content over
+the new file itself. Then:
+stop the server, delete `registry.db-wal` and `registry.db-shm` if they are still there, put the saved
+file in place **again**, and start the server. A file overwritten with `cp` while commits were still in
+`registry.db-wal` cannot be told from normal work, so there is no error for it. After a crash
+(not a normal stop), `registry.db-wal` can hold commits: copy it together with `registry.db`, or use
+`nova backup create`.
 
 ### 1.2 Server mode (Postgres)
 

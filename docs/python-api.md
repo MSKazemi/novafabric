@@ -1717,4 +1717,5 @@ no source supplies a level; `span_status` is an OTel span status (`ERROR` / `OK`
 - **The five primitives** — Asset Registry, Run Capsule, Replay, Lineage, and
   Evidence Bundle. Each has a public JSON Schema; the capsule is the source of
   truth; the run index and capture-written lineage edges are rebuildable from it. The
-  asset registry and its declared `depends_on` edges are not: back up `registry.db`.
+  asset registry and its declared `depends_on` edges are not: back them up with
+  `nova backup create`, or [stop the server before you copy `registry.db`](ops/backup-restore.md#copy-or-replace-the-registry-file).

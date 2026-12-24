@@ -1067,10 +1067,10 @@ def install_server_observability(app: FastAPI, config: ServerConfig) -> None:
         from novafabric.audit import resolve_audit_log_path  # noqa: PLC0415
 
         # With an S3 capsule store the local directory still holds the upload spool.
-        paths = [default_capsule_dir(), resolve_audit_log_path()]
-        if config.backend != "postgres":
-            paths.append((db_path or _default_db_path()).parent)
-        return paths
+        # The registry file holds the API keys, SCIM users and workspaces with backend
+        # "postgres" too.
+        registry = db_path or _default_db_path()
+        return [default_capsule_dir(), resolve_audit_log_path(), registry.parent]
 
     checks: dict[str, ReadinessCheck] = {
         "db": _db_check,

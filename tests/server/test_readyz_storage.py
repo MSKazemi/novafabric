@@ -174,3 +174,29 @@ def test_a_slow_check_does_not_hold_up_livez(kind: str, tmp_path: Path) -> None:
     }
     assert not inspect.iscoroutinefunction(endpoints["/readyz"])
     assert inspect.iscoroutinefunction(endpoints["/livez"])
+
+
+def test_with_postgres_the_volume_of_the_registry_file_still_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The API keys, SCIM users and workspaces are in ``registry.db`` with it too."""
+    (tmp_path / "registry").mkdir()
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(observability, "check_postgres_db", lambda _dsn: "ok")
+    monkeypatch.setattr(observability, "check_migrations_postgres", lambda _dsn: "ok")
+    config = ServerConfig(
+        db_path=str(tmp_path / "registry" / "registry.db"),
+        backend="postgres",
+        postgres_dsn="postgresql://127.0.0.1:1/none",
+        insecure_no_auth=True,
+    )
+    client = TestClient(create_server(config), raise_server_exceptions=False)
+    assert client.get("/readyz").json()["checks"]["disk_space"] == "ok"
+    room = observability._no_space_problem
+    monkeypatch.setattr(
+        observability,
+        "_no_space_problem",
+        lambda path: "full" if Path(path) == tmp_path / "registry" else room(path),
+    )
+    answer = client.get("/readyz")
+    assert (answer.status_code, answer.json()["checks"]["disk_space"]) == (200, "degraded")

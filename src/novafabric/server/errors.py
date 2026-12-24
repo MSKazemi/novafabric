@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import errno
 import logging
+import sqlite3
 from typing import Any
 
 from fastapi import HTTPException, Request
@@ -100,24 +101,48 @@ class StorageWriteError(Exception):
     nothing of the request was stored.
     """
 
-    def __init__(self, *, full: bool) -> None:
-        super().__init__(
-            "The server's storage is full. Nothing was stored; retry when there is space again."
-            if full
-            else "The server's storage cannot be written. Nothing was stored; retry later."
-        )
+    def __init__(self, *, full: bool, deleting: bool = False) -> None:
+        if deleting:
+            text = (
+                "The server's storage is full, and a delete first needs a little space "
+                "itself. Nothing was deleted; free some space on the server and retry."
+                if full
+                else "The server's storage cannot be written. Nothing was deleted; retry later."
+            )
+        else:
+            text = (
+                "The server's storage is full. Nothing was stored; retry when there is "
+                "space again."
+                if full
+                else "The server's storage cannot be written. Nothing was stored; retry later."
+            )
+        super().__init__(text)
         self.status_code = 507 if full else 503
         self.code = "storage_full" if full else "storage_not_writable"
 
     @classmethod
-    def of(cls, exc: BaseException | None) -> StorageWriteError | None:
+    def of(
+        cls, exc: BaseException | None, *, deleting: bool = False
+    ) -> StorageWriteError | None:
         """The refusal for *exc*, or ``None`` when it is not a full or read-only store."""
         number = exc.errno if isinstance(exc, OSError) else None
-        if number in (errno.ENOSPC, errno.EDQUOT):
-            return cls(full=True)
-        if number in (errno.EROFS, errno.EACCES, errno.EPERM):
-            return cls(full=False)
+        # The low byte is the primary code, the rest says more about it.
+        database = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+        if number in (errno.ENOSPC, errno.EDQUOT) or database == sqlite3.SQLITE_FULL:
+            return cls(full=True, deleting=deleting)
+        if (
+            number in (errno.EROFS, errno.EACCES, errno.EPERM)
+            or database == sqlite3.SQLITE_READONLY
+        ):
+            return cls(full=False, deleting=deleting)
         return None
+
+    @classmethod
+    def of_delete(cls, exc: Exception) -> StorageWriteError | None:
+        """The refusal for a ``DeleteFailedError`` that left the capsule as it was."""
+        if getattr(exc, "code", None) != "delete_failed":
+            return None  # the rollback failed too: that needs an operator, not a retry
+        return cls.of(exc.__cause__, deleting=True)
 
 
 class PreconditionFailedError(Exception):

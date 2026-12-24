@@ -79,7 +79,8 @@ routes read and write the same local files with either backend:
 With `--backend postgres` the server checks the registry schema in Postgres when it starts and
 on `/readyz`, reports not ready when Postgres is down, and accepts `--workers` above 1. All
 workers then share the one `registry.db`, so they must run on the same host. **Keep and back up
-the server's data directory: Postgres does not hold a copy of it.** Whether uploads should fill
+the server's data directory: Postgres does not hold a copy of it.** Use `nova backup create
+--profile pg`, or [stop the server before you copy or replace `registry.db`](backup-restore.md#copy-or-replace-the-registry-file). Whether uploads should fill
 the metadata tables, and under which tenant, is not decided
 ([ADR-0271](../decisions.md), proposed).
 
