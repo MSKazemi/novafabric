@@ -670,7 +670,11 @@ class TestFullAttributeNames:
         {"active": True, f"{USER_URN}:active": False},
         {USER_URN: {"Active": False}},
         {"active": True, USER_URN: {"active": False}},
-    ], ids=["both-names", "nested", "nested-and-top-level"])
+        {USER_URN: {"isActive": False}},
+        {USER_URN.upper(): {"active ": False}},
+        {f"{USER_URN} ": {"active": False}},
+    ], ids=["both-names", "nested", "nested-and-top-level", "nested-misspelt", "nested-space",
+            "schema-name-space"])
     def test_create_never_ignores_a_deactivation(
         self, client: TestClient, extra: dict[str, Any]
     ) -> None:

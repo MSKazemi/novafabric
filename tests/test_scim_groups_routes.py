@@ -661,3 +661,22 @@ def test_members_below_the_schema_name_are_refused(client: TestClient, own: dict
     assert (resp.status_code, resp.json().get("scimType")) == (400, "invalidSyntax"), resp.text
     assert "top level" in resp.json()["detail"]
     assert "writer" in rbac_store.get_roles("alice@example.com")
+
+
+@pytest.mark.parametrize("key", ["groupMembers", "members "])
+def test_a_misspelt_members_key_below_the_schema_name_is_refused(
+    client: TestClient, key: str
+) -> None:
+    alice = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [alice["id"]])
+    below = {GROUP_URN: {key: [{"value": alice["id"]}]}}
+
+    refused = _put_raw(client, group["id"], displayName="Engineering", **below)
+    ignored = _put_raw(
+        client, group["id"], displayName="Engineering", members=[{"value": alice["id"]}], **below
+    )
+
+    assert (refused.status_code, refused.json().get("scimType")) == (400, "invalidSyntax")
+    assert repr(key) in refused.json()["detail"]
+    assert (ignored.status_code, len(ignored.json()["members"])) == (200, 1), ignored.text
+    assert "writer" in rbac_store.get_roles("alice@example.com")

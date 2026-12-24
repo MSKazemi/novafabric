@@ -8,5 +8,5 @@ section: Security
   refused such a spelling with a 400. An attribute given in two spellings is a 400 and changes
   nothing. So is a create without `active` but with an unknown key that ends in it, such as
   `isActive`. The full name `urn:ietf:params:scim:schemas:core:2.0:User:active` is read as `active`;
-  attributes in an object below that schema name are a 400. To find users that were created active by mistake, compare
+  attributes in an object below that schema name are a 400, misspelt ones too. To find users that were created active by mistake, compare
   `GET /scim/v2/Users` with your identity provider.
