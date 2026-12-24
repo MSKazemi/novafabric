@@ -21,6 +21,9 @@ _NAMES = [
     "x-amz-signature", "subscription-key", "auth_token", "client_secret", "password",
     "x-api-key", "access_key", "code", "API-Key",
     "refresh_token", "id_token", "secret", "X-Goog-Signature",
+    "session_token", "client_assertion", "passwd", "pwd", "passphrase", "password_confirmation",
+    "confirm_password", "current_password", "new_password", "old_password", "private_key",
+    "secret_key",
 ]
 
 
@@ -58,6 +61,9 @@ def test_stderr_of_a_capsule_is_scanned(tmp_path: Path) -> None:
         "https://h.example/p?keyword=transformers-for-hpc",
         "https://h.example/p?zipcode=1234567890123456",
         "https://h.example/p?max_tokens=4096000000",
+        "https://h.example/p?cwd=/home/someone/project",
+        "https://h.example/p?password_policy=at-least-12-characters",
+        "https://h.example/p?public_key=" + _VALUE,
         "https://h.example/p?key={api_key}",
         "https://h.example/p?token=$NOVA_API_TOKEN",
         "https://h.example/p?key=short",
