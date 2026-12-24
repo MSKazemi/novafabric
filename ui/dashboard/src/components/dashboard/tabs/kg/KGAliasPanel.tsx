@@ -76,8 +76,8 @@ export default function KGAliasPanel() {
             value={canonical}
             onChange={(e) => setCanonical(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handleList()}
-            placeholder="Filter by canonical (optional)"
-            className={`flex-1 ${inputClass}`}
+            placeholder="canonical (optional)"
+            className={`flex-1 min-w-0 ${inputClass}`}
           />
           <button
             onClick={handleList}
@@ -129,7 +129,7 @@ export default function KGAliasPanel() {
 
       <div className="space-y-2 border-t border-[var(--color-border)] pt-3">
         <p className={labelClass}>Register Alias</p>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <input aria-label="Alias" type="text" value={regAlias} onChange={(e) => setRegAlias(e.target.value)} placeholder="alias (gpt4)" className={inputClass} />
           <input aria-label="Canonical" type="text" value={regCanonical} onChange={(e) => setRegCanonical(e.target.value)} placeholder="canonical (openai/gpt-4)" className={inputClass} />
           <input aria-label="Entity type" type="text" value={regEntityType} onChange={(e) => setRegEntityType(e.target.value)} placeholder="entity_type (model)" className={inputClass} />

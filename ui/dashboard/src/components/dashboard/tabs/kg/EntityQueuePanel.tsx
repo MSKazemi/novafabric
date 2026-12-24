@@ -101,14 +101,14 @@ export default function EntityQueuePanel() {
                 <div className="font-mono text-[var(--color-text-muted)]">{id}</div>
                 <div>Alias: <span className="font-mono">{String(item.alias ?? '')}</span> | Type: {String(item.entity_type ?? '')}</div>
                 <div className="text-[10px] text-[var(--color-text-faint)]">Suggested: {String(item.suggested_canonical ?? '—')}</div>
-                <div className="flex gap-2 items-center mt-1">
+                <div className="flex flex-wrap gap-2 items-center mt-1">
                   <input
                     aria-label={`Canonical to approve for ${id}`}
                     type="text"
                     placeholder="canonical to approve"
                     value={approveInputs[id] ?? ''}
                     onChange={(e) => setApproveInputs((prev) => ({ ...prev, [id]: e.target.value }))}
-                    className={`flex-1 ${inputClass}`}
+                    className={`flex-1 min-w-[12rem] ${inputClass}`}
                   />
                   <button
                     onClick={() => handleApprove(id)}

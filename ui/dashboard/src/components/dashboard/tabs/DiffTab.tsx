@@ -22,7 +22,8 @@ import {
   type ComparisonVerdictKind,
 } from '../../diff/alignedComparison';
 import { ErrorBox } from '../helpers';
-import { runLabel, shortTs } from '../../../lib/runUtils';
+import { runLabel } from '../../../lib/runUtils';
+import RunName from '../../ui/RunName';
 import { SuggestInput } from '../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import { forgetDiffPair, recallDiffPair, rememberDiffPair, useDiffPairUrl, type DiffPair } from '../../../lib/diffUrlState';
@@ -709,17 +710,16 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
                 aria-pressed={selected}
                 onClick={() => { setBoth(ra.run_id, rb.run_id); setReport(null); setError(null); forgetDiffPair(); }}
                 className={clsx(
-                  'w-full text-left flex items-center gap-2 px-3 py-2 rounded border text-xs font-mono transition-colors',
+                  'relative w-full text-left flex items-center gap-2 px-3 py-2 rounded border text-xs font-mono transition-colors',
                   selected
                     ? 'border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)]'
                     : 'border-[var(--color-border)] hover:bg-[var(--color-bg-sunken)]',
                 )}>
                 <ExitDot exitCode={ra.exit_code} />
-                <span className="flex-1 truncate text-[var(--color-text)]">{runLabel(ra)}</span>
+                <RunName run={ra} quiet={quiet} />
                 <span className={clsx(quiet, 'shrink-0')}>vs</span>
                 <ExitDot exitCode={rb.exit_code} />
-                <span className="flex-1 truncate text-[var(--color-text)]">{runLabel(rb)}</span>
-                <span className={clsx(quiet, 'shrink-0 text-[10px]')}>{shortTs(ra.created_at)}</span>
+                <RunName run={rb} quiet={quiet} />
               </button>
               );
             })}
@@ -742,10 +742,9 @@ export default function DiffTab({ initialIds, onOpenInvestigation }: {
           </div>
           <div className="max-h-52 overflow-y-auto space-y-0.5 pr-1">
             {recent.map(r => (
-              <div key={r.run_id} className="flex items-center gap-2 px-2 py-1.5 rounded text-xs font-mono hover:bg-[var(--color-bg-sunken)]">
+              <div key={r.run_id} className="relative flex items-center gap-2 px-2 py-1.5 rounded text-xs font-mono hover:bg-[var(--color-bg-sunken)]">
                 <ExitDot exitCode={r.exit_code} />
-                <span className="flex-1 truncate text-[var(--color-text-muted)]" title={r.run_id}>{runLabel(r)}</span>
-                <span className="text-[var(--color-text-faint)] text-[10px] shrink-0">{shortTs(r.created_at)}</span>
+                <RunName run={r} />
                 <button type="button" aria-label={`A: use ${runLabel(r)} ${r.run_id} as run A`} aria-pressed={a === r.run_id} onClick={() => { setA(r.run_id); setReport(null); forgetDiffPair(); }}
                   className={clsx('px-1.5 py-0.5 rounded text-[10px] border transition-colors shrink-0', a === r.run_id ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-[var(--color-accent-fg)]' : 'border-[var(--color-border)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]')}>A</button>
                 <button type="button" aria-label={`B: use ${runLabel(r)} ${r.run_id} as run B`} aria-pressed={b === r.run_id} onClick={() => { setB(r.run_id); setReport(null); forgetDiffPair(); }}
