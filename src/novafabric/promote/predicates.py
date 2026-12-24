@@ -57,7 +57,18 @@ BYPASS_PAYLOAD_TYPE = "application/vnd.novafabric.promote.bypass+json"
 # ---------------------------------------------------------------------------
 
 class EnvelopeError(Exception):
-    """Raised on DSSE creation or verification failures in promote subsystem."""
+    """Raised on DSSE creation or verification failures in promote subsystem.
+
+    ``public_message`` is set when the message quotes a library, a path on this host or
+    content nobody has vouched for yet: it is what a server may answer instead.
+    """
+
+    public_message: str | None = None
+
+    def __init__(self, message: str, *, public_message: str | None = None) -> None:
+        super().__init__(message)
+        if public_message is not None:
+            self.public_message = public_message
 
 
 class UntrustedSignerError(EnvelopeError):
@@ -71,7 +82,6 @@ class UntrustedSignerError(EnvelopeError):
 class TrustBundleError(EnvelopeError):
     """The configured CA bundle cannot be used; the message names its path on this host."""
 
-    #: What a server may answer instead of the message.
     public_message = "the configured promote CA bundle cannot be used"
 
 
@@ -137,7 +147,9 @@ class PromoteTrust:
             if not result.valid:
                 raise UntrustedSignerError(
                     f"signer certificate does not chain to the promote trust root: "
-                    f"{result.reason}"
+                    f"{result.reason}",
+                    # The reason can name the untrusted certificate's own subject.
+                    public_message="signer certificate does not chain to the promote trust root",
                 )
             return
         if not self.insecure_self_signed:
@@ -272,7 +284,9 @@ def verify_promote_envelope(
     try:
         env = json.loads(envelope_bytes)
     except (ValueError, RecursionError) as exc:
-        raise EnvelopeError(f"Envelope is not valid JSON: {exc}") from without_document(exc)
+        raise EnvelopeError(
+            f"Envelope is not valid JSON: {exc}", public_message="Envelope is not valid JSON"
+        ) from without_document(exc)
     if not isinstance(env, dict):
         raise EnvelopeError("Envelope is not a JSON object")
 
@@ -289,7 +303,8 @@ def verify_promote_envelope(
 
     if payload_type != expected_payload_type:
         raise EnvelopeError(
-            f"Unexpected payloadType {payload_type!r}; expected {expected_payload_type!r}"
+            f"Unexpected payloadType {payload_type!r}; expected {expected_payload_type!r}",
+            public_message=f"Unexpected payloadType; expected {expected_payload_type!r}",
         )
 
     sig_entry = sigs[0]
@@ -298,13 +313,19 @@ def verify_promote_envelope(
         sig_bytes = _b64_decode(sig_entry.get("sig", ""))
         cert_der = _b64_decode(sig_entry.get("cert", ""))
     except (AttributeError, TypeError, ValueError) as exc:
-        raise EnvelopeError(f"Envelope fields are not base64 text: {exc}") from exc
+        raise EnvelopeError(
+            f"Envelope fields are not base64 text: {exc}",
+            public_message="Envelope fields are not base64 text",
+        ) from exc
 
     try:
         cert = load_pem_x509_certificate(_der_to_pem_cert(cert_der))
         public_key = cert.public_key()
     except Exception as exc:
-        raise EnvelopeError(f"Failed to load cert from envelope: {exc}") from exc
+        raise EnvelopeError(
+            f"Failed to load cert from envelope: {exc}",
+            public_message="Failed to load cert from envelope",
+        ) from exc
 
     if not isinstance(public_key, ec.EllipticCurvePublicKey):  # pragma: no cover
         raise EnvelopeError("Cert key is not an EC public key")
@@ -316,7 +337,10 @@ def verify_promote_envelope(
         except InvalidSignature:
             continue
         except Exception as exc:  # pragma: no cover
-            raise EnvelopeError(f"DSSE signature verification error: {exc}") from exc
+            raise EnvelopeError(
+                f"DSSE signature verification error: {exc}",
+                public_message="DSSE signature verification error",
+            ) from exc
         break
     else:
         raise EnvelopeError("DSSE signature verification failed: signature mismatch")
