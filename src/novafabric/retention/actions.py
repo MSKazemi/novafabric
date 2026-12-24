@@ -429,6 +429,7 @@ class SweepExecutor:
         self._purged = True
         graph = graph_entry(path)  # before the delete moves it
         known = self._known_run_ids()
+        left: list[str] = []  # local stores that keep rows of the run
         # The other delete paths' core: moved aside first, and a failure to drop the
         # rows puts the capsule back for the next sweep.
         outcome = capsule_delete.execute_delete(
@@ -437,7 +438,7 @@ class SweepExecutor:
             None,
             actor=self._principal,
             drop_rows=lambda: drop_derived_rows(
-                decision.item.item_id, path, graph=graph, known=known
+                decision.item.item_id, path, graph=graph, known=known, left=left
             ),
             reap=False,  # no index connection here: it could erase another capsule
         )
@@ -448,13 +449,13 @@ class SweepExecutor:
                 SweepOutcome.ERROR,
                 reason=f"{PURGE_RESIDUE_REASON} at {outcome.residue}",
                 seal_root_digest=seal_digest,
-                not_erased=not_erased(),
+                not_erased=not_erased(kept=left),
             )
         return self._record(
             decision,
             SweepOutcome.APPLIED,
             seal_root_digest=seal_digest,
-            not_erased=not_erased(),
+            not_erased=not_erased(kept=left),
         )
 
     def _known_run_ids(self) -> RunIdDirs:

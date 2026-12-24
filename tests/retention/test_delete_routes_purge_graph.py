@@ -238,3 +238,19 @@ def test_a_batch_reads_the_other_manifests_no_more_than_twice(
     assert response.json()["summary"]["deleted"] == 2
     # Once for the batch and once for the purge after the deletes.
     assert reads.count(bystander / "capsule.yaml") <= 2
+
+
+@pytest.mark.parametrize("route", ["dashboard", "v0", "bulk"])
+def test_a_delete_route_names_a_graph_that_may_still_hold_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    capsules = _seed(tmp_path, monkeypatch)
+    neighbour = capsules / "bad-neighbour"
+    neighbour.mkdir()
+    (neighbour / "capsule.yaml").write_text('run_id: "bad\\q"\n')
+
+    res = _delete(tmp_path, capsules, route)
+
+    assert res.status_code == 200, res.text
+    assert "knowledge-graph" in res.json()["not_erased"]
+    assert _agents(capsules) == sorted(RUNS)

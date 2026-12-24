@@ -10046,6 +10046,7 @@ def create_app(
                 raise HTTPException(status_code=409, detail=detail) from exc
 
         graph = graph_entry(cap_dir)  # before the delete moves it
+        kept: list[str] = []  # local stores that keep rows of the run
         conn = capsule_index.open_index(_db_path)
         try:
             outcome = capsule_delete.execute_delete(
@@ -10054,7 +10055,7 @@ def create_app(
                 conn,
                 actor=actor_fp,
                 drop_rows=functools.partial(
-                    drop_derived_rows, run_id, cap_dir, _db_path, graph=graph
+                    drop_derived_rows, run_id, cap_dir, _db_path, graph=graph, left=kept
                 ),
             )
         except capsule_delete.DeleteFailedError as exc:
@@ -10075,7 +10076,7 @@ def create_app(
             ) from exc
         finally:
             conn.close()
-        left = not_erased()
+        left = not_erased(kept=kept)
         partly: dict[str, Any] = {"not_erased": left} if left else {}
         note = f"Capsule {run_id} deleted"
         if outcome.residue:  # name only: the path is the server's

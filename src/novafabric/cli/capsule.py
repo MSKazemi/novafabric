@@ -188,6 +188,7 @@ def capsule_delete(
         raise typer.Exit(code=1) from None
 
     graph = graph_entry(store / capsule_id)  # before the delete moves it
+    kept: list[str] = []  # local stores that keep rows of the run
     conn = get_connection()
     try:
         init_schema(conn)
@@ -197,7 +198,9 @@ def capsule_delete(
             conn,
             actor=_ACTOR,
             # Inside the delete, so a failure that keeps the capsule keeps its rows.
-            drop_rows=lambda: drop_derived_rows(capsule_id, store / capsule_id, graph=graph),
+            drop_rows=lambda: drop_derived_rows(
+                capsule_id, store / capsule_id, graph=graph, left=kept
+            ),
         )
     except core.DeleteFailedError as exc:
         console.print(
@@ -218,7 +221,7 @@ def capsule_delete(
             err=True,
         )
 
-    left = not_erased()
+    left = not_erased(kept=kept)
     AuditLog(resolve_audit_log_path()).append(
         event_type=AuditEventType.CAPSULE_DELETE,
         actor=_ACTOR,
