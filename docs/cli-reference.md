@@ -6443,6 +6443,10 @@ command, the SHA-256 of the `capsule.yaml` it replaced and whether a seal was ov
 log cannot take the entry, nothing is changed (the refusal code). When the log fails after the
 change, the record is printed and the exit code is `1` for all of them: keep it.
 
+Two writers that are not commands follow the same limits and leave the same entry: the Python call
+[`record_registered_model`](integrations/mlflow-registry.md), and `nova serve` when it counts an
+[OTLP request that is sent again](user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental).
+
 ---
 
 ## Incident forensics and subject-rights commands (experimental, ADR-0155/0161)
@@ -12328,6 +12332,15 @@ holds is what the chain produced. In `ocsf` format, audit event types map onto
 OCSF classes (API Activity 6003, Application Lifecycle 6002, Authentication
 3002) per a mapping table kept in the maintainers' internal design notes (not published); fields
 OCSF has no slot for are preserved verbatim under `unmapped` — no silent loss.
+
+These entries record a change to stored evidence or to a signing key (experimental). In `ocsf` format
+all three are API Activity (6003):
+
+| `event_type` | Written when | OCSF activity |
+|---|---|---|
+| `capsule.rewrite` | files of a stored capsule are changed in place: `nova redact`, `nova migrate-schema`, `nova doctor --recover`, and [the writers of `capsule.yaml`](#commands-that-rewrite-capsuleyaml) | Update (3) |
+| `seal.ratchet.rotate` | a [signing-key ratchet](#nova-seal-ratchet-experimental-v0500-adr-0089) moves to its next epoch | Update (3) |
+| `run.index_delete_refused` | a delete is refused by a hold, a WORM lock, a seal or the retention window | Other (99) |
 
 In `cef` format (for legacy ArcSight-style collectors) each entry becomes one
 `CEF:0` event. The OCSF class selection above is reused, so the two formats
