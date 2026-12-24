@@ -475,7 +475,9 @@ async def lookup_order(order_id: str) -> dict: ...
   Tuples, sets, pydantic models and other objects are recorded as not servable.
   Arguments may also be pydantic models or dataclasses (dumped to JSON); any
   other non-JSON argument must be listed in `ignore` (methods need
-  `ignore=("self",)`). A recorded builtin exception (e.g. `ValueError`) is raised
+  `ignore=("self",)`). The recorded reason a call is not servable names the declared
+  parameter and the type that was found, never a key, a value or exception text. A
+  recorded builtin exception (e.g. `ValueError`) is raised
   again as itself; any other class becomes `ReplayRecordedToolError`.
 - **Nested boundaries** (since v0.106.0 — ADR-0306 slice 4,
   experimental): a decorated function that itself calls a model, an MCP tool or

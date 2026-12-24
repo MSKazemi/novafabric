@@ -15419,7 +15419,8 @@ nova replay <run-id>                 # tool bodies do not run; results come from
   (`transport: python`, `io.novafabric.tool_surface: langchain.tool`, the model's
   `io.novafabric.langchain_tool_call_id`). Arguments are the ones the model sent:
   values `ToolNode` injects (state, store, runtime, call id) are left out and named in
-  `io.novafabric.ignored_arguments`, so a served call is matched on its arguments alone,
+  `io.novafabric.ignored_arguments` (an input key the tool does not declare is written there as
+  `(undeclared)`), so a served call is matched on its arguments alone,
   not on the state it would have seen. Arguments and the body's result are kept only at
   the `forensic` / `air_gapped` capture level; otherwise only after-redaction digests
   are kept and replay refuses the call with a re-capture hint.

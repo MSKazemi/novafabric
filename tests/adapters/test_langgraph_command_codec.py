@@ -67,7 +67,7 @@ def test_messages_answer_the_replayed_call() -> None:
     (Command(goto=Send("n", {"x": 1})), "Command.goto holds a Send"),
     (Command(goto=["a", Send("n", {})]), "Command.goto holds a Send"),
     (Command(update=[ToolMessage("ok", tool_call_id=CALL)]), "Command.update is a list"),
-    (Command(update={"notes": {1, 2}}), "Command.update['notes']"),
+    (Command(update={"notes": {1, 2}}), "a value of Command.update is a set"),
     (Command(update={"messages": [ToolMessage("ok", tool_call_id="other")]}),
      "answers another tool call"),
     (Command(update={"messages": [AIMessage("hi")]}), "not ToolMessages"),

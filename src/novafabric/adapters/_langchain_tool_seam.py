@@ -50,6 +50,7 @@ from __future__ import annotations
 import copy
 import functools
 import importlib
+import inspect
 import logging
 import sys
 from collections.abc import Callable, Iterable, Mapping
@@ -97,13 +98,16 @@ FAILURE_REASON = (
 #: Class attribute marking a generated seam class; its value is the original class.
 _ORIGINAL = "__novafabric_langchain_original__"
 
+#: Stands for every input key the tool does not declare: its name came from the caller.
+UNDECLARED_INPUT = "(undeclared)"
+
 
 @dataclass(frozen=True)
 class LangChainToolCall(AdkToolCall):
     """One LangChain tool call as the seam sees it, before the body runs."""
 
     #: Input keys left out of ``arguments`` (injected state, store, runtime,
-    #: ``InjectedToolCallId``, ...): the model never sent them.
+    #: ``InjectedToolCallId``, ...), and :data:`UNDECLARED_INPUT` for any other.
     ignored: tuple[str, ...] = ()
     #: ``False`` for a tool that was not passed through :func:`wrap_tools`
     #: (seen by the observer): recorded as ``observed``, gated as ``unknown``.
@@ -176,6 +180,23 @@ def _user_function(tool: Any) -> Any:
     return None
 
 
+def _declared_names(tool: Any) -> frozenset[str]:
+    """Every argument name the tool's own code declares, injected ones included."""
+    schema = getattr(tool, "args_schema", None)
+    fields = (
+        schema.get("properties") if isinstance(schema, dict)
+        else getattr(schema, "model_fields", None)
+    )
+    names = {k for k in fields if isinstance(k, str)} if isinstance(fields, dict) else set()
+    cls = original_class(tool)
+    for fn in (_user_function(tool), getattr(cls, "_run", None), getattr(cls, "_arun", None)):
+        try:
+            names.update(inspect.signature(fn).parameters)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            continue
+    return frozenset(names)
+
+
 def original_class(tool: Any) -> type:
     cls = type(tool)
     original = cls.__dict__.get(_ORIGINAL)
@@ -204,7 +225,10 @@ def describe_call(current: _Current, mutation_class: str) -> LangChainToolCall:
                 "the tool input", f"is a {type(tool_input).__name__}, not a dict"
             )
         if fields is not None:
-            ignored = tuple(sorted(k for k in raw if k not in fields))
+            declared = _declared_names(tool)
+            ignored = tuple(sorted({
+                k if k in declared else UNDECLARED_INPUT for k in raw if k not in fields
+            }))
             raw = {k: v for k, v in raw.items() if k in fields}
         # A copy: the tool receives (and may mutate) the original.
         arguments = copy.deepcopy(codec.json_native(raw, "the tool arguments"))
