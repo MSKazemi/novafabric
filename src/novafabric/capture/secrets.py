@@ -1497,6 +1497,9 @@ def _redact_named(
             known = _matches(joined, _known_rules(without))
             found += _after_a_taken_name(rule, joined, found + known)
         earlier: list[_Match] | None = None
+        # Last match first, and joined once: a copy of *value* for each match is quadratic.
+        pieces: list[str] = []
+        kept_from = len(value)
         for start, end, matched, secret in sorted(found, key=lambda m: m[0], reverse=True):
             if start >= offset:
                 replaced_by = str(matched["id"])  # the rule's, or the scan limit's
@@ -1509,7 +1512,11 @@ def _redact_named(
                         earlier = sorted(_matches(joined, before), key=lambda m: m[0])
                     known_here = _rules_inside(earlier, start, end)
                     marker = _known_marker(secret, strategy_for, known_here) or marker
-                value = value[: start - offset] + marker + value[end - offset :]
+                pieces += (value[end - offset : kept_from], marker)
+                kept_from = start - offset
+        if pieces:
+            pieces.append(value[:kept_from])
+            value = "".join(reversed(pieces))
         if rule.get("yields") and "[REDACTED:" in value:
             value = _mask_marked_values(rule, joined[:offset] + value, strategy_for)[offset:]
     return value

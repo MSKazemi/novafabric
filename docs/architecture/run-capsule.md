@@ -557,6 +557,9 @@ it is a placeholder (`https://user:$PASSWORD@host`).
   (`password%3A%20…`), a parameter whose name is itself partly encoded or that follows a `;`, a token alone as the user
   name of a URL (`https%3A%2F%2F<token>%40host`), and a URL password that held an unencoded `/`, `?` or `#` before the
   URL was encoded;
+- a URL password where only a part of the URL's start is encoded, as common encoders do not write it: a plain `://`
+  with an encoded colon in the login, `https://user%3A<password>@host` (also with `%40`), or a plain first colon with
+  encoded slashes, `https:%2F%2Fuser:<password>@host` (or fully encoded after it);
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
   Cohere shape rule; one containing `/` or `+` is not);
