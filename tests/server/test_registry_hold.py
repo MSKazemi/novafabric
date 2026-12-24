@@ -133,6 +133,20 @@ def test_a_saved_file_put_back_over_an_idle_registry_stays(
     assert "Stop the server" in _errors(caplog)[0]
 
 
+def test_the_error_names_the_files_beside_a_linked_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(hold, "POLL_S", 60)
+    real, saved = tmp_path / "data.db", tmp_path / "saved.db"
+    link = tmp_path / "registry.db"
+    _put(real, "a")
+    _put(saved, "s")
+    link.symlink_to(real)
+    with registry_held_open(link):
+        shutil.move(saved, real)
+    assert "delete data.db-wal and data.db-shm" in _errors(caplog)[0]
+
+
 def test_the_old_content_is_not_written_over_a_new_file_at_shutdown(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

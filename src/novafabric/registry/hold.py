@@ -160,12 +160,14 @@ class _Hold:
         return self._side_files() == self._sides
 
     def _say(self, what: str) -> None:
+        # SQLite puts both files beside the file that a linked registry points to.
+        name = os.path.basename(os.path.realpath(self._path))
         logger.error(
             "the registry %s was %s while this server runs: changes made since the file "
             "was saved can come back or damage it. Stop the server, delete %s-wal and "
             "%s-shm if they are still there, put the file in place again and start the "
             "server. `nova backup create` copies a registry in use.",
-            self._path, what, self._path.name, self._path.name,
+            self._path, what, name, name,
         )  # fmt: skip
 
     def _let_go(self) -> None:
