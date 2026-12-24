@@ -37,7 +37,7 @@ def recorded_pack(proof: Mapping[str, Any] | None) -> str | None:
     first = packs[0] if isinstance(packs, list) and packs else None
     version = first.get("version") if isinstance(first, dict) else None
     newer = rules_newer_than(version)
-    if not newer:
+    if not newer and pack_can_be_repeated(version):
         return None
     findings = proof.get("findings") if proof is not None else None
     for finding in findings if isinstance(findings, list) else []:

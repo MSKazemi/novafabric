@@ -177,7 +177,7 @@ hooks plug in through the `novafabric.hooks` entry-point group.
 
 **Redaction is a precondition.** Before a capsule is finalized, NovaFabric
 secret-scans the event streams, the manifest, `env.lock` and every file under `inputs/`
-and `outputs/` (33 API-key and token rules, one of them for the password in a
+and `outputs/` (35 API-key and token rules, one of them for the password in a
 `user:password@` URL and one for a value after a name such as `api_key=`; PII masking is a separate opt-in). Detected
 values are redacted in place, and a hash-chained `redaction-proof.json` records what was
 checked. The scanner matches **known key formats** and a few **names**: a capsule is *secret-scanned*, not
