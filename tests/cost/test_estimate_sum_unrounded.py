@@ -76,7 +76,11 @@ def test_many_tiny_estimated_calls_sum_to_their_real_total(tmp_path: Path) -> No
             }
         )
     )
-    record = {"gen_ai.request.model": "m", "gen_ai.usage.input_tokens": 1}
+    record = {
+        "gen_ai.request.model": "m",
+        "gen_ai.usage.input_tokens": 1,
+        "gen_ai.usage.output_tokens": 0,
+    }
     capsule = _capsule(tmp_path, [record] * 5_000)
     payload = _estimate(capsule, "--pricing-catalog", str(catalog))
     assert _total(payload, "estimated") == pytest.approx(0.002)

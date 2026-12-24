@@ -13750,7 +13750,7 @@ amount in another currency, or one that is negative or not finite, is stored as
 unpriced: nothing is converted and no estimate takes its place. A call with no
 recorded amount is priced as `nova cost estimate` prices it, from the merged
 price catalog of the process that ingests it (cache reads included, cache writes
-not priced); one with no token usage or no USD price is stored as unpriced. Rows
+not priced); one with no or incomplete token usage or no USD price is stored as unpriced. Rows
 already in ClickHouse are not rewritten.
 
 **Partial sums (works today).** `--format json` rows carry `unpriced_calls` and
@@ -13802,8 +13802,8 @@ recorded cost are priced from the merged local pricing catalog and labeled
 (cost 0.0, exactly the pre-catalog behavior). Row amounts and totals are summed
 at full precision and rounded to 6 decimal places only when printed.
 A `0`/`0` token pair with no `nova.usage` count means the provider sent no usage, so
-the call is `unpriced`. So is a cut stream, or `input_tokens` with no output count:
-its counts are only part of the call. `unpriced_calls` (JSON) counts the calls in no total; when it
+the call is `unpriced`. So is a cut stream, or a call with only one of the two counts:
+its counts are only part of the call (an embeddings call has no output tokens and is priced). `unpriced_calls` (JSON) counts the calls in no total; when it
 is not zero the totals are lower bounds, and the table adds a `partial:` line.
 
 ```bash
@@ -13822,13 +13822,13 @@ outside `input_tokens`. Cache writes are never priced.
 `nova serve` prices calls the same way when `/api/cost/report` answers from the
 capsules (no ClickHouse): a recorded `nova.cost` wins, else the merged catalog of
 the server process, with `./.novafabric/` read from its working directory. A call
-with a non-USD price, no price or no token usage is counted in `unpriced_calls`.
+with a non-USD price, no price, or no or incomplete token usage is counted in `unpriced_calls`.
 Its rows name the response model, falling back to the request model.
 
 The DuckDB accumulator, when it holds data, applies the same prices and the same
 unpriced rule. It reads cache reads from an event's `nova.usage.cached_tokens` and
 a recorded amount from its `nova.cost`; input and output counts come from
-`tokens_in` / `tokens_out`. Events ingested by an earlier version have no cache
+`tokens_in` / `tokens_out`, and an event with only one of them is unpriced. Events ingested by an earlier version have no cache
 reads or recorded amount.
 
 `GET /api/cost/pricing` lists the same merged catalog: one row per USD-priced
