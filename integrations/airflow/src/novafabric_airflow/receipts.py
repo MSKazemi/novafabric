@@ -52,6 +52,7 @@ MAX_ID_CHARS = 250  # the width of Airflow's identifier columns
 _MAX_RECEIPT_BYTES = 64 * 1024
 _MAX_PATH_CHARS = 4096  # PATH_MAX on Linux
 _MAX_TIME_CHARS = 40
+_MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 _CHUNK = 1 << 20
 #: Appended to a capsule after sealing; they must not change its digest.
 _ANNOTATION_FILES = frozenset({"scores.jsonl", "comments.jsonl"})
@@ -440,9 +441,17 @@ def check_receipt(receipt: Receipt, capsule_root: str) -> str:
 
 def _started(receipt: Receipt, capsule_root: str) -> datetime | None:
     """When the capsule says its run started, or None if that cannot be read."""
+    path = Path(capsule_root) / receipt.capsule_path / "capsule.yaml"
     try:
-        text = (Path(capsule_root) / receipt.capsule_path / "capsule.yaml").read_text("utf-8")
-        ((_, value),) = _STARTED_RE.findall(text)
+        # Whoever can write the capsule root chose this file: a FIFO must not block.
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                return None
+            raw = handle.read(_MAX_MANIFEST_BYTES + 1)
+        if len(raw) > _MAX_MANIFEST_BYTES:
+            return None
+        ((_, value),) = _STARTED_RE.findall(raw.decode("utf-8"))
         started = datetime.fromisoformat(value)
     except (OSError, ValueError):
         return None
@@ -464,13 +473,14 @@ def tries_in_order(found: Iterable[Receipt], capsule_root: str) -> bool:
 
 
 def iterations_in_order(found: Iterable[Receipt], capsule_root: str) -> bool:
-    """:func:`tries_in_order` for the first tries of one task's loop iterations.
+    """:func:`tries_in_order` over all tries of all loop iterations of one task.
 
-    Airflow runs iterations one after another. Only first tries are compared: a rerun of
-    an early iteration can come after a later one that was kept.
+    Airflow runs iterations one after another, so every try of an iteration comes before
+    the first of the next. False also if one early iteration was run again by itself after
+    a later one: that cannot be told from exchanged capsules.
     """
-    first = [(r.loop.iteration, r) for r in found if r.loop and r.try_number == 1]
-    return _in_order([r for _, r in sorted(first, key=lambda pair: pair[0])], capsule_root)
+    looped = [(r.loop.iteration, r.try_number, r) for r in found if r.loop]
+    return _in_order([r for _, _, r in sorted(looped, key=lambda x: x[:2])], capsule_root)
 
 
 def _in_order(ordered: list[Receipt], capsule_root: str) -> bool:

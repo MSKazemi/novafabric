@@ -496,6 +496,7 @@ def test_the_gate_counts_only_its_own_deployment(tmp_path: Path) -> None:
 
 REGION = "0198c0de-0000-7000-8000-000000000001"
 RERUN = "0198c0de-0000-7000-8000-000000000002"
+EXPANSION = "0198c0de-0000-7000-8000-000000000003"
 
 
 class _LoopRun(_Run):
@@ -511,7 +512,7 @@ class _LoopRun(_Run):
             for number in range(1, tries + 1):
                 self.add_loop(iteration, number)
             self.states.append(
-                completeness.TaskState("plan", -1, tries, "success", iteration))
+                completeness.TaskState("plan", -1, tries, "success", iteration, REGION))
 
     def add_loop(
         self, iteration: int | None, number: int, trajectory: int = 1, index: int = -1
@@ -576,11 +577,18 @@ def test_mapped_tasks_in_a_loop_are_counted_per_iteration(tmp_path: Path) -> Non
     for iteration, count in ((1, 1), (2, 2)):  # an iteration can map over more items
         for index in range(count):
             run.add_loop(iteration, 1, index=index)
-            run.states.append(completeness.TaskState("plan", index, 1, "success", iteration))
-    assert run.judge(("plan", 0), ("plan", 1)).verdict == completeness.PASS
-    report = run.judge(("plan", 0))
+            # The REST answer gives the region of the expansion, not of the loop.
+            run.states.append(
+                completeness.TaskState("plan", index, 1, "success", iteration, EXPANSION))
+    report = run.judge(("plan", 0), ("plan", 1))
+    assert report.verdict == completeness.UNKNOWN
     assert [(f.reason, f.map_index, f.iteration) for f in report.findings] == [
-        ("unexpected_instance", 1, 2)]
+        ("loop_region_unknown", 0, 1), ("loop_region_unknown", 0, 2),
+        ("loop_region_unknown", 1, 2)]
+    report = run.judge(("plan", 0))
+    assert report.verdict == completeness.FAIL
+    assert ("unexpected_instance", 1, 2) in {
+        (f.reason, f.map_index, f.iteration) for f in report.findings}
 
 
 def test_exchanged_iterations_are_never_a_pass(tmp_path: Path) -> None:
@@ -609,9 +617,81 @@ def test_a_rerun_of_the_loop_is_unknown(tmp_path: Path, tries: int) -> None:
     run = _LoopRun(tmp_path)
     for number in range(1, tries + 1):
         run.add_loop(3, number, trajectory=2)
+    run.states[2] = replace(run.states[2], try_number=tries, region_id=RERUN)
     report = run.judge()
     assert report.verdict == completeness.UNKNOWN
     assert _found(report) == {("loop_rerun", None, None)}
+
+
+def test_an_old_capsule_does_not_stand_in_for_a_rerun_that_lost_its_receipt(
+    tmp_path: Path,
+) -> None:
+    run = _LoopRun(tmp_path)
+    run.states[2] = replace(run.states[2], region_id=RERUN)
+    report = run.judge()
+    assert report.verdict == completeness.FAIL
+    assert _found(report) == {("loop_rerun", None, None), ("missing_capsule", 3, 1)}
+    assert (3, 1) not in {(r.iteration, r.try_number) for r in report.evidence}
+
+
+@pytest.mark.parametrize("known", [0, 2])
+def test_an_iteration_whose_region_is_not_known_is_never_a_pass(
+    tmp_path: Path, known: int
+) -> None:
+    run = _LoopRun(tmp_path)
+    run.states[known:] = [replace(s, region_id=None) for s in run.states[known:]]
+    report = run.judge()
+    assert report.verdict == completeness.UNKNOWN
+    assert {(f.reason, f.iteration) for f in report.findings} == {
+        ("loop_region_unknown", n) for n in range(known + 1, 4)}
+    run.forget(3, 1)  # still said, and still a failure
+    assert ("missing_capsule", 3, 1) in _found(run.judge())
+    assert run.judge().verdict == completeness.FAIL
+
+
+def test_exchanged_tries_of_two_iterations_are_never_a_pass(tmp_path: Path) -> None:
+    """Iteration 2 has two tries; its second is exchanged with the first of iteration 3."""
+    run = _LoopRun(tmp_path)
+    one, two = (evidence.Attempt("d", "r", "plan", -1, number, loop=evidence.Loop(REGION, 1, n))
+                for n, number in ((2, 2), (3, 1)))
+    here, there = (run.capsules / a.directory_name() for a in (one, two))
+    here.rename(tmp_path / "x")
+    there.rename(here)
+    (tmp_path / "x").rename(there)
+    for attempt, directory in ((one, here), (two, there)):
+        shutil.rmtree(run.store / attempt.directory_name())
+        (capsule,) = directory.glob("*/*")
+        assert receipts.record(attempt, str(capsule), str(run.capsules), str(run.store))
+    report = run.judge()
+    assert report.verdict == completeness.UNKNOWN
+    assert _found(report) == {("iterations_out_of_order", None, None)}
+
+
+def test_a_report_for_a_task_log_has_a_limited_size(tmp_path: Path) -> None:
+    """50 iterations of 1000 tries each: every finding counts, not every one is written."""
+    run = _Run(tmp_path)
+    shutil.rmtree(run.store)
+    run.store.mkdir()
+    states = [completeness.TaskState("plan", -1, 1000, "success", n, REGION)
+              for n in range(1, 51)]
+    states.append(completeness.TaskState("late", -1, 1, "running"))
+    report = completeness.evaluate(
+        completeness.Policy(expected=frozenset({("plan", -1), ("late", -1)})),
+        states, str(run.capsules), str(run.store), nova=run.nova, **RUN)
+    assert report.verdict == completeness.FAIL
+    assert len(report.findings) > 50_000
+    written: Any = report.to_dict()
+    assert len(json.dumps(written)) < 200_000
+    assert len(written["findings"]) + written["findings_omitted"] == len(report.findings)
+    assert written["evidence_omitted"] == 0
+    # What makes the verdict comes first, so that a cut list still explains it.
+    assert {f["reason"] for f in written["findings"]} == {"missing_capsule"}
+
+
+def test_a_short_report_is_written_whole(tmp_path: Path) -> None:
+    written: Any = _LoopRun(tmp_path).judge().to_dict()
+    assert (written["findings_omitted"], written["evidence_omitted"]) == (0, 0)
+    assert len(written["evidence"]) == 4
 
 
 def test_a_receipt_without_its_iteration_is_unknown(tmp_path: Path) -> None:
@@ -638,6 +718,14 @@ def test_the_iteration_comes_from_the_rest_pages(tmp_path: Path) -> None:
         iteration = item.pop("iteration")
         item.update(in_loop=True, loop_iteration={"loop_id": "refine", "iteration": iteration})
     assert completeness.task_states([page], **RUN) == tuple(run.states)
+    for region in ("x", 7, [], ""):
+        broken = {**page, "task_instances": [
+            {**item, "region_id": region} for item in page["task_instances"]]}
+        assert completeness.task_states([broken], **RUN) is None, region
+    for item in page["task_instances"]:
+        item.pop("region_id")  # Airflow leaves it out where there is none
+    states = completeness.task_states([page], **RUN)
+    assert states is not None and {s.region_id for s in states} == {None}
     for bad in (None, 2, {}, {"iteration": 0}, {"iteration": "1"}, {"iteration": True}):
         page["task_instances"][1]["loop_iteration"] = bad
         assert completeness.task_states([page], **RUN) is None, bad

@@ -83,9 +83,10 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
 
     def execute(self, context: Any) -> dict[str, object]:
         ti = context["ti"]
+        position = evidence.loop_of(ti)
         attempt = evidence.Attempt(
             ti.dag_id, ti.run_id, ti.task_id, ti.map_index, ti.try_number,
-            self.deployment, evidence.loop_of(ti),
+            self.deployment, None if isinstance(position, str) else position,
         )
         stopper = self._stopper = evidence.Stopper()
         outcome = evidence.capture(
@@ -108,6 +109,8 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
             "archive": state,
             "capsule_digest": digest,
         }
+        if isinstance(position, str):
+            reference["loop"] = position  # so that no check takes it for "outside a loop"
         # Pushed before raising, so a failed command still leaves its reference.
         ti.xcom_push(key=XCOM_KEY, value=reference)
         if stopper.interruption is not None:

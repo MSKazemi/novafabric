@@ -260,6 +260,16 @@ class Deployment(check.Live):
 # -- the question about later changes ------------------------------------------------
 
 
+def _verdict(printed: str) -> bool | None:
+    """``valid`` in the answer of ``nova verify --json``, or None if there is none."""
+    try:
+        answer = json.loads(printed)
+    except ValueError:
+        return None
+    valid = answer.get("valid") if isinstance(answer, dict) else None
+    return valid if isinstance(valid, bool) else None
+
+
 class Verifier:
     """A third party: the files, the CA certificate and ``nova``. No key, log or server."""
 
@@ -287,14 +297,16 @@ class Verifier:
                 changed = True
             began = time.monotonic()
             done = subprocess.run(
-                [self.live.nova, "verify", "--ca-bundle", str(root / "ca.crt.pem"),
+                [self.live.nova, "verify", "--json", "--ca-bundle", str(root / "ca.crt.pem"),
                  str(root / "capsules" / raw["capsule_path"])],
                 env=self.env, capture_output=True, text=True, check=False, timeout=120)
             self.seconds.append(round(time.monotonic() - began, 3))
-            if done.returncode not in (0, 1):
-                raise RuntimeError(f"nova verify of {path.name} exited {done.returncode}: "
-                                   f"{done.stderr[-500:]}")
-            changed |= done.returncode == 1
+            valid = _verdict(done.stdout)
+            # A crash exits 1 as well, but then there is no verdict.
+            if valid is None or done.returncode != (0 if valid else 1):
+                raise RuntimeError(f"nova verify of {path.name} exited {done.returncode} "
+                                   f"without a matching verdict: {done.stderr[-500:]}")
+            changed |= not valid
         # Added after the run of 2026-12-24, which took two swapped tries for unaltered.
         return changed or not all(
             receipts.tries_in_order(group, str(root / "capsules")) for group in tries.values())

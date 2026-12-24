@@ -149,7 +149,8 @@ for receipt in found.receipts:
   `region_id`, `trajectory` and `iteration` that Airflow gives as `ti.loop`, and schema version
   0.3.0, which an older copy of this package rejects. The `loop` part is also in the XCom reference
   and in the capsule's directory name. Outside a loop nothing changes. A position that cannot be
-  read is left out with a warning in the task log, and never fails the task. `load`, the OpenLineage
+  read never fails the task: it is left out of the receipt, with a warning in the task log, and the
+  XCom reference says `"loop": "unreadable"`, which `NovaVerifyOperator` never accepts. `load`, the OpenLineage
   correlation and the MLflow join do not tell iterations apart: two iterations with the same try
   number are conflicting tries there. For a gate over a whole DAG run, see the section after the
   next.
@@ -213,7 +214,7 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
 | Verdict | Reasons in `report.findings` |
 |---|---|
 | `FAIL` | `missing_capsule`, `capsule_unavailable` (gone or unreadable), `capsule_changed`, `capsule_invalid` (rejected by `nova`, including a bad signature, or not in that try's directory under the capsule root), `conflicting_capsules`, `shared_capsule`, `unexpected_instance`, `unexpected_try`, `not_reported`, `reported_twice`, `removed`, `never_ran`, `no_attempt` (finished without a try, for example marked by hand), `skipped_not_allowed` |
-| `UNKNOWN` | `scheduler_unavailable`, `receipt_store_unavailable`, `unreadable_receipt`, `deployment_unknown`, `check_unavailable` (no `nova`, or it timed out), `not_finished`, `try_number_out_of_range` (over 1000), `may_have_reattached`, `tries_out_of_order`, `loop_unknown`, `loop_rerun` and `iterations_out_of_order` (see below) |
+| `UNKNOWN` | `scheduler_unavailable`, `receipt_store_unavailable`, `unreadable_receipt`, `deployment_unknown`, `check_unavailable` (no `nova`, or it timed out), `not_finished`, `try_number_out_of_range` (over 1000), `may_have_reattached`, `tries_out_of_order`, `loop_unknown`, `loop_region_unknown`, `loop_rerun` and `iterations_out_of_order` (see below) |
 
 - **`PASS` is about evidence, not success.** A failed task with its capsule is
   complete. Use Airflow trigger rules for task success.
@@ -223,7 +224,9 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
   deployment or owner. So in a shared store one owner's broken file holds up everybody's gate:
   give owners who do not trust each other a store each.
 - `report.to_dict()` holds identifiers, digests and reasons, no capsule content. It also
-  lists the policy's exceptions, `may_skip`, `not_captured` and `may_reattach`.
+  lists the policy's exceptions, `may_skip`, `not_captured` and `may_reattach`. It has at most 500
+  findings, failures first, and 500 capsules; `findings_omitted` and `evidence_omitted` count the
+  rest. The verdict is about all of them, and `report.findings` and `report.evidence` hold them.
 - **A retry can reconnect to the job of an earlier try**, as `KubernetesPodOperator` does
   with a pod that still runs. If you capture inside the pod and write the receipt yourself,
   one capsule then covers two tries, and the other try is `missing_capsule`. Name such
@@ -250,15 +253,25 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
   should have is decided at run time, so the gate takes the scheduler's word for it.
   - `loop_unknown`: only one of a receipt and the scheduler places the task in a loop, for example
     because an older copy of this package wrote the receipt.
-  - `loop_rerun`: a receipt is of a rerun that replaced iterations (trajectory 2 or later). The REST
-    answer does not name the trajectory of an iteration, so the gate cannot tell which capsules
-    count. If the rerun ended without new iterations, the old ones are `unexpected_instance`.
-  - `iterations_out_of_order`: the first try of a later iteration did not start later, as for
-    exchanged tries.
+  - **Reruns.** A rerun of a loop replaces iterations, and the new ones have another `region_id`.
+    `task_states` reads it from the REST answer, and a receipt of another region than its iteration
+    does not count: if the new capsule is lost, the old one does not hide that, and the try is
+    `missing_capsule`.
+  - `loop_rerun`: a receipt is of a rerun (trajectory 2 or later) or of another region. The gate does
+    not decide whether the replaced iterations are complete, so this is never `PASS`. If the rerun
+    left no receipt at all, replaced iterations that the scheduler no longer reports can also be
+    `unexpected_instance`.
+  - `loop_region_unknown`: the region cannot be compared, so an old capsule could stand in for a new
+    one. This is so for **every mapped task in a loop**, because Airflow then gives the region of the
+    expansion, and for states you made yourself without `region_id`. Such a run is never `PASS`.
+  - `iterations_out_of_order`: a try of a later iteration did not start later than every try of an
+    earlier one, as for exchanged tries. Running one early iteration again by itself, after a later
+    one, gives this too.
   - Put the loop's own gate task in `not_captured`. Airflow names it after the `until` function, for
     example `refine.good_enough`; it is `<group>.__loop_gate` only when `until` is missing or has no
     usable name, as for a lambda.
   - A `NovaVerifyOperator` must be in the loop too, and accepts only a capsule of its own iteration.
+    If it cannot read its own position, the answer is `UNKNOWN`.
   - Checked with made receipts and task instances shaped like those of Airflow 3.4.1, not with a real
     loop.
 - **Not covered:** no operator that asks Airflow for the task states, no Evidence
@@ -377,7 +390,9 @@ for task in report.rows:
 [completeness gate](#dag-run-completeness-gate). With that list, each try
 that Airflow counted and that left no receipt is an `UNKNOWN` row, also for a task you never
 meant to capture. Without it (`states=None`) such a try is not shown, and
-`missing_tries_checked` is false. Airflow stays the system of record for what ran.
+`missing_tries_checked` is false. It is also false if any task of the run was in a task loop: the
+rows do not tell iterations apart, so a missing try can be hidden by the same try of another
+iteration. Airflow stays the system of record for what ran.
 
 ## Check it on a real Airflow
 
