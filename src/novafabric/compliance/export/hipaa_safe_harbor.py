@@ -43,7 +43,11 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     read_required_capsule_text,
 )
-from novafabric.compliance.export._seal_guard import ReportSeal, report_view
+from novafabric.compliance.export._seal_guard import (
+    ReportSeal,
+    capture_incomplete_reason,
+    report_view,
+)
 from novafabric.compliance.export.models import SealStatusFields, UnverifiedMarker
 
 # ---------------------------------------------------------------------------
@@ -267,7 +271,8 @@ class HIPAASafeHarborProof(SealStatusFields):
         default=EVIDENCE_COMPLETE,
         description=(
             "'complete' when every redaction-evidence file present was read; 'incomplete' "
-            "when any is listed in unreadable_files. Says whether the evidence was read, "
+            "when any is listed in unreadable_files, or the capsule's capture did not finish "
+            "(said in limitations). Says whether the evidence was read, "
             "never whether Safe Harbor is met."
         ),
     )
@@ -397,6 +402,9 @@ class HIPAASafeHarborExporter:
         if seal.broken:
             identifiers = [a.model_copy(update=seal.marker()) for a in identifiers]
 
+        incomplete = capture_incomplete_reason(capsule_dir)
+        limitations = [*STANDARD_LIMITATIONS, incomplete] if incomplete else STANDARD_LIMITATIONS
+
         proof = HIPAASafeHarborProof(
             seal_status=seal.status,
             seal_reason=seal.reason,
@@ -408,7 +416,10 @@ class HIPAASafeHarborExporter:
             # A redaction file that could not be read may hold evidence this proof
             # does not show; the evidence is then incomplete, never "complete".
             unreadable_files=unreadable,
-            evidence_status=EVIDENCE_INCOMPLETE if unreadable else EVIDENCE_COMPLETE,
+            evidence_status=(
+                EVIDENCE_INCOMPLETE if unreadable or incomplete else EVIDENCE_COMPLETE
+            ),
+            limitations=limitations,
             proof_digest="",  # computed below
         )
 

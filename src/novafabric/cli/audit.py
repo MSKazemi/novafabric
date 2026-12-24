@@ -25,6 +25,7 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric import _paths as _nf_paths
+from novafabric._capsule_incomplete import CAPTURE_INCOMPLETE_REASON
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
@@ -171,6 +172,16 @@ def _print_findings(report: AuditReport) -> None:
         )
 
 
+def _print_incomplete(capsule_ids: list[str]) -> None:
+    """Say which capsules were not counted; a control another capsule meets hides it."""
+    if capsule_ids:
+        console.print(
+            f"  [yellow]Notice[/yellow]   : {safe(CAPTURE_INCOMPLETE_REASON)} — "
+            f"{safe(len(capsule_ids))} capsule(s) not counted: "
+            f"{escape(', '.join(capsule_ids[:5]))}{' …' if len(capsule_ids) > 5 else ''}"
+        )
+
+
 def _print_report_summary(report: AuditReport) -> None:
     console.print(
         f"\n[bold]Audit Report[/bold]  [dim]{report.report_id}[/dim]"
@@ -264,7 +275,8 @@ def audit_map(
     ``integrity_not_established`` notice; its files are scored unless sealing is
     configured or --require-seal is given. A seal
     that verifies but does not name the capsule's evidence streams is a ``seal_unbound``
-    notice and does not change the exit code.
+    notice and does not change the exit code. A capsule whose capture stopped part
+    way (capture_incomplete) is not scored.
 
     Scope: all capsules (default: where `nova capture` writes; or
     <data-dir>/capsules), or a single capsule with --capsule.
@@ -291,6 +303,7 @@ def audit_map(
         )
     else:
         _print_report_summary(report)
+        _print_incomplete(engine.incomplete_capsule_ids)
         _print_coverage_table(report)
     # Review cli-a-03: the help has always promised this exit; nothing raised it.
     if any(c.status == "missing" for c in report.coverages) or report.blocking_findings:
@@ -350,7 +363,11 @@ def audit_report(
         for finding in report.findings:
             label = "FINDING" if finding.blocking else "NOTICE"
             lines.append(f"{label} {finding.code}: capsule {finding.capsule_id}: {finding.message}")
-        if report.findings:
+        for capsule in engine.incomplete_capsule_ids:
+            lines.append(
+                f"NOTICE {CAPTURE_INCOMPLETE_REASON}: capsule {capsule}: not counted"
+            )
+        if report.findings or engine.incomplete_capsule_ids:
             lines.append("")
         for cov in report.coverages:
             lines.append(

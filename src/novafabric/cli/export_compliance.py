@@ -39,6 +39,7 @@ from pydantic import BaseModel
 from rich.console import Console
 
 from novafabric._capsule_fs import CapsuleEntryError
+from novafabric._capsule_incomplete import CAPTURE_INCOMPLETE_REASON
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
@@ -48,7 +49,7 @@ from novafabric.compliance.export.iso42001 import (
     DuplicateControlIdError,
     build_iso42001_mapping,
 )
-from novafabric.compliance.export.nist_rmf import NISTAIRMFReporter
+from novafabric.compliance.export.nist_rmf import CAPTURE_INCOMPLETE_MARK, NISTAIRMFReporter
 from novafabric.compliance.export.pmm import PmmFinding, build_pmm_report
 from novafabric.compliance.export.provenance import (
     CAPSULE_REF_FILES,
@@ -123,6 +124,12 @@ def genai_profile_cmd(
     except CapsuleSealInvalidError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=1) from exc  # as export-nist-rmf does
+    # The profile has no reason field, so say why nothing is read from the capsule.
+    if CAPTURE_INCOMPLETE_MARK in rmf_report.missing_evidence:
+        typer.echo(
+            f"warning: {CAPTURE_INCOMPLETE_REASON}; no area is evidenced from the capsule",
+            err=True,
+        )
     report = build_genai_csa_profile(rmf_report, present_evidence=_split_evidence(evidence))
     _emit(report, out, label="GenAI/CSA profile")
 

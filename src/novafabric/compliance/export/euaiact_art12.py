@@ -55,6 +55,7 @@ from novafabric.compliance.audit.engine import _has_record
 
 from ._seal_guard import (
     CapsuleSealInvalidError,
+    partial_if_capture_incomplete,
     report_view,
     seal_for_log_claims,
     unverifiable_before_file_digests,
@@ -615,6 +616,7 @@ def _render_art12(
         ))
 
     entries = unverifiable_before_file_digests(entries, capsule_dir, _ROWS_FROM_STREAM_FILES)
+    entries = partial_if_capture_incomplete(entries, capsule_dir)
 
     requirements = [
         Art12Requirement(
