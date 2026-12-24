@@ -533,3 +533,57 @@ def test_an_add_that_names_nobody_is_refused(client: TestClient, value: dict[str
     resp = _patch(client, group["id"], {"op": "add", "path": "members", **value})
 
     assert (resp.status_code, resp.json()["scimType"]) == (400, "invalidValue"), resp.text
+
+
+def _put_raw(client: TestClient, group_id: str, **attributes: Any) -> Any:
+    body = {"schemas": [GROUP_URN], **attributes}
+    return client.put(f"/scim/v2/Groups/{group_id}", json=body, headers=_hdrs())
+
+
+@pytest.mark.parametrize("key", ["Members", "MEMBERS"])
+def test_put_reads_members_in_any_letter_case(client: TestClient, key: str) -> None:
+    """RFC 7643 §2.1: attribute names are case insensitive. It emptied the group."""
+    alice = _create_user(client, "alice@example.com")
+    bob = _create_user(client, "bob@example.com")
+    group = _create_group(client, "Engineering", [alice["id"], bob["id"]])
+
+    resp = _put_raw(
+        client, group["id"], displayName="Engineering", **{key: [{"value": alice["id"]}]}
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert [m["value"] for m in resp.json()["members"]] == [alice["id"]]
+    assert "writer" in rbac_store.get_roles("alice@example.com")
+    assert rbac_store.get_roles("bob@example.com") == []
+
+
+def test_create_reads_group_attributes_in_any_letter_case(client: TestClient) -> None:
+    alice = _create_user(client, "alice@example.com")
+
+    resp = client.post(
+        "/scim/v2/Groups",
+        json={"Schemas": [GROUP_URN], "DisplayName": "Engineering", "ExternalID": "e-1",
+              "Members": [{"value": alice["id"]}]},
+        headers=_hdrs(),
+    )
+
+    assert resp.status_code == 201, resp.text
+    assert (resp.json()["displayName"], resp.json()["externalId"]) == ("Engineering", "e-1")
+    assert [m["value"] for m in resp.json()["members"]] == [alice["id"]]
+    assert "writer" in rbac_store.get_roles("alice@example.com")
+
+
+def test_put_refuses_members_in_two_spellings(client: TestClient) -> None:
+    """Which list counts would be a guess, and it decides who has the role."""
+    alice = _create_user(client, "alice@example.com")
+    group = _create_group(client, "Engineering", [alice["id"]])
+
+    resp = _put_raw(
+        client, group["id"], displayName="Engineering", members=[], Members=[{"value": alice["id"]}]
+    )
+
+    assert (resp.status_code, resp.json()["scimType"]) == (400, "invalidSyntax"), resp.text
+    assert "'members'" in resp.json()["detail"]
+    stored = client.get(f"/scim/v2/Groups/{group['id']}", headers=_hdrs()).json()
+    assert [m["value"] for m in stored["members"]] == [alice["id"]]
+    assert "writer" in rbac_store.get_roles("alice@example.com")

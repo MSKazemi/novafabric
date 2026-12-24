@@ -769,9 +769,31 @@ def _member_ids(value: Any) -> list[str]:
     return ids
 
 
+_GROUP_ATTRIBUTES = {
+    name.lower(): name for name in ("schemas", "displayName", "externalId", "members")
+}
+
+
+def _in_schema_case(payload: dict[str, Any], attributes: dict[str, str]) -> dict[str, Any]:
+    """*payload* with its attribute names as the schema spells them.
+
+    RFC 7643 §2.1 ignores their letter case, and an attribute that is missing from a ``PUT``
+    is cleared: an unread ``Members`` would revoke the role of the whole group. One given in
+    two spellings is refused, because which of them counts would be a guess.
+    """
+    read: dict[str, Any] = {}
+    for key, value in payload.items():
+        name = attributes.get(key.lower(), key)
+        if name in read:
+            raise _ScimError(400, f"{name!r} is given in more than one spelling", "invalidSyntax")
+        read[name] = value
+    return read
+
+
 def _parse_group_payload(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise _ScimError(400, "Request body must be a SCIM Group object", "invalidSyntax")
+    payload = _in_schema_case(payload, _GROUP_ATTRIBUTES)
     schemas = payload.get("schemas")
     if not isinstance(schemas, list) or GROUP_URN not in schemas:
         raise _ScimError(400, f"schemas must contain {GROUP_URN!r}", "invalidValue")
