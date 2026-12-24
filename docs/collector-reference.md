@@ -354,8 +354,11 @@ one to three digits, else `other`. No binary serves that registry over HTTP toda
 `nova_batch_sign_errors_total` and `nova_collector_forwarded_events_total` are defined
 but not incremented by any binary.
 
-**Environment.** `NOVAFABRIC_ENV=production` (any letter case, surrounding whitespace
-ignored) makes `local_wal: true` fail at start.
+**Environment.** `NOVAFABRIC_ENV` set to `production` or `prod` (any letter case, surrounding
+whitespace ignored) makes `local_wal: true` refuse to start, with `fail_open: true` too. This build
+has no production signer: set `local_wal: false` and `fail_open: true` to forward unsigned. Any other
+value, or none, lets the dev key sign with a warning. `NOVAFABRIC_ENVIRONMENT`, the label
+`nova capture` records, is a different variable and has no effect here.
 `HOME` locates the dev key. `${NAME}` (or `${env:NAME}`) in a config expands from the
 environment when the config loads.
 
@@ -408,7 +411,8 @@ Ordinary key IDs are printed unchanged.
 | `2` | Usage error: `--batch` missing, neither `--pubkey` nor `--local-wal`, `--pubkey` without `--key-id`, an unknown flag, or `-h` / `--help` |
 
 **Environment.** `HOME` locates the dev key for `--local-wal`;
-`NOVAFABRIC_ENV=production` (any letter case) makes `--local-wal` refuse to run (exit `1`).
+`NOVAFABRIC_ENV` set to `production` or `prod` (any letter case) makes `--local-wal` refuse to run
+(exit `1`); use `--pubkey` and `--key-id` there.
 
 ### The dev key
 

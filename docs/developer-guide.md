@@ -1693,7 +1693,7 @@ reachable from two places today: the collector's `novaseal_batch_signer` process
 
 On first use it generates an Ed25519 key at `~/.novafabric/dev-keys/dev-key.pem` (mode 0400)
 and logs a `USING LOCAL DEV KEY — NOT FOR PRODUCTION` warning; it refuses to run when
-`NOVAFABRIC_ENV=production`.
+`NOVAFABRIC_ENV` is `production` or `prod`.
 
 > **Signer wiring in `novafabric-collector`.** The `novaseal_batch_signer` processor builds its
 > signer from its config: `local_wal: true` uses the dev-key keystore; `keystore_endpoint` is
