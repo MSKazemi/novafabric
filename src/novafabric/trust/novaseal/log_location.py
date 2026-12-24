@@ -34,7 +34,8 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
-from urllib.parse import unquote
+
+from novafabric._percent_names import decode_parameter_names
 
 __all__ = [
     "MerkleLocationError",
@@ -58,8 +59,6 @@ _PASSWORD_ASSIGNMENT = re.compile(
     r"((?i:password|passwd|pwd)\s*=\s*)(?:'(?:\\.|[^'\\])*+'?|[^\s&\"']+)"
 )
 _PASSWORD_NAME = re.compile(r"(?i)password|passwd|pwd")
-# A query parameter name written with percent escapes, which libpq decodes.
-_ENCODED_NAME = re.compile(r"(?<=[?&])[^?&=#\s\"']*%[^?&=#\s\"']*(?==)")
 # What a plain file path does not hold: ``:/`` of a URL, "@", a password
 # assignment. A false "not plain" only means a path is not repeated to the reader.
 _MAY_HOLD_A_CREDENTIAL = re.compile(r":/|@|(?i:password|passwd|pwd)\s*=")
@@ -106,11 +105,6 @@ def _redact_userinfo(text: str) -> str:
     return f"{head[:colon]}:***@{tail}"
 
 
-def _decoded_password_name(match: re.Match[str]) -> str:
-    name = unquote(match[0])
-    return name if _PASSWORD_NAME.search(name) else match[0]
-
-
 def redact_location(location: str | Path) -> str:
     """*location* safe to print: a password in it is replaced with ``***``.
 
@@ -118,7 +112,7 @@ def redact_location(location: str | Path) -> str:
     URL parser would not find its password).
     """
     # Decoded first, so that both rules below see the name libpq would read.
-    text = _ENCODED_NAME.sub(_decoded_password_name, str(location))
+    text = decode_parameter_names(str(location), _PASSWORD_NAME.search)
     return _PASSWORD_ASSIGNMENT.sub(r"\1***", _redact_userinfo(text))
 
 

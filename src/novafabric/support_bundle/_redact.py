@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from novafabric._percent_names import decode_parameter_names
+
 #: Version of the redaction ruleset recorded in ``manifest.json``.
 #: v2 adds line-level redaction (:func:`redact_line`) for log members.
 #: v3 adds credential *value* patterns (:data:`_VALUE_SECRET_PATTERNS`), so a
@@ -41,7 +43,9 @@ from typing import Any
 #: Azure Functions key).
 #: v13 masks a URL password after a user name holding ``@``, and the password of a
 #: database URL holding an unescaped ``/``, ``?`` or ``#``.
-REDACTION_RULESET_VERSION = "v13"
+#: v14 reads a percent-encoded secret parameter name (``?pass%77ord=``) as written
+#: out, so the rules that go by the name see it.
+REDACTION_RULESET_VERSION = "v14"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -127,12 +131,17 @@ _HEADER_SECRET_RE = re.compile(
 #: the value runs to the next ``&``, ``#``, space or quote, so the other
 #: parameters stay readable. ``code`` (v12) counts from 16 characters only: shorter
 #: ones are status, country or error codes.
+_QUERY_SECRET_NAMES = (
+    r"x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|"
+    r"x-goog-credential|sig|signature|access_token|token|ticket"
+)
 _QUERY_SECRET_RE = re.compile(
-    r"([?&;](?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|"
-    r"x-goog-credential|sig|signature|access_token|token|ticket|code(?==[^&#\s\"']{16}))=)"
-    r"[^&#\s\"']+",
+    r"([?&;](?:"
+    + _QUERY_SECRET_NAMES
+    + r"""|code(?==[^&#\s"']{16}))=)[^&#\s"']+""",
     re.IGNORECASE,
 )
+_QUERY_SECRET_NAME_RE = re.compile(_QUERY_SECRET_NAMES + "|code", re.IGNORECASE)
 
 #: Ruleset v5 — the password of ``curl -u user:password`` (also ``--user``,
 #: ``--proxy-user``, ``--user=``). The user name stays; ``-u user`` without a
@@ -288,6 +297,13 @@ _URL_TOKEN_RE = re.compile(
 )
 
 
+def _names_a_secret(name: str) -> bool:
+    """Whether a rule here goes by *name*; never a name that would break the line."""
+    return name.isprintable() and bool(
+        DENY_KEY_PATTERN.search(name) or _QUERY_SECRET_NAME_RE.fullmatch(name)
+    )
+
+
 def redact_value(value: Any) -> Any:
     """Recursively redact *value* per ruleset v1.
 
@@ -346,9 +362,11 @@ def redact_line(line: str) -> str:
     a quoted value under a secret-like key is redacted to its closing quote. Ruleset v9:
     the value after a secret flag and the path of a webhook URL. The header rule
     runs before the key-driven rule, which would otherwise redact only the
-    scheme word (``Bearer``) and keep the credential after it.
+    scheme word (``Bearer``) and keep the credential after it. Ruleset v14: a
+    percent-encoded secret parameter name is written out first.
     """
     line = redact_private_key_blocks(line)
+    line = decode_parameter_names(line, _names_a_secret)
     line = _HEADER_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2) or ''}{REDACTED}", line)
     line = _BEARER_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)
     line = _BASIC_RE.sub(lambda m: f"{m.group(1)}{REDACTED}", line)

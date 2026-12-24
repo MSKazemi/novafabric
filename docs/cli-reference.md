@@ -11459,6 +11459,8 @@ digits, `_` or `-`, with at least one letter and one digit) is replaced too.
 From `v11` Groq (`gsk_`) and Perplexity (`pplx-`) keys are replaced too.
 From `v13` (works today) a URL password is also replaced when the user name holds `@`, and a
 PostgreSQL, MySQL or MariaDB URL password when it holds an unescaped `/`, `?` or `#`.
+From `v14` (works today) a secret parameter name written with percent escapes
+(`?pass%77ord=`) is read as written out, so its value is replaced too.
 Only regular `*.log` files are read; a symbolic link is skipped. Every
 archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v1`) replaces your home directory with `~`;
 the name after any home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped
