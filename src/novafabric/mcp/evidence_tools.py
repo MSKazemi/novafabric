@@ -1564,8 +1564,10 @@ class EvidenceScope:
             directory / ".seal"
         ):
             seal = {"state": "invalid"}  # emptied or linked: nothing is opened through it
+            refused = True
         else:
             seal = read_capsule_seal(directory).as_dict()
+            refused = read_capsule_seal(directory, serving=True).state == "invalid"
         flags: dict[str, bool] = {}
         skipped: dict[str, int] = {}
         try:
@@ -1573,7 +1575,7 @@ class EvidenceScope:
             manifest = _replay_mapping(directory, "capsule.yaml")
             if manifest is not None:
                 flags = _capture_flags(manifest)
-            modes, skipped = _replay_modes(directory, seal["state"] == "invalid")
+            modes, skipped = _replay_modes(directory, refused)
         except _ReplayInput as exc:
             status = "unknown" if exc.code == "input_too_large" else "blocked"
             modes = {

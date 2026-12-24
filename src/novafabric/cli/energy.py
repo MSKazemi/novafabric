@@ -140,7 +140,9 @@ def attest(
     typer.echo(f"wrote {len(receipts)} energy receipt(s) to {path}")
 
 
-def _read_all_receipts(capsule_dir: Path, command: str) -> tuple[list[EnergyReceipt], bool]:
+def _read_all_receipts(
+    capsule_dir: Path, command: str, *, deciding: bool = False
+) -> tuple[list[EnergyReceipt], bool]:
     """The capsule's receipts for ``verify`` and ``report``; exits when any is unreadable.
 
     The second is False when the capsule's seal does not verify or could not be checked,
@@ -150,7 +152,7 @@ def _read_all_receipts(capsule_dir: Path, command: str) -> tuple[list[EnergyRece
         typer.echo(f"error: not a capsule directory: {capsule_dir}", err=True)
         raise typer.Exit(code=2)
     sound = require_readable_capsule(
-        capsule_dir, command, code=2, records=("energy-receipts.jsonl",)
+        capsule_dir, command, code=2, records=("energy-receipts.jsonl",), deciding=deciding
     )
     try:
         return load_receipts_strict(capsule_dir), sound
@@ -170,7 +172,7 @@ def verify(
     the check fails (exit 3). A seal that does not verify, or could not be checked,
     fails it too. A path that is not a directory exits 2.
     """
-    receipts, sound = _read_all_receipts(capsule_dir, "nova energy verify")
+    receipts, sound = _read_all_receipts(capsule_dir, "nova energy verify", deciding=True)
     if not sound:
         typer.echo("FAIL: the capsule's seal was not verified; its receipts are not checked")
         raise typer.Exit(_EXIT_INTEGRITY)

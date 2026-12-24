@@ -361,6 +361,10 @@ take a capsule, `eval inter-rater`, `eval contamination-check`, `eval offline`,
 - **The seal could not be checked**, for example because this host's `novaseal.yaml` has a misspelt
   key: stderr says `Finding: the seal of … could not be checked` with the problem, and that it is not
   known whether the capsule was changed. The exit codes are those of a seal that does not verify.
+- **There is no `.seal/` and a removed seal could not be looked for**, because `novaseal.yaml` cannot be
+  used or the NovaSeal log could not be read: a report is written, and a `note:` on stderr says so, once
+  when the command reads many capsules. With a `novaseal.yaml` that cannot be used, the three commands
+  whose exit code is a verdict fail such a capsule, also one that was never sealed.
 - **`.seal/` holds no signed manifest**: `capsule.yaml` is read, a warning says that no seal vouches
   for it, and the finding above follows. `nova query` and the other readers of the manifest log the
   same warning once for each capsule.
@@ -14139,7 +14143,7 @@ public key is not the key the signature verified under), `seal_is_a_link`,
 `timestamp_invalid`, `signing_intent_mismatch`, `signer_chain_invalid` (the `ca_bundle` in
 `novaseal.yaml` does not vouch for the signer), `timestamp_untrusted` (its `tsa_ca_certs` do not
 vouch for the timestamp, or there is none), `seal_config_unusable` (only from an export, an MLflow
-link, the evidence gate, a Ray report or `nova eval run`: the NovaSeal configuration on this host cannot be used, so nothing was checked), `verification_error` or `seal_failed` for a seal that
+link, the evidence gate, a Ray report, a refused replay or score, or `nova eval run`: the NovaSeal configuration on this host cannot be used, so nothing was checked), `verification_error` or `seal_failed` for a seal that
 fails, and
 `unbound_files` or `no_evidence_digests` for one that verifies but does not bind the evidence
 streams. `nova verify <capsule>` still prints every failed check in full.

@@ -238,6 +238,13 @@ def _capsule_diff(
         if ": capture_incomplete:" not in message:
             typer.echo(f"warning: {message}", err=True)
 
+    from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+        note_removed_seal_not_checked,
+    )
+
+    for capsule in (capsule_a, capsule_b):
+        note_removed_seal_not_checked(capsule)
+
     # ADR-0124 P3: opt-in agent-graph shape pre-check. Absent both flags, nothing
     # below changes — the default output stays byte-identical.
     shape = None

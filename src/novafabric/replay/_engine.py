@@ -674,8 +674,9 @@ class ReplayEngine:
             check_replay_environment(self._capsule_dir, self._flags.required_environment)
         # ADR-0332: the seal is read before any recorded stream is.
         # A mode that serves refuses a broken seal; the others report it.
-        seal = read_capsule_seal(self._capsule_dir)
-        if seal.state == "invalid" and self._flags.mode in SERVING_MODES:
+        serving = self._flags.mode in SERVING_MODES
+        seal = read_capsule_seal(self._capsule_dir, serving=serving)
+        if seal.state == "invalid" and serving:
             return self._refuse_seal(manifest, seal)
         self._source_seal = seal.as_dict()
         self._masking = None

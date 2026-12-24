@@ -23,6 +23,11 @@ def add_export_note(text: str) -> None:
         notes.append(text)
 
 
+def export_notes_wanted() -> bool:
+    """Whether someone collects notes, for one that costs a read to make."""
+    return _NOTES.get() is not None
+
+
 @contextmanager
 def collect_export_notes() -> Iterator[list[str]]:
     """The notes exports make while this block runs."""

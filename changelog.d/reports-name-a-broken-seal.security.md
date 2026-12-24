@@ -12,6 +12,14 @@ section: Security
   they say that the seal could not be checked and do not blame the capsule; the exit codes are the same. A
   `.seal/manifest.dsse` that cannot be read or is damaged is refused. These commands now read every sealed
   file, which takes longer on a large capsule. See [the reference](docs/cli-reference.md#empty-or-damaged-capsules-works-today).
+- **While `novaseal.yaml` cannot be used, what decides no longer takes a capsule whose seal was removed for one that
+  was never sealed** (works today). A `mocked` or `intervention` replay refuses every capsule without a seal
+  (`seal_config_unusable`), such a capsule takes no new score, and `nova energy verify`,
+  `nova eval contamination-check` and `nova provenance verify --strict` fail it. Reports, among them
+  `nova evidence completeness`, `nova audit map`, `nova diff`, `nova euaiact export` and the NIS2, Annex IV and HIPAA
+  reports, are still written, and a `note:` on stderr says that a removed seal was not looked for, also when the
+  NovaSeal log could not be read. **What may change for you:** on such a host capsules that were never sealed are
+  refused too. Correct `novaseal.yaml` first. Hosts without one are not affected.
 - **A `.seal/` directory without its signed manifest is said** (works today): readers that fall back to
   `capsule.yaml` log that no seal vouches for it.
 - **The run index of `nova query` and the dashboard reads a run again when a file or a dangling link appears at

@@ -52,6 +52,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import inspect
+import os
 import tempfile
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
@@ -70,6 +71,7 @@ from novafabric._capsule_incomplete import (
 from novafabric._export_refusal import CapsuleSealInvalidError as CapsuleSealInvalidError
 from novafabric._export_refusal import add_export_note as add_export_note
 from novafabric._export_refusal import collect_export_notes as collect_export_notes
+from novafabric._export_refusal import export_notes_wanted
 from novafabric.trust.ledger._anchor import anchor_outputs_outside_seal
 from novafabric.trust.novaseal.capsule_verify import (
     FILES_NOT_COVERED,
@@ -225,16 +227,19 @@ def seal_verdict(capsule_dir: Path, must_cover: Sequence[str] = ()) -> SealVerdi
     if problem is not None:
         return SealVerdict("invalid", "seal_config_unusable", problem)
     if verdict.coverage == "absent":
-        _note_log_not_searched(capsule_dir, log)
+        note_removed_seal_not_checked(capsule_dir, log)
     return verdict
 
 
-def _note_log_not_searched(capsule_dir: Path, log: ConfiguredLog) -> None:
+def note_removed_seal_not_checked(capsule_dir: Path, log: ConfiguredLog | None = None) -> None:
     """Record for the CLI that a removed seal could not be looked for.
 
-    Without the capsule's name: the reason is mostly the host's, so a batch says it once, and
-    a bundle asks again about its staged copy.
+    For a capsule without a seal, and nothing where it has one. Without the capsule's name:
+    the reason is mostly the host's, so a batch says it once, and a bundle asks again about
+    its staged copy.
     """
+    if not export_notes_wanted() or os.path.lexists(capsule_dir / ".seal"):
+        return
     from novafabric.trust.novaseal.removed_seal import removed_seal_not_checked  # noqa: PLC0415
 
     if not (capsule_dir / "capsule.yaml").is_file():
@@ -409,6 +414,8 @@ def report_view(capsule_dir: Path) -> Iterator[tuple[Path, ReportSeal]]:
         yield capsule_dir, ReportSeal()
         return
     verdict = _verdict(capsule_dir)
+    if verdict.coverage == "absent":
+        note_removed_seal_not_checked(capsule_dir)
     binding = None if verdict.coverage == "absent" else capsule_digest_binding(capsule_dir)
     added = sorted((*binding.unlisted, *binding.unsealed_refs)) if binding else []
     seal = ReportSeal()
