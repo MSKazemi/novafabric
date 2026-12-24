@@ -62,6 +62,9 @@ _CHUNK_RE = re.compile(
 #: Where a name can start inside a chunk. An apostrophe that belongs to a value (``it's-x``)
 #: cannot be told from one that opens a quoted text (``b'token=…'``) until a name is found.
 _INNER_START_RE = re.compile(r"[?;']")
+#: A form body in quotes can open with an OAuth ``code`` (``b'code=…'``). One without a digit,
+#: such as ``CONNECTION_REFUSED``, is an error code there.
+_QUOTED_CODE_RE = re.compile(r"code=[^0-9]{0,128}+[0-9]", re.IGNORECASE)
 #: A URL in a URL is encoded once per level; decoding stops here.
 _MAX_DECODE_ROUNDS = 3
 
@@ -82,11 +85,11 @@ def _names_credential(name: str, value_chars: int, in_url: bool) -> bool:
     return any(_CREDENTIAL_NAME_RE.fullmatch(part) for part in (name, innermost_name(name)))
 
 
-def _redact_named(chunk: str, in_url: bool = False) -> str:
+def _redact_named(chunk: str, in_url: bool = False, quoted: bool = False) -> str:
     """*chunk* with all that follows its first credential-named ``name=`` redacted.
 
     *in_url*: a separator stands before it, so its first name is a URL parameter too. One
-    after an apostrophe is none: a quoted text starts there.
+    after an apostrophe is none: a quoted text starts there, as it does when *quoted*.
     """
     start = 0
     while True:
@@ -95,30 +98,40 @@ def _redact_named(chunk: str, in_url: bool = False) -> str:
         equals = chunk.find("=", start, end)
         value_chars = len(chunk) - equals - 1
         if equals >= 0 and value_chars and _names_credential(
-            _decoded(chunk[start:equals]), value_chars, in_url
+            _decoded(chunk[start:equals]),
+            value_chars,
+            in_url or (quoted and _QUOTED_CODE_RE.match(chunk, start) is not None),
         ):
             return chunk[: equals + 1] + REDACTED
         if inner is None:
             return chunk
         start = inner.end()
-        in_url = inner[0] != "'"
+        quoted = inner[0] == "'"
+        in_url = not quoted
 
 
 def _after_separator(match: re.Match[str]) -> bool:
     return match.string.endswith(("&", "#", _JSON_AMPERSAND), 0, match.start())
 
 
+def _after_quote(match: re.Match[str]) -> bool:
+    return match.string.endswith(("'", '"'), 0, match.start())
+
+
 def _holds_credential(text: str, in_url: bool = False) -> bool:
     """Whether decoded *text* has a credential parameter; *in_url* as in :func:`_redact_named`."""
     return any(
-        _redact_named(m.group(), _after_separator(m) or (in_url and m.start() == 0)) != m.group()
+        _redact_named(
+            m.group(), _after_separator(m) or (in_url and m.start() == 0), _after_quote(m)
+        )
+        != m.group()
         for m in _CHUNK_RE.finditer(text)
     )
 
 
 def _redact_chunk(match: re.Match[str]) -> str:
     in_url = _after_separator(match)
-    chunk = _redact_named(match.group(), in_url)
+    chunk = _redact_named(match.group(), in_url, _after_quote(match))
     if "%" not in chunk:
         return chunk
     # A parameter encoded inside a value (a URL in a URL), or behind an encoded "=".

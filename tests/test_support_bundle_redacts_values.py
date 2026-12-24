@@ -724,7 +724,39 @@ def test_text_that_only_looks_like_a_key_prefix_stays(text: str) -> None:
     assert redact_line(text) == text
 
 
+@pytest.mark.parametrize("between", ["", "&b=1", "&b=1&c=it's", "\\u0026b=1", "%26b=1", ";b=1"])
+@pytest.mark.parametrize("separator", ["&", "\\u0026", "%26", "%2526"])
+@pytest.mark.parametrize("first", ["abc123de", "ab'c123de", "it's9k"])
+@pytest.mark.parametrize("quote", ['"', "'", '\\"'])
+def test_a_quoted_parameter_after_a_bare_secret_is_redacted(
+    quote: str, first: str, separator: str, between: str
+) -> None:
+    """The bare value stopped at the quote, with ``password=`` already inside it."""
+    line = f"token={first}{between}{separator}password={quote}Zx9kQ2mNp7Lw{quote} x=1"
+    out = redact_line(line)
+    assert "Zx9k" not in out and first not in out
+    assert out.endswith(" x=1")
+
+
+@pytest.mark.parametrize("line", ['{"m":"secret=YWJjZA==","n":"kept"}', '"token=ab&b=","n":"kept"'])
+def test_a_quote_that_closes_the_text_opens_no_value(line: str) -> None:
+    assert '"n":"kept"' in redact_line(line)
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("b'", "'"), ("'", "&grant_type=x'"), ('"', '"'), ('\\"', '\\"'), ("data='", "'"),
+])
+def test_an_oauth_code_that_opens_a_quoted_form_body_is_redacted(before: str, after: str) -> None:
+    code = "Zx9kQ2mNp7LwZx9kQ2mN"
+    out = redact_line(f"{before}code={code}{after}")
+    assert out.startswith(f"{before}code={REDACTED}") and "Zx9k" not in out
+    # a short one, or one of letters only, is an error or status code
+    for plain in (f"{before}code=E1234{after}", f"{before}code=CONNECTION_REFUSED{after}"):
+        assert redact_line(plain) == plain
+
+
 @pytest.mark.parametrize("unit", [
+    "&a", "&a=", "%26a", "token=a&", "&key='", '&a="', "?a;", "'code=", "'code=a",
     "%22%3A.", "%22a%22%3A%22b", "%22a%22%3A.", "%22token%22%3A.", "a%22%3A%22%5C%22", "%27%3A",
     "'key", "'key=", "'token ", "token=a'", "'%22key",
 ])
