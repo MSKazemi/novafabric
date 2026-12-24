@@ -7961,6 +7961,33 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "flag": "--link"
       },
       {
+        "key": "cause",
+        "label": "--cause",
+        "type": "text",
+        "hint": "A cause in your words, one line, signed as your claim and not checked",
+        "flag": "--cause"
+      },
+      {
+        "key": "cause-basis",
+        "label": "--cause-basis",
+        "type": "select",
+        "hint": "With --cause: hypothesis (the default), or supported, which needs --cause-evidence",
+        "flag": "--cause-basis",
+        "defaultValue": "",
+        "options": [
+          "",
+          "hypothesis",
+          "supported"
+        ]
+      },
+      {
+        "key": "cause-evidence",
+        "label": "--cause-evidence",
+        "type": "text",
+        "hint": "With --cause: KIND=REF of evidence this handover names (repeatable). bundle=FILE_NAME, run=RUN_ID (of a run in a bundle) or link=REF (of a --link) (repeatable — add more in your terminal)",
+        "flag": "--cause-evidence"
+      },
+      {
         "key": "key",
         "label": "--key",
         "type": "text",

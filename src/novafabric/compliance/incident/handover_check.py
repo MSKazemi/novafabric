@@ -24,11 +24,14 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from novafabric._oneline import visible
 from novafabric.compliance.incident.handover import (
     BUNDLE_SIGNER,
+    CAUSE_DOES_NOT_PROVE,
     DOES_NOT_PROVE,
     LINKS_DO_NOT_PROVE,
     OPERATOR,
     PREDICATE_HANDOVER,
+    CauseBasis,
     HandoverError,
+    names_evidence,
 )
 from novafabric.evidence.signing import signing_key_id
 
@@ -181,7 +184,9 @@ _INCIDENT_FIELDS = (
 _KNOWN = frozenset({
     "created_at", "incident", "bundles", "runs_without_evidence",
     "runs_with_unanchored_evidence", "cause", "text_sources", "does_not_prove", "links",
+    "stated_cause",
 })  # fmt: skip
+_KNOWN_CAUSE = frozenset({"text", "basis", "evidence", "source"})
 _KNOWN_INCIDENT = frozenset({key for key, _ in _INCIDENT_FIELDS} | {"run_ids", "source"})
 _KNOWN_BUNDLE = frozenset({
     "name", "run_ids", "members_signed", "signer_trust", "signer_fingerprints", "seal_notes",
@@ -200,17 +205,51 @@ def _joined(value: object) -> str:
     return ", ".join(_said(v) for v in _items(value)) or "none"
 
 
-def cause_line(predicate: dict[str, Any]) -> str:
-    """What the handover says of a cause, never as a fact."""
+def cause_lines(statement: dict[str, Any]) -> list[str]:
+    """What the handover says of a cause, never as a fact.
+
+    The basis is repeated as the signer wrote it. Where the handover does not bear it out,
+    a line says so; it is never replaced by another one.
+    """
+    predicate = _mapping(statement.get("predicate"))
     cause = predicate.get("cause")
+    if "stated_cause" in predicate:
+        return _stated_cause_lines(statement, predicate["stated_cause"], cause)
     if cause == "not_stated":
-        return (
+        return [
             "this handover states no cause: a cause named in one of its fields is a claim of "
             "the operator or of a bundle's signer, and was not checked"
-        )
+        ]
     if cause is None:
-        return "this handover does not say whether it states a cause"
-    return f"this handover's signer claims a cause, which was not checked: {visible(cause)}"
+        return ["this handover does not say whether it states a cause"]
+    return [f"this handover's signer claims a cause, which was not checked: {visible(cause)}"]
+
+
+def _stated_cause_lines(statement: dict[str, Any], stated: object, cause: object) -> list[str]:
+    entry = _mapping(stated)
+    basis = entry.get("basis")
+    text = _said(entry.get("text"))
+    lines = [f"the operator claims a cause, basis {_said(basis)}, not checked: {text}"]
+    evidence = [_mapping(item) for item in _items(entry.get("evidence"))]
+    held = 0
+    for item in evidence:
+        kind, ref = item.get("kind"), item.get("ref")
+        named = names_evidence(statement, kind, ref)
+        held += named
+        note = "whether it supports the cause was not checked"
+        if kind == "link":
+            note = "a claim too: its target was not opened"
+        if not named:
+            note = "NOT among the evidence this handover names"
+        lines.append(f"evidence the operator names, {_said(kind)}: {_said(ref)} ({note})")
+    if basis not in [b.value for b in CauseBasis]:
+        lines.append("the basis is neither hypothesis nor supported: read it as not stated")
+    elif basis == CauseBasis.SUPPORTED.value and (not held or held < len(evidence)):
+        some = "not all of its evidence" if held else "no evidence for it"
+        lines.append(f"called supported, but {some} is in this handover")
+    if cause != OPERATOR or entry.get("source") != OPERATOR:
+        lines.append("the handover's own fields disagree on whether, or by whom, a cause is stated")
+    return lines
 
 
 def render_report(
@@ -252,7 +291,7 @@ def render_report(
             f"  Link, {_said(link.get('kind'))}: {_said(link.get('ref'))} "
             f"(claim of {who(link.get('source'))}; the target was not opened)"
         )
-    out += ["", "CAUSE", f"  {cause_line(predicate)}", ""]
+    out += ["", "CAUSE", *(f"  {line}" for line in cause_lines(statement)), ""]
 
     out.append("STATED ABOUT EACH BUNDLE, NOT CHECKED AGAIN HERE")
     for entry in map(_mapping, _items(predicate.get("bundles"))):
@@ -271,6 +310,9 @@ def render_report(
     out.append(f"  Linked runs with no bundle: {_joined(predicate.get('runs_without_evidence'))}")
     unknown = sorted(set(predicate) - _KNOWN)
     unknown += sorted(f"incident.{k}" for k in set(incident) - _KNOWN_INCIDENT)
+    unknown += sorted(
+        f"stated_cause.{k}" for k in set(_mapping(predicate.get("stated_cause"))) - _KNOWN_CAUSE
+    )
     unknown += sorted({
         f"bundles.{k}"
         for entry in _items(predicate.get("bundles"))
@@ -300,6 +342,8 @@ def render_report(
 
     # Ours, whatever the statement says: its signer could have left them out.
     limits = [*DOES_NOT_PROVE, *([LINKS_DO_NOT_PROVE] if predicate.get("links") else [])]
+    if "stated_cause" in predicate:
+        limits[0] = CAUSE_DOES_NOT_PROVE
     out += ["", "THIS DOES NOT PROVE", *(f"  - {limit}" for limit in limits)]
     out += [
         f"  - (added by the handover's signer) {_said(limit)}"
